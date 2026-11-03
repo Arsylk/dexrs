@@ -58,7 +58,7 @@ Hard rules:
 
 - `dexrs-format` and `dexrs-insn` depend on nothing in the workspace and on no
   external crate. `dexrs-insn` does not depend on `dexrs-format`: the
-  instruction set is defined over `&[u16]` code units and raw table indices.
+  instruction set is defined over code units read little-endian from `&[u8]` (the input buffer has no 2-byte alignment guarantee, so no `&[u16]` is ever formed) and raw table indices.
 - `dexrs-ir` depends only on `dexrs-model` types for symbols. It does not know
   how bytecode is lifted or how text is printed.
 - No crate reaches around the one below it. The decompiler never touches raw
@@ -141,7 +141,7 @@ src/ids.rs        string_id, type_id, proto_id, field_id, method_id, class_def,
 src/strings.rs    DexStr<'a>, string_data_item
 src/types.rs      TypeDescriptor<'a> helpers; type_list
 src/class_data.rs class_data_item, encoded fields and methods with access flags
-src/code.rs       code_item: registers/ins/outs, insns as &[u16], tries,
+src/code.rs       code_item: registers/ins/outs, insns as &[u8] (2*insns_size bytes), tries,
                   encoded_catch_handler_list
 src/debug.rs      debug_info_item: parameter names, state machine -> positions
                   and local-variable ranges
