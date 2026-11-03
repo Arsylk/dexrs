@@ -1,0 +1,17 @@
+[package]
+name = "dexrs-format"
+description = "Zero-copy reader for every structure of the DEX file format (versions 035 to 041)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+dexrs-testkit = { workspace = true }
+
+[lints]
+workspace = true

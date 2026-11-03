@@ -1,0 +1,14 @@
+[package]
+name = "dexrs-testkit"
+description = "Shared test support: fixture discovery, reference output, env-gated real-application inputs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

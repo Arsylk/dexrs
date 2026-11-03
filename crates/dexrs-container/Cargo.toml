@@ -1,0 +1,21 @@
+[package]
+name = "dexrs-container"
+description = "APK/ZIP reading, multidex enumeration, memory mapping and hashing of input artifacts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+memmap2 = { workspace = true }
+miniz_oxide = { workspace = true }
+sha2 = { workspace = true }
+dexrs-format = { workspace = true }
+
+[dev-dependencies]
+dexrs-testkit = { workspace = true }
+
+[lints]
+workspace = true

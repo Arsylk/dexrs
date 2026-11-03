@@ -1,0 +1,275 @@
+# dex-rs architecture
+
+dex-rs is a from-scratch DEX/APK disassembler and decompiler written in Rust.
+It lifts Dalvik bytecode to one SSA intermediate representation, recovers
+types, structure and language idioms, and prints Kotlin or Java. It is also a
+program-analysis library (symbol model, hierarchy, cross references) that the
+decompiler is built on, not bolted onto.
+
+This document is the contract every crate is written against. Change it before
+changing the code.
+
+## 1. Goals, in priority order
+
+1. **Correct.** Malformed input never panics; it produces an error with an
+   offset. Decompiled output is either verified (Phase 4 re-lowering check) or
+   carries a marker saying which fallback tier it came from. Nothing is guessed
+   silently: an unresolvable type stays a typed hole, not a `String`.
+2. **Complete.** Every DEX version 035 to 041, every opcode including the
+   invoke-polymorphic, invoke-custom and const-method-handle/type families,
+   every metadata structure: annotations, encoded values, debug info, call
+   sites, method handles, hiddenapi flags, Kotlin `Metadata`.
+3. **Fast.** Zero-copy over memory-mapped input, no allocation per
+   instruction, class-level parallelism, lazy everything, content-addressed
+   cache. Budget on a 150 MB APK with 113k classes: load under 1.5 s, warm
+   single-class decompile 1 to 5 ms, full export 10 to 20 s on 16 threads.
+4. **Clean.** Small crates with one responsibility each, acyclic dependency
+   graph, no global state, no `unsafe` outside the memory-map wrapper, public
+   APIs documented, every phase shipped with tests.
+
+Non-goals: rebuilding or patching APKs, ODEX/VDEX/CDEX, executing code,
+resource decoding beyond the binary manifest.
+
+## 2. Crate graph
+
+All crates live under `crates/`. Arrows point at dependencies. A crate may only
+depend on crates below it in this list.
+
+```
+dexrs              (bin)   CLI: info, dump, disasm, xrefs, decompile, export
+dexrs-decompile            per-class driver, pass pipeline, fallback tiers, cache
+dexrs-verify               re-lowering verifier: AST -> SSA, compare with lifted SSA
+dexrs-kotlin               kotlin.Metadata decoder + Kotlin recovery passes
+dexrs-ast                  language-neutral JVM AST, Java printer, Kotlin printer
+dexrs-structure            region structuring, expression formation, SSA -> AST
+dexrs-types                type lattice, constraint generation and solving
+dexrs-lift                 bytecode -> CFG -> SSA (with exception edges)
+dexrs-ir                   SSA IR definitions, arenas, invariants checker
+dexrs-model                program model across DEX files: interned symbols,
+                           hierarchy, resolution, reverse-reference index
+dexrs-smali                disassembler to smali text (reassemblable by smali)
+dexrs-container            APK/ZIP reading, multidex enumeration, mmap, hashing
+dexrs-insn                 Dalvik instruction set: opcode table, formats, decoder
+dexrs-format               zero-copy DEX file reader: every table and item
+dexrs-testkit     (dev)    fixture discovery, env-gated real-APK tests, helpers
+```
+
+Hard rules:
+
+- `dexrs-format` and `dexrs-insn` depend on nothing in the workspace and on no
+  external crate. `dexrs-insn` does not depend on `dexrs-format`: the
+  instruction set is defined over `&[u16]` code units and raw table indices.
+- `dexrs-ir` depends only on `dexrs-model` types for symbols. It does not know
+  how bytecode is lifted or how text is printed.
+- No crate reaches around the one below it. The decompiler never touches raw
+  bytes; the lifter never touches text.
+- External dependencies are a short allowlist in the workspace `Cargo.toml`:
+  `memmap2`, `miniz_oxide`, `sha2`, `rayon`. Everything else is written here.
+  No `anyhow`, `thiserror`, `clap`, `serde` in library crates. The CLI parses
+  its own arguments.
+
+## 3. Conventions that hold everywhere
+
+### Indices and offsets
+
+Every table index and every offset is a newtype. Never pass a bare `u32` where
+one of these is meant.
+
+```rust
+pub struct StringIdx(pub u32);   pub struct TypeIdx(pub u32);
+pub struct ProtoIdx(pub u32);    pub struct FieldIdx(pub u32);
+pub struct MethodIdx(pub u32);   pub struct ClassDefIdx(pub u32);
+pub struct CallSiteIdx(pub u32); pub struct MethodHandleIdx(pub u32);
+pub struct Offset(pub u32);      // byte offset from the start of the DEX
+pub struct CodeUnit(pub u32);    // 16-bit unit offset inside a code item
+```
+
+Sentinel `NO_INDEX` is `0xFFFF_FFFF` and is exposed as `TypeIdx::NONE` etc.,
+never compared against a magic literal at call sites.
+
+### Lifetimes and zero copy
+
+`Dex<'a>` borrows `&'a [u8]`. Everything derived from it borrows `'a`. Tables
+are accessed by index with a bounds check; iterators do not allocate. Strings
+are `DexStr<'a>` holding the raw MUTF-8 bytes and the declared UTF-16 length;
+decoding to `String` is explicit and fallible. Comparisons use the raw bytes.
+
+### Errors
+
+Each library crate has one `Error` enum, `#[non_exhaustive]`, implementing
+`Display` and `std::error::Error`, with enough context to locate the problem
+(`Truncated { at: Offset, need: usize }`, `IndexOutOfRange { table, idx, len }`,
+`BadLeb128 { at }`, ...). `Result<T>` is aliased per crate. Libraries never
+print, never `unwrap` on input, never `panic!` on input. `debug_assert!` is for
+internal invariants only.
+
+### Performance
+
+- Read little-endian scalars through tiny inlined helpers over `&[u8]`.
+  Bounds-check once per fixed-size record, not once per field.
+- `Insn` is a fixed-size value type: opcode, format, up to five inline register
+  operands, a literal, one or two indices, a branch target. No `Vec`.
+- Hot loops (table walks, instruction decoding, SSA construction) allocate
+  nothing per element. Allocation happens per method or per class into arenas
+  that are dropped when the class is done.
+- Parallelism lives in the driver only (rayon over classes). Library types are
+  `Send + Sync` and free of interior mutability.
+- `unsafe` is confined to the one function in `dexrs-container` that maps a
+  file. All other crates carry `#![forbid(unsafe_code)]`.
+
+### Documentation and tests
+
+Every public item has a doc comment. Every crate has unit tests next to the
+code, integration tests under `tests/`, and runs clean under
+`cargo clippy --all-targets -- -D warnings`. See `docs/TESTING.md`.
+
+## 4. Layer by layer
+
+### 4.1 `dexrs-format`
+
+A faithful, lazy view of one DEX file.
+
+```
+src/lib.rs        Dex<'a>: open(bytes), header, tables, item accessors
+src/error.rs      Error, Result
+src/bytes.rs      le readers, (u)leb128, cursor with offset-carrying errors
+src/mutf8.rs      MUTF-8 decode (strict and lossy), encode, utf16 length
+src/header.rs     header_item, version detection (035..041), v041 container
+src/map.rs        map_list and map item types
+src/ids.rs        string_id, type_id, proto_id, field_id, method_id, class_def,
+                  call_site_id, method_handle; typed iterators
+src/strings.rs    DexStr<'a>, string_data_item
+src/types.rs      TypeDescriptor<'a> helpers; type_list
+src/class_data.rs class_data_item, encoded fields and methods with access flags
+src/code.rs       code_item: registers/ins/outs, insns as &[u16], tries,
+                  encoded_catch_handler_list
+src/debug.rs      debug_info_item: parameter names, state machine -> positions
+                  and local-variable ranges
+src/annotations.rs annotations_directory, annotation_set(_ref_list),
+                  annotation_item, encoded_annotation
+src/encoded.rs    encoded_value and encoded_array (all 0x00..0x1f value types)
+src/callsite.rs   call_site_item decoding (method handle, name, proto, args)
+src/hiddenapi.rs  hiddenapi_class_data_item (v039+)
+src/access.rs     access flag bitsets with Display for classes/fields/methods
+```
+
+Accessors return `Result`. Nothing is validated eagerly beyond the header and
+the table bounds; items are validated when read. A `Dex::verify()` method
+walks everything and reports the first error, for tests and the CLI.
+
+### 4.2 `dexrs-insn`
+
+The Dalvik instruction set as data.
+
+```
+src/lib.rs        re-exports
+src/opcode.rs     Opcode: all 256 byte values, with name(), format(),
+                  ref_kind(), flags() from one static table
+src/format.rs     Format enum: 10x 12x 11n 11x 10t 20t 22x 21t 21s 21h 21c
+                  23x 22b 22t 22s 22c 30t 32x 31i 31t 31c 35c 3rc 45cc 4rcc 51l
+                  plus unused 20bc 22cs 35ms 35mi 3rms 3rmi so that every byte
+                  decodes to something
+src/insn.rs       Insn (fixed size), Operand views, decode(code, at)
+src/payload.rs    packed-switch, sparse-switch, fill-array-data payloads
+src/iter.rs       InsnIter over a code item with offsets, skipping payloads
+src/flags.rs      CAN_THROW, CAN_CONTINUE, BRANCH, SWITCH, RETURN, INVOKE,
+                  SETS_RESULT, SETS_REGISTER, SETS_WIDE, ...
+```
+
+`RefKind` is `None | String | Type | Field | Method | Proto | CallSite |
+MethodHandle`. `decode` reads exactly `format.units()` code units, errors on
+truncation, and never allocates. An unused opcode decodes to
+`Opcode::Unused(byte)` with format 10x so that iteration can continue.
+
+### 4.3 `dexrs-container`
+
+`Bytes` (owned `Vec<u8>` or memory map), `Artifact` (a file plus its SHA-256),
+`DexEntry` (name + bytes), ZIP central directory reading with stored and
+deflate entries, multidex enumeration in `classes.dex, classes2.dex, ...`
+order, and the v041 container split. The only `unsafe` block in the workspace
+is the mmap call.
+
+### 4.4 `dexrs-smali`
+
+Prints a class in smali syntax that `smali` 3.0.10 reassembles. Test oracle:
+disassemble a fixture with dex-rs, assemble with `smali`, disassemble both the
+original and the round-tripped DEX with `baksmali`, diff. Output includes
+`.source`, annotations, field values, `.registers`, labels, `.catch`, switch
+and array payloads, `.line`, `.local`, `.param`, `.restart local`, `.end
+local`, `.prologue`/`.epilogue`.
+
+### 4.5 `dexrs-model`
+
+One program across many DEX files. Interns every class, string, proto, field
+and method into global IDs; builds the class hierarchy; resolves references to
+`DefinedHere | DefinedInOtherDex | External(framework|library) | Unresolved`;
+builds the reverse-reference index by one parallel sweep over all code; offers
+subclass, implementer, override and call-target queries. This is the index the
+LSP/MCP layer serves and the decompiler consults for virtual dispatch.
+
+### 4.6 `dexrs-ir` and `dexrs-lift`
+
+One SSA IR for the whole pipeline. Per method:
+
+- `Block`s in an arena, with ordered `Insn`s, a terminator, successor edges
+  tagged `Fallthrough | Branch | SwitchCase(key) | Default | Exception(catch
+  type or any)`, and predecessor lists.
+- `Value`s in an arena, each defined once by an instruction or a phi, carrying
+  a `TypeSlot` and a `Provenance { code_unit, kind }`.
+- Instructions are an enum of operations over `ValueId`s, not over registers.
+  Register names disappear at lift time. Wide pairs are one value.
+- Exception edges are explicit: every throwing instruction splits its block or
+  the block is split at try-range boundaries, so handler blocks have precise
+  predecessors and the caught-exception value is a block parameter.
+- SSA is built directly from bytecode with Braun et al.'s on-the-fly algorithm
+  (no dominance frontiers needed), then pruned. Dominators via
+  Cooper-Harvey-Kennedy. `ir::verify()` checks every invariant and runs in
+  tests on every method of every fixture and, when available, every method of
+  the real APKs.
+
+The IR does not change shape between passes. Later passes add attributes
+(types, names, structure) in side tables keyed by `ValueId`/`BlockId`.
+
+### 4.7 `dexrs-types`
+
+A lattice over JVM types extended with Kotlin nullability and generic
+arguments. Every value gets a type variable; definitions and uses emit
+constraints (`Eq`, `SubtypeOf`, `Width(32|64)`, `IntLike`, `OneOf`); declared
+sources (protos, field types, `Signature`, Kotlin `Metadata`, debug info) are
+fixed points. Solving is union-find with lattice meet/join and worklist
+propagation. An unsolved variable stays `Hole { candidates }`; codegen prints
+the safest representation and marks it.
+
+### 4.8 `dexrs-structure` and `dexrs-ast`
+
+Pattern-independent structuring on the dominator tree: try regions first, then
+loops from back edges with exit refinement, then acyclic regions by condition
+based refinement, with tail duplication where R8 merged shared tails. Phis at
+join points become `if`/`when` expressions when Kotlin is the target.
+Expression formation inlines single-use values under an explicit effect order.
+The AST is language-neutral; the printers own precedence, imports, shadowing,
+escaping and formatting. Every AST node keeps its provenance so navigation and
+source maps are free.
+
+### 4.9 `dexrs-kotlin`
+
+A hand-written protobuf wire decoder over the Kotlin metadata schema (class,
+function, property, type, type parameter, value parameter, versions, JVM
+extensions), then recovery passes: intrinsics removal, property folding,
+string templates, lambda and SAM recovery, `when`, safe calls and elvis, smart
+casts, coroutine state-machine inversion, elision of generated members,
+Compose boilerplate, R8 inversions (outlines, merged classes, enum unboxing).
+
+### 4.10 `dexrs-verify` and `dexrs-decompile`
+
+The verifier lowers the emitted AST back to the IR and checks it is isomorphic
+(modulo names) to the lifted IR after the same canonicalisation. The driver
+runs the pipeline per class in parallel, applies fallback tiers per method
+(expression, statement, SSA listing, bytecode listing) when a pass or the
+verifier rejects, and keeps a content-addressed cache keyed by DEX entry hash,
+class and tool version.
+
+## 5. Phase plan
+
+See `docs/ROADMAP.md`. Each phase ends with its acceptance tests green and a
+commit. No phase starts before the previous one is green.
