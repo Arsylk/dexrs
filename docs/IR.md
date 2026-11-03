@@ -12,7 +12,7 @@ pub struct MethodIr {
     pub method: MethodId,                  // global id from dexrs-model
     pub entry: BlockId,
     pub blocks: Vec<Block>,                // BlockId indexes this
-    pub insns: Vec<Insn>,                  // InsnId indexes this
+    pub insts: Vec<Inst>,                  // InstId indexes this
     pub values: Vec<Value>,                // ValueId indexes this
     pub operands: Vec<ValueId>,            // pool; Operands(start, len) slices it
     pub switch_tables: Vec<SwitchTable>,   // SwitchId indexes this
@@ -22,13 +22,14 @@ pub struct MethodIr {
 }
 ```
 
-Ids are `u32` newtypes: `BlockId`, `InsnId`, `ValueId`, `SwitchId`,
+Ids are `u32` newtypes: `BlockId`, `InstId`, `ValueId`, `SwitchId`,
 `ArrayDataId`. There are no pointers and no `Rc`. Everything a pass needs to
-look up is an index into one of the vectors above or into a side table.
+look up is an index into one of the vectors above or into a side table. An IR instruction is an `Inst`; the decoder's `dexrs_insn::Insn` is a different
+thing (one Dalvik instruction) and the two names are kept apart on purpose.
 
 ```rust
 pub struct Block {
-    pub insns: Vec<InsnId>,        // in order; phis first, then Exception (if handler), then the rest
+    pub insts: Vec<InstId>,        // in order; phis first, then Exception (if handler), then the rest
     pub term: Terminator,
     pub preds: Vec<Pred>,          // Pred { block: BlockId, edge: EdgeKind }
     pub succs: Vec<Succ>,          // Succ { block: BlockId, edge: EdgeKind }, derived from term and catches
@@ -47,10 +48,10 @@ pub enum Terminator {
     Unreachable,                   // placeholder while building; never present in a verified method
 }
 
-pub struct Insn { pub op: Op, pub block: BlockId, pub at: CodeUnit }
+pub struct Inst { pub op: Op, pub block: BlockId, pub at: CodeUnit }
 
 pub struct Value { pub def: Def, pub hint: TypeHint }
-pub enum Def { Insn(InsnId), Phi(InsnId), Param(u16), Exception(InsnId) }
+pub enum Def { Inst(InstId), Phi(InstId), Param(u16), Exception(InstId) }
 ```
 
 ### Operations
@@ -159,7 +160,7 @@ detection (back edges, natural loops with their headers, bodies and exits) is
 also a side table in `dexrs-ir`.
 
 Memory: one `MethodIr` is one arena. Vectors are sized from the code item on
-lifting (instruction count bounds `insns` and `values`, block splits bound
+lifting (instruction count bounds `insts` and `values`, block splits bound
 `blocks`). Nothing per instruction is boxed.
 
 ## 4. Invariants (checked by `ir::verify`)

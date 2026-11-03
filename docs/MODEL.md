@@ -22,7 +22,7 @@ pub struct Symbols { /* interners */ }
 impl Symbols {
     pub fn string(&self, id: StringId) -> &str;        // decoded (lossy for broken MUTF-8, flagged)
     pub fn type_desc(&self, id: TypeId) -> &str;       // "Lcom/x/Y;", "[I", "V"
-    pub fn proto(&self, id: ProtoId) -> &Proto;        // { shorty: StringId, ret: TypeId, params: Box<[TypeId]> }
+    pub fn proto(&self, id: ProtoId) -> &ProtoSym;     // { shorty: StringId, ret: TypeId, params: Box<[TypeId]> }
     pub fn field(&self, id: FieldId) -> &FieldSym;     // { class: TypeId, ty: TypeId, name: StringId }
     pub fn method(&self, id: MethodId) -> &MethodSym;  // { class: TypeId, proto: ProtoId, name: StringId }
     pub fn lookup_type(&self, desc: &str) -> Option<TypeId>;

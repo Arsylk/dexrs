@@ -69,14 +69,16 @@ tree; the tree is printable at every step for debugging.
 
 ## 3. The AST
 
-Language neutral, printed by two printers.
+Language neutral, printed by two printers. A statement list is a `Body` and a catch clause a
+`CatchClause`, so that no AST type shares a name with an IR type (`Block`,
+`Catch`).
 
 ```
 Class   { ty, access, superclass, interfaces, type_params, fields, methods, inner, annotations, kotlin: Option<KotlinClassInfo> }
-Method  { id, access, type_params, params: [Param { name, ty, annotations }], ret, throws, body: Option<Block>, kotlin: Option<KotlinFunInfo> }
+Method  { id, access, type_params, params: [Param { name, ty, annotations }], ret, throws, body: Option<Body>, kotlin: Option<KotlinFunInfo> }
 Stmt    ::= Expr(Expr) | Local { name, ty, init } | If { cond, then, else_ } | While { cond, body, label } | DoWhile
           | For { init, cond, update, body } | ForEach { var, iter, body } | Switch { subject, cases: [Case { labels, body, falls_through }] }
-          | Try { body, catches: [Catch { types, name, body }], finally }  | Synchronized { lock, body }
+          | Try { body, catches: [CatchClause { types, name, body }], finally }  | Synchronized { lock, body }
           | Return(Option<Expr>) | Throw(Expr) | Break(label) | Continue(label) | Block([Stmt]) | Labeled { label, stmt }
           | Comment(String)  // only for markers the printers must show (fallback tiers, holes)
 Expr    ::= Lit(Literal) | Var(Name) | This | Field { obj, field } | StaticField(field) | ArrayIndex { arr, idx } | ArrayLength(arr)

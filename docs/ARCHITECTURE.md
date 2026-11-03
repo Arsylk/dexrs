@@ -56,9 +56,12 @@ dexrs-testkit     (dev)    fixture discovery, env-gated real-APK tests, helpers
 
 Hard rules:
 
-- `dexrs-format` and `dexrs-insn` depend on nothing in the workspace and on no
-  external crate. `dexrs-insn` does not depend on `dexrs-format`: the
-  instruction set is defined over code units read little-endian from `&[u8]` (the input buffer has no 2-byte alignment guarantee, so no `&[u16]` is ever formed) and raw table indices.
+- `dexrs-insn` depends on nothing. It defines the instruction set over code
+  units read little-endian from `&[u8]` and over raw table indices. The input
+  buffer has no 2-byte alignment guarantee, so no `&[u16]` is ever formed.
+- `dexrs-format` depends only on `dexrs-insn`, for the one `CodeUnit` type
+  that try ranges, handler addresses, debug-info addresses and decoded
+  instructions share. Neither crate uses an external crate.
 - `dexrs-ir` depends only on `dexrs-model` types for symbols. It does not know
   how bytecode is lifted or how text is printed.
 - No crate reaches around the one below it. The decompiler never touches raw
@@ -81,11 +84,20 @@ pub struct ProtoIdx(pub u32);    pub struct FieldIdx(pub u32);
 pub struct MethodIdx(pub u32);   pub struct ClassDefIdx(pub u32);
 pub struct CallSiteIdx(pub u32); pub struct MethodHandleIdx(pub u32);
 pub struct Offset(pub u32);      // byte offset from the start of the DEX
-pub struct CodeUnit(pub u32);    // 16-bit unit offset inside a code item
+pub struct CodeUnit(pub u32);    // 16-bit unit offset inside a code item (dexrs-insn)
 ```
 
 Sentinel `NO_INDEX` is `0xFFFF_FFFF` and is exposed as `TypeIdx::NONE` etc.,
 never compared against a magic literal at call sites.
+
+These are per-file indices. The program-wide ids of `dexrs-model` (`StringId`,
+`TypeId`, `ProtoId`, `FieldId`, `MethodId`, `ClassId`) are different types
+with different names, and so are its records (`ClassDef`, `FieldSym`,
+`MethodSym`, `ProtoSym`). The format crate's records of the id tables and of
+`class_def` therefore keep the spec's `Item` suffix: `StringIdItem`,
+`TypeIdItem`, `ProtoIdItem`, `FieldIdItem`, `MethodIdItem`, `ClassDefItem`,
+`CallSiteIdItem`, `MethodHandleItem`. Apart from each crate's `Error` and
+`Result`, no two public types in the workspace share a name.
 
 ### Lifetimes and zero copy
 
@@ -171,7 +183,8 @@ src/format.rs     Format enum: 10x 12x 11n 11x 10t 20t 22x 21t 21s 21h 21c
                   decodes to something
 src/insn.rs       Insn (fixed size), Operand views, decode(code, at)
 src/payload.rs    packed-switch, sparse-switch, fill-array-data payloads
-src/iter.rs       InsnIter over a code item with offsets, skipping payloads
+src/iter.rs       insns(): linear sweep over a code item that yields payloads as
+                  pseudo-instructions; real_insns(): the same sweep without them
 src/flags.rs      CAN_THROW, CAN_CONTINUE, BRANCH, SWITCH, RETURN, INVOKE,
                   SETS_RESULT, SETS_REGISTER, SETS_WIDE, ...
 ```

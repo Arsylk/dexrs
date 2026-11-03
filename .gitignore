@@ -3,3 +3,4 @@
 /fixtures/build
 *.log
 .DS_Store
+/.orchestration

@@ -22,7 +22,11 @@
 - Names: `snake_case` functions that read DEX items are named after the item
   in the spec (`class_data_item` -> `class_data`, `encoded_catch_handler_list`
   -> `catch_handlers`). Types are named after the spec with the `_item` suffix
-  dropped (`CodeItem` -> `Code`, `DebugInfoItem` -> `DebugInfo`).
+  dropped (`CodeItem` -> `Code`, `DebugInfoItem` -> `DebugInfo`), except the
+  records of the id tables and `class_def_item`, which keep it
+  (`ClassDefItem`, `MethodIdItem`, ...) because `dexrs-model` owns the plain
+  names for program-wide ids. Apart from each crate's `Error` and `Result`,
+  no two public types in the workspace share a name.
 - Tests: a module's tests live in the same file; cross-module tests in
   `tests/`. Test names say what they check (`decode_35c_with_five_regs`,
   `truncated_header_is_error`).

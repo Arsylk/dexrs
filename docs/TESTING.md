@@ -37,6 +37,23 @@ Fixture sets:
 
 `dexrs-testkit` enumerates fixtures so every crate iterates the same set.
 
+Reference conventions, fixed by `scripts/build-fixtures.sh` and described in
+full in `fixtures/README.md`:
+
+- References of the `external-*` set are gzip-compressed (`gzip -n -9`, so
+  rebuilds are byte-identical): `<name>.dexdump.txt.gz` and
+  `<name>.baksmali/**/*.smali.gz`. Plain, they would be about 70 MB.
+  `dexrs-testkit` inflates them; every other reference is plain text.
+- The entries of `external-multidex.apk` are referenced as
+  `external-multidex.classes` and `external-multidex.classes2`.
+- `dexdump -d -f` prints no annotations. Annotation behaviour is checked
+  against the `baksmali` references.
+- `baksmali` 3.0.10 disassembles only the first section of
+  `external-container041.dex`. The `dexdump` reference covers every section.
+- Build-retention annotations and `VALUE_NULL` annotation elements exist
+  only in `smali-misc`, because d8 drops build-retention annotations and Java
+  cannot express a null annotation element.
+
 ## 3. Differential and round-trip tests
 
 - Decoder vs `dexdump -d`: opcode name, operands, and offsets per instruction.
