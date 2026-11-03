@@ -1,0 +1,213 @@
+# The intermediate representation
+
+One SSA IR carries a method from the lifter to the printers. Passes never
+change its shape; they add side tables keyed by the IR's ids. This document is
+the contract for `dexrs-ir` (definitions, verifier, printer) and `dexrs-lift`
+(bytecode to IR). Read `docs/ARCHITECTURE.md` §4.6 first.
+
+## 1. Shape
+
+```rust
+pub struct MethodIr {
+    pub method: MethodId,                  // global id from dexrs-model
+    pub entry: BlockId,
+    pub blocks: Vec<Block>,                // BlockId indexes this
+    pub insns: Vec<Insn>,                  // InsnId indexes this
+    pub values: Vec<Value>,                // ValueId indexes this
+    pub operands: Vec<ValueId>,            // pool; Operands(start, len) slices it
+    pub switch_tables: Vec<SwitchTable>,   // SwitchId indexes this
+    pub array_data: Vec<ArrayData>,        // ArrayDataId indexes this
+    pub params: Vec<ValueId>,              // incoming values in declaration order (this first)
+    pub meta: MethodMeta,                  // registers, ins, outs, code units, debug tables, try ranges
+}
+```
+
+Ids are `u32` newtypes: `BlockId`, `InsnId`, `ValueId`, `SwitchId`,
+`ArrayDataId`. There are no pointers and no `Rc`. Everything a pass needs to
+look up is an index into one of the vectors above or into a side table.
+
+```rust
+pub struct Block {
+    pub insns: Vec<InsnId>,        // in order; phis first, then Exception (if handler), then the rest
+    pub term: Terminator,
+    pub preds: Vec<Pred>,          // Pred { block: BlockId, edge: EdgeKind }
+    pub succs: Vec<Succ>,          // Succ { block: BlockId, edge: EdgeKind }, derived from term and catches
+    pub catches: Vec<Catch>,       // Catch { ty: Option<TypeId>, handler: BlockId }, in handler priority order; None = catch-all
+    pub start: CodeUnit,           // first code unit covered, for provenance and ordering
+}
+
+pub enum EdgeKind { Fallthrough, Jump, IfTrue, IfFalse, Switch(i32), SwitchDefault, Catch(Option<TypeId>) }
+
+pub enum Terminator {
+    Goto(BlockId),
+    If { cond: Cond, lhs: ValueId, rhs: Option<ValueId>, then_: BlockId, else_: BlockId }, // rhs None = compare with zero/null
+    Switch { key: ValueId, table: SwitchId, default: BlockId },
+    Return(Option<ValueId>),
+    Throw(ValueId),
+    Unreachable,                   // placeholder while building; never present in a verified method
+}
+
+pub struct Insn { pub op: Op, pub block: BlockId, pub at: CodeUnit }
+
+pub struct Value { pub def: Def, pub hint: TypeHint }
+pub enum Def { Insn(InsnId), Phi(InsnId), Param(u16), Exception(InsnId) }
+```
+
+### Operations
+
+Every operand is a `ValueId`. Literals are `Const` values. Registers do not
+exist after lifting. Dalvik's `move*`, `move-result*` and `nop` have no `Op`:
+moves rename, move-result folds into the producing invoke or
+filled-new-array, nops vanish.
+
+```
+Const        { dst, value: ConstValue }            // I32(i32) | I64(i64) | String(StringId) | Class(TypeId) | MethodHandle(..) | MethodType(ProtoId)
+Phi          { dst, args: Operands }               // one arg per predecessor, same order as block.preds
+Exception    { dst }                               // first non-phi insn of a handler block; the caught value
+Unary        { dst, op: UnOp, src }                // Neg/Not per kind, every conversion (I2L, I2F, ..., I2B, I2C, I2S)
+Binary       { dst, op: BinOp, kind: NumKind, lhs, rhs }   // Add Sub Mul Div Rem And Or Xor Shl Shr Ushr over Int Long Float Double
+Compare      { dst, op: CmpOp, lhs, rhs }          // CmplFloat CmpgFloat CmplDouble CmpgDouble CmpLong
+InstanceOf   { dst, obj, ty: TypeId }
+CheckCast    { dst, obj, ty: TypeId }              // defines a new value; the register is rebound to dst
+ArrayLength  { dst, array }
+NewInstance  { dst, ty: TypeId }
+NewArray     { dst, ty: TypeId, len }              // ty is the array type
+FilledNewArray { dst: Option<ValueId>, ty: TypeId, elems: Operands }
+FillArrayData { array, data: ArrayDataId }
+ArrayGet     { dst, kind: ElemKind, array, index }
+ArrayPut     { kind, array, index, value }
+InstanceGet  { dst, kind: ElemKind, obj, field: FieldId }
+InstancePut  { kind, obj, field: FieldId, value }
+StaticGet    { dst, kind, field: FieldId }
+StaticPut    { kind, field: FieldId, value }
+Invoke       { dst: Option<ValueId>, kind: InvokeKind, target: InvokeTarget, args: Operands }
+MonitorEnter { obj }
+MonitorExit  { obj }
+```
+
+`ElemKind` is the Dalvik access width: `Int | Wide | Object | Boolean | Byte
+| Char | Short`. `InvokeKind` is `Virtual | Super | Direct | Static |
+Interface | Polymorphic | Custom`; `InvokeTarget` is `Method(MethodId)`,
+`Polymorphic { method: MethodId, proto: ProtoId }` or `CallSite(CallSiteId)`.
+`dst` of an invoke is `Some` only when a `move-result*` consumed the result.
+
+### Wide values
+
+A `long` or `double` occupies a register pair in Dalvik and is one value here.
+The lifter keys SSA variables by the low register and records the width; a
+write to either register of a live pair kills the pair, and a wide read of a
+register whose current definition is not wide is an error of the input, not a
+panic.
+
+### Type hints
+
+The lifter records what the bytecode itself proves about each value in
+`TypeHint`, and nothing more. `dexrs-types` owns inference; it starts from
+these hints and never overwrites them.
+
+```
+Unknown                  // nothing known yet (should not survive lifting)
+Int32                    // one of int, float, boolean, byte, char, short; also null when used as a reference
+Wide                     // long or double
+Ref                      // some reference type
+Exact(TypeId)            // declared by a proto, field, new-instance, const-class, check-cast, instance-of result
+Prim(Prim)               // exact primitive proven by the instruction (array-length -> I, conversions, compares)
+Null                     // const 0 proven to flow into a reference use
+```
+
+## 2. Control flow and exceptions
+
+Blocks are split at every branch target, after every branch, return and
+throw, at every try-range boundary, at every handler entry and, inside a try
+range, **before every instruction that can throw**. The last rule is what
+makes exception edges precise: an exception edge from block `B` carries the
+register state at the **entry** of `B`, which is the state immediately before
+the throwing instruction because that instruction is first in its block.
+
+Concretely, when building SSA, reading a variable through an exception edge
+from predecessor `B` does not consult `B`'s own definitions; it recurses to
+`B`'s predecessors as if `B` defined nothing. Normal edges read `B`'s end
+state as usual.
+
+A handler block's first non-phi instruction is `Exception { dst }`. Its
+`TypeHint` is `Exact(catch type)` for a single catch type, `Ref` when the
+block is reached through catch edges with different types (type inference
+computes the join), and `Exact(java.lang.Throwable)` for catch-all only.
+
+Only reachable code is lifted. The lifter walks from the entry and from the
+handlers of every try range that covers reachable code; instructions never
+reached are not in the IR (the disassembler shows them; the decompiler has
+nothing to say about them). A try range covering no reachable instruction
+contributes no edges.
+
+`Block.catches` keeps the original handler order so that structuring can
+rebuild `catch` clause order; `Block.succs` lists catch successors after the
+terminator's successors.
+
+## 3. Construction
+
+`dexrs-lift` builds the IR in one forward pass with Braun, Buchwald, Hack,
+Leißa, Mallon and Zwinkau's on-the-fly SSA construction: `write_variable`,
+`read_variable` with incomplete phis for blocks whose predecessors are not yet
+all seen, `seal_block` once they are, and trivial-phi removal. After the pass,
+dead phis are pruned. No dominance frontiers are computed for construction.
+
+Dominators (`DomTree { idom, children, rpo, dfs numbers }`) use
+Cooper, Harvey and Kennedy's iterative algorithm over the full graph including
+exception edges, and are provided by `dexrs-ir` as a side table. Loop
+detection (back edges, natural loops with their headers, bodies and exits) is
+also a side table in `dexrs-ir`.
+
+Memory: one `MethodIr` is one arena. Vectors are sized from the code item on
+lifting (instruction count bounds `insns` and `values`, block splits bound
+`blocks`). Nothing per instruction is boxed.
+
+## 4. Invariants (checked by `ir::verify`)
+
+1. Every `ValueId` referenced by an instruction, phi, terminator or `params`
+   is defined exactly once, and `Value.def` points back at that definition.
+2. A use is dominated by its definition. For a phi, the argument for
+   predecessor `P` is dominated-at-the-end-of `P` for normal edges and
+   dominated-at-the-entry-of `P` for exception edges. Parameters dominate
+   everything.
+3. Phis come first in a block and have exactly `preds.len()` arguments in
+   predecessor order. `Exception` appears only in handler blocks, exactly
+   once, right after the phis, and handler blocks are entered only through
+   catch edges.
+4. `succs` is exactly what the terminator and `catches` imply, and `preds` is
+   its transpose. The entry block has no predecessors. Every block is
+   reachable from the entry. No `Unreachable` terminators remain.
+5. No `Move`, `MoveResult` or `Nop` exists. An `Invoke` with `dst: Some` is
+   the only producer of its value.
+6. Widths agree: a value hinted `Wide` is used only where Dalvik expects a
+   pair, and vice versa. Operands slices lie inside the pool.
+7. Every `at` is a code unit inside the method's code, and every block's
+   `start` is unique.
+
+`verify` is run by the lifter's tests on every method of every fixture and
+of the real applications, and by the driver in debug builds.
+
+## 5. Printing
+
+`ir::print(&MethodIr, &Symbols) -> String` renders the canonical textual form
+used by golden tests and debugging. It is deterministic and complete:
+
+```
+method Lcom/x/Y;->foo(I)I  regs=4 ins=2 outs=1 units=18
+B0 @0000:
+  v0 = param 0            ; this : Lcom/x/Y;
+  v1 = param 1            ; I
+  v2 = const i32 10       @0000
+  v3 = binary add.int v1, v2   @0002
+  if ge v3, v1 -> B2 else B1   @0004
+B1 @0006  preds: B0(iffalse):
+  ...
+B3 @0010  preds: B1(catch Ljava/lang/Exception;) B2(catch Ljava/lang/Exception;):
+  v9 = phi [B1: v4, B2: v6]
+  v10 = exception          ; Ljava/lang/Exception;
+  ...
+```
+
+Golden files live under `fixtures/ir/<fixture>/<class>/<method>.ir` for a
+curated subset of methods; the lifter's tests regenerate them with
+`UPDATE_GOLDEN=1` and otherwise diff.
