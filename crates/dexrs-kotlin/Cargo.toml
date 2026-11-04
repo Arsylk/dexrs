@@ -1,0 +1,19 @@
+[package]
+name = "dexrs-kotlin"
+description = "kotlin.Metadata decoder (hand-written protobuf) and, later, Kotlin recovery passes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+dexrs-format = { workspace = true }
+
+[dev-dependencies]
+dexrs-testkit = { workspace = true }
+dexrs-container = { workspace = true }
+
+[lints]
+workspace = true

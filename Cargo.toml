@@ -5,6 +5,11 @@ members = [
     "crates/dexrs-insn",
     "crates/dexrs-container",
     "crates/dexrs-testkit",
+    "crates/dexrs-model",
+    "crates/dexrs-ir",
+    "crates/dexrs-lift",
+    "crates/dexrs-smali",
+    "crates/dexrs-kotlin",
     "crates/dexrs",
 ]
 
@@ -27,6 +32,11 @@ dexrs-format = { path = "crates/dexrs-format" }
 dexrs-insn = { path = "crates/dexrs-insn" }
 dexrs-container = { path = "crates/dexrs-container" }
 dexrs-testkit = { path = "crates/dexrs-testkit" }
+dexrs-model = { path = "crates/dexrs-model" }
+dexrs-ir = { path = "crates/dexrs-ir" }
+dexrs-lift = { path = "crates/dexrs-lift" }
+dexrs-smali = { path = "crates/dexrs-smali" }
+dexrs-kotlin = { path = "crates/dexrs-kotlin" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

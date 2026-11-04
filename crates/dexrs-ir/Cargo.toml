@@ -1,0 +1,19 @@
+[package]
+name = "dexrs-ir"
+description = "SSA intermediate representation: definitions, builders, dominators, loops, verifier, printer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+dexrs-model = { workspace = true }
+dexrs-insn = { workspace = true }
+
+[dev-dependencies]
+dexrs-testkit = { workspace = true }
+
+[lints]
+workspace = true

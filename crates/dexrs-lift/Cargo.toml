@@ -1,0 +1,22 @@
+[package]
+name = "dexrs-lift"
+description = "Bytecode to SSA: block splitting, exception edges, on-the-fly SSA construction"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+dexrs-ir = { workspace = true }
+dexrs-model = { workspace = true }
+dexrs-format = { workspace = true }
+dexrs-insn = { workspace = true }
+
+[dev-dependencies]
+dexrs-testkit = { workspace = true }
+dexrs-container = { workspace = true }
+
+[lints]
+workspace = true
