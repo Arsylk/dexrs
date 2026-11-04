@@ -1,0 +1,977 @@
+Processing 'fixtures/dex/java-generics.dex'...
+Opened 'fixtures/dex/java-generics.dex', DEX version '038'
+DEX file header:
+magic               : 'dex\n038\0'
+checksum            : e7dbc806
+signature           : 9941...71ed
+file_size           : 9812
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 216
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 43
+type_ids_off        : 976 (0x0003d0)
+proto_ids_size      : 35
+proto_ids_off       : 1148 (0x00047c)
+field_ids_size      : 14
+field_ids_off       : 1568 (0x000620)
+method_ids_size     : 58
+method_ids_off      : 1680 (0x000690)
+class_defs_size     : 9
+class_defs_off      : 2144 (0x000860)
+data_size           : 7380
+data_off            : 2432 (0x000980)
+
+Class #0            -
+  Class descriptor  : 'Lcom/android/tools/r8/annotations/LambdaMethod;'
+  Access flags      : 0x3601 (PUBLIC INTERFACE ABSTRACT SYNTHETIC ANNOTATION)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/annotation/Annotation;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lcom/android/tools/r8/annotations/LambdaMethod;)
+      name          : 'holder'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #1              : (in Lcom/android/tools/r8/annotations/LambdaMethod;)
+      name          : 'method'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #2              : (in Lcom/android/tools/r8/annotations/LambdaMethod;)
+      name          : 'proto'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+  source_file_idx   : 31 (D8$$SyntheticClass)
+
+Class #1            -
+  Class descriptor  : 'Lfx/java/generics/Generics$0;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/util/function/Function;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/generics/Generics$0;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0009a8:                                        |[0009a8] fx.java.generics.Generics$0.<init>:()V
+0009b8: 7010 2300 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0023
+0009be: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/generics/Generics$0;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/generics/Generics$0;)
+      name          : 'apply'
+      type          : '(Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 11 16-bit code units
+000980:                                        |[000980] fx.java.generics.Generics$0.apply:(Ljava/lang/Object;)Ljava/lang/Object;
+000990: 1f01 1700                              |0000: check-cast v1, Ljava/lang/String; // type@0017
+000994: 6e10 2400 0100                         |0002: invoke-virtual {v1}, Ljava/lang/String;.length:()I // method@0024
+00099a: 0a01                                   |0005: move-result v1
+00099c: 7110 2100 0100                         |0006: invoke-static {v1}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@0021
+0009a2: 0c01                                   |0009: move-result-object v1
+0009a4: 1101                                   |000a: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x000b reg=0 this Lfx/java/generics/Generics$0;
+        0x0000 - 0x000b reg=1 (null) Ljava/lang/Object;
+
+  source_file_idx   : 31 (D8$$SyntheticClass)
+
+Class #2            -
+  Class descriptor  : 'Lfx/java/generics/Generics$Box$Ref;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/generics/Generics$Box$Ref;)
+      name          : 'this$0'
+      type          : 'Lfx/java/generics/Generics$Box;'
+      access        : 0x1010 (FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lfx/java/generics/Generics$Box$Ref;)
+      name          : '<init>'
+      type          : '(Lfx/java/generics/Generics$Box;)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+0009e0:                                        |[0009e0] fx.java.generics.Generics$Box$Ref.<init>:(Lfx/java/generics/Generics$Box;)V
+0009f0: 5b01 0000                              |0000: iput-object v1, v0, Lfx/java/generics/Generics$Box$Ref;.this$0:Lfx/java/generics/Generics$Box; // field@0000
+0009f4: 7010 2300 0000                         |0002: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0023
+0009fa: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=33
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lfx/java/generics/Generics$Box$Ref; Lfx/java/generics/Generics$Box<TT;>.Ref;
+        0x0000 - 0x0006 reg=1 this$0 Lfx/java/generics/Generics$Box;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/generics/Generics$Box$Ref;)
+      name          : 'deref'
+      type          : '()Ljava/lang/Object;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 7 16-bit code units
+0009c0:                                        |[0009c0] fx.java.generics.Generics$Box$Ref.deref:()Ljava/lang/Object;
+0009d0: 5410 0000                              |0000: iget-object v0, v1, Lfx/java/generics/Generics$Box$Ref;.this$0:Lfx/java/generics/Generics$Box; // field@0000
+0009d4: 7110 0700 0000                         |0002: invoke-static {v0}, Lfx/java/generics/Generics$Box;.-$$Nest$fgetvalue:(Lfx/java/generics/Generics$Box;)Ljava/lang/Object; // method@0007
+0009da: 0c00                                   |0005: move-result-object v0
+0009dc: 1100                                   |0006: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=35
+      locals        :
+        0x0000 - 0x0007 reg=1 this Lfx/java/generics/Generics$Box$Ref; Lfx/java/generics/Generics$Box<TT;>.Ref;
+
+  source_file_idx   : 33 (Generics.java)
+
+Class #3            -
+  Class descriptor  : 'Lfx/java/generics/Generics$Box;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/generics/Generics$Box;)
+      name          : 'value'
+      type          : 'Ljava/lang/Object;'
+      access        : 0x0002 (PRIVATE)
+  Direct methods    -
+    #0              : (in Lfx/java/generics/Generics$Box;)
+      name          : '-$$Nest$fgetvalue'
+      type          : '(Lfx/java/generics/Generics$Box;)Ljava/lang/Object;'
+      access        : 0x1048 (STATIC BRIDGE SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+000a24:                                        |[000a24] fx.java.generics.Generics$Box.-$$Nest$fgetvalue:(Lfx/java/generics/Generics$Box;)Ljava/lang/Object;
+000a34: 5400 0100                              |0000: iget-object v0, v0, Lfx/java/generics/Generics$Box;.value:Ljava/lang/Object; // field@0001
+000a38: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/java/generics/Generics$Box;)
+      name          : '<init>'
+      type          : '(Ljava/lang/Object;)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+000a54:                                        |[000a54] fx.java.generics.Generics$Box.<init>:(Ljava/lang/Object;)V
+000a64: 7010 2300 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0023
+000a6a: 5b01 0100                              |0003: iput-object v1, v0, Lfx/java/generics/Generics$Box;.value:Ljava/lang/Object; // field@0001
+000a6e: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=16
+        0x0003 line=17
+        0x0005 line=18
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lfx/java/generics/Generics$Box; Lfx/java/generics/Generics$Box<TT;>;
+        0x0000 - 0x0006 reg=1 value Ljava/lang/Object; TT;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/generics/Generics$Box;)
+      name          : 'get'
+      type          : '()Ljava/lang/Object;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+000a3c:                                        |[000a3c] fx.java.generics.Generics$Box.get:()Ljava/lang/Object;
+000a4c: 5410 0100                              |0000: iget-object v0, v1, Lfx/java/generics/Generics$Box;.value:Ljava/lang/Object; // field@0001
+000a50: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=21
+      locals        :
+        0x0000 - 0x0003 reg=1 this Lfx/java/generics/Generics$Box; Lfx/java/generics/Generics$Box<TT;>;
+
+    #1              : (in Lfx/java/generics/Generics$Box;)
+      name          : 'map'
+      type          : '(Ljava/util/function/Function;)Lfx/java/generics/Generics$Box;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 4
+      ins           : 2
+      outs          : 2
+      insns size    : 12 16-bit code units
+0009fc:                                        |[0009fc] fx.java.generics.Generics$Box.map:(Ljava/util/function/Function;)Lfx/java/generics/Generics$Box;
+000a0c: 2200 0b00                              |0000: new-instance v0, Lfx/java/generics/Generics$Box; // type@000b
+000a10: 5421 0100                              |0002: iget-object v1, v2, Lfx/java/generics/Generics$Box;.value:Ljava/lang/Object; // field@0001
+000a14: 7220 3900 1300                         |0004: invoke-interface {v3, v1}, Ljava/util/function/Function;.apply:(Ljava/lang/Object;)Ljava/lang/Object; // method@0039
+000a1a: 0c01                                   |0007: move-result-object v1
+000a1c: 7020 0800 1000                         |0008: invoke-direct {v0, v1}, Lfx/java/generics/Generics$Box;.<init>:(Ljava/lang/Object;)V // method@0008
+000a22: 1100                                   |000b: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=29
+      locals        :
+        0x0000 - 0x000c reg=2 this Lfx/java/generics/Generics$Box; Lfx/java/generics/Generics$Box<TT;>;
+        0x0000 - 0x000c reg=3 f Ljava/util/function/Function; Ljava/util/function/Function<-TT;+TR;>;
+
+    #2              : (in Lfx/java/generics/Generics$Box;)
+      name          : 'set'
+      type          : '(Ljava/lang/Object;)V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 0
+      insns size    : 3 16-bit code units
+000a70:                                        |[000a70] fx.java.generics.Generics$Box.set:(Ljava/lang/Object;)V
+000a80: 5b01 0100                              |0000: iput-object v1, v0, Lfx/java/generics/Generics$Box;.value:Ljava/lang/Object; // field@0001
+000a84: 0e00                                   |0002: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=25
+        0x0002 line=26
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/java/generics/Generics$Box; Lfx/java/generics/Generics$Box<TT;>;
+        0x0000 - 0x0003 reg=1 value Ljava/lang/Object; TT;
+
+  source_file_idx   : 33 (Generics.java)
+
+Class #4            -
+  Class descriptor  : 'Lfx/java/generics/Generics$Node;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/generics/Generics$Node;)
+      name          : 'next'
+      type          : 'Lfx/java/generics/Generics$Node;'
+      access        : 0x0001 (PUBLIC)
+  Direct methods    -
+    #0              : (in Lfx/java/generics/Generics$Node;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000aa0:                                        |[000aa0] fx.java.generics.Generics$Node.<init>:()V
+000ab0: 7010 2300 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0023
+000ab6: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=56
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/generics/Generics$Node; Lfx/java/generics/Generics$Node<TT;>;
+
+  Virtual methods   -
+  source_file_idx   : 33 (Generics.java)
+
+Class #5            -
+  Class descriptor  : 'Lfx/java/generics/Generics$Leaf;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Lfx/java/generics/Generics$Node;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/generics/Generics$Leaf;)
+      name          : 'weight'
+      type          : 'I'
+      access        : 0x0001 (PUBLIC)
+  Direct methods    -
+    #0              : (in Lfx/java/generics/Generics$Leaf;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000a88:                                        |[000a88] fx.java.generics.Generics$Leaf.<init>:()V
+000a98: 7010 0d00 0000                         |0000: invoke-direct {v0}, Lfx/java/generics/Generics$Node;.<init>:()V // method@000d
+000a9e: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=60
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/generics/Generics$Leaf;
+
+  Virtual methods   -
+  source_file_idx   : 33 (Generics.java)
+
+Class #6            -
+  Class descriptor  : 'Lfx/java/generics/Generics$Pair;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Lfx/java/generics/Generics$Box;'
+  Interfaces        -
+    #0              : 'Ljava/lang/Comparable;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/generics/Generics$Pair;)
+      name          : 'second'
+      type          : 'Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+  Direct methods    -
+    #0              : (in Lfx/java/generics/Generics$Pair;)
+      name          : '<init>'
+      type          : '(Ljava/lang/Comparable;Ljava/lang/Object;)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 2
+      insns size    : 6 16-bit code units
+000b0c:                                        |[000b0c] fx.java.generics.Generics$Pair.<init>:(Ljava/lang/Comparable;Ljava/lang/Object;)V
+000b1c: 7020 0800 1000                         |0000: invoke-direct {v0, v1}, Lfx/java/generics/Generics$Box;.<init>:(Ljava/lang/Object;)V // method@0008
+000b22: 5b02 0500                              |0003: iput-object v2, v0, Lfx/java/generics/Generics$Pair;.second:Ljava/lang/Object; // field@0005
+000b26: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=45
+        0x0003 line=46
+        0x0005 line=47
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lfx/java/generics/Generics$Pair; Lfx/java/generics/Generics$Pair<TA;TB;>;
+        0x0000 - 0x0006 reg=1 first Ljava/lang/Comparable; TA;
+        0x0000 - 0x0006 reg=2 second Ljava/lang/Object; TB;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/generics/Generics$Pair;)
+      name          : 'compareTo'
+      type          : '(Lfx/java/generics/Generics$Pair;)I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 4
+      ins           : 2
+      outs          : 2
+      insns size    : 17 16-bit code units
+000ab8:                                        |[000ab8] fx.java.generics.Generics$Pair.compareTo:(Lfx/java/generics/Generics$Pair;)I
+000ac8: 6e10 1100 0200                         |0000: invoke-virtual {v2}, Lfx/java/generics/Generics$Pair;.get:()Ljava/lang/Object; // method@0011
+000ace: 0c00                                   |0003: move-result-object v0
+000ad0: 1f00 1100                              |0004: check-cast v0, Ljava/lang/Comparable; // type@0011
+000ad4: 6e10 1100 0300                         |0006: invoke-virtual {v3}, Lfx/java/generics/Generics$Pair;.get:()Ljava/lang/Object; // method@0011
+000ada: 0c01                                   |0009: move-result-object v1
+000adc: 1f01 1100                              |000a: check-cast v1, Ljava/lang/Comparable; // type@0011
+000ae0: 7220 2000 1000                         |000c: invoke-interface {v0, v1}, Ljava/lang/Comparable;.compareTo:(Ljava/lang/Object;)I // method@0020
+000ae6: 0a00                                   |000f: move-result v0
+000ae8: 0f00                                   |0010: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=51
+      locals        :
+        0x0000 - 0x0011 reg=2 this Lfx/java/generics/Generics$Pair; Lfx/java/generics/Generics$Pair<TA;TB;>;
+        0x0000 - 0x0011 reg=3 o Lfx/java/generics/Generics$Pair; Lfx/java/generics/Generics$Pair<TA;TB;>;
+
+    #1              : (in Lfx/java/generics/Generics$Pair;)
+      name          : 'compareTo'
+      type          : '(Ljava/lang/Object;)I'
+      access        : 0x1041 (PUBLIC BRIDGE SYNTHETIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 7 16-bit code units
+000aec:                                        |[000aec] fx.java.generics.Generics$Pair.compareTo:(Ljava/lang/Object;)I
+000afc: 1f01 0e00                              |0000: check-cast v1, Lfx/java/generics/Generics$Pair; // type@000e
+000b00: 6e20 0f00 1000                         |0002: invoke-virtual {v0, v1}, Lfx/java/generics/Generics$Pair;.compareTo:(Lfx/java/generics/Generics$Pair;)I // method@000f
+000b06: 0a01                                   |0005: move-result v1
+000b08: 0f01                                   |0006: return v1
+      catches       : (none)
+      positions     :
+        0x0000 line=41
+      locals        :
+        0x0000 - 0x0007 reg=0 this Lfx/java/generics/Generics$Pair; Lfx/java/generics/Generics$Pair<TA;TB;>;
+        0x0000 - 0x0007 reg=1 (null) Ljava/lang/Object;
+
+  source_file_idx   : 33 (Generics.java)
+
+Class #7            -
+  Class descriptor  : 'Lfx/java/generics/Generics$Visitor;'
+  Access flags      : 0x0601 (PUBLIC INTERFACE ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lfx/java/generics/Generics$Visitor;)
+      name          : 'visit'
+      type          : '(Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #1              : (in Lfx/java/generics/Generics$Visitor;)
+      name          : 'visitAll'
+      type          : '(Ljava/util/List;)Ljava/util/List;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 6
+      ins           : 2
+      outs          : 2
+      insns size    : 28 16-bit code units
+000b28:                                        |[000b28] fx.java.generics.Generics$Visitor.visitAll:(Ljava/util/List;)Ljava/util/List;
+000b38: 2200 1e00                              |0000: new-instance v0, Ljava/util/ArrayList; // type@001e
+000b3c: 7010 2c00 0000                         |0002: invoke-direct {v0}, Ljava/util/ArrayList;.<init>:()V // method@002c
+000b42: 7210 3300 0500                         |0005: invoke-interface {v5}, Ljava/util/List;.iterator:()Ljava/util/Iterator; // method@0033
+000b48: 0c01                                   |0008: move-result-object v1
+000b4a: 7210 2e00 0100                         |0009: invoke-interface {v1}, Ljava/util/Iterator;.hasNext:()Z // method@002e
+000b50: 0a02                                   |000c: move-result v2
+000b52: 3802 0e00                              |000d: if-eqz v2, 001b // +000e
+000b56: 7210 2f00 0100                         |000f: invoke-interface {v1}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@002f
+000b5c: 0c02                                   |0012: move-result-object v2
+000b5e: 7220 1200 2400                         |0013: invoke-interface {v4, v2}, Lfx/java/generics/Generics$Visitor;.visit:(Ljava/lang/Object;)Ljava/lang/Object; // method@0012
+000b64: 0c03                                   |0016: move-result-object v3
+000b66: 7220 3000 3000                         |0017: invoke-interface {v0, v3}, Ljava/util/List;.add:(Ljava/lang/Object;)Z // method@0030
+000b6c: 28ef                                   |001a: goto 0009 // -0011
+000b6e: 1100                                   |001b: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=69
+        0x0005 line=70
+        0x0013 line=71
+        0x001a line=72
+        0x001b line=73
+      locals        :
+        0x0013 - 0x001a reg=2 x Ljava/lang/Object;
+        0x0005 - 0x001c reg=0 out Ljava/util/List; Ljava/util/List<TR;>;
+        0x0000 - 0x001c reg=4 this Lfx/java/generics/Generics$Visitor; Lfx/java/generics/Generics$Visitor<TR;>;
+        0x0000 - 0x001c reg=5 xs Ljava/util/List; Ljava/util/List<*>;
+
+  source_file_idx   : 33 (Generics.java)
+
+Class #8            -
+  Class descriptor  : 'Lfx/java/generics/Generics;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/generics/Generics;)
+      name          : 'boxes'
+      type          : '[Lfx/java/generics/Generics$Box;'
+      access        : 0x0001 (PUBLIC)
+    #1              : (in Lfx/java/generics/Generics;)
+      name          : 'lower'
+      type          : 'Lfx/java/generics/Generics$Box;'
+      access        : 0x0001 (PUBLIC)
+    #2              : (in Lfx/java/generics/Generics;)
+      name          : 'names'
+      type          : 'Ljava/util/List;'
+      access        : 0x0001 (PUBLIC)
+    #3              : (in Lfx/java/generics/Generics;)
+      name          : 'nested'
+      type          : 'Ljava/util/Map;'
+      access        : 0x0001 (PUBLIC)
+    #4              : (in Lfx/java/generics/Generics;)
+      name          : 'table'
+      type          : 'Ljava/util/Map;'
+      access        : 0x0001 (PUBLIC)
+    #5              : (in Lfx/java/generics/Generics;)
+      name          : 'upper'
+      type          : 'Lfx/java/generics/Generics$Box;'
+      access        : 0x0001 (PUBLIC)
+  Direct methods    -
+    #0              : (in Lfx/java/generics/Generics;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 18 16-bit code units
+000edc:                                        |[000edc] fx.java.generics.Generics.<init>:()V
+000eec: 7010 2300 0100                         |0000: invoke-direct {v1}, Ljava/lang/Object;.<init>:()V // method@0023
+000ef2: 2200 1e00                              |0003: new-instance v0, Ljava/util/ArrayList; // type@001e
+000ef6: 7010 2c00 0000                         |0005: invoke-direct {v0}, Ljava/util/ArrayList;.<init>:()V // method@002c
+000efc: 5b10 0800                              |0008: iput-object v0, v1, Lfx/java/generics/Generics;.names:Ljava/util/List; // field@0008
+000f00: 2200 1f00                              |000a: new-instance v0, Ljava/util/HashMap; // type@001f
+000f04: 7010 2d00 0000                         |000c: invoke-direct {v0}, Ljava/util/HashMap;.<init>:()V // method@002d
+000f0a: 5b10 0a00                              |000f: iput-object v0, v1, Lfx/java/generics/Generics;.table:Ljava/util/Map; // field@000a
+000f0e: 0e00                                   |0011: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=10
+        0x0003 line=78
+        0x000a line=79
+      locals        :
+        0x0000 - 0x0012 reg=1 this Lfx/java/generics/Generics;
+
+    #1              : (in Lfx/java/generics/Generics;)
+      name          : 'clamp'
+      type          : '(Ljava/lang/Number;Ljava/lang/Number;Ljava/lang/Number;)Ljava/lang/Number;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 3
+      outs          : 2
+      insns size    : 21 16-bit code units
+000c44:                                        |[000c44] fx.java.generics.Generics.clamp:(Ljava/lang/Number;Ljava/lang/Number;Ljava/lang/Number;)Ljava/lang/Number;
+000c54: 0710                                   |0000: move-object v0, v1
+000c56: 1f00 1100                              |0001: check-cast v0, Ljava/lang/Comparable; // type@0011
+000c5a: 7220 2000 2000                         |0003: invoke-interface {v0, v2}, Ljava/lang/Comparable;.compareTo:(Ljava/lang/Object;)I // method@0020
+000c60: 0a00                                   |0006: move-result v0
+000c62: 3b00 0300                              |0007: if-gez v0, 000a // +0003
+000c66: 1102                                   |0009: return-object v2
+000c68: 0710                                   |000a: move-object v0, v1
+000c6a: 1f00 1100                              |000b: check-cast v0, Ljava/lang/Comparable; // type@0011
+000c6e: 7220 2000 3000                         |000d: invoke-interface {v0, v3}, Ljava/lang/Comparable;.compareTo:(Ljava/lang/Object;)I // method@0020
+000c74: 0a00                                   |0010: move-result v0
+000c76: 3d00 0300                              |0011: if-lez v0, 0014 // +0003
+000c7a: 1103                                   |0013: return-object v3
+000c7c: 1101                                   |0014: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=130
+        0x0009 line=131
+        0x000a line=133
+        0x0013 line=134
+        0x0014 line=136
+      locals        :
+        0x0000 - 0x0015 reg=1 v Ljava/lang/Number; TT;
+        0x0000 - 0x0015 reg=2 lo Ljava/lang/Number; TT;
+        0x0000 - 0x0015 reg=3 hi Ljava/lang/Number; TT;
+
+    #2              : (in Lfx/java/generics/Generics;)
+      name          : 'fill'
+      type          : '(Ljava/util/List;I)V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 2
+      outs          : 2
+      insns size    : 14 16-bit code units
+000f10:                                        |[000f10] fx.java.generics.Generics.fill:(Ljava/util/List;I)V
+000f20: 1200                                   |0000: const/4 v0, #int 0 // #0
+000f22: 3530 0c00                              |0001: if-ge v0, v3, 000d // +000c
+000f26: 7110 2100 0000                         |0003: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@0021
+000f2c: 0c01                                   |0006: move-result-object v1
+000f2e: 7220 3000 1200                         |0007: invoke-interface {v2, v1}, Ljava/util/List;.add:(Ljava/lang/Object;)Z // method@0030
+000f34: d800 0001                              |000a: add-int/lit8 v0, v0, #int 1 // #01
+000f38: 28f5                                   |000c: goto 0001 // -000b
+000f3a: 0e00                                   |000d: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=107
+        0x0003 line=108
+        0x000a line=107
+        0x000d line=110
+      locals        :
+        0x0001 - 0x000d reg=0 i I
+        0x0000 - 0x000e reg=2 xs Ljava/util/List; Ljava/util/List<-Ljava/lang/Integer;>;
+        0x0000 - 0x000e reg=3 n I
+
+    #3              : (in Lfx/java/generics/Generics;)
+      name          : 'index'
+      type          : '(Ljava/util/List;)Ljava/util/Map;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 5
+      ins           : 1
+      outs          : 3
+      insns size    : 37 16-bit code units
+000e80:                                        |[000e80] fx.java.generics.Generics.index:(Ljava/util/List;)Ljava/util/Map;
+000e90: 2200 1f00                              |0000: new-instance v0, Ljava/util/HashMap; // type@001f
+000e94: 7010 2d00 0000                         |0002: invoke-direct {v0}, Ljava/util/HashMap;.<init>:()V // method@002d
+000e9a: 7210 3300 0400                         |0005: invoke-interface {v4}, Ljava/util/List;.iterator:()Ljava/util/Iterator; // method@0033
+000ea0: 0c01                                   |0008: move-result-object v1
+000ea2: 7210 2e00 0100                         |0009: invoke-interface {v1}, Ljava/util/Iterator;.hasNext:()Z // method@002e
+000ea8: 0a02                                   |000c: move-result v2
+000eaa: 3802 1700                              |000d: if-eqz v2, 0024 // +0017
+000eae: 7210 2f00 0100                         |000f: invoke-interface {v1}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@002f
+000eb4: 0c02                                   |0012: move-result-object v2
+000eb6: 1f02 2100                              |0013: check-cast v2, Ljava/util/List; // type@0021
+000eba: 7210 3200 0200                         |0015: invoke-interface {v2}, Ljava/util/List;.isEmpty:()Z // method@0032
+000ec0: 0a03                                   |0018: move-result v3
+000ec2: 3903 0a00                              |0019: if-nez v3, 0023 // +000a
+000ec6: 1203                                   |001b: const/4 v3, #int 0 // #0
+000ec8: 7220 3100 3200                         |001c: invoke-interface {v2, v3}, Ljava/util/List;.get:(I)Ljava/lang/Object; // method@0031
+000ece: 0c03                                   |001f: move-result-object v3
+000ed0: 7230 3600 3002                         |0020: invoke-interface {v0, v3, v2}, Ljava/util/Map;.put:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object; // method@0036
+000ed6: 28e6                                   |0023: goto 0009 // -001a
+000ed8: 1100                                   |0024: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=119
+        0x0005 line=120
+        0x0015 line=121
+        0x001b line=122
+        0x0023 line=124
+        0x0024 line=125
+      locals        :
+        0x0015 - 0x0023 reg=2 v Ljava/util/List; TV;
+        0x0005 - 0x0025 reg=0 m Ljava/util/Map; Ljava/util/Map<TK;TV;>;
+        0x0000 - 0x0025 reg=4 lists Ljava/util/List; Ljava/util/List<TV;>;
+
+    #4              : (in Lfx/java/generics/Generics;)
+      name          : 'listOf'
+      type          : '([Ljava/lang/Object;)Ljava/util/List;'
+      access        : 0x0089 (PUBLIC STATIC VARARGS)
+      code          -
+      registers     : 5
+      ins           : 1
+      outs          : 2
+      insns size    : 18 16-bit code units
+000e4c:                                        |[000e4c] fx.java.generics.Generics.listOf:([Ljava/lang/Object;)Ljava/util/List;
+000e5c: 2200 1e00                              |0000: new-instance v0, Ljava/util/ArrayList; // type@001e
+000e60: 7010 2c00 0000                         |0002: invoke-direct {v0}, Ljava/util/ArrayList;.<init>:()V // method@002c
+000e66: 2141                                   |0005: array-length v1, v4
+000e68: 1202                                   |0006: const/4 v2, #int 0 // #0
+000e6a: 3512 0a00                              |0007: if-ge v2, v1, 0011 // +000a
+000e6e: 4603 0402                              |0009: aget-object v3, v4, v2
+000e72: 7220 3000 3000                         |000b: invoke-interface {v0, v3}, Ljava/util/List;.add:(Ljava/lang/Object;)Z // method@0030
+000e78: d802 0201                              |000e: add-int/lit8 v2, v2, #int 1 // #01
+000e7c: 28f7                                   |0010: goto 0007 // -0009
+000e7e: 1100                                   |0011: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=159
+        0x0005 line=160
+        0x000b line=161
+        0x000e line=160
+        0x0011 line=163
+      locals        :
+        0x000b - 0x000e reg=3 x Ljava/lang/Object; TT;
+        0x0005 - 0x0012 reg=0 out Ljava/util/List; Ljava/util/List<TT;>;
+        0x0000 - 0x0012 reg=4 xs [Ljava/lang/Object; [TT;
+
+    #5              : (in Lfx/java/generics/Generics;)
+      name          : 'max'
+      type          : '(Ljava/util/List;)Ljava/lang/Comparable;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 5
+      ins           : 1
+      outs          : 2
+      insns size    : 32 16-bit code units
+000bf4:                                        |[000bf4] fx.java.generics.Generics.max:(Ljava/util/List;)Ljava/lang/Comparable;
+000c04: 1200                                   |0000: const/4 v0, #int 0 // #0
+000c06: 7220 3100 0400                         |0001: invoke-interface {v4, v0}, Ljava/util/List;.get:(I)Ljava/lang/Object; // method@0031
+000c0c: 0c00                                   |0004: move-result-object v0
+000c0e: 1f00 1100                              |0005: check-cast v0, Ljava/lang/Comparable; // type@0011
+000c12: 7210 3300 0400                         |0007: invoke-interface {v4}, Ljava/util/List;.iterator:()Ljava/util/Iterator; // method@0033
+000c18: 0c01                                   |000a: move-result-object v1
+000c1a: 7210 2e00 0100                         |000b: invoke-interface {v1}, Ljava/util/Iterator;.hasNext:()Z // method@002e
+000c20: 0a02                                   |000e: move-result v2
+000c22: 3802 1000                              |000f: if-eqz v2, 001f // +0010
+000c26: 7210 2f00 0100                         |0011: invoke-interface {v1}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@002f
+000c2c: 0c02                                   |0014: move-result-object v2
+000c2e: 1f02 1100                              |0015: check-cast v2, Ljava/lang/Comparable; // type@0011
+000c32: 7220 2000 0200                         |0017: invoke-interface {v2, v0}, Ljava/lang/Comparable;.compareTo:(Ljava/lang/Object;)I // method@0020
+000c38: 0a03                                   |001a: move-result v3
+000c3a: 3d03 0300                              |001b: if-lez v3, 001e // +0003
+000c3e: 0720                                   |001d: move-object v0, v2
+000c40: 28ed                                   |001e: goto 000b // -0013
+000c42: 1100                                   |001f: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=87
+        0x0007 line=88
+        0x0017 line=89
+        0x001d line=90
+        0x001e line=92
+        0x001f line=93
+      locals        :
+        0x0017 - 0x001e reg=2 x Ljava/lang/Comparable; TT;
+        0x0007 - 0x0020 reg=0 best Ljava/lang/Comparable; TT;
+        0x0000 - 0x0020 reg=4 xs Ljava/util/List; Ljava/util/List<TT;>;
+
+    #6              : (in Lfx/java/generics/Generics;)
+      name          : 'rawSize'
+      type          : '(Ljava/util/List;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 10 16-bit code units
+000bb4:                                        |[000bb4] fx.java.generics.Generics.rawSize:(Ljava/util/List;)I
+000bc4: 1a00 d500                              |0000: const-string v0, "x" // string@00d5
+000bc8: 7220 3000 0100                         |0002: invoke-interface {v1, v0}, Ljava/util/List;.add:(Ljava/lang/Object;)Z // method@0030
+000bce: 7210 3400 0100                         |0005: invoke-interface {v1}, Ljava/util/List;.size:()I // method@0034
+000bd4: 0a00                                   |0008: move-result v0
+000bd6: 0f00                                   |0009: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=152
+        0x0005 line=153
+      locals        :
+        0x0000 - 0x000a reg=1 raw Ljava/util/List;
+
+    #7              : (in Lfx/java/generics/Generics;)
+      name          : 'size'
+      type          : '(Ljava/util/List;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+000bd8:                                        |[000bd8] fx.java.generics.Generics.size:(Ljava/util/List;)I
+000be8: 7210 3400 0100                         |0000: invoke-interface {v1}, Ljava/util/List;.size:()I // method@0034
+000bee: 0a00                                   |0003: move-result v0
+000bf0: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=114
+      locals        :
+        0x0000 - 0x0005 reg=1 xs Ljava/util/List; Ljava/util/List<*>;
+
+    #8              : (in Lfx/java/generics/Generics;)
+      name          : 'sum'
+      type          : '(Ljava/util/List;)D'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 7
+      ins           : 1
+      outs          : 1
+      insns size    : 25 16-bit code units
+000b70:                                        |[000b70] fx.java.generics.Generics.sum:(Ljava/util/List;)D
+000b80: 1600 0000                              |0000: const-wide/16 v0, #int 0 // #0
+000b84: 7210 3300 0600                         |0002: invoke-interface {v6}, Ljava/util/List;.iterator:()Ljava/util/Iterator; // method@0033
+000b8a: 0c02                                   |0005: move-result-object v2
+000b8c: 7210 2e00 0200                         |0006: invoke-interface {v2}, Ljava/util/Iterator;.hasNext:()Z // method@002e
+000b92: 0a03                                   |0009: move-result v3
+000b94: 3803 0e00                              |000a: if-eqz v3, 0018 // +000e
+000b98: 7210 2f00 0200                         |000c: invoke-interface {v2}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@002f
+000b9e: 0c03                                   |000f: move-result-object v3
+000ba0: 1f03 1400                              |0010: check-cast v3, Ljava/lang/Number; // type@0014
+000ba4: 6e10 2200 0300                         |0012: invoke-virtual {v3}, Ljava/lang/Number;.doubleValue:()D // method@0022
+000baa: 0b04                                   |0015: move-result-wide v4
+000bac: cb40                                   |0016: add-double/2addr v0, v4
+000bae: 28ef                                   |0017: goto 0006 // -0011
+000bb0: 1000                                   |0018: return-wide v0
+      catches       : (none)
+      positions     :
+        0x0000 line=98
+        0x0002 line=99
+        0x0012 line=100
+        0x0017 line=101
+        0x0018 line=102
+      locals        :
+        0x0012 - 0x0017 reg=3 n Ljava/lang/Number;
+        0x0002 - 0x0019 reg=0 s D
+        0x0000 - 0x0019 reg=6 xs Ljava/util/List; Ljava/util/List<+Ljava/lang/Number;>;
+
+    #9              : (in Lfx/java/generics/Generics;)
+      name          : 'throwIt'
+      type          : '(Ljava/lang/Exception;)V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 1 16-bit code units
+000f3c:                                        |[000f3c] fx.java.generics.Generics.throwIt:(Ljava/lang/Exception;)V
+000f4c: 2700                                   |0000: throw v0
+      catches       : (none)
+      positions     :
+        0x0000 line=146
+      locals        :
+        0x0000 - 0x0001 reg=0 e Ljava/lang/Exception; TE;
+
+    #10              : (in Lfx/java/generics/Generics;)
+      name          : 'toArray'
+      type          : '(Ljava/util/List;[Ljava/lang/Object;)[Ljava/lang/Object;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 2
+      insns size    : 5 16-bit code units
+000c80:                                        |[000c80] fx.java.generics.Generics.toArray:(Ljava/util/List;[Ljava/lang/Object;)[Ljava/lang/Object;
+000c90: 7220 3500 2100                         |0000: invoke-interface {v1, v2}, Ljava/util/List;.toArray:([Ljava/lang/Object;)[Ljava/lang/Object; // method@0035
+000c96: 0c00                                   |0003: move-result-object v0
+000c98: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=141
+      locals        :
+        0x0000 - 0x0005 reg=1 xs Ljava/util/List; Ljava/util/List<TT;>;
+        0x0000 - 0x0005 reg=2 a [Ljava/lang/Object; [TT;
+
+    #11              : (in Lfx/java/generics/Generics;)
+      name          : 'useAll'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 19
+      ins           : 0
+      outs          : 3
+      insns size    : 207 16-bit code units
+000c9c:                                        |[000c9c] fx.java.generics.Generics.useAll:()Ljava/lang/String;
+000cac: 2200 0b00                              |0000: new-instance v0, Lfx/java/generics/Generics$Box; // type@000b
+000cb0: 1a01 d500                              |0002: const-string v1, "x" // string@00d5
+000cb4: 7020 0800 1000                         |0004: invoke-direct {v0, v1}, Lfx/java/generics/Generics$Box;.<init>:(Ljava/lang/Object;)V // method@0008
+000cba: 2201 0900                              |0007: new-instance v1, Lfx/java/generics/Generics$0; // type@0009
+000cbe: 7010 0300 0100                         |0009: invoke-direct {v1}, Lfx/java/generics/Generics$0;.<init>:()V // method@0003
+000cc4: 6e20 0a00 1000                         |000c: invoke-virtual {v0, v1}, Lfx/java/generics/Generics$Box;.map:(Ljava/util/function/Function;)Lfx/java/generics/Generics$Box; // method@000a
+000cca: 0c01                                   |000f: move-result-object v1
+000ccc: 2202 0a00                              |0010: new-instance v2, Lfx/java/generics/Generics$Box$Ref; // type@000a
+000cd0: 7110 3800 0000                         |0012: invoke-static {v0}, Ljava/util/Objects;.requireNonNull:(Ljava/lang/Object;)Ljava/lang/Object; // method@0038
+000cd6: 7020 0500 0200                         |0015: invoke-direct {v2, v0}, Lfx/java/generics/Generics$Box$Ref;.<init>:(Lfx/java/generics/Generics$Box;)V // method@0005
+000cdc: 2203 0e00                              |0018: new-instance v3, Lfx/java/generics/Generics$Pair; // type@000e
+000ce0: 1214                                   |001a: const/4 v4, #int 1 // #1
+000ce2: 7110 2100 0400                         |001b: invoke-static {v4}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@0021
+000ce8: 0c05                                   |001e: move-result-object v5
+000cea: 1a06 8f00                              |001f: const-string v6, "a" // string@008f
+000cee: 7030 0e00 6305                         |0021: invoke-direct {v3, v6, v5}, Lfx/java/generics/Generics$Pair;.<init>:(Ljava/lang/Comparable;Ljava/lang/Object;)V // method@000e
+000cf4: 2206 0c00                              |0024: new-instance v6, Lfx/java/generics/Generics$Leaf; // type@000c
+000cf8: 7010 0c00 0600                         |0026: invoke-direct {v6}, Lfx/java/generics/Generics$Leaf;.<init>:()V // method@000c
+000cfe: 5b66 0200                              |0029: iput-object v6, v6, Lfx/java/generics/Generics$Leaf;.next:Lfx/java/generics/Generics$Node; // field@0002
+000d02: 1237                                   |002b: const/4 v7, #int 3 // #3
+000d04: 7110 2100 0700                         |002c: invoke-static {v7}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@0021
+000d0a: 0c07                                   |002f: move-result-object v7
+000d0c: 1228                                   |0030: const/4 v8, #int 2 // #2
+000d0e: 7110 2100 0800                         |0031: invoke-static {v8}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@0021
+000d14: 0c09                                   |0034: move-result-object v9
+000d16: 2430 2800 5709                         |0035: filled-new-array {v7, v5, v9}, [Ljava/lang/Integer; // type@0028
+000d1c: 0c09                                   |0038: move-result-object v9
+000d1e: 7110 1800 0900                         |0039: invoke-static {v9}, Lfx/java/generics/Generics;.listOf:([Ljava/lang/Object;)Ljava/util/List; // method@0018
+000d24: 0c09                                   |003c: move-result-object v9
+000d26: 7110 1900 0900                         |003d: invoke-static {v9}, Lfx/java/generics/Generics;.max:(Ljava/util/List;)Ljava/lang/Comparable; // method@0019
+000d2c: 0c0a                                   |0040: move-result-object v10
+000d2e: 1f0a 1300                              |0041: check-cast v10, Ljava/lang/Integer; // type@0013
+000d32: 220b 1e00                              |0043: new-instance v11, Ljava/util/ArrayList; // type@001e
+000d36: 7010 2c00 0b00                         |0045: invoke-direct {v11}, Ljava/util/ArrayList;.<init>:()V // method@002c
+000d3c: 7120 1600 8b00                         |0048: invoke-static {v11, v8}, Lfx/java/generics/Generics;.fill:(Ljava/util/List;I)V // method@0016
+000d42: 6e10 0600 0200                         |004b: invoke-virtual {v2}, Lfx/java/generics/Generics$Box$Ref;.deref:()Ljava/lang/Object; // method@0006
+000d48: 0c08                                   |004e: move-result-object v8
+000d4a: 1f08 1700                              |004f: check-cast v8, Ljava/lang/String; // type@0017
+000d4e: 6e10 0900 0100                         |0051: invoke-virtual {v1}, Lfx/java/generics/Generics$Box;.get:()Ljava/lang/Object; // method@0009
+000d54: 0c0c                                   |0054: move-result-object v12
+000d56: 7110 2500 0c00                         |0055: invoke-static {v12}, Ljava/lang/String;.valueOf:(Ljava/lang/Object;)Ljava/lang/String; // method@0025
+000d5c: 0c0c                                   |0058: move-result-object v12
+000d5e: 6e20 0f00 3300                         |0059: invoke-virtual {v3, v3}, Lfx/java/generics/Generics$Pair;.compareTo:(Lfx/java/generics/Generics$Pair;)I // method@000f
+000d64: 0a0d                                   |005c: move-result v13
+000d66: 7110 1c00 0b00                         |005d: invoke-static {v11}, Lfx/java/generics/Generics;.sum:(Ljava/util/List;)D // method@001c
+000d6c: 0b0e                                   |0060: move-result-wide v14
+000d6e: 7110 1b00 0900                         |0061: invoke-static {v9}, Lfx/java/generics/Generics;.size:(Ljava/util/List;)I // method@001b
+000d74: 0a04                                   |0064: move-result v4
+000d76: 1311 0500                              |0065: const/16 v17, #int 5 // #5
+000d7a: 0812 0000                              |0067: move-object/from16 v18, v0
+000d7e: 7701 2100 1100                         |0069: invoke-static/range {v17}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@0021
+000d84: 0c00                                   |006c: move-result-object v0
+000d86: 7130 1500 5007                         |006d: invoke-static {v0, v5, v7}, Lfx/java/generics/Generics;.clamp:(Ljava/lang/Number;Ljava/lang/Number;Ljava/lang/Number;)Ljava/lang/Number; // method@0015
+000d8c: 0c00                                   |0070: move-result-object v0
+000d8e: 7110 2500 0000                         |0071: invoke-static {v0}, Ljava/lang/String;.valueOf:(Ljava/lang/Object;)Ljava/lang/String; // method@0025
+000d94: 0c00                                   |0074: move-result-object v0
+000d96: 1215                                   |0075: const/4 v5, #int 1 // #1
+000d98: 2355 2a00                              |0076: new-array v5, v5, [Ljava/util/List; // type@002a
+000d9c: 1207                                   |0078: const/4 v7, #int 0 // #0
+000d9e: 4d09 0507                              |0079: aput-object v9, v5, v7
+000da2: 7110 1800 0500                         |007b: invoke-static {v5}, Lfx/java/generics/Generics;.listOf:([Ljava/lang/Object;)Ljava/util/List; // method@0018
+000da8: 0c05                                   |007e: move-result-object v5
+000daa: 7110 1700 0500                         |007f: invoke-static {v5}, Lfx/java/generics/Generics;.index:(Ljava/util/List;)Ljava/util/Map; // method@0017
+000db0: 0c05                                   |0082: move-result-object v5
+000db2: 7210 3700 0500                         |0083: invoke-interface {v5}, Ljava/util/Map;.size:()I // method@0037
+000db8: 0a05                                   |0086: move-result v5
+000dba: 2377 2800                              |0087: new-array v7, v7, [Ljava/lang/Integer; // type@0028
+000dbe: 7120 1e00 7900                         |0089: invoke-static {v9, v7}, Lfx/java/generics/Generics;.toArray:(Ljava/util/List;[Ljava/lang/Object;)[Ljava/lang/Object; // method@001e
+000dc4: 0c07                                   |008c: move-result-object v7
+000dc6: 1f07 2800                              |008d: check-cast v7, [Ljava/lang/Integer; // type@0028
+000dca: 2177                                   |008f: array-length v7, v7
+000dcc: 2210 1e00                              |0090: new-instance v16, Ljava/util/ArrayList; // type@001e
+000dd0: 7601 2c00 1000                         |0092: invoke-direct/range {v16}, Ljava/util/ArrayList;.<init>:()V // method@002c
+000dd6: 0811 0100                              |0095: move-object/from16 v17, v1
+000dda: 7701 1a00 1000                         |0097: invoke-static/range {v16}, Lfx/java/generics/Generics;.rawSize:(Ljava/util/List;)I // method@001a
+000de0: 0a01                                   |009a: move-result v1
+000de2: 0810 0200                              |009b: move-object/from16 v16, v2
+000de6: 2202 1800                              |009d: new-instance v2, Ljava/lang/StringBuilder; // type@0018
+000dea: 7010 2600 0200                         |009f: invoke-direct {v2}, Ljava/lang/StringBuilder;.<init>:()V // method@0026
+000df0: 6e20 2a00 8200                         |00a2: invoke-virtual {v2, v8}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@002a
+000df6: 0c02                                   |00a5: move-result-object v2
+000df8: 6e20 2a00 c200                         |00a6: invoke-virtual {v2, v12}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@002a
+000dfe: 0c02                                   |00a9: move-result-object v2
+000e00: 6e20 2800 d200                         |00aa: invoke-virtual {v2, v13}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0028
+000e06: 0c02                                   |00ad: move-result-object v2
+000e08: 6e30 2700 e20f                         |00ae: invoke-virtual {v2, v14, v15}, Ljava/lang/StringBuilder;.append:(D)Ljava/lang/StringBuilder; // method@0027
+000e0e: 0c02                                   |00b1: move-result-object v2
+000e10: 6e20 2900 a200                         |00b2: invoke-virtual {v2, v10}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0029
+000e16: 0c02                                   |00b5: move-result-object v2
+000e18: 6e20 2800 4200                         |00b6: invoke-virtual {v2, v4}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0028
+000e1e: 0c02                                   |00b9: move-result-object v2
+000e20: 6e20 2a00 0200                         |00ba: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@002a
+000e26: 0c00                                   |00bd: move-result-object v0
+000e28: 6e20 2800 5000                         |00be: invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0028
+000e2e: 0c00                                   |00c1: move-result-object v0
+000e30: 6e20 2800 7000                         |00c2: invoke-virtual {v0, v7}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0028
+000e36: 0c00                                   |00c5: move-result-object v0
+000e38: 6e20 2800 1000                         |00c6: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0028
+000e3e: 0c00                                   |00c9: move-result-object v0
+000e40: 6e10 2b00 0000                         |00ca: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@002b
+000e46: 0c00                                   |00cd: move-result-object v0
+000e48: 1100                                   |00ce: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=168
+        0x0007 line=169
+        0x0010 line=170
+        0x0018 line=171
+        0x0024 line=172
+        0x0029 line=173
+        0x002b line=174
+        0x003d line=175
+        0x0043 line=176
+        0x0048 line=177
+        0x004b line=178
+        0x007b line=179
+        0x00ce line=178
+      locals        :
+        0x0007 - 0x0069 reg=0 b Lfx/java/generics/Generics$Box; Lfx/java/generics/Generics$Box<Ljava/lang/String;>;
+        0x0010 - 0x0097 reg=1 len Lfx/java/generics/Generics$Box; Lfx/java/generics/Generics$Box<Ljava/lang/Integer;>;
+        0x0018 - 0x009d reg=2 ref Lfx/java/generics/Generics$Box$Ref; Lfx/java/generics/Generics$Box<Ljava/lang/String;>.Ref;
+        0x0024 - 0x00cf reg=3 p Lfx/java/generics/Generics$Pair; Lfx/java/generics/Generics$Pair<Ljava/lang/String;Ljava/lang/Integer;>;
+        0x0029 - 0x00cf reg=6 leaf Lfx/java/generics/Generics$Leaf;
+        0x003d - 0x00cf reg=9 ints Ljava/util/List; Ljava/util/List<Ljava/lang/Integer;>;
+        0x0043 - 0x00cf reg=10 m Ljava/lang/Integer;
+        0x0048 - 0x00cf reg=11 nums Ljava/util/List; Ljava/util/List<Ljava/lang/Number;>;
+        0x009d - 0x00cf reg=16 ref Lfx/java/generics/Generics$Box$Ref; Lfx/java/generics/Generics$Box<Ljava/lang/String;>.Ref;
+        0x0097 - 0x00cf reg=17 len Lfx/java/generics/Generics$Box; Lfx/java/generics/Generics$Box<Ljava/lang/Integer;>;
+        0x0069 - 0x00cf reg=18 b Lfx/java/generics/Generics$Box; Lfx/java/generics/Generics$Box<Ljava/lang/String;>;
+
+  Virtual methods   -
+  source_file_idx   : 33 (Generics.java)
+

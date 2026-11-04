@@ -1,0 +1,134 @@
+dex smali-trycatch.dex
+class 0 Lfx/smali/trycatch/TryCatch;
+method 0 Lfx/smali/trycatch/TryCatch;-><clinit>()V 1160 0 0 0 1 0
+0 0e 1
+method 1 Lfx/smali/trycatch/TryCatch;->adjacent(I)I 1180 3 1 0 17 3
+0 12 1 0 0
+1 93 2 0 0 2
+3 93 2 0 0 2
+5 93 2 0 0 2
+7 0f 1 0
+8 0d 1 1
+9 12 1 0 1
+10 0f 1 0
+11 0d 1 1
+12 12 1 0 2
+13 0f 1 0
+14 0d 1 1
+15 12 1 0 3
+16 0f 1 0
+method 2 Lfx/smali/trycatch/TryCatch;->catchAll(Ljava/lang/Runnable;)I 1268 2 1 1 8 1
+0 72 3 1 1 11
+3 12 1 0 0
+4 0f 1 0
+5 0d 1 0
+6 12 1 0 1
+7 0f 1 0
+method 3 Lfx/smali/trycatch/TryCatch;->deep(I)I 1312 3 1 0 28 7
+0 12 1 0 0
+1 d8 2 0 0 1
+3 d8 2 0 0 2
+5 d8 2 0 0 3
+7 93 2 0 0 2
+9 d8 2 0 0 4
+11 d8 2 0 0 5
+13 d8 2 0 0 6
+15 0f 1 0
+16 0d 1 1
+17 12 1 0 -4
+18 0f 1 0
+19 0d 1 1
+20 12 1 0 -3
+21 0f 1 0
+22 0d 1 1
+23 12 1 0 -2
+24 0f 1 0
+25 0d 1 1
+26 12 1 0 -1
+27 0f 1 0
+method 4 Lfx/smali/trycatch/TryCatch;->endsAtPayload(I)[I 1468 3 1 0 24 1
+0 12 1 0 3
+1 23 2 0 0 13
+3 26 3 0 7
+6 93 2 1 2 2
+8 28 1 12
+9 00 1
+10 0300 10 4 3 1 2 3
+20 11 1 0
+21 0d 1 1
+22 12 1 0 0
+23 11 1 0
+method 5 Lfx/smali/trycatch/TryCatch;->handlerInTry(I)I 1544 3 1 1 23 3
+0 12 1 0 0
+1 93 2 0 0 2
+3 0f 1 0
+4 0d 1 1
+5 12 1 0 1
+6 93 2 0 0 2
+8 0f 1 0
+9 0d 1 1
+10 12 1 0 2
+11 6e 3 1 1 14
+14 0c 1 1
+15 6e 3 1 1 12
+18 0a 1 0
+19 0f 1 0
+20 0d 1 1
+21 12 1 0 3
+22 0f 1 0
+method 6 Lfx/smali/trycatch/TryCatch;->locked(Ljava/lang/Object;Ljava/lang/Runnable;)V 1644 3 2 1 9 1
+0 1d 1 1
+1 72 3 1 2 11
+4 1e 1 1
+5 0e 1
+6 0d 1 0
+7 1e 1 1
+8 27 1 0
+method 7 Lfx/smali/trycatch/TryCatch;->multi(Ljava/lang/Object;I)I 1692 4 2 1 20 1
+0 1f 2 2 10
+2 6e 3 1 2 12
+5 0a 1 0
+6 b3 1 0 3
+7 0f 1 0
+8 0d 1 1
+9 12 1 0 1
+10 0f 1 0
+11 0d 1 1
+12 12 1 0 2
+13 0f 1 0
+14 0d 1 1
+15 12 1 0 3
+16 0f 1 0
+17 0d 1 1
+18 12 1 0 4
+19 0f 1 0
+method 8 Lfx/smali/trycatch/TryCatch;->rethrow(Ljava/lang/Runnable;)V 1768 2 1 1 11 2
+0 72 3 1 1 11
+3 0e 1
+4 0d 1 0
+5 6e 3 1 0 13
+8 27 1 0
+9 0d 1 0
+10 27 1 0
+method 9 Lfx/smali/trycatch/TryCatch;->shared(II)I 1832 4 2 0 15 2
+0 12 1 0 0
+1 93 2 0 2 3
+3 d8 2 0 0 1
+5 93 2 1 3 2
+7 b0 1 0 1
+8 0f 1 0
+9 0d 1 1
+10 12 1 0 -1
+11 0f 1 0
+12 0d 1 1
+13 12 1 0 -2
+14 0f 1 0
+method 10 Lfx/smali/trycatch/TryCatch;->wholeBody(I)I 1904 3 1 0 11 1
+0 12 1 0 1
+1 93 2 0 0 2
+3 d8 2 2 2 -1
+5 3c 2 2 -4
+7 0f 1 0
+8 0d 1 1
+9 12 1 0 0
+10 0f 1 0

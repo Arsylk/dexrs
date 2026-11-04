@@ -1,0 +1,1605 @@
+Processing 'fixtures/dex/java-inner.dex'...
+Opened 'fixtures/dex/java-inner.dex', DEX version '038'
+DEX file header:
+magic               : 'dex\n038\0'
+checksum            : 50dd2f2d
+signature           : 4c9d...acb6
+file_size           : 8808
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 137
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 38
+type_ids_off        : 660 (0x000294)
+proto_ids_size      : 24
+proto_ids_off       : 812 (0x00032c)
+field_ids_size      : 16
+field_ids_off       : 1100 (0x00044c)
+method_ids_size     : 73
+method_ids_off      : 1228 (0x0004cc)
+class_defs_size     : 17
+class_defs_off      : 1812 (0x000714)
+data_size           : 6452
+data_off            : 2356 (0x000934)
+
+Class #0            -
+  Class descriptor  : 'Lcom/android/tools/r8/annotations/LambdaMethod;'
+  Access flags      : 0x3601 (PUBLIC INTERFACE ABSTRACT SYNTHETIC ANNOTATION)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/annotation/Annotation;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lcom/android/tools/r8/annotations/LambdaMethod;)
+      name          : 'holder'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #1              : (in Lcom/android/tools/r8/annotations/LambdaMethod;)
+      name          : 'method'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #2              : (in Lcom/android/tools/r8/annotations/LambdaMethod;)
+      name          : 'proto'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+  source_file_idx   : 20 (D8$$SyntheticClass)
+
+Class #1            -
+  Class descriptor  : 'Lfx/java/inner/Inner$Op;'
+  Access flags      : 0x0601 (PUBLIC INTERFACE ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lfx/java/inner/Inner$Op;)
+      name          : 'apply'
+      type          : '(I)I'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+  source_file_idx   : 28 (Inner.java)
+
+Class #2            -
+  Class descriptor  : 'Lfx/java/inner/Inner$0;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lfx/java/inner/Inner$Op;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/inner/Inner$0;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000950:                                        |[000950] fx.java.inner.Inner$0.<init>:()V
+000960: 7010 4300 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0043
+000966: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/inner/Inner$0;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/inner/Inner$0;)
+      name          : 'apply'
+      type          : '(I)I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 5 16-bit code units
+000934:                                        |[000934] fx.java.inner.Inner$0.apply:(I)I
+000944: 7110 3600 0100                         |0000: invoke-static {v1}, Lfx/java/inner/Inner;.lambda$nonCapturing$0:(I)I // method@0036
+00094a: 0a01                                   |0003: move-result v1
+00094c: 0f01                                   |0004: return v1
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0005 reg=0 this Lfx/java/inner/Inner$0;
+        0x0000 - 0x0005 reg=1 (null) I
+
+  source_file_idx   : 20 (D8$$SyntheticClass)
+
+Class #3            -
+  Class descriptor  : 'Lfx/java/inner/Inner$1;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lfx/java/inner/Inner$Op;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/inner/Inner$1;)
+      name          : 'calls'
+      type          : 'I'
+      access        : 0x0002 (PRIVATE)
+    #1              : (in Lfx/java/inner/Inner$1;)
+      name          : 'this$0'
+      type          : 'Lfx/java/inner/Inner;'
+      access        : 0x1010 (FINAL SYNTHETIC)
+    #2              : (in Lfx/java/inner/Inner$1;)
+      name          : 'val$k'
+      type          : 'I'
+      access        : 0x1010 (FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lfx/java/inner/Inner$1;)
+      name          : '<init>'
+      type          : '(Lfx/java/inner/Inner;I)V'
+      access        : 0x10000 (CONSTRUCTOR)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 1
+      insns size    : 8 16-bit code units
+0009e8:                                        |[0009e8] fx.java.inner.Inner$1.<init>:(Lfx/java/inner/Inner;I)V
+0009f8: 5902 0200                              |0000: iput v2, v0, Lfx/java/inner/Inner$1;.val$k:I // field@0002
+0009fc: 5b01 0100                              |0002: iput-object v1, v0, Lfx/java/inner/Inner$1;.this$0:Lfx/java/inner/Inner; // field@0001
+000a00: 7010 4300 0000                         |0004: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0043
+000a06: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=64
+      locals        :
+        0x0000 - 0x0008 reg=0 this Lfx/java/inner/Inner$1;
+        0x0000 - 0x0008 reg=1 this$0 Lfx/java/inner/Inner;
+        0x0000 - 0x0008 reg=2 (null) I
+
+  Virtual methods   -
+    #0              : (in Lfx/java/inner/Inner$1;)
+      name          : 'apply'
+      type          : '(I)I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 4
+      ins           : 2
+      outs          : 1
+      insns size    : 20 16-bit code units
+0009b0:                                        |[0009b0] fx.java.inner.Inner$1.apply:(I)I
+0009c0: 5220 0000                              |0000: iget v0, v2, Lfx/java/inner/Inner$1;.calls:I // field@0000
+0009c4: d800 0001                              |0002: add-int/lit8 v0, v0, #int 1 // #01
+0009c8: 5920 0000                              |0004: iput v0, v2, Lfx/java/inner/Inner$1;.calls:I // field@0000
+0009cc: 5220 0200                              |0006: iget v0, v2, Lfx/java/inner/Inner$1;.val$k:I // field@0002
+0009d0: b030                                   |0008: add-int/2addr v0, v3
+0009d2: 5421 0100                              |0009: iget-object v1, v2, Lfx/java/inner/Inner$1;.this$0:Lfx/java/inner/Inner; // field@0001
+0009d6: 7110 2600 0100                         |000b: invoke-static {v1}, Lfx/java/inner/Inner;.-$$Nest$fgetsecret:(Lfx/java/inner/Inner;)I // method@0026
+0009dc: 0a01                                   |000e: move-result v1
+0009de: b010                                   |000f: add-int/2addr v0, v1
+0009e0: 5221 0000                              |0010: iget v1, v2, Lfx/java/inner/Inner$1;.calls:I // field@0000
+0009e4: b010                                   |0012: add-int/2addr v0, v1
+0009e6: 0f00                                   |0013: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=69
+        0x0006 line=70
+      locals        :
+        0x0000 - 0x0014 reg=2 this Lfx/java/inner/Inner$1;
+        0x0000 - 0x0014 reg=3 x I
+
+  source_file_idx   : 28 (Inner.java)
+
+Class #4            -
+  Class descriptor  : 'Lfx/java/inner/Inner$1LocalOp;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lfx/java/inner/Inner$Op;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/inner/Inner$1LocalOp;)
+      name          : 'this$0'
+      type          : 'Lfx/java/inner/Inner;'
+      access        : 0x1010 (FINAL SYNTHETIC)
+    #1              : (in Lfx/java/inner/Inner$1LocalOp;)
+      name          : 'val$base'
+      type          : 'I'
+      access        : 0x1010 (FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lfx/java/inner/Inner$1LocalOp;)
+      name          : '<init>'
+      type          : '(Lfx/java/inner/Inner;I)V'
+      access        : 0x10000 (CONSTRUCTOR)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 1
+      insns size    : 8 16-bit code units
+000990:                                        |[000990] fx.java.inner.Inner$1LocalOp.<init>:(Lfx/java/inner/Inner;I)V
+0009a0: 5902 0400                              |0000: iput v2, v0, Lfx/java/inner/Inner$1LocalOp;.val$base:I // field@0004
+0009a4: 5b01 0300                              |0002: iput-object v1, v0, Lfx/java/inner/Inner$1LocalOp;.this$0:Lfx/java/inner/Inner; // field@0003
+0009a8: 7010 4300 0000                         |0004: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0043
+0009ae: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=88
+      locals        :
+        0x0000 - 0x0008 reg=0 this Lfx/java/inner/Inner$1LocalOp;
+        0x0000 - 0x0008 reg=1 this$0 Lfx/java/inner/Inner;
+        0x0000 - 0x0008 reg=2 (null) I
+
+  Virtual methods   -
+    #0              : (in Lfx/java/inner/Inner$1LocalOp;)
+      name          : 'apply'
+      type          : '(I)I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 4
+      ins           : 2
+      outs          : 1
+      insns size    : 11 16-bit code units
+000968:                                        |[000968] fx.java.inner.Inner$1LocalOp.apply:(I)I
+000978: 5220 0400                              |0000: iget v0, v2, Lfx/java/inner/Inner$1LocalOp;.val$base:I // field@0004
+00097c: b230                                   |0002: mul-int/2addr v0, v3
+00097e: 5421 0300                              |0003: iget-object v1, v2, Lfx/java/inner/Inner$1LocalOp;.this$0:Lfx/java/inner/Inner; // field@0003
+000982: 7110 2600 0100                         |0005: invoke-static {v1}, Lfx/java/inner/Inner;.-$$Nest$fgetsecret:(Lfx/java/inner/Inner;)I // method@0026
+000988: 0a01                                   |0008: move-result v1
+00098a: b010                                   |0009: add-int/2addr v0, v1
+00098c: 0f00                                   |000a: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=91
+      locals        :
+        0x0000 - 0x000b reg=2 this Lfx/java/inner/Inner$1LocalOp;
+        0x0000 - 0x000b reg=3 x I
+
+  source_file_idx   : 28 (Inner.java)
+
+Class #5            -
+  Class descriptor  : 'Lfx/java/inner/Inner$Nested;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/inner/Inner$Nested;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000cb0:                                        |[000cb0] fx.java.inner.Inner$Nested.<init>:()V
+000cc0: 7010 4300 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0043
+000cc6: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=25
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/inner/Inner$Nested;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/inner/Inner$Nested;)
+      name          : 'twice'
+      type          : '(I)I'
+      access        : 0x0000 ()
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 0
+      insns size    : 3 16-bit code units
+000c98:                                        |[000c98] fx.java.inner.Inner$Nested.twice:(I)I
+000ca8: da00 0202                              |0000: mul-int/lit8 v0, v2, #int 2 // #02
+000cac: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=27
+      locals        :
+        0x0000 - 0x0003 reg=1 this Lfx/java/inner/Inner$Nested;
+        0x0000 - 0x0003 reg=2 x I
+
+  source_file_idx   : 28 (Inner.java)
+
+Class #6            -
+  Class descriptor  : 'Lfx/java/inner/Inner$2;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Lfx/java/inner/Inner$Nested;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/inner/Inner$2;)
+      name          : 'this$0'
+      type          : 'Lfx/java/inner/Inner;'
+      access        : 0x1010 (FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lfx/java/inner/Inner$2;)
+      name          : '<init>'
+      type          : '(Lfx/java/inner/Inner;)V'
+      access        : 0x10000 (CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+000a20:                                        |[000a20] fx.java.inner.Inner$2.<init>:(Lfx/java/inner/Inner;)V
+000a30: 5b01 0500                              |0000: iput-object v1, v0, Lfx/java/inner/Inner$2;.this$0:Lfx/java/inner/Inner; // field@0005
+000a34: 7010 1e00 0000                         |0002: invoke-direct {v0}, Lfx/java/inner/Inner$Nested;.<init>:()V // method@001e
+000a3a: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=77
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lfx/java/inner/Inner$2;
+        0x0000 - 0x0006 reg=1 this$0 Lfx/java/inner/Inner;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/inner/Inner$2;)
+      name          : 'twice'
+      type          : '(I)I'
+      access        : 0x0000 ()
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 0
+      insns size    : 3 16-bit code units
+000a08:                                        |[000a08] fx.java.inner.Inner$2.twice:(I)I
+000a18: da00 0204                              |0000: mul-int/lit8 v0, v2, #int 4 // #04
+000a1c: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=80
+      locals        :
+        0x0000 - 0x0003 reg=1 this Lfx/java/inner/Inner$2;
+        0x0000 - 0x0003 reg=2 x I
+
+  source_file_idx   : 28 (Inner.java)
+
+Class #7            -
+  Class descriptor  : 'Lfx/java/inner/Inner$3;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/util/function/Function;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/inner/Inner$3;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000a5c:                                        |[000a5c] fx.java.inner.Inner$3.<init>:()V
+000a6c: 7010 4300 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0043
+000a72: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/inner/Inner$3;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/inner/Inner$3;)
+      name          : 'apply'
+      type          : '(Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 7 16-bit code units
+000a3c:                                        |[000a3c] fx.java.inner.Inner$3.apply:(Ljava/lang/Object;)Ljava/lang/Object;
+000a4c: 1f01 1800                              |0000: check-cast v1, Ljava/lang/Integer; // type@0018
+000a50: 7110 3300 0100                         |0002: invoke-static {v1}, Lfx/java/inner/Inner;.lambda$arrayConstructorRef$0:(Ljava/lang/Integer;)[I // method@0033
+000a56: 0c01                                   |0005: move-result-object v1
+000a58: 1101                                   |0006: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0007 reg=0 this Lfx/java/inner/Inner$3;
+        0x0000 - 0x0007 reg=1 (null) Ljava/lang/Object;
+
+  source_file_idx   : 20 (D8$$SyntheticClass)
+
+Class #8            -
+  Class descriptor  : 'Lfx/java/inner/Inner$4;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/util/function/Supplier;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/inner/Inner$4;)
+      name          : 'f$0'
+      type          : 'Lfx/java/inner/Inner;'
+      access        : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lfx/java/inner/Inner$4;)
+      name          : '<init>'
+      type          : '(Lfx/java/inner/Inner;)V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+000a9c:                                        |[000a9c] fx.java.inner.Inner$4.<init>:(Lfx/java/inner/Inner;)V
+000aac: 7010 4300 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0043
+000ab2: 5b01 0600                              |0003: iput-object v1, v0, Lfx/java/inner/Inner$4;.f$0:Lfx/java/inner/Inner; // field@0006
+000ab6: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lfx/java/inner/Inner$4;
+        0x0000 - 0x0006 reg=1 (null) Lfx/java/inner/Inner;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/inner/Inner$4;)
+      name          : 'get'
+      type          : '()Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 11 16-bit code units
+000a74:                                        |[000a74] fx.java.inner.Inner$4.get:()Ljava/lang/Object;
+000a84: 5410 0600                              |0000: iget-object v0, v1, Lfx/java/inner/Inner$4;.f$0:Lfx/java/inner/Inner; // field@0006
+000a88: 7110 2400 0000                         |0002: invoke-static {v0}, Lfx/java/inner/Inner;.$r8$lambda$pWwDrkYHfGyrlfN24RQB2ctHp7Y:(Lfx/java/inner/Inner;)I // method@0024
+000a8e: 0a00                                   |0005: move-result v0
+000a90: 7110 4200 0000                         |0006: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@0042
+000a96: 0c00                                   |0009: move-result-object v0
+000a98: 1100                                   |000a: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x000b reg=1 this Lfx/java/inner/Inner$4;
+
+  source_file_idx   : 20 (D8$$SyntheticClass)
+
+Class #9            -
+  Class descriptor  : 'Lfx/java/inner/Inner$5;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/Runnable;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/inner/Inner$5;)
+      name          : 'f$0'
+      type          : 'Lfx/java/inner/Inner;'
+      access        : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lfx/java/inner/Inner$5;)
+      name          : '<init>'
+      type          : '(Lfx/java/inner/Inner;)V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+000ab8:                                        |[000ab8] fx.java.inner.Inner$5.<init>:(Lfx/java/inner/Inner;)V
+000ac8: 7010 4300 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0043
+000ace: 5b01 0700                              |0003: iput-object v1, v0, Lfx/java/inner/Inner$5;.f$0:Lfx/java/inner/Inner; // field@0007
+000ad2: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lfx/java/inner/Inner$5;
+        0x0000 - 0x0006 reg=1 (null) Lfx/java/inner/Inner;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/inner/Inner$5;)
+      name          : 'run'
+      type          : '()V'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 6 16-bit code units
+000ad4:                                        |[000ad4] fx.java.inner.Inner$5.run:()V
+000ae4: 5410 0700                              |0000: iget-object v0, v1, Lfx/java/inner/Inner$5;.f$0:Lfx/java/inner/Inner; // field@0007
+000ae8: 7110 2500 0000                         |0002: invoke-static {v0}, Lfx/java/inner/Inner;.$r8$lambda$vKIie_JCH1WxaS8chPS3sgwihXA:(Lfx/java/inner/Inner;)V // method@0025
+000aee: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0006 reg=1 this Lfx/java/inner/Inner$5;
+
+  source_file_idx   : 20 (D8$$SyntheticClass)
+
+Class #10            -
+  Class descriptor  : 'Lfx/java/inner/Inner$6;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/util/function/Supplier;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/inner/Inner$6;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000b0c:                                        |[000b0c] fx.java.inner.Inner$6.<init>:()V
+000b1c: 7010 4300 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0043
+000b22: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/inner/Inner$6;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/inner/Inner$6;)
+      name          : 'get'
+      type          : '()Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 5 16-bit code units
+000af0:                                        |[000af0] fx.java.inner.Inner$6.get:()Ljava/lang/Object;
+000b00: 7100 2100 0000                         |0000: invoke-static {}, Lfx/java/inner/Inner;.$r8$lambda$BmBl5z5Gck5NI0LhuMz30uohMhM:()Ljava/lang/String; // method@0021
+000b06: 0c00                                   |0003: move-result-object v0
+000b08: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0005 reg=1 this Lfx/java/inner/Inner$6;
+
+  source_file_idx   : 20 (D8$$SyntheticClass)
+
+Class #11            -
+  Class descriptor  : 'Lfx/java/inner/Inner$7;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/util/function/Function;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/inner/Inner$7;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000b4c:                                        |[000b4c] fx.java.inner.Inner$7.<init>:()V
+000b5c: 7010 4300 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0043
+000b62: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/inner/Inner$7;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/inner/Inner$7;)
+      name          : 'apply'
+      type          : '(Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 11 16-bit code units
+000b24:                                        |[000b24] fx.java.inner.Inner$7.apply:(Ljava/lang/Object;)Ljava/lang/Object;
+000b34: 1f01 1700                              |0000: check-cast v1, Lfx/java/inner/Inner; // type@0017
+000b38: 7110 2300 0100                         |0002: invoke-static {v1}, Lfx/java/inner/Inner;.$r8$lambda$_kbHk0f-opJD0YIsndGhgulkbHU:(Lfx/java/inner/Inner;)I // method@0023
+000b3e: 0a01                                   |0005: move-result v1
+000b40: 7110 4200 0100                         |0006: invoke-static {v1}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@0042
+000b46: 0c01                                   |0009: move-result-object v1
+000b48: 1101                                   |000a: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x000b reg=0 this Lfx/java/inner/Inner$7;
+        0x0000 - 0x000b reg=1 (null) Ljava/lang/Object;
+
+  source_file_idx   : 20 (D8$$SyntheticClass)
+
+Class #12            -
+  Class descriptor  : 'Lfx/java/inner/Inner$8;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lfx/java/inner/Inner$Op;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/inner/Inner$8;)
+      name          : 'f$0'
+      type          : 'Lfx/java/inner/Inner;'
+      access        : 0x1011 (PUBLIC FINAL SYNTHETIC)
+    #1              : (in Lfx/java/inner/Inner$8;)
+      name          : 'f$1'
+      type          : 'I'
+      access        : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lfx/java/inner/Inner$8;)
+      name          : '<init>'
+      type          : '(Lfx/java/inner/Inner;I)V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 1
+      insns size    : 8 16-bit code units
+000b88:                                        |[000b88] fx.java.inner.Inner$8.<init>:(Lfx/java/inner/Inner;I)V
+000b98: 7010 4300 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0043
+000b9e: 5b01 0800                              |0003: iput-object v1, v0, Lfx/java/inner/Inner$8;.f$0:Lfx/java/inner/Inner; // field@0008
+000ba2: 5902 0900                              |0005: iput v2, v0, Lfx/java/inner/Inner$8;.f$1:I // field@0009
+000ba6: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0008 reg=0 this Lfx/java/inner/Inner$8;
+        0x0000 - 0x0008 reg=1 (null) Lfx/java/inner/Inner;
+        0x0000 - 0x0008 reg=2 (null) I
+
+  Virtual methods   -
+    #0              : (in Lfx/java/inner/Inner$8;)
+      name          : 'apply'
+      type          : '(I)I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 4
+      ins           : 2
+      outs          : 3
+      insns size    : 9 16-bit code units
+000b64:                                        |[000b64] fx.java.inner.Inner$8.apply:(I)I
+000b74: 5420 0800                              |0000: iget-object v0, v2, Lfx/java/inner/Inner$8;.f$0:Lfx/java/inner/Inner; // field@0008
+000b78: 5221 0900                              |0002: iget v1, v2, Lfx/java/inner/Inner$8;.f$1:I // field@0009
+000b7c: 7130 2200 1003                         |0004: invoke-static {v0, v1, v3}, Lfx/java/inner/Inner;.$r8$lambda$SseuJU-AOOBgF69222ol1w0jKgU:(Lfx/java/inner/Inner;II)I // method@0022
+000b82: 0a03                                   |0007: move-result v3
+000b84: 0f03                                   |0008: return v3
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0009 reg=2 this Lfx/java/inner/Inner$8;
+        0x0000 - 0x0009 reg=3 (null) I
+
+  source_file_idx   : 20 (D8$$SyntheticClass)
+
+Class #13            -
+  Class descriptor  : 'Lfx/java/inner/Inner$9;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/util/function/Supplier;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/inner/Inner$9;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000bc4:                                        |[000bc4] fx.java.inner.Inner$9.<init>:()V
+000bd4: 7010 4300 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0043
+000bda: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/inner/Inner$9;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/inner/Inner$9;)
+      name          : 'get'
+      type          : '()Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 6 16-bit code units
+000ba8:                                        |[000ba8] fx.java.inner.Inner$9.get:()Ljava/lang/Object;
+000bb8: 2200 1700                              |0000: new-instance v0, Lfx/java/inner/Inner; // type@0017
+000bbc: 7010 2c00 0000                         |0002: invoke-direct {v0}, Lfx/java/inner/Inner;.<init>:()V // method@002c
+000bc2: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0006 reg=1 this Lfx/java/inner/Inner$9;
+
+  source_file_idx   : 20 (D8$$SyntheticClass)
+
+Class #14            -
+  Class descriptor  : 'Lfx/java/inner/Inner$In;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/inner/Inner$In;)
+      name          : 'this$0'
+      type          : 'Lfx/java/inner/Inner;'
+      access        : 0x1010 (FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lfx/java/inner/Inner$In;)
+      name          : '<init>'
+      type          : '(Lfx/java/inner/Inner;)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+000c34:                                        |[000c34] fx.java.inner.Inner$In.<init>:(Lfx/java/inner/Inner;)V
+000c44: 5b01 0a00                              |0000: iput-object v1, v0, Lfx/java/inner/Inner$In;.this$0:Lfx/java/inner/Inner; // field@000a
+000c48: 7010 4300 0000                         |0002: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0043
+000c4e: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=37
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lfx/java/inner/Inner$In;
+        0x0000 - 0x0006 reg=1 this$0 Lfx/java/inner/Inner;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/inner/Inner$In;)
+      name          : 'outer'
+      type          : '()Lfx/java/inner/Inner;'
+      access        : 0x0000 ()
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+000bdc:                                        |[000bdc] fx.java.inner.Inner$In.outer:()Lfx/java/inner/Inner;
+000bec: 5410 0a00                              |0000: iget-object v0, v1, Lfx/java/inner/Inner$In;.this$0:Lfx/java/inner/Inner; // field@000a
+000bf0: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=49
+      locals        :
+        0x0000 - 0x0003 reg=1 this Lfx/java/inner/Inner$In;
+
+    #1              : (in Lfx/java/inner/Inner$In;)
+      name          : 'read'
+      type          : '()I'
+      access        : 0x0000 ()
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 1
+      insns size    : 23 16-bit code units
+000bf4:                                        |[000bf4] fx.java.inner.Inner$In.read:()I
+000c04: 5420 0a00                              |0000: iget-object v0, v2, Lfx/java/inner/Inner$In;.this$0:Lfx/java/inner/Inner; // field@000a
+000c08: 7110 2600 0000                         |0002: invoke-static {v0}, Lfx/java/inner/Inner;.-$$Nest$fgetsecret:(Lfx/java/inner/Inner;)I // method@0026
+000c0e: 0a00                                   |0005: move-result v0
+000c10: 5421 0a00                              |0006: iget-object v1, v2, Lfx/java/inner/Inner$In;.this$0:Lfx/java/inner/Inner; // field@000a
+000c14: 7110 2800 0100                         |0008: invoke-static {v1}, Lfx/java/inner/Inner;.-$$Nest$mpriv:(Lfx/java/inner/Inner;)I // method@0028
+000c1a: 0a01                                   |000b: move-result v1
+000c1c: b010                                   |000c: add-int/2addr v0, v1
+000c1e: 7100 2900 0000                         |000d: invoke-static {}, Lfx/java/inner/Inner;.-$$Nest$sfgettag:()Ljava/lang/String; // method@0029
+000c24: 0c01                                   |0010: move-result-object v1
+000c26: 6e10 4500 0100                         |0011: invoke-virtual {v1}, Ljava/lang/String;.length:()I // method@0045
+000c2c: 0a01                                   |0014: move-result v1
+000c2e: b010                                   |0015: add-int/2addr v0, v1
+000c30: 0f00                                   |0016: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=39
+      locals        :
+        0x0000 - 0x0017 reg=2 this Lfx/java/inner/Inner$In;
+
+    #2              : (in Lfx/java/inner/Inner$In;)
+      name          : 'write'
+      type          : '(I)V'
+      access        : 0x0000 ()
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 2
+      insns size    : 11 16-bit code units
+000c50:                                        |[000c50] fx.java.inner.Inner$In.write:(I)V
+000c60: 5410 0a00                              |0000: iget-object v0, v1, Lfx/java/inner/Inner$In;.this$0:Lfx/java/inner/Inner; // field@000a
+000c64: 7120 2700 2000                         |0002: invoke-static {v0, v2}, Lfx/java/inner/Inner;.-$$Nest$fputsecret:(Lfx/java/inner/Inner;I)V // method@0027
+000c6a: 1a00 5800                              |0005: const-string v0, "changed" // string@0058
+000c6e: 7110 2a00 0000                         |0007: invoke-static {v0}, Lfx/java/inner/Inner;.-$$Nest$sfputtag:(Ljava/lang/String;)V // method@002a
+000c74: 0e00                                   |000a: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=43
+        0x0005 line=44
+        0x000a line=45
+      locals        :
+        0x0000 - 0x000b reg=1 this Lfx/java/inner/Inner$In;
+        0x0000 - 0x000b reg=2 v I
+
+  source_file_idx   : 28 (Inner.java)
+
+Class #15            -
+  Class descriptor  : 'Lfx/java/inner/Inner$Nested$Deep;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/inner/Inner$Nested$Deep;)
+      name          : 'depth'
+      type          : 'I'
+      access        : 0x0000 ()
+  Direct methods    -
+    #0              : (in Lfx/java/inner/Inner$Nested$Deep;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 7 16-bit code units
+000c78:                                        |[000c78] fx.java.inner.Inner$Nested$Deep.<init>:()V
+000c88: 7010 4300 0100                         |0000: invoke-direct {v1}, Ljava/lang/Object;.<init>:()V // method@0043
+000c8e: 1220                                   |0003: const/4 v0, #int 2 // #2
+000c90: 5910 0b00                              |0004: iput v0, v1, Lfx/java/inner/Inner$Nested$Deep;.depth:I // field@000b
+000c94: 0e00                                   |0006: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=31
+        0x0003 line=32
+      locals        :
+        0x0000 - 0x0007 reg=1 this Lfx/java/inner/Inner$Nested$Deep;
+
+  Virtual methods   -
+  source_file_idx   : 28 (Inner.java)
+
+Class #16            -
+  Class descriptor  : 'Lfx/java/inner/Inner;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/java/inner/Inner;)
+      name          : 'tag'
+      type          : 'Ljava/lang/String;'
+      access        : 0x000a (PRIVATE STATIC)
+  Instance fields   -
+    #0              : (in Lfx/java/inner/Inner;)
+      name          : 'secret'
+      type          : 'I'
+      access        : 0x0002 (PRIVATE)
+  Direct methods    -
+    #0              : (in Lfx/java/inner/Inner;)
+      name          : '$r8$lambda$BmBl5z5Gck5NI0LhuMz30uohMhM'
+      type          : '()Ljava/lang/String;'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 5 16-bit code units
+001014:                                        |[001014] fx.java.inner.Inner.$r8$lambda$BmBl5z5Gck5NI0LhuMz30uohMhM:()Ljava/lang/String;
+001024: 7100 3e00 0000                         |0000: invoke-static {}, Lfx/java/inner/Inner;.tagOf:()Ljava/lang/String; // method@003e
+00102a: 0c00                                   |0003: move-result-object v0
+00102c: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/java/inner/Inner;)
+      name          : '$r8$lambda$SseuJU-AOOBgF69222ol1w0jKgU'
+      type          : '(Lfx/java/inner/Inner;II)I'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 3
+      insns size    : 5 16-bit code units
+000d98:                                        |[000d98] fx.java.inner.Inner.$r8$lambda$SseuJU-AOOBgF69222ol1w0jKgU:(Lfx/java/inner/Inner;II)I
+000da8: 7030 3400 1002                         |0000: invoke-direct {v0, v1, v2}, Lfx/java/inner/Inner;.lambda$lambda$0:(II)I // method@0034
+000dae: 0a00                                   |0003: move-result v0
+000db0: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/java/inner/Inner;)
+      name          : '$r8$lambda$_kbHk0f-opJD0YIsndGhgulkbHU'
+      type          : '(Lfx/java/inner/Inner;)I'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+000db4:                                        |[000db4] fx.java.inner.Inner.$r8$lambda$_kbHk0f-opJD0YIsndGhgulkbHU:(Lfx/java/inner/Inner;)I
+000dc4: 7010 3c00 0000                         |0000: invoke-direct {v0}, Lfx/java/inner/Inner;.priv:()I // method@003c
+000dca: 0a00                                   |0003: move-result v0
+000dcc: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #3              : (in Lfx/java/inner/Inner;)
+      name          : '$r8$lambda$pWwDrkYHfGyrlfN24RQB2ctHp7Y'
+      type          : '(Lfx/java/inner/Inner;)I'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+000dd0:                                        |[000dd0] fx.java.inner.Inner.$r8$lambda$pWwDrkYHfGyrlfN24RQB2ctHp7Y:(Lfx/java/inner/Inner;)I
+000de0: 7010 3c00 0000                         |0000: invoke-direct {v0}, Lfx/java/inner/Inner;.priv:()I // method@003c
+000de6: 0a00                                   |0003: move-result v0
+000de8: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #4              : (in Lfx/java/inner/Inner;)
+      name          : '$r8$lambda$vKIie_JCH1WxaS8chPS3sgwihXA'
+      type          : '(Lfx/java/inner/Inner;)V'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0010ec:                                        |[0010ec] fx.java.inner.Inner.$r8$lambda$vKIie_JCH1WxaS8chPS3sgwihXA:(Lfx/java/inner/Inner;)V
+0010fc: 7010 3500 0000                         |0000: invoke-direct {v0}, Lfx/java/inner/Inner;.lambda$mutating$0:()V // method@0035
+001102: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #5              : (in Lfx/java/inner/Inner;)
+      name          : '-$$Nest$fgetsecret'
+      type          : '(Lfx/java/inner/Inner;)I'
+      access        : 0x1048 (STATIC BRIDGE SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+000dec:                                        |[000dec] fx.java.inner.Inner.-$$Nest$fgetsecret:(Lfx/java/inner/Inner;)I
+000dfc: 5200 0c00                              |0000: iget v0, v0, Lfx/java/inner/Inner;.secret:I // field@000c
+000e00: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #6              : (in Lfx/java/inner/Inner;)
+      name          : '-$$Nest$fputsecret'
+      type          : '(Lfx/java/inner/Inner;I)V'
+      access        : 0x1048 (STATIC BRIDGE SYNTHETIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 0
+      insns size    : 3 16-bit code units
+001104:                                        |[001104] fx.java.inner.Inner.-$$Nest$fputsecret:(Lfx/java/inner/Inner;I)V
+001114: 5901 0c00                              |0000: iput v1, v0, Lfx/java/inner/Inner;.secret:I // field@000c
+001118: 0e00                                   |0002: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #7              : (in Lfx/java/inner/Inner;)
+      name          : '-$$Nest$mpriv'
+      type          : '(Lfx/java/inner/Inner;)I'
+      access        : 0x1048 (STATIC BRIDGE SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+000e04:                                        |[000e04] fx.java.inner.Inner.-$$Nest$mpriv:(Lfx/java/inner/Inner;)I
+000e14: 7010 3c00 0000                         |0000: invoke-direct {v0}, Lfx/java/inner/Inner;.priv:()I // method@003c
+000e1a: 0a00                                   |0003: move-result v0
+000e1c: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #8              : (in Lfx/java/inner/Inner;)
+      name          : '-$$Nest$sfgettag'
+      type          : '()Ljava/lang/String;'
+      access        : 0x1048 (STATIC BRIDGE SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 3 16-bit code units
+001030:                                        |[001030] fx.java.inner.Inner.-$$Nest$sfgettag:()Ljava/lang/String;
+001040: 6200 0d00                              |0000: sget-object v0, Lfx/java/inner/Inner;.tag:Ljava/lang/String; // field@000d
+001044: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #9              : (in Lfx/java/inner/Inner;)
+      name          : '-$$Nest$sfputtag'
+      type          : '(Ljava/lang/String;)V'
+      access        : 0x1048 (STATIC BRIDGE SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+00111c:                                        |[00111c] fx.java.inner.Inner.-$$Nest$sfputtag:(Ljava/lang/String;)V
+00112c: 6900 0d00                              |0000: sput-object v0, Lfx/java/inner/Inner;.tag:Ljava/lang/String; // field@000d
+001130: 0e00                                   |0002: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #10              : (in Lfx/java/inner/Inner;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 5 16-bit code units
+001134:                                        |[001134] fx.java.inner.Inner.<clinit>:()V
+001144: 1a00 7100                              |0000: const-string v0, "outer" // string@0071
+001148: 6900 0d00                              |0002: sput-object v0, Lfx/java/inner/Inner;.tag:Ljava/lang/String; // field@000d
+00114c: 0e00                                   |0004: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=10
+      locals        :
+
+    #11              : (in Lfx/java/inner/Inner;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 7 16-bit code units
+001150:                                        |[001150] fx.java.inner.Inner.<init>:()V
+001160: 7010 4300 0100                         |0000: invoke-direct {v1}, Ljava/lang/Object;.<init>:()V // method@0043
+001166: 1270                                   |0003: const/4 v0, #int 7 // #7
+001168: 5910 0c00                              |0004: iput v0, v1, Lfx/java/inner/Inner;.secret:I // field@000c
+00116c: 0e00                                   |0006: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=7
+        0x0003 line=9
+        0x0006 line=10
+      locals        :
+        0x0000 - 0x0007 reg=1 this Lfx/java/inner/Inner;
+
+    #12              : (in Lfx/java/inner/Inner;)
+      name          : 'arrayConstructorRef'
+      type          : '()Ljava/util/function/Function;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 6 16-bit code units
+001060:                                        |[001060] fx.java.inner.Inner.arrayConstructorRef:()Ljava/util/function/Function;
+001070: 2200 0c00                              |0000: new-instance v0, Lfx/java/inner/Inner$3; // type@000c
+001074: 7010 0b00 0000                         |0002: invoke-direct {v0}, Lfx/java/inner/Inner$3;.<init>:()V // method@000b
+00107a: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=130
+      locals        :
+
+    #13              : (in Lfx/java/inner/Inner;)
+      name          : 'constructorRef'
+      type          : '()Ljava/util/function/Supplier;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 6 16-bit code units
+0010b4:                                        |[0010b4] fx.java.inner.Inner.constructorRef:()Ljava/util/function/Supplier;
+0010c4: 2200 1200                              |0000: new-instance v0, Lfx/java/inner/Inner$9; // type@0012
+0010c8: 7010 1700 0000                         |0002: invoke-direct {v0}, Lfx/java/inner/Inner$9;.<init>:()V // method@0017
+0010ce: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=126
+      locals        :
+
+    #14              : (in Lfx/java/inner/Inner;)
+      name          : 'lambda$arrayConstructorRef$0'
+      type          : '(Ljava/lang/Integer;)[I'
+      access        : 0x1008 (STATIC SYNTHETIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 7 16-bit code units
+000fd8:                                        |[000fd8] fx.java.inner.Inner.lambda$arrayConstructorRef$0:(Ljava/lang/Integer;)[I
+000fe8: 6e10 4100 0100                         |0000: invoke-virtual {v1}, Ljava/lang/Integer;.intValue:()I // method@0041
+000fee: 0a00                                   |0003: move-result v0
+000ff0: 2300 2500                              |0004: new-array v0, v0, [I // type@0025
+000ff4: 1100                                   |0006: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=130
+      locals        :
+        0x0000 - 0x0007 reg=1 x$0 Ljava/lang/Integer;
+
+    #15              : (in Lfx/java/inner/Inner;)
+      name          : 'lambda$lambda$0'
+      type          : '(II)I'
+      access        : 0x1002 (PRIVATE SYNTHETIC)
+      code          -
+      registers     : 5
+      ins           : 3
+      outs          : 0
+      insns size    : 6 16-bit code units
+000e20:                                        |[000e20] fx.java.inner.Inner.lambda$lambda$0:(II)I
+000e30: 9100 0403                              |0000: sub-int v0, v4, v3
+000e34: 5221 0c00                              |0002: iget v1, v2, Lfx/java/inner/Inner;.secret:I // field@000c
+000e38: b010                                   |0004: add-int/2addr v0, v1
+000e3a: 0f00                                   |0005: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=99
+      locals        :
+        0x0000 - 0x0006 reg=2 this Lfx/java/inner/Inner;
+        0x0000 - 0x0006 reg=3 k I
+        0x0000 - 0x0006 reg=4 x I
+
+    #16              : (in Lfx/java/inner/Inner;)
+      name          : 'lambda$mutating$0'
+      type          : '()V'
+      access        : 0x1002 (PRIVATE SYNTHETIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 7 16-bit code units
+001170:                                        |[001170] fx.java.inner.Inner.lambda$mutating$0:()V
+001180: 5210 0c00                              |0000: iget v0, v1, Lfx/java/inner/Inner;.secret:I // field@000c
+001184: d800 0001                              |0002: add-int/lit8 v0, v0, #int 1 // #01
+001188: 5910 0c00                              |0004: iput v0, v1, Lfx/java/inner/Inner;.secret:I // field@000c
+00118c: 0e00                                   |0006: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=109
+      locals        :
+        0x0000 - 0x0007 reg=1 this Lfx/java/inner/Inner;
+
+    #17              : (in Lfx/java/inner/Inner;)
+      name          : 'lambda$nonCapturing$0'
+      type          : '(I)I'
+      access        : 0x1008 (STATIC SYNTHETIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+000e3c:                                        |[000e3c] fx.java.inner.Inner.lambda$nonCapturing$0:(I)I
+000e4c: d800 0101                              |0000: add-int/lit8 v0, v1, #int 1 // #01
+000e50: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=104
+      locals        :
+        0x0000 - 0x0003 reg=1 x I
+
+    #18              : (in Lfx/java/inner/Inner;)
+      name          : 'nonCapturing'
+      type          : '()Lfx/java/inner/Inner$Op;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 6 16-bit code units
+000d7c:                                        |[000d7c] fx.java.inner.Inner.nonCapturing:()Lfx/java/inner/Inner$Op;
+000d8c: 2200 0800                              |0000: new-instance v0, Lfx/java/inner/Inner$0; // type@0008
+000d90: 7010 0300 0000                         |0002: invoke-direct {v0}, Lfx/java/inner/Inner$0;.<init>:()V // method@0003
+000d96: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=104
+      locals        :
+
+    #19              : (in Lfx/java/inner/Inner;)
+      name          : 'priv'
+      type          : '()I'
+      access        : 0x0002 (PRIVATE)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 5 16-bit code units
+000e54:                                        |[000e54] fx.java.inner.Inner.priv:()I
+000e64: 5210 0c00                              |0000: iget v0, v1, Lfx/java/inner/Inner;.secret:I // field@000c
+000e68: da00 0002                              |0002: mul-int/lit8 v0, v0, #int 2 // #02
+000e6c: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=13
+      locals        :
+        0x0000 - 0x0005 reg=1 this Lfx/java/inner/Inner;
+
+    #20              : (in Lfx/java/inner/Inner;)
+      name          : 'staticRef'
+      type          : '()Ljava/util/function/Supplier;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 6 16-bit code units
+0010d0:                                        |[0010d0] fx.java.inner.Inner.staticRef:()Ljava/util/function/Supplier;
+0010e0: 2200 0f00                              |0000: new-instance v0, Lfx/java/inner/Inner$6; // type@000f
+0010e4: 7010 1100 0000                         |0002: invoke-direct {v0}, Lfx/java/inner/Inner$6;.<init>:()V // method@0011
+0010ea: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=114
+      locals        :
+
+    #21              : (in Lfx/java/inner/Inner;)
+      name          : 'tagOf'
+      type          : '()Ljava/lang/String;'
+      access        : 0x000a (PRIVATE STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 3 16-bit code units
+001048:                                        |[001048] fx.java.inner.Inner.tagOf:()Ljava/lang/String;
+001058: 6200 0d00                              |0000: sget-object v0, Lfx/java/inner/Inner;.tag:Ljava/lang/String; // field@000d
+00105c: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=17
+      locals        :
+
+    #22              : (in Lfx/java/inner/Inner;)
+      name          : 'unboundRef'
+      type          : '()Ljava/util/function/Function;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 6 16-bit code units
+00107c:                                        |[00107c] fx.java.inner.Inner.unboundRef:()Ljava/util/function/Function;
+00108c: 2200 1000                              |0000: new-instance v0, Lfx/java/inner/Inner$7; // type@0010
+001090: 7010 1300 0000                         |0002: invoke-direct {v0}, Lfx/java/inner/Inner$7;.<init>:()V // method@0013
+001096: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=122
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/java/inner/Inner;)
+      name          : 'anonymous'
+      type          : '(I)Lfx/java/inner/Inner$Op;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 3
+      insns size    : 6 16-bit code units
+000d24:                                        |[000d24] fx.java.inner.Inner.anonymous:(I)Lfx/java/inner/Inner$Op;
+000d34: 2200 0900                              |0000: new-instance v0, Lfx/java/inner/Inner$1; // type@0009
+000d38: 7030 0500 1002                         |0002: invoke-direct {v0, v1, v2}, Lfx/java/inner/Inner$1;.<init>:(Lfx/java/inner/Inner;I)V // method@0005
+000d3e: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=64
+      locals        :
+        0x0000 - 0x0006 reg=1 this Lfx/java/inner/Inner;
+        0x0000 - 0x0006 reg=2 k I
+
+    #1              : (in Lfx/java/inner/Inner;)
+      name          : 'anonymousSubclass'
+      type          : '()Lfx/java/inner/Inner$Nested;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 6 16-bit code units
+000d08:                                        |[000d08] fx.java.inner.Inner.anonymousSubclass:()Lfx/java/inner/Inner$Nested;
+000d18: 2200 0b00                              |0000: new-instance v0, Lfx/java/inner/Inner$2; // type@000b
+000d1c: 7020 0900 1000                         |0002: invoke-direct {v0, v1}, Lfx/java/inner/Inner$2;.<init>:(Lfx/java/inner/Inner;)V // method@0009
+000d22: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=77
+      locals        :
+        0x0000 - 0x0006 reg=1 this Lfx/java/inner/Inner;
+
+    #2              : (in Lfx/java/inner/Inner;)
+      name          : 'boundRef'
+      type          : '()Ljava/util/function/Supplier;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 6 16-bit code units
+001098:                                        |[001098] fx.java.inner.Inner.boundRef:()Ljava/util/function/Supplier;
+0010a8: 2200 0d00                              |0000: new-instance v0, Lfx/java/inner/Inner$4; // type@000d
+0010ac: 7020 0d00 1000                         |0002: invoke-direct {v0, v1}, Lfx/java/inner/Inner$4;.<init>:(Lfx/java/inner/Inner;)V // method@000d
+0010b2: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=118
+      locals        :
+        0x0000 - 0x0006 reg=1 this Lfx/java/inner/Inner;
+
+    #3              : (in Lfx/java/inner/Inner;)
+      name          : 'lambda'
+      type          : '(I)Lfx/java/inner/Inner$Op;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 3
+      insns size    : 6 16-bit code units
+000d40:                                        |[000d40] fx.java.inner.Inner.lambda:(I)Lfx/java/inner/Inner$Op;
+000d50: 2200 1100                              |0000: new-instance v0, Lfx/java/inner/Inner$8; // type@0011
+000d54: 7030 1500 1002                         |0002: invoke-direct {v0, v1, v2}, Lfx/java/inner/Inner$8;.<init>:(Lfx/java/inner/Inner;I)V // method@0015
+000d5a: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=99
+      locals        :
+        0x0000 - 0x0006 reg=1 this Lfx/java/inner/Inner;
+        0x0000 - 0x0006 reg=2 k I
+
+    #4              : (in Lfx/java/inner/Inner;)
+      name          : 'local'
+      type          : '(I)Lfx/java/inner/Inner$Op;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 4
+      ins           : 2
+      outs          : 3
+      insns size    : 8 16-bit code units
+000d5c:                                        |[000d5c] fx.java.inner.Inner.local:(I)Lfx/java/inner/Inner$Op;
+000d6c: da00 030a                              |0000: mul-int/lit8 v0, v3, #int 10 // #0a
+000d70: 2201 0a00                              |0002: new-instance v1, Lfx/java/inner/Inner$1LocalOp; // type@000a
+000d74: 7030 0700 2100                         |0004: invoke-direct {v1, v2, v0}, Lfx/java/inner/Inner$1LocalOp;.<init>:(Lfx/java/inner/Inner;I)V // method@0007
+000d7a: 1101                                   |0007: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=87
+        0x0002 line=94
+      locals        :
+        0x0002 - 0x0008 reg=0 base I
+        0x0000 - 0x0008 reg=2 this Lfx/java/inner/Inner;
+        0x0000 - 0x0008 reg=3 k I
+
+    #5              : (in Lfx/java/inner/Inner;)
+      name          : 'makeIn'
+      type          : '()Lfx/java/inner/Inner$In;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 6 16-bit code units
+000cc8:                                        |[000cc8] fx.java.inner.Inner.makeIn:()Lfx/java/inner/Inner$In;
+000cd8: 2200 1300                              |0000: new-instance v0, Lfx/java/inner/Inner$In; // type@0013
+000cdc: 7020 1900 1000                         |0002: invoke-direct {v0, v1}, Lfx/java/inner/Inner$In;.<init>:(Lfx/java/inner/Inner;)V // method@0019
+000ce2: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=54
+      locals        :
+        0x0000 - 0x0006 reg=1 this Lfx/java/inner/Inner;
+
+    #6              : (in Lfx/java/inner/Inner;)
+      name          : 'makeInOf'
+      type          : '(Lfx/java/inner/Inner;)Lfx/java/inner/Inner$In;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 2
+      insns size    : 9 16-bit code units
+000ce4:                                        |[000ce4] fx.java.inner.Inner.makeInOf:(Lfx/java/inner/Inner;)Lfx/java/inner/Inner$In;
+000cf4: 2200 1300                              |0000: new-instance v0, Lfx/java/inner/Inner$In; // type@0013
+000cf8: 7110 4600 0200                         |0002: invoke-static {v2}, Ljava/util/Objects;.requireNonNull:(Ljava/lang/Object;)Ljava/lang/Object; // method@0046
+000cfe: 7020 1900 2000                         |0005: invoke-direct {v0, v2}, Lfx/java/inner/Inner$In;.<init>:(Lfx/java/inner/Inner;)V // method@0019
+000d04: 1100                                   |0008: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=59
+      locals        :
+        0x0000 - 0x0009 reg=1 this Lfx/java/inner/Inner;
+        0x0000 - 0x0009 reg=2 other Lfx/java/inner/Inner;
+
+    #7              : (in Lfx/java/inner/Inner;)
+      name          : 'mutating'
+      type          : '()Ljava/lang/Runnable;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 6 16-bit code units
+000ff8:                                        |[000ff8] fx.java.inner.Inner.mutating:()Ljava/lang/Runnable;
+001008: 2200 0e00                              |0000: new-instance v0, Lfx/java/inner/Inner$5; // type@000e
+00100c: 7020 0f00 1000                         |0002: invoke-direct {v0, v1}, Lfx/java/inner/Inner$5;.<init>:(Lfx/java/inner/Inner;)V // method@000f
+001012: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=109
+      locals        :
+        0x0000 - 0x0006 reg=1 this Lfx/java/inner/Inner;
+
+    #8              : (in Lfx/java/inner/Inner;)
+      name          : 'useAll'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 7
+      ins           : 1
+      outs          : 2
+      insns size    : 172 16-bit code units
+000e70:                                        |[000e70] fx.java.inner.Inner.useAll:()I
+000e80: 6e10 3800 0600                         |0000: invoke-virtual {v6}, Lfx/java/inner/Inner;.makeIn:()Lfx/java/inner/Inner$In; // method@0038
+000e86: 0c00                                   |0003: move-result-object v0
+000e88: 1231                                   |0004: const/4 v1, #int 3 // #3
+000e8a: 6e20 1c00 1000                         |0005: invoke-virtual {v0, v1}, Lfx/java/inner/Inner$In;.write:(I)V // method@001c
+000e90: 6e10 1b00 0000                         |0008: invoke-virtual {v0}, Lfx/java/inner/Inner$In;.read:()I // method@001b
+000e96: 0a02                                   |000b: move-result v2
+000e98: 6e10 1a00 0000                         |000c: invoke-virtual {v0}, Lfx/java/inner/Inner$In;.outer:()Lfx/java/inner/Inner; // method@001a
+000e9e: 0c03                                   |000f: move-result-object v3
+000ea0: 5233 0c00                              |0010: iget v3, v3, Lfx/java/inner/Inner;.secret:I // field@000c
+000ea4: b032                                   |0012: add-int/2addr v2, v3
+000ea6: 1213                                   |0013: const/4 v3, #int 1 // #1
+000ea8: 6e20 2d00 3600                         |0014: invoke-virtual {v6, v3}, Lfx/java/inner/Inner;.anonymous:(I)Lfx/java/inner/Inner$Op; // method@002d
+000eae: 0c04                                   |0017: move-result-object v4
+000eb0: 1225                                   |0018: const/4 v5, #int 2 // #2
+000eb2: 7220 2000 5400                         |0019: invoke-interface {v4, v5}, Lfx/java/inner/Inner$Op;.apply:(I)I // method@0020
+000eb8: 0a04                                   |001c: move-result v4
+000eba: b042                                   |001d: add-int/2addr v2, v4
+000ebc: 6e10 2e00 0600                         |001e: invoke-virtual {v6}, Lfx/java/inner/Inner;.anonymousSubclass:()Lfx/java/inner/Inner$Nested; // method@002e
+000ec2: 0c04                                   |0021: move-result-object v4
+000ec4: 6e20 1f00 1400                         |0022: invoke-virtual {v4, v1}, Lfx/java/inner/Inner$Nested;.twice:(I)I // method@001f
+000eca: 0a04                                   |0025: move-result v4
+000ecc: b042                                   |0026: add-int/2addr v2, v4
+000ece: 1244                                   |0027: const/4 v4, #int 4 // #4
+000ed0: 6e20 3700 4600                         |0028: invoke-virtual {v6, v4}, Lfx/java/inner/Inner;.local:(I)Lfx/java/inner/Inner$Op; // method@0037
+000ed6: 0c04                                   |002b: move-result-object v4
+000ed8: 1255                                   |002c: const/4 v5, #int 5 // #5
+000eda: 7220 2000 5400                         |002d: invoke-interface {v4, v5}, Lfx/java/inner/Inner$Op;.apply:(I)I // method@0020
+000ee0: 0a04                                   |0030: move-result v4
+000ee2: b042                                   |0031: add-int/2addr v2, v4
+000ee4: 1264                                   |0032: const/4 v4, #int 6 // #6
+000ee6: 6e20 3200 4600                         |0033: invoke-virtual {v6, v4}, Lfx/java/inner/Inner;.lambda:(I)Lfx/java/inner/Inner$Op; // method@0032
+000eec: 0c04                                   |0036: move-result-object v4
+000eee: 1275                                   |0037: const/4 v5, #int 7 // #7
+000ef0: 7220 2000 5400                         |0038: invoke-interface {v4, v5}, Lfx/java/inner/Inner$Op;.apply:(I)I // method@0020
+000ef6: 0a04                                   |003b: move-result v4
+000ef8: b042                                   |003c: add-int/2addr v2, v4
+000efa: 7100 3b00 0000                         |003d: invoke-static {}, Lfx/java/inner/Inner;.nonCapturing:()Lfx/java/inner/Inner$Op; // method@003b
+000f00: 0c04                                   |0040: move-result-object v4
+000f02: 1305 0800                              |0041: const/16 v5, #int 8 // #8
+000f06: 7220 2000 5400                         |0043: invoke-interface {v4, v5}, Lfx/java/inner/Inner$Op;.apply:(I)I // method@0020
+000f0c: 0a04                                   |0046: move-result v4
+000f0e: b042                                   |0047: add-int/2addr v2, v4
+000f10: 6e10 3a00 0600                         |0048: invoke-virtual {v6}, Lfx/java/inner/Inner;.mutating:()Ljava/lang/Runnable; // method@003a
+000f16: 0c04                                   |004b: move-result-object v4
+000f18: 7210 4400 0400                         |004c: invoke-interface {v4}, Ljava/lang/Runnable;.run:()V // method@0044
+000f1e: 7100 3d00 0000                         |004f: invoke-static {}, Lfx/java/inner/Inner;.staticRef:()Ljava/util/function/Supplier; // method@003d
+000f24: 0c04                                   |0052: move-result-object v4
+000f26: 7210 4800 0400                         |0053: invoke-interface {v4}, Ljava/util/function/Supplier;.get:()Ljava/lang/Object; // method@0048
+000f2c: 0c04                                   |0056: move-result-object v4
+000f2e: 1f04 1b00                              |0057: check-cast v4, Ljava/lang/String; // type@001b
+000f32: 6e10 4500 0400                         |0059: invoke-virtual {v4}, Ljava/lang/String;.length:()I // method@0045
+000f38: 0a04                                   |005c: move-result v4
+000f3a: b042                                   |005d: add-int/2addr v2, v4
+000f3c: 6e10 3000 0600                         |005e: invoke-virtual {v6}, Lfx/java/inner/Inner;.boundRef:()Ljava/util/function/Supplier; // method@0030
+000f42: 0c04                                   |0061: move-result-object v4
+000f44: 7210 4800 0400                         |0062: invoke-interface {v4}, Ljava/util/function/Supplier;.get:()Ljava/lang/Object; // method@0048
+000f4a: 0c04                                   |0065: move-result-object v4
+000f4c: 1f04 1800                              |0066: check-cast v4, Ljava/lang/Integer; // type@0018
+000f50: 6e10 4100 0400                         |0068: invoke-virtual {v4}, Ljava/lang/Integer;.intValue:()I // method@0041
+000f56: 0a04                                   |006b: move-result v4
+000f58: b042                                   |006c: add-int/2addr v2, v4
+000f5a: 7100 3f00 0000                         |006d: invoke-static {}, Lfx/java/inner/Inner;.unboundRef:()Ljava/util/function/Function; // method@003f
+000f60: 0c04                                   |0070: move-result-object v4
+000f62: 7220 4700 6400                         |0071: invoke-interface {v4, v6}, Ljava/util/function/Function;.apply:(Ljava/lang/Object;)Ljava/lang/Object; // method@0047
+000f68: 0c04                                   |0074: move-result-object v4
+000f6a: 1f04 1800                              |0075: check-cast v4, Ljava/lang/Integer; // type@0018
+000f6e: 6e10 4100 0400                         |0077: invoke-virtual {v4}, Ljava/lang/Integer;.intValue:()I // method@0041
+000f74: 0a04                                   |007a: move-result v4
+000f76: b042                                   |007b: add-int/2addr v2, v4
+000f78: 7100 3100 0000                         |007c: invoke-static {}, Lfx/java/inner/Inner;.constructorRef:()Ljava/util/function/Supplier; // method@0031
+000f7e: 0c04                                   |007f: move-result-object v4
+000f80: 7210 4800 0400                         |0080: invoke-interface {v4}, Ljava/util/function/Supplier;.get:()Ljava/lang/Object; // method@0048
+000f86: 0c04                                   |0083: move-result-object v4
+000f88: 1f04 1700                              |0084: check-cast v4, Lfx/java/inner/Inner; // type@0017
+000f8c: 5244 0c00                              |0086: iget v4, v4, Lfx/java/inner/Inner;.secret:I // field@000c
+000f90: b042                                   |0088: add-int/2addr v2, v4
+000f92: 7100 2f00 0000                         |0089: invoke-static {}, Lfx/java/inner/Inner;.arrayConstructorRef:()Ljava/util/function/Function; // method@002f
+000f98: 0c04                                   |008c: move-result-object v4
+000f9a: 7110 4200 0100                         |008d: invoke-static {v1}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@0042
+000fa0: 0c01                                   |0090: move-result-object v1
+000fa2: 7220 4700 1400                         |0091: invoke-interface {v4, v1}, Ljava/util/function/Function;.apply:(Ljava/lang/Object;)Ljava/lang/Object; // method@0047
+000fa8: 0c01                                   |0094: move-result-object v1
+000faa: 1f01 2500                              |0095: check-cast v1, [I // type@0025
+000fae: 2111                                   |0097: array-length v1, v1
+000fb0: b012                                   |0098: add-int/2addr v2, v1
+000fb2: 2201 1500                              |0099: new-instance v1, Lfx/java/inner/Inner$Nested; // type@0015
+000fb6: 7010 1e00 0100                         |009b: invoke-direct {v1}, Lfx/java/inner/Inner$Nested;.<init>:()V // method@001e
+000fbc: 6e20 1f00 3100                         |009e: invoke-virtual {v1, v3}, Lfx/java/inner/Inner$Nested;.twice:(I)I // method@001f
+000fc2: 0a01                                   |00a1: move-result v1
+000fc4: 2203 1400                              |00a2: new-instance v3, Lfx/java/inner/Inner$Nested$Deep; // type@0014
+000fc8: 7010 1d00 0300                         |00a4: invoke-direct {v3}, Lfx/java/inner/Inner$Nested$Deep;.<init>:()V // method@001d
+000fce: 5233 0b00                              |00a7: iget v3, v3, Lfx/java/inner/Inner$Nested$Deep;.depth:I // field@000b
+000fd2: b031                                   |00a9: add-int/2addr v1, v3
+000fd4: b012                                   |00aa: add-int/2addr v2, v1
+000fd6: 0f02                                   |00ab: return v2
+      catches       : (none)
+      positions     :
+        0x0000 line=135
+        0x0004 line=136
+        0x0008 line=137
+        0x0013 line=138
+        0x001e line=139
+        0x0027 line=140
+        0x0032 line=141
+        0x003d line=142
+        0x0048 line=143
+        0x004f line=144
+        0x005e line=145
+        0x006d line=146
+        0x007c line=147
+        0x0089 line=148
+        0x0099 line=149
+        0x00ab line=150
+      locals        :
+        0x0004 - 0x00ac reg=0 in Lfx/java/inner/Inner$In;
+        0x0013 - 0x00ac reg=2 r I
+        0x0000 - 0x00ac reg=6 this Lfx/java/inner/Inner;
+
+  source_file_idx   : 28 (Inner.java)
+

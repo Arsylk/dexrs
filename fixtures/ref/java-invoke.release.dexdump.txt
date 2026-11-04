@@ -1,0 +1,1096 @@
+Processing 'fixtures/dex/java-invoke.release.dex'...
+Opened 'fixtures/dex/java-invoke.release.dex', DEX version '038'
+DEX file header:
+magic               : 'dex\n038\0'
+checksum            : 726a34b5
+signature           : 7113...8bda
+file_size           : 6312
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 113
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 22
+type_ids_off        : 564 (0x000234)
+proto_ids_size      : 31
+proto_ids_off       : 652 (0x00028c)
+field_ids_size      : 2
+field_ids_off       : 1024 (0x000400)
+method_ids_size     : 61
+method_ids_off      : 1040 (0x000410)
+class_defs_size     : 4
+class_defs_off      : 1528 (0x0005f8)
+data_size           : 4656
+data_off            : 1656 (0x000678)
+
+Class #0            -
+  Class descriptor  : 'Lfx/java/invoke/Invoke$Base;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/invoke/Invoke$Base;)
+      name          : 'v'
+      type          : 'I'
+      access        : 0x0004 (PROTECTED)
+  Direct methods    -
+    #0              : (in Lfx/java/invoke/Invoke$Base;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 5 16-bit code units
+000714:                                        |[000714] fx.java.invoke.Invoke$Base.<init>:()V
+000724: 1210                                   |0000: const/4 v0, #int 1 // #1
+000726: 7020 0100 0100                         |0001: invoke-direct {v1, v0}, Lfx/java/invoke/Invoke$Base;.<init>:(I)V // method@0001
+00072c: 0e00                                   |0004: return-void
+      catches       : (none)
+      positions     :
+        0x0001 line=20
+      locals        :
+        0x0000 - 0x0005 reg=1 this Lfx/java/invoke/Invoke$Base;
+
+    #1              : (in Lfx/java/invoke/Invoke$Base;)
+      name          : '<init>'
+      type          : '(I)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+000730:                                        |[000730] fx.java.invoke.Invoke$Base.<init>:(I)V
+000740: 7010 2f00 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@002f
+000746: 5901 0000                              |0003: iput v1, v0, Lfx/java/invoke/Invoke$Base;.v:I // field@0000
+00074a: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=23
+        0x0003 line=24
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lfx/java/invoke/Invoke$Base;
+        0x0000 - 0x0006 reg=1 (null) I
+
+    #2              : (in Lfx/java/invoke/Invoke$Base;)
+      name          : '<init>'
+      type          : '(IJLjava/lang/Object;DILjava/lang/String;)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 9
+      ins           : 9
+      outs          : 1
+      insns size    : 22 16-bit code units
+00074c:                                        |[00074c] fx.java.invoke.Invoke$Base.<init>:(IJLjava/lang/Object;DILjava/lang/String;)V
+00075c: 7010 2f00 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@002f
+000762: 8422                                   |0003: long-to-int v2, v2
+000764: b021                                   |0004: add-int/2addr v1, v2
+000766: 8a52                                   |0005: double-to-int v2, v5
+000768: b021                                   |0006: add-int/2addr v1, v2
+00076a: b071                                   |0007: add-int/2addr v1, v7
+00076c: 6e10 3400 0800                         |0008: invoke-virtual {v8}, Ljava/lang/String;.length:()I // method@0034
+000772: 0a02                                   |000b: move-result v2
+000774: b021                                   |000c: add-int/2addr v1, v2
+000776: 3904 0400                              |000d: if-nez v4, 0011 // +0004
+00077a: 1202                                   |000f: const/4 v2, #int 0 // #0
+00077c: 2802                                   |0010: goto 0012 // +0002
+00077e: 1212                                   |0011: const/4 v2, #int 1 // #1
+000780: b021                                   |0012: add-int/2addr v1, v2
+000782: 5901 0000                              |0013: iput v1, v0, Lfx/java/invoke/Invoke$Base;.v:I // field@0000
+000786: 0e00                                   |0015: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=27
+        0x0008 line=28
+      locals        :
+        0x0000 - 0x0016 reg=0 this Lfx/java/invoke/Invoke$Base;
+        0x0000 - 0x0016 reg=1 (null) I
+        0x0000 - 0x0016 reg=2 (null) J
+        0x0000 - 0x0016 reg=4 (null) Ljava/lang/Object;
+        0x0000 - 0x0016 reg=5 (null) D
+        0x0000 - 0x0016 reg=7 (null) I
+        0x0000 - 0x0016 reg=8 (null) Ljava/lang/String;
+
+    #3              : (in Lfx/java/invoke/Invoke$Base;)
+      name          : 'secret'
+      type          : '()I'
+      access        : 0x0002 (PRIVATE)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 5 16-bit code units
+0006e0:                                        |[0006e0] fx.java.invoke.Invoke$Base.secret:()I
+0006f0: 5200 0000                              |0000: iget v0, v0, Lfx/java/invoke/Invoke$Base;.v:I // field@0000
+0006f4: da00 0007                              |0002: mul-int/lit8 v0, v0, #int 7 // #07
+0006f8: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=44
+      locals        :
+        0x0000 - 0x0005 reg=0 this Lfx/java/invoke/Invoke$Base;
+
+    #4              : (in Lfx/java/invoke/Invoke$Base;)
+      name          : 'twice'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0006fc:                                        |[0006fc] fx.java.invoke.Invoke$Base.twice:(I)I
+00070c: da00 0002                              |0000: mul-int/lit8 v0, v0, #int 2 // #02
+000710: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/java/invoke/Invoke$Base;)
+      name          : 'callSecret'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+000678:                                        |[000678] fx.java.invoke.Invoke$Base.callSecret:()I
+000688: 7010 0600 0000                         |0000: invoke-direct {v0}, Lfx/java/invoke/Invoke$Base;.secret:()I // method@0006
+00068e: 0a00                                   |0003: move-result v0
+000690: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=48
+      locals        :
+        0x0000 - 0x0005 reg=0 this Lfx/java/invoke/Invoke$Base;
+
+    #1              : (in Lfx/java/invoke/Invoke$Base;)
+      name          : 'get'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+000694:                                        |[000694] fx.java.invoke.Invoke$Base.get:()I
+0006a4: 5200 0000                              |0000: iget v0, v0, Lfx/java/invoke/Invoke$Base;.v:I // field@0000
+0006a8: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=32
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/java/invoke/Invoke$Base;
+
+    #2              : (in Lfx/java/invoke/Invoke$Base;)
+      name          : 'many'
+      type          : '(IJLjava/lang/Object;DILjava/lang/String;)I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 9
+      ins           : 9
+      outs          : 1
+      insns size    : 17 16-bit code units
+0006ac:                                        |[0006ac] fx.java.invoke.Invoke$Base.many:(IJLjava/lang/Object;DILjava/lang/String;)I
+0006bc: 8420                                   |0000: long-to-int v0, v2
+0006be: b001                                   |0001: add-int/2addr v1, v0
+0006c0: 8a50                                   |0002: double-to-int v0, v5
+0006c2: b001                                   |0003: add-int/2addr v1, v0
+0006c4: b071                                   |0004: add-int/2addr v1, v7
+0006c6: 6e10 3400 0800                         |0005: invoke-virtual {v8}, Ljava/lang/String;.length:()I // method@0034
+0006cc: 0a00                                   |0008: move-result v0
+0006ce: b001                                   |0009: add-int/2addr v1, v0
+0006d0: 3904 0400                              |000a: if-nez v4, 000e // +0004
+0006d4: 1200                                   |000c: const/4 v0, #int 0 // #0
+0006d6: 2802                                   |000d: goto 000f // +0002
+0006d8: 1210                                   |000e: const/4 v0, #int 1 // #1
+0006da: b001                                   |000f: add-int/2addr v1, v0
+0006dc: 0f01                                   |0010: return v1
+      catches       : (none)
+      positions     :
+        0x0005 line=40
+      locals        :
+        0x0000 - 0x0011 reg=0 this Lfx/java/invoke/Invoke$Base;
+        0x0000 - 0x0011 reg=1 (null) I
+        0x0000 - 0x0011 reg=2 (null) J
+        0x0000 - 0x0011 reg=4 (null) Ljava/lang/Object;
+        0x0000 - 0x0011 reg=5 (null) D
+        0x0000 - 0x0011 reg=7 (null) I
+        0x0000 - 0x0011 reg=8 (null) Ljava/lang/String;
+
+  source_file_idx   : 14 (Invoke.java)
+
+Class #1            -
+  Class descriptor  : 'Lfx/java/invoke/Invoke$Shape;'
+  Access flags      : 0x0601 (PUBLIC INTERFACE ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lfx/java/invoke/Invoke$Shape;)
+      name          : 'area'
+      type          : '()D'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #1              : (in Lfx/java/invoke/Invoke$Shape;)
+      name          : 'combine'
+      type          : '(IJLjava/lang/Object;DILjava/lang/String;)I'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #2              : (in Lfx/java/invoke/Invoke$Shape;)
+      name          : 'name'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0008c4:                                        |[0008c4] fx.java.invoke.Invoke$Shape.name:()Ljava/lang/String;
+0008d4: 1a00 6200                              |0000: const-string v0, "shape" // string@0062
+0008d8: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=10
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/java/invoke/Invoke$Shape;
+
+  source_file_idx   : 14 (Invoke.java)
+
+Class #2            -
+  Class descriptor  : 'Lfx/java/invoke/Invoke$Derived;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Lfx/java/invoke/Invoke$Base;'
+  Interfaces        -
+    #0              : 'Lfx/java/invoke/Invoke$Shape;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/invoke/Invoke$Derived;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+00087c:                                        |[00087c] fx.java.invoke.Invoke$Derived.<init>:()V
+00088c: 7010 0000 0000                         |0000: invoke-direct {v0}, Lfx/java/invoke/Invoke$Base;.<init>:()V // method@0000
+000892: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=54
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/invoke/Invoke$Derived;
+
+    #1              : (in Lfx/java/invoke/Invoke$Derived;)
+      name          : '<init>'
+      type          : '(I)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 4 16-bit code units
+000894:                                        |[000894] fx.java.invoke.Invoke$Derived.<init>:(I)V
+0008a4: 7020 0100 1000                         |0000: invoke-direct {v0, v1}, Lfx/java/invoke/Invoke$Base;.<init>:(I)V // method@0001
+0008aa: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=58
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/invoke/Invoke$Derived;
+        0x0000 - 0x0004 reg=1 (null) I
+
+    #2              : (in Lfx/java/invoke/Invoke$Derived;)
+      name          : '<init>'
+      type          : '(IJLjava/lang/Object;DILjava/lang/String;)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 9
+      ins           : 9
+      outs          : 9
+      insns size    : 4 16-bit code units
+0008ac:                                        |[0008ac] fx.java.invoke.Invoke$Derived.<init>:(IJLjava/lang/Object;DILjava/lang/String;)V
+0008bc: 7609 0200 0000                         |0000: invoke-direct/range {v0, v1, v2, v3, v4, v5, v6, v7, v8}, Lfx/java/invoke/Invoke$Base;.<init>:(IJLjava/lang/Object;DILjava/lang/String;)V // method@0002
+0008c2: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=62
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/invoke/Invoke$Derived;
+        0x0000 - 0x0004 reg=1 (null) I
+        0x0000 - 0x0004 reg=2 (null) J
+        0x0000 - 0x0004 reg=4 (null) Ljava/lang/Object;
+        0x0000 - 0x0004 reg=5 (null) D
+        0x0000 - 0x0004 reg=7 (null) I
+        0x0000 - 0x0004 reg=8 (null) Ljava/lang/String;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/invoke/Invoke$Derived;)
+      name          : 'area'
+      type          : '()D'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 5
+      ins           : 1
+      outs          : 0
+      insns size    : 7 16-bit code units
+000788:                                        |[000788] fx.java.invoke.Invoke$Derived.area:()D
+000798: 5244 0100                              |0000: iget v4, v4, Lfx/java/invoke/Invoke$Derived;.v:I // field@0001
+00079c: 8340                                   |0002: int-to-double v0, v4
+00079e: 1902 f83f                              |0003: const-wide/high16 v2, #long 4609434218613702656 // #3ff8
+0007a2: cd20                                   |0005: mul-double/2addr v0, v2
+0007a4: 1000                                   |0006: return-wide v0
+      catches       : (none)
+      positions     :
+        0x0000 line=77
+      locals        :
+        0x0000 - 0x0007 reg=4 this Lfx/java/invoke/Invoke$Derived;
+
+    #1              : (in Lfx/java/invoke/Invoke$Derived;)
+      name          : 'combine'
+      type          : '(IJLjava/lang/Object;DILjava/lang/String;)I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 9
+      ins           : 9
+      outs          : 9
+      insns size    : 5 16-bit code units
+0007a8:                                        |[0007a8] fx.java.invoke.Invoke$Derived.combine:(IJLjava/lang/Object;DILjava/lang/String;)I
+0007b8: 7409 0e00 0000                         |0000: invoke-virtual/range {v0, v1, v2, v3, v4, v5, v6, v7, v8}, Lfx/java/invoke/Invoke$Derived;.many:(IJLjava/lang/Object;DILjava/lang/String;)I // method@000e
+0007be: 0a00                                   |0003: move-result v0
+0007c0: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=87
+      locals        :
+        0x0000 - 0x0005 reg=0 this Lfx/java/invoke/Invoke$Derived;
+        0x0000 - 0x0005 reg=1 (null) I
+        0x0000 - 0x0005 reg=2 (null) J
+        0x0000 - 0x0005 reg=4 (null) Ljava/lang/Object;
+        0x0000 - 0x0005 reg=5 (null) D
+        0x0000 - 0x0005 reg=7 (null) I
+        0x0000 - 0x0005 reg=8 (null) Ljava/lang/String;
+
+    #2              : (in Lfx/java/invoke/Invoke$Derived;)
+      name          : 'get'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 7 16-bit code units
+0007c4:                                        |[0007c4] fx.java.invoke.Invoke$Derived.get:()I
+0007d4: 6f10 0400 0000                         |0000: invoke-super {v0}, Lfx/java/invoke/Invoke$Base;.get:()I // method@0004
+0007da: 0a00                                   |0003: move-result v0
+0007dc: d800 0001                              |0004: add-int/lit8 v0, v0, #int 1 // #01
+0007e0: 0f00                                   |0006: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=67
+      locals        :
+        0x0000 - 0x0007 reg=0 this Lfx/java/invoke/Invoke$Derived;
+
+    #3              : (in Lfx/java/invoke/Invoke$Derived;)
+      name          : 'many'
+      type          : '(IJLjava/lang/Object;DILjava/lang/String;)I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 9
+      ins           : 9
+      outs          : 9
+      insns size    : 7 16-bit code units
+0007e4:                                        |[0007e4] fx.java.invoke.Invoke$Derived.many:(IJLjava/lang/Object;DILjava/lang/String;)I
+0007f4: 7509 0500 0000                         |0000: invoke-super/range {v0, v1, v2, v3, v4, v5, v6, v7, v8}, Lfx/java/invoke/Invoke$Base;.many:(IJLjava/lang/Object;DILjava/lang/String;)I // method@0005
+0007fa: 0a00                                   |0003: move-result v0
+0007fc: d800 0001                              |0004: add-int/lit8 v0, v0, #int 1 // #01
+000800: 0f00                                   |0006: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=72
+      locals        :
+        0x0000 - 0x0007 reg=0 this Lfx/java/invoke/Invoke$Derived;
+        0x0000 - 0x0007 reg=1 (null) I
+        0x0000 - 0x0007 reg=2 (null) J
+        0x0000 - 0x0007 reg=4 (null) Ljava/lang/Object;
+        0x0000 - 0x0007 reg=5 (null) D
+        0x0000 - 0x0007 reg=7 (null) I
+        0x0000 - 0x0007 reg=8 (null) Ljava/lang/String;
+
+    #4              : (in Lfx/java/invoke/Invoke$Derived;)
+      name          : 'name'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 22 16-bit code units
+000804:                                        |[000804] fx.java.invoke.Invoke$Derived.name:()Ljava/lang/String;
+000814: 6f10 1300 0100                         |0000: invoke-super {v1}, Lfx/java/invoke/Invoke$Shape;.name:()Ljava/lang/String; // method@0013
+00081a: 0c01                                   |0003: move-result-object v1
+00081c: 2200 1100                              |0004: new-instance v0, Ljava/lang/StringBuilder; // type@0011
+000820: 7010 3500 0000                         |0006: invoke-direct {v0}, Ljava/lang/StringBuilder;.<init>:()V // method@0035
+000826: 6e20 3900 1000                         |0009: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0039
+00082c: 1a01 0000                              |000c: const-string v1, "!" // string@0000
+000830: 6e20 3900 1000                         |000e: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0039
+000836: 6e10 3c00 0000                         |0011: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@003c
+00083c: 0c01                                   |0014: move-result-object v1
+00083e: 1101                                   |0015: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=82
+      locals        :
+        0x0000 - 0x0016 reg=1 this Lfx/java/invoke/Invoke$Derived;
+
+    #5              : (in Lfx/java/invoke/Invoke$Derived;)
+      name          : 'toString'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 22 16-bit code units
+000840:                                        |[000840] fx.java.invoke.Invoke$Derived.toString:()Ljava/lang/String;
+000850: 6f10 3200 0200                         |0000: invoke-super {v2}, Ljava/lang/Object;.toString:()Ljava/lang/String; // method@0032
+000856: 0c00                                   |0003: move-result-object v0
+000858: 5222 0100                              |0004: iget v2, v2, Lfx/java/invoke/Invoke$Derived;.v:I // field@0001
+00085c: 2201 1100                              |0006: new-instance v1, Ljava/lang/StringBuilder; // type@0011
+000860: 7010 3500 0100                         |0008: invoke-direct {v1}, Ljava/lang/StringBuilder;.<init>:()V // method@0035
+000866: 6e20 3900 0100                         |000b: invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0039
+00086c: 6e20 3600 2100                         |000e: invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0036
+000872: 6e10 3c00 0100                         |0011: invoke-virtual {v1}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@003c
+000878: 0c02                                   |0014: move-result-object v2
+00087a: 1102                                   |0015: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=92
+      locals        :
+        0x0000 - 0x0016 reg=2 this Lfx/java/invoke/Invoke$Derived;
+
+  source_file_idx   : 14 (Invoke.java)
+
+Class #3            -
+  Class descriptor  : 'Lfx/java/invoke/Invoke;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/invoke/Invoke;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000d1c:                                        |[000d1c] fx.java.invoke.Invoke.<init>:()V
+000d2c: 7010 2f00 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@002f
+000d32: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=4
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/invoke/Invoke;
+
+    #1              : (in Lfx/java/invoke/Invoke;)
+      name          : 'callDirect'
+      type          : '()I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 0
+      outs          : 2
+      insns size    : 21 16-bit code units
+000960:                                        |[000960] fx.java.invoke.Invoke.callDirect:()I
+000970: 2200 0700                              |0000: new-instance v0, Lfx/java/invoke/Invoke$Base; // type@0007
+000974: 7010 0000 0000                         |0002: invoke-direct {v0}, Lfx/java/invoke/Invoke$Base;.<init>:()V // method@0000
+00097a: 2201 0700                              |0005: new-instance v1, Lfx/java/invoke/Invoke$Base; // type@0007
+00097e: 1252                                   |0007: const/4 v2, #int 5 // #5
+000980: 7020 0100 2100                         |0008: invoke-direct {v1, v2}, Lfx/java/invoke/Invoke$Base;.<init>:(I)V // method@0001
+000986: 6e10 0300 0000                         |000b: invoke-virtual {v0}, Lfx/java/invoke/Invoke$Base;.callSecret:()I // method@0003
+00098c: 0a00                                   |000e: move-result v0
+00098e: 6e10 0400 0100                         |000f: invoke-virtual {v1}, Lfx/java/invoke/Invoke$Base;.get:()I // method@0004
+000994: 0a01                                   |0012: move-result v1
+000996: b010                                   |0013: add-int/2addr v0, v1
+000998: 0f00                                   |0014: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=113
+        0x0005 line=114
+        0x000b line=115
+      locals        :
+
+    #2              : (in Lfx/java/invoke/Invoke;)
+      name          : 'callInterface'
+      type          : '(Lfx/java/invoke/Invoke$Shape;)D'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 5
+      ins           : 1
+      outs          : 1
+      insns size    : 15 16-bit code units
+000930:                                        |[000930] fx.java.invoke.Invoke.callInterface:(Lfx/java/invoke/Invoke$Shape;)D
+000940: 7210 1100 0400                         |0000: invoke-interface {v4}, Lfx/java/invoke/Invoke$Shape;.area:()D // method@0011
+000946: 0b00                                   |0003: move-result-wide v0
+000948: 7210 1300 0400                         |0004: invoke-interface {v4}, Lfx/java/invoke/Invoke$Shape;.name:()Ljava/lang/String; // method@0013
+00094e: 0c04                                   |0007: move-result-object v4
+000950: 6e10 3400 0400                         |0008: invoke-virtual {v4}, Ljava/lang/String;.length:()I // method@0034
+000956: 0a04                                   |000b: move-result v4
+000958: 8342                                   |000c: int-to-double v2, v4
+00095a: cb20                                   |000d: add-double/2addr v0, v2
+00095c: 1000                                   |000e: return-wide v0
+      catches       : (none)
+      positions     :
+        0x0000 line=108
+      locals        :
+        0x0000 - 0x000f reg=4 (null) Lfx/java/invoke/Invoke$Shape;
+
+    #3              : (in Lfx/java/invoke/Invoke;)
+      name          : 'callJoin'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 0
+      outs          : 4
+      insns size    : 25 16-bit code units
+000b80:                                        |[000b80] fx.java.invoke.Invoke.callJoin:()Ljava/lang/String;
+000b90: 1210                                   |0000: const/4 v0, #int 1 // #1
+000b92: 7110 2b00 0000                         |0001: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@002b
+000b98: 0c00                                   |0004: move-result-object v0
+000b9a: 1901 0840                              |0005: const-wide/high16 v1, #long 4613937818241073152 // #4008
+000b9e: 7120 2a00 2100                         |0007: invoke-static {v1, v2}, Ljava/lang/Double;.valueOf:(D)Ljava/lang/Double; // method@002a
+000ba4: 0c01                                   |000a: move-result-object v1
+000ba6: 1202                                   |000b: const/4 v2, #int 0 // #0
+000ba8: 1a03 6800                              |000c: const-string v3, "two" // string@0068
+000bac: 2440 1500 3021                         |000e: filled-new-array {v0, v3, v1, v2}, [Ljava/lang/Object; // type@0015
+000bb2: 0c00                                   |0011: move-result-object v0
+000bb4: 1a01 0100                              |0012: const-string v1, "," // string@0001
+000bb8: 7120 2100 0100                         |0014: invoke-static {v1, v0}, Lfx/java/invoke/Invoke;.join:(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String; // method@0021
+000bbe: 0c00                                   |0017: move-result-object v0
+000bc0: 1100                                   |0018: return-object v0
+      catches       : (none)
+      positions     :
+        0x0001 line=170
+      locals        :
+
+    #4              : (in Lfx/java/invoke/Invoke;)
+      name          : 'callRanges'
+      type          : '(Lfx/java/invoke/Invoke$Derived;Lfx/java/invoke/Invoke$Shape;Ljava/lang/Object;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 12
+      ins           : 3
+      outs          : 9
+      insns size    : 35 16-bit code units
+00099c:                                        |[00099c] fx.java.invoke.Invoke.callRanges:(Lfx/java/invoke/Invoke$Derived;Lfx/java/invoke/Invoke$Shape;Ljava/lang/Object;)I
+0009ac: 1247                                   |0000: const/4 v7, #int 4 // #4
+0009ae: 1a08 4d00                              |0001: const-string v8, "five" // string@004d
+0009b2: 1211                                   |0003: const/4 v1, #int 1 // #1
+0009b4: 1602 0200                              |0004: const-wide/16 v2, #int 2 // #2
+0009b8: 1905 0840                              |0006: const-wide/high16 v5, #long 4613937818241073152 // #4008
+0009bc: 0790                                   |0008: move-object v0, v9
+0009be: 07b4                                   |0009: move-object v4, v11
+0009c0: 7409 0e00 0000                         |000a: invoke-virtual/range {v0, v1, v2, v3, v4, v5, v6, v7, v8}, Lfx/java/invoke/Invoke$Derived;.many:(IJLjava/lang/Object;DILjava/lang/String;)I // method@000e
+0009c6: 0a09                                   |000d: move-result v9
+0009c8: 1a08 4d00                              |000e: const-string v8, "five" // string@004d
+0009cc: 07a0                                   |0010: move-object v0, v10
+0009ce: 7809 1200 0000                         |0011: invoke-interface/range {v0, v1, v2, v3, v4, v5, v6, v7, v8}, Lfx/java/invoke/Invoke$Shape;.combine:(IJLjava/lang/Object;DILjava/lang/String;)I // method@0012
+0009d4: 0a0a                                   |0014: move-result v10
+0009d6: 2200 0800                              |0015: new-instance v0, Lfx/java/invoke/Invoke$Derived; // type@0008
+0009da: 1a08 4d00                              |0017: const-string v8, "five" // string@004d
+0009de: 7609 0a00 0000                         |0019: invoke-direct/range {v0, v1, v2, v3, v4, v5, v6, v7, v8}, Lfx/java/invoke/Invoke$Derived;.<init>:(IJLjava/lang/Object;DILjava/lang/String;)V // method@000a
+0009e4: b0a9                                   |001c: add-int/2addr v9, v10
+0009e6: 6e10 0d00 0000                         |001d: invoke-virtual {v0}, Lfx/java/invoke/Invoke$Derived;.get:()I // method@000d
+0009ec: 0a0a                                   |0020: move-result v10
+0009ee: b0a9                                   |0021: add-int/2addr v9, v10
+0009f0: 0f09                                   |0022: return v9
+      catches       : (none)
+      positions     :
+        0x0001 line=138
+        0x000e line=139
+        0x0015 line=140
+        0x001d line=141
+      locals        :
+        0x0000 - 0x0023 reg=9 (null) Lfx/java/invoke/Invoke$Derived;
+        0x0000 - 0x0023 reg=10 (null) Lfx/java/invoke/Invoke$Shape;
+        0x0000 - 0x0023 reg=11 (null) Ljava/lang/Object;
+
+    #5              : (in Lfx/java/invoke/Invoke;)
+      name          : 'callStatic'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 10 16-bit code units
+0009f4:                                        |[0009f4] fx.java.invoke.Invoke.callStatic:(I)I
+000a04: 7110 0700 0100                         |0000: invoke-static {v1}, Lfx/java/invoke/Invoke$Base;.twice:(I)I // method@0007
+000a0a: 0a00                                   |0003: move-result v0
+000a0c: 7110 2d00 0100                         |0004: invoke-static {v1}, Ljava/lang/Math;.abs:(I)I // method@002d
+000a12: 0a01                                   |0007: move-result v1
+000a14: b010                                   |0008: add-int/2addr v0, v1
+000a16: 0f00                                   |0009: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=98
+      locals        :
+        0x0000 - 0x000a reg=1 (null) I
+
+    #6              : (in Lfx/java/invoke/Invoke;)
+      name          : 'callStaticRange'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 7
+      ins           : 1
+      outs          : 6
+      insns size    : 16 16-bit code units
+000a18:                                        |[000a18] fx.java.invoke.Invoke.callStaticRange:(I)I
+000a28: d801 0601                              |0000: add-int/lit8 v1, v6, #int 1 // #01
+000a2c: d802 0602                              |0002: add-int/lit8 v2, v6, #int 2 // #02
+000a30: d803 0603                              |0004: add-int/lit8 v3, v6, #int 3 // #03
+000a34: d804 0604                              |0006: add-int/lit8 v4, v6, #int 4 // #04
+000a38: d805 0605                              |0008: add-int/lit8 v5, v6, #int 5 // #05
+000a3c: 0160                                   |000a: move v0, v6
+000a3e: 7706 2500 0000                         |000b: invoke-static/range {v0, v1, v2, v3, v4, v5}, Lfx/java/invoke/Invoke;.sixArgs:(IIIIII)I // method@0025
+000a44: 0a06                                   |000e: move-result v6
+000a46: 0f06                                   |000f: return v6
+      catches       : (none)
+      positions     :
+        0x000b line=124
+      locals        :
+        0x0000 - 0x0010 reg=6 (null) I
+
+    #7              : (in Lfx/java/invoke/Invoke;)
+      name          : 'callVarargs'
+      type          : '([I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 5
+      ins           : 1
+      outs          : 3
+      insns size    : 34 16-bit code units
+000a48:                                        |[000a48] fx.java.invoke.Invoke.callVarargs:([I)I
+000a58: 1200                                   |0000: const/4 v0, #int 0 // #0
+000a5a: 2300 1400                              |0001: new-array v0, v0, [I // type@0014
+000a5e: 7110 2700 0000                         |0003: invoke-static {v0}, Lfx/java/invoke/Invoke;.sum:([I)I // method@0027
+000a64: 0a00                                   |0006: move-result v0
+000a66: 1211                                   |0007: const/4 v1, #int 1 // #1
+000a68: 2410 1400 0100                         |0008: filled-new-array {v1}, [I // type@0014
+000a6e: 0c02                                   |000b: move-result-object v2
+000a70: 7110 2700 0200                         |000c: invoke-static {v2}, Lfx/java/invoke/Invoke;.sum:([I)I // method@0027
+000a76: 0a02                                   |000f: move-result v2
+000a78: b020                                   |0010: add-int/2addr v0, v2
+000a7a: 1222                                   |0011: const/4 v2, #int 2 // #2
+000a7c: 1233                                   |0012: const/4 v3, #int 3 // #3
+000a7e: 2430 1400 2103                         |0013: filled-new-array {v1, v2, v3}, [I // type@0014
+000a84: 0c01                                   |0016: move-result-object v1
+000a86: 7110 2700 0100                         |0017: invoke-static {v1}, Lfx/java/invoke/Invoke;.sum:([I)I // method@0027
+000a8c: 0a01                                   |001a: move-result v1
+000a8e: b010                                   |001b: add-int/2addr v0, v1
+000a90: 7110 2700 0400                         |001c: invoke-static {v4}, Lfx/java/invoke/Invoke;.sum:([I)I // method@0027
+000a96: 0a04                                   |001f: move-result v4
+000a98: b040                                   |0020: add-int/2addr v0, v4
+000a9a: 0f00                                   |0021: return v0
+      catches       : (none)
+      positions     :
+        0x0001 line=154
+      locals        :
+        0x0000 - 0x0022 reg=4 (null) [I
+
+    #8              : (in Lfx/java/invoke/Invoke;)
+      name          : 'callVirtual'
+      type          : '(Lfx/java/invoke/Invoke$Base;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 10 16-bit code units
+000a9c:                                        |[000a9c] fx.java.invoke.Invoke.callVirtual:(Lfx/java/invoke/Invoke$Base;)I
+000aac: 6e10 0400 0100                         |0000: invoke-virtual {v1}, Lfx/java/invoke/Invoke$Base;.get:()I // method@0004
+000ab2: 0a00                                   |0003: move-result v0
+000ab4: 6e10 3100 0100                         |0004: invoke-virtual {v1}, Ljava/lang/Object;.hashCode:()I // method@0031
+000aba: 0a01                                   |0007: move-result v1
+000abc: b010                                   |0008: add-int/2addr v0, v1
+000abe: 0f00                                   |0009: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=103
+      locals        :
+        0x0000 - 0x000a reg=1 (null) Lfx/java/invoke/Invoke$Base;
+
+    #9              : (in Lfx/java/invoke/Invoke;)
+      name          : 'callWideMix'
+      type          : '(ILjava/lang/Object;)J'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 13
+      ins           : 2
+      outs          : 7
+      insns size    : 18 16-bit code units
+000c94:                                        |[000c94] fx.java.invoke.Invoke.callWideMix:(ILjava/lang/Object;)J
+000ca4: 81b0                                   |0000: int-to-long v0, v11
+000ca6: 1602 0200                              |0001: const-wide/16 v2, #int 2 // #2
+000caa: 9d05 0002                              |0003: mul-long v5, v0, v2
+000cae: 83b0                                   |0005: int-to-double v0, v11
+000cb0: 1902 e03f                              |0006: const-wide/high16 v2, #long 4602678819172646912 // #3fe0
+000cb4: ad07 0002                              |0008: mul-double v7, v0, v2
+000cb8: 01ba                                   |000a: move v10, v11
+000cba: 01b4                                   |000b: move v4, v11
+000cbc: 07c9                                   |000c: move-object v9, v12
+000cbe: 7707 2800 0400                         |000d: invoke-static/range {v4, v5, v6, v7, v8, v9, v10}, Lfx/java/invoke/Invoke;.wideMix:(IJDLjava/lang/Object;I)J // method@0028
+000cc4: 0b0b                                   |0010: move-result-wide v11
+000cc6: 100b                                   |0011: return-wide v11
+      catches       : (none)
+      positions     :
+        0x000d line=133
+      locals        :
+        0x0000 - 0x0012 reg=11 (null) I
+        0x0000 - 0x0012 reg=12 (null) Ljava/lang/Object;
+
+    #10              : (in Lfx/java/invoke/Invoke;)
+      name          : 'chain'
+      type          : '(Ljava/lang/StringBuilder;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 3
+      insns size    : 23 16-bit code units
+000bc4:                                        |[000bc4] fx.java.invoke.Invoke.chain:(Ljava/lang/StringBuilder;)Ljava/lang/String;
+000bd4: 1210                                   |0000: const/4 v0, #int 1 // #1
+000bd6: 6e20 3600 0200                         |0001: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0036
+000bdc: 1a00 6e00                              |0004: const-string v0, "x" // string@006e
+000be0: 6e20 3900 0200                         |0006: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0039
+000be6: 1600 0200                              |0009: const-wide/16 v0, #int 2 // #2
+000bea: 6e30 3700 0201                         |000b: invoke-virtual {v2, v0, v1}, Ljava/lang/StringBuilder;.append:(J)Ljava/lang/StringBuilder; // method@0037
+000bf0: 6e10 3b00 0200                         |000e: invoke-virtual {v2}, Ljava/lang/StringBuilder;.reverse:()Ljava/lang/StringBuilder; // method@003b
+000bf6: 0c02                                   |0011: move-result-object v2
+000bf8: 6e10 3c00 0200                         |0012: invoke-virtual {v2}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@003c
+000bfe: 0c02                                   |0015: move-result-object v2
+000c00: 1102                                   |0016: return-object v2
+      catches       : (none)
+      positions     :
+        0x0001 line=175
+      locals        :
+        0x0000 - 0x0017 reg=2 (null) Ljava/lang/StringBuilder;
+
+    #11              : (in Lfx/java/invoke/Invoke;)
+      name          : 'factorial'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 12 16-bit code units
+000ac0:                                        |[000ac0] fx.java.invoke.Invoke.factorial:(I)I
+000ad0: 1210                                   |0000: const/4 v0, #int 1 // #1
+000ad2: 3601 0300                              |0001: if-gt v1, v0, 0004 // +0003
+000ad6: 0f00                                   |0003: return v0
+000ad8: d800 01ff                              |0004: add-int/lit8 v0, v1, #int -1 // #ff
+000adc: 7110 1f00 0000                         |0006: invoke-static {v0}, Lfx/java/invoke/Invoke;.factorial:(I)I // method@001f
+000ae2: 0a00                                   |0009: move-result v0
+000ae4: b201                                   |000a: mul-int/2addr v1, v0
+000ae6: 0f01                                   |000b: return v1
+      catches       : (none)
+      positions     :
+        0x0006 line=209
+      locals        :
+        0x0000 - 0x000c reg=1 (null) I
+
+    #12              : (in Lfx/java/invoke/Invoke;)
+      name          : 'ignoreResults'
+      type          : '(Lfx/java/invoke/Invoke$Base;Lfx/java/invoke/Invoke$Shape;)V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 17 16-bit code units
+000d34:                                        |[000d34] fx.java.invoke.Invoke.ignoreResults:(Lfx/java/invoke/Invoke$Base;Lfx/java/invoke/Invoke$Shape;)V
+000d44: 6e10 0400 0000                         |0000: invoke-virtual {v0}, Lfx/java/invoke/Invoke$Base;.get:()I // method@0004
+000d4a: 7210 1100 0100                         |0003: invoke-interface {v1}, Lfx/java/invoke/Invoke$Shape;.area:()D // method@0011
+000d50: 1230                                   |0006: const/4 v0, #int 3 // #3
+000d52: 7110 0700 0000                         |0007: invoke-static {v0}, Lfx/java/invoke/Invoke$Base;.twice:(I)I // method@0007
+000d58: 2200 0700                              |000a: new-instance v0, Lfx/java/invoke/Invoke$Base; // type@0007
+000d5c: 1221                                   |000c: const/4 v1, #int 2 // #2
+000d5e: 7020 0100 1000                         |000d: invoke-direct {v0, v1}, Lfx/java/invoke/Invoke$Base;.<init>:(I)V // method@0001
+000d64: 0e00                                   |0010: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=190
+        0x0003 line=191
+        0x0007 line=192
+        0x000a line=193
+      locals        :
+        0x0000 - 0x0011 reg=0 (null) Lfx/java/invoke/Invoke$Base;
+        0x0000 - 0x0011 reg=1 (null) Lfx/java/invoke/Invoke$Shape;
+
+    #13              : (in Lfx/java/invoke/Invoke;)
+      name          : 'join'
+      type          : '(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;'
+      access        : 0x0089 (PUBLIC STATIC VARARGS)
+      code          -
+      registers     : 7
+      ins           : 2
+      outs          : 2
+      insns size    : 31 16-bit code units
+000c04:                                        |[000c04] fx.java.invoke.Invoke.join:(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;
+000c14: 2200 1100                              |0000: new-instance v0, Ljava/lang/StringBuilder; // type@0011
+000c18: 7010 3500 0000                         |0002: invoke-direct {v0}, Ljava/lang/StringBuilder;.<init>:()V // method@0035
+000c1e: 2161                                   |0005: array-length v1, v6
+000c20: 1202                                   |0006: const/4 v2, #int 0 // #0
+000c22: 3512 1300                              |0007: if-ge v2, v1, 001a // +0013
+000c26: 4603 0602                              |0009: aget-object v3, v6, v2
+000c2a: 6e10 3a00 0000                         |000b: invoke-virtual {v0}, Ljava/lang/StringBuilder;.length:()I // method@003a
+000c30: 0a04                                   |000e: move-result v4
+000c32: 3d04 0500                              |000f: if-lez v4, 0014 // +0005
+000c36: 6e20 3900 5000                         |0011: invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0039
+000c3c: 6e20 3800 3000                         |0014: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0038
+000c42: d802 0201                              |0017: add-int/lit8 v2, v2, #int 1 // #01
+000c46: 28ee                                   |0019: goto 0007 // -0012
+000c48: 6e10 3c00 0000                         |001a: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@003c
+000c4e: 0c05                                   |001d: move-result-object v5
+000c50: 1105                                   |001e: return-object v5
+      catches       : (none)
+      positions     :
+        0x0000 line=159
+        0x0005 line=160
+        0x000b line=161
+        0x0011 line=162
+        0x0014 line=164
+        0x001a line=166
+      locals        :
+        0x0000 - 0x001f reg=5 (null) Ljava/lang/String;
+        0x0000 - 0x001f reg=6 (null) [Ljava/lang/Object;
+
+    #14              : (in Lfx/java/invoke/Invoke;)
+      name          : 'names'
+      type          : '(Lfx/java/invoke/Invoke$Derived;Lfx/java/invoke/Invoke$Shape;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 2
+      insns size    : 24 16-bit code units
+000c54:                                        |[000c54] fx.java.invoke.Invoke.names:(Lfx/java/invoke/Invoke$Derived;Lfx/java/invoke/Invoke$Shape;)Ljava/lang/String;
+000c64: 6e10 0f00 0100                         |0000: invoke-virtual {v1}, Lfx/java/invoke/Invoke$Derived;.name:()Ljava/lang/String; // method@000f
+000c6a: 0c01                                   |0003: move-result-object v1
+000c6c: 7210 1300 0200                         |0004: invoke-interface {v2}, Lfx/java/invoke/Invoke$Shape;.name:()Ljava/lang/String; // method@0013
+000c72: 0c02                                   |0007: move-result-object v2
+000c74: 2200 1100                              |0008: new-instance v0, Ljava/lang/StringBuilder; // type@0011
+000c78: 7010 3500 0000                         |000a: invoke-direct {v0}, Ljava/lang/StringBuilder;.<init>:()V // method@0035
+000c7e: 6e20 3900 1000                         |000d: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0039
+000c84: 6e20 3900 2000                         |0010: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0039
+000c8a: 6e10 3c00 0000                         |0013: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@003c
+000c90: 0c01                                   |0016: move-result-object v1
+000c92: 1101                                   |0017: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=214
+      locals        :
+        0x0000 - 0x0018 reg=1 (null) Lfx/java/invoke/Invoke$Derived;
+        0x0000 - 0x0018 reg=2 (null) Lfx/java/invoke/Invoke$Shape;
+
+    #15              : (in Lfx/java/invoke/Invoke;)
+      name          : 'objectMethods'
+      type          : '(Ljava/lang/Object;Ljava/lang/Object;)Z'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 2
+      outs          : 2
+      insns size    : 34 16-bit code units
+0008dc:                                        |[0008dc] fx.java.invoke.Invoke.objectMethods:(Ljava/lang/Object;Ljava/lang/Object;)Z
+0008ec: 6e20 3000 3200                         |0000: invoke-virtual {v2, v3}, Ljava/lang/Object;.equals:(Ljava/lang/Object;)Z // method@0030
+0008f2: 0a00                                   |0003: move-result v0
+0008f4: 3800 1c00                              |0004: if-eqz v0, 0020 // +001c
+0008f8: 6e10 3100 0200                         |0006: invoke-virtual {v2}, Ljava/lang/Object;.hashCode:()I // method@0031
+0008fe: 0a00                                   |0009: move-result v0
+000900: 6e10 3100 0300                         |000a: invoke-virtual {v3}, Ljava/lang/Object;.hashCode:()I // method@0031
+000906: 0a01                                   |000d: move-result v1
+000908: 3310 1200                              |000e: if-ne v0, v1, 0020 // +0012
+00090c: 6e10 3200 0200                         |0010: invoke-virtual {v2}, Ljava/lang/Object;.toString:()Ljava/lang/String; // method@0032
+000912: 0c02                                   |0013: move-result-object v2
+000914: 6e10 3200 0300                         |0014: invoke-virtual {v3}, Ljava/lang/Object;.toString:()Ljava/lang/String; // method@0032
+00091a: 0c03                                   |0017: move-result-object v3
+00091c: 6e20 3300 3200                         |0018: invoke-virtual {v2, v3}, Ljava/lang/String;.equals:(Ljava/lang/Object;)Z // method@0033
+000922: 0a02                                   |001b: move-result v2
+000924: 3802 0400                              |001c: if-eqz v2, 0020 // +0004
+000928: 1212                                   |001e: const/4 v2, #int 1 // #1
+00092a: 0f02                                   |001f: return v2
+00092c: 1202                                   |0020: const/4 v2, #int 0 // #0
+00092e: 0f02                                   |0021: return v2
+      catches       : (none)
+      positions     :
+        0x0000 line=180
+      locals        :
+        0x0000 - 0x0022 reg=2 (null) Ljava/lang/Object;
+        0x0000 - 0x0022 reg=3 (null) Ljava/lang/Object;
+
+    #16              : (in Lfx/java/invoke/Invoke;)
+      name          : 'polymorphic'
+      type          : '(Z)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 19 16-bit code units
+000ae8:                                        |[000ae8] fx.java.invoke.Invoke.polymorphic:(Z)I
+000af8: 1220                                   |0000: const/4 v0, #int 2 // #2
+000afa: 3801 0800                              |0001: if-eqz v1, 0009 // +0008
+000afe: 2201 0800                              |0003: new-instance v1, Lfx/java/invoke/Invoke$Derived; // type@0008
+000b02: 7020 0900 0100                         |0005: invoke-direct {v1, v0}, Lfx/java/invoke/Invoke$Derived;.<init>:(I)V // method@0009
+000b08: 2806                                   |0008: goto 000e // +0006
+000b0a: 2201 0700                              |0009: new-instance v1, Lfx/java/invoke/Invoke$Base; // type@0007
+000b0e: 7020 0100 0100                         |000b: invoke-direct {v1, v0}, Lfx/java/invoke/Invoke$Base;.<init>:(I)V // method@0001
+000b14: 6e10 0400 0100                         |000e: invoke-virtual {v1}, Lfx/java/invoke/Invoke$Base;.get:()I // method@0004
+000b1a: 0a01                                   |0011: move-result v1
+000b1c: 0f01                                   |0012: return v1
+      catches       : (none)
+      positions     :
+        0x0003 line=198
+        0x000e line=199
+      locals        :
+        0x0000 - 0x0013 reg=1 (null) Z
+
+    #17              : (in Lfx/java/invoke/Invoke;)
+      name          : 'sixArgs'
+      type          : '(IIIIII)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 6
+      ins           : 6
+      outs          : 0
+      insns size    : 6 16-bit code units
+000b20:                                        |[000b20] fx.java.invoke.Invoke.sixArgs:(IIIIII)I
+000b30: b010                                   |0000: add-int/2addr v0, v1
+000b32: b020                                   |0001: add-int/2addr v0, v2
+000b34: b030                                   |0002: add-int/2addr v0, v3
+000b36: b040                                   |0003: add-int/2addr v0, v4
+000b38: b050                                   |0004: add-int/2addr v0, v5
+000b3a: 0f00                                   |0005: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #18              : (in Lfx/java/invoke/Invoke;)
+      name          : 'staticViaInstance'
+      type          : '(Lfx/java/invoke/Invoke$Base;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 6 16-bit code units
+000b3c:                                        |[000b3c] fx.java.invoke.Invoke.staticViaInstance:(Lfx/java/invoke/Invoke$Base;)I
+000b4c: 1240                                   |0000: const/4 v0, #int 4 // #4
+000b4e: 7110 0700 0000                         |0001: invoke-static {v0}, Lfx/java/invoke/Invoke$Base;.twice:(I)I // method@0007
+000b54: 0a00                                   |0004: move-result v0
+000b56: 0f00                                   |0005: return v0
+      catches       : (none)
+      positions     :
+        0x0001 line=204
+      locals        :
+        0x0000 - 0x0006 reg=0 (null) Lfx/java/invoke/Invoke$Base;
+
+    #19              : (in Lfx/java/invoke/Invoke;)
+      name          : 'sum'
+      type          : '([I)I'
+      access        : 0x0089 (PUBLIC STATIC VARARGS)
+      code          -
+      registers     : 5
+      ins           : 1
+      outs          : 0
+      insns size    : 12 16-bit code units
+000b58:                                        |[000b58] fx.java.invoke.Invoke.sum:([I)I
+000b68: 2140                                   |0000: array-length v0, v4
+000b6a: 1201                                   |0001: const/4 v1, #int 0 // #0
+000b6c: 0112                                   |0002: move v2, v1
+000b6e: 3501 0800                              |0003: if-ge v1, v0, 000b // +0008
+000b72: 4403 0401                              |0005: aget v3, v4, v1
+000b76: b032                                   |0007: add-int/2addr v2, v3
+000b78: d801 0101                              |0008: add-int/lit8 v1, v1, #int 1 // #01
+000b7c: 28f9                                   |000a: goto 0003 // -0007
+000b7e: 0f02                                   |000b: return v2
+      catches       : (none)
+      positions     :
+        0x0000 line=147
+      locals        :
+        0x0000 - 0x000c reg=4 (null) [I
+
+    #20              : (in Lfx/java/invoke/Invoke;)
+      name          : 'wideMix'
+      type          : '(IJDLjava/lang/Object;I)J'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 9
+      ins           : 7
+      outs          : 0
+      insns size    : 14 16-bit code units
+000cc8:                                        |[000cc8] fx.java.invoke.Invoke.wideMix:(IJDLjava/lang/Object;I)J
+000cd8: 8120                                   |0000: int-to-long v0, v2
+000cda: bb30                                   |0001: add-long/2addr v0, v3
+000cdc: 8b52                                   |0002: double-to-long v2, v5
+000cde: bb20                                   |0003: add-long/2addr v0, v2
+000ce0: 3907 0400                              |0004: if-nez v7, 0008 // +0004
+000ce4: 1202                                   |0006: const/4 v2, #int 0 // #0
+000ce6: 2802                                   |0007: goto 0009 // +0002
+000ce8: 1212                                   |0008: const/4 v2, #int 1 // #1
+000cea: 8122                                   |0009: int-to-long v2, v2
+000cec: bb20                                   |000a: add-long/2addr v0, v2
+000cee: 8182                                   |000b: int-to-long v2, v8
+000cf0: bb20                                   |000c: add-long/2addr v0, v2
+000cf2: 1000                                   |000d: return-wide v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #21              : (in Lfx/java/invoke/Invoke;)
+      name          : 'wideReturn'
+      type          : '(J)J'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 6
+      ins           : 2
+      outs          : 4
+      insns size    : 12 16-bit code units
+000cf4:                                        |[000cf4] fx.java.invoke.Invoke.wideReturn:(J)J
+000d04: 7120 2c00 5400                         |0000: invoke-static {v4, v5}, Ljava/lang/Long;.highestOneBit:(J)J // method@002c
+000d0a: 0b00                                   |0003: move-result-wide v0
+000d0c: 1602 0100                              |0004: const-wide/16 v2, #int 1 // #1
+000d10: 7140 2e00 5432                         |0006: invoke-static {v4, v5, v2, v3}, Ljava/lang/Math;.max:(JJ)J // method@002e
+000d16: 0b04                                   |0009: move-result-wide v4
+000d18: bb40                                   |000a: add-long/2addr v0, v4
+000d1a: 1000                                   |000b: return-wide v0
+      catches       : (none)
+      positions     :
+        0x0000 line=185
+      locals        :
+        0x0000 - 0x000c reg=4 (null) J
+
+  Virtual methods   -
+  source_file_idx   : 14 (Invoke.java)
+

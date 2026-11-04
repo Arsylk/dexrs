@@ -1,0 +1,828 @@
+Processing 'fixtures/dex/java-annotations.release.dex'...
+Opened 'fixtures/dex/java-annotations.release.dex', DEX version '038'
+DEX file header:
+magic               : 'dex\n038\0'
+checksum            : cc12128a
+signature           : 1a91...3478
+file_size           : 7800
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 159
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 55
+type_ids_off        : 748 (0x0002ec)
+proto_ids_size      : 30
+proto_ids_off       : 968 (0x0003c8)
+field_ids_size      : 19
+field_ids_off       : 1328 (0x000530)
+method_ids_size     : 54
+method_ids_off      : 1480 (0x0005c8)
+class_defs_size     : 14
+class_defs_off      : 1912 (0x000778)
+data_size           : 5440
+data_off            : 2360 (0x000938)
+
+Class #0            -
+  Class descriptor  : 'Lfx/java/annotations/Annotations$1;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/Runnable;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/annotations/Annotations$1;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10000 (CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000938:                                        |[000938] fx.java.annotations.Annotations$1.<init>:()V
+000948: 7010 3100 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0031
+00094e: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=184
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/annotations/Annotations$1;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/annotations/Annotations$1;)
+      name          : 'run'
+      type          : '()V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 1 16-bit code units
+000950:                                        |[000950] fx.java.annotations.Annotations$1.run:()V
+000960: 0e00                                   |0000: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 16 (Annotations.java)
+
+Class #1            -
+  Class descriptor  : 'Lfx/java/annotations/Annotations$BuildOnly;'
+  Access flags      : 0x2601 (PUBLIC INTERFACE ABSTRACT ANNOTATION)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/annotation/Annotation;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lfx/java/annotations/Annotations$BuildOnly;)
+      name          : 'value'
+      type          : '()I'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+  source_file_idx   : 16 (Annotations.java)
+
+Class #2            -
+  Class descriptor  : 'Lfx/java/annotations/Annotations$Every;'
+  Access flags      : 0x2601 (PUBLIC INTERFACE ABSTRACT ANNOTATION)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/annotation/Annotation;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lfx/java/annotations/Annotations$Every;)
+      name          : 'b'
+      type          : '()B'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #1              : (in Lfx/java/annotations/Annotations$Every;)
+      name          : 'bytes'
+      type          : '()[B'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #2              : (in Lfx/java/annotations/Annotations$Every;)
+      name          : 'c'
+      type          : '()C'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #3              : (in Lfx/java/annotations/Annotations$Every;)
+      name          : 'd'
+      type          : '()D'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #4              : (in Lfx/java/annotations/Annotations$Every;)
+      name          : 'f'
+      type          : '()F'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #5              : (in Lfx/java/annotations/Annotations$Every;)
+      name          : 'i'
+      type          : '()I'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #6              : (in Lfx/java/annotations/Annotations$Every;)
+      name          : 'ints'
+      type          : '()[I'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #7              : (in Lfx/java/annotations/Annotations$Every;)
+      name          : 'l'
+      type          : '()J'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #8              : (in Lfx/java/annotations/Annotations$Every;)
+      name          : 'level'
+      type          : '()Lfx/java/annotations/Annotations$Level;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #9              : (in Lfx/java/annotations/Annotations$Every;)
+      name          : 'levels'
+      type          : '()[Lfx/java/annotations/Annotations$Level;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #10              : (in Lfx/java/annotations/Annotations$Every;)
+      name          : 'nested'
+      type          : '()Lfx/java/annotations/Annotations$Inner;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #11              : (in Lfx/java/annotations/Annotations$Every;)
+      name          : 'nesteds'
+      type          : '()[Lfx/java/annotations/Annotations$Inner;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #12              : (in Lfx/java/annotations/Annotations$Every;)
+      name          : 's'
+      type          : '()S'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #13              : (in Lfx/java/annotations/Annotations$Every;)
+      name          : 'str'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #14              : (in Lfx/java/annotations/Annotations$Every;)
+      name          : 'strs'
+      type          : '()[Ljava/lang/String;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #15              : (in Lfx/java/annotations/Annotations$Every;)
+      name          : 'type'
+      type          : '()Ljava/lang/Class;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #16              : (in Lfx/java/annotations/Annotations$Every;)
+      name          : 'types'
+      type          : '()[Ljava/lang/Class;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #17              : (in Lfx/java/annotations/Annotations$Every;)
+      name          : 'z'
+      type          : '()Z'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+  source_file_idx   : 16 (Annotations.java)
+
+Class #3            -
+  Class descriptor  : 'Lfx/java/annotations/Annotations$Fn;'
+  Access flags      : 0x0601 (PUBLIC INTERFACE ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lfx/java/annotations/Annotations$Fn;)
+      name          : 'run'
+      type          : '()V'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+  source_file_idx   : 16 (Annotations.java)
+
+Class #4            -
+  Class descriptor  : 'Lfx/java/annotations/Annotations$Inner;'
+  Access flags      : 0x2601 (PUBLIC INTERFACE ABSTRACT ANNOTATION)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/annotation/Annotation;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lfx/java/annotations/Annotations$Inner;)
+      name          : 'ids'
+      type          : '()[I'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #1              : (in Lfx/java/annotations/Annotations$Inner;)
+      name          : 'name'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+  source_file_idx   : 16 (Annotations.java)
+
+Class #5            -
+  Class descriptor  : 'Lfx/java/annotations/Annotations$Level;'
+  Access flags      : 0x4011 (PUBLIC FINAL ENUM)
+  Superclass        : 'Ljava/lang/Enum;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/java/annotations/Annotations$Level;)
+      name          : '$VALUES'
+      type          : '[Lfx/java/annotations/Annotations$Level;'
+      access        : 0x101a (PRIVATE STATIC FINAL SYNTHETIC)
+    #1              : (in Lfx/java/annotations/Annotations$Level;)
+      name          : 'HIGH'
+      type          : 'Lfx/java/annotations/Annotations$Level;'
+      access        : 0x4019 (PUBLIC STATIC FINAL ENUM)
+    #2              : (in Lfx/java/annotations/Annotations$Level;)
+      name          : 'LOW'
+      type          : 'Lfx/java/annotations/Annotations$Level;'
+      access        : 0x4019 (PUBLIC STATIC FINAL ENUM)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/annotations/Annotations$Level;)
+      name          : '$values'
+      type          : '()[Lfx/java/annotations/Annotations$Level;'
+      access        : 0x100a (PRIVATE STATIC SYNTHETIC)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 9 16-bit code units
+000988:                                        |[000988] fx.java.annotations.Annotations$Level.$values:()[Lfx/java/annotations/Annotations$Level;
+000998: 6200 0200                              |0000: sget-object v0, Lfx/java/annotations/Annotations$Level;.LOW:Lfx/java/annotations/Annotations$Level; // field@0002
+00099c: 6201 0100                              |0002: sget-object v1, Lfx/java/annotations/Annotations$Level;.HIGH:Lfx/java/annotations/Annotations$Level; // field@0001
+0009a0: 2420 3300 1000                         |0004: filled-new-array {v0, v1}, [Lfx/java/annotations/Annotations$Level; // type@0033
+0009a6: 0c00                                   |0007: move-result-object v0
+0009a8: 1100                                   |0008: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=15
+      locals        :
+
+    #1              : (in Lfx/java/annotations/Annotations$Level;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 3
+      ins           : 0
+      outs          : 3
+      insns size    : 27 16-bit code units
+0009d0:                                        |[0009d0] fx.java.annotations.Annotations$Level.<clinit>:()V
+0009e0: 2200 1300                              |0000: new-instance v0, Lfx/java/annotations/Annotations$Level; // type@0013
+0009e4: 1a01 2500                              |0002: const-string v1, "LOW" // string@0025
+0009e8: 1202                                   |0004: const/4 v2, #int 0 // #0
+0009ea: 7030 1a00 1002                         |0005: invoke-direct {v0, v1, v2}, Lfx/java/annotations/Annotations$Level;.<init>:(Ljava/lang/String;I)V // method@001a
+0009f0: 6900 0200                              |0008: sput-object v0, Lfx/java/annotations/Annotations$Level;.LOW:Lfx/java/annotations/Annotations$Level; // field@0002
+0009f4: 2200 1300                              |000a: new-instance v0, Lfx/java/annotations/Annotations$Level; // type@0013
+0009f8: 1a01 1c00                              |000c: const-string v1, "HIGH" // string@001c
+0009fc: 1212                                   |000e: const/4 v2, #int 1 // #1
+0009fe: 7030 1a00 1002                         |000f: invoke-direct {v0, v1, v2}, Lfx/java/annotations/Annotations$Level;.<init>:(Ljava/lang/String;I)V // method@001a
+000a04: 6900 0100                              |0012: sput-object v0, Lfx/java/annotations/Annotations$Level;.HIGH:Lfx/java/annotations/Annotations$Level; // field@0001
+000a08: 7100 1800 0000                         |0014: invoke-static {}, Lfx/java/annotations/Annotations$Level;.$values:()[Lfx/java/annotations/Annotations$Level; // method@0018
+000a0e: 0c00                                   |0017: move-result-object v0
+000a10: 6900 0000                              |0018: sput-object v0, Lfx/java/annotations/Annotations$Level;.$VALUES:[Lfx/java/annotations/Annotations$Level; // field@0000
+000a14: 0e00                                   |001a: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=16
+        0x0014 line=15
+      locals        :
+
+    #2              : (in Lfx/java/annotations/Annotations$Level;)
+      name          : '<init>'
+      type          : '(Ljava/lang/String;I)V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 3
+      insns size    : 4 16-bit code units
+000a18:                                        |[000a18] fx.java.annotations.Annotations$Level.<init>:(Ljava/lang/String;I)V
+000a28: 7030 2f00 1002                         |0000: invoke-direct {v0, v1, v2}, Ljava/lang/Enum;.<init>:(Ljava/lang/String;I)V // method@002f
+000a2e: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=15
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/annotations/Annotations$Level;
+        0x0000 - 0x0004 reg=1 (null) Ljava/lang/String;
+        0x0000 - 0x0004 reg=2 (null) I
+
+    #3              : (in Lfx/java/annotations/Annotations$Level;)
+      name          : 'valueOf'
+      type          : '(Ljava/lang/String;)Lfx/java/annotations/Annotations$Level;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 9 16-bit code units
+000964:                                        |[000964] fx.java.annotations.Annotations$Level.valueOf:(Ljava/lang/String;)Lfx/java/annotations/Annotations$Level;
+000974: 1c00 1300                              |0000: const-class v0, Lfx/java/annotations/Annotations$Level; // type@0013
+000978: 7120 3000 1000                         |0002: invoke-static {v0, v1}, Ljava/lang/Enum;.valueOf:(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/Enum; // method@0030
+00097e: 0c01                                   |0005: move-result-object v1
+000980: 1f01 1300                              |0006: check-cast v1, Lfx/java/annotations/Annotations$Level; // type@0013
+000984: 1101                                   |0008: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=15
+      locals        :
+        0x0000 - 0x0009 reg=1 (null) Ljava/lang/String;
+
+    #4              : (in Lfx/java/annotations/Annotations$Level;)
+      name          : 'values'
+      type          : '()[Lfx/java/annotations/Annotations$Level;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 9 16-bit code units
+0009ac:                                        |[0009ac] fx.java.annotations.Annotations$Level.values:()[Lfx/java/annotations/Annotations$Level;
+0009bc: 6200 0000                              |0000: sget-object v0, Lfx/java/annotations/Annotations$Level;.$VALUES:[Lfx/java/annotations/Annotations$Level; // field@0000
+0009c0: 6e10 3400 0000                         |0002: invoke-virtual {v0}, [Lfx/java/annotations/Annotations$Level;.clone:()Ljava/lang/Object; // method@0034
+0009c6: 0c00                                   |0005: move-result-object v0
+0009c8: 1f00 3300                              |0006: check-cast v0, [Lfx/java/annotations/Annotations$Level; // type@0033
+0009cc: 1100                                   |0008: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=15
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 16 (Annotations.java)
+
+Class #6            -
+  Class descriptor  : 'Lfx/java/annotations/Annotations$Marker;'
+  Access flags      : 0x2601 (PUBLIC INTERFACE ABSTRACT ANNOTATION)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/annotation/Annotation;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+  source_file_idx   : 16 (Annotations.java)
+
+Class #7            -
+  Class descriptor  : 'Lfx/java/annotations/Annotations$Meta;'
+  Access flags      : 0x2601 (PUBLIC INTERFACE ABSTRACT ANNOTATION)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/annotation/Annotation;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lfx/java/annotations/Annotations$Meta;)
+      name          : 'old'
+      type          : '()I'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+  source_file_idx   : 16 (Annotations.java)
+
+Class #8            -
+  Class descriptor  : 'Lfx/java/annotations/Annotations$Named;'
+  Access flags      : 0x2601 (PUBLIC INTERFACE ABSTRACT ANNOTATION)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/annotation/Annotation;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lfx/java/annotations/Annotations$Named;)
+      name          : 'value'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+  source_file_idx   : 16 (Annotations.java)
+
+Class #9            -
+  Class descriptor  : 'Lfx/java/annotations/Annotations$SourceOnly;'
+  Access flags      : 0x2601 (PUBLIC INTERFACE ABSTRACT ANNOTATION)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/annotation/Annotation;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+  source_file_idx   : 16 (Annotations.java)
+
+Class #10            -
+  Class descriptor  : 'Lfx/java/annotations/Annotations$Subject$Local;'
+  Access flags      : 0x2601 (PUBLIC INTERFACE ABSTRACT ANNOTATION)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/annotation/Annotation;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+  source_file_idx   : 16 (Annotations.java)
+
+Class #11            -
+  Class descriptor  : 'Lfx/java/annotations/Annotations$Subject;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/java/annotations/Annotations$Subject;)
+      name          : 'CONST'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      value         : "c"
+    #1              : (in Lfx/java/annotations/Annotations$Subject;)
+      name          : 'sfield'
+      type          : 'I'
+      access        : 0x0009 (PUBLIC STATIC)
+  Instance fields   -
+    #0              : (in Lfx/java/annotations/Annotations$Subject;)
+      name          : 'field'
+      type          : 'I'
+      access        : 0x0001 (PUBLIC)
+  Direct methods    -
+    #0              : (in Lfx/java/annotations/Annotations$Subject;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000a70:                                        |[000a70] fx.java.annotations.Annotations$Subject.<init>:()V
+000a80: 7010 3100 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0031
+000a86: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=117
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/annotations/Annotations$Subject;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/annotations/Annotations$Subject;)
+      name          : 'deprecated'
+      type          : '()V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 1 16-bit code units
+000a88:                                        |[000a88] fx.java.annotations.Annotations$Subject.deprecated:()V
+000a98: 0e00                                   |0000: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/java/annotations/Annotations$Subject;)
+      name          : 'generic'
+      type          : '(Ljava/util/List;)Ljava/lang/Comparable;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 8 16-bit code units
+000a50:                                        |[000a50] fx.java.annotations.Annotations$Subject.generic:(Ljava/util/List;)Ljava/lang/Comparable;
+000a60: 1200                                   |0000: const/4 v0, #int 0 // #0
+000a62: 7220 3300 0100                         |0001: invoke-interface {v1, v0}, Ljava/util/List;.get:(I)Ljava/lang/Object; // method@0033
+000a68: 0c00                                   |0004: move-result-object v0
+000a6a: 1f00 1e00                              |0005: check-cast v0, Ljava/lang/Comparable; // type@001e
+000a6e: 1100                                   |0007: return-object v0
+      catches       : (none)
+      positions     :
+        0x0001 line=147
+      locals        :
+        0x0000 - 0x0008 reg=0 this Lfx/java/annotations/Annotations$Subject;
+        0x0000 - 0x0008 reg=1 (null) Ljava/util/List;
+
+    #2              : (in Lfx/java/annotations/Annotations$Subject;)
+      name          : 'local'
+      type          : '()V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 1 16-bit code units
+000a9c:                                        |[000a9c] fx.java.annotations.Annotations$Subject.local:()V
+000aac: 0e00                                   |0000: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #3              : (in Lfx/java/annotations/Annotations$Subject;)
+      name          : 'method'
+      type          : '(ILjava/lang/String;J)I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 5
+      ins           : 5
+      outs          : 1
+      insns size    : 8 16-bit code units
+000a30:                                        |[000a30] fx.java.annotations.Annotations$Subject.method:(ILjava/lang/String;J)I
+000a40: 6e10 3200 0200                         |0000: invoke-virtual {v2}, Ljava/lang/String;.length:()I // method@0032
+000a46: 0a00                                   |0003: move-result v0
+000a48: b001                                   |0004: add-int/2addr v1, v0
+000a4a: 8430                                   |0005: long-to-int v0, v3
+000a4c: b001                                   |0006: add-int/2addr v1, v0
+000a4e: 0f01                                   |0007: return v1
+      catches       : (none)
+      positions     :
+        0x0000 line=124
+      locals        :
+        0x0000 - 0x0008 reg=0 this Lfx/java/annotations/Annotations$Subject;
+        0x0000 - 0x0008 reg=1 (null) I
+        0x0000 - 0x0008 reg=2 (null) Ljava/lang/String;
+        0x0000 - 0x0008 reg=3 (null) J
+
+    #4              : (in Lfx/java/annotations/Annotations$Subject;)
+      name          : 'secondParam'
+      type          : '(II)V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 0
+      insns size    : 1 16-bit code units
+000ab0:                                        |[000ab0] fx.java.annotations.Annotations$Subject.secondParam:(II)V
+000ac0: 0e00                                   |0000: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #5              : (in Lfx/java/annotations/Annotations$Subject;)
+      name          : 'suppressed'
+      type          : '()V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 1 16-bit code units
+000ac4:                                        |[000ac4] fx.java.annotations.Annotations$Subject.suppressed:()V
+000ad4: 0e00                                   |0000: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #6              : (in Lfx/java/annotations/Annotations$Subject;)
+      name          : 'throwing'
+      type          : '()V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 1 16-bit code units
+000ad8:                                        |[000ad8] fx.java.annotations.Annotations$Subject.throwing:()V
+000ae8: 0e00                                   |0000: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 16 (Annotations.java)
+
+Class #12            -
+  Class descriptor  : 'Lfx/java/annotations/Annotations$Tagged;'
+  Access flags      : 0x4011 (PUBLIC FINAL ENUM)
+  Superclass        : 'Ljava/lang/Enum;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/java/annotations/Annotations$Tagged;)
+      name          : '$VALUES'
+      type          : '[Lfx/java/annotations/Annotations$Tagged;'
+      access        : 0x101a (PRIVATE STATIC FINAL SYNTHETIC)
+    #1              : (in Lfx/java/annotations/Annotations$Tagged;)
+      name          : 'A'
+      type          : 'Lfx/java/annotations/Annotations$Tagged;'
+      access        : 0x4019 (PUBLIC STATIC FINAL ENUM)
+    #2              : (in Lfx/java/annotations/Annotations$Tagged;)
+      name          : 'B'
+      type          : 'Lfx/java/annotations/Annotations$Tagged;'
+      access        : 0x4019 (PUBLIC STATIC FINAL ENUM)
+    #3              : (in Lfx/java/annotations/Annotations$Tagged;)
+      name          : 'C'
+      type          : 'Lfx/java/annotations/Annotations$Tagged;'
+      access        : 0x4019 (PUBLIC STATIC FINAL ENUM)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/annotations/Annotations$Tagged;)
+      name          : '$values'
+      type          : '()[Lfx/java/annotations/Annotations$Tagged;'
+      access        : 0x100a (PRIVATE STATIC SYNTHETIC)
+      code          -
+      registers     : 3
+      ins           : 0
+      outs          : 3
+      insns size    : 11 16-bit code units
+000b10:                                        |[000b10] fx.java.annotations.Annotations$Tagged.$values:()[Lfx/java/annotations/Annotations$Tagged;
+000b20: 6200 0700                              |0000: sget-object v0, Lfx/java/annotations/Annotations$Tagged;.A:Lfx/java/annotations/Annotations$Tagged; // field@0007
+000b24: 6201 0800                              |0002: sget-object v1, Lfx/java/annotations/Annotations$Tagged;.B:Lfx/java/annotations/Annotations$Tagged; // field@0008
+000b28: 6202 0900                              |0004: sget-object v2, Lfx/java/annotations/Annotations$Tagged;.C:Lfx/java/annotations/Annotations$Tagged; // field@0009
+000b2c: 2430 3400 1002                         |0006: filled-new-array {v0, v1, v2}, [Lfx/java/annotations/Annotations$Tagged; // type@0034
+000b32: 0c00                                   |0009: move-result-object v0
+000b34: 1100                                   |000a: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=168
+      locals        :
+
+    #1              : (in Lfx/java/annotations/Annotations$Tagged;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 3
+      ins           : 0
+      outs          : 3
+      insns size    : 37 16-bit code units
+000b5c:                                        |[000b5c] fx.java.annotations.Annotations$Tagged.<clinit>:()V
+000b6c: 2200 1a00                              |0000: new-instance v0, Lfx/java/annotations/Annotations$Tagged; // type@001a
+000b70: 1a01 0e00                              |0002: const-string v1, "A" // string@000e
+000b74: 1202                                   |0004: const/4 v2, #int 0 // #0
+000b76: 7030 2900 1002                         |0005: invoke-direct {v0, v1, v2}, Lfx/java/annotations/Annotations$Tagged;.<init>:(Ljava/lang/String;I)V // method@0029
+000b7c: 6900 0700                              |0008: sput-object v0, Lfx/java/annotations/Annotations$Tagged;.A:Lfx/java/annotations/Annotations$Tagged; // field@0007
+000b80: 2200 1a00                              |000a: new-instance v0, Lfx/java/annotations/Annotations$Tagged; // type@001a
+000b84: 1a01 1100                              |000c: const-string v1, "B" // string@0011
+000b88: 1212                                   |000e: const/4 v2, #int 1 // #1
+000b8a: 7030 2900 1002                         |000f: invoke-direct {v0, v1, v2}, Lfx/java/annotations/Annotations$Tagged;.<init>:(Ljava/lang/String;I)V // method@0029
+000b90: 6900 0800                              |0012: sput-object v0, Lfx/java/annotations/Annotations$Tagged;.B:Lfx/java/annotations/Annotations$Tagged; // field@0008
+000b94: 2200 1a00                              |0014: new-instance v0, Lfx/java/annotations/Annotations$Tagged; // type@001a
+000b98: 1a01 1300                              |0016: const-string v1, "C" // string@0013
+000b9c: 1222                                   |0018: const/4 v2, #int 2 // #2
+000b9e: 7030 2900 1002                         |0019: invoke-direct {v0, v1, v2}, Lfx/java/annotations/Annotations$Tagged;.<init>:(Ljava/lang/String;I)V // method@0029
+000ba4: 6900 0900                              |001c: sput-object v0, Lfx/java/annotations/Annotations$Tagged;.C:Lfx/java/annotations/Annotations$Tagged; // field@0009
+000ba8: 7100 2700 0000                         |001e: invoke-static {}, Lfx/java/annotations/Annotations$Tagged;.$values:()[Lfx/java/annotations/Annotations$Tagged; // method@0027
+000bae: 0c00                                   |0021: move-result-object v0
+000bb0: 6900 0600                              |0022: sput-object v0, Lfx/java/annotations/Annotations$Tagged;.$VALUES:[Lfx/java/annotations/Annotations$Tagged; // field@0006
+000bb4: 0e00                                   |0024: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=169
+        0x000a line=170
+        0x0014 line=171
+        0x001e line=168
+      locals        :
+
+    #2              : (in Lfx/java/annotations/Annotations$Tagged;)
+      name          : '<init>'
+      type          : '(Ljava/lang/String;I)V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 3
+      insns size    : 4 16-bit code units
+000bb8:                                        |[000bb8] fx.java.annotations.Annotations$Tagged.<init>:(Ljava/lang/String;I)V
+000bc8: 7030 2f00 1002                         |0000: invoke-direct {v0, v1, v2}, Ljava/lang/Enum;.<init>:(Ljava/lang/String;I)V // method@002f
+000bce: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=168
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/annotations/Annotations$Tagged;
+        0x0000 - 0x0004 reg=1 (null) Ljava/lang/String;
+        0x0000 - 0x0004 reg=2 (null) I
+
+    #3              : (in Lfx/java/annotations/Annotations$Tagged;)
+      name          : 'valueOf'
+      type          : '(Ljava/lang/String;)Lfx/java/annotations/Annotations$Tagged;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 9 16-bit code units
+000aec:                                        |[000aec] fx.java.annotations.Annotations$Tagged.valueOf:(Ljava/lang/String;)Lfx/java/annotations/Annotations$Tagged;
+000afc: 1c00 1a00                              |0000: const-class v0, Lfx/java/annotations/Annotations$Tagged; // type@001a
+000b00: 7120 3000 1000                         |0002: invoke-static {v0, v1}, Ljava/lang/Enum;.valueOf:(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/Enum; // method@0030
+000b06: 0c01                                   |0005: move-result-object v1
+000b08: 1f01 1a00                              |0006: check-cast v1, Lfx/java/annotations/Annotations$Tagged; // type@001a
+000b0c: 1101                                   |0008: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=168
+      locals        :
+        0x0000 - 0x0009 reg=1 (null) Ljava/lang/String;
+
+    #4              : (in Lfx/java/annotations/Annotations$Tagged;)
+      name          : 'values'
+      type          : '()[Lfx/java/annotations/Annotations$Tagged;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 9 16-bit code units
+000b38:                                        |[000b38] fx.java.annotations.Annotations$Tagged.values:()[Lfx/java/annotations/Annotations$Tagged;
+000b48: 6200 0600                              |0000: sget-object v0, Lfx/java/annotations/Annotations$Tagged;.$VALUES:[Lfx/java/annotations/Annotations$Tagged; // field@0006
+000b4c: 6e10 3500 0000                         |0002: invoke-virtual {v0}, [Lfx/java/annotations/Annotations$Tagged;.clone:()Ljava/lang/Object; // method@0035
+000b52: 0c00                                   |0005: move-result-object v0
+000b54: 1f00 3400                              |0006: check-cast v0, [Lfx/java/annotations/Annotations$Tagged; // type@0034
+000b58: 1100                                   |0008: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=168
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 16 (Annotations.java)
+
+Class #13            -
+  Class descriptor  : 'Lfx/java/annotations/Annotations;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/annotations/Annotations;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000c00:                                        |[000c00] fx.java.annotations.Annotations.<init>:()V
+000c10: 7010 3100 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0031
+000c16: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=13
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/annotations/Annotations;
+
+    #1              : (in Lfx/java/annotations/Annotations;)
+      name          : 'anonymous'
+      type          : '()Ljava/lang/Runnable;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 6 16-bit code units
+000be4:                                        |[000be4] fx.java.annotations.Annotations.anonymous:()Ljava/lang/Runnable;
+000bf4: 2200 0e00                              |0000: new-instance v0, Lfx/java/annotations/Annotations$1; // type@000e
+000bf8: 7010 0000 0000                         |0002: invoke-direct {v0}, Lfx/java/annotations/Annotations$1;.<init>:()V // method@0000
+000bfe: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=184
+      locals        :
+
+    #2              : (in Lfx/java/annotations/Annotations;)
+      name          : 'localVariable'
+      type          : '()I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 2 16-bit code units
+000bd0:                                        |[000bd0] fx.java.annotations.Annotations.localVariable:()I
+000be0: 1210                                   |0000: const/4 v0, #int 1 // #1
+000be2: 0f00                                   |0001: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 16 (Annotations.java)
+

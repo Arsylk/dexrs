@@ -1,0 +1,735 @@
+Processing 'fixtures/dex/java-loops.dex'...
+Opened 'fixtures/dex/java-loops.dex', DEX version '038'
+DEX file header:
+magic               : 'dex\n038\0'
+checksum            : 69984659
+signature           : b59f...bac8
+file_size           : 3936
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 79
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 15
+type_ids_off        : 428 (0x0001ac)
+proto_ids_size      : 14
+proto_ids_off       : 488 (0x0001e8)
+field_ids_size      : 0
+field_ids_off       : 0 (0x000000)
+method_ids_size     : 25
+method_ids_off      : 656 (0x000290)
+class_defs_size     : 1
+class_defs_off      : 856 (0x000358)
+data_size           : 3048
+data_off            : 888 (0x000378)
+
+Class #0            -
+  Class descriptor  : 'Lfx/java/loops/Loops;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/loops/Loops;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000758:                                        |[000758] fx.java.loops.Loops.<init>:()V
+000768: 7010 1500 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0015
+00076e: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=6
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/loops/Loops;
+
+    #1              : (in Lfx/java/loops/Loops;)
+      name          : 'breakInMiddle'
+      type          : '([I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 0
+      insns size    : 17 16-bit code units
+0003e0:                                        |[0003e0] fx.java.loops.Loops.breakInMiddle:([I)I
+0003f0: 1200                                   |0000: const/4 v0, #int 0 // #0
+0003f2: 1201                                   |0001: const/4 v1, #int 0 // #0
+0003f4: 2132                                   |0002: array-length v2, v3
+0003f6: 3420 0300                              |0003: if-lt v0, v2, 0006 // +0003
+0003fa: 280b                                   |0005: goto 0010 // +000b
+0003fc: 4402 0300                              |0006: aget v2, v3, v0
+000400: b021                                   |0008: add-int/2addr v1, v2
+000402: d800 0001                              |0009: add-int/lit8 v0, v0, #int 1 // #01
+000406: 1302 e803                              |000b: const/16 v2, #int 1000 // #3e8
+00040a: 3721 f5ff                              |000d: if-le v1, v2, 0002 // -000b
+00040e: 0000                                   |000f: nop // spacer
+000410: 0f01                                   |0010: return v1
+      catches       : (none)
+      positions     :
+        0x0000 line=117
+        0x0001 line=118
+        0x0002 line=120
+        0x0005 line=121
+        0x0006 line=123
+        0x0009 line=124
+        0x000b line=125
+        0x000f line=126
+        0x0010 line=129
+      locals        :
+        0x0001 - 0x0011 reg=0 i I
+        0x0002 - 0x0011 reg=1 sum I
+        0x0000 - 0x0011 reg=3 xs [I
+
+    #2              : (in Lfx/java/loops/Loops;)
+      name          : 'collatz'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 0
+      insns size    : 19 16-bit code units
+000414:                                        |[000414] fx.java.loops.Loops.collatz:(I)I
+000424: 1200                                   |0000: const/4 v0, #int 0 // #0
+000426: 1211                                   |0001: const/4 v1, #int 1 // #1
+000428: 3213 1000                              |0002: if-eq v3, v1, 0012 // +0010
+00042c: dd02 0301                              |0004: and-int/lit8 v2, v3, #int 1 // #01
+000430: 3902 0500                              |0006: if-nez v2, 000b // +0005
+000434: db03 0302                              |0008: div-int/lit8 v3, v3, #int 2 // #02
+000438: 2805                                   |000a: goto 000f // +0005
+00043a: da02 0303                              |000b: mul-int/lit8 v2, v3, #int 3 // #03
+00043e: b012                                   |000d: add-int/2addr v2, v1
+000440: 0123                                   |000e: move v3, v2
+000442: d800 0001                              |000f: add-int/lit8 v0, v0, #int 1 // #01
+000446: 28f0                                   |0011: goto 0001 // -0010
+000448: 0f00                                   |0012: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=37
+        0x0001 line=38
+        0x0004 line=39
+        0x0008 line=40
+        0x000b line=42
+        0x000f line=44
+        0x0012 line=46
+      locals        :
+        0x0001 - 0x0013 reg=0 steps I
+        0x0000 - 0x0013 reg=3 n I
+
+    #3              : (in Lfx/java/loops/Loops;)
+      name          : 'contains'
+      type          : '([II)Z'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 6
+      ins           : 2
+      outs          : 0
+      insns size    : 15 16-bit code units
+000378:                                        |[000378] fx.java.loops.Loops.contains:([II)Z
+000388: 2140                                   |0000: array-length v0, v4
+00038a: 1201                                   |0001: const/4 v1, #int 0 // #0
+00038c: 0112                                   |0002: move v2, v1
+00038e: 3502 0b00                              |0003: if-ge v2, v0, 000e // +000b
+000392: 4403 0402                              |0005: aget v3, v4, v2
+000396: 3353 0400                              |0007: if-ne v3, v5, 000b // +0004
+00039a: 1210                                   |0009: const/4 v0, #int 1 // #1
+00039c: 0f00                                   |000a: return v0
+00039e: d802 0201                              |000b: add-int/lit8 v2, v2, #int 1 // #01
+0003a2: 28f6                                   |000d: goto 0003 // -000a
+0003a4: 0f01                                   |000e: return v1
+      catches       : (none)
+      positions     :
+        0x0000 line=175
+        0x0007 line=176
+        0x0009 line=177
+        0x000b line=175
+        0x000e line=180
+      locals        :
+        0x0007 - 0x000b reg=3 x I
+        0x0000 - 0x000f reg=4 xs [I
+        0x0000 - 0x000f reg=5 v I
+
+    #4              : (in Lfx/java/loops/Loops;)
+      name          : 'countDown'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 0
+      insns size    : 10 16-bit code units
+00044c:                                        |[00044c] fx.java.loops.Loops.countDown:(I)I
+00045c: 1200                                   |0000: const/4 v0, #int 0 // #0
+00045e: 0121                                   |0001: move v1, v2
+000460: 3d01 0700                              |0002: if-lez v1, 0009 // +0007
+000464: d800 0001                              |0004: add-int/lit8 v0, v0, #int 1 // #01
+000468: d801 01fd                              |0006: add-int/lit8 v1, v1, #int -3 // #fd
+00046c: 28fa                                   |0008: goto 0002 // -0006
+00046e: 0f00                                   |0009: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=19
+        0x0001 line=20
+        0x0004 line=21
+        0x0006 line=20
+        0x0009 line=23
+      locals        :
+        0x0002 - 0x0009 reg=1 i I
+        0x0001 - 0x000a reg=0 steps I
+        0x0000 - 0x000a reg=2 n I
+
+    #5              : (in Lfx/java/loops/Loops;)
+      name          : 'digits'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 8 16-bit code units
+000470:                                        |[000470] fx.java.loops.Loops.digits:(I)I
+000480: 1200                                   |0000: const/4 v0, #int 0 // #0
+000482: db01 010a                              |0001: div-int/lit8 v1, v1, #int 10 // #0a
+000486: d800 0001                              |0003: add-int/lit8 v0, v0, #int 1 // #01
+00048a: 3901 fcff                              |0005: if-nez v1, 0001 // -0004
+00048e: 0f00                                   |0007: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=51
+        0x0001 line=53
+        0x0003 line=54
+        0x0005 line=55
+        0x0007 line=56
+      locals        :
+        0x0001 - 0x0008 reg=0 count I
+        0x0000 - 0x0008 reg=1 n I
+
+    #6              : (in Lfx/java/loops/Loops;)
+      name          : 'doWhileExits'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 0
+      insns size    : 18 16-bit code units
+000490:                                        |[000490] fx.java.loops.Loops.doWhileExits:(I)I
+0004a0: 1200                                   |0000: const/4 v0, #int 0 // #0
+0004a2: 1201                                   |0001: const/4 v1, #int 0 // #0
+0004a4: d800 0001                              |0002: add-int/lit8 v0, v0, #int 1 // #01
+0004a8: dc02 0003                              |0004: rem-int/lit8 v2, v0, #int 3 // #03
+0004ac: 3902 0300                              |0006: if-nez v2, 0009 // +0003
+0004b0: 2807                                   |0008: goto 000f // +0007
+0004b2: 1302 3200                              |0009: const/16 v2, #int 50 // #32
+0004b6: 3721 0300                              |000b: if-le v1, v2, 000e // +0003
+0004ba: 2804                                   |000d: goto 0011 // +0004
+0004bc: b001                                   |000e: add-int/2addr v1, v0
+0004be: 3430 f3ff                              |000f: if-lt v0, v3, 0002 // -000d
+0004c2: 0f01                                   |0011: return v1
+      catches       : (none)
+      positions     :
+        0x0000 line=185
+        0x0001 line=186
+        0x0002 line=188
+        0x0004 line=189
+        0x0008 line=190
+        0x0009 line=192
+        0x000d line=193
+        0x000e line=195
+        0x000f line=196
+        0x0011 line=197
+      locals        :
+        0x0001 - 0x0012 reg=0 i I
+        0x0002 - 0x0012 reg=1 acc I
+        0x0000 - 0x0012 reg=3 n I
+
+    #7              : (in Lfx/java/loops/Loops;)
+      name          : 'findPair'
+      type          : '([[II)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 6
+      ins           : 2
+      outs          : 0
+      insns size    : 29 16-bit code units
+0004c4:                                        |[0004c4] fx.java.loops.Loops.findPair:([[II)I
+0004d4: 1200                                   |0000: const/4 v0, #int 0 // #0
+0004d6: 1201                                   |0001: const/4 v1, #int 0 // #0
+0004d8: 2142                                   |0002: array-length v2, v4
+0004da: 3521 1900                              |0003: if-ge v1, v2, 001c // +0019
+0004de: 1202                                   |0005: const/4 v2, #int 0 // #0
+0004e0: 4603 0401                              |0006: aget-object v3, v4, v1
+0004e4: 2133                                   |0008: array-length v3, v3
+0004e6: 3532 1000                              |0009: if-ge v2, v3, 0019 // +0010
+0004ea: 4603 0401                              |000b: aget-object v3, v4, v1
+0004ee: 4403 0302                              |000d: aget v3, v3, v2
+0004f2: 3353 0700                              |000f: if-ne v3, v5, 0016 // +0007
+0004f6: da03 0164                              |0011: mul-int/lit8 v3, v1, #int 100 // #64
+0004fa: 9000 0302                              |0013: add-int v0, v3, v2
+0004fe: 2807                                   |0015: goto 001c // +0007
+000500: d802 0201                              |0016: add-int/lit8 v2, v2, #int 1 // #01
+000504: 28ee                                   |0018: goto 0006 // -0012
+000506: d801 0101                              |0019: add-int/lit8 v1, v1, #int 1 // #01
+00050a: 28e7                                   |001b: goto 0002 // -0019
+00050c: 0f00                                   |001c: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=76
+        0x0001 line=78
+        0x0005 line=79
+        0x000b line=80
+        0x0011 line=81
+        0x0015 line=82
+        0x0016 line=79
+        0x0019 line=78
+        0x001c line=86
+      locals        :
+        0x0006 - 0x0019 reg=2 j I
+        0x0002 - 0x001c reg=1 i I
+        0x0001 - 0x001d reg=0 hits I
+        0x0000 - 0x001d reg=4 grid [[I
+        0x0000 - 0x001d reg=5 target I
+
+    #8              : (in Lfx/java/loops/Loops;)
+      name          : 'firstNegativeIndex'
+      type          : '([I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 0
+      insns size    : 20 16-bit code units
+000510:                                        |[000510] fx.java.loops.Loops.firstNegativeIndex:([I)I
+000520: 12f0                                   |0000: const/4 v0, #int -1 // #ff
+000522: 1201                                   |0001: const/4 v1, #int 0 // #0
+000524: 2132                                   |0002: array-length v2, v3
+000526: 3521 1000                              |0003: if-ge v1, v2, 0013 // +0010
+00052a: 4402 0301                              |0005: aget v2, v3, v1
+00052e: 3902 0300                              |0007: if-nez v2, 000a // +0003
+000532: 2807                                   |0009: goto 0010 // +0007
+000534: 4402 0301                              |000a: aget v2, v3, v1
+000538: 3b02 0400                              |000c: if-gez v2, 0010 // +0004
+00053c: 0110                                   |000e: move v0, v1
+00053e: 2804                                   |000f: goto 0013 // +0004
+000540: d801 0101                              |0010: add-int/lit8 v1, v1, #int 1 // #01
+000544: 28f0                                   |0012: goto 0002 // -0010
+000546: 0f00                                   |0013: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=61
+        0x0001 line=62
+        0x0005 line=63
+        0x0009 line=64
+        0x000a line=66
+        0x000e line=67
+        0x000f line=68
+        0x0010 line=62
+        0x0013 line=71
+      locals        :
+        0x0002 - 0x0013 reg=1 i I
+        0x0001 - 0x0014 reg=0 found I
+        0x0000 - 0x0014 reg=3 xs [I
+
+    #9              : (in Lfx/java/loops/Loops;)
+      name          : 'lastIndexBelow'
+      type          : '([II)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 2
+      outs          : 0
+      insns size    : 13 16-bit code units
+000548:                                        |[000548] fx.java.loops.Loops.lastIndexBelow:([II)I
+000558: 1200                                   |0000: const/4 v0, #int 0 // #0
+00055a: 2121                                   |0001: array-length v1, v2
+00055c: 3510 0a00                              |0002: if-ge v0, v1, 000c // +000a
+000560: 4401 0200                              |0004: aget v1, v2, v0
+000564: 3431 0300                              |0006: if-lt v1, v3, 0009 // +0003
+000568: 2804                                   |0008: goto 000c // +0004
+00056a: d800 0001                              |0009: add-int/lit8 v0, v0, #int 1 // #01
+00056e: 28f6                                   |000b: goto 0001 // -000a
+000570: 0f00                                   |000c: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=203
+        0x0004 line=204
+        0x0008 line=205
+        0x0009 line=203
+        0x000c line=208
+      locals        :
+        0x0001 - 0x000d reg=0 i I
+        0x0000 - 0x000d reg=2 xs [I
+        0x0000 - 0x000d reg=3 limit I
+
+    #10              : (in Lfx/java/loops/Loops;)
+      name          : 'loopUntilReturn'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 0
+      insns size    : 17 16-bit code units
+000574:                                        |[000574] fx.java.loops.Loops.loopUntilReturn:(I)I
+000584: 0130                                   |0000: move v0, v3
+000586: 1401 6d4e c641                         |0001: const v1, #float 24.7883 // #41c64e6d
+00058c: b201                                   |0004: mul-int/2addr v1, v0
+00058e: d011 3930                              |0005: add-int/lit16 v1, v1, #int 12345 // #3039
+000592: 1402 ffff ff7f                         |0007: const v2, #float nan // #7fffffff
+000598: 9500 0102                              |000a: and-int v0, v1, v2
+00059c: dc01 0061                              |000c: rem-int/lit8 v1, v0, #int 97 // #61
+0005a0: 3901 f3ff                              |000e: if-nez v1, 0001 // -000d
+0005a4: 0f00                                   |0010: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=106
+        0x0001 line=108
+        0x000c line=109
+        0x0010 line=110
+      locals        :
+        0x0001 - 0x0011 reg=0 x I
+        0x0000 - 0x0011 reg=3 seed I
+
+    #11              : (in Lfx/java/loops/Loops;)
+      name          : 'rowsWithoutZero'
+      type          : '([[I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 9
+      ins           : 1
+      outs          : 0
+      insns size    : 26 16-bit code units
+0005a8:                                        |[0005a8] fx.java.loops.Loops.rowsWithoutZero:([[I)I
+0005b8: 1200                                   |0000: const/4 v0, #int 0 // #0
+0005ba: 2181                                   |0001: array-length v1, v8
+0005bc: 1202                                   |0002: const/4 v2, #int 0 // #0
+0005be: 0123                                   |0003: move v3, v2
+0005c0: 3513 1500                              |0004: if-ge v3, v1, 0019 // +0015
+0005c4: 4604 0803                              |0006: aget-object v4, v8, v3
+0005c8: 2145                                   |0008: array-length v5, v4
+0005ca: 0126                                   |0009: move v6, v2
+0005cc: 3556 0a00                              |000a: if-ge v6, v5, 0014 // +000a
+0005d0: 4407 0406                              |000c: aget v7, v4, v6
+0005d4: 3907 0300                              |000e: if-nez v7, 0011 // +0003
+0005d8: 2806                                   |0010: goto 0016 // +0006
+0005da: d806 0601                              |0011: add-int/lit8 v6, v6, #int 1 // #01
+0005de: 28f7                                   |0013: goto 000a // -0009
+0005e0: d800 0001                              |0014: add-int/lit8 v0, v0, #int 1 // #01
+0005e4: d803 0301                              |0016: add-int/lit8 v3, v3, #int 1 // #01
+0005e8: 28ec                                   |0018: goto 0004 // -0014
+0005ea: 0f00                                   |0019: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=91
+        0x0001 line=93
+        0x0008 line=94
+        0x000e line=95
+        0x0010 line=96
+        0x0011 line=94
+        0x0014 line=99
+        0x0016 line=93
+        0x0019 line=101
+      locals        :
+        0x000e - 0x0011 reg=7 v I
+        0x0008 - 0x0016 reg=4 row [I
+        0x0001 - 0x001a reg=0 rows I
+        0x0000 - 0x001a reg=8 grid [[I
+
+    #12              : (in Lfx/java/loops/Loops;)
+      name          : 'scan'
+      type          : '([II)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 5
+      ins           : 2
+      outs          : 0
+      insns size    : 17 16-bit code units
+0005ec:                                        |[0005ec] fx.java.loops.Loops.scan:([II)I
+0005fc: 1200                                   |0000: const/4 v0, #int 0 // #0
+0005fe: 1201                                   |0001: const/4 v1, #int 0 // #0
+000600: 2132                                   |0002: array-length v2, v3
+000602: 3520 0d00                              |0003: if-ge v0, v2, 0010 // +000d
+000606: d802 0001                              |0005: add-int/lit8 v2, v0, #int 1 // #01
+00060a: 4400 0300                              |0007: aget v0, v3, v0
+00060e: b010                                   |0009: add-int/2addr v0, v1
+000610: 0101                                   |000a: move v1, v0
+000612: 3540 0400                              |000b: if-ge v0, v4, 000f // +0004
+000616: 0120                                   |000d: move v0, v2
+000618: 28f4                                   |000e: goto 0002 // -000c
+00061a: 0120                                   |000f: move v0, v2
+00061c: 0f01                                   |0010: return v1
+      catches       : (none)
+      positions     :
+        0x0000 line=165
+        0x0001 line=166
+        0x0002 line=167
+        0x0010 line=170
+      locals        :
+        0x0001 - 0x0007 reg=0 i I
+        0x0007 - 0x0010 reg=2 i I
+        0x0010 - 0x0011 reg=0 i I
+        0x0002 - 0x0011 reg=1 acc I
+        0x0000 - 0x0011 reg=3 xs [I
+        0x0000 - 0x0011 reg=4 limit I
+
+    #13              : (in Lfx/java/loops/Loops;)
+      name          : 'searchGrid'
+      type          : '([[I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 9
+      ins           : 1
+      outs          : 0
+      insns size    : 30 16-bit code units
+000620:                                        |[000620] fx.java.loops.Loops.searchGrid:([[I)I
+000630: 1200                                   |0000: const/4 v0, #int 0 // #0
+000632: 2181                                   |0001: array-length v1, v8
+000634: 1202                                   |0002: const/4 v2, #int 0 // #0
+000636: 0123                                   |0003: move v3, v2
+000638: 3513 1400                              |0004: if-ge v3, v1, 0018 // +0014
+00063c: 4604 0803                              |0006: aget-object v4, v8, v3
+000640: 2145                                   |0008: array-length v5, v4
+000642: 0126                                   |0009: move v6, v2
+000644: 3556 0b00                              |000a: if-ge v6, v5, 0015 // +000b
+000648: 4407 0406                              |000c: aget v7, v4, v6
+00064c: 3b07 0300                              |000e: if-gez v7, 0011 // +0003
+000650: 280d                                   |0010: goto 001d // +000d
+000652: b070                                   |0011: add-int/2addr v0, v7
+000654: d806 0601                              |0012: add-int/lit8 v6, v6, #int 1 // #01
+000658: 28f6                                   |0014: goto 000a // -000a
+00065a: d803 0301                              |0015: add-int/lit8 v3, v3, #int 1 // #01
+00065e: 28ed                                   |0017: goto 0004 // -0013
+000660: 1301 1027                              |0018: const/16 v1, #int 10000 // #2710
+000664: 3710 e7ff                              |001a: if-le v0, v1, 0001 // -0019
+000668: 0000                                   |001c: nop // spacer
+00066a: 0f00                                   |001d: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=222
+        0x0001 line=225
+        0x0008 line=226
+        0x000e line=227
+        0x0010 line=228
+        0x0011 line=230
+        0x0012 line=226
+        0x0015 line=225
+        0x0018 line=233
+        0x001c line=234
+        0x001d line=237
+      locals        :
+        0x000e - 0x0012 reg=7 v I
+        0x0008 - 0x0015 reg=4 row [I
+        0x0001 - 0x001e reg=0 r I
+        0x0000 - 0x001e reg=8 grid [[I
+
+    #14              : (in Lfx/java/loops/Loops;)
+      name          : 'series'
+      type          : '(J)D'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 10
+      ins           : 2
+      outs          : 0
+      insns size    : 20 16-bit code units
+0003a8:                                        |[0003a8] fx.java.loops.Loops.series:(J)D
+0003b8: 1600 0000                              |0000: const-wide/16 v0, #int 0 // #0
+0003bc: 1602 0100                              |0002: const-wide/16 v2, #int 1 // #1
+0003c0: 3104 0208                              |0004: cmp-long v4, v2, v8
+0003c4: 3c04 0d00                              |0006: if-gtz v4, 0013 // +000d
+0003c8: 9d04 0202                              |0008: mul-long v4, v2, v2
+0003cc: 8644                                   |000a: long-to-double v4, v4
+0003ce: 1906 f03f                              |000b: const-wide/high16 v6, #long 4607182418800017408 // #3ff0
+0003d2: ce46                                   |000d: div-double/2addr v6, v4
+0003d4: cb60                                   |000e: add-double/2addr v0, v6
+0003d6: 1604 0100                              |000f: const-wide/16 v4, #int 1 // #1
+0003da: bb42                                   |0011: add-long/2addr v2, v4
+0003dc: 28f2                                   |0012: goto 0004 // -000e
+0003de: 1000                                   |0013: return-wide v0
+      catches       : (none)
+      positions     :
+        0x0000 line=213
+        0x0002 line=214
+        0x0008 line=215
+        0x000f line=214
+        0x0013 line=217
+      locals        :
+        0x0004 - 0x0013 reg=2 k J
+        0x0002 - 0x0014 reg=0 acc D
+        0x0000 - 0x0014 reg=8 terms J
+
+    #15              : (in Lfx/java/loops/Loops;)
+      name          : 'sumTo'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 0
+      insns size    : 9 16-bit code units
+00066c:                                        |[00066c] fx.java.loops.Loops.sumTo:(I)I
+00067c: 1200                                   |0000: const/4 v0, #int 0 // #0
+00067e: 1211                                   |0001: const/4 v1, #int 1 // #1
+000680: 3621 0600                              |0002: if-gt v1, v2, 0008 // +0006
+000684: b010                                   |0004: add-int/2addr v0, v1
+000686: d801 0101                              |0005: add-int/lit8 v1, v1, #int 1 // #01
+00068a: 28fb                                   |0007: goto 0002 // -0005
+00068c: 0f00                                   |0008: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=10
+        0x0001 line=11
+        0x0004 line=12
+        0x0005 line=11
+        0x0008 line=14
+      locals        :
+        0x0002 - 0x0008 reg=1 i I
+        0x0001 - 0x0009 reg=0 s I
+        0x0000 - 0x0009 reg=2 n I
+
+    #16              : (in Lfx/java/loops/Loops;)
+      name          : 'total'
+      type          : '(Ljava/util/List;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 1
+      insns size    : 24 16-bit code units
+000690:                                        |[000690] fx.java.loops.Loops.total:(Ljava/util/List;)I
+0006a0: 1200                                   |0000: const/4 v0, #int 0 // #0
+0006a2: 7210 1800 0300                         |0001: invoke-interface {v3}, Ljava/util/List;.iterator:()Ljava/util/Iterator; // method@0018
+0006a8: 0c01                                   |0004: move-result-object v1
+0006aa: 7210 1600 0100                         |0005: invoke-interface {v1}, Ljava/util/Iterator;.hasNext:()Z // method@0016
+0006b0: 0a02                                   |0008: move-result v2
+0006b2: 3802 0e00                              |0009: if-eqz v2, 0017 // +000e
+0006b6: 7210 1700 0100                         |000b: invoke-interface {v1}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0017
+0006bc: 0c02                                   |000e: move-result-object v2
+0006be: 1f02 0600                              |000f: check-cast v2, Ljava/lang/Integer; // type@0006
+0006c2: 6e10 1400 0200                         |0011: invoke-virtual {v2}, Ljava/lang/Integer;.intValue:()I // method@0014
+0006c8: 0a02                                   |0014: move-result v2
+0006ca: b020                                   |0015: add-int/2addr v0, v2
+0006cc: 28ef                                   |0016: goto 0005 // -0011
+0006ce: 0f00                                   |0017: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=134
+        0x0001 line=135
+        0x0015 line=136
+        0x0016 line=137
+        0x0017 line=138
+      locals        :
+        0x0015 - 0x0016 reg=2 x I
+        0x0001 - 0x0018 reg=0 t I
+        0x0000 - 0x0018 reg=3 xs Ljava/util/List; Ljava/util/List<Ljava/lang/Integer;>;
+
+    #17              : (in Lfx/java/loops/Loops;)
+      name          : 'totalLongs'
+      type          : '([J)J'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 7
+      ins           : 1
+      outs          : 0
+      insns size    : 13 16-bit code units
+00072c:                                        |[00072c] fx.java.loops.Loops.totalLongs:([J)J
+00073c: 1600 0000                              |0000: const-wide/16 v0, #int 0 // #0
+000740: 2162                                   |0002: array-length v2, v6
+000742: 1203                                   |0003: const/4 v3, #int 0 // #0
+000744: 3523 0800                              |0004: if-ge v3, v2, 000c // +0008
+000748: 4504 0603                              |0006: aget-wide v4, v6, v3
+00074c: bb40                                   |0008: add-long/2addr v0, v4
+00074e: d803 0301                              |0009: add-int/lit8 v3, v3, #int 1 // #01
+000752: 28f9                                   |000b: goto 0004 // -0007
+000754: 1000                                   |000c: return-wide v0
+      catches       : (none)
+      positions     :
+        0x0000 line=143
+        0x0002 line=144
+        0x0008 line=145
+        0x0009 line=144
+        0x000c line=147
+      locals        :
+        0x0008 - 0x0009 reg=4 x J
+        0x0002 - 0x000d reg=0 t J
+        0x0000 - 0x000d reg=6 xs [J
+
+    #18              : (in Lfx/java/loops/Loops;)
+      name          : 'triangle'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 0
+      insns size    : 16 16-bit code units
+0006d0:                                        |[0006d0] fx.java.loops.Loops.triangle:(I)I
+0006e0: 1200                                   |0000: const/4 v0, #int 0 // #0
+0006e2: 1201                                   |0001: const/4 v1, #int 0 // #0
+0006e4: 3531 0d00                              |0002: if-ge v1, v3, 000f // +000d
+0006e8: 1202                                   |0004: const/4 v2, #int 0 // #0
+0006ea: 3612 0700                              |0005: if-gt v2, v1, 000c // +0007
+0006ee: d800 0001                              |0007: add-int/lit8 v0, v0, #int 1 // #01
+0006f2: d802 0201                              |0009: add-int/lit8 v2, v2, #int 1 // #01
+0006f6: 28fa                                   |000b: goto 0005 // -0006
+0006f8: d801 0101                              |000c: add-int/lit8 v1, v1, #int 1 // #01
+0006fc: 28f4                                   |000e: goto 0002 // -000c
+0006fe: 0f00                                   |000f: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=152
+        0x0001 line=153
+        0x0004 line=154
+        0x0005 line=155
+        0x0007 line=156
+        0x0009 line=157
+        0x000c line=153
+        0x000f line=160
+      locals        :
+        0x0005 - 0x000c reg=2 j I
+        0x0002 - 0x000f reg=1 i I
+        0x0001 - 0x0010 reg=0 cells I
+        0x0000 - 0x0010 reg=3 n I
+
+    #19              : (in Lfx/java/loops/Loops;)
+      name          : 'twoVars'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 5
+      ins           : 1
+      outs          : 0
+      insns size    : 14 16-bit code units
+000700:                                        |[000700] fx.java.loops.Loops.twoVars:(I)I
+000710: 1200                                   |0000: const/4 v0, #int 0 // #0
+000712: 1201                                   |0001: const/4 v1, #int 0 // #0
+000714: 0142                                   |0002: move v2, v4
+000716: 3521 0a00                              |0003: if-ge v1, v2, 000d // +000a
+00071a: 9203 0102                              |0005: mul-int v3, v1, v2
+00071e: b030                                   |0007: add-int/2addr v0, v3
+000720: d801 0101                              |0008: add-int/lit8 v1, v1, #int 1 // #01
+000724: d802 02ff                              |000a: add-int/lit8 v2, v2, #int -1 // #ff
+000728: 28f7                                   |000c: goto 0003 // -0009
+00072a: 0f00                                   |000d: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=28
+        0x0001 line=29
+        0x0005 line=30
+        0x0008 line=29
+        0x000d line=32
+      locals        :
+        0x0002 - 0x000d reg=1 i I
+        0x0003 - 0x000d reg=2 j I
+        0x0001 - 0x000e reg=0 acc I
+        0x0000 - 0x000e reg=4 n I
+
+  Virtual methods   -
+  source_file_idx   : 21 (Loops.java)
+

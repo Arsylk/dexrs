@@ -125,7 +125,9 @@ internal invariants only.
   nothing per element. Allocation happens per method or per class into arenas
   that are dropped when the class is done.
 - Parallelism lives in the driver only (rayon over classes). Library types are
-  `Send + Sync` and free of interior mutability.
+  `Send + Sync` and free of interior mutability, apart from write-once caches
+  (`std::sync::OnceLock`) of a value computed from immutable input, such as
+  the SHA-256 of an artifact or of a DEX file's bytes.
 - `unsafe` is confined to the one function in `dexrs-container` that maps a
   file. All other crates carry `#![forbid(unsafe_code)]`.
 
@@ -201,6 +203,14 @@ truncation, and never allocates. An unused opcode decodes to
 deflate entries, multidex enumeration in `classes.dex, classes2.dex, ...`
 order, and the v041 container split. The only `unsafe` block in the workspace
 is the mmap call.
+
+Archives are read the way Android's libziparchive and ART read them: what
+Android loads, `dex_entries` loads. The encryption bit and a local header that
+disagrees with the central directory are informational, a CRC-32 mismatch is
+reported on the entry instead of failing, and a damaged record that is not a
+DEX entry does not stop the listing. `ZipLimits::strict` refuses everything
+Android only tolerates. A logical file of a v041 container is opened over the
+whole container with `Dex::open_at`, never from a sub-slice.
 
 ### 4.4 `dexrs-smali`
 

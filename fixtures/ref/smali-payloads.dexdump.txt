@@ -1,0 +1,237 @@
+Processing 'fixtures/dex/smali-payloads.dex'...
+Opened 'fixtures/dex/smali-payloads.dex', DEX version '038'
+DEX file header:
+magic               : 'dex\n038\0'
+checksum            : 3ba0b3e0
+signature           : 9e1a...6b54
+file_size           : 1988
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 22
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 12
+type_ids_off        : 200 (0x0000c8)
+proto_ids_size      : 3
+proto_ids_off       : 248 (0x0000f8)
+field_ids_size      : 0
+field_ids_off       : 0 (0x000000)
+method_ids_size     : 7
+method_ids_off      : 284 (0x00011c)
+class_defs_size     : 1
+class_defs_off      : 340 (0x000154)
+data_size           : 1616
+data_off            : 372 (0x000174)
+
+Class #0            -
+  Class descriptor  : 'Lfx/smali/payloads/Payloads;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/smali/payloads/Payloads;)
+      name          : 'fills'
+      type          : '()V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 8
+      ins           : 0
+      outs          : 0
+      insns size    : 148 16-bit code units
+000248:                                        |[000248] fx.smali.payloads.Payloads.fills:()V
+000258: 1230                                   |0000: const/4 v0, #int 3 // #3
+00025a: 2301 0400                              |0001: new-array v1, v0, [B // type@0004
+00025e: 2601 3500 0000                         |0003: fill-array-data v1, 00000038 // +00000035
+000264: 1250                                   |0006: const/4 v0, #int 5 // #5
+000266: 2302 0b00                              |0007: new-array v2, v0, [Z // type@000b
+00026a: 2602 3500 0000                         |0009: fill-array-data v2, 0000003e // +00000035
+000270: 1230                                   |000c: const/4 v0, #int 3 // #3
+000272: 2303 0a00                              |000d: new-array v3, v0, [S // type@000a
+000276: 2603 3700 0000                         |000f: fill-array-data v3, 00000046 // +00000037
+00027c: 2304 0500                              |0012: new-array v4, v0, [C // type@0005
+000280: 2604 3a00 0000                         |0014: fill-array-data v4, 0000004e // +0000003a
+000286: 2305 0800                              |0017: new-array v5, v0, [I // type@0008
+00028a: 2605 3d00 0000                         |0019: fill-array-data v5, 00000056 // +0000003d
+000290: 2306 0700                              |001c: new-array v6, v0, [F // type@0007
+000294: 2606 4200 0000                         |001e: fill-array-data v6, 00000060 // +00000042
+00029a: 2307 0900                              |0021: new-array v7, v0, [J // type@0009
+00029e: 2607 4700 0000                         |0023: fill-array-data v7, 0000006a // +00000047
+0002a4: 2307 0600                              |0026: new-array v7, v0, [D // type@0006
+0002a8: 2607 5200 0000                         |0028: fill-array-data v7, 0000007a // +00000052
+0002ae: 1210                                   |002b: const/4 v0, #int 1 // #1
+0002b0: 2301 0400                              |002c: new-array v1, v0, [B // type@0004
+0002b4: 2601 5c00 0000                         |002e: fill-array-data v1, 0000008a // +0000005c
+0002ba: 1200                                   |0031: const/4 v0, #int 0 // #0
+0002bc: 2301 0400                              |0032: new-array v1, v0, [B // type@0004
+0002c0: 2601 5c00 0000                         |0034: fill-array-data v1, 00000090 // +0000005c
+0002c6: 0e00                                   |0037: return-void
+0002c8: 0003 0100 0300 0000 01fe 7f00          |0038: array-data (6 units)
+0002d4: 0003 0100 0500 0000 0100 0101 0000     |003e: array-data (7 units)
+0002e2: 0000                                   |0045: nop // spacer
+0002e4: 0003 0200 0300 0000 0100 feff ff7f     |0046: array-data (7 units)
+0002f2: 0000                                   |004d: nop // spacer
+0002f4: 0003 0200 0300 0000 6100 3412 ffff     |004e: array-data (7 units)
+000302: 0000                                   |0055: nop // spacer
+000304: 0003 0400 0300 0000 0100 0000 feff ... |0056: array-data (10 units)
+000318: 0003 0400 0300 0000 0000 c03f 0000 ... |0060: array-data (10 units)
+00032c: 0003 0800 0300 0000 0100 0000 0000 ... |006a: array-data (16 units)
+00034c: 0003 0800 0300 0000 0000 0000 0000 ... |007a: array-data (16 units)
+00036c: 0003 0100 0100 0000 2a00               |008a: array-data (5 units)
+000376: 0000                                   |008f: nop // spacer
+000378: 0003 0400 0000 0000                    |0090: array-data (4 units)
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/smali/payloads/Payloads;)
+      name          : 'interleaved'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 0
+      insns size    : 44 16-bit code units
+000380:                                        |[000380] fx.smali.payloads.Payloads.interleaved:(I)I
+000390: 1220                                   |0000: const/4 v0, #int 2 // #2
+000392: 2301 0800                              |0001: new-array v1, v0, [I // type@0008
+000396: 2601 0500 0000                         |0003: fill-array-data v1, 00000008 // +00000005
+00039c: 280a                                   |0006: goto 0010 // +000a
+00039e: 0000                                   |0007: nop // spacer
+0003a0: 0003 0400 0200 0000 0a00 0000 0b00 ... |0008: array-data (8 units)
+0003b0: 2b02 0400 0000                         |0010: packed-switch v2, 00000014 // +00000004
+0003b6: 2809                                   |0013: goto 001c // +0009
+0003b8: 0001 0200 0100 0000 0e00 0000 1100 ... |0014: packed-switch-data (8 units)
+0003c8: 1200                                   |001c: const/4 v0, #int 0 // #0
+0003ca: 0f00                                   |001d: return v0
+0003cc: 2c02 0600 0000                         |001e: sparse-switch v2, 00000024 // +00000006
+0003d2: 1210                                   |0021: const/4 v0, #int 1 // #1
+0003d4: 0f00                                   |0022: return v0
+0003d6: 0000                                   |0023: nop // spacer
+0003d8: 0002 0100 0100 0000 0300 0000          |0024: sparse-switch-data (6 units)
+0003e4: 1220                                   |002a: const/4 v0, #int 2 // #2
+0003e6: 0f00                                   |002b: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/smali/payloads/Payloads;)
+      name          : 'packedNegative'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 28 16-bit code units
+0003e8:                                        |[0003e8] fx.smali.payloads.Payloads.packedNegative:(I)I
+0003f8: 2b01 0e00 0000                         |0000: packed-switch v1, 0000000e // +0000000e
+0003fe: 1200                                   |0003: const/4 v0, #int 0 // #0
+000400: 0f00                                   |0004: return v0
+000402: 1210                                   |0005: const/4 v0, #int 1 // #1
+000404: 0f00                                   |0006: return v0
+000406: 1220                                   |0007: const/4 v0, #int 2 // #2
+000408: 0f00                                   |0008: return v0
+00040a: 1230                                   |0009: const/4 v0, #int 3 // #3
+00040c: 0f00                                   |000a: return v0
+00040e: 1240                                   |000b: const/4 v0, #int 4 // #4
+000410: 0f00                                   |000c: return v0
+000412: 0000                                   |000d: nop // spacer
+000414: 0001 0500 fdff ffff 0500 0000 0700 ... |000e: packed-switch-data (14 units)
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #3              : (in Lfx/smali/payloads/Payloads;)
+      name          : 'packedSingle'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 14 16-bit code units
+000430:                                        |[000430] fx.smali.payloads.Payloads.packedSingle:(I)I
+000440: 2b01 0800 0000                         |0000: packed-switch v1, 00000008 // +00000008
+000446: 1200                                   |0003: const/4 v0, #int 0 // #0
+000448: 0f00                                   |0004: return v0
+00044a: 1210                                   |0005: const/4 v0, #int 1 // #1
+00044c: 0f00                                   |0006: return v0
+00044e: 0000                                   |0007: nop // spacer
+000450: 0001 0100 ffff ff7f 0500 0000          |0008: packed-switch-data (6 units)
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #4              : (in Lfx/smali/payloads/Payloads;)
+      name          : 'sparseEmpty'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 8 16-bit code units
+00045c:                                        |[00045c] fx.smali.payloads.Payloads.sparseEmpty:(I)I
+00046c: 2c01 0600 0000                         |0000: sparse-switch v1, 00000006 // +00000006
+000472: 1200                                   |0003: const/4 v0, #int 0 // #0
+000474: 0f00                                   |0004: return v0
+000476: 0000                                   |0005: nop // spacer
+000478: 0002 0000                              |0006: sparse-switch-data (2 units)
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #5              : (in Lfx/smali/payloads/Payloads;)
+      name          : 'sparseMixed'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 42 16-bit code units
+00047c:                                        |[00047c] fx.smali.payloads.Payloads.sparseMixed:(I)I
+00048c: 2c01 1000 0000                         |0000: sparse-switch v1, 00000010 // +00000010
+000492: 1200                                   |0003: const/4 v0, #int 0 // #0
+000494: 0f00                                   |0004: return v0
+000496: 1210                                   |0005: const/4 v0, #int 1 // #1
+000498: 0f00                                   |0006: return v0
+00049a: 1220                                   |0007: const/4 v0, #int 2 // #2
+00049c: 0f00                                   |0008: return v0
+00049e: 1230                                   |0009: const/4 v0, #int 3 // #3
+0004a0: 0f00                                   |000a: return v0
+0004a2: 1240                                   |000b: const/4 v0, #int 4 // #4
+0004a4: 0f00                                   |000c: return v0
+0004a6: 1250                                   |000d: const/4 v0, #int 5 // #5
+0004a8: 0f00                                   |000e: return v0
+0004aa: 0000                                   |000f: nop // spacer
+0004ac: 0002 0600 0000 0080 9cff ffff 0000 ... |0010: sparse-switch-data (26 units)
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #6              : (in Lfx/smali/payloads/Payloads;)
+      name          : 'wideTable'
+      type          : '()[J'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 0
+      insns size    : 272 16-bit code units
+0004e0:                                        |[0004e0] fx.smali.payloads.Payloads.wideTable:()[J
+0004f0: 1300 4100                              |0000: const/16 v0, #int 65 // #41
+0004f4: 2301 0900                              |0002: new-array v1, v0, [J // type@0009
+0004f8: 2601 0400 0000                         |0004: fill-array-data v1, 00000008 // +00000004
+0004fe: 1101                                   |0007: return-object v1
+000500: 0003 0800 4100 0000 0000 0000 0000 ... |0008: array-data (264 units)
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 5 (Payloads.smali)
+

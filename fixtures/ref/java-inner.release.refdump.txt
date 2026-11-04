@@ -1,0 +1,379 @@
+dex java-inner.release.dex
+class 0 Lfx/java/inner/Inner$Op;
+class 1 Lfx/java/inner/Inner$0;
+method 0 Lfx/java/inner/Inner$0;-><init>()V 2208 1 1 1 4 0
+0 70 3 1 0 64
+3 0e 1
+method 1 Lfx/java/inner/Inner$0;->apply(I)I 2180 2 2 1 5 0
+0 71 3 1 1 51
+3 0a 1 0
+4 0f 1 0
+class 2 Lfx/java/inner/Inner$1;
+method 2 Lfx/java/inner/Inner$1;-><init>(Lfx/java/inner/Inner;I)V 2360 3 3 1 8 0
+0 59 2 2 0 2
+2 5b 2 1 0 1
+4 70 3 1 0 64
+7 0e 1
+method 3 Lfx/java/inner/Inner$1;->apply(I)I 2304 3 2 1 20 0
+0 52 2 0 1 0
+2 d8 2 0 0 1
+4 59 2 0 1 0
+6 52 2 0 1 2
+8 b0 1 2 0
+9 54 2 0 1 1
+11 71 3 1 0 35
+14 0a 1 0
+15 b0 1 2 0
+16 52 2 1 1 0
+18 b0 1 2 1
+19 0f 1 2
+class 3 Lfx/java/inner/Inner$1LocalOp;
+method 4 Lfx/java/inner/Inner$1LocalOp;-><init>(Lfx/java/inner/Inner;I)V 2272 3 3 1 8 0
+0 59 2 2 0 4
+2 5b 2 1 0 3
+4 70 3 1 0 64
+7 0e 1
+method 5 Lfx/java/inner/Inner$1LocalOp;->apply(I)I 2232 3 2 1 11 0
+0 52 2 0 1 4
+2 b2 1 2 0
+3 54 2 1 1 3
+5 71 3 1 1 35
+8 0a 1 1
+9 b0 1 2 1
+10 0f 1 2
+class 4 Lfx/java/inner/Inner$Nested;
+method 27 Lfx/java/inner/Inner$Nested;-><init>()V 3072 1 1 1 4 0
+0 70 3 1 0 64
+3 0e 1
+method 28 Lfx/java/inner/Inner$Nested;->twice(I)I 3048 2 2 0 3 0
+0 da 2 1 1 2
+2 0f 1 1
+class 5 Lfx/java/inner/Inner$2;
+method 6 Lfx/java/inner/Inner$2;-><init>(Lfx/java/inner/Inner;)V 2416 2 2 1 6 0
+0 5b 2 1 0 5
+2 70 3 1 0 27
+5 0e 1
+method 7 Lfx/java/inner/Inner$2;->twice(I)I 2392 2 2 0 3 0
+0 da 2 1 1 4
+2 0f 1 1
+class 6 Lfx/java/inner/Inner$3;
+method 8 Lfx/java/inner/Inner$3;-><init>()V 2476 1 1 1 4 0
+0 70 3 1 0 64
+3 0e 1
+method 9 Lfx/java/inner/Inner$3;->apply(Ljava/lang/Object;)Ljava/lang/Object; 2444 2 2 1 7 0
+0 1f 2 1 23
+2 71 3 1 1 48
+5 0c 1 0
+6 11 1 0
+class 7 Lfx/java/inner/Inner$4;
+method 10 Lfx/java/inner/Inner$4;-><init>(Lfx/java/inner/Inner;)V 2540 2 2 1 6 0
+0 70 3 1 0 64
+3 5b 2 1 0 6
+5 0e 1
+method 11 Lfx/java/inner/Inner$4;->get()Ljava/lang/Object; 2500 1 1 1 11 0
+0 54 2 0 0 6
+2 71 3 1 0 33
+5 0a 1 0
+6 71 3 1 0 63
+9 0c 1 0
+10 11 1 0
+class 8 Lfx/java/inner/Inner$5;
+method 12 Lfx/java/inner/Inner$5;-><init>(Lfx/java/inner/Inner;)V 2568 2 2 1 6 0
+0 70 3 1 0 64
+3 5b 2 1 0 7
+5 0e 1
+method 13 Lfx/java/inner/Inner$5;->run()V 2596 1 1 1 6 0
+0 54 2 0 0 7
+2 71 3 1 0 34
+5 0e 1
+class 9 Lfx/java/inner/Inner$6;
+method 14 Lfx/java/inner/Inner$6;-><init>()V 2652 1 1 1 4 0
+0 70 3 1 0 64
+3 0e 1
+method 15 Lfx/java/inner/Inner$6;->get()Ljava/lang/Object; 2624 1 1 0 5 0
+0 71 3 0 30
+3 0c 1 0
+4 11 1 0
+class 10 Lfx/java/inner/Inner$7;
+method 16 Lfx/java/inner/Inner$7;-><init>()V 2716 1 1 1 4 0
+0 70 3 1 0 64
+3 0e 1
+method 17 Lfx/java/inner/Inner$7;->apply(Ljava/lang/Object;)Ljava/lang/Object; 2676 2 2 1 11 0
+0 1f 2 1 22
+2 71 3 1 1 32
+5 0a 1 0
+6 71 3 1 0 63
+9 0c 1 0
+10 11 1 0
+class 11 Lfx/java/inner/Inner$8;
+method 18 Lfx/java/inner/Inner$8;-><init>(Lfx/java/inner/Inner;I)V 2776 3 3 1 8 0
+0 70 3 1 0 64
+3 5b 2 1 0 8
+5 59 2 2 0 9
+7 0e 1
+method 19 Lfx/java/inner/Inner$8;->apply(I)I 2740 3 2 3 9 0
+0 54 2 0 1 8
+2 52 2 1 1 9
+4 71 3 3 0 1 2 31
+7 0a 1 1
+8 0f 1 1
+class 12 Lfx/java/inner/Inner$9;
+method 20 Lfx/java/inner/Inner$9;-><init>()V 2836 1 1 1 4 0
+0 70 3 1 0 64
+3 0e 1
+method 21 Lfx/java/inner/Inner$9;->get()Ljava/lang/Object; 2808 1 1 1 6 0
+0 22 2 0 22
+2 70 3 1 0 41
+5 11 1 0
+class 13 Lfx/java/inner/Inner$In;
+method 22 Lfx/java/inner/Inner$In;-><init>(Lfx/java/inner/Inner;)V 2948 2 2 1 6 0
+0 5b 2 1 0 10
+2 70 3 1 0 64
+5 0e 1
+method 23 Lfx/java/inner/Inner$In;->outer()Lfx/java/inner/Inner; 2860 1 1 0 3 0
+0 54 2 0 0 10
+2 11 1 0
+method 24 Lfx/java/inner/Inner$In;->read()I 2884 2 1 1 23 0
+0 54 2 0 1 10
+2 71 3 1 0 35
+5 0a 1 0
+6 54 2 1 1 10
+8 71 3 1 1 37
+11 0a 1 1
+12 b0 1 0 1
+13 71 3 0 38
+16 0c 1 1
+17 6e 3 1 1 66
+20 0a 1 1
+21 b0 1 0 1
+22 0f 1 0
+method 25 Lfx/java/inner/Inner$In;->write(I)V 2976 2 2 2 11 0
+0 54 2 0 0 10
+2 71 3 2 0 1 36
+5 1a 2 0 74
+7 71 3 1 0 39
+10 0e 1
+class 14 Lfx/java/inner/Inner$Nested$Deep;
+method 26 Lfx/java/inner/Inner$Nested$Deep;-><init>()V 3016 2 1 1 7 0
+0 70 3 1 1 64
+3 12 1 0 2
+4 59 2 0 1 11
+6 0e 1
+class 15 Lfx/java/inner/Inner;
+method 30 Lfx/java/inner/Inner;->$r8$lambda$BmBl5z5Gck5NI0LhuMz30uohMhM()Ljava/lang/String; 3940 1 0 0 5 0
+0 71 3 0 59
+3 0c 1 0
+4 11 1 0
+method 31 Lfx/java/inner/Inner;->$r8$lambda$SseuJU-AOOBgF69222ol1w0jKgU(Lfx/java/inner/Inner;II)I 3304 3 3 3 5 0
+0 70 3 3 0 1 2 49
+3 0a 1 0
+4 0f 1 0
+method 32 Lfx/java/inner/Inner;->$r8$lambda$_kbHk0f-opJD0YIsndGhgulkbHU(Lfx/java/inner/Inner;)I 3332 1 1 1 5 0
+0 70 3 1 0 57
+3 0a 1 0
+4 0f 1 0
+method 33 Lfx/java/inner/Inner;->$r8$lambda$pWwDrkYHfGyrlfN24RQB2ctHp7Y(Lfx/java/inner/Inner;)I 3360 1 1 1 5 0
+0 70 3 1 0 57
+3 0a 1 0
+4 0f 1 0
+method 34 Lfx/java/inner/Inner;->$r8$lambda$vKIie_JCH1WxaS8chPS3sgwihXA(Lfx/java/inner/Inner;)V 4156 1 1 1 4 0
+0 70 3 1 0 50
+3 0e 1
+method 35 Lfx/java/inner/Inner;->-$$Nest$fgetsecret(Lfx/java/inner/Inner;)I 3388 1 1 0 3 0
+0 52 2 0 0 12
+2 0f 1 0
+method 36 Lfx/java/inner/Inner;->-$$Nest$fputsecret(Lfx/java/inner/Inner;I)V 4180 2 2 0 3 0
+0 59 2 1 0 12
+2 0e 1
+method 37 Lfx/java/inner/Inner;->-$$Nest$mpriv(Lfx/java/inner/Inner;)I 3412 1 1 1 5 0
+0 70 3 1 0 57
+3 0a 1 0
+4 0f 1 0
+method 38 Lfx/java/inner/Inner;->-$$Nest$sfgettag()Ljava/lang/String; 3968 1 0 0 3 0
+0 62 2 0 13
+2 11 1 0
+method 39 Lfx/java/inner/Inner;->-$$Nest$sfputtag(Ljava/lang/String;)V 4204 1 1 0 3 0
+0 69 2 0 13
+2 0e 1
+method 40 Lfx/java/inner/Inner;-><clinit>()V 4228 0 0 0 1 0
+0 0e 1
+method 41 Lfx/java/inner/Inner;-><init>()V 4248 2 1 1 7 0
+0 70 3 1 1 64
+3 12 1 0 7
+4 59 2 0 1 12
+6 0e 1
+method 44 Lfx/java/inner/Inner;->arrayConstructorRef()Ljava/util/function/Function; 4016 1 0 1 6 0
+0 22 2 0 11
+2 70 3 1 0 8
+5 11 1 0
+method 46 Lfx/java/inner/Inner;->constructorRef()Ljava/util/function/Supplier; 4100 1 0 1 6 0
+0 22 2 0 17
+2 70 3 1 0 20
+5 11 1 0
+method 48 Lfx/java/inner/Inner;->lambda$arrayConstructorRef$0(Ljava/lang/Integer;)[I 3880 1 1 1 7 0
+0 6e 3 1 0 62
+3 0a 1 0
+4 23 2 0 0 31
+6 11 1 0
+method 49 Lfx/java/inner/Inner;->lambda$lambda$0(II)I 3440 3 3 0 5 0
+0 b1 1 2 1
+1 52 2 0 0 12
+3 b0 1 2 0
+4 0f 1 2
+method 50 Lfx/java/inner/Inner;->lambda$mutating$0()V 4280 2 1 0 7 0
+0 52 2 0 1 12
+2 d8 2 0 0 1
+4 59 2 0 1 12
+6 0e 1
+method 51 Lfx/java/inner/Inner;->lambda$nonCapturing$0(I)I 3468 1 1 0 3 0
+0 d8 2 0 0 1
+2 0f 1 0
+method 56 Lfx/java/inner/Inner;->nonCapturing()Lfx/java/inner/Inner$Op; 3276 1 0 1 6 0
+0 22 2 0 7
+2 70 3 1 0 0
+5 11 1 0
+method 57 Lfx/java/inner/Inner;->priv()I 3492 1 1 0 5 0
+0 52 2 0 0 12
+2 da 2 0 0 2
+4 0f 1 0
+method 58 Lfx/java/inner/Inner;->staticRef()Ljava/util/function/Supplier; 4128 1 0 1 6 0
+0 22 2 0 14
+2 70 3 1 0 14
+5 11 1 0
+method 59 Lfx/java/inner/Inner;->tagOf()Ljava/lang/String; 3992 1 0 0 3 0
+0 62 2 0 13
+2 11 1 0
+method 60 Lfx/java/inner/Inner;->unboundRef()Ljava/util/function/Function; 4044 1 0 1 6 0
+0 22 2 0 15
+2 70 3 1 0 16
+5 11 1 0
+method 42 Lfx/java/inner/Inner;->anonymous(I)Lfx/java/inner/Inner$Op; 3188 3 2 3 6 0
+0 22 2 0 8
+2 70 3 3 0 1 2 2
+5 11 1 0
+method 43 Lfx/java/inner/Inner;->anonymousSubclass()Lfx/java/inner/Inner$Nested; 3160 2 1 2 6 0
+0 22 2 0 10
+2 70 3 2 0 1 6
+5 11 1 0
+method 45 Lfx/java/inner/Inner;->boundRef()Ljava/util/function/Supplier; 4072 2 1 2 6 0
+0 22 2 0 12
+2 70 3 2 0 1 10
+5 11 1 0
+method 47 Lfx/java/inner/Inner;->lambda(I)Lfx/java/inner/Inner$Op; 3216 3 2 3 6 0
+0 22 2 0 16
+2 70 3 3 0 1 2 18
+5 11 1 0
+method 52 Lfx/java/inner/Inner;->local(I)Lfx/java/inner/Inner$Op; 3244 3 2 3 8 0
+0 da 2 2 2 10
+2 22 2 0 9
+4 70 3 3 0 1 2 4
+7 11 1 0
+method 53 Lfx/java/inner/Inner;->makeIn()Lfx/java/inner/Inner$In; 3096 2 1 2 6 0
+0 22 2 0 18
+2 70 3 2 0 1 22
+5 11 1 0
+method 54 Lfx/java/inner/Inner;->makeInOf(Lfx/java/inner/Inner;)Lfx/java/inner/Inner$In; 3124 2 2 2 9 0
+0 22 2 0 18
+2 71 3 1 1 67
+5 70 3 2 0 1 22
+8 11 1 0
+method 55 Lfx/java/inner/Inner;->mutating()Ljava/lang/Runnable; 3912 2 1 2 6 0
+0 22 2 0 13
+2 70 3 2 0 1 12
+5 11 1 0
+method 61 Lfx/java/inner/Inner;->useAll()I 3520 6 1 2 172 0
+0 6e 3 1 5 53
+3 0c 1 0
+4 12 1 1 3
+5 6e 3 2 0 1 25
+8 6e 3 1 0 24
+11 0a 1 2
+12 6e 3 1 0 23
+15 0c 1 0
+16 52 2 0 0 12
+18 b0 1 2 0
+19 12 1 0 1
+20 6e 3 2 5 0 42
+23 0c 1 3
+24 12 1 4 2
+25 72 3 2 3 4 29
+28 0a 1 3
+29 b0 1 2 3
+30 6e 3 1 5 43
+33 0c 1 3
+34 6e 3 2 3 1 28
+37 0a 1 3
+38 b0 1 2 3
+39 12 1 3 4
+40 6e 3 2 5 3 52
+43 0c 1 3
+44 12 1 4 5
+45 72 3 2 3 4 29
+48 0a 1 3
+49 b0 1 2 3
+50 12 1 3 6
+51 6e 3 2 5 3 47
+54 0c 1 3
+55 12 1 4 7
+56 72 3 2 3 4 29
+59 0a 1 3
+60 b0 1 2 3
+61 71 3 0 56
+64 0c 1 3
+65 13 2 4 8
+67 72 3 2 3 4 29
+70 0a 1 3
+71 b0 1 2 3
+72 6e 3 1 5 55
+75 0c 1 3
+76 72 3 1 3 65
+79 71 3 0 58
+82 0c 1 3
+83 72 3 1 3 69
+86 0c 1 3
+87 1f 2 3 26
+89 6e 3 1 3 66
+92 0a 1 3
+93 b0 1 2 3
+94 6e 3 1 5 45
+97 0c 1 3
+98 72 3 1 3 69
+101 0c 1 3
+102 1f 2 3 23
+104 6e 3 1 3 62
+107 0a 1 3
+108 b0 1 2 3
+109 71 3 0 60
+112 0c 1 3
+113 72 3 2 3 5 68
+116 0c 1 5
+117 1f 2 5 23
+119 6e 3 1 5 62
+122 0a 1 5
+123 b0 1 2 5
+124 71 3 0 46
+127 0c 1 5
+128 72 3 1 5 69
+131 0c 1 5
+132 1f 2 5 22
+134 52 2 5 5 12
+136 b0 1 2 5
+137 71 3 0 44
+140 0c 1 5
+141 71 3 1 1 63
+144 0c 1 1
+145 72 3 2 5 1 68
+148 0c 1 5
+149 1f 2 5 31
+151 21 1 5 5
+152 b0 1 2 5
+153 22 2 5 20
+155 70 3 1 5 27
+158 6e 3 2 5 0 28
+161 0a 1 5
+162 22 2 0 19
+164 70 3 1 0 26
+167 52 2 0 0 11
+169 b0 1 5 0
+170 b0 1 2 5
+171 0f 1 2

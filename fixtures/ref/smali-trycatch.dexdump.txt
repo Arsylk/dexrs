@@ -1,0 +1,370 @@
+Processing 'fixtures/dex/smali-trycatch.dex'...
+Opened 'fixtures/dex/smali-trycatch.dex', DEX version '038'
+DEX file header:
+magic               : 'dex\n038\0'
+checksum            : a82307e6
+signature           : f461...7223
+file_size           : 2156
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 38
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 14
+type_ids_off        : 264 (0x000108)
+proto_ids_size      : 11
+proto_ids_off       : 320 (0x000140)
+field_ids_size      : 0
+field_ids_off       : 0 (0x000000)
+method_ids_size     : 15
+method_ids_off      : 452 (0x0001c4)
+class_defs_size     : 1
+class_defs_off      : 572 (0x00023c)
+data_size           : 1552
+data_off            : 604 (0x00025c)
+
+Class #0            -
+  Class descriptor  : 'Lfx/smali/trycatch/TryCatch;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/smali/trycatch/TryCatch;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10009 (PUBLIC STATIC CONSTRUCTOR)
+      code          -
+      registers     : 0
+      ins           : 0
+      outs          : 0
+      insns size    : 1 16-bit code units
+000488:                                        |[000488] fx.smali.trycatch.TryCatch.<clinit>:()V
+000498: 0e00                                   |0000: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/smali/trycatch/TryCatch;)
+      name          : 'adjacent'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 0
+      insns size    : 17 16-bit code units
+00049c:                                        |[00049c] fx.smali.trycatch.TryCatch.adjacent:(I)I
+0004ac: 1200                                   |0000: const/4 v0, #int 0 // #0
+0004ae: 9300 0002                              |0001: div-int v0, v0, v2
+0004b2: 9300 0002                              |0003: div-int v0, v0, v2
+0004b6: 9300 0002                              |0005: div-int v0, v0, v2
+0004ba: 0f00                                   |0007: return v0
+0004bc: 0d01                                   |0008: move-exception v1
+0004be: 1210                                   |0009: const/4 v0, #int 1 // #1
+0004c0: 0f00                                   |000a: return v0
+0004c2: 0d01                                   |000b: move-exception v1
+0004c4: 1220                                   |000c: const/4 v0, #int 2 // #2
+0004c6: 0f00                                   |000d: return v0
+0004c8: 0d01                                   |000e: move-exception v1
+0004ca: 1230                                   |000f: const/4 v0, #int 3 // #3
+0004cc: 0f00                                   |0010: return v0
+      catches       : 3
+        0x0001 - 0x0003
+          Ljava/lang/ArithmeticException; -> 0x0008
+        0x0003 - 0x0005
+          Ljava/lang/ArithmeticException; -> 0x000b
+        0x0005 - 0x0007
+          Ljava/lang/ArithmeticException; -> 0x000e
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/smali/trycatch/TryCatch;)
+      name          : 'catchAll'
+      type          : '(Ljava/lang/Runnable;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 8 16-bit code units
+0004f4:                                        |[0004f4] fx.smali.trycatch.TryCatch.catchAll:(Ljava/lang/Runnable;)I
+000504: 7210 0b00 0100                         |0000: invoke-interface {v1}, Ljava/lang/Runnable;.run:()V // method@000b
+00050a: 1200                                   |0003: const/4 v0, #int 0 // #0
+00050c: 0f00                                   |0004: return v0
+00050e: 0d00                                   |0005: move-exception v0
+000510: 1210                                   |0006: const/4 v0, #int 1 // #1
+000512: 0f00                                   |0007: return v0
+      catches       : 1
+        0x0000 - 0x0003
+          <any> -> 0x0005
+      positions     :
+      locals        :
+
+    #3              : (in Lfx/smali/trycatch/TryCatch;)
+      name          : 'deep'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 0
+      insns size    : 28 16-bit code units
+000520:                                        |[000520] fx.smali.trycatch.TryCatch.deep:(I)I
+000530: 1200                                   |0000: const/4 v0, #int 0 // #0
+000532: d800 0001                              |0001: add-int/lit8 v0, v0, #int 1 // #01
+000536: d800 0002                              |0003: add-int/lit8 v0, v0, #int 2 // #02
+00053a: d800 0003                              |0005: add-int/lit8 v0, v0, #int 3 // #03
+00053e: 9300 0002                              |0007: div-int v0, v0, v2
+000542: d800 0004                              |0009: add-int/lit8 v0, v0, #int 4 // #04
+000546: d800 0005                              |000b: add-int/lit8 v0, v0, #int 5 // #05
+00054a: d800 0006                              |000d: add-int/lit8 v0, v0, #int 6 // #06
+00054e: 0f00                                   |000f: return v0
+000550: 0d01                                   |0010: move-exception v1
+000552: 12c0                                   |0011: const/4 v0, #int -4 // #fc
+000554: 0f00                                   |0012: return v0
+000556: 0d01                                   |0013: move-exception v1
+000558: 12d0                                   |0014: const/4 v0, #int -3 // #fd
+00055a: 0f00                                   |0015: return v0
+00055c: 0d01                                   |0016: move-exception v1
+00055e: 12e0                                   |0017: const/4 v0, #int -2 // #fe
+000560: 0f00                                   |0018: return v0
+000562: 0d01                                   |0019: move-exception v1
+000564: 12f0                                   |001a: const/4 v0, #int -1 // #ff
+000566: 0f00                                   |001b: return v0
+      catches       : 7
+        0x0001 - 0x0003
+          Ljava/lang/Throwable; -> 0x0019
+        0x0003 - 0x0005
+          Ljava/lang/RuntimeException; -> 0x0016
+          Ljava/lang/Throwable; -> 0x0019
+        0x0005 - 0x0007
+          Ljava/lang/IllegalStateException; -> 0x0013
+          Ljava/lang/RuntimeException; -> 0x0016
+          Ljava/lang/Throwable; -> 0x0019
+        0x0007 - 0x0009
+          Ljava/lang/ArithmeticException; -> 0x0010
+          Ljava/lang/IllegalStateException; -> 0x0013
+          Ljava/lang/RuntimeException; -> 0x0016
+          Ljava/lang/Throwable; -> 0x0019
+        0x0009 - 0x000b
+          Ljava/lang/IllegalStateException; -> 0x0013
+          Ljava/lang/RuntimeException; -> 0x0016
+          Ljava/lang/Throwable; -> 0x0019
+        0x000b - 0x000d
+          Ljava/lang/RuntimeException; -> 0x0016
+          Ljava/lang/Throwable; -> 0x0019
+        0x000d - 0x000f
+          Ljava/lang/Throwable; -> 0x0019
+      positions     :
+      locals        :
+
+    #4              : (in Lfx/smali/trycatch/TryCatch;)
+      name          : 'endsAtPayload'
+      type          : '(I)[I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 0
+      insns size    : 24 16-bit code units
+0005bc:                                        |[0005bc] fx.smali.trycatch.TryCatch.endsAtPayload:(I)[I
+0005cc: 1230                                   |0000: const/4 v0, #int 3 // #3
+0005ce: 2300 0d00                              |0001: new-array v0, v0, [I // type@000d
+0005d2: 2600 0700 0000                         |0003: fill-array-data v0, 0000000a // +00000007
+0005d8: 9301 0202                              |0006: div-int v1, v2, v2
+0005dc: 280c                                   |0008: goto 0014 // +000c
+0005de: 0000                                   |0009: nop // spacer
+0005e0: 0003 0400 0300 0000 0100 0000 0200 ... |000a: array-data (10 units)
+0005f4: 1100                                   |0014: return-object v0
+0005f6: 0d01                                   |0015: move-exception v1
+0005f8: 1200                                   |0016: const/4 v0, #int 0 // #0
+0005fa: 1100                                   |0017: return-object v0
+      catches       : 1
+        0x0003 - 0x000a
+          Ljava/lang/ArithmeticException; -> 0x0015
+      positions     :
+      locals        :
+
+    #5              : (in Lfx/smali/trycatch/TryCatch;)
+      name          : 'handlerInTry'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 1
+      insns size    : 23 16-bit code units
+000608:                                        |[000608] fx.smali.trycatch.TryCatch.handlerInTry:(I)I
+000618: 1200                                   |0000: const/4 v0, #int 0 // #0
+00061a: 9300 0002                              |0001: div-int v0, v0, v2
+00061e: 0f00                                   |0003: return v0
+000620: 0d01                                   |0004: move-exception v1
+000622: 1210                                   |0005: const/4 v0, #int 1 // #1
+000624: 9300 0002                              |0006: div-int v0, v0, v2
+000628: 0f00                                   |0008: return v0
+00062a: 0d01                                   |0009: move-exception v1
+00062c: 1220                                   |000a: const/4 v0, #int 2 // #2
+00062e: 6e10 0e00 0100                         |000b: invoke-virtual {v1}, Ljava/lang/Throwable;.getMessage:()Ljava/lang/String; // method@000e
+000634: 0c01                                   |000e: move-result-object v1
+000636: 6e10 0c00 0100                         |000f: invoke-virtual {v1}, Ljava/lang/String;.length:()I // method@000c
+00063c: 0a00                                   |0012: move-result v0
+00063e: 0f00                                   |0013: return v0
+000640: 0d01                                   |0014: move-exception v1
+000642: 1230                                   |0015: const/4 v0, #int 3 // #3
+000644: 0f00                                   |0016: return v0
+      catches       : 3
+        0x0001 - 0x0003
+          Ljava/lang/ArithmeticException; -> 0x0004
+          Ljava/lang/RuntimeException; -> 0x0009
+        0x0003 - 0x0008
+          Ljava/lang/RuntimeException; -> 0x0009
+        0x000a - 0x0013
+          Ljava/lang/NullPointerException; -> 0x0014
+      positions     :
+      locals        :
+
+    #6              : (in Lfx/smali/trycatch/TryCatch;)
+      name          : 'locked'
+      type          : '(Ljava/lang/Object;Ljava/lang/Runnable;)V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 1
+      insns size    : 9 16-bit code units
+00066c:                                        |[00066c] fx.smali.trycatch.TryCatch.locked:(Ljava/lang/Object;Ljava/lang/Runnable;)V
+00067c: 1d01                                   |0000: monitor-enter v1
+00067e: 7210 0b00 0200                         |0001: invoke-interface {v2}, Ljava/lang/Runnable;.run:()V // method@000b
+000684: 1e01                                   |0004: monitor-exit v1
+000686: 0e00                                   |0005: return-void
+000688: 0d00                                   |0006: move-exception v0
+00068a: 1e01                                   |0007: monitor-exit v1
+00068c: 2700                                   |0008: throw v0
+      catches       : 1
+        0x0001 - 0x0005
+          <any> -> 0x0006
+      positions     :
+      locals        :
+
+    #7              : (in Lfx/smali/trycatch/TryCatch;)
+      name          : 'multi'
+      type          : '(Ljava/lang/Object;I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 2
+      outs          : 1
+      insns size    : 20 16-bit code units
+00069c:                                        |[00069c] fx.smali.trycatch.TryCatch.multi:(Ljava/lang/Object;I)I
+0006ac: 1f02 0a00                              |0000: check-cast v2, Ljava/lang/String; // type@000a
+0006b0: 6e10 0c00 0200                         |0002: invoke-virtual {v2}, Ljava/lang/String;.length:()I // method@000c
+0006b6: 0a00                                   |0005: move-result v0
+0006b8: b330                                   |0006: div-int/2addr v0, v3
+0006ba: 0f00                                   |0007: return v0
+0006bc: 0d01                                   |0008: move-exception v1
+0006be: 1210                                   |0009: const/4 v0, #int 1 // #1
+0006c0: 0f00                                   |000a: return v0
+0006c2: 0d01                                   |000b: move-exception v1
+0006c4: 1220                                   |000c: const/4 v0, #int 2 // #2
+0006c6: 0f00                                   |000d: return v0
+0006c8: 0d01                                   |000e: move-exception v1
+0006ca: 1230                                   |000f: const/4 v0, #int 3 // #3
+0006cc: 0f00                                   |0010: return v0
+0006ce: 0d01                                   |0011: move-exception v1
+0006d0: 1240                                   |0012: const/4 v0, #int 4 // #4
+0006d2: 0f00                                   |0013: return v0
+      catches       : 1
+        0x0000 - 0x0007
+          Ljava/lang/ClassCastException; -> 0x0008
+          Ljava/lang/ArithmeticException; -> 0x000b
+          Ljava/lang/NullPointerException; -> 0x000e
+          <any> -> 0x0011
+      positions     :
+      locals        :
+
+    #8              : (in Lfx/smali/trycatch/TryCatch;)
+      name          : 'rethrow'
+      type          : '(Ljava/lang/Runnable;)V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 11 16-bit code units
+0006e8:                                        |[0006e8] fx.smali.trycatch.TryCatch.rethrow:(Ljava/lang/Runnable;)V
+0006f8: 7210 0b00 0100                         |0000: invoke-interface {v1}, Ljava/lang/Runnable;.run:()V // method@000b
+0006fe: 0e00                                   |0003: return-void
+000700: 0d00                                   |0004: move-exception v0
+000702: 6e10 0d00 0000                         |0005: invoke-virtual {v0}, Ljava/lang/Throwable;.fillInStackTrace:()Ljava/lang/Throwable; // method@000d
+000708: 2700                                   |0008: throw v0
+00070a: 0d00                                   |0009: move-exception v0
+00070c: 2700                                   |000a: throw v0
+      catches       : 2
+        0x0000 - 0x0003
+          Ljava/lang/RuntimeException; -> 0x0004
+        0x0004 - 0x0009
+          Ljava/lang/Error; -> 0x0009
+      positions     :
+      locals        :
+
+    #9              : (in Lfx/smali/trycatch/TryCatch;)
+      name          : 'shared'
+      type          : '(II)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 2
+      outs          : 0
+      insns size    : 15 16-bit code units
+000728:                                        |[000728] fx.smali.trycatch.TryCatch.shared:(II)I
+000738: 1200                                   |0000: const/4 v0, #int 0 // #0
+00073a: 9300 0203                              |0001: div-int v0, v2, v3
+00073e: d800 0001                              |0003: add-int/lit8 v0, v0, #int 1 // #01
+000742: 9301 0302                              |0005: div-int v1, v3, v2
+000746: b010                                   |0007: add-int/2addr v0, v1
+000748: 0f00                                   |0008: return v0
+00074a: 0d01                                   |0009: move-exception v1
+00074c: 12f0                                   |000a: const/4 v0, #int -1 // #ff
+00074e: 0f00                                   |000b: return v0
+000750: 0d01                                   |000c: move-exception v1
+000752: 12e0                                   |000d: const/4 v0, #int -2 // #fe
+000754: 0f00                                   |000e: return v0
+      catches       : 2
+        0x0001 - 0x0003
+          Ljava/lang/ArithmeticException; -> 0x0009
+          <any> -> 0x000c
+        0x0005 - 0x0008
+          Ljava/lang/ArithmeticException; -> 0x0009
+          <any> -> 0x000c
+      positions     :
+      locals        :
+
+    #10              : (in Lfx/smali/trycatch/TryCatch;)
+      name          : 'wholeBody'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 0
+      insns size    : 11 16-bit code units
+000770:                                        |[000770] fx.smali.trycatch.TryCatch.wholeBody:(I)I
+000780: 1210                                   |0000: const/4 v0, #int 1 // #1
+000782: 9300 0002                              |0001: div-int v0, v0, v2
+000786: d802 02ff                              |0003: add-int/lit8 v2, v2, #int -1 // #ff
+00078a: 3c02 fcff                              |0005: if-gtz v2, 0001 // -0004
+00078e: 0f00                                   |0007: return v0
+000790: 0d01                                   |0008: move-exception v1
+000792: 1200                                   |0009: const/4 v0, #int 0 // #0
+000794: 0f00                                   |000a: return v0
+      catches       : 1
+        0x0000 - 0x0008
+          Ljava/lang/ArithmeticException; -> 0x0008
+      positions     :
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 19 (TryCatch.smali)
+

@@ -1,0 +1,373 @@
+//! Command line parsing, by hand.
+//!
+//! [`parse`] turns the arguments after the program name into a [`Command`].
+//! Options may come before or after the file, `--name value` and
+//! `--name=value` are both accepted, and `--` ends the options. Anything
+//! the parser does not understand is an [`Error::Usage`], which the binary
+//! reports with the usage text and exit code 2.
+
+use std::path::PathBuf;
+
+use crate::commands::dump::{DumpOptions, Section};
+use crate::commands::info::InfoOptions;
+use crate::{Error, Result};
+
+/// The top-level usage text.
+pub const USAGE: &str = "\
+usage: dexrs <command> [options] <file>
+
+commands:
+  info <file>    summary of a DEX file, DEX container or APK
+  dump <file>    every table and item of a DEX file, readable
+  help           this text
+
+run `dexrs <command> --help` for the options of a command.";
+
+/// The usage text of `info`.
+pub const INFO_USAGE: &str = "\
+usage: dexrs info [options] <file>
+
+Prints what the artifact is, its SHA-256, and for every DEX file in it the
+version, size, table counts, code statistics, checksum and verification
+result. A problem with one DEX file is reported and the report goes on. The
+exit code is 1 when the input cannot be read or a DEX file is invalid: it
+cannot be opened, one of its items cannot be read, it fails verification, or
+its checksum does not match.
+
+options:
+  --list             also list every entry of an archive, not only the DEX
+                     files
+  --ignore-checksum  accept a DEX file whose checksum does not match; the
+                     mismatch is still reported
+  -h, --help         this text";
+
+/// The usage text of `dump`.
+pub const DUMP_USAGE: &str = "\
+usage: dexrs dump [options] <file>
+
+Prints every table and item of every DEX file of the artifact: header, map
+list, the id tables with resolved names, class definitions with class data,
+static values, annotations, code with every instruction, switch and array
+payloads, tries and handlers, debug info, call sites, method handles and
+hidden-API flags. Items that cannot be read are marked with `!!` and make
+the exit code 1, as does a DEX file that cannot be opened, fails
+verification or has a checksum that does not match; the dump goes on past
+each of them.
+
+options:
+  --class <name>      only this class, as a descriptor (Lcom/foo/Bar;) or a
+                      dotted name (com.foo.Bar); without --section this
+                      selects the class sections only
+  --section <name>    only this section; may be repeated. One of: header,
+                      map, strings, types, protos, fields, methods, classes,
+                      code, debug, annotations, callsites, handles, hiddenapi
+  --no-insns          leave out the instruction listings
+  --entry <name>      only this DEX file of an archive or container, by name
+                      (classes2.dex) or label (container.dex#1)
+  --ignore-checksum   accept a DEX file whose checksum does not match; the
+                      mismatch is still printed
+  -h, --help          this text";
+
+/// What the command line asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    /// Print the usage text and exit successfully.
+    Help(&'static str),
+    /// Print the version and exit successfully.
+    Version,
+    /// Run `info`.
+    Info(InfoOptions),
+    /// Run `dump`.
+    Dump(DumpOptions),
+}
+
+/// Parses the arguments after the program name.
+pub fn parse<I, S>(args: I) -> Result<Command>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let args: Vec<String> = args.into_iter().map(|a| a.as_ref().to_owned()).collect();
+    let Some((first, rest)) = args.split_first() else {
+        return Ok(Command::Help(USAGE));
+    };
+    match first.as_str() {
+        "-h" | "--help" | "help" => Ok(Command::Help(USAGE)),
+        "-V" | "--version" | "version" => Ok(Command::Version),
+        "info" => parse_info(rest),
+        "dump" => parse_dump(rest),
+        other if other.starts_with('-') => Err(usage(format!("unknown option `{other}`"))),
+        other => Err(usage(format!("unknown command `{other}`"))),
+    }
+}
+
+fn usage(msg: impl Into<String>) -> Error {
+    Error::Usage(msg.into())
+}
+
+/// Splits `--name=value` into its parts; other arguments have no value.
+fn split_option(arg: &str) -> (&str, Option<&str>) {
+    match arg.split_once('=') {
+        Some((name, value)) if name.starts_with("--") => (name, Some(value)),
+        _ => (arg, None),
+    }
+}
+
+/// The value of an option: the part after `=`, else the next argument.
+fn take_value<'x>(
+    name: &str,
+    inline: Option<&'x str>,
+    rest: &mut impl Iterator<Item = &'x str>,
+) -> Result<&'x str> {
+    inline
+        .or_else(|| rest.next())
+        .ok_or_else(|| usage(format!("option `{name}` needs a value")))
+}
+
+/// Rejects `--flag=value` for a flag that takes no value.
+fn no_value(name: &str, inline: Option<&str>) -> Result<()> {
+    match inline {
+        Some(_) => Err(usage(format!("option `{name}` takes no value"))),
+        None => Ok(()),
+    }
+}
+
+/// Records the one positional argument, the file.
+fn set_path(path: &mut Option<PathBuf>, arg: &str) -> Result<()> {
+    if path.is_some() {
+        return Err(usage(format!("unexpected argument `{arg}`")));
+    }
+    *path = Some(PathBuf::from(arg));
+    Ok(())
+}
+
+/// Whether `arg` is an option rather than a positional argument.
+fn is_option(arg: &str) -> bool {
+    arg.len() > 1 && arg.starts_with('-')
+}
+
+fn parse_info(args: &[String]) -> Result<Command> {
+    let mut path = None;
+    let mut list_entries = false;
+    let mut ignore_checksum = false;
+    let mut positional_only = false;
+    for arg in args.iter().map(String::as_str) {
+        if positional_only || !is_option(arg) {
+            set_path(&mut path, arg)?;
+            continue;
+        }
+        let (name, inline) = split_option(arg);
+        match name {
+            "--" => positional_only = true,
+            "-h" | "--help" => return Ok(Command::Help(INFO_USAGE)),
+            "--list" => {
+                no_value(name, inline)?;
+                list_entries = true;
+            }
+            "--ignore-checksum" => {
+                no_value(name, inline)?;
+                ignore_checksum = true;
+            }
+            _ => return Err(usage(format!("unknown option `{name}` for info"))),
+        }
+    }
+    let path = path.ok_or_else(|| usage("info needs a file"))?;
+    Ok(Command::Info(InfoOptions {
+        path,
+        list_entries,
+        ignore_checksum,
+    }))
+}
+
+fn parse_dump(args: &[String]) -> Result<Command> {
+    let mut path = None;
+    let mut class = None;
+    let mut sections = Vec::new();
+    let mut insns = true;
+    let mut entry = None;
+    let mut ignore_checksum = false;
+    let mut positional_only = false;
+    let mut rest = args.iter().map(String::as_str);
+    while let Some(arg) = rest.next() {
+        if positional_only || !is_option(arg) {
+            set_path(&mut path, arg)?;
+            continue;
+        }
+        let (name, inline) = split_option(arg);
+        match name {
+            "--" => positional_only = true,
+            "-h" | "--help" => return Ok(Command::Help(DUMP_USAGE)),
+            "--class" => class = Some(take_value(name, inline, &mut rest)?.to_owned()),
+            "--section" => {
+                let section: Section = take_value(name, inline, &mut rest)?.parse()?;
+                if !sections.contains(&section) {
+                    sections.push(section);
+                }
+            }
+            "--no-insns" => {
+                no_value(name, inline)?;
+                insns = false;
+            }
+            "--entry" => entry = Some(take_value(name, inline, &mut rest)?.to_owned()),
+            "--ignore-checksum" => {
+                no_value(name, inline)?;
+                ignore_checksum = true;
+            }
+            _ => return Err(usage(format!("unknown option `{name}` for dump"))),
+        }
+    }
+    let path = path.ok_or_else(|| usage("dump needs a file"))?;
+    Ok(Command::Dump(DumpOptions {
+        path,
+        class,
+        sections,
+        insns,
+        entry,
+        ignore_checksum,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_ok(args: &[&str]) -> Command {
+        parse(args).unwrap()
+    }
+
+    fn parse_err(args: &[&str]) -> String {
+        match parse(args) {
+            Err(Error::Usage(msg)) => msg,
+            other => panic!("expected a usage error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn help_and_version() {
+        assert_eq!(parse_ok(&[]), Command::Help(USAGE));
+        assert_eq!(parse_ok(&["help"]), Command::Help(USAGE));
+        assert_eq!(parse_ok(&["--help"]), Command::Help(USAGE));
+        assert_eq!(parse_ok(&["-h"]), Command::Help(USAGE));
+        assert_eq!(parse_ok(&["--version"]), Command::Version);
+        assert_eq!(parse_ok(&["info", "--help"]), Command::Help(INFO_USAGE));
+        assert_eq!(
+            parse_ok(&["dump", "-h", "x.dex"]),
+            Command::Help(DUMP_USAGE)
+        );
+    }
+
+    #[test]
+    fn info_arguments() {
+        assert_eq!(
+            parse_ok(&["info", "a.apk"]),
+            Command::Info(InfoOptions {
+                path: PathBuf::from("a.apk"),
+                list_entries: false,
+                ignore_checksum: false,
+            })
+        );
+        assert_eq!(
+            parse_ok(&["info", "--list", "a.apk"]),
+            Command::Info(InfoOptions {
+                path: PathBuf::from("a.apk"),
+                list_entries: true,
+                ignore_checksum: false,
+            })
+        );
+        assert_eq!(
+            parse_ok(&["info", "a.apk", "--list", "--ignore-checksum"]),
+            Command::Info(InfoOptions {
+                path: PathBuf::from("a.apk"),
+                list_entries: true,
+                ignore_checksum: true,
+            })
+        );
+        // `--` ends the options, so a file whose name starts with a dash works.
+        assert_eq!(
+            parse_ok(&["info", "--", "--odd.dex"]),
+            Command::Info(InfoOptions::new("--odd.dex"))
+        );
+        // A lone dash is a file name, not an option.
+        assert_eq!(
+            parse_ok(&["info", "-"]),
+            Command::Info(InfoOptions::new("-"))
+        );
+        assert_eq!(parse_err(&["info"]), "info needs a file");
+        assert_eq!(parse_err(&["info", "a", "b"]), "unexpected argument `b`");
+        assert_eq!(
+            parse_err(&["info", "--list=1", "a"]),
+            "option `--list` takes no value"
+        );
+        assert_eq!(
+            parse_err(&["info", "--ignore-checksum=yes", "a"]),
+            "option `--ignore-checksum` takes no value"
+        );
+        assert_eq!(
+            parse_err(&["info", "--class", "x", "a"]),
+            "unknown option `--class` for info"
+        );
+    }
+
+    #[test]
+    fn dump_arguments() {
+        let base = DumpOptions::new("c.dex");
+        assert_eq!(parse_ok(&["dump", "c.dex"]), Command::Dump(base.clone()));
+        let full = parse_ok(&[
+            "dump",
+            "--class",
+            "Lfoo/Bar;",
+            "--section=code",
+            "--section",
+            "debug",
+            "--section",
+            "code",
+            "--no-insns",
+            "--entry=classes2.dex",
+            "--ignore-checksum",
+            "c.dex",
+        ]);
+        assert_eq!(
+            full,
+            Command::Dump(DumpOptions {
+                path: PathBuf::from("c.dex"),
+                class: Some("Lfoo/Bar;".to_owned()),
+                sections: vec![Section::Code, Section::Debug],
+                insns: false,
+                entry: Some("classes2.dex".to_owned()),
+                ignore_checksum: true,
+            })
+        );
+        assert_eq!(parse_err(&["dump"]), "dump needs a file");
+        assert_eq!(
+            parse_err(&["dump", "c.dex", "--class"]),
+            "option `--class` needs a value"
+        );
+        assert!(
+            parse_err(&["dump", "--section", "nope", "c.dex"]).contains("unknown section `nope`")
+        );
+        assert_eq!(
+            parse_err(&["dump", "--no-insns=0", "c.dex"]),
+            "option `--no-insns` takes no value"
+        );
+        assert_eq!(
+            parse_err(&["dump", "--bogus", "c.dex"]),
+            "unknown option `--bogus` for dump"
+        );
+        assert_eq!(parse_err(&["frobnicate"]), "unknown command `frobnicate`");
+        assert_eq!(parse_err(&["--bogus"]), "unknown option `--bogus`");
+    }
+
+    #[test]
+    fn every_section_name_parses() {
+        for section in Section::ALL {
+            let parsed = parse_ok(&["dump", "--section", section.name(), "c.dex"]);
+            assert_eq!(
+                parsed,
+                Command::Dump(DumpOptions {
+                    sections: vec![section],
+                    ..DumpOptions::new("c.dex")
+                })
+            );
+        }
+    }
+}

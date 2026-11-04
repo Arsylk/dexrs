@@ -1,0 +1,667 @@
+Processing 'fixtures/dex/java-arith.release.dex'...
+Opened 'fixtures/dex/java-arith.release.dex', DEX version '038'
+DEX file header:
+magic               : 'dex\n038\0'
+checksum            : 9f6f221a
+signature           : 964d...91c2
+file_size           : 3340
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 56
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 9
+type_ids_off        : 336 (0x000150)
+proto_ids_size      : 13
+proto_ids_off       : 372 (0x000174)
+field_ids_size      : 0
+field_ids_off       : 0 (0x000000)
+method_ids_size     : 22
+method_ids_off      : 528 (0x000210)
+class_defs_size     : 1
+class_defs_off      : 704 (0x0002c0)
+data_size           : 2604
+data_off            : 736 (0x0002e0)
+
+Class #0            -
+  Class descriptor  : 'Lfx/java/arith/Arith;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/arith/Arith;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000774:                                        |[000774] fx.java.arith.Arith.<init>:()V
+000784: 7010 1500 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0015
+00078a: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=4
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/arith/Arith;
+
+    #1              : (in Lfx/java/arith/Arith;)
+      name          : 'compareDouble'
+      type          : '(DD)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 5
+      ins           : 4
+      outs          : 0
+      insns size    : 20 16-bit code units
+00040c:                                        |[00040c] fx.java.arith.Arith.compareDouble:(DD)I
+00041c: 3000 0103                              |0000: cmpg-double v0, v1, v3
+000420: 3b00 0400                              |0002: if-gez v0, 0006 // +0004
+000424: 12f1                                   |0004: const/4 v1, #int -1 // #ff
+000426: 0f01                                   |0005: return v1
+000428: 2f01 0103                              |0006: cmpl-double v1, v1, v3
+00042c: 3d01 0400                              |0008: if-lez v1, 000c // +0004
+000430: 1211                                   |000a: const/4 v1, #int 1 // #1
+000432: 0f01                                   |000b: return v1
+000434: 3c00 0600                              |000c: if-gtz v0, 0012 // +0006
+000438: 3a01 0400                              |000e: if-ltz v1, 0012 // +0004
+00043c: 1201                                   |0010: const/4 v1, #int 0 // #0
+00043e: 0f01                                   |0011: return v1
+000440: 1221                                   |0012: const/4 v1, #int 2 // #2
+000442: 0f01                                   |0013: return v1
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/java/arith/Arith;)
+      name          : 'compareFloat'
+      type          : '(FF)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 0
+      insns size    : 20 16-bit code units
+000444:                                        |[000444] fx.java.arith.Arith.compareFloat:(FF)I
+000454: 2e00 0102                              |0000: cmpg-float v0, v1, v2
+000458: 3b00 0400                              |0002: if-gez v0, 0006 // +0004
+00045c: 12f1                                   |0004: const/4 v1, #int -1 // #ff
+00045e: 0f01                                   |0005: return v1
+000460: 2d01 0102                              |0006: cmpl-float v1, v1, v2
+000464: 3d01 0400                              |0008: if-lez v1, 000c // +0004
+000468: 1211                                   |000a: const/4 v1, #int 1 // #1
+00046a: 0f01                                   |000b: return v1
+00046c: 3c00 0600                              |000c: if-gtz v0, 0012 // +0006
+000470: 3a01 0400                              |000e: if-ltz v1, 0012 // +0004
+000474: 1201                                   |0010: const/4 v1, #int 0 // #0
+000476: 0f01                                   |0011: return v1
+000478: 1221                                   |0012: const/4 v1, #int 2 // #2
+00047a: 0f01                                   |0013: return v1
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #3              : (in Lfx/java/arith/Arith;)
+      name          : 'compareLong'
+      type          : '(JJ)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 4
+      outs          : 0
+      insns size    : 16 16-bit code units
+00047c:                                        |[00047c] fx.java.arith.Arith.compareLong:(JJ)I
+00048c: 3100 0002                              |0000: cmp-long v0, v0, v2
+000490: 3b00 0400                              |0002: if-gez v0, 0006 // +0004
+000494: 12f0                                   |0004: const/4 v0, #int -1 // #ff
+000496: 0f00                                   |0005: return v0
+000498: 3d00 0400                              |0006: if-lez v0, 000a // +0004
+00049c: 1210                                   |0008: const/4 v0, #int 1 // #1
+00049e: 0f00                                   |0009: return v0
+0004a0: 3900 0400                              |000a: if-nez v0, 000e // +0004
+0004a4: 1200                                   |000c: const/4 v0, #int 0 // #0
+0004a6: 0f00                                   |000d: return v0
+0004a8: 1220                                   |000e: const/4 v0, #int 2 // #2
+0004aa: 0f00                                   |000f: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #4              : (in Lfx/java/arith/Arith;)
+      name          : 'comparisonsAsValues'
+      type          : '(JJFFDD)[Z'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 11
+      ins           : 10
+      outs          : 0
+      insns size    : 62 16-bit code units
+0002e0:                                        |[0002e0] fx.java.arith.Arith.comparisonsAsValues:(JJFFDD)[Z
+0002f0: 3101 0103                              |0000: cmp-long v1, v1, v3
+0002f4: 1212                                   |0002: const/4 v2, #int 1 // #1
+0002f6: 1203                                   |0003: const/4 v3, #int 0 // #0
+0002f8: 3b01 0400                              |0004: if-gez v1, 0008 // +0004
+0002fc: 0124                                   |0006: move v4, v2
+0002fe: 2802                                   |0007: goto 0009 // +0002
+000300: 0134                                   |0008: move v4, v3
+000302: 3a01 0400                              |0009: if-ltz v1, 000d // +0004
+000306: 0121                                   |000b: move v1, v2
+000308: 2802                                   |000c: goto 000e // +0002
+00030a: 0131                                   |000d: move v1, v3
+00030c: 2e00 0506                              |000e: cmpg-float v0, v5, v6
+000310: 3b00 0400                              |0010: if-gez v0, 0014 // +0004
+000314: 0120                                   |0012: move v0, v2
+000316: 2802                                   |0013: goto 0015 // +0002
+000318: 0130                                   |0014: move v0, v3
+00031a: 2d05 0506                              |0015: cmpl-float v5, v5, v6
+00031e: 3d05 0400                              |0017: if-lez v5, 001b // +0004
+000322: 0125                                   |0019: move v5, v2
+000324: 2802                                   |001a: goto 001c // +0002
+000326: 0135                                   |001b: move v5, v3
+000328: 3006 0709                              |001c: cmpg-double v6, v7, v9
+00032c: 3c06 0400                              |001e: if-gtz v6, 0022 // +0004
+000330: 0126                                   |0020: move v6, v2
+000332: 2802                                   |0021: goto 0023 // +0002
+000334: 0136                                   |0022: move v6, v3
+000336: 2f07 0709                              |0023: cmpl-double v7, v7, v9
+00033a: 3807 0400                              |0025: if-eqz v7, 0029 // +0004
+00033e: 0127                                   |0027: move v7, v2
+000340: 2802                                   |0028: goto 002a // +0002
+000342: 0137                                   |0029: move v7, v3
+000344: 1268                                   |002a: const/4 v8, #int 6 // #6
+000346: 2388 0800                              |002b: new-array v8, v8, [Z // type@0008
+00034a: 4e04 0803                              |002d: aput-boolean v4, v8, v3
+00034e: 4e01 0802                              |002f: aput-boolean v1, v8, v2
+000352: 1221                                   |0031: const/4 v1, #int 2 // #2
+000354: 4e00 0801                              |0032: aput-boolean v0, v8, v1
+000358: 1231                                   |0034: const/4 v1, #int 3 // #3
+00035a: 4e05 0801                              |0035: aput-boolean v5, v8, v1
+00035e: 1241                                   |0037: const/4 v1, #int 4 // #4
+000360: 4e06 0801                              |0038: aput-boolean v6, v8, v1
+000364: 1251                                   |003a: const/4 v1, #int 5 // #5
+000366: 4e07 0801                              |003b: aput-boolean v7, v8, v1
+00036a: 1108                                   |003d: return-object v8
+      catches       : (none)
+      positions     :
+        0x002b line=227
+      locals        :
+        0x0000 - 0x003e reg=1 (null) J
+        0x0000 - 0x003e reg=3 (null) J
+        0x0000 - 0x003e reg=5 (null) F
+        0x0000 - 0x003e reg=6 (null) F
+        0x0000 - 0x003e reg=7 (null) D
+        0x0000 - 0x003e reg=9 (null) D
+
+    #5              : (in Lfx/java/arith/Arith;)
+      name          : 'doubleOps'
+      type          : '(DD)D'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 12
+      ins           : 4
+      outs          : 0
+      insns size    : 20 16-bit code units
+00036c:                                        |[00036c] fx.java.arith.Arith.doubleOps:(DD)D
+00037c: ab00 080a                              |0000: add-double v0, v8, v10
+000380: ac02 080a                              |0002: sub-double v2, v8, v10
+000384: ad04 080a                              |0004: mul-double v4, v8, v10
+000388: ae06 080a                              |0006: div-double v6, v8, v10
+00038c: af0a 080a                              |0008: rem-double v10, v8, v10
+000390: 8088                                   |000a: neg-double v8, v8
+000392: cb20                                   |000b: add-double/2addr v0, v2
+000394: cc40                                   |000c: sub-double/2addr v0, v4
+000396: cd60                                   |000d: mul-double/2addr v0, v6
+000398: cea0                                   |000e: div-double/2addr v0, v10
+00039a: cf80                                   |000f: rem-double/2addr v0, v8
+00039c: 1908 0440                              |0010: const-wide/high16 v8, #long 4612811918334230528 // #4004
+0003a0: cb80                                   |0012: add-double/2addr v0, v8
+0003a2: 1000                                   |0013: return-wide v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #6              : (in Lfx/java/arith/Arith;)
+      name          : 'floatOps'
+      type          : '(FF)F'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 6
+      ins           : 2
+      outs          : 0
+      insns size    : 20 16-bit code units
+0003d4:                                        |[0003d4] fx.java.arith.Arith.floatOps:(FF)F
+0003e4: a600 0405                              |0000: add-float v0, v4, v5
+0003e8: a701 0405                              |0002: sub-float v1, v4, v5
+0003ec: a802 0405                              |0004: mul-float v2, v4, v5
+0003f0: a903 0405                              |0006: div-float v3, v4, v5
+0003f4: aa05 0405                              |0008: rem-float v5, v4, v5
+0003f8: 7f44                                   |000a: neg-float v4, v4
+0003fa: c610                                   |000b: add-float/2addr v0, v1
+0003fc: c720                                   |000c: sub-float/2addr v0, v2
+0003fe: c830                                   |000d: mul-float/2addr v0, v3
+000400: c950                                   |000e: div-float/2addr v0, v5
+000402: ca40                                   |000f: rem-float/2addr v0, v4
+000404: 1504 c03f                              |0010: const/high16 v4, #int 1069547520 // #3fc0
+000408: c640                                   |0012: add-float/2addr v0, v4
+00040a: 0f00                                   |0013: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #7              : (in Lfx/java/arith/Arith;)
+      name          : 'incDec'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 1 16-bit code units
+0004ac:                                        |[0004ac] fx.java.arith.Arith.incDec:(I)I
+0004bc: 0f00                                   |0000: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #8              : (in Lfx/java/arith/Arith;)
+      name          : 'intBinary'
+      type          : '(II)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 12
+      ins           : 2
+      outs          : 0
+      insns size    : 33 16-bit code units
+0004c0:                                        |[0004c0] fx.java.arith.Arith.intBinary:(II)I
+0004d0: 9000 0a0b                              |0000: add-int v0, v10, v11
+0004d4: 9101 0a0b                              |0002: sub-int v1, v10, v11
+0004d8: 9202 0a0b                              |0004: mul-int v2, v10, v11
+0004dc: 9303 0a0b                              |0006: div-int v3, v10, v11
+0004e0: 9404 0a0b                              |0008: rem-int v4, v10, v11
+0004e4: 9505 0a0b                              |000a: and-int v5, v10, v11
+0004e8: 9606 0a0b                              |000c: or-int v6, v10, v11
+0004ec: 9707 0a0b                              |000e: xor-int v7, v10, v11
+0004f0: 9808 0a0b                              |0010: shl-int v8, v10, v11
+0004f4: 9909 0a0b                              |0012: shr-int v9, v10, v11
+0004f8: baba                                   |0014: ushr-int/2addr v10, v11
+0004fa: 970b 0001                              |0015: xor-int v11, v0, v1
+0004fe: b72b                                   |0017: xor-int/2addr v11, v2
+000500: b73b                                   |0018: xor-int/2addr v11, v3
+000502: b74b                                   |0019: xor-int/2addr v11, v4
+000504: b75b                                   |001a: xor-int/2addr v11, v5
+000506: b76b                                   |001b: xor-int/2addr v11, v6
+000508: b77b                                   |001c: xor-int/2addr v11, v7
+00050a: b78b                                   |001d: xor-int/2addr v11, v8
+00050c: b79b                                   |001e: xor-int/2addr v11, v9
+00050e: b7ba                                   |001f: xor-int/2addr v10, v11
+000510: 0f0a                                   |0020: return v10
+      catches       : (none)
+      positions     :
+        0x0006 line=11
+        0x0008 line=12
+      locals        :
+        0x0000 - 0x0021 reg=10 (null) I
+        0x0000 - 0x0021 reg=11 (null) I
+
+    #9              : (in Lfx/java/arith/Arith;)
+      name          : 'intLargeLiteral'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 7
+      ins           : 1
+      outs          : 0
+      insns size    : 28 16-bit code units
+000514:                                        |[000514] fx.java.arith.Arith.intLargeLiteral:(I)I
+000524: 1400 a086 0100                         |0000: const v0, #float 1.4013e-40 // #000186a0
+00052a: b060                                   |0003: add-int/2addr v0, v6
+00052c: 1401 7856 3412                         |0004: const v1, #float 5.69046e-28 // #12345678
+000532: b261                                   |0007: mul-int/2addr v1, v6
+000534: 1502 ff7f                              |0008: const/high16 v2, #int 2147418112 // #7fff
+000538: b562                                   |000a: and-int/2addr v2, v6
+00053a: 1403 4042 0f00                         |000b: const v3, #float 1.4013e-39 // #000f4240
+000540: b163                                   |000e: sub-int/2addr v3, v6
+000542: 1404 ffff ff7f                         |000f: const v4, #float nan // #7fffffff
+000548: b064                                   |0012: add-int/2addr v4, v6
+00054a: 1505 0080                              |0013: const/high16 v5, #int -2147483648 // #8000
+00054e: b156                                   |0015: sub-int/2addr v6, v5
+000550: b710                                   |0016: xor-int/2addr v0, v1
+000552: b720                                   |0017: xor-int/2addr v0, v2
+000554: b730                                   |0018: xor-int/2addr v0, v3
+000556: b740                                   |0019: xor-int/2addr v0, v4
+000558: b706                                   |001a: xor-int/2addr v6, v0
+00055a: 0f06                                   |001b: return v6
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #10              : (in Lfx/java/arith/Arith;)
+      name          : 'intLit16'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 10
+      ins           : 1
+      outs          : 0
+      insns size    : 30 16-bit code units
+00055c:                                        |[00055c] fx.java.arith.Arith.intLit16:(I)I
+00056c: d090 e803                              |0000: add-int/lit16 v0, v9, #int 1000 // #03e8
+000570: d091 18fc                              |0002: add-int/lit16 v1, v9, #int -1000 // #fc18
+000574: d192 e803                              |0004: rsub-int v2, v9, #int 1000 // #03e8
+000578: d293 e803                              |0006: mul-int/lit16 v3, v9, #int 1000 // #03e8
+00057c: d394 e803                              |0008: div-int/lit16 v4, v9, #int 1000 // #03e8
+000580: d495 e803                              |000a: rem-int/lit16 v5, v9, #int 1000 // #03e8
+000584: d596 ff7f                              |000c: and-int/lit16 v6, v9, #int 32767 // #7fff
+000588: d697 0010                              |000e: or-int/lit16 v7, v9, #int 4096 // #1000
+00058c: d798 5555                              |0010: xor-int/lit16 v8, v9, #int 21845 // #5555
+000590: d099 0080                              |0012: add-int/lit16 v9, v9, #int -32768 // #8000
+000594: b710                                   |0014: xor-int/2addr v0, v1
+000596: b720                                   |0015: xor-int/2addr v0, v2
+000598: b730                                   |0016: xor-int/2addr v0, v3
+00059a: b740                                   |0017: xor-int/2addr v0, v4
+00059c: b750                                   |0018: xor-int/2addr v0, v5
+00059e: b760                                   |0019: xor-int/2addr v0, v6
+0005a0: b770                                   |001a: xor-int/2addr v0, v7
+0005a2: b780                                   |001b: xor-int/2addr v0, v8
+0005a4: b709                                   |001c: xor-int/2addr v9, v0
+0005a6: 0f09                                   |001d: return v9
+      catches       : (none)
+      positions     :
+        0x0008 line=62
+        0x000a line=63
+      locals        :
+        0x0000 - 0x001e reg=9 (null) I
+
+    #11              : (in Lfx/java/arith/Arith;)
+      name          : 'intLit8'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 13
+      ins           : 1
+      outs          : 0
+      insns size    : 39 16-bit code units
+0005a8:                                        |[0005a8] fx.java.arith.Arith.intLit8:(I)I
+0005b8: d800 0c07                              |0000: add-int/lit8 v0, v12, #int 7 // #07
+0005bc: d801 0cf9                              |0002: add-int/lit8 v1, v12, #int -7 // #f9
+0005c0: d902 0c07                              |0004: rsub-int/lit8 v2, v12, #int 7 // #07
+0005c4: da03 0c07                              |0006: mul-int/lit8 v3, v12, #int 7 // #07
+0005c8: db04 0c07                              |0008: div-int/lit8 v4, v12, #int 7 // #07
+0005cc: dc05 0c07                              |000a: rem-int/lit8 v5, v12, #int 7 // #07
+0005d0: dd06 0c7f                              |000c: and-int/lit8 v6, v12, #int 127 // #7f
+0005d4: de07 0c10                              |000e: or-int/lit8 v7, v12, #int 16 // #10
+0005d8: df08 0c55                              |0010: xor-int/lit8 v8, v12, #int 85 // #55
+0005dc: e009 0c03                              |0012: shl-int/lit8 v9, v12, #int 3 // #03
+0005e0: e10a 0c03                              |0014: shr-int/lit8 v10, v12, #int 3 // #03
+0005e4: e20b 0c03                              |0016: ushr-int/lit8 v11, v12, #int 3 // #03
+0005e8: d80c 0c80                              |0018: add-int/lit8 v12, v12, #int -128 // #80
+0005ec: b710                                   |001a: xor-int/2addr v0, v1
+0005ee: b720                                   |001b: xor-int/2addr v0, v2
+0005f0: b730                                   |001c: xor-int/2addr v0, v3
+0005f2: b740                                   |001d: xor-int/2addr v0, v4
+0005f4: b750                                   |001e: xor-int/2addr v0, v5
+0005f6: b760                                   |001f: xor-int/2addr v0, v6
+0005f8: b770                                   |0020: xor-int/2addr v0, v7
+0005fa: b780                                   |0021: xor-int/2addr v0, v8
+0005fc: b790                                   |0022: xor-int/2addr v0, v9
+0005fe: b7a0                                   |0023: xor-int/2addr v0, v10
+000600: b7b0                                   |0024: xor-int/2addr v0, v11
+000602: b70c                                   |0025: xor-int/2addr v12, v0
+000604: 0f0c                                   |0026: return v12
+      catches       : (none)
+      positions     :
+        0x0008 line=44
+        0x000a line=45
+      locals        :
+        0x0000 - 0x0027 reg=12 (null) I
+
+    #12              : (in Lfx/java/arith/Arith;)
+      name          : 'intTwoAddr'
+      type          : '(II)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 0
+      insns size    : 12 16-bit code units
+000608:                                        |[000608] fx.java.arith.Arith.intTwoAddr:(II)I
+000618: b010                                   |0000: add-int/2addr v0, v1
+00061a: b110                                   |0001: sub-int/2addr v0, v1
+00061c: b210                                   |0002: mul-int/2addr v0, v1
+00061e: b310                                   |0003: div-int/2addr v0, v1
+000620: b410                                   |0004: rem-int/2addr v0, v1
+000622: b510                                   |0005: and-int/2addr v0, v1
+000624: b610                                   |0006: or-int/2addr v0, v1
+000626: b710                                   |0007: xor-int/2addr v0, v1
+000628: b810                                   |0008: shl-int/2addr v0, v1
+00062a: b910                                   |0009: shr-int/2addr v0, v1
+00062c: ba10                                   |000a: ushr-int/2addr v0, v1
+00062e: 0f00                                   |000b: return v0
+      catches       : (none)
+      positions     :
+        0x0003 line=27
+        0x0004 line=28
+      locals        :
+        0x0000 - 0x000c reg=0 (null) I
+        0x0000 - 0x000c reg=1 (null) I
+
+    #13              : (in Lfx/java/arith/Arith;)
+      name          : 'intUnary'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 4 16-bit code units
+000630:                                        |[000630] fx.java.arith.Arith.intUnary:(I)I
+000640: 7b10                                   |0000: neg-int v0, v1
+000642: 7c11                                   |0001: not-int v1, v1
+000644: b701                                   |0002: xor-int/2addr v1, v0
+000646: 0f01                                   |0003: return v1
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #14              : (in Lfx/java/arith/Arith;)
+      name          : 'longBinary'
+      type          : '(JJI)J'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 27
+      ins           : 5
+      outs          : 0
+      insns size    : 36 16-bit code units
+00069c:                                        |[00069c] fx.java.arith.Arith.longBinary:(JJI)J
+0006ac: 9b00 1618                              |0000: add-long v0, v22, v24
+0006b0: 9c02 1618                              |0002: sub-long v2, v22, v24
+0006b4: 9d04 1618                              |0004: mul-long v4, v22, v24
+0006b8: 9e06 1618                              |0006: div-long v6, v22, v24
+0006bc: 9f08 1618                              |0008: rem-long v8, v22, v24
+0006c0: a00a 1618                              |000a: and-long v10, v22, v24
+0006c4: a10c 1618                              |000c: or-long v12, v22, v24
+0006c8: a20e 1618                              |000e: xor-long v14, v22, v24
+0006cc: a310 161a                              |0010: shl-long v16, v22, v26
+0006d0: a412 161a                              |0012: shr-long v18, v22, v26
+0006d4: a514 161a                              |0014: ushr-long v20, v22, v26
+0006d8: c220                                   |0016: xor-long/2addr v0, v2
+0006da: c240                                   |0017: xor-long/2addr v0, v4
+0006dc: c260                                   |0018: xor-long/2addr v0, v6
+0006de: c280                                   |0019: xor-long/2addr v0, v8
+0006e0: c2a0                                   |001a: xor-long/2addr v0, v10
+0006e2: c2c0                                   |001b: xor-long/2addr v0, v12
+0006e4: c2e0                                   |001c: xor-long/2addr v0, v14
+0006e6: a200 0010                              |001d: xor-long v0, v0, v16
+0006ea: a200 0012                              |001f: xor-long v0, v0, v18
+0006ee: a200 0014                              |0021: xor-long v0, v0, v20
+0006f2: 1000                                   |0023: return-wide v0
+      catches       : (none)
+      positions     :
+        0x0006 line=105
+        0x0008 line=106
+      locals        :
+        0x0000 - 0x0024 reg=22 (null) J
+        0x0000 - 0x0024 reg=24 (null) J
+        0x0000 - 0x0024 reg=26 (null) I
+
+    #15              : (in Lfx/java/arith/Arith;)
+      name          : 'longLiterals'
+      type          : '(J)J'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 12
+      ins           : 2
+      outs          : 0
+      insns size    : 24 16-bit code units
+0006f4:                                        |[0006f4] fx.java.arith.Arith.longLiterals:(J)J
+000704: 1600 0700                              |0000: const-wide/16 v0, #int 7 // #7
+000708: bba0                                   |0002: add-long/2addr v0, v10
+00070a: 1702 a086 0100                         |0003: const-wide/32 v2, #float 1.4013e-40 // #000186a0
+000710: bda2                                   |0006: mul-long/2addr v2, v10
+000712: 1904 0040                              |0007: const-wide/high16 v4, #long 4611686018427387904 // #4000
+000716: c1a4                                   |0009: or-long/2addr v4, v10
+000718: 1806 efcd ab89 6745 2301               |000a: const-wide v6, #double 3.5127e-303 // #0123456789abcdef
+000722: c2a6                                   |000f: xor-long/2addr v6, v10
+000724: 1608 ffff                              |0010: const-wide/16 v8, #int -1 // #ffff
+000728: bc8a                                   |0012: sub-long/2addr v10, v8
+00072a: c220                                   |0013: xor-long/2addr v0, v2
+00072c: c240                                   |0014: xor-long/2addr v0, v4
+00072e: c260                                   |0015: xor-long/2addr v0, v6
+000730: c20a                                   |0016: xor-long/2addr v10, v0
+000732: 100a                                   |0017: return-wide v10
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #16              : (in Lfx/java/arith/Arith;)
+      name          : 'longTwoAddr'
+      type          : '(JJI)J'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 5
+      ins           : 5
+      outs          : 0
+      insns size    : 12 16-bit code units
+000734:                                        |[000734] fx.java.arith.Arith.longTwoAddr:(JJI)J
+000744: bb20                                   |0000: add-long/2addr v0, v2
+000746: bc20                                   |0001: sub-long/2addr v0, v2
+000748: bd20                                   |0002: mul-long/2addr v0, v2
+00074a: be20                                   |0003: div-long/2addr v0, v2
+00074c: bf20                                   |0004: rem-long/2addr v0, v2
+00074e: c020                                   |0005: and-long/2addr v0, v2
+000750: c120                                   |0006: or-long/2addr v0, v2
+000752: c220                                   |0007: xor-long/2addr v0, v2
+000754: c340                                   |0008: shl-long/2addr v0, v4
+000756: c440                                   |0009: shr-long/2addr v0, v4
+000758: c540                                   |000a: ushr-long/2addr v0, v4
+00075a: 1000                                   |000b: return-wide v0
+      catches       : (none)
+      positions     :
+        0x0003 line=121
+        0x0004 line=122
+      locals        :
+        0x0000 - 0x000c reg=0 (null) J
+        0x0000 - 0x000c reg=2 (null) J
+        0x0000 - 0x000c reg=4 (null) I
+
+    #17              : (in Lfx/java/arith/Arith;)
+      name          : 'longUnary'
+      type          : '(J)J'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 2
+      outs          : 0
+      insns size    : 4 16-bit code units
+00075c:                                        |[00075c] fx.java.arith.Arith.longUnary:(J)J
+00076c: 7d20                                   |0000: neg-long v0, v2
+00076e: 7e22                                   |0001: not-long v2, v2
+000770: c202                                   |0002: xor-long/2addr v2, v0
+000772: 1002                                   |0003: return-wide v2
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #18              : (in Lfx/java/arith/Arith;)
+      name          : 'mixedWidths'
+      type          : '(IJFD)D'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 9
+      ins           : 6
+      outs          : 0
+      insns size    : 16 16-bit code units
+0003a4:                                        |[0003a4] fx.java.arith.Arith.mixedWidths:(IJFD)D
+0003b4: 8130                                   |0000: int-to-long v0, v3
+0003b6: bd40                                   |0001: mul-long/2addr v0, v4
+0003b8: 8232                                   |0002: int-to-float v2, v3
+0003ba: c862                                   |0003: mul-float/2addr v2, v6
+0003bc: 8644                                   |0004: long-to-double v4, v4
+0003be: cd74                                   |0005: mul-double/2addr v4, v7
+0003c0: 8506                                   |0006: long-to-float v6, v0
+0003c2: c626                                   |0007: add-float/2addr v6, v2
+0003c4: 8966                                   |0008: float-to-double v6, v6
+0003c6: cb46                                   |0009: add-double/2addr v6, v4
+0003c8: 8333                                   |000a: int-to-double v3, v3
+0003ca: 1900 0840                              |000b: const-wide/high16 v0, #long 4613937818241073152 // #4008
+0003ce: ce03                                   |000d: div-double/2addr v3, v0
+0003d0: cb36                                   |000e: add-double/2addr v6, v3
+0003d2: 1006                                   |000f: return-wide v6
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #19              : (in Lfx/java/arith/Arith;)
+      name          : 'powersOfTwo'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 0
+      insns size    : 13 16-bit code units
+000648:                                        |[000648] fx.java.arith.Arith.powersOfTwo:(I)I
+000658: db00 0208                              |0000: div-int/lit8 v0, v2, #int 8 // #08
+00065c: dc01 0210                              |0002: rem-int/lit8 v1, v2, #int 16 // #10
+000660: b010                                   |0004: add-int/2addr v0, v1
+000662: d321 0004                              |0005: div-int/lit16 v1, v2, #int 1024 // #0400
+000666: b010                                   |0007: add-int/2addr v0, v1
+000668: 1501 0100                              |0008: const/high16 v1, #int 65536 // #1
+00066c: b412                                   |000a: rem-int/2addr v2, v1
+00066e: b020                                   |000b: add-int/2addr v0, v2
+000670: 0f00                                   |000c: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=248
+      locals        :
+        0x0000 - 0x000d reg=2 (null) I
+
+    #20              : (in Lfx/java/arith/Arith;)
+      name          : 'shiftEdges'
+      type          : '(IJ)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 5
+      ins           : 3
+      outs          : 0
+      insns size    : 11 16-bit code units
+000674:                                        |[000674] fx.java.arith.Arith.shiftEdges:(IJ)I
+000684: e000 0221                              |0000: shl-int/lit8 v0, v2, #int 33 // #21
+000688: e102 02ff                              |0002: shr-int/lit8 v2, v2, #int -1 // #ff
+00068c: 1301 4100                              |0004: const/16 v1, #int 65 // #41
+000690: c513                                   |0006: ushr-long/2addr v3, v1
+000692: b702                                   |0007: xor-int/2addr v2, v0
+000694: 8433                                   |0008: long-to-int v3, v3
+000696: b732                                   |0009: xor-int/2addr v2, v3
+000698: 0f02                                   |000a: return v2
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 1 (Arith.java)
+

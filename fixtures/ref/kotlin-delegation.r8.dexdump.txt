@@ -1,0 +1,2002 @@
+Processing 'fixtures/dex/kotlin-delegation.r8.dex'...
+Opened 'fixtures/dex/kotlin-delegation.r8.dex', DEX version '038'
+DEX file header:
+magic               : 'dex\n038\0'
+checksum            : cdf91ab4
+signature           : d9f5...407c
+file_size           : 17488
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 288
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 57
+type_ids_off        : 1264 (0x0004f0)
+proto_ids_size      : 49
+proto_ids_off       : 1492 (0x0005d4)
+field_ids_size      : 25
+field_ids_off       : 2080 (0x000820)
+method_ids_size     : 108
+method_ids_off      : 2280 (0x0008e8)
+class_defs_size     : 12
+class_defs_off      : 3144 (0x000c48)
+data_size           : 13960
+data_off            : 3528 (0x000dc8)
+
+Class #0            -
+  Class descriptor  : 'Lfx/kotlin/delegation/Config$0;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lkotlin/jvm/functions/Function0;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/delegation/Config$0;)
+      name          : '$r8$classId'
+      type          : 'B'
+      access        : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/delegation/Config$0;)
+      name          : '<init>'
+      type          : '(B)V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+000e28:                                        |[000e28] fx.kotlin.delegation.Config$0.<init>:(B)V
+000e38: 5d01 0000                              |0000: iput-byte v1, v0, Lfx/kotlin/delegation/Config$0;.$r8$classId:B // field@0000
+000e3c: 7010 4d00 0000                         |0002: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@004d
+000e42: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/delegation/Config$0;)
+      name          : 'invoke'
+      type          : '()Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 40 16-bit code units
+000dc8:                                        |[000dc8] fx.kotlin.delegation.Config$0.invoke:()Ljava/lang/Object;
+000dd8: 5600 0000                              |0000: iget-byte v0, v0, Lfx/kotlin/delegation/Config$0;.$r8$classId:B // field@0000
+000ddc: 2b00 1c00 0000                         |0002: packed-switch v0, 0000001e // +0000001c
+000de2: 7100 2600 0000                         |0005: invoke-static {}, Lfx/kotlin/delegation/DelegationKt;.$r8$lambda$63gEp75h-7OncB9Iswie155R0_g:()Ljava/util/List; // method@0026
+000de8: 0c00                                   |0008: move-result-object v0
+000dea: 1100                                   |0009: return-object v0
+000dec: 7100 2700 0000                         |000a: invoke-static {}, Lfx/kotlin/delegation/DelegationKt;.$r8$lambda$KAm_NmIPg5eK-AKG437HI-nCQTg:()I // method@0027
+000df2: 0a00                                   |000d: move-result v0
+000df4: 7110 4a00 0000                         |000e: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@004a
+000dfa: 0c00                                   |0011: move-result-object v0
+000dfc: 1100                                   |0012: return-object v0
+000dfe: 7100 0700 0000                         |0013: invoke-static {}, Lfx/kotlin/delegation/Config;.$r8$lambda$IqIRKdq-GhHpxIxhxBz1ddjuxjw:()I // method@0007
+000e04: 0a00                                   |0016: move-result v0
+000e06: 28f7                                   |0017: goto 000e // -0009
+000e08: 7100 0600 0000                         |0018: invoke-static {}, Lfx/kotlin/delegation/Config;.$r8$lambda$1lkoUJ0jwwvIQhXRVCA-UVMhUb4:()Ljava/lang/String; // method@0006
+000e0e: 0c00                                   |001b: move-result-object v0
+000e10: 1100                                   |001c: return-object v0
+000e12: 0000                                   |001d: nop // spacer
+000e14: 0001 0300 0000 0000 1600 0000 1100 ... |001e: packed-switch-data (10 units)
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 137 (SourceFile)
+
+Class #1            -
+  Class descriptor  : 'Lfx/kotlin/delegation/Config$special$$inlined$observable$1;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Lkotlin/properties/ObservableProperty;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/delegation/Config$special$$inlined$observable$1;)
+      name          : 'this$0'
+      type          : 'Lfx/kotlin/delegation/Config;'
+      access        : 0x1010 (FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/delegation/Config$special$$inlined$observable$1;)
+      name          : '<init>'
+      type          : '(Ljava/lang/Object;Lfx/kotlin/delegation/Config;)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 2
+      insns size    : 6 16-bit code units
+000e44:                                        |[000e44] fx.kotlin.delegation.Config$special$$inlined$observable$1.<init>:(Ljava/lang/Object;Lfx/kotlin/delegation/Config;)V
+000e54: 5b02 0100                              |0000: iput-object v2, v0, Lfx/kotlin/delegation/Config$special$$inlined$observable$1;.this$0:Lfx/kotlin/delegation/Config; // field@0001
+000e58: 7020 6700 1000                         |0002: invoke-direct {v0, v1}, Lkotlin/properties/ObservableProperty;.<init>:(Ljava/lang/Object;)V // method@0067
+000e5e: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0002 line=33
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lfx/kotlin/delegation/Config$special$$inlined$observable$1;
+        0x0000 - 0x0006 reg=1 (null) Ljava/lang/Object;
+        0x0000 - 0x0006 reg=2 (null) Lfx/kotlin/delegation/Config;
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/delegation/Config$special$$inlined$observable$1;)
+      name          : 'afterChange'
+      type          : '(Lkotlin/reflect/KProperty;Ljava/lang/Object;Ljava/lang/Object;)V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 6
+      ins           : 4
+      outs          : 2
+      insns size    : 65 16-bit code units
+000e60:                                        |[000e60] fx.kotlin.delegation.Config$special$$inlined$observable$1.afterChange:(Lkotlin/reflect/KProperty;Ljava/lang/Object;Ljava/lang/Object;)V
+000e70: 6e10 4e00 0300                         |0000: invoke-virtual {v3}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@004e
+000e76: 1f05 1800                              |0003: check-cast v5, Ljava/lang/Number; // type@0018
+000e7a: 6e10 4c00 0500                         |0005: invoke-virtual {v5}, Ljava/lang/Number;.intValue:()I // method@004c
+000e80: 0a05                                   |0008: move-result v5
+000e82: 1f04 1800                              |0009: check-cast v4, Ljava/lang/Number; // type@0018
+000e86: 6e10 4c00 0400                         |000b: invoke-virtual {v4}, Ljava/lang/Number;.intValue:()I // method@004c
+000e8c: 0a04                                   |000e: move-result v4
+000e8e: 5422 0100                              |000f: iget-object v2, v2, Lfx/kotlin/delegation/Config$special$$inlined$observable$1;.this$0:Lfx/kotlin/delegation/Config; // field@0001
+000e92: 6e10 0b00 0200                         |0011: invoke-virtual {v2}, Lfx/kotlin/delegation/Config;.getHistory:()Ljava/lang/String; // method@000b
+000e98: 0c00                                   |0014: move-result-object v0
+000e9a: 7210 6b00 0300                         |0015: invoke-interface {v3}, Lkotlin/reflect/KProperty;.getName:()Ljava/lang/String; // method@006b
+000ea0: 0c03                                   |0018: move-result-object v3
+000ea2: 2201 1b00                              |0019: new-instance v1, Ljava/lang/StringBuilder; // type@001b
+000ea6: 7010 4f00 0100                         |001b: invoke-direct {v1}, Ljava/lang/StringBuilder;.<init>:()V // method@004f
+000eac: 6e20 5400 0100                         |001e: invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0054
+000eb2: 6e20 5400 3100                         |0021: invoke-virtual {v1, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0054
+000eb8: 1a03 3000                              |0024: const-string v3, ":" // string@0030
+000ebc: 6e20 5400 3100                         |0026: invoke-virtual {v1, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0054
+000ec2: 6e20 5200 4100                         |0029: invoke-virtual {v1, v4}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0052
+000ec8: 1a03 2f00                              |002c: const-string v3, "->" // string@002f
+000ecc: 6e20 5400 3100                         |002e: invoke-virtual {v1, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0054
+000ed2: 6e20 5200 5100                         |0031: invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0052
+000ed8: 1a03 3100                              |0034: const-string v3, ";" // string@0031
+000edc: 6e20 5400 3100                         |0036: invoke-virtual {v1, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0054
+000ee2: 6e10 5500 0100                         |0039: invoke-virtual {v1}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0055
+000ee8: 0c03                                   |003c: move-result-object v3
+000eea: 6e20 1800 3200                         |003d: invoke-virtual {v2, v3}, Lfx/kotlin/delegation/Config;.setHistory:(Ljava/lang/String;)V // method@0018
+000ef0: 0e00                                   |0040: return-void
+      catches       : (none)
+      positions     :
+        0x0003 line=34
+        0x000f line=74
+      locals        :
+        0x0000 - 0x0041 reg=2 this Lfx/kotlin/delegation/Config$special$$inlined$observable$1;
+        0x0000 - 0x0041 reg=3 (null) Lkotlin/reflect/KProperty;
+        0x0000 - 0x0041 reg=4 (null) Ljava/lang/Object;
+        0x0000 - 0x0041 reg=5 (null) Ljava/lang/Object;
+
+  source_file_idx   : 137 (SourceFile)
+
+Class #2            -
+  Class descriptor  : 'Lfx/kotlin/delegation/Config$special$$inlined$vetoable$1;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Lkotlin/properties/ObservableProperty;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/delegation/Config$special$$inlined$vetoable$1;)
+      name          : '<init>'
+      type          : '(Ljava/lang/Object;)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 4 16-bit code units
+000f2c:                                        |[000f2c] fx.kotlin.delegation.Config$special$$inlined$vetoable$1.<init>:(Ljava/lang/Object;)V
+000f3c: 7020 6700 1000                         |0000: invoke-direct {v0, v1}, Lkotlin/properties/ObservableProperty;.<init>:(Ljava/lang/Object;)V // method@0067
+000f42: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=51
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/kotlin/delegation/Config$special$$inlined$vetoable$1;
+        0x0000 - 0x0004 reg=1 (null) Ljava/lang/Object;
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/delegation/Config$special$$inlined$vetoable$1;)
+      name          : 'beforeChange'
+      type          : '(Lkotlin/reflect/KProperty;Ljava/lang/Object;Ljava/lang/Object;)Z'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 4
+      ins           : 4
+      outs          : 1
+      insns size    : 20 16-bit code units
+000ef4:                                        |[000ef4] fx.kotlin.delegation.Config$special$$inlined$vetoable$1.beforeChange:(Lkotlin/reflect/KProperty;Ljava/lang/Object;Ljava/lang/Object;)Z
+000f04: 6e10 4e00 0100                         |0000: invoke-virtual {v1}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@004e
+000f0a: 1f03 1800                              |0003: check-cast v3, Ljava/lang/Number; // type@0018
+000f0e: 6e10 4c00 0300                         |0005: invoke-virtual {v3}, Ljava/lang/Number;.intValue:()I // method@004c
+000f14: 0a00                                   |0008: move-result v0
+000f16: 1f02 1800                              |0009: check-cast v2, Ljava/lang/Number; // type@0018
+000f1a: 6e10 4c00 0200                         |000b: invoke-virtual {v2}, Ljava/lang/Number;.intValue:()I // method@004c
+000f20: 3a00 0400                              |000e: if-ltz v0, 0012 // +0004
+000f24: 1210                                   |0010: const/4 v0, #int 1 // #1
+000f26: 0f00                                   |0011: return v0
+000f28: 1200                                   |0012: const/4 v0, #int 0 // #0
+000f2a: 0f00                                   |0013: return v0
+      catches       : (none)
+      positions     :
+        0x0003 line=52
+      locals        :
+        0x0000 - 0x0014 reg=0 this Lfx/kotlin/delegation/Config$special$$inlined$vetoable$1;
+        0x0000 - 0x0014 reg=1 (null) Lkotlin/reflect/KProperty;
+        0x0000 - 0x0014 reg=2 (null) Ljava/lang/Object;
+        0x0000 - 0x0014 reg=3 (null) Ljava/lang/Object;
+
+  source_file_idx   : 137 (SourceFile)
+
+Class #3            -
+  Class descriptor  : 'Lfx/kotlin/delegation/Config;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/kotlin/delegation/Config;)
+      name          : '$$delegatedProperties'
+      type          : '[Lkotlin/reflect/KProperty;'
+      access        : 0x1018 (STATIC FINAL SYNTHETIC)
+  Instance fields   -
+    #0              : (in Lfx/kotlin/delegation/Config;)
+      name          : 'fixed$delegate'
+      type          : 'Lkotlin/properties/ReadOnlyProperty;'
+      access        : 0x0012 (PRIVATE FINAL)
+    #1              : (in Lfx/kotlin/delegation/Config;)
+      name          : 'history'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0002 (PRIVATE)
+    #2              : (in Lfx/kotlin/delegation/Config;)
+      name          : 'late$delegate'
+      type          : 'Lkotlin/properties/ReadWriteProperty;'
+      access        : 0x0012 (PRIVATE FINAL)
+    #3              : (in Lfx/kotlin/delegation/Config;)
+      name          : 'lazyUnsafe$delegate'
+      type          : 'Lkotlin/Lazy;'
+      access        : 0x0012 (PRIVATE FINAL)
+    #4              : (in Lfx/kotlin/delegation/Config;)
+      name          : 'lazyValue$delegate'
+      type          : 'Lkotlin/Lazy;'
+      access        : 0x0012 (PRIVATE FINAL)
+    #5              : (in Lfx/kotlin/delegation/Config;)
+      name          : 'logged'
+      type          : 'Lfx/kotlin/delegation/Logged;'
+      access        : 0x0012 (PRIVATE FINAL)
+    #6              : (in Lfx/kotlin/delegation/Config;)
+      name          : 'name$delegate'
+      type          : 'Ljava/util/Map;'
+      access        : 0x0012 (PRIVATE FINAL)
+    #7              : (in Lfx/kotlin/delegation/Config;)
+      name          : 'observed$delegate'
+      type          : 'Lkotlin/properties/ReadWriteProperty;'
+      access        : 0x0012 (PRIVATE FINAL)
+    #8              : (in Lfx/kotlin/delegation/Config;)
+      name          : 'port$delegate'
+      type          : 'Ljava/util/Map;'
+      access        : 0x0012 (PRIVATE FINAL)
+    #9              : (in Lfx/kotlin/delegation/Config;)
+      name          : 'vetoed$delegate'
+      type          : 'Lkotlin/properties/ReadWriteProperty;'
+      access        : 0x0012 (PRIVATE FINAL)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/delegation/Config;)
+      name          : '$r8$lambda$1lkoUJ0jwwvIQhXRVCA-UVMhUb4'
+      type          : '()Ljava/lang/String;'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 5 16-bit code units
+0010e0:                                        |[0010e0] fx.kotlin.delegation.Config.$r8$lambda$1lkoUJ0jwwvIQhXRVCA-UVMhUb4:()Ljava/lang/String;
+0010f0: 7100 1700 0000                         |0000: invoke-static {}, Lfx/kotlin/delegation/Config;.lazyValue_delegate$lambda$0:()Ljava/lang/String; // method@0017
+0010f6: 0c00                                   |0003: move-result-object v0
+0010f8: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/delegation/Config;)
+      name          : '$r8$lambda$IqIRKdq-GhHpxIxhxBz1ddjuxjw'
+      type          : '()I'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 5 16-bit code units
+000f90:                                        |[000f90] fx.kotlin.delegation.Config.$r8$lambda$IqIRKdq-GhHpxIxhxBz1ddjuxjw:()I
+000fa0: 7100 1600 0000                         |0000: invoke-static {}, Lfx/kotlin/delegation/Config;.lazyUnsafe_delegate$lambda$0:()I // method@0016
+000fa6: 0a00                                   |0003: move-result v0
+000fa8: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/kotlin/delegation/Config;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 11
+      ins           : 0
+      outs          : 5
+      insns size    : 92 16-bit code units
+0011b0:                                        |[0011b0] fx.kotlin.delegation.Config.<clinit>:()V
+0011c0: 2200 2b00                              |0000: new-instance v0, Lkotlin/jvm/internal/MutablePropertyReference1Impl; // type@002b
+0011c4: 1c01 0b00                              |0002: const-class v1, Lfx/kotlin/delegation/Config; // type@000b
+0011c8: 1a02 f700                              |0004: const-string v2, "observed" // string@00f7
+0011cc: 1a03 c200                              |0006: const-string v3, "getObserved()I" // string@00c2
+0011d0: 1204                                   |0008: const/4 v4, #int 0 // #0
+0011d2: 7054 6400 1032                         |0009: invoke-direct {v0, v1, v2, v3, v4}, Lkotlin/jvm/internal/MutablePropertyReference1Impl;.<init>:(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;I)V // method@0064
+0011d8: 2202 2b00                              |000c: new-instance v2, Lkotlin/jvm/internal/MutablePropertyReference1Impl; // type@002b
+0011dc: 1a03 1c01                              |000e: const-string v3, "vetoed" // string@011c
+0011e0: 1a05 ce00                              |0010: const-string v5, "getVetoed()I" // string@00ce
+0011e4: 7054 6400 1253                         |0012: invoke-direct {v2, v1, v3, v5, v4}, Lkotlin/jvm/internal/MutablePropertyReference1Impl;.<init>:(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;I)V // method@0064
+0011ea: 2203 2b00                              |0015: new-instance v3, Lkotlin/jvm/internal/MutablePropertyReference1Impl; // type@002b
+0011ee: 1a05 d900                              |0017: const-string v5, "late" // string@00d9
+0011f2: 1a06 b500                              |0019: const-string v6, "getLate()Ljava/lang/String;" // string@00b5
+0011f6: 7054 6400 1365                         |001b: invoke-direct {v3, v1, v5, v6, v4}, Lkotlin/jvm/internal/MutablePropertyReference1Impl;.<init>:(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;I)V // method@0064
+0011fc: 2205 2b00                              |001e: new-instance v5, Lkotlin/jvm/internal/MutablePropertyReference1Impl; // type@002b
+001200: 1a06 e300                              |0020: const-string v6, "level" // string@00e3
+001204: 1a07 ba00                              |0022: const-string v7, "getLevel()D" // string@00ba
+001208: 7054 6400 1576                         |0024: invoke-direct {v5, v1, v6, v7, v4}, Lkotlin/jvm/internal/MutablePropertyReference1Impl;.<init>:(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;I)V // method@0064
+00120e: 2206 2c00                              |0027: new-instance v6, Lkotlin/jvm/internal/PropertyReference1Impl; // type@002c
+001212: 1a07 ac00                              |0029: const-string v7, "fixed" // string@00ac
+001216: 1a08 b200                              |002b: const-string v8, "getFixed()I" // string@00b2
+00121a: 7054 6500 1687                         |002d: invoke-direct {v6, v1, v7, v8, v4}, Lkotlin/jvm/internal/PropertyReference1Impl;.<init>:(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;I)V // method@0065
+001220: 2207 2c00                              |0030: new-instance v7, Lkotlin/jvm/internal/PropertyReference1Impl; // type@002c
+001224: 1a08 f100                              |0032: const-string v8, "name" // string@00f1
+001228: 1a09 be00                              |0034: const-string v9, "getName()Ljava/lang/String;" // string@00be
+00122c: 7054 6500 1798                         |0036: invoke-direct {v7, v1, v8, v9, v4}, Lkotlin/jvm/internal/PropertyReference1Impl;.<init>:(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;I)V // method@0065
+001232: 2208 2c00                              |0039: new-instance v8, Lkotlin/jvm/internal/PropertyReference1Impl; // type@002c
+001236: 1a09 fd00                              |003b: const-string v9, "port" // string@00fd
+00123a: 1a0a c800                              |003d: const-string v10, "getPort()I" // string@00c8
+00123e: 7054 6500 18a9                         |003f: invoke-direct {v8, v1, v9, v10, v4}, Lkotlin/jvm/internal/PropertyReference1Impl;.<init>:(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;I)V // method@0065
+001244: 1271                                   |0042: const/4 v1, #int 7 // #7
+001246: 2311 3800                              |0043: new-array v1, v1, [Lkotlin/reflect/KProperty; // type@0038
+00124a: 4d00 0104                              |0045: aput-object v0, v1, v4
+00124e: 1210                                   |0047: const/4 v0, #int 1 // #1
+001250: 4d02 0100                              |0048: aput-object v2, v1, v0
+001254: 1220                                   |004a: const/4 v0, #int 2 // #2
+001256: 4d03 0100                              |004b: aput-object v3, v1, v0
+00125a: 1230                                   |004d: const/4 v0, #int 3 // #3
+00125c: 4d05 0100                              |004e: aput-object v5, v1, v0
+001260: 1240                                   |0050: const/4 v0, #int 4 // #4
+001262: 4d06 0100                              |0051: aput-object v6, v1, v0
+001266: 1250                                   |0053: const/4 v0, #int 5 // #5
+001268: 4d07 0100                              |0054: aput-object v7, v1, v0
+00126c: 1260                                   |0056: const/4 v0, #int 6 // #6
+00126e: 4d08 0100                              |0057: aput-object v8, v1, v0
+001272: 6901 0200                              |0059: sput-object v1, Lfx/kotlin/delegation/Config;.$$delegatedProperties:[Lkotlin/reflect/KProperty; // field@0002
+001276: 0e00                                   |005b: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #3              : (in Lfx/kotlin/delegation/Config;)
+      name          : '<init>'
+      type          : '(Ljava/util/Map;)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 6
+      ins           : 2
+      outs          : 3
+      insns size    : 91 16-bit code units
+001278:                                        |[001278] fx.kotlin.delegation.Config.<init>:(Ljava/util/Map;)V
+001288: 6e10 4e00 0500                         |0000: invoke-virtual {v5}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@004e
+00128e: 7010 4d00 0400                         |0003: invoke-direct {v4}, Ljava/lang/Object;.<init>:()V // method@004d
+001294: 2200 0800                              |0006: new-instance v0, Lfx/kotlin/delegation/Config$0; // type@0008
+001298: 1201                                   |0008: const/4 v1, #int 0 // #0
+00129a: 7020 0000 1000                         |0009: invoke-direct {v0, v1}, Lfx/kotlin/delegation/Config$0;.<init>:(B)V // method@0000
+0012a0: 7110 5d00 0000                         |000c: invoke-static {v0}, Lkotlin/LazyKt;.lazy:(Lkotlin/jvm/functions/Function0;)Lkotlin/Lazy; // method@005d
+0012a6: 0c00                                   |000f: move-result-object v0
+0012a8: 5b40 0700                              |0010: iput-object v0, v4, Lfx/kotlin/delegation/Config;.lazyValue$delegate:Lkotlin/Lazy; // field@0007
+0012ac: 6200 1700                              |0012: sget-object v0, Lkotlin/LazyThreadSafetyMode;.NONE:Lkotlin/LazyThreadSafetyMode; // field@0017
+0012b0: 2202 0800                              |0014: new-instance v2, Lfx/kotlin/delegation/Config$0; // type@0008
+0012b4: 1213                                   |0016: const/4 v3, #int 1 // #1
+0012b6: 7020 0000 3200                         |0017: invoke-direct {v2, v3}, Lfx/kotlin/delegation/Config$0;.<init>:(B)V // method@0000
+0012bc: 7120 5c00 2000                         |001a: invoke-static {v0, v2}, Lkotlin/LazyKt;.lazy:(Lkotlin/LazyThreadSafetyMode;Lkotlin/jvm/functions/Function0;)Lkotlin/Lazy; // method@005c
+0012c2: 0c00                                   |001d: move-result-object v0
+0012c4: 5b40 0600                              |001e: iput-object v0, v4, Lfx/kotlin/delegation/Config;.lazyUnsafe$delegate:Lkotlin/Lazy; // field@0006
+0012c8: 6200 1800                              |0020: sget-object v0, Lkotlin/properties/Delegates;.INSTANCE:Lkotlin/properties/Delegates; // field@0018
+0012cc: 7110 4a00 0100                         |0022: invoke-static {v1}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@004a
+0012d2: 0c01                                   |0025: move-result-object v1
+0012d4: 2202 0900                              |0026: new-instance v2, Lfx/kotlin/delegation/Config$special$$inlined$observable$1; // type@0009
+0012d8: 7030 0200 1204                         |0028: invoke-direct {v2, v1, v4}, Lfx/kotlin/delegation/Config$special$$inlined$observable$1;.<init>:(Ljava/lang/Object;Lfx/kotlin/delegation/Config;)V // method@0002
+0012de: 5b42 0a00                              |002b: iput-object v2, v4, Lfx/kotlin/delegation/Config;.observed$delegate:Lkotlin/properties/ReadWriteProperty; // field@000a
+0012e2: 2202 0a00                              |002d: new-instance v2, Lfx/kotlin/delegation/Config$special$$inlined$vetoable$1; // type@000a
+0012e6: 7020 0400 1200                         |002f: invoke-direct {v2, v1}, Lfx/kotlin/delegation/Config$special$$inlined$vetoable$1;.<init>:(Ljava/lang/Object;)V // method@0004
+0012ec: 5b42 0c00                              |0032: iput-object v2, v4, Lfx/kotlin/delegation/Config;.vetoed$delegate:Lkotlin/properties/ReadWriteProperty; // field@000c
+0012f0: 6e10 6600 0000                         |0034: invoke-virtual {v0}, Lkotlin/properties/Delegates;.notNull:()Lkotlin/properties/ReadWriteProperty; // method@0066
+0012f6: 0c00                                   |0037: move-result-object v0
+0012f8: 5b40 0500                              |0038: iput-object v0, v4, Lfx/kotlin/delegation/Config;.late$delegate:Lkotlin/properties/ReadWriteProperty; // field@0005
+0012fc: 2200 1000                              |003a: new-instance v0, Lfx/kotlin/delegation/Logged; // type@0010
+001300: 1901 f83f                              |003c: const-wide/high16 v1, #long 4609434218613702656 // #3ff8
+001304: 7120 4900 2100                         |003e: invoke-static {v1, v2}, Ljava/lang/Double;.valueOf:(D)Ljava/lang/Double; // method@0049
+00130a: 0c01                                   |0041: move-result-object v1
+00130c: 7020 3600 1000                         |0042: invoke-direct {v0, v1}, Lfx/kotlin/delegation/Logged;.<init>:(Ljava/lang/Object;)V // method@0036
+001312: 5b40 0800                              |0045: iput-object v0, v4, Lfx/kotlin/delegation/Config;.logged:Lfx/kotlin/delegation/Logged; // field@0008
+001316: 1270                                   |0047: const/4 v0, #int 7 // #7
+001318: 7110 4a00 0000                         |0048: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@004a
+00131e: 0c00                                   |004b: move-result-object v0
+001320: 7110 2a00 0000                         |004c: invoke-static {v0}, Lfx/kotlin/delegation/DelegationKt;.constant:(Ljava/lang/Object;)Lkotlin/properties/ReadOnlyProperty; // method@002a
+001326: 0c00                                   |004f: move-result-object v0
+001328: 5b40 0300                              |0050: iput-object v0, v4, Lfx/kotlin/delegation/Config;.fixed$delegate:Lkotlin/properties/ReadOnlyProperty; // field@0003
+00132c: 5b45 0900                              |0052: iput-object v5, v4, Lfx/kotlin/delegation/Config;.name$delegate:Ljava/util/Map; // field@0009
+001330: 5b45 0b00                              |0054: iput-object v5, v4, Lfx/kotlin/delegation/Config;.port$delegate:Ljava/util/Map; // field@000b
+001334: 1a05 0000                              |0056: const-string v5, "" // string@0000
+001338: 5b45 0400                              |0058: iput-object v5, v4, Lfx/kotlin/delegation/Config;.history:Ljava/lang/String; // field@0004
+00133c: 0e00                                   |005a: return-void
+      catches       : (none)
+      positions     :
+        0x0003 line=55
+        0x0006 line=56
+        0x0012 line=57
+        0x0020 line=59
+        0x0026 line=120
+        0x002b line=59
+        0x002d line=123
+        0x0032 line=63
+        0x0034 line=65
+        0x003a line=67
+        0x0048 line=70
+        0x0052 line=73
+        0x0054 line=74
+        0x0056 line=76
+      locals        :
+        0x0000 - 0x005b reg=4 this Lfx/kotlin/delegation/Config;
+        0x0000 - 0x005b reg=5 (null) Ljava/util/Map;
+
+    #4              : (in Lfx/kotlin/delegation/Config;)
+      name          : 'getLevel$delegate'
+      type          : '(Lfx/kotlin/delegation/Config;)Ljava/lang/Object;'
+      access        : 0x000a (PRIVATE STATIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0010c8:                                        |[0010c8] fx.kotlin.delegation.Config.getLevel$delegate:(Lfx/kotlin/delegation/Config;)Ljava/lang/Object;
+0010d8: 5400 0800                              |0000: iget-object v0, v0, Lfx/kotlin/delegation/Config;.logged:Lfx/kotlin/delegation/Logged; // field@0008
+0010dc: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=68
+      locals        :
+        0x0000 - 0x0003 reg=0 (null) Lfx/kotlin/delegation/Config;
+
+    #5              : (in Lfx/kotlin/delegation/Config;)
+      name          : 'lazyUnsafe_delegate$lambda$0'
+      type          : '()I'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 3 16-bit code units
+0010b0:                                        |[0010b0] fx.kotlin.delegation.Config.lazyUnsafe_delegate$lambda$0:()I
+0010c0: 1300 2a00                              |0000: const/16 v0, #int 42 // #2a
+0010c4: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #6              : (in Lfx/kotlin/delegation/Config;)
+      name          : 'lazyValue_delegate$lambda$0'
+      type          : '()Ljava/lang/String;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 3 16-bit code units
+001198:                                        |[001198] fx.kotlin.delegation.Config.lazyValue_delegate$lambda$0:()Ljava/lang/String;
+0011a8: 1a00 a500                              |0000: const-string v0, "computed" // string@00a5
+0011ac: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=56
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/delegation/Config;)
+      name          : 'getFixed'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 3
+      insns size    : 18 16-bit code units
+000fac:                                        |[000fac] fx.kotlin.delegation.Config.getFixed:()I
+000fbc: 5430 0300                              |0000: iget-object v0, v3, Lfx/kotlin/delegation/Config;.fixed$delegate:Lkotlin/properties/ReadOnlyProperty; // field@0003
+000fc0: 6201 0200                              |0002: sget-object v1, Lfx/kotlin/delegation/Config;.$$delegatedProperties:[Lkotlin/reflect/KProperty; // field@0002
+000fc4: 1242                                   |0004: const/4 v2, #int 4 // #4
+000fc6: 4601 0102                              |0005: aget-object v1, v1, v2
+000fca: 7230 6800 3001                         |0007: invoke-interface {v0, v3, v1}, Lkotlin/properties/ReadOnlyProperty;.getValue:(Ljava/lang/Object;Lkotlin/reflect/KProperty;)Ljava/lang/Object; // method@0068
+000fd0: 0c03                                   |000a: move-result-object v3
+000fd2: 1f03 1800                              |000b: check-cast v3, Ljava/lang/Number; // type@0018
+000fd6: 6e10 4c00 0300                         |000d: invoke-virtual {v3}, Ljava/lang/Number;.intValue:()I // method@004c
+000fdc: 0a03                                   |0010: move-result v3
+000fde: 0f03                                   |0011: return v3
+      catches       : (none)
+      positions     :
+        0x0000 line=70
+      locals        :
+        0x0000 - 0x0012 reg=3 this Lfx/kotlin/delegation/Config;
+
+    #1              : (in Lfx/kotlin/delegation/Config;)
+      name          : 'getHistory'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0010fc:                                        |[0010fc] fx.kotlin.delegation.Config.getHistory:()Ljava/lang/String;
+00110c: 5400 0400                              |0000: iget-object v0, v0, Lfx/kotlin/delegation/Config;.history:Ljava/lang/String; // field@0004
+001110: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=76
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/kotlin/delegation/Config;
+
+    #2              : (in Lfx/kotlin/delegation/Config;)
+      name          : 'getLate'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 3
+      insns size    : 14 16-bit code units
+001114:                                        |[001114] fx.kotlin.delegation.Config.getLate:()Ljava/lang/String;
+001124: 5430 0500                              |0000: iget-object v0, v3, Lfx/kotlin/delegation/Config;.late$delegate:Lkotlin/properties/ReadWriteProperty; // field@0005
+001128: 6201 0200                              |0002: sget-object v1, Lfx/kotlin/delegation/Config;.$$delegatedProperties:[Lkotlin/reflect/KProperty; // field@0002
+00112c: 1222                                   |0004: const/4 v2, #int 2 // #2
+00112e: 4601 0102                              |0005: aget-object v1, v1, v2
+001132: 7230 6900 3001                         |0007: invoke-interface {v0, v3, v1}, Lkotlin/properties/ReadWriteProperty;.getValue:(Ljava/lang/Object;Lkotlin/reflect/KProperty;)Ljava/lang/Object; // method@0069
+001138: 0c03                                   |000a: move-result-object v3
+00113a: 1f03 1a00                              |000b: check-cast v3, Ljava/lang/String; // type@001a
+00113e: 1103                                   |000d: return-object v3
+      catches       : (none)
+      positions     :
+        0x0000 line=65
+      locals        :
+        0x0000 - 0x000e reg=3 this Lfx/kotlin/delegation/Config;
+
+    #3              : (in Lfx/kotlin/delegation/Config;)
+      name          : 'getLazyUnsafe'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 13 16-bit code units
+000fe0:                                        |[000fe0] fx.kotlin.delegation.Config.getLazyUnsafe:()I
+000ff0: 5400 0600                              |0000: iget-object v0, v0, Lfx/kotlin/delegation/Config;.lazyUnsafe$delegate:Lkotlin/Lazy; // field@0006
+000ff4: 7210 5b00 0000                         |0002: invoke-interface {v0}, Lkotlin/Lazy;.getValue:()Ljava/lang/Object; // method@005b
+000ffa: 0c00                                   |0005: move-result-object v0
+000ffc: 1f00 1800                              |0006: check-cast v0, Ljava/lang/Number; // type@0018
+001000: 6e10 4c00 0000                         |0008: invoke-virtual {v0}, Ljava/lang/Number;.intValue:()I // method@004c
+001006: 0a00                                   |000b: move-result v0
+001008: 0f00                                   |000c: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=57
+      locals        :
+        0x0000 - 0x000d reg=0 this Lfx/kotlin/delegation/Config;
+
+    #4              : (in Lfx/kotlin/delegation/Config;)
+      name          : 'getLazyValue'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 9 16-bit code units
+001140:                                        |[001140] fx.kotlin.delegation.Config.getLazyValue:()Ljava/lang/String;
+001150: 5400 0700                              |0000: iget-object v0, v0, Lfx/kotlin/delegation/Config;.lazyValue$delegate:Lkotlin/Lazy; // field@0007
+001154: 7210 5b00 0000                         |0002: invoke-interface {v0}, Lkotlin/Lazy;.getValue:()Ljava/lang/Object; // method@005b
+00115a: 0c00                                   |0005: move-result-object v0
+00115c: 1f00 1a00                              |0006: check-cast v0, Ljava/lang/String; // type@001a
+001160: 1100                                   |0008: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=56
+      locals        :
+        0x0000 - 0x0009 reg=0 this Lfx/kotlin/delegation/Config;
+
+    #5              : (in Lfx/kotlin/delegation/Config;)
+      name          : 'getLevel'
+      type          : '()D'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 3
+      insns size    : 18 16-bit code units
+000f44:                                        |[000f44] fx.kotlin.delegation.Config.getLevel:()D
+000f54: 5430 0800                              |0000: iget-object v0, v3, Lfx/kotlin/delegation/Config;.logged:Lfx/kotlin/delegation/Logged; // field@0008
+000f58: 6201 0200                              |0002: sget-object v1, Lfx/kotlin/delegation/Config;.$$delegatedProperties:[Lkotlin/reflect/KProperty; // field@0002
+000f5c: 1232                                   |0004: const/4 v2, #int 3 // #3
+000f5e: 4601 0102                              |0005: aget-object v1, v1, v2
+000f62: 6e30 3800 3001                         |0007: invoke-virtual {v0, v3, v1}, Lfx/kotlin/delegation/Logged;.getValue:(Ljava/lang/Object;Lkotlin/reflect/KProperty;)Ljava/lang/Object; // method@0038
+000f68: 0c03                                   |000a: move-result-object v3
+000f6a: 1f03 1800                              |000b: check-cast v3, Ljava/lang/Number; // type@0018
+000f6e: 6e10 4b00 0300                         |000d: invoke-virtual {v3}, Ljava/lang/Number;.doubleValue:()D // method@004b
+000f74: 0b00                                   |0010: move-result-wide v0
+000f76: 1000                                   |0011: return-wide v0
+      catches       : (none)
+      positions     :
+        0x0000 line=68
+      locals        :
+        0x0000 - 0x0012 reg=3 this Lfx/kotlin/delegation/Config;
+
+    #6              : (in Lfx/kotlin/delegation/Config;)
+      name          : 'getLogged'
+      type          : '()Lfx/kotlin/delegation/Logged;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+000f78:                                        |[000f78] fx.kotlin.delegation.Config.getLogged:()Lfx/kotlin/delegation/Logged;
+000f88: 5400 0800                              |0000: iget-object v0, v0, Lfx/kotlin/delegation/Config;.logged:Lfx/kotlin/delegation/Logged; // field@0008
+000f8c: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=67
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/kotlin/delegation/Config;
+
+    #7              : (in Lfx/kotlin/delegation/Config;)
+      name          : 'getName'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 18 16-bit code units
+001164:                                        |[001164] fx.kotlin.delegation.Config.getName:()Ljava/lang/String;
+001174: 5422 0900                              |0000: iget-object v2, v2, Lfx/kotlin/delegation/Config;.name$delegate:Ljava/util/Map; // field@0009
+001178: 6200 0200                              |0002: sget-object v0, Lfx/kotlin/delegation/Config;.$$delegatedProperties:[Lkotlin/reflect/KProperty; // field@0002
+00117c: 1251                                   |0004: const/4 v1, #int 5 // #5
+00117e: 4600 0001                              |0005: aget-object v0, v0, v1
+001182: 7210 6b00 0000                         |0007: invoke-interface {v0}, Lkotlin/reflect/KProperty;.getName:()Ljava/lang/String; // method@006b
+001188: 0c00                                   |000a: move-result-object v0
+00118a: 7120 6000 0200                         |000b: invoke-static {v2, v0}, Lkotlin/collections/MapsKt;.getOrImplicitDefaultNullable:(Ljava/util/Map;Ljava/lang/Object;)Ljava/lang/Object; // method@0060
+001190: 0c02                                   |000e: move-result-object v2
+001192: 1f02 1a00                              |000f: check-cast v2, Ljava/lang/String; // type@001a
+001196: 1102                                   |0011: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=73
+      locals        :
+        0x0000 - 0x0012 reg=2 this Lfx/kotlin/delegation/Config;
+
+    #8              : (in Lfx/kotlin/delegation/Config;)
+      name          : 'getObserved'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 3
+      insns size    : 18 16-bit code units
+00100c:                                        |[00100c] fx.kotlin.delegation.Config.getObserved:()I
+00101c: 5430 0a00                              |0000: iget-object v0, v3, Lfx/kotlin/delegation/Config;.observed$delegate:Lkotlin/properties/ReadWriteProperty; // field@000a
+001020: 6201 0200                              |0002: sget-object v1, Lfx/kotlin/delegation/Config;.$$delegatedProperties:[Lkotlin/reflect/KProperty; // field@0002
+001024: 1202                                   |0004: const/4 v2, #int 0 // #0
+001026: 4601 0102                              |0005: aget-object v1, v1, v2
+00102a: 7230 6900 3001                         |0007: invoke-interface {v0, v3, v1}, Lkotlin/properties/ReadWriteProperty;.getValue:(Ljava/lang/Object;Lkotlin/reflect/KProperty;)Ljava/lang/Object; // method@0069
+001030: 0c03                                   |000a: move-result-object v3
+001032: 1f03 1800                              |000b: check-cast v3, Ljava/lang/Number; // type@0018
+001036: 6e10 4c00 0300                         |000d: invoke-virtual {v3}, Ljava/lang/Number;.intValue:()I // method@004c
+00103c: 0a03                                   |0010: move-result v3
+00103e: 0f03                                   |0011: return v3
+      catches       : (none)
+      positions     :
+        0x0000 line=59
+      locals        :
+        0x0000 - 0x0012 reg=3 this Lfx/kotlin/delegation/Config;
+
+    #9              : (in Lfx/kotlin/delegation/Config;)
+      name          : 'getPort'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 22 16-bit code units
+001040:                                        |[001040] fx.kotlin.delegation.Config.getPort:()I
+001050: 5422 0b00                              |0000: iget-object v2, v2, Lfx/kotlin/delegation/Config;.port$delegate:Ljava/util/Map; // field@000b
+001054: 6200 0200                              |0002: sget-object v0, Lfx/kotlin/delegation/Config;.$$delegatedProperties:[Lkotlin/reflect/KProperty; // field@0002
+001058: 1261                                   |0004: const/4 v1, #int 6 // #6
+00105a: 4600 0001                              |0005: aget-object v0, v0, v1
+00105e: 7210 6b00 0000                         |0007: invoke-interface {v0}, Lkotlin/reflect/KProperty;.getName:()Ljava/lang/String; // method@006b
+001064: 0c00                                   |000a: move-result-object v0
+001066: 7120 6000 0200                         |000b: invoke-static {v2, v0}, Lkotlin/collections/MapsKt;.getOrImplicitDefaultNullable:(Ljava/util/Map;Ljava/lang/Object;)Ljava/lang/Object; // method@0060
+00106c: 0c02                                   |000e: move-result-object v2
+00106e: 1f02 1800                              |000f: check-cast v2, Ljava/lang/Number; // type@0018
+001072: 6e10 4c00 0200                         |0011: invoke-virtual {v2}, Ljava/lang/Number;.intValue:()I // method@004c
+001078: 0a02                                   |0014: move-result v2
+00107a: 0f02                                   |0015: return v2
+      catches       : (none)
+      positions     :
+        0x0000 line=74
+      locals        :
+        0x0000 - 0x0016 reg=2 this Lfx/kotlin/delegation/Config;
+
+    #10              : (in Lfx/kotlin/delegation/Config;)
+      name          : 'getVetoed'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 3
+      insns size    : 18 16-bit code units
+00107c:                                        |[00107c] fx.kotlin.delegation.Config.getVetoed:()I
+00108c: 5430 0c00                              |0000: iget-object v0, v3, Lfx/kotlin/delegation/Config;.vetoed$delegate:Lkotlin/properties/ReadWriteProperty; // field@000c
+001090: 6201 0200                              |0002: sget-object v1, Lfx/kotlin/delegation/Config;.$$delegatedProperties:[Lkotlin/reflect/KProperty; // field@0002
+001094: 1212                                   |0004: const/4 v2, #int 1 // #1
+001096: 4601 0102                              |0005: aget-object v1, v1, v2
+00109a: 7230 6900 3001                         |0007: invoke-interface {v0, v3, v1}, Lkotlin/properties/ReadWriteProperty;.getValue:(Ljava/lang/Object;Lkotlin/reflect/KProperty;)Ljava/lang/Object; // method@0069
+0010a0: 0c03                                   |000a: move-result-object v3
+0010a2: 1f03 1800                              |000b: check-cast v3, Ljava/lang/Number; // type@0018
+0010a6: 6e10 4c00 0300                         |000d: invoke-virtual {v3}, Ljava/lang/Number;.intValue:()I // method@004c
+0010ac: 0a03                                   |0010: move-result v3
+0010ae: 0f03                                   |0011: return v3
+      catches       : (none)
+      positions     :
+        0x0000 line=63
+      locals        :
+        0x0000 - 0x0012 reg=3 this Lfx/kotlin/delegation/Config;
+
+    #11              : (in Lfx/kotlin/delegation/Config;)
+      name          : 'setHistory'
+      type          : '(Ljava/lang/String;)V'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+001340:                                        |[001340] fx.kotlin.delegation.Config.setHistory:(Ljava/lang/String;)V
+001350: 6e10 4e00 0100                         |0000: invoke-virtual {v1}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@004e
+001356: 5b01 0400                              |0003: iput-object v1, v0, Lfx/kotlin/delegation/Config;.history:Ljava/lang/String; // field@0004
+00135a: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0003 line=76
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lfx/kotlin/delegation/Config;
+        0x0000 - 0x0006 reg=1 (null) Ljava/lang/String;
+
+    #12              : (in Lfx/kotlin/delegation/Config;)
+      name          : 'setLate'
+      type          : '(Ljava/lang/String;)V'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 5
+      ins           : 2
+      outs          : 4
+      insns size    : 14 16-bit code units
+00135c:                                        |[00135c] fx.kotlin.delegation.Config.setLate:(Ljava/lang/String;)V
+00136c: 6e10 4e00 0400                         |0000: invoke-virtual {v4}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@004e
+001372: 5430 0500                              |0003: iget-object v0, v3, Lfx/kotlin/delegation/Config;.late$delegate:Lkotlin/properties/ReadWriteProperty; // field@0005
+001376: 6201 0200                              |0005: sget-object v1, Lfx/kotlin/delegation/Config;.$$delegatedProperties:[Lkotlin/reflect/KProperty; // field@0002
+00137a: 1222                                   |0007: const/4 v2, #int 2 // #2
+00137c: 4601 0102                              |0008: aget-object v1, v1, v2
+001380: 7240 6a00 3041                         |000a: invoke-interface {v0, v3, v1, v4}, Lkotlin/properties/ReadWriteProperty;.setValue:(Ljava/lang/Object;Lkotlin/reflect/KProperty;Ljava/lang/Object;)V // method@006a
+001386: 0e00                                   |000d: return-void
+      catches       : (none)
+      positions     :
+        0x0003 line=65
+      locals        :
+        0x0000 - 0x000e reg=3 this Lfx/kotlin/delegation/Config;
+        0x0000 - 0x000e reg=4 (null) Ljava/lang/String;
+
+    #13              : (in Lfx/kotlin/delegation/Config;)
+      name          : 'setLevel'
+      type          : '(D)V'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 6
+      ins           : 3
+      outs          : 4
+      insns size    : 15 16-bit code units
+001388:                                        |[001388] fx.kotlin.delegation.Config.setLevel:(D)V
+001398: 5430 0800                              |0000: iget-object v0, v3, Lfx/kotlin/delegation/Config;.logged:Lfx/kotlin/delegation/Logged; // field@0008
+00139c: 6201 0200                              |0002: sget-object v1, Lfx/kotlin/delegation/Config;.$$delegatedProperties:[Lkotlin/reflect/KProperty; // field@0002
+0013a0: 1232                                   |0004: const/4 v2, #int 3 // #3
+0013a2: 4601 0102                              |0005: aget-object v1, v1, v2
+0013a6: 7120 4900 5400                         |0007: invoke-static {v4, v5}, Ljava/lang/Double;.valueOf:(D)Ljava/lang/Double; // method@0049
+0013ac: 0c04                                   |000a: move-result-object v4
+0013ae: 6e40 3900 3041                         |000b: invoke-virtual {v0, v3, v1, v4}, Lfx/kotlin/delegation/Logged;.setValue:(Ljava/lang/Object;Lkotlin/reflect/KProperty;Ljava/lang/Object;)V // method@0039
+0013b4: 0e00                                   |000e: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=68
+      locals        :
+        0x0000 - 0x000f reg=3 this Lfx/kotlin/delegation/Config;
+        0x0000 - 0x000f reg=4 (null) D
+
+    #14              : (in Lfx/kotlin/delegation/Config;)
+      name          : 'setObserved'
+      type          : '(I)V'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 5
+      ins           : 2
+      outs          : 4
+      insns size    : 15 16-bit code units
+0013b8:                                        |[0013b8] fx.kotlin.delegation.Config.setObserved:(I)V
+0013c8: 5430 0a00                              |0000: iget-object v0, v3, Lfx/kotlin/delegation/Config;.observed$delegate:Lkotlin/properties/ReadWriteProperty; // field@000a
+0013cc: 6201 0200                              |0002: sget-object v1, Lfx/kotlin/delegation/Config;.$$delegatedProperties:[Lkotlin/reflect/KProperty; // field@0002
+0013d0: 1202                                   |0004: const/4 v2, #int 0 // #0
+0013d2: 4601 0102                              |0005: aget-object v1, v1, v2
+0013d6: 7110 4a00 0400                         |0007: invoke-static {v4}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@004a
+0013dc: 0c04                                   |000a: move-result-object v4
+0013de: 7240 6a00 3041                         |000b: invoke-interface {v0, v3, v1, v4}, Lkotlin/properties/ReadWriteProperty;.setValue:(Ljava/lang/Object;Lkotlin/reflect/KProperty;Ljava/lang/Object;)V // method@006a
+0013e4: 0e00                                   |000e: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=59
+      locals        :
+        0x0000 - 0x000f reg=3 this Lfx/kotlin/delegation/Config;
+        0x0000 - 0x000f reg=4 (null) I
+
+    #15              : (in Lfx/kotlin/delegation/Config;)
+      name          : 'setVetoed'
+      type          : '(I)V'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 5
+      ins           : 2
+      outs          : 4
+      insns size    : 15 16-bit code units
+0013e8:                                        |[0013e8] fx.kotlin.delegation.Config.setVetoed:(I)V
+0013f8: 5430 0c00                              |0000: iget-object v0, v3, Lfx/kotlin/delegation/Config;.vetoed$delegate:Lkotlin/properties/ReadWriteProperty; // field@000c
+0013fc: 6201 0200                              |0002: sget-object v1, Lfx/kotlin/delegation/Config;.$$delegatedProperties:[Lkotlin/reflect/KProperty; // field@0002
+001400: 1212                                   |0004: const/4 v2, #int 1 // #1
+001402: 4601 0102                              |0005: aget-object v1, v1, v2
+001406: 7110 4a00 0400                         |0007: invoke-static {v4}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@004a
+00140c: 0c04                                   |000a: move-result-object v4
+00140e: 7240 6a00 3041                         |000b: invoke-interface {v0, v3, v1, v4}, Lkotlin/properties/ReadWriteProperty;.setValue:(Ljava/lang/Object;Lkotlin/reflect/KProperty;Ljava/lang/Object;)V // method@006a
+001414: 0e00                                   |000e: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=63
+      locals        :
+        0x0000 - 0x000f reg=3 this Lfx/kotlin/delegation/Config;
+        0x0000 - 0x000f reg=4 (null) I
+
+  source_file_idx   : 137 (SourceFile)
+
+Class #4            -
+  Class descriptor  : 'Lfx/kotlin/delegation/Store;'
+  Access flags      : 0x0601 (PUBLIC INTERFACE ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/delegation/Store;)
+      name          : 'get'
+      type          : '(Ljava/lang/String;)Ljava/lang/Integer;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #1              : (in Lfx/kotlin/delegation/Store;)
+      name          : 'getSize'
+      type          : '()I'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #2              : (in Lfx/kotlin/delegation/Store;)
+      name          : 'put'
+      type          : '(Ljava/lang/String;I)V'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+  source_file_idx   : 137 (SourceFile)
+
+Class #5            -
+  Class descriptor  : 'Lfx/kotlin/delegation/CountingStore;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lfx/kotlin/delegation/Store;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/delegation/CountingStore;)
+      name          : 'inner'
+      type          : 'Lfx/kotlin/delegation/Store;'
+      access        : 0x0012 (PRIVATE FINAL)
+    #1              : (in Lfx/kotlin/delegation/CountingStore;)
+      name          : 'puts'
+      type          : 'I'
+      access        : 0x0002 (PRIVATE)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/delegation/CountingStore;)
+      name          : '<init>'
+      type          : '(Lfx/kotlin/delegation/Store;)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 9 16-bit code units
+001474:                                        |[001474] fx.kotlin.delegation.CountingStore.<init>:(Lfx/kotlin/delegation/Store;)V
+001484: 6e10 4e00 0100                         |0000: invoke-virtual {v1}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@004e
+00148a: 7010 4d00 0000                         |0003: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@004d
+001490: 5b01 0d00                              |0006: iput-object v1, v0, Lfx/kotlin/delegation/CountingStore;.inner:Lfx/kotlin/delegation/Store; // field@000d
+001494: 0e00                                   |0008: return-void
+      catches       : (none)
+      positions     :
+        0x0003 line=25
+      locals        :
+        0x0000 - 0x0009 reg=0 this Lfx/kotlin/delegation/CountingStore;
+        0x0000 - 0x0009 reg=1 (null) Lfx/kotlin/delegation/Store;
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/delegation/CountingStore;)
+      name          : 'get'
+      type          : '(Ljava/lang/String;)Ljava/lang/Integer;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 10 16-bit code units
+001450:                                        |[001450] fx.kotlin.delegation.CountingStore.get:(Ljava/lang/String;)Ljava/lang/Integer;
+001460: 6e10 4e00 0100                         |0000: invoke-virtual {v1}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@004e
+001466: 5400 0d00                              |0003: iget-object v0, v0, Lfx/kotlin/delegation/CountingStore;.inner:Lfx/kotlin/delegation/Store; // field@000d
+00146a: 7220 4500 1000                         |0005: invoke-interface {v0, v1}, Lfx/kotlin/delegation/Store;.get:(Ljava/lang/String;)Ljava/lang/Integer; // method@0045
+001470: 0c00                                   |0008: move-result-object v0
+001472: 1100                                   |0009: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/delegation/CountingStore;)
+      name          : 'getPuts'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+001418:                                        |[001418] fx.kotlin.delegation.CountingStore.getPuts:()I
+001428: 5200 0e00                              |0000: iget v0, v0, Lfx/kotlin/delegation/CountingStore;.puts:I // field@000e
+00142c: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=26
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/kotlin/delegation/CountingStore;
+
+    #2              : (in Lfx/kotlin/delegation/CountingStore;)
+      name          : 'getSize'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 7 16-bit code units
+001430:                                        |[001430] fx.kotlin.delegation.CountingStore.getSize:()I
+001440: 5400 0d00                              |0000: iget-object v0, v0, Lfx/kotlin/delegation/CountingStore;.inner:Lfx/kotlin/delegation/Store; // field@000d
+001444: 7210 4600 0000                         |0002: invoke-interface {v0}, Lfx/kotlin/delegation/Store;.getSize:()I // method@0046
+00144a: 0a00                                   |0005: move-result v0
+00144c: 0f00                                   |0006: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #3              : (in Lfx/kotlin/delegation/CountingStore;)
+      name          : 'put'
+      type          : '(Ljava/lang/String;I)V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 4
+      ins           : 3
+      outs          : 3
+      insns size    : 15 16-bit code units
+001498:                                        |[001498] fx.kotlin.delegation.CountingStore.put:(Ljava/lang/String;I)V
+0014a8: 6e10 4e00 0200                         |0000: invoke-virtual {v2}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@004e
+0014ae: 5210 0e00                              |0003: iget v0, v1, Lfx/kotlin/delegation/CountingStore;.puts:I // field@000e
+0014b2: d800 0001                              |0005: add-int/lit8 v0, v0, #int 1 // #01
+0014b6: 5910 0e00                              |0007: iput v0, v1, Lfx/kotlin/delegation/CountingStore;.puts:I // field@000e
+0014ba: 5411 0d00                              |0009: iget-object v1, v1, Lfx/kotlin/delegation/CountingStore;.inner:Lfx/kotlin/delegation/Store; // field@000d
+0014be: 7230 4700 2103                         |000b: invoke-interface {v1, v2, v3}, Lfx/kotlin/delegation/Store;.put:(Ljava/lang/String;I)V // method@0047
+0014c4: 0e00                                   |000e: return-void
+      catches       : (none)
+      positions     :
+        0x0003 line=30
+        0x0009 line=31
+      locals        :
+        0x0000 - 0x000f reg=1 this Lfx/kotlin/delegation/CountingStore;
+        0x0000 - 0x000f reg=2 (null) Ljava/lang/String;
+        0x0000 - 0x000f reg=3 (null) I
+
+  source_file_idx   : 137 (SourceFile)
+
+Class #6            -
+  Class descriptor  : 'Lfx/kotlin/delegation/DelegationKt$0;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lkotlin/properties/ReadOnlyProperty;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/delegation/DelegationKt$0;)
+      name          : 'f$0'
+      type          : 'Ljava/lang/Object;'
+      access        : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/delegation/DelegationKt$0;)
+      name          : '<init>'
+      type          : '(Ljava/lang/Object;)V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+0014e8:                                        |[0014e8] fx.kotlin.delegation.DelegationKt$0.<init>:(Ljava/lang/Object;)V
+0014f8: 7010 4d00 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@004d
+0014fe: 5b01 0f00                              |0003: iput-object v1, v0, Lfx/kotlin/delegation/DelegationKt$0;.f$0:Ljava/lang/Object; // field@000f
+001502: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/delegation/DelegationKt$0;)
+      name          : 'getValue'
+      type          : '(Ljava/lang/Object;Lkotlin/reflect/KProperty;)Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 3
+      insns size    : 7 16-bit code units
+0014c8:                                        |[0014c8] fx.kotlin.delegation.DelegationKt$0.getValue:(Ljava/lang/Object;Lkotlin/reflect/KProperty;)Ljava/lang/Object;
+0014d8: 5400 0f00                              |0000: iget-object v0, v0, Lfx/kotlin/delegation/DelegationKt$0;.f$0:Ljava/lang/Object; // field@000f
+0014dc: 7130 2800 1002                         |0002: invoke-static {v0, v1, v2}, Lfx/kotlin/delegation/DelegationKt;.$r8$lambda$VZU4TIpecldrTIfjw6QklX0sIuc:(Ljava/lang/Object;Ljava/lang/Object;Lkotlin/reflect/KProperty;)Ljava/lang/Object; // method@0028
+0014e2: 0c00                                   |0005: move-result-object v0
+0014e4: 1100                                   |0006: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 137 (SourceFile)
+
+Class #7            -
+  Class descriptor  : 'Lfx/kotlin/delegation/DelegationKt$localDelegate$$inlined$observable$1;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Lkotlin/properties/ObservableProperty;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/delegation/DelegationKt$localDelegate$$inlined$observable$1;)
+      name          : '<init>'
+      type          : '(Ljava/lang/Object;)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 4 16-bit code units
+001504:                                        |[001504] fx.kotlin.delegation.DelegationKt$localDelegate$$inlined$observable$1.<init>:(Ljava/lang/Object;)V
+001514: 7020 6700 1000                         |0000: invoke-direct {v0, v1}, Lkotlin/properties/ObservableProperty;.<init>:(Ljava/lang/Object;)V // method@0067
+00151a: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=33
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/kotlin/delegation/DelegationKt$localDelegate$$inlined$observable$1;
+        0x0000 - 0x0004 reg=1 (null) Ljava/lang/Object;
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/delegation/DelegationKt$localDelegate$$inlined$observable$1;)
+      name          : 'afterChange'
+      type          : '(Lkotlin/reflect/KProperty;Ljava/lang/Object;Ljava/lang/Object;)V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 4
+      ins           : 4
+      outs          : 1
+      insns size    : 14 16-bit code units
+00151c:                                        |[00151c] fx.kotlin.delegation.DelegationKt$localDelegate$$inlined$observable$1.afterChange:(Lkotlin/reflect/KProperty;Ljava/lang/Object;Ljava/lang/Object;)V
+00152c: 6e10 4e00 0100                         |0000: invoke-virtual {v1}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@004e
+001532: 1f03 1800                              |0003: check-cast v3, Ljava/lang/Number; // type@0018
+001536: 6e10 4c00 0300                         |0005: invoke-virtual {v3}, Ljava/lang/Number;.intValue:()I // method@004c
+00153c: 1f02 1800                              |0008: check-cast v2, Ljava/lang/Number; // type@0018
+001540: 6e10 4c00 0200                         |000a: invoke-virtual {v2}, Ljava/lang/Number;.intValue:()I // method@004c
+001546: 0e00                                   |000d: return-void
+      catches       : (none)
+      positions     :
+        0x0003 line=34
+      locals        :
+        0x0000 - 0x000e reg=0 this Lfx/kotlin/delegation/DelegationKt$localDelegate$$inlined$observable$1;
+        0x0000 - 0x000e reg=1 (null) Lkotlin/reflect/KProperty;
+        0x0000 - 0x000e reg=2 (null) Ljava/lang/Object;
+        0x0000 - 0x000e reg=3 (null) Ljava/lang/Object;
+
+  source_file_idx   : 137 (SourceFile)
+
+Class #8            -
+  Class descriptor  : 'Lfx/kotlin/delegation/DelegationKt;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/kotlin/delegation/DelegationKt;)
+      name          : '$$delegatedProperties'
+      type          : '[Lkotlin/reflect/KProperty;'
+      access        : 0x1018 (STATIC FINAL SYNTHETIC)
+    #1              : (in Lfx/kotlin/delegation/DelegationKt;)
+      name          : 'topLazy$delegate'
+      type          : 'Lkotlin/Lazy;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/delegation/DelegationKt;)
+      name          : '$r8$lambda$63gEp75h-7OncB9Iswie155R0_g'
+      type          : '()Ljava/util/List;'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 5 16-bit code units
+001830:                                        |[001830] fx.kotlin.delegation.DelegationKt.$r8$lambda$63gEp75h-7OncB9Iswie155R0_g:()Ljava/util/List;
+001840: 7100 3400 0000                         |0000: invoke-static {}, Lfx/kotlin/delegation/DelegationKt;.topLazy_delegate$lambda$0:()Ljava/util/List; // method@0034
+001846: 0c00                                   |0003: move-result-object v0
+001848: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/delegation/DelegationKt;)
+      name          : '$r8$lambda$KAm_NmIPg5eK-AKG437HI-nCQTg'
+      type          : '()I'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 5 16-bit code units
+001548:                                        |[001548] fx.kotlin.delegation.DelegationKt.$r8$lambda$KAm_NmIPg5eK-AKG437HI-nCQTg:()I
+001558: 7100 2e00 0000                         |0000: invoke-static {}, Lfx/kotlin/delegation/DelegationKt;.localDelegate$lambda$0:()I // method@002e
+00155e: 0a00                                   |0003: move-result v0
+001560: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/kotlin/delegation/DelegationKt;)
+      name          : '$r8$lambda$VZU4TIpecldrTIfjw6QklX0sIuc'
+      type          : '(Ljava/lang/Object;Ljava/lang/Object;Lkotlin/reflect/KProperty;)Ljava/lang/Object;'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 3
+      insns size    : 5 16-bit code units
+00162c:                                        |[00162c] fx.kotlin.delegation.DelegationKt.$r8$lambda$VZU4TIpecldrTIfjw6QklX0sIuc:(Ljava/lang/Object;Ljava/lang/Object;Lkotlin/reflect/KProperty;)Ljava/lang/Object;
+00163c: 7130 2b00 1002                         |0000: invoke-static {v0, v1, v2}, Lfx/kotlin/delegation/DelegationKt;.constant$lambda$0:(Ljava/lang/Object;Ljava/lang/Object;Lkotlin/reflect/KProperty;)Ljava/lang/Object; // method@002b
+001642: 0c00                                   |0003: move-result-object v0
+001644: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #3              : (in Lfx/kotlin/delegation/DelegationKt;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 5
+      ins           : 0
+      outs          : 5
+      insns size    : 32 16-bit code units
+0018cc:                                        |[0018cc] fx.kotlin.delegation.DelegationKt.<clinit>:()V
+0018dc: 2200 2a00                              |0000: new-instance v0, Lkotlin/jvm/internal/MutablePropertyReference0Impl; // type@002a
+0018e0: 1c01 0f00                              |0002: const-class v1, Lfx/kotlin/delegation/DelegationKt; // type@000f
+0018e4: 1a02 f900                              |0004: const-string v2, "observedLocal" // string@00f9
+0018e8: 1a03 3600                              |0006: const-string v3, "<v#1>" // string@0036
+0018ec: 1214                                   |0008: const/4 v4, #int 1 // #1
+0018ee: 7054 6200 1032                         |0009: invoke-direct {v0, v1, v2, v3, v4}, Lkotlin/jvm/internal/MutablePropertyReference0Impl;.<init>:(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;I)V // method@0062
+0018f4: 2341 3800                              |000c: new-array v1, v4, [Lkotlin/reflect/KProperty; // type@0038
+0018f8: 1202                                   |000e: const/4 v2, #int 0 // #0
+0018fa: 4d00 0102                              |000f: aput-object v0, v1, v2
+0018fe: 6901 1000                              |0011: sput-object v1, Lfx/kotlin/delegation/DelegationKt;.$$delegatedProperties:[Lkotlin/reflect/KProperty; // field@0010
+001902: 2200 0800                              |0013: new-instance v0, Lfx/kotlin/delegation/Config$0; // type@0008
+001906: 1231                                   |0015: const/4 v1, #int 3 // #3
+001908: 7020 0000 1000                         |0016: invoke-direct {v0, v1}, Lfx/kotlin/delegation/Config$0;.<init>:(B)V // method@0000
+00190e: 7110 5d00 0000                         |0019: invoke-static {v0}, Lkotlin/LazyKt;.lazy:(Lkotlin/jvm/functions/Function0;)Lkotlin/Lazy; // method@005d
+001914: 0c00                                   |001c: move-result-object v0
+001916: 6900 1100                              |001d: sput-object v0, Lfx/kotlin/delegation/DelegationKt;.topLazy$delegate:Lkotlin/Lazy; // field@0011
+00191a: 0e00                                   |001f: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #4              : (in Lfx/kotlin/delegation/DelegationKt;)
+      name          : 'constant'
+      type          : '(Ljava/lang/Object;)Lkotlin/properties/ReadOnlyProperty;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 6 16-bit code units
+0018b0:                                        |[0018b0] fx.kotlin.delegation.DelegationKt.constant:(Ljava/lang/Object;)Lkotlin/properties/ReadOnlyProperty;
+0018c0: 2200 0d00                              |0000: new-instance v0, Lfx/kotlin/delegation/DelegationKt$0; // type@000d
+0018c4: 7020 2200 1000                         |0002: invoke-direct {v0, v1}, Lfx/kotlin/delegation/DelegationKt$0;.<init>:(Ljava/lang/Object;)V // method@0022
+0018ca: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=52
+      locals        :
+        0x0000 - 0x0006 reg=1 (null) Ljava/lang/Object;
+
+    #5              : (in Lfx/kotlin/delegation/DelegationKt;)
+      name          : 'constant$lambda$0'
+      type          : '(Ljava/lang/Object;Ljava/lang/Object;Lkotlin/reflect/KProperty;)Ljava/lang/Object;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 1
+      insns size    : 4 16-bit code units
+001648:                                        |[001648] fx.kotlin.delegation.DelegationKt.constant$lambda$0:(Ljava/lang/Object;Ljava/lang/Object;Lkotlin/reflect/KProperty;)Ljava/lang/Object;
+001658: 6e10 4e00 0200                         |0000: invoke-virtual {v2}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@004e
+00165e: 1100                                   |0003: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #6              : (in Lfx/kotlin/delegation/DelegationKt;)
+      name          : 'getTopLazy'
+      type          : '()Ljava/util/List;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 9 16-bit code units
+00184c:                                        |[00184c] fx.kotlin.delegation.DelegationKt.getTopLazy:()Ljava/util/List;
+00185c: 6200 1100                              |0000: sget-object v0, Lfx/kotlin/delegation/DelegationKt;.topLazy$delegate:Lkotlin/Lazy; // field@0011
+001860: 7210 5b00 0000                         |0002: invoke-interface {v0}, Lkotlin/Lazy;.getValue:()Ljava/lang/Object; // method@005b
+001866: 0c00                                   |0005: move-result-object v0
+001868: 1f00 1e00                              |0006: check-cast v0, Ljava/util/List; // type@001e
+00186c: 1100                                   |0008: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=96
+      locals        :
+
+    #7              : (in Lfx/kotlin/delegation/DelegationKt;)
+      name          : 'localDelegate'
+      type          : '()I'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 4
+      ins           : 0
+      outs          : 2
+      insns size    : 35 16-bit code units
+0015d4:                                        |[0015d4] fx.kotlin.delegation.DelegationKt.localDelegate:()I
+0015e4: 2200 0800                              |0000: new-instance v0, Lfx/kotlin/delegation/Config$0; // type@0008
+0015e8: 1221                                   |0002: const/4 v1, #int 2 // #2
+0015ea: 7020 0000 1000                         |0003: invoke-direct {v0, v1}, Lfx/kotlin/delegation/Config$0;.<init>:(B)V // method@0000
+0015f0: 7110 5d00 0000                         |0006: invoke-static {v0}, Lkotlin/LazyKt;.lazy:(Lkotlin/jvm/functions/Function0;)Lkotlin/Lazy; // method@005d
+0015f6: 0c00                                   |0009: move-result-object v0
+0015f8: 6201 1800                              |000a: sget-object v1, Lkotlin/properties/Delegates;.INSTANCE:Lkotlin/properties/Delegates; // field@0018
+0015fc: 1211                                   |000c: const/4 v1, #int 1 // #1
+0015fe: 7110 4a00 0100                         |000d: invoke-static {v1}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@004a
+001604: 0c02                                   |0010: move-result-object v2
+001606: 2203 0e00                              |0011: new-instance v3, Lfx/kotlin/delegation/DelegationKt$localDelegate$$inlined$observable$1; // type@000e
+00160a: 7020 2400 2300                         |0013: invoke-direct {v3, v2}, Lfx/kotlin/delegation/DelegationKt$localDelegate$$inlined$observable$1;.<init>:(Ljava/lang/Object;)V // method@0024
+001610: 7110 2f00 0000                         |0016: invoke-static {v0}, Lfx/kotlin/delegation/DelegationKt;.localDelegate$lambda$1:(Lkotlin/Lazy;)I // method@002f
+001616: 0a00                                   |0019: move-result v0
+001618: b010                                   |001a: add-int/2addr v0, v1
+00161a: 7120 3100 0300                         |001b: invoke-static {v3, v0}, Lfx/kotlin/delegation/DelegationKt;.localDelegate$lambda$4:(Lkotlin/properties/ReadWriteProperty;I)V // method@0031
+001620: 7110 3000 0300                         |001e: invoke-static {v3}, Lfx/kotlin/delegation/DelegationKt;.localDelegate$lambda$3:(Lkotlin/properties/ReadWriteProperty;)I // method@0030
+001626: 0a00                                   |0021: move-result v0
+001628: 0f00                                   |0022: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=89
+        0x000a line=90
+        0x0011 line=120
+        0x0016 line=91
+        0x001e line=92
+      locals        :
+
+    #8              : (in Lfx/kotlin/delegation/DelegationKt;)
+      name          : 'localDelegate$lambda$0'
+      type          : '()I'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 2 16-bit code units
+001564:                                        |[001564] fx.kotlin.delegation.DelegationKt.localDelegate$lambda$0:()I
+001574: 1250                                   |0000: const/4 v0, #int 5 // #5
+001576: 0f00                                   |0001: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #9              : (in Lfx/kotlin/delegation/DelegationKt;)
+      name          : 'localDelegate$lambda$1'
+      type          : '(Lkotlin/Lazy;)I'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 11 16-bit code units
+001578:                                        |[001578] fx.kotlin.delegation.DelegationKt.localDelegate$lambda$1:(Lkotlin/Lazy;)I
+001588: 7210 5b00 0000                         |0000: invoke-interface {v0}, Lkotlin/Lazy;.getValue:()Ljava/lang/Object; // method@005b
+00158e: 0c00                                   |0003: move-result-object v0
+001590: 1f00 1800                              |0004: check-cast v0, Ljava/lang/Number; // type@0018
+001594: 6e10 4c00 0000                         |0006: invoke-virtual {v0}, Ljava/lang/Number;.intValue:()I // method@004c
+00159a: 0a00                                   |0009: move-result v0
+00159c: 0f00                                   |000a: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=89
+      locals        :
+        0x0000 - 0x000b reg=0 (null) Lkotlin/Lazy;
+
+    #10              : (in Lfx/kotlin/delegation/DelegationKt;)
+      name          : 'localDelegate$lambda$3'
+      type          : '(Lkotlin/properties/ReadWriteProperty;)I'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 3
+      insns size    : 17 16-bit code units
+0015a0:                                        |[0015a0] fx.kotlin.delegation.DelegationKt.localDelegate$lambda$3:(Lkotlin/properties/ReadWriteProperty;)I
+0015b0: 6200 1000                              |0000: sget-object v0, Lfx/kotlin/delegation/DelegationKt;.$$delegatedProperties:[Lkotlin/reflect/KProperty; // field@0010
+0015b4: 1201                                   |0002: const/4 v1, #int 0 // #0
+0015b6: 4600 0001                              |0003: aget-object v0, v0, v1
+0015ba: 1201                                   |0005: const/4 v1, #int 0 // #0
+0015bc: 7230 6900 1200                         |0006: invoke-interface {v2, v1, v0}, Lkotlin/properties/ReadWriteProperty;.getValue:(Ljava/lang/Object;Lkotlin/reflect/KProperty;)Ljava/lang/Object; // method@0069
+0015c2: 0c02                                   |0009: move-result-object v2
+0015c4: 1f02 1800                              |000a: check-cast v2, Ljava/lang/Number; // type@0018
+0015c8: 6e10 4c00 0200                         |000c: invoke-virtual {v2}, Ljava/lang/Number;.intValue:()I // method@004c
+0015ce: 0a02                                   |000f: move-result v2
+0015d0: 0f02                                   |0010: return v2
+      catches       : (none)
+      positions     :
+        0x0000 line=90
+      locals        :
+        0x0000 - 0x0011 reg=2 (null) Lkotlin/properties/ReadWriteProperty;
+
+    #11              : (in Lfx/kotlin/delegation/DelegationKt;)
+      name          : 'localDelegate$lambda$4'
+      type          : '(Lkotlin/properties/ReadWriteProperty;I)V'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 4
+      ins           : 2
+      outs          : 4
+      insns size    : 14 16-bit code units
+00191c:                                        |[00191c] fx.kotlin.delegation.DelegationKt.localDelegate$lambda$4:(Lkotlin/properties/ReadWriteProperty;I)V
+00192c: 6200 1000                              |0000: sget-object v0, Lfx/kotlin/delegation/DelegationKt;.$$delegatedProperties:[Lkotlin/reflect/KProperty; // field@0010
+001930: 1201                                   |0002: const/4 v1, #int 0 // #0
+001932: 4600 0001                              |0003: aget-object v0, v0, v1
+001936: 7110 4a00 0300                         |0005: invoke-static {v3}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@004a
+00193c: 0c03                                   |0008: move-result-object v3
+00193e: 1201                                   |0009: const/4 v1, #int 0 // #0
+001940: 7240 6a00 1230                         |000a: invoke-interface {v2, v1, v0, v3}, Lkotlin/properties/ReadWriteProperty;.setValue:(Ljava/lang/Object;Lkotlin/reflect/KProperty;Ljava/lang/Object;)V // method@006a
+001946: 0e00                                   |000d: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=90
+      locals        :
+        0x0000 - 0x000e reg=2 (null) Lkotlin/properties/ReadWriteProperty;
+        0x0000 - 0x000e reg=3 (null) I
+
+    #12              : (in Lfx/kotlin/delegation/DelegationKt;)
+      name          : 'main'
+      type          : '()V'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 10 16-bit code units
+001948:                                        |[001948] fx.kotlin.delegation.DelegationKt.main:()V
+001958: 7100 3500 0000                         |0000: invoke-static {}, Lfx/kotlin/delegation/DelegationKt;.useAll:()Ljava/lang/String; // method@0035
+00195e: 0c00                                   |0003: move-result-object v0
+001960: 6201 1600                              |0004: sget-object v1, Ljava/lang/System;.out:Ljava/io/PrintStream; // field@0016
+001964: 6e20 4800 0100                         |0006: invoke-virtual {v1, v0}, Ljava/io/PrintStream;.println:(Ljava/lang/Object;)V // method@0048
+00196a: 0e00                                   |0009: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=117
+      locals        :
+
+    #13              : (in Lfx/kotlin/delegation/DelegationKt;)
+      name          : 'main'
+      type          : '([Ljava/lang/String;)V'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 4 16-bit code units
+00196c:                                        |[00196c] fx.kotlin.delegation.DelegationKt.main:([Ljava/lang/String;)V
+00197c: 7100 3200 0000                         |0000: invoke-static {}, Lfx/kotlin/delegation/DelegationKt;.main:()V // method@0032
+001982: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #14              : (in Lfx/kotlin/delegation/DelegationKt;)
+      name          : 'topLazy_delegate$lambda$0'
+      type          : '()Ljava/util/List;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 0
+      outs          : 3
+      insns size    : 24 16-bit code units
+001870:                                        |[001870] fx.kotlin.delegation.DelegationKt.topLazy_delegate$lambda$0:()Ljava/util/List;
+001880: 1210                                   |0000: const/4 v0, #int 1 // #1
+001882: 7110 4a00 0000                         |0001: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@004a
+001888: 0c00                                   |0004: move-result-object v0
+00188a: 1221                                   |0005: const/4 v1, #int 2 // #2
+00188c: 7110 4a00 0100                         |0006: invoke-static {v1}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@004a
+001892: 0c01                                   |0009: move-result-object v1
+001894: 1232                                   |000a: const/4 v2, #int 3 // #3
+001896: 7110 4a00 0200                         |000b: invoke-static {v2}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@004a
+00189c: 0c02                                   |000e: move-result-object v2
+00189e: 2430 3400 1002                         |000f: filled-new-array {v0, v1, v2}, [Ljava/lang/Integer; // type@0034
+0018a4: 0c00                                   |0012: move-result-object v0
+0018a6: 7110 5f00 0000                         |0013: invoke-static {v0}, Lkotlin/collections/CollectionsKt;.listOf:([Ljava/lang/Object;)Ljava/util/List; // method@005f
+0018ac: 0c00                                   |0016: move-result-object v0
+0018ae: 1100                                   |0017: return-object v0
+      catches       : (none)
+      positions     :
+        0x0001 line=96
+      locals        :
+
+    #15              : (in Lfx/kotlin/delegation/DelegationKt;)
+      name          : 'useAll'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 18
+      ins           : 0
+      outs          : 3
+      insns size    : 224 16-bit code units
+001660:                                        |[001660] fx.kotlin.delegation.DelegationKt.useAll:()Ljava/lang/String;
+001670: 2200 0c00                              |0000: new-instance v0, Lfx/kotlin/delegation/CountingStore; // type@000c
+001674: 2201 1100                              |0002: new-instance v1, Lfx/kotlin/delegation/MapStore; // type@0011
+001678: 7010 3a00 0100                         |0004: invoke-direct {v1}, Lfx/kotlin/delegation/MapStore;.<init>:()V // method@003a
+00167e: 7020 1d00 1000                         |0007: invoke-direct {v0, v1}, Lfx/kotlin/delegation/CountingStore;.<init>:(Lfx/kotlin/delegation/Store;)V // method@001d
+001684: 1211                                   |000a: const/4 v1, #int 1 // #1
+001686: 1a02 9f00                              |000b: const-string v2, "a" // string@009f
+00168a: 6e30 2100 2001                         |000d: invoke-virtual {v0, v2, v1}, Lfx/kotlin/delegation/CountingStore;.put:(Ljava/lang/String;I)V // method@0021
+001690: 1a01 a300                              |0010: const-string v1, "b" // string@00a3
+001694: 1223                                   |0012: const/4 v3, #int 2 // #2
+001696: 6e30 2100 1003                         |0013: invoke-virtual {v0, v1, v3}, Lfx/kotlin/delegation/CountingStore;.put:(Ljava/lang/String;I)V // method@0021
+00169c: 2201 0b00                              |0016: new-instance v1, Lfx/kotlin/delegation/Config; // type@000b
+0016a0: 1a04 f100                              |0018: const-string v4, "name" // string@00f1
+0016a4: 1a05 0f01                              |001a: const-string v5, "svc" // string@010f
+0016a8: 7120 5e00 5400                         |001c: invoke-static {v4, v5}, Lkotlin/TuplesKt;.to:(Ljava/lang/Object;Ljava/lang/Object;)Lkotlin/Pair; // method@005e
+0016ae: 0c04                                   |001f: move-result-object v4
+0016b0: 1305 901f                              |0020: const/16 v5, #int 8080 // #1f90
+0016b4: 7110 4a00 0500                         |0022: invoke-static {v5}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@004a
+0016ba: 0c05                                   |0025: move-result-object v5
+0016bc: 1a06 fd00                              |0026: const-string v6, "port" // string@00fd
+0016c0: 7120 5e00 5600                         |0028: invoke-static {v6, v5}, Lkotlin/TuplesKt;.to:(Ljava/lang/Object;Ljava/lang/Object;)Lkotlin/Pair; // method@005e
+0016c6: 0c05                                   |002b: move-result-object v5
+0016c8: 2420 3700 5400                         |002c: filled-new-array {v4, v5}, [Lkotlin/Pair; // type@0037
+0016ce: 0c04                                   |002f: move-result-object v4
+0016d0: 7110 6100 0400                         |0030: invoke-static {v4}, Lkotlin/collections/MapsKt;.mapOf:([Lkotlin/Pair;)Ljava/util/Map; // method@0061
+0016d6: 0c04                                   |0033: move-result-object v4
+0016d8: 7020 0900 4100                         |0034: invoke-direct {v1, v4}, Lfx/kotlin/delegation/Config;.<init>:(Ljava/util/Map;)V // method@0009
+0016de: 1234                                   |0037: const/4 v4, #int 3 // #3
+0016e0: 6e20 1b00 4100                         |0038: invoke-virtual {v1, v4}, Lfx/kotlin/delegation/Config;.setObserved:(I)V // method@001b
+0016e6: 12f4                                   |003b: const/4 v4, #int -1 // #ff
+0016e8: 6e20 1c00 4100                         |003c: invoke-virtual {v1, v4}, Lfx/kotlin/delegation/Config;.setVetoed:(I)V // method@001c
+0016ee: 6e20 1c00 3100                         |003f: invoke-virtual {v1, v3}, Lfx/kotlin/delegation/Config;.setVetoed:(I)V // method@001c
+0016f4: 1a03 0401                              |0042: const-string v3, "set" // string@0104
+0016f8: 6e20 1900 3100                         |0044: invoke-virtual {v1, v3}, Lfx/kotlin/delegation/Config;.setLate:(Ljava/lang/String;)V // method@0019
+0016fe: 1903 0440                              |0047: const-wide/high16 v3, #long 4612811918334230528 // #4004
+001702: 6e30 1a00 3104                         |0049: invoke-virtual {v1, v3, v4}, Lfx/kotlin/delegation/Config;.setLevel:(D)V // method@001a
+001708: 6e10 0f00 0100                         |004c: invoke-virtual {v1}, Lfx/kotlin/delegation/Config;.getLevel:()D // method@000f
+00170e: 0b03                                   |004f: move-result-wide v3
+001710: 2205 1200                              |0050: new-instance v5, Lfx/kotlin/delegation/Renamed; // type@0012
+001714: 7010 3e00 0500                         |0052: invoke-direct {v5}, Lfx/kotlin/delegation/Renamed;.<init>:()V // method@003e
+00171a: 1a06 0301                              |0055: const-string v6, "renamed" // string@0103
+00171e: 6e20 4400 6500                         |0057: invoke-virtual {v5, v6}, Lfx/kotlin/delegation/Renamed;.setOldName:(Ljava/lang/String;)V // method@0044
+001724: 6e10 2000 0000                         |005a: invoke-virtual {v0}, Lfx/kotlin/delegation/CountingStore;.getSize:()I // method@0020
+00172a: 0a06                                   |005d: move-result v6
+00172c: 6e20 1e00 2000                         |005e: invoke-virtual {v0, v2}, Lfx/kotlin/delegation/CountingStore;.get:(Ljava/lang/String;)Ljava/lang/Integer; // method@001e
+001732: 0c02                                   |0061: move-result-object v2
+001734: 6e10 1f00 0000                         |0062: invoke-virtual {v0}, Lfx/kotlin/delegation/CountingStore;.getPuts:()I // method@001f
+00173a: 0a00                                   |0065: move-result v0
+00173c: 6e10 0e00 0100                         |0066: invoke-virtual {v1}, Lfx/kotlin/delegation/Config;.getLazyValue:()Ljava/lang/String; // method@000e
+001742: 0c07                                   |0069: move-result-object v7
+001744: 6e10 0d00 0100                         |006a: invoke-virtual {v1}, Lfx/kotlin/delegation/Config;.getLazyUnsafe:()I // method@000d
+00174a: 0a08                                   |006d: move-result v8
+00174c: 6e10 0b00 0100                         |006e: invoke-virtual {v1}, Lfx/kotlin/delegation/Config;.getHistory:()Ljava/lang/String; // method@000b
+001752: 0c09                                   |0071: move-result-object v9
+001754: 6e10 1500 0100                         |0072: invoke-virtual {v1}, Lfx/kotlin/delegation/Config;.getVetoed:()I // method@0015
+00175a: 0a0a                                   |0075: move-result v10
+00175c: 6e10 0c00 0100                         |0076: invoke-virtual {v1}, Lfx/kotlin/delegation/Config;.getLate:()Ljava/lang/String; // method@000c
+001762: 0c0b                                   |0079: move-result-object v11
+001764: 6e10 1100 0100                         |007a: invoke-virtual {v1}, Lfx/kotlin/delegation/Config;.getLogged:()Lfx/kotlin/delegation/Logged; // method@0011
+00176a: 0c0c                                   |007d: move-result-object v12
+00176c: 6e10 3700 0c00                         |007e: invoke-virtual {v12}, Lfx/kotlin/delegation/Logged;.getLog:()Ljava/lang/StringBuilder; // method@0037
+001772: 0c0c                                   |0081: move-result-object v12
+001774: 6e10 0a00 0100                         |0082: invoke-virtual {v1}, Lfx/kotlin/delegation/Config;.getFixed:()I // method@000a
+00177a: 0a0d                                   |0085: move-result v13
+00177c: 6e10 1200 0100                         |0086: invoke-virtual {v1}, Lfx/kotlin/delegation/Config;.getName:()Ljava/lang/String; // method@0012
+001782: 0c0e                                   |0089: move-result-object v14
+001784: 6e10 1400 0100                         |008a: invoke-virtual {v1}, Lfx/kotlin/delegation/Config;.getPort:()I // method@0014
+00178a: 0a01                                   |008d: move-result v1
+00178c: 6e10 3f00 0500                         |008e: invoke-virtual {v5}, Lfx/kotlin/delegation/Renamed;.getNewName:()Ljava/lang/String; // method@003f
+001792: 0c05                                   |0091: move-result-object v5
+001794: 7100 2d00 0000                         |0092: invoke-static {}, Lfx/kotlin/delegation/DelegationKt;.localDelegate:()I // method@002d
+00179a: 0a0f                                   |0095: move-result v15
+00179c: 7100 2c00 0000                         |0096: invoke-static {}, Lfx/kotlin/delegation/DelegationKt;.getTopLazy:()Ljava/util/List; // method@002c
+0017a2: 0c10                                   |0099: move-result-object v16
+0017a4: 0211 0f00                              |009a: move/from16 v17, v15
+0017a8: 7801 5900 1000                         |009c: invoke-interface/range {v16}, Ljava/util/List;.size:()I // method@0059
+0017ae: 0a0f                                   |009f: move-result v15
+0017b0: 0210 0f00                              |00a0: move/from16 v16, v15
+0017b4: 220f 1b00                              |00a2: new-instance v15, Ljava/lang/StringBuilder; // type@001b
+0017b8: 7010 4f00 0f00                         |00a4: invoke-direct {v15}, Ljava/lang/StringBuilder;.<init>:()V // method@004f
+0017be: 6e20 5200 6f00                         |00a7: invoke-virtual {v15, v6}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0052
+0017c4: 6e20 5300 2f00                         |00aa: invoke-virtual {v15, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0053
+0017ca: 6e20 5200 0f00                         |00ad: invoke-virtual {v15, v0}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0052
+0017d0: 6e20 5400 7f00                         |00b0: invoke-virtual {v15, v7}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0054
+0017d6: 6e20 5200 8f00                         |00b3: invoke-virtual {v15, v8}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0052
+0017dc: 6e20 5400 9f00                         |00b6: invoke-virtual {v15, v9}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0054
+0017e2: 6e20 5200 af00                         |00b9: invoke-virtual {v15, v10}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0052
+0017e8: 6e20 5400 bf00                         |00bc: invoke-virtual {v15, v11}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0054
+0017ee: 6e30 5100 3f04                         |00bf: invoke-virtual {v15, v3, v4}, Ljava/lang/StringBuilder;.append:(D)Ljava/lang/StringBuilder; // method@0051
+0017f4: 6e20 5300 cf00                         |00c2: invoke-virtual {v15, v12}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0053
+0017fa: 6e20 5200 df00                         |00c5: invoke-virtual {v15, v13}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0052
+001800: 6e20 5400 ef00                         |00c8: invoke-virtual {v15, v14}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0054
+001806: 6e20 5200 1f00                         |00cb: invoke-virtual {v15, v1}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0052
+00180c: 6e20 5400 5f00                         |00ce: invoke-virtual {v15, v5}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0054
+001812: 0200 1100                              |00d1: move/from16 v0, v17
+001816: 6e20 5200 0f00                         |00d3: invoke-virtual {v15, v0}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0052
+00181c: 0200 1000                              |00d6: move/from16 v0, v16
+001820: 6e20 5200 0f00                         |00d8: invoke-virtual {v15, v0}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0052
+001826: 6e10 5500 0f00                         |00db: invoke-virtual {v15}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0055
+00182c: 0c00                                   |00de: move-result-object v0
+00182e: 1100                                   |00df: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=99
+        0x000b line=100
+        0x0010 line=101
+        0x0016 line=102
+        0x0038 line=103
+        0x003c line=104
+        0x003f line=105
+        0x0042 line=106
+        0x0049 line=107
+        0x004c line=108
+        0x0050 line=109
+        0x0055 line=111
+        0x005a line=112
+        0x0076 line=113
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 137 (SourceFile)
+
+Class #9            -
+  Class descriptor  : 'Lfx/kotlin/delegation/Logged;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lkotlin/properties/ReadWriteProperty;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/delegation/Logged;)
+      name          : 'log'
+      type          : 'Ljava/lang/StringBuilder;'
+      access        : 0x0012 (PRIVATE FINAL)
+    #1              : (in Lfx/kotlin/delegation/Logged;)
+      name          : 'value'
+      type          : 'Ljava/lang/Object;'
+      access        : 0x0002 (PRIVATE)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/delegation/Logged;)
+      name          : '<init>'
+      type          : '(Ljava/lang/Object;)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 13 16-bit code units
+0019e0:                                        |[0019e0] fx.kotlin.delegation.Logged.<init>:(Ljava/lang/Object;)V
+0019f0: 7010 4d00 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@004d
+0019f6: 5b01 1300                              |0003: iput-object v1, v0, Lfx/kotlin/delegation/Logged;.value:Ljava/lang/Object; // field@0013
+0019fa: 2201 1b00                              |0005: new-instance v1, Ljava/lang/StringBuilder; // type@001b
+0019fe: 7010 4f00 0100                         |0007: invoke-direct {v1}, Ljava/lang/StringBuilder;.<init>:()V // method@004f
+001a04: 5b01 1200                              |000a: iput-object v1, v0, Lfx/kotlin/delegation/Logged;.log:Ljava/lang/StringBuilder; // field@0012
+001a08: 0e00                                   |000c: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=36
+        0x0003 line=37
+        0x0005 line=38
+      locals        :
+        0x0000 - 0x000d reg=0 this Lfx/kotlin/delegation/Logged;
+        0x0000 - 0x000d reg=1 (null) Ljava/lang/Object;
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/delegation/Logged;)
+      name          : 'getLog'
+      type          : '()Ljava/lang/StringBuilder;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0019c8:                                        |[0019c8] fx.kotlin.delegation.Logged.getLog:()Ljava/lang/StringBuilder;
+0019d8: 5400 1200                              |0000: iget-object v0, v0, Lfx/kotlin/delegation/Logged;.log:Ljava/lang/StringBuilder; // field@0012
+0019dc: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=38
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/kotlin/delegation/Logged;
+
+    #1              : (in Lfx/kotlin/delegation/Logged;)
+      name          : 'getValue'
+      type          : '(Ljava/lang/Object;Lkotlin/reflect/KProperty;)Ljava/lang/Object;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 4
+      ins           : 3
+      outs          : 2
+      insns size    : 25 16-bit code units
+001984:                                        |[001984] fx.kotlin.delegation.Logged.getValue:(Ljava/lang/Object;Lkotlin/reflect/KProperty;)Ljava/lang/Object;
+001994: 6e10 4e00 0300                         |0000: invoke-virtual {v3}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@004e
+00199a: 5412 1200                              |0003: iget-object v2, v1, Lfx/kotlin/delegation/Logged;.log:Ljava/lang/StringBuilder; // field@0012
+00199e: 1a00 af00                              |0005: const-string v0, "get:" // string@00af
+0019a2: 6e20 5400 0200                         |0007: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0054
+0019a8: 7210 6b00 0300                         |000a: invoke-interface {v3}, Lkotlin/reflect/KProperty;.getName:()Ljava/lang/String; // method@006b
+0019ae: 0c03                                   |000d: move-result-object v3
+0019b0: 6e20 5400 3200                         |000e: invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0054
+0019b6: 1303 3b00                              |0011: const/16 v3, #int 59 // #3b
+0019ba: 6e20 5000 3200                         |0013: invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@0050
+0019c0: 5411 1300                              |0016: iget-object v1, v1, Lfx/kotlin/delegation/Logged;.value:Ljava/lang/Object; // field@0013
+0019c4: 1101                                   |0018: return-object v1
+      catches       : (none)
+      positions     :
+        0x0003 line=41
+        0x0016 line=42
+      locals        :
+        0x0000 - 0x0019 reg=1 this Lfx/kotlin/delegation/Logged;
+        0x0000 - 0x0019 reg=2 (null) Ljava/lang/Object;
+        0x0000 - 0x0019 reg=3 (null) Lkotlin/reflect/KProperty;
+
+    #2              : (in Lfx/kotlin/delegation/Logged;)
+      name          : 'setValue'
+      type          : '(Ljava/lang/Object;Lkotlin/reflect/KProperty;Ljava/lang/Object;)V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 5
+      ins           : 4
+      outs          : 2
+      insns size    : 25 16-bit code units
+001a0c:                                        |[001a0c] fx.kotlin.delegation.Logged.setValue:(Ljava/lang/Object;Lkotlin/reflect/KProperty;Ljava/lang/Object;)V
+001a1c: 6e10 4e00 0300                         |0000: invoke-virtual {v3}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@004e
+001a22: 5412 1200                              |0003: iget-object v2, v1, Lfx/kotlin/delegation/Logged;.log:Ljava/lang/StringBuilder; // field@0012
+001a26: 1a00 0501                              |0005: const-string v0, "set:" // string@0105
+001a2a: 6e20 5400 0200                         |0007: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0054
+001a30: 7210 6b00 0300                         |000a: invoke-interface {v3}, Lkotlin/reflect/KProperty;.getName:()Ljava/lang/String; // method@006b
+001a36: 0c03                                   |000d: move-result-object v3
+001a38: 6e20 5400 3200                         |000e: invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0054
+001a3e: 1303 3b00                              |0011: const/16 v3, #int 59 // #3b
+001a42: 6e20 5000 3200                         |0013: invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@0050
+001a48: 5b14 1300                              |0016: iput-object v4, v1, Lfx/kotlin/delegation/Logged;.value:Ljava/lang/Object; // field@0013
+001a4c: 0e00                                   |0018: return-void
+      catches       : (none)
+      positions     :
+        0x0003 line=46
+        0x0016 line=47
+      locals        :
+        0x0000 - 0x0019 reg=1 this Lfx/kotlin/delegation/Logged;
+        0x0000 - 0x0019 reg=2 (null) Ljava/lang/Object;
+        0x0000 - 0x0019 reg=3 (null) Lkotlin/reflect/KProperty;
+        0x0000 - 0x0019 reg=4 (null) Ljava/lang/Object;
+
+  source_file_idx   : 137 (SourceFile)
+
+Class #10            -
+  Class descriptor  : 'Lfx/kotlin/delegation/MapStore;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lfx/kotlin/delegation/Store;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/delegation/MapStore;)
+      name          : 'map'
+      type          : 'Ljava/util/HashMap;'
+      access        : 0x0012 (PRIVATE FINAL)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/delegation/MapStore;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 11 16-bit code units
+001a98:                                        |[001a98] fx.kotlin.delegation.MapStore.<init>:()V
+001aa8: 7010 4d00 0100                         |0000: invoke-direct {v1}, Ljava/lang/Object;.<init>:()V // method@004d
+001aae: 2200 1d00                              |0003: new-instance v0, Ljava/util/HashMap; // type@001d
+001ab2: 7010 5600 0000                         |0005: invoke-direct {v0}, Ljava/util/HashMap;.<init>:()V // method@0056
+001ab8: 5b10 1400                              |0008: iput-object v0, v1, Lfx/kotlin/delegation/MapStore;.map:Ljava/util/HashMap; // field@0014
+001abc: 0e00                                   |000a: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=15
+        0x0003 line=16
+      locals        :
+        0x0000 - 0x000b reg=1 this Lfx/kotlin/delegation/MapStore;
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/delegation/MapStore;)
+      name          : 'get'
+      type          : '(Ljava/lang/String;)Ljava/lang/Integer;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 12 16-bit code units
+001a70:                                        |[001a70] fx.kotlin.delegation.MapStore.get:(Ljava/lang/String;)Ljava/lang/Integer;
+001a80: 6e10 4e00 0100                         |0000: invoke-virtual {v1}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@004e
+001a86: 5400 1400                              |0003: iget-object v0, v0, Lfx/kotlin/delegation/MapStore;.map:Ljava/util/HashMap; // field@0014
+001a8a: 6e20 5700 1000                         |0005: invoke-virtual {v0, v1}, Ljava/util/HashMap;.get:(Ljava/lang/Object;)Ljava/lang/Object; // method@0057
+001a90: 0c00                                   |0008: move-result-object v0
+001a92: 1f00 1700                              |0009: check-cast v0, Ljava/lang/Integer; // type@0017
+001a96: 1100                                   |000b: return-object v0
+      catches       : (none)
+      positions     :
+        0x0003 line=20
+      locals        :
+        0x0000 - 0x000c reg=0 this Lfx/kotlin/delegation/MapStore;
+        0x0000 - 0x000c reg=1 (null) Ljava/lang/String;
+
+    #1              : (in Lfx/kotlin/delegation/MapStore;)
+      name          : 'getSize'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 7 16-bit code units
+001a50:                                        |[001a50] fx.kotlin.delegation.MapStore.getSize:()I
+001a60: 5400 1400                              |0000: iget-object v0, v0, Lfx/kotlin/delegation/MapStore;.map:Ljava/util/HashMap; // field@0014
+001a64: 6e10 5800 0000                         |0002: invoke-virtual {v0}, Ljava/util/HashMap;.size:()I // method@0058
+001a6a: 0a00                                   |0005: move-result v0
+001a6c: 0f00                                   |0006: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=21
+      locals        :
+        0x0000 - 0x0007 reg=0 this Lfx/kotlin/delegation/MapStore;
+
+    #2              : (in Lfx/kotlin/delegation/MapStore;)
+      name          : 'put'
+      type          : '(Ljava/lang/String;I)V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 3
+      insns size    : 13 16-bit code units
+001ac0:                                        |[001ac0] fx.kotlin.delegation.MapStore.put:(Ljava/lang/String;I)V
+001ad0: 6e10 4e00 0100                         |0000: invoke-virtual {v1}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@004e
+001ad6: 5400 1400                              |0003: iget-object v0, v0, Lfx/kotlin/delegation/MapStore;.map:Ljava/util/HashMap; // field@0014
+001ada: 7110 4a00 0200                         |0005: invoke-static {v2}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@004a
+001ae0: 0c02                                   |0008: move-result-object v2
+001ae2: 7230 5a00 1002                         |0009: invoke-interface {v0, v1, v2}, Ljava/util/Map;.put:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object; // method@005a
+001ae8: 0e00                                   |000c: return-void
+      catches       : (none)
+      positions     :
+        0x0003 line=18
+      locals        :
+        0x0000 - 0x000d reg=0 this Lfx/kotlin/delegation/MapStore;
+        0x0000 - 0x000d reg=1 (null) Ljava/lang/String;
+        0x0000 - 0x000d reg=2 (null) I
+
+  source_file_idx   : 137 (SourceFile)
+
+Class #11            -
+  Class descriptor  : 'Lfx/kotlin/delegation/Renamed;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/delegation/Renamed;)
+      name          : 'newName'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0002 (PRIVATE)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/delegation/Renamed;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 8 16-bit code units
+001b48:                                        |[001b48] fx.kotlin.delegation.Renamed.<init>:()V
+001b58: 7010 4d00 0100                         |0000: invoke-direct {v1}, Ljava/lang/Object;.<init>:()V // method@004d
+001b5e: 1a00 f300                              |0003: const-string v0, "new" // string@00f3
+001b62: 5b10 1500                              |0005: iput-object v0, v1, Lfx/kotlin/delegation/Renamed;.newName:Ljava/lang/String; // field@0015
+001b66: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=80
+        0x0003 line=81
+      locals        :
+        0x0000 - 0x0008 reg=1 this Lfx/kotlin/delegation/Renamed;
+
+    #1              : (in Lfx/kotlin/delegation/Renamed;)
+      name          : 'getOldName$annotations'
+      type          : '()V'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 0
+      ins           : 0
+      outs          : 0
+      insns size    : 1 16-bit code units
+001b68:                                        |[001b68] fx.kotlin.delegation.Renamed.getOldName$annotations:()V
+001b78: 0e00                                   |0000: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/kotlin/delegation/Renamed;)
+      name          : 'getOldName$delegate'
+      type          : '(Lfx/kotlin/delegation/Renamed;)Ljava/lang/Object;'
+      access        : 0x000a (PRIVATE STATIC)
+      code          -
+      registers     : 7
+      ins           : 1
+      outs          : 6
+      insns size    : 14 16-bit code units
+001aec:                                        |[001aec] fx.kotlin.delegation.Renamed.getOldName$delegate:(Lfx/kotlin/delegation/Renamed;)Ljava/lang/Object;
+001afc: 2200 2a00                              |0000: new-instance v0, Lkotlin/jvm/internal/MutablePropertyReference0Impl; // type@002a
+001b00: 1a04 c000                              |0002: const-string v4, "getNewName()Ljava/lang/String;" // string@00c0
+001b04: 1205                                   |0004: const/4 v5, #int 0 // #0
+001b06: 1c02 1200                              |0005: const-class v2, Lfx/kotlin/delegation/Renamed; // type@0012
+001b0a: 1a03 f400                              |0007: const-string v3, "newName" // string@00f4
+001b0e: 0761                                   |0009: move-object v1, v6
+001b10: 7606 6300 0000                         |000a: invoke-direct/range {v0, v1, v2, v3, v4, v5}, Lkotlin/jvm/internal/MutablePropertyReference0Impl;.<init>:(Ljava/lang/Object;Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;I)V // method@0063
+001b16: 1100                                   |000d: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=84
+      locals        :
+        0x0000 - 0x000e reg=6 (null) Lfx/kotlin/delegation/Renamed;
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/delegation/Renamed;)
+      name          : 'getNewName'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+001b18:                                        |[001b18] fx.kotlin.delegation.Renamed.getNewName:()Ljava/lang/String;
+001b28: 5400 1500                              |0000: iget-object v0, v0, Lfx/kotlin/delegation/Renamed;.newName:Ljava/lang/String; // field@0015
+001b2c: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=81
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/kotlin/delegation/Renamed;
+
+    #1              : (in Lfx/kotlin/delegation/Renamed;)
+      name          : 'getOldName'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+001b30:                                        |[001b30] fx.kotlin.delegation.Renamed.getOldName:()Ljava/lang/String;
+001b40: 5400 1500                              |0000: iget-object v0, v0, Lfx/kotlin/delegation/Renamed;.newName:Ljava/lang/String; // field@0015
+001b44: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=84
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/kotlin/delegation/Renamed;
+
+    #2              : (in Lfx/kotlin/delegation/Renamed;)
+      name          : 'setNewName'
+      type          : '(Ljava/lang/String;)V'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+001b7c:                                        |[001b7c] fx.kotlin.delegation.Renamed.setNewName:(Ljava/lang/String;)V
+001b8c: 6e10 4e00 0100                         |0000: invoke-virtual {v1}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@004e
+001b92: 5b01 1500                              |0003: iput-object v1, v0, Lfx/kotlin/delegation/Renamed;.newName:Ljava/lang/String; // field@0015
+001b96: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0003 line=81
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lfx/kotlin/delegation/Renamed;
+        0x0000 - 0x0006 reg=1 (null) Ljava/lang/String;
+
+    #3              : (in Lfx/kotlin/delegation/Renamed;)
+      name          : 'setOldName'
+      type          : '(Ljava/lang/String;)V'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+001b98:                                        |[001b98] fx.kotlin.delegation.Renamed.setOldName:(Ljava/lang/String;)V
+001ba8: 6e10 4e00 0100                         |0000: invoke-virtual {v1}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@004e
+001bae: 5b01 1500                              |0003: iput-object v1, v0, Lfx/kotlin/delegation/Renamed;.newName:Ljava/lang/String; // field@0015
+001bb2: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0003 line=84
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lfx/kotlin/delegation/Renamed;
+        0x0000 - 0x0006 reg=1 (null) Ljava/lang/String;
+
+  source_file_idx   : 137 (SourceFile)
+

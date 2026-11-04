@@ -1,0 +1,2 @@
+# Leave invokedynamic as invoke-custom instead of desugaring lambdas into classes.
+--no-desugaring

@@ -8,6 +8,12 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+# The commands are library functions over a `Write` sink; the binary is a
+# thin argument parser around them, so the integration tests call the same
+# code the user runs.
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "dexrs"
 path = "src/main.rs"
@@ -16,6 +22,9 @@ path = "src/main.rs"
 dexrs-format = { workspace = true }
 dexrs-insn = { workspace = true }
 dexrs-container = { workspace = true }
+
+[dev-dependencies]
+dexrs-testkit = { workspace = true }
 
 [lints]
 workspace = true

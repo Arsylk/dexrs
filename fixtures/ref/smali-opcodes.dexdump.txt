@@ -1,0 +1,1032 @@
+Processing 'fixtures/dex/smali-opcodes.dex'...
+Opened 'fixtures/dex/smali-opcodes.dex', DEX version '039'
+DEX file header:
+magic               : 'dex\n039\0'
+checksum            : 83a4a63f
+signature           : e7c7...d7c4
+file_size           : 5040
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 106
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 30
+type_ids_off        : 536 (0x000218)
+proto_ids_size      : 22
+proto_ids_off       : 656 (0x000290)
+field_ids_size      : 14
+field_ids_off       : 920 (0x000398)
+method_ids_size     : 43
+method_ids_off      : 1032 (0x000408)
+class_defs_size     : 4
+class_defs_off      : 1376 (0x000560)
+data_size           : 3432
+data_off            : 1608 (0x000648)
+
+Class #0            -
+  Class descriptor  : 'Lfx/smali/opcodes/Base;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/smali/opcodes/Base;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000b20:                                        |[000b20] fx.smali.opcodes.Base.<init>:()V
+000b30: 7010 2600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0026
+000b36: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/smali/opcodes/Base;)
+      name          : 'many'
+      type          : '(IIIIII)I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 8
+      ins           : 7
+      outs          : 0
+      insns size    : 11 16-bit code units
+000b38:                                        |[000b38] fx.smali.opcodes.Base.many:(IIIIII)I
+000b48: 9000 0203                              |0000: add-int v0, v2, v3
+000b4c: 9000 0004                              |0002: add-int v0, v0, v4
+000b50: 9000 0005                              |0004: add-int v0, v0, v5
+000b54: 9000 0006                              |0006: add-int v0, v0, v6
+000b58: 9000 0007                              |0008: add-int v0, v0, v7
+000b5c: 0f00                                   |000a: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/smali/opcodes/Base;)
+      name          : 'virt'
+      type          : '(I)I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 0
+      insns size    : 1 16-bit code units
+000b60:                                        |[000b60] fx.smali.opcodes.Base.virt:(I)I
+000b70: 0f01                                   |0000: return v1
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 2 (Base.smali)
+
+Class #1            -
+  Class descriptor  : 'Lfx/smali/opcodes/Bootstrap;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/smali/opcodes/Bootstrap;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000b74:                                        |[000b74] fx.smali.opcodes.Bootstrap.<init>:()V
+000b84: 7010 2600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0026
+000b8a: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/smali/opcodes/Bootstrap;)
+      name          : 'bsm'
+      type          : '(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;IJFDLjava/lang/String;Ljava/lang/Class;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;)Ljava/lang/invoke/CallSite;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 14
+      ins           : 13
+      outs          : 0
+      insns size    : 2 16-bit code units
+000b8c:                                        |[000b8c] fx.smali.opcodes.Bootstrap.bsm:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;IJFDLjava/lang/String;Ljava/lang/Class;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;)Ljava/lang/invoke/CallSite;
+000b9c: 1200                                   |0000: const/4 v0, #int 0 // #0
+000b9e: 1100                                   |0001: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/smali/opcodes/Bootstrap;)
+      name          : 'simple'
+      type          : '(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 3
+      outs          : 0
+      insns size    : 2 16-bit code units
+000ba0:                                        |[000ba0] fx.smali.opcodes.Bootstrap.simple:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+000bb0: 1200                                   |0000: const/4 v0, #int 0 // #0
+000bb2: 1100                                   |0001: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 3 (Bootstrap.smali)
+
+Class #2            -
+  Class descriptor  : 'Lfx/smali/opcodes/Iface;'
+  Access flags      : 0x0601 (PUBLIC INTERFACE ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lfx/smali/opcodes/Iface;)
+      name          : 'call'
+      type          : '(I)I'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #1              : (in Lfx/smali/opcodes/Iface;)
+      name          : 'imany'
+      type          : '(IIIIII)I'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+  source_file_idx   : 15 (Iface.smali)
+
+Class #3            -
+  Class descriptor  : 'Lfx/smali/opcodes/Opcodes;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Lfx/smali/opcodes/Base;'
+  Interfaces        -
+    #0              : 'Lfx/smali/opcodes/Iface;'
+  Static fields     -
+    #0              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'sb'
+      type          : 'B'
+      access        : 0x0009 (PUBLIC STATIC)
+    #1              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'sc'
+      type          : 'C'
+      access        : 0x0009 (PUBLIC STATIC)
+    #2              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'si'
+      type          : 'I'
+      access        : 0x0009 (PUBLIC STATIC)
+    #3              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'sj'
+      type          : 'J'
+      access        : 0x0009 (PUBLIC STATIC)
+    #4              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'so'
+      type          : 'Ljava/lang/Object;'
+      access        : 0x0009 (PUBLIC STATIC)
+    #5              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'ss'
+      type          : 'S'
+      access        : 0x0009 (PUBLIC STATIC)
+    #6              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'sz'
+      type          : 'Z'
+      access        : 0x0009 (PUBLIC STATIC)
+  Instance fields   -
+    #0              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'fb'
+      type          : 'B'
+      access        : 0x0001 (PUBLIC)
+    #1              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'fc'
+      type          : 'C'
+      access        : 0x0001 (PUBLIC)
+    #2              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'fi'
+      type          : 'I'
+      access        : 0x0001 (PUBLIC)
+    #3              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'fj'
+      type          : 'J'
+      access        : 0x0001 (PUBLIC)
+    #4              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'fo'
+      type          : 'Ljava/lang/Object;'
+      access        : 0x0001 (PUBLIC)
+    #5              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'fs'
+      type          : 'S'
+      access        : 0x0001 (PUBLIC)
+    #6              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'fz'
+      type          : 'Z'
+      access        : 0x0001 (PUBLIC)
+  Direct methods    -
+    #0              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000bb4:                                        |[000bb4] fx.smali.opcodes.Opcodes.<init>:()V
+000bc4: 7010 0000 0000                         |0000: invoke-direct {v0}, Lfx/smali/opcodes/Base;.<init>:()V // method@0000
+000bca: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'arrays'
+      type          : '([I[J[Ljava/lang/Object;[Z[B[C[S)V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 10
+      ins           : 7
+      outs          : 0
+      insns size    : 30 16-bit code units
+000bcc:                                        |[000bcc] fx.smali.opcodes.Opcodes.arrays:([I[J[Ljava/lang/Object;[Z[B[C[S)V
+000bdc: 1202                                   |0000: const/4 v2, #int 0 // #0
+000bde: 4400 0302                              |0001: aget v0, v3, v2
+000be2: 4b00 0302                              |0003: aput v0, v3, v2
+000be6: 4500 0402                              |0005: aget-wide v0, v4, v2
+000bea: 4c00 0402                              |0007: aput-wide v0, v4, v2
+000bee: 4600 0502                              |0009: aget-object v0, v5, v2
+000bf2: 4d00 0502                              |000b: aput-object v0, v5, v2
+000bf6: 4700 0602                              |000d: aget-boolean v0, v6, v2
+000bfa: 4e00 0602                              |000f: aput-boolean v0, v6, v2
+000bfe: 4800 0702                              |0011: aget-byte v0, v7, v2
+000c02: 4f00 0702                              |0013: aput-byte v0, v7, v2
+000c06: 4900 0802                              |0015: aget-char v0, v8, v2
+000c0a: 5000 0802                              |0017: aput-char v0, v8, v2
+000c0e: 4a00 0902                              |0019: aget-short v0, v9, v2
+000c12: 5100 0902                              |001b: aput-short v0, v9, v2
+000c16: 0e00                                   |001d: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'binary'
+      type          : '(IIJJFFDD)V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 16
+      ins           : 12
+      outs          : 0
+      insns size    : 65 16-bit code units
+000c18:                                        |[000c18] fx.smali.opcodes.Opcodes.binary:(IIJJFFDD)V
+000c28: 9000 0405                              |0000: add-int v0, v4, v5
+000c2c: 9100 0405                              |0002: sub-int v0, v4, v5
+000c30: 9200 0405                              |0004: mul-int v0, v4, v5
+000c34: 9300 0405                              |0006: div-int v0, v4, v5
+000c38: 9400 0405                              |0008: rem-int v0, v4, v5
+000c3c: 9500 0405                              |000a: and-int v0, v4, v5
+000c40: 9600 0405                              |000c: or-int v0, v4, v5
+000c44: 9700 0405                              |000e: xor-int v0, v4, v5
+000c48: 9800 0405                              |0010: shl-int v0, v4, v5
+000c4c: 9900 0405                              |0012: shr-int v0, v4, v5
+000c50: 9a00 0405                              |0014: ushr-int v0, v4, v5
+000c54: 9b00 0607                              |0016: add-long v0, v6, v7
+000c58: 9c00 0607                              |0018: sub-long v0, v6, v7
+000c5c: 9d00 0607                              |001a: mul-long v0, v6, v7
+000c60: 9e00 0607                              |001c: div-long v0, v6, v7
+000c64: 9f00 0607                              |001e: rem-long v0, v6, v7
+000c68: a000 0607                              |0020: and-long v0, v6, v7
+000c6c: a100 0607                              |0022: or-long v0, v6, v7
+000c70: a200 0607                              |0024: xor-long v0, v6, v7
+000c74: a300 0604                              |0026: shl-long v0, v6, v4
+000c78: a400 0604                              |0028: shr-long v0, v6, v4
+000c7c: a500 0604                              |002a: ushr-long v0, v6, v4
+000c80: a600 0809                              |002c: add-float v0, v8, v9
+000c84: a700 0809                              |002e: sub-float v0, v8, v9
+000c88: a800 0809                              |0030: mul-float v0, v8, v9
+000c8c: a900 0809                              |0032: div-float v0, v8, v9
+000c90: aa00 0809                              |0034: rem-float v0, v8, v9
+000c94: ab00 0a0b                              |0036: add-double v0, v10, v11
+000c98: ac00 0a0b                              |0038: sub-double v0, v10, v11
+000c9c: ad00 0a0b                              |003a: mul-double v0, v10, v11
+000ca0: ae00 0a0b                              |003c: div-double v0, v10, v11
+000ca4: af00 0a0b                              |003e: rem-double v0, v10, v11
+000ca8: 0e00                                   |0040: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #3              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'binary2addr'
+      type          : '(IIJJFFDD)V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 16
+      ins           : 12
+      outs          : 0
+      insns size    : 33 16-bit code units
+000cac:                                        |[000cac] fx.smali.opcodes.Opcodes.binary2addr:(IIJJFFDD)V
+000cbc: b054                                   |0000: add-int/2addr v4, v5
+000cbe: b154                                   |0001: sub-int/2addr v4, v5
+000cc0: b254                                   |0002: mul-int/2addr v4, v5
+000cc2: b354                                   |0003: div-int/2addr v4, v5
+000cc4: b454                                   |0004: rem-int/2addr v4, v5
+000cc6: b554                                   |0005: and-int/2addr v4, v5
+000cc8: b654                                   |0006: or-int/2addr v4, v5
+000cca: b754                                   |0007: xor-int/2addr v4, v5
+000ccc: b854                                   |0008: shl-int/2addr v4, v5
+000cce: b954                                   |0009: shr-int/2addr v4, v5
+000cd0: ba54                                   |000a: ushr-int/2addr v4, v5
+000cd2: bb76                                   |000b: add-long/2addr v6, v7
+000cd4: bc76                                   |000c: sub-long/2addr v6, v7
+000cd6: bd76                                   |000d: mul-long/2addr v6, v7
+000cd8: be76                                   |000e: div-long/2addr v6, v7
+000cda: bf76                                   |000f: rem-long/2addr v6, v7
+000cdc: c076                                   |0010: and-long/2addr v6, v7
+000cde: c176                                   |0011: or-long/2addr v6, v7
+000ce0: c276                                   |0012: xor-long/2addr v6, v7
+000ce2: c346                                   |0013: shl-long/2addr v6, v4
+000ce4: c446                                   |0014: shr-long/2addr v6, v4
+000ce6: c546                                   |0015: ushr-long/2addr v6, v4
+000ce8: c698                                   |0016: add-float/2addr v8, v9
+000cea: c798                                   |0017: sub-float/2addr v8, v9
+000cec: c898                                   |0018: mul-float/2addr v8, v9
+000cee: c998                                   |0019: div-float/2addr v8, v9
+000cf0: ca98                                   |001a: rem-float/2addr v8, v9
+000cf2: cbba                                   |001b: add-double/2addr v10, v11
+000cf4: ccba                                   |001c: sub-double/2addr v10, v11
+000cf6: cdba                                   |001d: mul-double/2addr v10, v11
+000cf8: ceba                                   |001e: div-double/2addr v10, v11
+000cfa: cfba                                   |001f: rem-double/2addr v10, v11
+000cfc: 0e00                                   |0020: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #4              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'branches'
+      type          : '(II)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 0
+      insns size    : 56 16-bit code units
+000d00:                                        |[000d00] fx.smali.opcodes.Opcodes.branches:(II)I
+000d10: 2801                                   |0000: goto 0001 // +0001
+000d12: 2900 0200                              |0001: goto/16 0003 // +0002
+000d16: 2a00 0300 0000                         |0003: goto/32 #00000003
+000d1c: 2b01 2000 0000                         |0006: packed-switch v1, 00000026 // +00000020
+000d22: 2c02 2500 0000                         |0009: sparse-switch v2, 0000002e // +00000025
+000d28: 3221 1800                              |000c: if-eq v1, v2, 0024 // +0018
+000d2c: 3321 1600                              |000e: if-ne v1, v2, 0024 // +0016
+000d30: 3421 1400                              |0010: if-lt v1, v2, 0024 // +0014
+000d34: 3521 1200                              |0012: if-ge v1, v2, 0024 // +0012
+000d38: 3621 1000                              |0014: if-gt v1, v2, 0024 // +0010
+000d3c: 3721 0e00                              |0016: if-le v1, v2, 0024 // +000e
+000d40: 3801 0c00                              |0018: if-eqz v1, 0024 // +000c
+000d44: 3901 0a00                              |001a: if-nez v1, 0024 // +000a
+000d48: 3a01 0800                              |001c: if-ltz v1, 0024 // +0008
+000d4c: 3b01 0600                              |001e: if-gez v1, 0024 // +0006
+000d50: 3c01 0400                              |0020: if-gtz v1, 0024 // +0004
+000d54: 3d01 0200                              |0022: if-lez v1, 0024 // +0002
+000d58: 1210                                   |0024: const/4 v0, #int 1 // #1
+000d5a: 0f00                                   |0025: return v0
+000d5c: 0001 0200 0000 0000 1e00 0000 fbff ... |0026: packed-switch-data (8 units)
+000d6c: 0002 0200 0100 0000 0001 0000 1b00 ... |002e: sparse-switch-data (10 units)
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #5              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'compares'
+      type          : '(FFDDJJ)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 14
+      ins           : 10
+      outs          : 0
+      insns size    : 17 16-bit code units
+000d80:                                        |[000d80] fx.smali.opcodes.Opcodes.compares:(FFDDJJ)I
+000d90: 2d00 0405                              |0000: cmpl-float v0, v4, v5
+000d94: 2e01 0405                              |0002: cmpg-float v1, v4, v5
+000d98: 2f02 0607                              |0004: cmpl-double v2, v6, v7
+000d9c: 3003 0607                              |0006: cmpg-double v3, v6, v7
+000da0: 3100 0809                              |0008: cmp-long v0, v8, v9
+000da4: 9000 0001                              |000a: add-int v0, v0, v1
+000da8: 9000 0002                              |000c: add-int v0, v0, v2
+000dac: 9000 0003                              |000e: add-int v0, v0, v3
+000db0: 0f00                                   |0010: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #6              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'consts'
+      type          : '()V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 18
+      ins           : 0
+      outs          : 0
+      insns size    : 32 16-bit code units
+000db4:                                        |[000db4] fx.smali.opcodes.Opcodes.consts:()V
+000dc4: 1280                                   |0000: const/4 v0, #int -8 // #f8
+000dc6: 1301 ff7f                              |0001: const/16 v1, #int 32767 // #7fff
+000dca: 1402 7856 3412                         |0003: const v2, #float 5.69046e-28 // #12345678
+000dd0: 1503 ff7f                              |0006: const/high16 v3, #int 2147418112 // #7fff
+000dd4: 1604 0080                              |0008: const-wide/16 v4, #int -32768 // #8000
+000dd8: 1706 ffff ff7f                         |000a: const-wide/32 v6, #float nan // #7fffffff
+000dde: 1808 efcd ab89 6745 2301               |000d: const-wide v8, #double 3.5127e-303 // #0123456789abcdef
+000de8: 190a f07f                              |0012: const-wide/high16 v10, #long 9218868437227405312 // #7ff0
+000dec: 1a0c 5500                              |0014: const-string v12, "plain" // string@0055
+000df0: 1b0d 4d00 0000                         |0016: const-string/jumbo v13, "jumbo" // string@0000004d
+000df6: 1c0e 0e00                              |0019: const-class v14, Ljava/lang/String; // type@000e
+000dfa: fe0f 0600                              |001b: const-method-handle v15, method_handle@0006
+000dfe: ff10 1200                              |001d: const-method-type v16, (ILjava/lang/String;)V // proto@0012
+000e02: 0e00                                   |001f: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #7              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'custom'
+      type          : '(II)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 2
+      outs          : 2
+      insns size    : 11 16-bit code units
+000e04:                                        |[000e04] fx.smali.opcodes.Opcodes.custom:(II)I
+000e14: fc20 0000 3200                         |0000: invoke-custom {v2, v3}, call_site@0000
+000e1a: 0a00                                   |0003: move-result v0
+000e1c: fd02 0100 0200                         |0004: invoke-custom/range {v2, v3}, call_site@0001
+000e22: 0a01                                   |0007: move-result v1
+000e24: 9000 0001                              |0008: add-int v0, v0, v1
+000e28: 0f00                                   |000a: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #8              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'handles'
+      type          : '()V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 19 16-bit code units
+000e2c:                                        |[000e2c] fx.smali.opcodes.Opcodes.handles:()V
+000e3c: fe00 0000                              |0000: const-method-handle v0, method_handle@0000
+000e40: fe00 0100                              |0002: const-method-handle v0, method_handle@0001
+000e44: fe00 0200                              |0004: const-method-handle v0, method_handle@0002
+000e48: fe00 0300                              |0006: const-method-handle v0, method_handle@0003
+000e4c: fe00 0700                              |0008: const-method-handle v0, method_handle@0007
+000e50: fe00 0800                              |000a: const-method-handle v0, method_handle@0008
+000e54: fe00 0900                              |000c: const-method-handle v0, method_handle@0009
+000e58: fe00 0a00                              |000e: const-method-handle v0, method_handle@000a
+000e5c: fe00 0b00                              |0010: const-method-handle v0, method_handle@000b
+000e60: 0e00                                   |0012: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #9              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'lit16'
+      type          : '(I)V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 17 16-bit code units
+000e64:                                        |[000e64] fx.smali.opcodes.Opcodes.lit16:(I)V
+000e74: d010 3412                              |0000: add-int/lit16 v0, v1, #int 4660 // #1234
+000e78: d110 cced                              |0002: rsub-int v0, v1, #int -4660 // #edcc
+000e7c: d210 ff7f                              |0004: mul-int/lit16 v0, v1, #int 32767 // #7fff
+000e80: d310 0080                              |0006: div-int/lit16 v0, v1, #int -32768 // #8000
+000e84: d410 0001                              |0008: rem-int/lit16 v0, v1, #int 256 // #0100
+000e88: d510 f00f                              |000a: and-int/lit16 v0, v1, #int 4080 // #0ff0
+000e8c: d610 0010                              |000c: or-int/lit16 v0, v1, #int 4096 // #1000
+000e90: d710 5555                              |000e: xor-int/lit16 v0, v1, #int 21845 // #5555
+000e94: 0e00                                   |0010: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #10              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'lit8'
+      type          : '(I)V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 23 16-bit code units
+000e98:                                        |[000e98] fx.smali.opcodes.Opcodes.lit8:(I)V
+000ea8: d800 0112                              |0000: add-int/lit8 v0, v1, #int 18 // #12
+000eac: d900 01ee                              |0002: rsub-int/lit8 v0, v1, #int -18 // #ee
+000eb0: da00 017f                              |0004: mul-int/lit8 v0, v1, #int 127 // #7f
+000eb4: db00 0180                              |0006: div-int/lit8 v0, v1, #int -128 // #80
+000eb8: dc00 0110                              |0008: rem-int/lit8 v0, v1, #int 16 // #10
+000ebc: dd00 010f                              |000a: and-int/lit8 v0, v1, #int 15 // #0f
+000ec0: de00 0140                              |000c: or-int/lit8 v0, v1, #int 64 // #40
+000ec4: df00 0155                              |000e: xor-int/lit8 v0, v1, #int 85 // #55
+000ec8: e000 0103                              |0010: shl-int/lit8 v0, v1, #int 3 // #03
+000ecc: e100 011f                              |0012: shr-int/lit8 v0, v1, #int 31 // #1f
+000ed0: e200 0101                              |0014: ushr-int/lit8 v0, v1, #int 1 // #01
+000ed4: 0e00                                   |0016: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #11              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'monitors'
+      type          : '(Ljava/lang/Object;)V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+000ed8:                                        |[000ed8] fx.smali.opcodes.Opcodes.monitors:(Ljava/lang/Object;)V
+000ee8: 1d00                                   |0000: monitor-enter v0
+000eea: 1e00                                   |0001: monitor-exit v0
+000eec: 0e00                                   |0002: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #12              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'moves'
+      type          : '()V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 300
+      ins           : 0
+      outs          : 0
+      insns size    : 25 16-bit code units
+000ef0:                                        |[000ef0] fx.smali.opcodes.Opcodes.moves:()V
+000f00: 0000                                   |0000: nop // spacer
+000f02: 1210                                   |0001: const/4 v0, #int 1 // #1
+000f04: 0101                                   |0002: move v1, v0
+000f06: 0300 0001 0100                         |0003: move/16 v256, v1
+000f0c: 0202 0001                              |0006: move/from16 v2, v256
+000f10: 1604 0200                              |0008: const-wide/16 v4, #int 2 // #2
+000f14: 0446                                   |000a: move-wide v6, v4
+000f16: 0600 0001 0600                         |000b: move-wide/16 v256, v6
+000f1c: 0508 0001                              |000e: move-wide/from16 v8, v256
+000f20: 1a0a 5d00                              |0010: const-string v10, "s" // string@005d
+000f24: 07ab                                   |0012: move-object v11, v10
+000f26: 0900 0201 0b00                         |0013: move-object/16 v258, v11
+000f2c: 080c 0201                              |0016: move-object/from16 v12, v258
+000f30: 0e00                                   |0018: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #13              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'objects'
+      type          : '(Ljava/lang/Object;)[I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 9
+      ins           : 1
+      outs          : 1
+      insns size    : 48 16-bit code units
+000f34:                                        |[000f34] fx.smali.opcodes.Opcodes.objects:(Ljava/lang/Object;)[I
+000f44: 1f08 0e00                              |0000: check-cast v8, Ljava/lang/String; // type@000e
+000f48: 2080 0a00                              |0002: instance-of v0, v8, Ljava/lang/CharSequence; // type@000a
+000f4c: 2201 0f00                              |0004: new-instance v1, Ljava/lang/StringBuilder; // type@000f
+000f50: 7010 2800 0100                         |0006: invoke-direct {v1}, Ljava/lang/StringBuilder;.<init>:()V // method@0028
+000f56: 1232                                   |0009: const/4 v2, #int 3 // #3
+000f58: 2327 1900                              |000a: new-array v7, v2, [I // type@0019
+000f5c: 2173                                   |000c: array-length v3, v7
+000f5e: 2430 1900 2003                         |000d: filled-new-array {v0, v2, v3}, [I // type@0019
+000f64: 0c07                                   |0010: move-result-object v7
+000f66: 1211                                   |0011: const/4 v1, #int 1 // #1
+000f68: 1244                                   |0012: const/4 v4, #int 4 // #4
+000f6a: 1255                                   |0013: const/4 v5, #int 5 // #5
+000f6c: 1266                                   |0014: const/4 v6, #int 6 // #6
+000f6e: 2507 1900 0000                         |0015: filled-new-array/range {v0, v1, v2, v3, v4, v5, v6}, [I // type@0019
+000f74: 0c07                                   |0018: move-result-object v7
+000f76: 2607 0500 0000                         |0019: fill-array-data v7, 0000001e // +00000005
+000f7c: 1107                                   |001c: return-object v7
+000f7e: 0000                                   |001d: nop // spacer
+000f80: 0003 0400 0700 0000 0100 0000 0200 ... |001e: array-data (18 units)
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #14              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'pmany'
+      type          : '(IIIIII)I'
+      access        : 0x0002 (PRIVATE)
+      code          -
+      registers     : 8
+      ins           : 7
+      outs          : 0
+      insns size    : 3 16-bit code units
+000fa4:                                        |[000fa4] fx.smali.opcodes.Opcodes.pmany:(IIIIII)I
+000fb4: 9100 0207                              |0000: sub-int v0, v2, v7
+000fb8: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #15              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'polymorphic'
+      type          : '(Ljava/lang/invoke/MethodHandle;Ljava/lang/String;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 6
+      ins           : 2
+      outs          : 3
+      insns size    : 16 16-bit code units
+000fbc:                                        |[000fbc] fx.smali.opcodes.Opcodes.polymorphic:(Ljava/lang/invoke/MethodHandle;Ljava/lang/String;)I
+000fcc: fa20 2900 5400 0600                    |0000: invoke-polymorphic {v4, v5}, Ljava/lang/invoke/MethodHandle;.invoke:([Ljava/lang/Object;)Ljava/lang/Object;, (Ljava/lang/String;)I // method@0029, proto@0006
+000fd4: 0a00                                   |0004: move-result v0
+000fd6: 0741                                   |0005: move-object v1, v4
+000fd8: 0752                                   |0006: move-object v2, v5
+000fda: 1213                                   |0007: const/4 v3, #int 1 // #1
+000fdc: fb03 2a00 0100 0700                    |0008: invoke-polymorphic/range {v1, v2, v3}, Ljava/lang/invoke/MethodHandle;.invokeExact:([Ljava/lang/Object;)Ljava/lang/Object;, (Ljava/lang/String;I)I // method@002a, proto@0007
+000fe4: 0a01                                   |000c: move-result v1
+000fe6: 9000 0001                              |000d: add-int v0, v0, v1
+000fea: 0f00                                   |000f: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #16              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'priv'
+      type          : '(I)I'
+      access        : 0x0002 (PRIVATE)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 0
+      insns size    : 1 16-bit code units
+000fec:                                        |[000fec] fx.smali.opcodes.Opcodes.priv:(I)I
+000ffc: 0f01                                   |0000: return v1
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #17              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'results'
+      type          : '()V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 0
+      outs          : 1
+      insns size    : 18 16-bit code units
+001000:                                        |[001000] fx.smali.opcodes.Opcodes.results:()V
+001010: 7100 1f00 0000                         |0000: invoke-static {}, Lfx/smali/opcodes/Opcodes;.retInt:()I // method@001f
+001016: 0a00                                   |0003: move-result v0
+001018: 7100 2100 0000                         |0004: invoke-static {}, Lfx/smali/opcodes/Opcodes;.retWide:()J // method@0021
+00101e: 0b00                                   |0007: move-result-wide v0
+001020: 7100 2000 0000                         |0008: invoke-static {}, Lfx/smali/opcodes/Opcodes;.retObject:()Ljava/lang/Object; // method@0020
+001026: 0c02                                   |000b: move-result-object v2
+001028: 6e10 2700 0200                         |000c: invoke-virtual {v2}, Ljava/lang/Object;.hashCode:()I // method@0027
+00102e: 0e00                                   |000f: return-void
+001030: 0d03                                   |0010: move-exception v3
+001032: 2703                                   |0011: throw v3
+      catches       : 1
+        0x000c - 0x000f
+          Ljava/lang/RuntimeException; -> 0x0010
+      positions     :
+      locals        :
+
+    #18              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'retInt'
+      type          : '()I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 2 16-bit code units
+001040:                                        |[001040] fx.smali.opcodes.Opcodes.retInt:()I
+001050: 1210                                   |0000: const/4 v0, #int 1 // #1
+001052: 0f00                                   |0001: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #19              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'retObject'
+      type          : '()Ljava/lang/Object;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 2 16-bit code units
+001054:                                        |[001054] fx.smali.opcodes.Opcodes.retObject:()Ljava/lang/Object;
+001064: 1200                                   |0000: const/4 v0, #int 0 // #0
+001066: 1100                                   |0001: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #20              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'retWide'
+      type          : '()J'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 0
+      insns size    : 3 16-bit code units
+001068:                                        |[001068] fx.smali.opcodes.Opcodes.retWide:()J
+001078: 1600 0100                              |0000: const-wide/16 v0, #int 1 // #1
+00107c: 1000                                   |0002: return-wide v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #21              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'smany'
+      type          : '(IIIIII)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 7
+      ins           : 6
+      outs          : 0
+      insns size    : 3 16-bit code units
+001080:                                        |[001080] fx.smali.opcodes.Opcodes.smany:(IIIIII)I
+001090: 9200 0106                              |0000: mul-int v0, v1, v6
+001094: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #22              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'stat'
+      type          : '(II)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 0
+      insns size    : 3 16-bit code units
+001098:                                        |[001098] fx.smali.opcodes.Opcodes.stat:(II)I
+0010a8: 9000 0102                              |0000: add-int v0, v1, v2
+0010ac: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #23              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'unary'
+      type          : '(IJFD)V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 12
+      ins           : 6
+      outs          : 0
+      insns size    : 22 16-bit code units
+0010b0:                                        |[0010b0] fx.smali.opcodes.Opcodes.unary:(IJFD)V
+0010c0: 7b60                                   |0000: neg-int v0, v6
+0010c2: 7c60                                   |0001: not-int v0, v6
+0010c4: 7d70                                   |0002: neg-long v0, v7
+0010c6: 7e70                                   |0003: not-long v0, v7
+0010c8: 7f80                                   |0004: neg-float v0, v8
+0010ca: 8090                                   |0005: neg-double v0, v9
+0010cc: 8160                                   |0006: int-to-long v0, v6
+0010ce: 8260                                   |0007: int-to-float v0, v6
+0010d0: 8360                                   |0008: int-to-double v0, v6
+0010d2: 8470                                   |0009: long-to-int v0, v7
+0010d4: 8570                                   |000a: long-to-float v0, v7
+0010d6: 8670                                   |000b: long-to-double v0, v7
+0010d8: 8780                                   |000c: float-to-int v0, v8
+0010da: 8880                                   |000d: float-to-long v0, v8
+0010dc: 8980                                   |000e: float-to-double v0, v8
+0010de: 8a90                                   |000f: double-to-int v0, v9
+0010e0: 8b90                                   |0010: double-to-long v0, v9
+0010e2: 8c90                                   |0011: double-to-float v0, v9
+0010e4: 8d60                                   |0012: int-to-byte v0, v6
+0010e6: 8e60                                   |0013: int-to-char v0, v6
+0010e8: 8f60                                   |0014: int-to-short v0, v6
+0010ea: 0e00                                   |0015: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'call'
+      type          : '(I)I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 0
+      insns size    : 1 16-bit code units
+0010ec:                                        |[0010ec] fx.smali.opcodes.Opcodes.call:(I)I
+0010fc: 0f01                                   |0000: return v1
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'fields'
+      type          : '()V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 0
+      insns size    : 57 16-bit code units
+001100:                                        |[001100] fx.smali.opcodes.Opcodes.fields:()V
+001110: 5220 0200                              |0000: iget v0, v2, Lfx/smali/opcodes/Opcodes;.fi:I // field@0002
+001114: 5920 0200                              |0002: iput v0, v2, Lfx/smali/opcodes/Opcodes;.fi:I // field@0002
+001118: 5320 0300                              |0004: iget-wide v0, v2, Lfx/smali/opcodes/Opcodes;.fj:J // field@0003
+00111c: 5a20 0300                              |0006: iput-wide v0, v2, Lfx/smali/opcodes/Opcodes;.fj:J // field@0003
+001120: 5420 0400                              |0008: iget-object v0, v2, Lfx/smali/opcodes/Opcodes;.fo:Ljava/lang/Object; // field@0004
+001124: 5b20 0400                              |000a: iput-object v0, v2, Lfx/smali/opcodes/Opcodes;.fo:Ljava/lang/Object; // field@0004
+001128: 5520 0600                              |000c: iget-boolean v0, v2, Lfx/smali/opcodes/Opcodes;.fz:Z // field@0006
+00112c: 5c20 0600                              |000e: iput-boolean v0, v2, Lfx/smali/opcodes/Opcodes;.fz:Z // field@0006
+001130: 5620 0000                              |0010: iget-byte v0, v2, Lfx/smali/opcodes/Opcodes;.fb:B // field@0000
+001134: 5d20 0000                              |0012: iput-byte v0, v2, Lfx/smali/opcodes/Opcodes;.fb:B // field@0000
+001138: 5720 0100                              |0014: iget-char v0, v2, Lfx/smali/opcodes/Opcodes;.fc:C // field@0001
+00113c: 5e20 0100                              |0016: iput-char v0, v2, Lfx/smali/opcodes/Opcodes;.fc:C // field@0001
+001140: 5820 0500                              |0018: iget-short v0, v2, Lfx/smali/opcodes/Opcodes;.fs:S // field@0005
+001144: 5f20 0500                              |001a: iput-short v0, v2, Lfx/smali/opcodes/Opcodes;.fs:S // field@0005
+001148: 6000 0900                              |001c: sget v0, Lfx/smali/opcodes/Opcodes;.si:I // field@0009
+00114c: 6700 0900                              |001e: sput v0, Lfx/smali/opcodes/Opcodes;.si:I // field@0009
+001150: 6100 0a00                              |0020: sget-wide v0, Lfx/smali/opcodes/Opcodes;.sj:J // field@000a
+001154: 6800 0a00                              |0022: sput-wide v0, Lfx/smali/opcodes/Opcodes;.sj:J // field@000a
+001158: 6200 0b00                              |0024: sget-object v0, Lfx/smali/opcodes/Opcodes;.so:Ljava/lang/Object; // field@000b
+00115c: 6900 0b00                              |0026: sput-object v0, Lfx/smali/opcodes/Opcodes;.so:Ljava/lang/Object; // field@000b
+001160: 6300 0d00                              |0028: sget-boolean v0, Lfx/smali/opcodes/Opcodes;.sz:Z // field@000d
+001164: 6a00 0d00                              |002a: sput-boolean v0, Lfx/smali/opcodes/Opcodes;.sz:Z // field@000d
+001168: 6400 0700                              |002c: sget-byte v0, Lfx/smali/opcodes/Opcodes;.sb:B // field@0007
+00116c: 6b00 0700                              |002e: sput-byte v0, Lfx/smali/opcodes/Opcodes;.sb:B // field@0007
+001170: 6500 0800                              |0030: sget-char v0, Lfx/smali/opcodes/Opcodes;.sc:C // field@0008
+001174: 6c00 0800                              |0032: sput-char v0, Lfx/smali/opcodes/Opcodes;.sc:C // field@0008
+001178: 6600 0c00                              |0034: sget-short v0, Lfx/smali/opcodes/Opcodes;.ss:S // field@000c
+00117c: 6d00 0c00                              |0036: sput-short v0, Lfx/smali/opcodes/Opcodes;.ss:S // field@000c
+001180: 0e00                                   |0038: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'imany'
+      type          : '(IIIIII)I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 7
+      ins           : 7
+      outs          : 0
+      insns size    : 1 16-bit code units
+001184:                                        |[001184] fx.smali.opcodes.Opcodes.imany:(IIIIII)I
+001194: 0f06                                   |0000: return v6
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #3              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'invokes'
+      type          : '(Lfx/smali/opcodes/Iface;)I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 9
+      ins           : 2
+      outs          : 7
+      insns size    : 40 16-bit code units
+001198:                                        |[001198] fx.smali.opcodes.Opcodes.invokes:(Lfx/smali/opcodes/Iface;)I
+0011a8: 1211                                   |0000: const/4 v1, #int 1 // #1
+0011aa: 1222                                   |0001: const/4 v2, #int 2 // #2
+0011ac: 1233                                   |0002: const/4 v3, #int 3 // #3
+0011ae: 1244                                   |0003: const/4 v4, #int 4 // #4
+0011b0: 1255                                   |0004: const/4 v5, #int 5 // #5
+0011b2: 1266                                   |0005: const/4 v6, #int 6 // #6
+0011b4: 6e20 2500 1700                         |0006: invoke-virtual {v7, v1}, Lfx/smali/opcodes/Opcodes;.virt:(I)I // method@0025
+0011ba: 6f20 0200 1700                         |0009: invoke-super {v7, v1}, Lfx/smali/opcodes/Base;.virt:(I)I // method@0002
+0011c0: 7020 1d00 1700                         |000c: invoke-direct {v7, v1}, Lfx/smali/opcodes/Opcodes;.priv:(I)I // method@001d
+0011c6: 7120 2300 2100                         |000f: invoke-static {v1, v2}, Lfx/smali/opcodes/Opcodes;.stat:(II)I // method@0023
+0011cc: 7220 0600 1800                         |0012: invoke-interface {v8, v1}, Lfx/smali/opcodes/Iface;.call:(I)I // method@0006
+0011d2: 0770                                   |0015: move-object v0, v7
+0011d4: 7407 1700 0000                         |0016: invoke-virtual/range {v0, v1, v2, v3, v4, v5, v6}, Lfx/smali/opcodes/Opcodes;.many:(IIIIII)I // method@0017
+0011da: 7507 0100 0000                         |0019: invoke-super/range {v0, v1, v2, v3, v4, v5, v6}, Lfx/smali/opcodes/Base;.many:(IIIIII)I // method@0001
+0011e0: 7607 1b00 0000                         |001c: invoke-direct/range {v0, v1, v2, v3, v4, v5, v6}, Lfx/smali/opcodes/Opcodes;.pmany:(IIIIII)I // method@001b
+0011e6: 7706 2200 0100                         |001f: invoke-static/range {v1, v2, v3, v4, v5, v6}, Lfx/smali/opcodes/Opcodes;.smany:(IIIIII)I // method@0022
+0011ec: 0780                                   |0022: move-object v0, v8
+0011ee: 7807 0700 0000                         |0023: invoke-interface/range {v0, v1, v2, v3, v4, v5, v6}, Lfx/smali/opcodes/Iface;.imany:(IIIIII)I // method@0007
+0011f4: 0a00                                   |0026: move-result v0
+0011f6: 0f00                                   |0027: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #4              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'many'
+      type          : '(IIIIII)I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 8
+      ins           : 7
+      outs          : 0
+      insns size    : 3 16-bit code units
+0011f8:                                        |[0011f8] fx.smali.opcodes.Opcodes.many:(IIIIII)I
+001208: 9000 0207                              |0000: add-int v0, v2, v7
+00120c: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #5              : (in Lfx/smali/opcodes/Opcodes;)
+      name          : 'virt'
+      type          : '(I)I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 0
+      insns size    : 1 16-bit code units
+001210:                                        |[001210] fx.smali.opcodes.Opcodes.virt:(I)I
+001220: 0f01                                   |0000: return v1
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 35 (Opcodes.smali)
+
+Method handle #0:
+  type        : put-static
+  target      : Lfx/smali/opcodes/Opcodes; si
+  target_type : I
+Method handle #1:
+  type        : get-static
+  target      : Lfx/smali/opcodes/Opcodes; si
+  target_type : I
+Method handle #2:
+  type        : put-instance
+  target      : Lfx/smali/opcodes/Opcodes; fi
+  target_type : (Lfx/smali/opcodes/Opcodes;
+Method handle #3:
+  type        : get-instance
+  target      : Lfx/smali/opcodes/Opcodes; fi
+  target_type : (Lfx/smali/opcodes/Opcodes;
+Method handle #4:
+  type        : invoke-static
+  target      : Lfx/smali/opcodes/Bootstrap; bsm
+  target_type : (Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;IJFDLjava/lang/String;Ljava/lang/Class;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;)Ljava/lang/invoke/CallSite;
+Method handle #5:
+  type        : invoke-static
+  target      : Lfx/smali/opcodes/Bootstrap; simple
+  target_type : (Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+Method handle #6:
+  type        : invoke-static
+  target      : Lfx/smali/opcodes/Opcodes; retInt
+  target_type : ()I
+Method handle #7:
+  type        : invoke-static
+  target      : Lfx/smali/opcodes/Opcodes; stat
+  target_type : (II)I
+Method handle #8:
+  type        : invoke-instance
+  target      : Lfx/smali/opcodes/Opcodes; virt
+  target_type : (Lfx/smali/opcodes/Opcodes;I)I
+Method handle #9:
+  type        : invoke-constructor
+  target      : Lfx/smali/opcodes/Opcodes; <init>
+  target_type : (Lfx/smali/opcodes/Opcodes;)V
+Method handle #10:
+  type        : invoke-direct
+  target      : Lfx/smali/opcodes/Opcodes; priv
+  target_type : (Lfx/smali/opcodes/Opcodes;I)I
+Method handle #11:
+  type        : invoke-interface
+  target      : Lfx/smali/opcodes/Iface; call
+  target_type : (Lfx/smali/opcodes/Iface;I)I
+Call site #0: // offset 2806
+  link_argument[0] : 4 (MethodHandle)
+  link_argument[1] : add (String)
+  link_argument[2] : (II)I (MethodType)
+  link_argument[3] : 7 (int)
+  link_argument[4] : 4886718345 (long)
+  link_argument[5] : 1.5 (float)
+  link_argument[6] : 2.5 (double)
+  link_argument[7] : extra (String)
+  link_argument[8] : Lfx/smali/opcodes/Opcodes; (Class)
+  link_argument[9] : (I)V (MethodType)
+  link_argument[10] : 7 (MethodHandle)
+Call site #1: // offset 2835
+  link_argument[0] : 5 (MethodHandle)
+  link_argument[1] : mul (String)
+  link_argument[2] : (II)I (MethodType)

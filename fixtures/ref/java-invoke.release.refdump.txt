@@ -1,0 +1,368 @@
+dex java-invoke.release.dex
+class 0 Lfx/java/invoke/Invoke$Base;
+method 0 Lfx/java/invoke/Invoke$Base;-><init>()V 1812 2 1 2 5 0
+0 12 1 0 1
+1 70 3 2 1 0 1
+4 0e 1
+method 1 Lfx/java/invoke/Invoke$Base;-><init>(I)V 1840 2 2 1 6 0
+0 70 3 1 0 47
+3 59 2 1 0 0
+5 0e 1
+method 2 Lfx/java/invoke/Invoke$Base;-><init>(IJLjava/lang/Object;DILjava/lang/String;)V 1868 9 9 1 22 0
+0 70 3 1 0 47
+3 84 1 2 2
+4 b0 1 1 2
+5 8a 1 2 5
+6 b0 1 1 2
+7 b0 1 1 7
+8 6e 3 1 8 52
+11 0a 1 2
+12 b0 1 1 2
+13 39 2 4 4
+15 12 1 2 0
+16 28 1 2
+17 12 1 2 1
+18 b0 1 1 2
+19 59 2 1 0 0
+21 0e 1
+method 6 Lfx/java/invoke/Invoke$Base;->secret()I 1760 1 1 0 5 0
+0 52 2 0 0 0
+2 da 2 0 0 7
+4 0f 1 0
+method 7 Lfx/java/invoke/Invoke$Base;->twice(I)I 1788 1 1 0 3 0
+0 da 2 0 0 2
+2 0f 1 0
+method 3 Lfx/java/invoke/Invoke$Base;->callSecret()I 1656 1 1 1 5 0
+0 70 3 1 0 6
+3 0a 1 0
+4 0f 1 0
+method 4 Lfx/java/invoke/Invoke$Base;->get()I 1684 1 1 0 3 0
+0 52 2 0 0 0
+2 0f 1 0
+method 5 Lfx/java/invoke/Invoke$Base;->many(IJLjava/lang/Object;DILjava/lang/String;)I 1708 9 9 1 17 0
+0 84 1 0 2
+1 b0 1 1 0
+2 8a 1 0 5
+3 b0 1 1 0
+4 b0 1 1 7
+5 6e 3 1 8 52
+8 0a 1 0
+9 b0 1 1 0
+10 39 2 4 4
+12 12 1 0 0
+13 28 1 2
+14 12 1 0 1
+15 b0 1 1 0
+16 0f 1 1
+class 1 Lfx/java/invoke/Invoke$Shape;
+method 19 Lfx/java/invoke/Invoke$Shape;->name()Ljava/lang/String; 2244 1 1 0 3 0
+0 1a 2 0 98
+2 11 1 0
+class 2 Lfx/java/invoke/Invoke$Derived;
+method 8 Lfx/java/invoke/Invoke$Derived;-><init>()V 2172 1 1 1 4 0
+0 70 3 1 0 0
+3 0e 1
+method 9 Lfx/java/invoke/Invoke$Derived;-><init>(I)V 2196 2 2 2 4 0
+0 70 3 2 0 1 1
+3 0e 1
+method 10 Lfx/java/invoke/Invoke$Derived;-><init>(IJLjava/lang/Object;DILjava/lang/String;)V 2220 9 9 9 4 0
+0 76 3 9 0 2
+3 0e 1
+method 11 Lfx/java/invoke/Invoke$Derived;->area()D 1928 5 1 0 7 0
+0 52 2 4 4 1
+2 83 1 0 4
+3 19 2 2 4609434218613702656
+5 cd 1 0 2
+6 10 1 0
+method 12 Lfx/java/invoke/Invoke$Derived;->combine(IJLjava/lang/Object;DILjava/lang/String;)I 1960 9 9 9 5 0
+0 74 3 9 0 14
+3 0a 1 0
+4 0f 1 0
+method 13 Lfx/java/invoke/Invoke$Derived;->get()I 1988 1 1 1 7 0
+0 6f 3 1 0 4
+3 0a 1 0
+4 d8 2 0 0 1
+6 0f 1 0
+method 14 Lfx/java/invoke/Invoke$Derived;->many(IJLjava/lang/Object;DILjava/lang/String;)I 2020 9 9 9 7 0
+0 75 3 9 0 5
+3 0a 1 0
+4 d8 2 0 0 1
+6 0f 1 0
+method 15 Lfx/java/invoke/Invoke$Derived;->name()Ljava/lang/String; 2052 2 1 2 22 0
+0 6f 3 1 1 19
+3 0c 1 1
+4 22 2 0 17
+6 70 3 1 0 53
+9 6e 3 2 0 1 57
+12 1a 2 1 0
+14 6e 3 2 0 1 57
+17 6e 3 1 0 60
+20 0c 1 1
+21 11 1 1
+method 16 Lfx/java/invoke/Invoke$Derived;->toString()Ljava/lang/String; 2112 3 1 2 22 0
+0 6f 3 1 2 50
+3 0c 1 0
+4 52 2 2 2 1
+6 22 2 1 17
+8 70 3 1 1 53
+11 6e 3 2 1 0 57
+14 6e 3 2 1 2 54
+17 6e 3 1 1 60
+20 0c 1 2
+21 11 1 2
+class 3 Lfx/java/invoke/Invoke;
+method 20 Lfx/java/invoke/Invoke;-><init>()V 3356 1 1 1 4 0
+0 70 3 1 0 47
+3 0e 1
+method 21 Lfx/java/invoke/Invoke;->callDirect()I 2400 3 0 2 21 0
+0 22 2 0 7
+2 70 3 1 0 0
+5 22 2 1 7
+7 12 1 2 5
+8 70 3 2 1 2 1
+11 6e 3 1 0 3
+14 0a 1 0
+15 6e 3 1 1 4
+18 0a 1 1
+19 b0 1 0 1
+20 0f 1 0
+method 22 Lfx/java/invoke/Invoke;->callInterface(Lfx/java/invoke/Invoke$Shape;)D 2352 5 1 1 15 0
+0 72 3 1 4 17
+3 0b 1 0
+4 72 3 1 4 19
+7 0c 1 4
+8 6e 3 1 4 52
+11 0a 1 4
+12 83 1 2 4
+13 cb 1 0 2
+14 10 1 0
+method 23 Lfx/java/invoke/Invoke;->callJoin()Ljava/lang/String; 2944 4 0 4 25 0
+0 12 1 0 1
+1 71 3 1 0 43
+4 0c 1 0
+5 19 2 1 4613937818241073152
+7 71 3 2 1 2 42
+10 0c 1 1
+11 12 1 2 0
+12 1a 2 3 104
+14 24 3 4 0 3 1 2 21
+17 0c 1 0
+18 1a 2 1 1
+20 71 3 2 1 0 33
+23 0c 1 0
+24 11 1 0
+method 24 Lfx/java/invoke/Invoke;->callRanges(Lfx/java/invoke/Invoke$Derived;Lfx/java/invoke/Invoke$Shape;Ljava/lang/Object;)I 2460 12 3 9 35 0
+0 12 1 7 4
+1 1a 2 8 77
+3 12 1 1 1
+4 16 2 2 2
+6 19 2 5 4613937818241073152
+8 07 1 0 9
+9 07 1 4 11
+10 74 3 9 0 14
+13 0a 1 9
+14 1a 2 8 77
+16 07 1 0 10
+17 78 3 9 0 18
+20 0a 1 10
+21 22 2 0 8
+23 1a 2 8 77
+25 76 3 9 0 10
+28 b0 1 9 10
+29 6e 3 1 0 13
+32 0a 1 10
+33 b0 1 9 10
+34 0f 1 9
+method 25 Lfx/java/invoke/Invoke;->callStatic(I)I 2548 2 1 1 10 0
+0 71 3 1 1 7
+3 0a 1 0
+4 71 3 1 1 45
+7 0a 1 1
+8 b0 1 0 1
+9 0f 1 0
+method 26 Lfx/java/invoke/Invoke;->callStaticRange(I)I 2584 7 1 6 16 0
+0 d8 2 1 6 1
+2 d8 2 2 6 2
+4 d8 2 3 6 3
+6 d8 2 4 6 4
+8 d8 2 5 6 5
+10 01 1 0 6
+11 77 3 6 0 37
+14 0a 1 6
+15 0f 1 6
+method 27 Lfx/java/invoke/Invoke;->callVarargs([I)I 2632 5 1 3 34 0
+0 12 1 0 0
+1 23 2 0 0 20
+3 71 3 1 0 39
+6 0a 1 0
+7 12 1 1 1
+8 24 3 1 1 20
+11 0c 1 2
+12 71 3 1 2 39
+15 0a 1 2
+16 b0 1 0 2
+17 12 1 2 2
+18 12 1 3 3
+19 24 3 3 1 2 3 20
+22 0c 1 1
+23 71 3 1 1 39
+26 0a 1 1
+27 b0 1 0 1
+28 71 3 1 4 39
+31 0a 1 4
+32 b0 1 0 4
+33 0f 1 0
+method 28 Lfx/java/invoke/Invoke;->callVirtual(Lfx/java/invoke/Invoke$Base;)I 2716 2 1 1 10 0
+0 6e 3 1 1 4
+3 0a 1 0
+4 6e 3 1 1 49
+7 0a 1 1
+8 b0 1 0 1
+9 0f 1 0
+method 29 Lfx/java/invoke/Invoke;->callWideMix(ILjava/lang/Object;)J 3220 13 2 7 18 0
+0 81 1 0 11
+1 16 2 2 2
+3 9d 2 5 0 2
+5 83 1 0 11
+6 19 2 2 4602678819172646912
+8 ad 2 7 0 2
+10 01 1 10 11
+11 01 1 4 11
+12 07 1 9 12
+13 77 3 7 4 40
+16 0b 1 11
+17 10 1 11
+method 30 Lfx/java/invoke/Invoke;->chain(Ljava/lang/StringBuilder;)Ljava/lang/String; 3012 3 1 3 23 0
+0 12 1 0 1
+1 6e 3 2 2 0 54
+4 1a 2 0 110
+6 6e 3 2 2 0 57
+9 16 2 0 2
+11 6e 3 3 2 0 1 55
+14 6e 3 1 2 59
+17 0c 1 2
+18 6e 3 1 2 60
+21 0c 1 2
+22 11 1 2
+method 31 Lfx/java/invoke/Invoke;->factorial(I)I 2752 2 1 1 12 0
+0 12 1 0 1
+1 36 2 1 0 3
+3 0f 1 0
+4 d8 2 0 1 -1
+6 71 3 1 0 31
+9 0a 1 0
+10 b2 1 1 0
+11 0f 1 1
+method 32 Lfx/java/invoke/Invoke;->ignoreResults(Lfx/java/invoke/Invoke$Base;Lfx/java/invoke/Invoke$Shape;)V 3380 2 2 2 17 0
+0 6e 3 1 0 4
+3 72 3 1 1 17
+6 12 1 0 3
+7 71 3 1 0 7
+10 22 2 0 7
+12 12 1 1 2
+13 70 3 2 0 1 1
+16 0e 1
+method 33 Lfx/java/invoke/Invoke;->join(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String; 3076 7 2 2 31 0
+0 22 2 0 17
+2 70 3 1 0 53
+5 21 1 1 6
+6 12 1 2 0
+7 35 2 2 1 19
+9 46 2 3 6 2
+11 6e 3 1 0 58
+14 0a 1 4
+15 3d 2 4 5
+17 6e 3 2 0 5 57
+20 6e 3 2 0 3 56
+23 d8 2 2 2 1
+25 28 1 -18
+26 6e 3 1 0 60
+29 0c 1 5
+30 11 1 5
+method 34 Lfx/java/invoke/Invoke;->names(Lfx/java/invoke/Invoke$Derived;Lfx/java/invoke/Invoke$Shape;)Ljava/lang/String; 3156 3 2 2 24 0
+0 6e 3 1 1 15
+3 0c 1 1
+4 72 3 1 2 19
+7 0c 1 2
+8 22 2 0 17
+10 70 3 1 0 53
+13 6e 3 2 0 1 57
+16 6e 3 2 0 2 57
+19 6e 3 1 0 60
+22 0c 1 1
+23 11 1 1
+method 35 Lfx/java/invoke/Invoke;->objectMethods(Ljava/lang/Object;Ljava/lang/Object;)Z 2268 4 2 2 34 0
+0 6e 3 2 2 3 48
+3 0a 1 0
+4 38 2 0 28
+6 6e 3 1 2 49
+9 0a 1 0
+10 6e 3 1 3 49
+13 0a 1 1
+14 33 2 0 1 18
+16 6e 3 1 2 50
+19 0c 1 2
+20 6e 3 1 3 50
+23 0c 1 3
+24 6e 3 2 2 3 51
+27 0a 1 2
+28 38 2 2 4
+30 12 1 2 1
+31 0f 1 2
+32 12 1 2 0
+33 0f 1 2
+method 36 Lfx/java/invoke/Invoke;->polymorphic(Z)I 2792 2 1 2 19 0
+0 12 1 0 2
+1 38 2 1 8
+3 22 2 1 8
+5 70 3 2 1 0 9
+8 28 1 6
+9 22 2 1 7
+11 70 3 2 1 0 1
+14 6e 3 1 1 4
+17 0a 1 1
+18 0f 1 1
+method 37 Lfx/java/invoke/Invoke;->sixArgs(IIIIII)I 2848 6 6 0 6 0
+0 b0 1 0 1
+1 b0 1 0 2
+2 b0 1 0 3
+3 b0 1 0 4
+4 b0 1 0 5
+5 0f 1 0
+method 38 Lfx/java/invoke/Invoke;->staticViaInstance(Lfx/java/invoke/Invoke$Base;)I 2876 1 1 1 6 0
+0 12 1 0 4
+1 71 3 1 0 7
+4 0a 1 0
+5 0f 1 0
+method 39 Lfx/java/invoke/Invoke;->sum([I)I 2904 5 1 0 12 0
+0 21 1 0 4
+1 12 1 1 0
+2 01 1 2 1
+3 35 2 1 0 8
+5 44 2 3 4 1
+7 b0 1 2 3
+8 d8 2 1 1 1
+10 28 1 -7
+11 0f 1 2
+method 40 Lfx/java/invoke/Invoke;->wideMix(IJDLjava/lang/Object;I)J 3272 9 7 0 14 0
+0 81 1 0 2
+1 bb 1 0 3
+2 8b 1 2 5
+3 bb 1 0 2
+4 39 2 7 4
+6 12 1 2 0
+7 28 1 2
+8 12 1 2 1
+9 81 1 2 2
+10 bb 1 0 2
+11 81 1 2 8
+12 bb 1 0 2
+13 10 1 0
+method 41 Lfx/java/invoke/Invoke;->wideReturn(J)J 3316 6 2 4 12 0
+0 71 3 2 4 5 44
+3 0b 1 0
+4 16 2 2 1
+6 71 3 4 4 5 2 3 46
+9 0b 1 4
+10 bb 1 0 4
+11 10 1 0

@@ -1,0 +1,275 @@
+Processing 'fixtures/dex/smali-control.dex'...
+Opened 'fixtures/dex/smali-control.dex', DEX version '038'
+DEX file header:
+magic               : 'dex\n038\0'
+checksum            : a683b3b7
+signature           : 60fc...ef13
+file_size           : 67332
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 25
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 9
+type_ids_off        : 212 (0x0000d4)
+proto_ids_size      : 5
+proto_ids_off       : 248 (0x0000f8)
+field_ids_size      : 0
+field_ids_off       : 0 (0x000000)
+method_ids_size     : 12
+method_ids_off      : 308 (0x000134)
+class_defs_size     : 1
+class_defs_off      : 404 (0x000194)
+data_size           : 66896
+data_off            : 436 (0x0001b4)
+
+Class #0            -
+  Class descriptor  : 'Lfx/smali/control/Control;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/smali/control/Control;)
+      name          : 'doWhile'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 0
+      insns size    : 8 16-bit code units
+000308:                                        |[000308] fx.smali.control.Control.doWhile:(I)I
+000318: 1200                                   |0000: const/4 v0, #int 0 // #0
+00031a: d800 0002                              |0001: add-int/lit8 v0, v0, #int 2 // #02
+00031e: 9401 0002                              |0003: rem-int v1, v0, v2
+000322: 3901 fcff                              |0005: if-nez v1, 0001 // -0004
+000326: 0f00                                   |0007: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/smali/control/Control;)
+      name          : 'emptyIf'
+      type          : '(II)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 0
+      insns size    : 6 16-bit code units
+000328:                                        |[000328] fx.smali.control.Control.emptyIf:(II)I
+000338: 3210 0200                              |0000: if-eq v0, v1, 0002 // +0002
+00033c: 3310 0300                              |0002: if-ne v0, v1, 0005 // +0003
+000340: 0000                                   |0004: nop // spacer
+000342: 0f00                                   |0005: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/smali/control/Control;)
+      name          : 'farBackward'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 0
+      insns size    : 148 16-bit code units
+000344:                                        |[000344] fx.smali.control.Control.farBackward:(I)I
+000354: 1200                                   |0000: const/4 v0, #int 0 // #0
+000356: d800 0001                              |0001: add-int/lit8 v0, v0, #int 1 // #01
+00035a: 3520 0b00                              |0003: if-ge v0, v2, 000e // +000b
+00035e: 1301 4000                              |0005: const/16 v1, #int 64 // #40
+000362: 2311 0700                              |0007: new-array v1, v1, [I // type@0007
+000366: 2601 0700 0000                         |0009: fill-array-data v1, 00000010 // +00000007
+00036c: 2900 f5ff                              |000c: goto/16 0001 // -000b
+000370: 0f00                                   |000e: return v0
+000372: 0000                                   |000f: nop // spacer
+000374: 0003 0400 4000 0000 0000 0000 0100 ... |0010: array-data (132 units)
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #3              : (in Lfx/smali/control/Control;)
+      name          : 'farForward'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 0
+      insns size    : 32823 16-bit code units
+00047c:                                        |[00047c] fx.smali.control.Control.farForward:(I)I
+00048c: 2a00 2e80 0000                         |0000: goto/32 #0000802e
+000492: 1300 0820                              |0003: const/16 v0, #int 8200 // #2008
+000496: 2300 0800                              |0005: new-array v0, v0, [J // type@0008
+00049a: 2600 0300 0000                         |0007: fill-array-data v0, 0000000a // +00000003
+0004a0: 0003 0800 0820 0000 0000 0000 0000 ... |000a: array-data (32804 units)
+0104e8: 1210                                   |802e: const/4 v0, #int 1 // #1
+0104ea: 9000 0002                              |802f: add-int v0, v0, v2
+0104ee: 3900 0300                              |8031: if-nez v0, 8034 // +0003
+0104f2: 0f00                                   |8033: return v0
+0104f4: 2a00 cf7f ffff                         |8034: goto/32 #ffff7fcf
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #4              : (in Lfx/smali/control/Control;)
+      name          : 'gotos'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 15 16-bit code units
+0104fc:                                        |[0104fc] fx.smali.control.Control.gotos:(I)I
+01050c: 2801                                   |0000: goto 0001 // +0001
+01050e: 2900 0200                              |0001: goto/16 0003 // +0002
+010512: 2a00 0300 0000                         |0003: goto/32 #00000003
+010518: 3801 0400                              |0006: if-eqz v1, 000a // +0004
+01051c: 1210                                   |0008: const/4 v0, #int 1 // #1
+01051e: 0f00                                   |0009: return v0
+010520: 1200                                   |000a: const/4 v0, #int 0 // #0
+010522: 2a00 0300 0000                         |000b: goto/32 #00000003
+010528: 0f00                                   |000e: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #5              : (in Lfx/smali/control/Control;)
+      name          : 'jumpIntoTry'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 0
+      insns size    : 14 16-bit code units
+01052c:                                        |[01052c] fx.smali.control.Control.jumpIntoTry:(I)I
+01053c: 1200                                   |0000: const/4 v0, #int 0 // #0
+01053e: 3802 0500                              |0001: if-eqz v2, 0006 // +0005
+010542: 1210                                   |0003: const/4 v0, #int 1 // #1
+010544: 9300 0002                              |0004: div-int v0, v0, v2
+010548: d800 0005                              |0006: add-int/lit8 v0, v0, #int 5 // #05
+01054c: 9300 0002                              |0008: div-int v0, v0, v2
+010550: 0f00                                   |000a: return v0
+010552: 0d01                                   |000b: move-exception v1
+010554: 12f0                                   |000c: const/4 v0, #int -1 // #ff
+010556: 0f00                                   |000d: return v0
+      catches       : 1
+        0x0003 - 0x000a
+          Ljava/lang/ArithmeticException; -> 0x000b
+      positions     :
+      locals        :
+
+    #6              : (in Lfx/smali/control/Control;)
+      name          : 'multiExit'
+      type          : '([II)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 6
+      ins           : 2
+      outs          : 0
+      insns size    : 18 16-bit code units
+010564:                                        |[010564] fx.smali.control.Control.multiExit:([II)I
+010574: 1200                                   |0000: const/4 v0, #int 0 // #0
+010576: 1201                                   |0001: const/4 v1, #int 0 // #0
+010578: 2142                                   |0002: array-length v2, v4
+01057a: 3520 0e00                              |0003: if-ge v0, v2, 0011 // +000e
+01057e: 4403 0400                              |0005: aget v3, v4, v0
+010582: 3a03 0900                              |0007: if-ltz v3, 0010 // +0009
+010586: 3353 0300                              |0009: if-ne v3, v5, 000c // +0003
+01058a: 0f00                                   |000b: return v0
+01058c: b031                                   |000c: add-int/2addr v1, v3
+01058e: d800 0001                              |000d: add-int/lit8 v0, v0, #int 1 // #01
+010592: 28f4                                   |000f: goto 0003 // -000c
+010594: 7b11                                   |0010: neg-int v1, v1
+010596: 0f01                                   |0011: return v1
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #7              : (in Lfx/smali/control/Control;)
+      name          : 'nestedLoops'
+      type          : '(II)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 6
+      ins           : 2
+      outs          : 0
+      insns size    : 30 16-bit code units
+010598:                                        |[010598] fx.smali.control.Control.nestedLoops:(II)I
+0105a8: 1200                                   |0000: const/4 v0, #int 0 // #0
+0105aa: 1201                                   |0001: const/4 v1, #int 0 // #0
+0105ac: 3540 1300                              |0002: if-ge v0, v4, 0015 // +0013
+0105b0: 1202                                   |0004: const/4 v2, #int 0 // #0
+0105b2: 3552 0d00                              |0005: if-ge v2, v5, 0012 // +000d
+0105b6: 9203 0002                              |0007: mul-int v3, v0, v2
+0105ba: 2b03 0d00 0000                         |0009: packed-switch v3, 00000016 // +0000000d
+0105c0: b031                                   |000c: add-int/2addr v1, v3
+0105c2: d802 0201                              |000d: add-int/lit8 v2, v2, #int 1 // #01
+0105c6: 28f6                                   |000f: goto 0005 // -000a
+0105c8: 28fd                                   |0010: goto 000d // -0003
+0105ca: 2804                                   |0011: goto 0015 // +0004
+0105cc: d800 0001                              |0012: add-int/lit8 v0, v0, #int 1 // #01
+0105d0: 28ee                                   |0014: goto 0002 // -0012
+0105d2: 0f01                                   |0015: return v1
+0105d4: 0001 0200 0700 0000 0700 0000 0800 ... |0016: packed-switch-data (8 units)
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #8              : (in Lfx/smali/control/Control;)
+      name          : 'spinThrow'
+      type          : '(I)V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 10 16-bit code units
+0105e4:                                        |[0105e4] fx.smali.control.Control.spinThrow:(I)V
+0105f4: d801 01ff                              |0000: add-int/lit8 v1, v1, #int -1 // #ff
+0105f8: 3c01 feff                              |0002: if-gtz v1, 0000 // -0002
+0105fc: 2200 0500                              |0004: new-instance v0, Ljava/lang/RuntimeException; // type@0005
+010600: 7010 0b00 0000                         |0006: invoke-direct {v0}, Ljava/lang/RuntimeException;.<init>:()V // method@000b
+010606: 2700                                   |0009: throw v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #9              : (in Lfx/smali/control/Control;)
+      name          : 'unreachable'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 19 16-bit code units
+010608:                                        |[010608] fx.smali.control.Control.unreachable:(I)I
+010618: 3801 0700                              |0000: if-eqz v1, 0007 // +0007
+01061c: 1210                                   |0002: const/4 v0, #int 1 // #1
+01061e: 0f00                                   |0003: return v0
+010620: 1220                                   |0004: const/4 v0, #int 2 // #2
+010622: b010                                   |0005: add-int/2addr v0, v1
+010624: 0f00                                   |0006: return v0
+010626: 2804                                   |0007: goto 000b // +0004
+010628: 1230                                   |0008: const/4 v0, #int 3 // #3
+01062a: 0000                                   |0009: nop // spacer
+01062c: 0000                                   |000a: nop // spacer
+01062e: 2200 0300                              |000b: new-instance v0, Ljava/lang/IllegalStateException; // type@0003
+010632: 7010 0a00 0000                         |000d: invoke-direct {v0}, Ljava/lang/IllegalStateException;.<init>:()V // method@000a
+010638: 2700                                   |0010: throw v0
+01063a: 1240                                   |0011: const/4 v0, #int 4 // #4
+01063c: 0f00                                   |0012: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 1 (Control.smali)
+

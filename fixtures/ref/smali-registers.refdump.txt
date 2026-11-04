@@ -1,0 +1,149 @@
+dex smali-registers.dex
+class 0 Lfx/smali/registers/Registers;
+method 0 Lfx/smali/registers/Registers;-><init>()V 840 1 1 1 4 0
+0 70 3 1 0 15
+3 0e 1
+method 1 Lfx/smali/registers/Registers;->byteWide()V 864 260 0 0 37 0
+0 13 2 255 32767
+2 13 2 254 1
+4 02 2 255 254
+6 90 2 255 255 254
+8 d8 2 255 254 5
+10 d0 2 15 14 1280
+12 13 2 1 3
+14 23 2 13 1 5
+16 44 2 255 13 254
+18 4b 2 255 13 254
+20 38 2 255 2
+22 1a 2 255 24
+24 08 2 252 255
+26 03 3 256 255
+29 02 2 255 256
+31 03 3 257 256
+34 13 2 0 1
+36 0e 1
+method 2 Lfx/smali/registers/Registers;->farRange()I 956 300 0 6 24 0
+0 12 1 0 1
+1 03 3 290 0
+4 03 3 291 0
+7 03 3 292 0
+10 03 3 293 0
+13 03 3 294 0
+16 03 3 295 0
+19 77 3 6 290 12
+22 0a 1 0
+23 0f 1 0
+method 4 Lfx/smali/registers/Registers;->five(IIIII)I 1020 5 5 0 1 0
+0 0f 1 4
+method 5 Lfx/smali/registers/Registers;->formsAt65534()V 1040 65535 0 0 24 0
+0 12 1 0 1
+1 03 3 65534 0
+4 03 3 0 65534
+7 02 2 255 65534
+9 16 2 2 1
+11 06 3 65533 2
+14 05 2 2 65533
+16 1a 2 4 30
+18 09 3 65534 4
+21 08 2 255 65534
+23 0e 1
+method 6 Lfx/smali/registers/Registers;->full()V 1104 65535 0 0 30 0
+0 12 1 0 1
+1 03 3 65534 0
+4 02 2 1 65534
+6 03 3 65533 65534
+9 16 2 2 2
+11 06 3 65532 2
+14 05 2 4 65532
+16 06 3 65530 65532
+19 1a 2 6 14
+21 09 3 65534 6
+24 08 2 7 65534
+26 09 3 65533 65534
+29 0e 1
+method 8 Lfx/smali/registers/Registers;->nibble()V 1180 17 0 0 22 0
+0 12 1 15 7
+1 12 1 14 1
+2 01 1 15 14
+3 b0 1 15 14
+4 90 2 15 15 14
+6 32 2 15 14 2
+8 02 2 16 15
+10 02 2 15 16
+12 12 1 0 2
+13 23 2 13 0 5
+15 44 2 15 13 14
+17 4b 2 15 13 14
+19 81 1 0 15
+20 7b 1 15 14
+21 0e 1
+method 9 Lfx/smali/registers/Registers;->oddParams(IJIJ)J 1240 9 6 0 7 0
+0 04 1 0 4
+1 bb 1 0 6
+2 81 1 2 3
+3 bb 1 0 2
+4 81 1 2 5
+5 bb 1 0 2
+6 10 1 0
+method 12 Lfx/smali/registers/Registers;->six(IIIIII)I 1272 6 6 0 1 0
+0 0f 1 5
+method 13 Lfx/smali/registers/Registers;->sixWide(JJJ)J 1292 6 6 0 1 0
+0 10 1 0
+method 14 Lfx/smali/registers/Registers;->straddle()V 1312 260 0 0 32 0
+0 16 2 0 1
+2 04 1 14 0
+3 05 2 15 0
+5 05 2 0 15
+7 05 2 255 0
+9 06 3 0 255
+12 06 3 256 0
+15 06 3 255 256
+18 16 2 15 2
+20 18 5 255 81985529216486895
+25 19 2 254 4611686018427387904
+27 84 1 0 15
+28 9b 2 15 15 0
+30 bb 1 0 14
+31 0e 1
+method 3 Lfx/smali/registers/Registers;->fieldsAtFifteen()V 1392 16 1 0 14 0
+0 07 1 15 15
+1 52 2 14 15 0
+3 59 2 14 15 0
+5 53 2 12 15 1
+7 5a 2 12 15 1
+9 20 2 14 15 2
+11 23 2 13 14 5
+13 0e 1
+method 10 Lfx/smali/registers/Registers;->rangeCalls()I 1436 20 1 7 47 0
+0 12 1 0 1
+1 12 1 1 2
+2 12 1 2 3
+3 12 1 3 4
+4 12 1 4 5
+5 12 1 5 6
+6 77 3 6 0 12
+9 0a 1 6
+10 71 3 5 0 1 2 3 4 4
+13 0a 1 7
+14 08 2 8 19
+16 01 1 9 0
+17 01 1 10 1
+18 01 1 11 2
+19 01 1 12 3
+20 01 1 13 4
+21 01 1 14 5
+22 74 3 7 8 11
+25 0a 1 15
+26 16 2 9 1
+28 16 2 11 2
+30 16 2 13 3
+32 77 3 6 9 13
+35 0b 1 9
+36 74 3 1 19 7
+39 0a 1 11
+40 90 2 6 6 7
+42 90 2 6 6 15
+44 90 2 6 6 11
+46 0f 1 6
+method 11 Lfx/smali/registers/Registers;->seven(IIIIII)I 1548 7 7 0 1 0
+0 0f 1 6

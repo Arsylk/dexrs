@@ -1,0 +1,1044 @@
+Processing 'fixtures/dex/java-interfaces.dex'...
+Opened 'fixtures/dex/java-interfaces.dex', DEX version '038'
+DEX file header:
+magic               : 'dex\n038\0'
+checksum            : 59c6e8cc
+signature           : aeb3...ea53
+file_size           : 6868
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 117
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 31
+type_ids_off        : 580 (0x000244)
+proto_ids_size      : 19
+proto_ids_off       : 704 (0x0002c0)
+field_ids_size      : 7
+field_ids_off       : 932 (0x0003a4)
+method_ids_size     : 47
+method_ids_off      : 988 (0x0003dc)
+class_defs_size     : 15
+class_defs_off      : 1364 (0x000554)
+data_size           : 5024
+data_off            : 1844 (0x000734)
+
+Class #0            -
+  Class descriptor  : 'Lfx/java/interfaces/Interfaces$IntOp;'
+  Access flags      : 0x0601 (PUBLIC INTERFACE ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lfx/java/interfaces/Interfaces$IntOp;)
+      name          : 'andThen'
+      type          : '(Lfx/java/interfaces/Interfaces$IntOp;)Lfx/java/interfaces/Interfaces$IntOp;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 4
+      ins           : 2
+      outs          : 4
+      insns size    : 7 16-bit code units
+000784:                                        |[000784] fx.java.interfaces.Interfaces$IntOp.andThen:(Lfx/java/interfaces/Interfaces$IntOp;)Lfx/java/interfaces/Interfaces$IntOp;
+000794: 0720                                   |0000: move-object v0, v2
+000796: 2201 0800                              |0001: new-instance v1, Lfx/java/interfaces/Interfaces$IntOp$1; // type@0008
+00079a: 7040 0000 2103                         |0003: invoke-direct {v1, v2, v3, v0}, Lfx/java/interfaces/Interfaces$IntOp$1;.<init>:(Lfx/java/interfaces/Interfaces$IntOp;Lfx/java/interfaces/Interfaces$IntOp;Lfx/java/interfaces/Interfaces$IntOp;)V // method@0000
+0007a0: 1101                                   |0006: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=104
+        0x0001 line=105
+      locals        :
+        0x0001 - 0x0007 reg=0 self Lfx/java/interfaces/Interfaces$IntOp;
+        0x0000 - 0x0007 reg=2 this Lfx/java/interfaces/Interfaces$IntOp;
+        0x0000 - 0x0007 reg=3 next Lfx/java/interfaces/Interfaces$IntOp;
+
+    #1              : (in Lfx/java/interfaces/Interfaces$IntOp;)
+      name          : 'apply'
+      type          : '(II)I'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+  source_file_idx   : 17 (Interfaces.java)
+
+Class #1            -
+  Class descriptor  : 'Lfx/java/interfaces/Interfaces$IntOp$1;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lfx/java/interfaces/Interfaces$IntOp;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/interfaces/Interfaces$IntOp$1;)
+      name          : 'this$0'
+      type          : 'Lfx/java/interfaces/Interfaces$IntOp;'
+      access        : 0x1010 (FINAL SYNTHETIC)
+    #1              : (in Lfx/java/interfaces/Interfaces$IntOp$1;)
+      name          : 'val$next'
+      type          : 'Lfx/java/interfaces/Interfaces$IntOp;'
+      access        : 0x1010 (FINAL SYNTHETIC)
+    #2              : (in Lfx/java/interfaces/Interfaces$IntOp$1;)
+      name          : 'val$self'
+      type          : 'Lfx/java/interfaces/Interfaces$IntOp;'
+      access        : 0x1010 (FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lfx/java/interfaces/Interfaces$IntOp$1;)
+      name          : '<init>'
+      type          : '(Lfx/java/interfaces/Interfaces$IntOp;Lfx/java/interfaces/Interfaces$IntOp;Lfx/java/interfaces/Interfaces$IntOp;)V'
+      access        : 0x10000 (CONSTRUCTOR)
+      code          -
+      registers     : 4
+      ins           : 4
+      outs          : 1
+      insns size    : 10 16-bit code units
+000760:                                        |[000760] fx.java.interfaces.Interfaces$IntOp$1.<init>:(Lfx/java/interfaces/Interfaces$IntOp;Lfx/java/interfaces/Interfaces$IntOp;Lfx/java/interfaces/Interfaces$IntOp;)V
+000770: 5b02 0100                              |0000: iput-object v2, v0, Lfx/java/interfaces/Interfaces$IntOp$1;.val$next:Lfx/java/interfaces/Interfaces$IntOp; // field@0001
+000774: 5b03 0200                              |0002: iput-object v3, v0, Lfx/java/interfaces/Interfaces$IntOp$1;.val$self:Lfx/java/interfaces/Interfaces$IntOp; // field@0002
+000778: 5b01 0000                              |0004: iput-object v1, v0, Lfx/java/interfaces/Interfaces$IntOp$1;.this$0:Lfx/java/interfaces/Interfaces$IntOp; // field@0000
+00077c: 7010 2600 0000                         |0006: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0026
+000782: 0e00                                   |0009: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=105
+      locals        :
+        0x0000 - 0x000a reg=0 this Lfx/java/interfaces/Interfaces$IntOp$1;
+        0x0000 - 0x000a reg=1 this$0 Lfx/java/interfaces/Interfaces$IntOp;
+        0x0000 - 0x000a reg=2 (null) Lfx/java/interfaces/Interfaces$IntOp;
+        0x0000 - 0x000a reg=3 (null) Lfx/java/interfaces/Interfaces$IntOp;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/interfaces/Interfaces$IntOp$1;)
+      name          : 'apply'
+      type          : '(II)I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 5
+      ins           : 3
+      outs          : 3
+      insns size    : 13 16-bit code units
+000734:                                        |[000734] fx.java.interfaces.Interfaces$IntOp$1.apply:(II)I
+000744: 5420 0100                              |0000: iget-object v0, v2, Lfx/java/interfaces/Interfaces$IntOp$1;.val$next:Lfx/java/interfaces/Interfaces$IntOp; // field@0001
+000748: 5421 0200                              |0002: iget-object v1, v2, Lfx/java/interfaces/Interfaces$IntOp$1;.val$self:Lfx/java/interfaces/Interfaces$IntOp; // field@0002
+00074c: 7230 0300 3104                         |0004: invoke-interface {v1, v3, v4}, Lfx/java/interfaces/Interfaces$IntOp;.apply:(II)I // method@0003
+000752: 0a01                                   |0007: move-result v1
+000754: 7230 0300 1004                         |0008: invoke-interface {v0, v1, v4}, Lfx/java/interfaces/Interfaces$IntOp;.apply:(II)I // method@0003
+00075a: 0a00                                   |000b: move-result v0
+00075c: 0f00                                   |000c: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=108
+      locals        :
+        0x0000 - 0x000d reg=2 this Lfx/java/interfaces/Interfaces$IntOp$1;
+        0x0000 - 0x000d reg=3 a I
+        0x0000 - 0x000d reg=4 b I
+
+  source_file_idx   : 17 (Interfaces.java)
+
+Class #2            -
+  Class descriptor  : 'Lfx/java/interfaces/Interfaces$Marker;'
+  Access flags      : 0x0601 (PUBLIC INTERFACE ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+  source_file_idx   : 17 (Interfaces.java)
+
+Class #3            -
+  Class descriptor  : 'Lfx/java/interfaces/Interfaces$Named;'
+  Access flags      : 0x0601 (PUBLIC INTERFACE ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lfx/java/interfaces/Interfaces$Named;)
+      name          : 'name'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0007a4:                                        |[0007a4] fx.java.interfaces.Interfaces$Named.name:()Ljava/lang/String;
+0007b4: 1a00 5800                              |0000: const-string v0, "named" // string@0058
+0007b8: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=53
+      locals        :
+        0x0000 - 0x0003 reg=1 this Lfx/java/interfaces/Interfaces$Named;
+
+  source_file_idx   : 17 (Interfaces.java)
+
+Class #4            -
+  Class descriptor  : 'Lfx/java/interfaces/Interfaces$Outer;'
+  Access flags      : 0x0601 (PUBLIC INTERFACE ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+  source_file_idx   : 17 (Interfaces.java)
+
+Class #5            -
+  Class descriptor  : 'Lfx/java/interfaces/Interfaces$Outer$Impl;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lfx/java/interfaces/Interfaces$Outer;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/interfaces/Interfaces$Outer$Impl;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0007bc:                                        |[0007bc] fx.java.interfaces.Interfaces$Outer$Impl.<init>:()V
+0007cc: 7010 2600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0026
+0007d2: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=130
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/interfaces/Interfaces$Outer$Impl;
+
+  Virtual methods   -
+  source_file_idx   : 17 (Interfaces.java)
+
+Class #6            -
+  Class descriptor  : 'Lfx/java/interfaces/Interfaces$Outer$Inner;'
+  Access flags      : 0x0601 (PUBLIC INTERFACE ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lfx/java/interfaces/Interfaces$Outer;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+  source_file_idx   : 17 (Interfaces.java)
+
+Class #7            -
+  Class descriptor  : 'Lfx/java/interfaces/Interfaces$Plus;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lfx/java/interfaces/Interfaces$IntOp;'
+    #1              : 'Lfx/java/interfaces/Interfaces$Marker;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/interfaces/Interfaces$Plus;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0007ec:                                        |[0007ec] fx.java.interfaces.Interfaces$Plus.<init>:()V
+0007fc: 7010 2600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0026
+000802: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=137
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/interfaces/Interfaces$Plus;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/interfaces/Interfaces$Plus;)
+      name          : 'apply'
+      type          : '(II)I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 4
+      ins           : 3
+      outs          : 0
+      insns size    : 3 16-bit code units
+0007d4:                                        |[0007d4] fx.java.interfaces.Interfaces$Plus.apply:(II)I
+0007e4: 9000 0203                              |0000: add-int v0, v2, v3
+0007e8: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=140
+      locals        :
+        0x0000 - 0x0003 reg=1 this Lfx/java/interfaces/Interfaces$Plus;
+        0x0000 - 0x0003 reg=2 a I
+        0x0000 - 0x0003 reg=3 b I
+
+  source_file_idx   : 17 (Interfaces.java)
+
+Class #8            -
+  Class descriptor  : 'Lfx/java/interfaces/Interfaces$Shape;'
+  Access flags      : 0x0601 (PUBLIC INTERFACE ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/java/interfaces/Interfaces$Shape;)
+      name          : 'NAME'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      value         : "shape"
+    #1              : (in Lfx/java/interfaces/Interfaces$Shape;)
+      name          : 'SIDES'
+      type          : 'I'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      value         : 0
+    #2              : (in Lfx/java/interfaces/Interfaces$Shape;)
+      name          : 'UNIT'
+      type          : 'D'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      value         : 1
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/interfaces/Interfaces$Shape;)
+      name          : 'countSides'
+      type          : '()I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 5 16-bit code units
+0008a8:                                        |[0008a8] fx.java.interfaces.Interfaces$Shape.countSides:()I
+0008b8: 7100 1300 0000                         |0000: invoke-static {}, Lfx/java/interfaces/Interfaces$Shape;.secretStatic:()I // method@0013
+0008be: 0a00                                   |0003: move-result v0
+0008c0: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=47
+      locals        :
+
+    #1              : (in Lfx/java/interfaces/Interfaces$Shape;)
+      name          : 'fmt'
+      type          : '(D)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 2
+      insns size    : 5 16-bit code units
+000930:                                        |[000930] fx.java.interfaces.Interfaces$Shape.fmt:(D)Ljava/lang/String;
+000940: 7120 2900 2100                         |0000: invoke-static {v1, v2}, Ljava/lang/String;.valueOf:(D)Ljava/lang/String; // method@0029
+000946: 0c00                                   |0003: move-result-object v0
+000948: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=35
+      locals        :
+        0x0000 - 0x0005 reg=1 d D
+
+    #2              : (in Lfx/java/interfaces/Interfaces$Shape;)
+      name          : 'secretStatic'
+      type          : '()I'
+      access        : 0x000a (PRIVATE STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 2 16-bit code units
+0008c4:                                        |[0008c4] fx.java.interfaces.Interfaces$Shape.secretStatic:()I
+0008d4: 1210                                   |0000: const/4 v0, #int 1 // #1
+0008d6: 0f00                                   |0001: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=43
+      locals        :
+
+    #3              : (in Lfx/java/interfaces/Interfaces$Shape;)
+      name          : 'secretTag'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0002 (PRIVATE)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+000964:                                        |[000964] fx.java.interfaces.Interfaces$Shape.secretTag:()Ljava/lang/String;
+000974: 1a00 0100                              |0000: const-string v0, "#0" // string@0001
+000978: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=39
+      locals        :
+        0x0000 - 0x0003 reg=1 this Lfx/java/interfaces/Interfaces$Shape;
+
+    #4              : (in Lfx/java/interfaces/Interfaces$Shape;)
+      name          : 'unit'
+      type          : '()Lfx/java/interfaces/Interfaces$Shape;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 6 16-bit code units
+00088c:                                        |[00088c] fx.java.interfaces.Interfaces$Shape.unit:()Lfx/java/interfaces/Interfaces$Shape;
+00089c: 2200 1100                              |0000: new-instance v0, Lfx/java/interfaces/Interfaces$Shape$1; // type@0011
+0008a0: 7010 0c00 0000                         |0002: invoke-direct {v0}, Lfx/java/interfaces/Interfaces$Shape$1;.<init>:()V // method@000c
+0008a6: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=26
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/java/interfaces/Interfaces$Shape;)
+      name          : 'area'
+      type          : '()D'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #1              : (in Lfx/java/interfaces/Interfaces$Shape;)
+      name          : 'describe'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 2
+      insns size    : 36 16-bit code units
+0008d8:                                        |[0008d8] fx.java.interfaces.Interfaces$Shape.describe:()Ljava/lang/String;
+0008e8: 7210 1200 0300                         |0000: invoke-interface {v3}, Lfx/java/interfaces/Interfaces$Shape;.name:()Ljava/lang/String; // method@0012
+0008ee: 0c00                                   |0003: move-result-object v0
+0008f0: 7210 0e00 0300                         |0004: invoke-interface {v3}, Lfx/java/interfaces/Interfaces$Shape;.area:()D // method@000e
+0008f6: 0b01                                   |0007: move-result-wide v1
+0008f8: 7120 1100 2100                         |0008: invoke-static {v1, v2}, Lfx/java/interfaces/Interfaces$Shape;.fmt:(D)Ljava/lang/String; // method@0011
+0008fe: 0c01                                   |000b: move-result-object v1
+000900: 2202 1b00                              |000c: new-instance v2, Ljava/lang/StringBuilder; // type@001b
+000904: 7010 2a00 0200                         |000e: invoke-direct {v2}, Ljava/lang/StringBuilder;.<init>:()V // method@002a
+00090a: 6e20 2d00 0200                         |0011: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@002d
+000910: 0c00                                   |0014: move-result-object v0
+000912: 1a02 0600                              |0015: const-string v2, ":" // string@0006
+000916: 6e20 2d00 2000                         |0017: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@002d
+00091c: 0c00                                   |001a: move-result-object v0
+00091e: 6e20 2d00 1000                         |001b: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@002d
+000924: 0c00                                   |001e: move-result-object v0
+000926: 6e10 2e00 0000                         |001f: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@002e
+00092c: 0c00                                   |0022: move-result-object v0
+00092e: 1100                                   |0023: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=14
+      locals        :
+        0x0000 - 0x0024 reg=3 this Lfx/java/interfaces/Interfaces$Shape;
+
+    #2              : (in Lfx/java/interfaces/Interfaces$Shape;)
+      name          : 'name'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+00094c:                                        |[00094c] fx.java.interfaces.Interfaces$Shape.name:()Ljava/lang/String;
+00095c: 1a00 6200                              |0000: const-string v0, "shape" // string@0062
+000960: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=18
+      locals        :
+        0x0000 - 0x0003 reg=1 this Lfx/java/interfaces/Interfaces$Shape;
+
+    #3              : (in Lfx/java/interfaces/Interfaces$Shape;)
+      name          : 'tagged'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 2
+      insns size    : 26 16-bit code units
+00097c:                                        |[00097c] fx.java.interfaces.Interfaces$Shape.tagged:()Ljava/lang/String;
+00098c: 7010 1400 0300                         |0000: invoke-direct {v3}, Lfx/java/interfaces/Interfaces$Shape;.secretTag:()Ljava/lang/String; // method@0014
+000992: 0c00                                   |0003: move-result-object v0
+000994: 7210 1200 0300                         |0004: invoke-interface {v3}, Lfx/java/interfaces/Interfaces$Shape;.name:()Ljava/lang/String; // method@0012
+00099a: 0c01                                   |0007: move-result-object v1
+00099c: 2202 1b00                              |0008: new-instance v2, Ljava/lang/StringBuilder; // type@001b
+0009a0: 7010 2a00 0200                         |000a: invoke-direct {v2}, Ljava/lang/StringBuilder;.<init>:()V // method@002a
+0009a6: 6e20 2d00 0200                         |000d: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@002d
+0009ac: 0c00                                   |0010: move-result-object v0
+0009ae: 6e20 2d00 1000                         |0011: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@002d
+0009b4: 0c00                                   |0014: move-result-object v0
+0009b6: 6e10 2e00 0000                         |0015: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@002e
+0009bc: 0c00                                   |0018: move-result-object v0
+0009be: 1100                                   |0019: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=22
+      locals        :
+        0x0000 - 0x001a reg=3 this Lfx/java/interfaces/Interfaces$Shape;
+
+  source_file_idx   : 17 (Interfaces.java)
+
+Class #9            -
+  Class descriptor  : 'Lfx/java/interfaces/Interfaces$Poly;'
+  Access flags      : 0x0401 (PUBLIC ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lfx/java/interfaces/Interfaces$Shape;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/interfaces/Interfaces$Poly;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000844:                                        |[000844] fx.java.interfaces.Interfaces$Poly.<init>:()V
+000854: 7010 2600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0026
+00085a: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=77
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/interfaces/Interfaces$Poly;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/interfaces/Interfaces$Poly;)
+      name          : 'describe'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 24 16-bit code units
+000804:                                        |[000804] fx.java.interfaces.Interfaces$Poly.describe:()Ljava/lang/String;
+000814: 6e10 0b00 0200                         |0000: invoke-virtual {v2}, Lfx/java/interfaces/Interfaces$Poly;.sides:()I // method@000b
+00081a: 0a00                                   |0003: move-result v0
+00081c: 2201 1b00                              |0004: new-instance v1, Ljava/lang/StringBuilder; // type@001b
+000820: 7010 2a00 0100                         |0006: invoke-direct {v1}, Ljava/lang/StringBuilder;.<init>:()V // method@002a
+000826: 6e20 2c00 0100                         |0009: invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@002c
+00082c: 0c00                                   |000c: move-result-object v0
+00082e: 1a01 0000                              |000d: const-string v1, " sides" // string@0000
+000832: 6e20 2d00 1000                         |000f: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@002d
+000838: 0c00                                   |0012: move-result-object v0
+00083a: 6e10 2e00 0000                         |0013: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@002e
+000840: 0c00                                   |0016: move-result-object v0
+000842: 1100                                   |0017: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=82
+      locals        :
+        0x0000 - 0x0018 reg=2 this Lfx/java/interfaces/Interfaces$Poly;
+
+    #1              : (in Lfx/java/interfaces/Interfaces$Poly;)
+      name          : 'sides'
+      type          : '()I'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+  source_file_idx   : 17 (Interfaces.java)
+
+Class #10            -
+  Class descriptor  : 'Lfx/java/interfaces/Interfaces$Shape$1;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lfx/java/interfaces/Interfaces$Shape;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/interfaces/Interfaces$Shape$1;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10000 (CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000874:                                        |[000874] fx.java.interfaces.Interfaces$Shape$1.<init>:()V
+000884: 7010 2600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0026
+00088a: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=26
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/interfaces/Interfaces$Shape$1;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/interfaces/Interfaces$Shape$1;)
+      name          : 'area'
+      type          : '()D'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+00085c:                                        |[00085c] fx.java.interfaces.Interfaces$Shape$1.area:()D
+00086c: 1900 f03f                              |0000: const-wide/high16 v0, #long 4607182418800017408 // #3ff0
+000870: 1000                                   |0002: return-wide v0
+      catches       : (none)
+      positions     :
+        0x0000 line=29
+      locals        :
+        0x0000 - 0x0003 reg=2 this Lfx/java/interfaces/Interfaces$Shape$1;
+
+  source_file_idx   : 17 (Interfaces.java)
+
+Class #11            -
+  Class descriptor  : 'Lfx/java/interfaces/Interfaces$Source;'
+  Access flags      : 0x0601 (PUBLIC INTERFACE ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/Comparable;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lfx/java/interfaces/Interfaces$Source;)
+      name          : 'compareTo'
+      type          : '(Lfx/java/interfaces/Interfaces$Source;)I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 4
+      ins           : 2
+      outs          : 1
+      insns size    : 18 16-bit code units
+0009c0:                                        |[0009c0] fx.java.interfaces.Interfaces$Source.compareTo:(Lfx/java/interfaces/Interfaces$Source;)I
+0009d0: 7210 1900 0200                         |0000: invoke-interface {v2}, Lfx/java/interfaces/Interfaces$Source;.get:()Ljava/lang/Object; // method@0019
+0009d6: 0c00                                   |0003: move-result-object v0
+0009d8: 6e10 2700 0000                         |0004: invoke-virtual {v0}, Ljava/lang/Object;.hashCode:()I // method@0027
+0009de: 0a00                                   |0007: move-result v0
+0009e0: 7210 1900 0300                         |0008: invoke-interface {v3}, Lfx/java/interfaces/Interfaces$Source;.get:()Ljava/lang/Object; // method@0019
+0009e6: 0c01                                   |000b: move-result-object v1
+0009e8: 6e10 2700 0100                         |000c: invoke-virtual {v1}, Ljava/lang/Object;.hashCode:()I // method@0027
+0009ee: 0a01                                   |000f: move-result v1
+0009f0: b110                                   |0010: sub-int/2addr v0, v1
+0009f2: 0f00                                   |0011: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=124
+      locals        :
+        0x0000 - 0x0012 reg=2 this Lfx/java/interfaces/Interfaces$Source; Lfx/java/interfaces/Interfaces$Source<TT;>;
+        0x0000 - 0x0012 reg=3 o Lfx/java/interfaces/Interfaces$Source; Lfx/java/interfaces/Interfaces$Source<TT;>;
+
+    #1              : (in Lfx/java/interfaces/Interfaces$Source;)
+      name          : 'compareTo'
+      type          : '(Ljava/lang/Object;)I'
+      access        : 0x1041 (PUBLIC BRIDGE SYNTHETIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 7 16-bit code units
+0009f4:                                        |[0009f4] fx.java.interfaces.Interfaces$Source.compareTo:(Ljava/lang/Object;)I
+000a04: 1f01 1300                              |0000: check-cast v1, Lfx/java/interfaces/Interfaces$Source; // type@0013
+000a08: 7220 1700 1000                         |0002: invoke-interface {v0, v1}, Lfx/java/interfaces/Interfaces$Source;.compareTo:(Lfx/java/interfaces/Interfaces$Source;)I // method@0017
+000a0e: 0a01                                   |0005: move-result v1
+000a10: 0f01                                   |0006: return v1
+      catches       : (none)
+      positions     :
+        0x0000 line=119
+      locals        :
+        0x0000 - 0x0007 reg=0 this Lfx/java/interfaces/Interfaces$Source; Lfx/java/interfaces/Interfaces$Source<TT;>;
+        0x0000 - 0x0007 reg=1 (null) Ljava/lang/Object;
+
+    #2              : (in Lfx/java/interfaces/Interfaces$Source;)
+      name          : 'get'
+      type          : '()Ljava/lang/Object;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+  source_file_idx   : 17 (Interfaces.java)
+
+Class #12            -
+  Class descriptor  : 'Lfx/java/interfaces/Interfaces$Square;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lfx/java/interfaces/Interfaces$Shape;'
+    #1              : 'Lfx/java/interfaces/Interfaces$Named;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/interfaces/Interfaces$Square;)
+      name          : 'side'
+      type          : 'D'
+      access        : 0x0010 (FINAL)
+  Direct methods    -
+    #0              : (in Lfx/java/interfaces/Interfaces$Square;)
+      name          : '<init>'
+      type          : '(D)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 1
+      insns size    : 6 16-bit code units
+000a80:                                        |[000a80] fx.java.interfaces.Interfaces$Square.<init>:(D)V
+000a90: 7010 2600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0026
+000a96: 5a01 0600                              |0003: iput-wide v1, v0, Lfx/java/interfaces/Interfaces$Square;.side:D // field@0006
+000a9a: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=61
+        0x0003 line=62
+        0x0005 line=63
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lfx/java/interfaces/Interfaces$Square;
+        0x0000 - 0x0006 reg=1 side D
+
+  Virtual methods   -
+    #0              : (in Lfx/java/interfaces/Interfaces$Square;)
+      name          : 'area'
+      type          : '()D'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 5
+      ins           : 1
+      outs          : 0
+      insns size    : 6 16-bit code units
+000a14:                                        |[000a14] fx.java.interfaces.Interfaces$Square.area:()D
+000a24: 5340 0600                              |0000: iget-wide v0, v4, Lfx/java/interfaces/Interfaces$Square;.side:D // field@0006
+000a28: 5342 0600                              |0002: iget-wide v2, v4, Lfx/java/interfaces/Interfaces$Square;.side:D // field@0006
+000a2c: cd20                                   |0004: mul-double/2addr v0, v2
+000a2e: 1000                                   |0005: return-wide v0
+      catches       : (none)
+      positions     :
+        0x0000 line=67
+      locals        :
+        0x0000 - 0x0006 reg=4 this Lfx/java/interfaces/Interfaces$Square;
+
+    #1              : (in Lfx/java/interfaces/Interfaces$Square;)
+      name          : 'name'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 2
+      insns size    : 32 16-bit code units
+000a30:                                        |[000a30] fx.java.interfaces.Interfaces$Square.name:()Ljava/lang/String;
+000a40: 6f10 1200 0300                         |0000: invoke-super {v3}, Lfx/java/interfaces/Interfaces$Shape;.name:()Ljava/lang/String; // method@0012
+000a46: 0c00                                   |0003: move-result-object v0
+000a48: 6f10 0400 0300                         |0004: invoke-super {v3}, Lfx/java/interfaces/Interfaces$Named;.name:()Ljava/lang/String; // method@0004
+000a4e: 0c01                                   |0007: move-result-object v1
+000a50: 2202 1b00                              |0008: new-instance v2, Ljava/lang/StringBuilder; // type@001b
+000a54: 7010 2a00 0200                         |000a: invoke-direct {v2}, Ljava/lang/StringBuilder;.<init>:()V // method@002a
+000a5a: 6e20 2d00 0200                         |000d: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@002d
+000a60: 0c00                                   |0010: move-result-object v0
+000a62: 1a02 0500                              |0011: const-string v2, "/" // string@0005
+000a66: 6e20 2d00 2000                         |0013: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@002d
+000a6c: 0c00                                   |0016: move-result-object v0
+000a6e: 6e20 2d00 1000                         |0017: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@002d
+000a74: 0c00                                   |001a: move-result-object v0
+000a76: 6e10 2e00 0000                         |001b: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@002e
+000a7c: 0c00                                   |001e: move-result-object v0
+000a7e: 1100                                   |001f: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=72
+      locals        :
+        0x0000 - 0x0020 reg=3 this Lfx/java/interfaces/Interfaces$Square;
+
+  source_file_idx   : 17 (Interfaces.java)
+
+Class #13            -
+  Class descriptor  : 'Lfx/java/interfaces/Interfaces$Tri;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Lfx/java/interfaces/Interfaces$Poly;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/interfaces/Interfaces$Tri;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000ac8:                                        |[000ac8] fx.java.interfaces.Interfaces$Tri.<init>:()V
+000ad8: 7010 0900 0000                         |0000: invoke-direct {v0}, Lfx/java/interfaces/Interfaces$Poly;.<init>:()V // method@0009
+000ade: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=86
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/interfaces/Interfaces$Tri;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/interfaces/Interfaces$Tri;)
+      name          : 'area'
+      type          : '()D'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+000a9c:                                        |[000a9c] fx.java.interfaces.Interfaces$Tri.area:()D
+000aac: 1900 e03f                              |0000: const-wide/high16 v0, #long 4602678819172646912 // #3fe0
+000ab0: 1000                                   |0002: return-wide v0
+      catches       : (none)
+      positions     :
+        0x0000 line=94
+      locals        :
+        0x0000 - 0x0003 reg=2 this Lfx/java/interfaces/Interfaces$Tri;
+
+    #1              : (in Lfx/java/interfaces/Interfaces$Tri;)
+      name          : 'sides'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 2 16-bit code units
+000ab4:                                        |[000ab4] fx.java.interfaces.Interfaces$Tri.sides:()I
+000ac4: 1230                                   |0000: const/4 v0, #int 3 // #3
+000ac6: 0f00                                   |0001: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=89
+      locals        :
+        0x0000 - 0x0002 reg=1 this Lfx/java/interfaces/Interfaces$Tri;
+
+  source_file_idx   : 17 (Interfaces.java)
+
+Class #14            -
+  Class descriptor  : 'Lfx/java/interfaces/Interfaces;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/interfaces/Interfaces;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000ccc:                                        |[000ccc] fx.java.interfaces.Interfaces.<init>:()V
+000cdc: 7010 2600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0026
+000ce2: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=4
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/interfaces/Interfaces;
+
+    #1              : (in Lfx/java/interfaces/Interfaces;)
+      name          : 'isMarker'
+      type          : '(Ljava/lang/Object;)Z'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 12 16-bit code units
+000ae0:                                        |[000ae0] fx.java.interfaces.Interfaces.isMarker:(Ljava/lang/Object;)Z
+000af0: 2010 0a00                              |0000: instance-of v0, v1, Lfx/java/interfaces/Interfaces$Marker; // type@000a
+000af4: 3800 0800                              |0002: if-eqz v0, 000a // +0008
+000af8: 2010 0d00                              |0004: instance-of v0, v1, Lfx/java/interfaces/Interfaces$Outer$Inner; // type@000d
+000afc: 3900 0400                              |0006: if-nez v0, 000a // +0004
+000b00: 1210                                   |0008: const/4 v0, #int 1 // #1
+000b02: 2802                                   |0009: goto 000b // +0002
+000b04: 1200                                   |000a: const/4 v0, #int 0 // #0
+000b06: 0f00                                   |000b: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=163
+      locals        :
+        0x0000 - 0x000c reg=1 o Ljava/lang/Object;
+
+    #2              : (in Lfx/java/interfaces/Interfaces;)
+      name          : 'useAll'
+      type          : '()I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 0
+      outs          : 3
+      insns size    : 74 16-bit code units
+000b08:                                        |[000b08] fx.java.interfaces.Interfaces.useAll:()I
+000b18: 1230                                   |0000: const/4 v0, #int 3 // #3
+000b1a: 2300 1e00                              |0001: new-array v0, v0, [Lfx/java/interfaces/Interfaces$Shape; // type@001e
+000b1e: 2201 1400                              |0003: new-instance v1, Lfx/java/interfaces/Interfaces$Square; // type@0014
+000b22: 1902 0040                              |0005: const-wide/high16 v2, #long 4611686018427387904 // #4000
+000b26: 7030 1a00 2103                         |0007: invoke-direct {v1, v2, v3}, Lfx/java/interfaces/Interfaces$Square;.<init>:(D)V // method@001a
+000b2c: 1202                                   |000a: const/4 v2, #int 0 // #0
+000b2e: 4d01 0002                              |000b: aput-object v1, v0, v2
+000b32: 2201 1500                              |000d: new-instance v1, Lfx/java/interfaces/Interfaces$Tri; // type@0015
+000b36: 7010 1d00 0100                         |000f: invoke-direct {v1}, Lfx/java/interfaces/Interfaces$Tri;.<init>:()V // method@001d
+000b3c: 1212                                   |0012: const/4 v2, #int 1 // #1
+000b3e: 4d01 0002                              |0013: aput-object v1, v0, v2
+000b42: 1221                                   |0015: const/4 v1, #int 2 // #2
+000b44: 7100 1600 0000                         |0016: invoke-static {}, Lfx/java/interfaces/Interfaces$Shape;.unit:()Lfx/java/interfaces/Interfaces$Shape; // method@0016
+000b4a: 0c02                                   |0019: move-result-object v2
+000b4c: 4d02 0001                              |001a: aput-object v2, v0, v1
+000b50: 7110 2400 0000                         |001c: invoke-static {v0}, Lfx/java/interfaces/Interfaces;.useShapes:([Lfx/java/interfaces/Interfaces$Shape;)Ljava/lang/String; // method@0024
+000b56: 0c00                                   |001f: move-result-object v0
+000b58: 6e10 2800 0000                         |0020: invoke-virtual {v0}, Ljava/lang/String;.length:()I // method@0028
+000b5e: 0a00                                   |0023: move-result v0
+000b60: 7100 2500 0000                         |0024: invoke-static {}, Lfx/java/interfaces/Interfaces;.useStatics:()Ljava/lang/String; // method@0025
+000b66: 0c01                                   |0027: move-result-object v1
+000b68: 6e10 2800 0100                         |0028: invoke-virtual {v1}, Ljava/lang/String;.length:()I // method@0028
+000b6e: 0a01                                   |002b: move-result v1
+000b70: b010                                   |002c: add-int/2addr v0, v1
+000b72: 2201 0f00                              |002d: new-instance v1, Lfx/java/interfaces/Interfaces$Plus; // type@000f
+000b76: 7010 0600 0100                         |002f: invoke-direct {v1}, Lfx/java/interfaces/Interfaces$Plus;.<init>:()V // method@0006
+000b7c: 7110 2300 0100                         |0032: invoke-static {v1}, Lfx/java/interfaces/Interfaces;.useOps:(Lfx/java/interfaces/Interfaces$IntOp;)I // method@0023
+000b82: 0a01                                   |0035: move-result v1
+000b84: b010                                   |0036: add-int/2addr v0, v1
+000b86: 2201 0f00                              |0037: new-instance v1, Lfx/java/interfaces/Interfaces$Plus; // type@000f
+000b8a: 7010 0600 0100                         |0039: invoke-direct {v1}, Lfx/java/interfaces/Interfaces$Plus;.<init>:()V // method@0006
+000b90: 7110 2100 0100                         |003c: invoke-static {v1}, Lfx/java/interfaces/Interfaces;.isMarker:(Ljava/lang/Object;)Z // method@0021
+000b96: 0a01                                   |003f: move-result v1
+000b98: b010                                   |0040: add-int/2addr v0, v1
+000b9a: 2201 0c00                              |0041: new-instance v1, Lfx/java/interfaces/Interfaces$Outer$Impl; // type@000c
+000b9e: 7010 0500 0100                         |0043: invoke-direct {v1}, Lfx/java/interfaces/Interfaces$Outer$Impl;.<init>:()V // method@0005
+000ba4: 2011 0e00                              |0046: instance-of v1, v1, Lfx/java/interfaces/Interfaces$Outer; // type@000e
+000ba8: b010                                   |0048: add-int/2addr v0, v1
+000baa: 0f00                                   |0049: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=167
+        0x0037 line=168
+        0x0049 line=167
+      locals        :
+
+    #3              : (in Lfx/java/interfaces/Interfaces;)
+      name          : 'useOps'
+      type          : '(Lfx/java/interfaces/Interfaces$IntOp;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 5
+      ins           : 1
+      outs          : 3
+      insns size    : 32 16-bit code units
+000bac:                                        |[000bac] fx.java.interfaces.Interfaces.useOps:(Lfx/java/interfaces/Interfaces$IntOp;)I
+000bbc: 2200 0f00                              |0000: new-instance v0, Lfx/java/interfaces/Interfaces$Plus; // type@000f
+000bc0: 7010 0600 0000                         |0002: invoke-direct {v0}, Lfx/java/interfaces/Interfaces$Plus;.<init>:()V // method@0006
+000bc6: 7220 0200 0400                         |0005: invoke-interface {v4, v0}, Lfx/java/interfaces/Interfaces$IntOp;.andThen:(Lfx/java/interfaces/Interfaces$IntOp;)Lfx/java/interfaces/Interfaces$IntOp; // method@0002
+000bcc: 0c00                                   |0008: move-result-object v0
+000bce: 1211                                   |0009: const/4 v1, #int 1 // #1
+000bd0: 1222                                   |000a: const/4 v2, #int 2 // #2
+000bd2: 7230 0300 1002                         |000b: invoke-interface {v0, v1, v2}, Lfx/java/interfaces/Interfaces$IntOp;.apply:(II)I // method@0003
+000bd8: 0a00                                   |000e: move-result v0
+000bda: 2201 0f00                              |000f: new-instance v1, Lfx/java/interfaces/Interfaces$Plus; // type@000f
+000bde: 7010 0600 0100                         |0011: invoke-direct {v1}, Lfx/java/interfaces/Interfaces$Plus;.<init>:()V // method@0006
+000be4: 6e20 0700 4100                         |0014: invoke-virtual {v1, v4}, Lfx/java/interfaces/Interfaces$Plus;.andThen:(Lfx/java/interfaces/Interfaces$IntOp;)Lfx/java/interfaces/Interfaces$IntOp; // method@0007
+000bea: 0c01                                   |0017: move-result-object v1
+000bec: 1232                                   |0018: const/4 v2, #int 3 // #3
+000bee: 1243                                   |0019: const/4 v3, #int 4 // #4
+000bf0: 7230 0300 2103                         |001a: invoke-interface {v1, v2, v3}, Lfx/java/interfaces/Interfaces$IntOp;.apply:(II)I // method@0003
+000bf6: 0a01                                   |001d: move-result v1
+000bf8: b010                                   |001e: add-int/2addr v0, v1
+000bfa: 0f00                                   |001f: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=159
+      locals        :
+        0x0000 - 0x0020 reg=4 op Lfx/java/interfaces/Interfaces$IntOp;
+
+    #4              : (in Lfx/java/interfaces/Interfaces;)
+      name          : 'useShapes'
+      type          : '([Lfx/java/interfaces/Interfaces$Shape;)Ljava/lang/String;'
+      access        : 0x0089 (PUBLIC STATIC VARARGS)
+      code          -
+      registers     : 8
+      ins           : 1
+      outs          : 3
+      insns size    : 42 16-bit code units
+000bfc:                                        |[000bfc] fx.java.interfaces.Interfaces.useShapes:([Lfx/java/interfaces/Interfaces$Shape;)Ljava/lang/String;
+000c0c: 2200 1b00                              |0000: new-instance v0, Ljava/lang/StringBuilder; // type@001b
+000c10: 7010 2a00 0000                         |0002: invoke-direct {v0}, Ljava/lang/StringBuilder;.<init>:()V // method@002a
+000c16: 2171                                   |0005: array-length v1, v7
+000c18: 1202                                   |0006: const/4 v2, #int 0 // #0
+000c1a: 3512 1e00                              |0007: if-ge v2, v1, 0025 // +001e
+000c1e: 4603 0702                              |0009: aget-object v3, v7, v2
+000c22: 7210 1000 0300                         |000b: invoke-interface {v3}, Lfx/java/interfaces/Interfaces$Shape;.describe:()Ljava/lang/String; // method@0010
+000c28: 0c04                                   |000e: move-result-object v4
+000c2a: 6e20 2d00 4000                         |000f: invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@002d
+000c30: 0c04                                   |0012: move-result-object v4
+000c32: 7210 1500 0300                         |0013: invoke-interface {v3}, Lfx/java/interfaces/Interfaces$Shape;.tagged:()Ljava/lang/String; // method@0015
+000c38: 0c05                                   |0016: move-result-object v5
+000c3a: 6e20 2d00 5400                         |0017: invoke-virtual {v4, v5}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@002d
+000c40: 0c04                                   |001a: move-result-object v4
+000c42: 7210 0e00 0300                         |001b: invoke-interface {v3}, Lfx/java/interfaces/Interfaces$Shape;.area:()D // method@000e
+000c48: 0b05                                   |001e: move-result-wide v5
+000c4a: 6e30 2b00 5406                         |001f: invoke-virtual {v4, v5, v6}, Ljava/lang/StringBuilder;.append:(D)Ljava/lang/StringBuilder; // method@002b
+000c50: d802 0201                              |0022: add-int/lit8 v2, v2, #int 1 // #01
+000c54: 28e3                                   |0024: goto 0007 // -001d
+000c56: 6e10 2e00 0000                         |0025: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@002e
+000c5c: 0c01                                   |0028: move-result-object v1
+000c5e: 1101                                   |0029: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=146
+        0x0005 line=147
+        0x000b line=148
+        0x0022 line=147
+        0x0025 line=150
+      locals        :
+        0x000b - 0x0022 reg=3 s Lfx/java/interfaces/Interfaces$Shape;
+        0x0005 - 0x002a reg=0 sb Ljava/lang/StringBuilder;
+        0x0000 - 0x002a reg=7 shapes [Lfx/java/interfaces/Interfaces$Shape;
+
+    #5              : (in Lfx/java/interfaces/Interfaces;)
+      name          : 'useStatics'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 0
+      outs          : 2
+      insns size    : 46 16-bit code units
+000c60:                                        |[000c60] fx.java.interfaces.Interfaces.useStatics:()Ljava/lang/String;
+000c70: 7100 1600 0000                         |0000: invoke-static {}, Lfx/java/interfaces/Interfaces$Shape;.unit:()Lfx/java/interfaces/Interfaces$Shape; // method@0016
+000c76: 0c00                                   |0003: move-result-object v0
+000c78: 7210 1000 0000                         |0004: invoke-interface {v0}, Lfx/java/interfaces/Interfaces$Shape;.describe:()Ljava/lang/String; // method@0010
+000c7e: 0c00                                   |0007: move-result-object v0
+000c80: 1901 f03f                              |0008: const-wide/high16 v1, #long 4607182418800017408 // #3ff0
+000c84: 7120 1100 2100                         |000a: invoke-static {v1, v2}, Lfx/java/interfaces/Interfaces$Shape;.fmt:(D)Ljava/lang/String; // method@0011
+000c8a: 0c01                                   |000d: move-result-object v1
+000c8c: 7100 0f00 0000                         |000e: invoke-static {}, Lfx/java/interfaces/Interfaces$Shape;.countSides:()I // method@000f
+000c92: 0a02                                   |0011: move-result v2
+000c94: 2203 1b00                              |0012: new-instance v3, Ljava/lang/StringBuilder; // type@001b
+000c98: 7010 2a00 0300                         |0014: invoke-direct {v3}, Ljava/lang/StringBuilder;.<init>:()V // method@002a
+000c9e: 6e20 2d00 0300                         |0017: invoke-virtual {v3, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@002d
+000ca4: 0c00                                   |001a: move-result-object v0
+000ca6: 6e20 2d00 1000                         |001b: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@002d
+000cac: 0c00                                   |001e: move-result-object v0
+000cae: 6e20 2c00 2000                         |001f: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@002c
+000cb4: 0c00                                   |0022: move-result-object v0
+000cb6: 1a01 6300                              |0023: const-string v1, "shape0" // string@0063
+000cba: 6e20 2d00 1000                         |0025: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@002d
+000cc0: 0c00                                   |0028: move-result-object v0
+000cc2: 6e10 2e00 0000                         |0029: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@002e
+000cc8: 0c00                                   |002c: move-result-object v0
+000cca: 1100                                   |002d: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=155
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 17 (Interfaces.java)
+

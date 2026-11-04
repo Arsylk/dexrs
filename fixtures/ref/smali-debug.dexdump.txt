@@ -1,0 +1,265 @@
+Processing 'fixtures/dex/smali-debug.dex'...
+Opened 'fixtures/dex/smali-debug.dex', DEX version '038'
+DEX file header:
+magic               : 'dex\n038\0'
+checksum            : b1b6c3dc
+signature           : a9f4...d5f1
+file_size           : 1636
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 43
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 8
+type_ids_off        : 284 (0x00011c)
+proto_ids_size      : 5
+proto_ids_off       : 316 (0x00013c)
+field_ids_size      : 1
+field_ids_off       : 376 (0x000178)
+method_ids_size     : 12
+method_ids_off      : 384 (0x000180)
+class_defs_size     : 1
+class_defs_off      : 480 (0x0001e0)
+data_size           : 1124
+data_off            : 512 (0x000200)
+
+Class #0            -
+  Class descriptor  : 'Lfx/smali/debug/Debug;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/smali/debug/Debug;)
+      name          : 'count'
+      type          : 'I'
+      access        : 0x0002 (PRIVATE)
+  Direct methods    -
+    #0              : (in Lfx/smali/debug/Debug;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+00044c:                                        |[00044c] fx.smali.debug.Debug.<init>:()V
+00045c: 7010 0900 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0009
+000462: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=7
+        0x0003 line=8
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/smali/debug/Debug;
+
+    #1              : (in Lfx/smali/debug/Debug;)
+      name          : 'anonymousParams'
+      type          : '(IJLjava/lang/Object;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 5
+      ins           : 4
+      outs          : 0
+      insns size    : 1 16-bit code units
+000464:                                        |[000464] fx.smali.debug.Debug.anonymousParams:(IJLjava/lang/Object;)I
+000474: 0f01                                   |0000: return v1
+      catches       : (none)
+      positions     :
+      locals        :
+        0x0000 - 0x0001 reg=1 (null) I
+        0x0000 - 0x0001 reg=2 middle J
+        0x0000 - 0x0001 reg=4 (null) Ljava/lang/Object;
+
+    #2              : (in Lfx/smali/debug/Debug;)
+      name          : 'bare'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 1 16-bit code units
+000478:                                        |[000478] fx.smali.debug.Debug.bare:(I)I
+000488: 0f00                                   |0000: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #3              : (in Lfx/smali/debug/Debug;)
+      name          : 'farLines'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 0
+      insns size    : 32 16-bit code units
+00048c:                                        |[00048c] fx.smali.debug.Debug.farLines:(I)I
+00049c: 1200                                   |0000: const/4 v0, #int 0 // #0
+00049e: 1301 0800                              |0001: const/16 v1, #int 8 // #8
+0004a2: 2311 0700                              |0003: new-array v1, v1, [I // type@0007
+0004a6: 2601 0700 0000                         |0005: fill-array-data v1, 0000000c // +00000007
+0004ac: 1210                                   |0008: const/4 v0, #int 1 // #1
+0004ae: b020                                   |0009: add-int/2addr v0, v2
+0004b0: 0f00                                   |000a: return v0
+0004b2: 0000                                   |000b: nop // spacer
+0004b4: 0003 0400 0800 0000 0000 0000 0100 ... |000c: array-data (20 units)
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+        0x0008 line=70000
+        0x0009 line=5
+        0x000a line=6
+      locals        :
+        0x0000 - 0x0020 reg=2 (null) I
+
+    #4              : (in Lfx/smali/debug/Debug;)
+      name          : 'nat'
+      type          : '(I)I'
+      access        : 0x0109 (PUBLIC STATIC NATIVE)
+      code          : (none)
+
+    #5              : (in Lfx/smali/debug/Debug;)
+      name          : 'reorder'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 0
+      insns size    : 6 16-bit code units
+0004dc:                                        |[0004dc] fx.smali.debug.Debug.reorder:(I)I
+0004ec: 1210                                   |0000: const/4 v0, #int 1 // #1
+0004ee: 9001 0002                              |0001: add-int v1, v0, v2
+0004f2: b001                                   |0003: add-int/2addr v1, v0
+0004f4: b021                                   |0004: add-int/2addr v1, v2
+0004f6: 0f01                                   |0005: return v1
+      catches       : (none)
+      positions     :
+        0x0001 line=50
+        0x0003 line=48
+        0x0004 line=49
+        0x0005 line=60
+        0x0005 line=59
+      locals        :
+        0x0001 - 0x0005 reg=0 a I
+        0x0003 - 0x0006 reg=1 b I
+        0x0000 - 0x0006 reg=2 (null) I
+
+    #6              : (in Lfx/smali/debug/Debug;)
+      name          : 'reuse'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 1
+      insns size    : 15 16-bit code units
+0004f8:                                        |[0004f8] fx.smali.debug.Debug.reuse:(I)I
+000508: 0120                                   |0000: move v0, v2
+00050a: d802 0001                              |0001: add-int/lit8 v2, v0, #int 1 // #01
+00050e: 1a00 2500                              |0003: const-string v0, "s" // string@0025
+000512: 6e10 0a00 0000                         |0005: invoke-virtual {v0}, Ljava/lang/String;.length:()I // method@000a
+000518: 0a01                                   |0008: move-result v1
+00051a: b012                                   |0009: add-int/2addr v2, v1
+00051c: 1600 0200                              |000a: const-wide/16 v0, #int 2 // #2
+000520: 8401                                   |000c: long-to-int v1, v0
+000522: b012                                   |000d: add-int/2addr v2, v1
+000524: 0f02                                   |000e: return v2
+      catches       : (none)
+      positions     :
+        0x0000 line=70
+        0x0003 line=71
+        0x000a line=72
+        0x000e line=73
+      locals        :
+        0x0001 - 0x0003 reg=0 i I
+        0x0005 - 0x000a reg=0 s Ljava/lang/String;
+        0x000c - 0x000e reg=0 w J
+        0x0000 - 0x000f reg=2 n I
+
+  Virtual methods   -
+    #0              : (in Lfx/smali/debug/Debug;)
+      name          : 'compute'
+      type          : '(ILjava/lang/String;Ljava/util/List;)I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 8
+      ins           : 4
+      outs          : 1
+      insns size    : 28 16-bit code units
+000528:                                        |[000528] fx.smali.debug.Debug.compute:(ILjava/lang/String;Ljava/util/List;)I
+000538: 1200                                   |0000: const/4 v0, #int 0 // #0
+00053a: 6e10 0a00 0600                         |0001: invoke-virtual {v6}, Ljava/lang/String;.length:()I // method@000a
+000540: 0a01                                   |0004: move-result v1
+000542: b010                                   |0005: add-int/2addr v0, v1
+000544: 7210 0b00 0700                         |0006: invoke-interface {v7}, Ljava/util/List;.size:()I // method@000b
+00054a: 0a01                                   |0009: move-result v1
+00054c: b010                                   |000a: add-int/2addr v0, v1
+00054e: 1202                                   |000b: const/4 v2, #int 0 // #0
+000550: 3802 0700                              |000c: if-eqz v2, 0013 // +0007
+000554: 7210 0b00 0200                         |000e: invoke-interface {v2}, Ljava/util/List;.size:()I // method@000b
+00055a: 0a03                                   |0011: move-result v3
+00055c: b030                                   |0012: add-int/2addr v0, v3
+00055e: b010                                   |0013: add-int/2addr v0, v1
+000560: 5244 0000                              |0014: iget v4, v4, Lfx/smali/debug/Debug;.count:I // field@0000
+000564: b040                                   |0016: add-int/2addr v0, v4
+000566: 1605 0100                              |0017: const-wide/16 v5, #int 1 // #1
+00056a: 8454                                   |0019: long-to-int v4, v5
+00056c: b040                                   |001a: add-int/2addr v0, v4
+00056e: 0f00                                   |001b: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=20
+        0x0001 line=21
+        0x0006 line=22
+        0x000b line=25
+        0x000c line=26
+        0x000e line=27
+        0x0013 line=40
+        0x0014 line=15
+        0x0017 line=300
+        0x001b line=301
+      locals        :
+        0x0005 - 0x0006 reg=1 len I
+        0x000a - 0x000b reg=1 size I
+        0x0012 - 0x0013 reg=3 n I
+        0x000c - 0x0013 reg=2 list Ljava/util/List; Ljava/util/List<Ljava/lang/Integer;>;
+        0x0013 - 0x0014 reg=1 size I
+        0x0000 - 0x0016 reg=4 this Lfx/smali/debug/Debug;
+        0x0016 - 0x0017 reg=4 c I
+        0x0000 - 0x0019 reg=5 first I
+        0x0019 - 0x001b reg=5 wide J
+        0x0001 - 0x001c reg=0 acc I
+        0x0000 - 0x001c reg=6 second Ljava/lang/String;
+        0x0000 - 0x001c reg=7 items Ljava/util/List;
+
+    #1              : (in Lfx/smali/debug/Debug;)
+      name          : 'params'
+      type          : '(I)I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 0
+      insns size    : 5 16-bit code units
+000570:                                        |[000570] fx.smali.debug.Debug.params:(I)I
+000580: 0120                                   |0000: move v0, v2
+000582: b020                                   |0001: add-int/2addr v0, v2
+000584: 5910 0000                              |0002: iput v0, v1, Lfx/smali/debug/Debug;.count:I // field@0000
+000588: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=80
+        0x0001 line=81
+        0x0004 line=82
+      locals        :
+        0x0000 - 0x0001 reg=2 x I
+        0x0001 - 0x0005 reg=0 copy I
+        0x0000 - 0x0005 reg=1 this Lfx/smali/debug/Debug;
+        0x0001 - 0x0005 reg=2 renamed I
+
+  source_file_idx   : 1 (Debug.java)
+

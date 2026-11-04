@@ -1,0 +1,637 @@
+dex kotlin-generics.r8.dex
+class 0 Lfx/kotlin/generics/Box$Peek;
+method 0 Lfx/kotlin/generics/Box$Peek;-><init>(Lfx/kotlin/generics/Box;)V 3728 2 2 1 6 0
+0 5b 2 1 0 0
+2 70 3 1 0 73
+5 0e 1
+method 1 Lfx/kotlin/generics/Box$Peek;->get()Ljava/lang/Comparable; 3696 1 1 1 7 0
+0 54 2 0 0 0
+2 6e 3 1 0 3
+5 0c 1 0
+6 11 1 0
+class 1 Lfx/kotlin/generics/Box;
+method 2 Lfx/kotlin/generics/Box;-><init>(Ljava/lang/Comparable;)V 3884 2 2 1 9 0
+0 6e 3 1 1 74
+3 70 3 1 0 73
+6 5b 2 1 0 1
+8 0e 1
+method 3 Lfx/kotlin/generics/Box;->getValue()Ljava/lang/Comparable; 3860 1 1 0 3 0
+0 54 2 0 0 1
+2 11 1 0
+method 4 Lfx/kotlin/generics/Box;->isBigger(Lfx/kotlin/generics/Box;)Z 3756 2 2 2 17 0
+0 6e 3 1 1 74
+3 54 2 0 0 1
+5 54 2 1 1 1
+7 72 3 2 0 1 66
+10 0a 1 0
+11 3d 2 0 4
+13 12 1 0 1
+14 0f 1 0
+15 12 1 0 0
+16 0f 1 0
+method 5 Lfx/kotlin/generics/Box;->map(Lkotlin/jvm/functions/Function1;)Lfx/kotlin/generics/Box; 3808 3 2 2 17 0
+0 6e 3 1 2 74
+3 22 2 0 10
+5 54 2 1 1 1
+7 72 3 2 2 1 103
+10 0c 1 1
+11 1f 2 1 29
+13 70 3 2 0 1 2
+16 11 1 0
+method 6 Lfx/kotlin/generics/Box;->setValue(Ljava/lang/Comparable;)V 3920 2 2 1 6 0
+0 6e 3 1 1 74
+3 5b 2 1 0 1
+5 0e 1
+class 2 Lfx/kotlin/generics/Sink;
+class 3 Lfx/kotlin/generics/Collector;
+method 7 Lfx/kotlin/generics/Collector;-><init>()V 3972 2 1 1 11 0
+0 70 3 1 1 73
+3 22 2 0 39
+5 70 3 1 0 84
+8 5b 2 0 1 2
+10 0e 1
+method 8 Lfx/kotlin/generics/Collector;->accept(Ljava/lang/Object;)V 4012 2 2 2 9 0
+0 6e 3 1 1 74
+3 54 2 0 0 2
+5 6e 3 2 0 1 85
+8 0e 1
+method 9 Lfx/kotlin/generics/Collector;->getSeen()Ljava/util/ArrayList; 3948 1 1 0 3 0
+0 54 2 0 0 2
+2 11 1 0
+class 4 Lfx/kotlin/generics/Converter;
+class 5 Lfx/kotlin/generics/GenericsKt$0;
+method 11 Lfx/kotlin/generics/GenericsKt$0;-><init>(B)V 4132 2 2 1 6 0
+0 5d 2 1 0 3
+2 70 3 1 0 73
+5 0e 1
+method 12 Lfx/kotlin/generics/GenericsKt$0;->invoke(Ljava/lang/Object;)Ljava/lang/Object; 4048 2 2 2 34 0
+0 56 2 0 0 3
+2 2b 3 0 26
+5 1f 2 1 42
+7 71 3 1 1 16
+10 0c 1 0
+11 11 1 0
+12 1f 2 1 32
+14 6e 3 1 1 69
+17 0a 1 0
+18 71 3 1 0 17
+21 0b 1 0
+22 71 3 2 0 1 67
+25 0c 1 0
+26 11 1 0
+27 00 1
+28 0100 6 1 0 10
+class 6 Lfx/kotlin/generics/GenericsKt$useAll$pipeline$1;
+method 13 Lfx/kotlin/generics/GenericsKt$useAll$pipeline$1;-><init>()V 4232 1 1 1 4 0
+0 70 3 1 0 73
+3 0e 1
+method 14 Lfx/kotlin/generics/GenericsKt$useAll$pipeline$1;->convert(Ljava/lang/String;)Ljava/lang/Integer; 4160 2 2 1 12 0
+0 6e 3 1 1 74
+3 6e 3 1 1 76
+6 0a 1 0
+7 71 3 1 0 70
+10 0c 1 0
+11 11 1 0
+method 15 Lfx/kotlin/generics/GenericsKt$useAll$pipeline$1;->convert(Ljava/lang/Object;)Ljava/lang/Object; 4200 2 2 2 7 0
+0 1f 2 1 36
+2 6e 3 2 0 1 14
+5 0c 1 0
+6 11 1 0
+class 7 Lfx/kotlin/generics/GenericsKt;
+method 16 Lfx/kotlin/generics/GenericsKt;->$r8$lambda$1ezsli8cu8RemuOHLoAZtqEm3Gs(Ljava/util/Map$Entry;)Ljava/lang/CharSequence; 4344 1 1 1 5 0
+0 71 3 1 0 20
+3 0c 1 0
+4 11 1 0
+method 17 Lfx/kotlin/generics/GenericsKt;->$r8$lambda$L5LQSxF420eM4TxzRBF_-YU58RM(I)D 4256 3 1 1 5 0
+0 71 3 1 2 34
+3 0b 1 0
+4 10 1 0
+method 18 Lfx/kotlin/generics/GenericsKt;->copyInto(Ljava/util/List;Ljava/util/List;)V 5752 3 2 2 27 0
+0 6e 3 1 1 74
+3 6e 3 1 2 74
+6 72 3 1 1 91
+9 0c 1 1
+10 72 3 1 1 87
+13 0a 1 0
+14 38 2 0 12
+16 72 3 1 1 88
+19 0c 1 0
+20 1f 2 0 34
+22 72 3 2 2 0 89
+25 28 1 -15
+26 0e 1
+method 19 Lfx/kotlin/generics/GenericsKt;->describe(Ljava/util/Map;)Ljava/lang/String; 4932 10 1 9 26 0
+0 6e 3 1 9 74
+3 72 3 1 9 95
+6 0c 1 0
+7 22 2 6 13
+9 12 1 9 1
+10 70 3 2 6 9 11
+13 13 2 7 31
+15 12 1 8 0
+16 12 1 1 0
+17 12 1 2 0
+18 12 1 3 0
+19 12 1 4 0
+20 12 1 5 0
+21 77 3 9 0 98
+24 0c 1 9
+25 11 1 9
+method 20 Lfx/kotlin/generics/GenericsKt;->describe$lambda$0(Ljava/util/Map$Entry;)Ljava/lang/CharSequence; 4372 3 1 2 32 0
+0 6e 3 1 2 74
+3 72 3 1 2 93
+6 0c 1 0
+7 72 3 1 2 94
+10 0c 1 2
+11 22 2 1 37
+13 70 3 1 1 78
+16 6e 3 2 1 0 81
+19 1a 2 0 71
+21 6e 3 2 1 0 82
+24 6e 3 2 1 2 81
+27 6e 3 1 1 83
+30 0c 1 2
+31 11 1 2
+method 21 Lfx/kotlin/generics/GenericsKt;->fill(Lfx/kotlin/generics/Sink;I)V 5824 5 2 2 27 0
+0 6e 3 1 3 74
+3 12 1 0 0
+4 35 2 0 4 22
+6 22 2 1 37
+8 1a 2 2 272
+10 70 3 2 1 2 79
+13 6e 3 2 1 0 80
+16 6e 3 1 1 83
+19 0c 1 1
+20 72 3 2 3 1 59
+23 d8 2 0 0 1
+25 28 1 -21
+26 0e 1
+method 22 Lfx/kotlin/generics/GenericsKt;->firstOrNull(Lfx/kotlin/generics/Source;)Ljava/lang/Object; 4576 1 1 1 8 0
+0 6e 3 1 0 74
+3 72 3 1 0 60
+6 0c 1 0
+7 11 1 0
+method 23 Lfx/kotlin/generics/GenericsKt;->identity(Ljava/lang/Object;)Ljava/lang/Object; 4608 1 1 0 1 0
+0 11 1 0
+method 24 Lfx/kotlin/generics/GenericsKt;->longest(Ljava/util/List;)Ljava/lang/CharSequence; 4452 5 1 2 54 0
+0 6e 3 1 4 74
+3 72 3 1 4 91
+6 0c 1 4
+7 12 1 0 0
+8 72 3 1 4 87
+11 0a 1 1
+12 38 2 1 41
+14 72 3 1 4 88
+17 0c 1 1
+18 1f 2 1 27
+20 38 2 0 31
+22 72 3 1 1 65
+25 0a 1 2
+26 72 3 1 0 65
+29 0a 1 3
+30 36 2 2 3 21
+32 72 3 1 1 65
+35 0a 1 2
+36 72 3 1 0 65
+39 0a 1 3
+40 33 2 2 3 -32
+42 07 1 2 1
+43 1f 2 2 29
+45 72 3 2 2 0 66
+48 0a 1 2
+49 3d 2 2 -41
+51 07 1 0 1
+52 28 1 -44
+53 11 1 0
+method 25 Lfx/kotlin/generics/GenericsKt;->main()V 5896 2 0 2 10 0
+0 71 3 0 33
+3 0c 1 0
+4 62 2 1 11
+6 6e 3 2 1 0 64
+9 0e 1
+method 26 Lfx/kotlin/generics/GenericsKt;->main([Ljava/lang/String;)V 5932 1 1 0 4 0
+0 71 3 0 25
+3 0e 1
+method 27 Lfx/kotlin/generics/GenericsKt;->maxKey(Ljava/util/Map;)Ljava/lang/Object; 4628 7 1 2 76 0
+0 6e 3 1 6 74
+3 72 3 1 6 95
+6 0c 1 6
+7 72 3 1 6 71
+10 0c 1 6
+11 72 3 1 6 87
+14 0a 1 0
+15 12 1 1 0
+16 39 2 0 4
+18 07 1 0 1
+19 28 1 47
+20 72 3 1 6 88
+23 0c 1 0
+24 72 3 1 6 87
+27 0a 1 2
+28 38 2 2 38
+30 07 1 2 0
+31 1f 2 2 42
+33 72 3 1 2 94
+36 0c 1 2
+37 1f 2 2 29
+39 72 3 1 6 88
+42 0c 1 3
+43 07 1 4 3
+44 1f 2 4 42
+46 72 3 1 4 94
+49 0c 1 4
+50 1f 2 4 29
+52 72 3 2 2 4 66
+55 0a 1 5
+56 3b 2 5 4
+58 07 1 0 3
+59 07 1 2 4
+60 72 3 1 6 87
+63 0a 1 3
+64 39 2 3 -25
+66 1f 2 0 42
+68 38 2 0 7
+70 72 3 1 0 93
+73 0c 1 6
+74 11 1 6
+75 11 1 1
+method 28 Lfx/kotlin/generics/GenericsKt;->notNull(Ljava/lang/Object;)Ljava/lang/Object; 4796 1 1 1 9 0
+0 38 2 0 3
+2 11 1 0
+3 22 2 0 31
+5 70 3 1 0 68
+8 27 1 0
+method 29 Lfx/kotlin/generics/GenericsKt;->pairArray(Ljava/lang/Object;Ljava/lang/Object;)[Ljava/lang/Object; 4892 4 2 2 11 0
+0 12 1 0 0
+1 1a 2 1 171
+3 71 3 2 0 1 105
+6 24 3 2 2 3 58
+9 0c 1 2
+10 11 1 2
+method 30 Lfx/kotlin/generics/GenericsKt;->penultimate(Ljava/util/List;)Ljava/lang/Object; 4832 3 1 2 22 0
+0 6e 3 1 2 74
+3 72 3 1 2 92
+6 0a 1 0
+7 12 1 1 2
+8 35 2 0 1 4
+10 12 1 2 0
+11 11 1 2
+12 72 3 1 2 92
+15 0a 1 0
+16 b1 1 0 1
+17 72 3 2 2 0 90
+20 0c 1 2
+21 11 1 2
+method 31 Lfx/kotlin/generics/GenericsKt;->sizeOfAny(Ljava/util/List;)I 4312 1 1 1 8 0
+0 6e 3 1 0 74
+3 72 3 1 0 92
+6 0a 1 0
+7 0f 1 0
+method 32 Lfx/kotlin/generics/GenericsKt;->swap([Ljava/lang/Object;II)V 5956 5 3 1 12 0
+0 6e 3 1 2 74
+3 46 2 0 2 3
+5 46 2 1 2 4
+7 4d 2 1 2 3
+9 4d 2 0 2 4
+11 0e 1
+method 33 Lfx/kotlin/generics/GenericsKt;->useAll()Ljava/lang/String; 5000 20 0 3 367 0
+0 22 2 0 17
+2 1a 2 1 208
+4 1a 2 2 199
+6 24 3 2 2 1 59
+9 0c 1 1
+10 71 3 1 1 99
+13 0c 1 1
+14 70 3 2 0 1 38
+17 22 2 1 11
+19 70 3 1 1 7
+22 12 1 3 2
+23 71 3 1 3 70
+26 0c 1 4
+27 71 3 2 1 3 21
+30 22 2 5 10
+32 12 1 6 3
+33 71 3 1 6 70
+36 0c 1 6
+37 70 3 2 5 6 2
+40 22 2 7 13
+42 12 1 8 0
+43 70 3 2 7 8 11
+46 6e 3 2 5 7 5
+49 0c 1 5
+50 22 2 7 9
+52 22 2 9 10
+54 1a 2 10 267
+56 70 3 2 9 10 2
+59 70 3 2 7 9 0
+62 22 2 9 39
+64 70 3 1 9 84
+67 12 1 10 1
+68 71 3 1 10 70
+71 0c 1 11
+72 19 2 12 4611686018427387904
+74 71 3 2 12 13 67
+77 0c 1 12
+78 23 2 3 3 57
+80 4d 2 11 3 8
+82 4d 2 12 3 10
+84 71 3 1 3 100
+87 0c 1 3
+88 71 3 2 3 9 18
+91 22 2 3 19
+93 70 3 2 3 11 42
+96 62 2 12 6
+98 22 2 13 25
+100 70 3 1 13 61
+103 22 2 14 25
+105 70 3 1 14 61
+108 6e 3 2 13 14 54
+111 0c 1 13
+112 1f 2 13 25
+114 22 2 14 25
+116 70 3 1 14 61
+119 6e 3 2 13 14 54
+122 0c 1 13
+123 1f 2 13 25
+125 22 2 14 22
+127 22 2 15 16
+129 70 3 1 15 35
+132 22 2 8 14
+134 70 3 1 8 13
+137 70 3 3 14 15 8 57
+140 1a 2 8 290
+142 1a 2 15 293
+144 24 3 2 8 15 59
+147 0c 1 8
+148 12 1 15 0
+149 71 3 3 8 15 10 32
+152 72 3 1 0 60
+155 0c 1 10
+156 6e 3 1 1 9
+159 0c 1 1
+160 6e 3 1 5 3
+163 0c 1 5
+164 6e 3 1 7 1
+167 0c 1 7
+168 1a 2 15 200
+170 08 2 17 0
+172 1a 2 0 209
+174 24 3 2 15 0 59
+177 0c 1 0
+178 71 3 1 0 99
+181 0c 1 0
+182 71 3 1 0 24
+185 0c 1 0
+186 71 3 1 9 31
+189 0a 1 9
+190 77 3 1 17 22
+193 0c 1 15
+194 71 3 2 11 2 97
+197 0c 1 2
+198 71 3 1 2 101
+201 0c 1 2
+202 71 3 1 2 19
+205 0c 1 2
+206 13 2 17 0
+208 08 2 18 8
+210 77 3 1 17 23
+213 0c 1 8
+214 1a 2 17 260
+216 08 2 19 13
+218 77 3 1 17 28
+221 0c 1 13
+222 24 3 3 11 4 6 56
+225 0c 1 6
+226 71 3 1 6 99
+229 0c 1 6
+230 71 3 1 6 30
+233 0c 1 6
+234 08 2 17 6
+236 1a 2 6 249
+238 71 3 2 6 4 97
+241 0c 1 4
+242 1a 2 6 247
+244 71 3 2 6 11 97
+247 0c 1 6
+248 24 3 2 4 6 60
+251 0c 1 4
+252 71 3 1 4 102
+255 0c 1 4
+256 71 3 1 4 27
+259 0c 1 4
+260 13 2 16 0
+262 77 3 1 16 70
+265 0c 1 6
+266 6e 3 2 3 6 52
+269 0c 1 3
+270 13 2 6 9
+272 71 3 1 6 70
+275 0c 1 6
+276 6e 3 2 12 6 52
+279 0c 1 6
+280 74 3 1 19 55
+283 0c 1 11
+284 6e 3 1 11 86
+287 0a 1 11
+288 13 2 12 123
+290 71 3 1 12 70
+293 0c 1 12
+294 6e 3 2 14 12 58
+297 0c 1 12
+298 46 2 14 18 16
+300 08 2 16 14
+302 22 2 14 37
+304 70 3 1 14 78
+307 6e 3 2 14 10 81
+310 6e 3 2 14 1 81
+313 6e 3 2 14 5 81
+316 6e 3 2 14 7 81
+319 6e 3 2 14 0 81
+322 6e 3 2 14 9 80
+325 6e 3 2 14 15 81
+328 6e 3 2 14 2 82
+331 6e 3 2 14 8 81
+334 6e 3 2 14 13 81
+337 08 2 0 17
+339 6e 3 2 14 0 81
+342 6e 3 2 14 4 81
+345 6e 3 2 14 3 81
+348 6e 3 2 14 6 81
+351 6e 3 2 14 11 80
+354 6e 3 2 14 12 81
+357 08 2 0 16
+359 6e 3 2 14 0 82
+362 6e 3 1 14 83
+365 0c 1 0
+366 11 1 0
+method 34 Lfx/kotlin/generics/GenericsKt;->useAll$lambda$0(I)D 4284 5 1 0 5 0
+0 83 1 0 4
+1 19 2 2 4612811918334230528
+3 cd 1 0 2
+4 10 1 0
+class 8 Lfx/kotlin/generics/IntToString;
+method 35 Lfx/kotlin/generics/IntToString;-><init>()V 6064 1 1 1 4 0
+0 70 3 1 0 73
+3 0e 1
+method 36 Lfx/kotlin/generics/IntToString;->convert(Ljava/lang/Object;)Ljava/lang/Object; 5996 2 2 2 11 0
+0 1f 2 1 34
+2 6e 3 1 1 72
+5 0a 1 1
+6 6e 3 2 0 1 37
+9 0c 1 0
+10 11 1 0
+method 37 Lfx/kotlin/generics/IntToString;->convert(I)Ljava/lang/String; 6036 2 2 1 5 0
+0 71 3 1 1 77
+3 0c 1 0
+4 11 1 0
+class 9 Lfx/kotlin/generics/Source;
+class 10 Lfx/kotlin/generics/ListSource;
+method 38 Lfx/kotlin/generics/ListSource;-><init>(Ljava/util/List;)V 6140 2 2 1 9 0
+0 6e 3 1 1 74
+3 70 3 1 0 73
+6 5b 2 1 0 5
+8 0e 1
+method 39 Lfx/kotlin/generics/ListSource;->next()Ljava/lang/Object; 6088 4 1 2 18 0
+0 54 2 0 3 5
+2 52 2 1 3 4
+4 d8 2 2 1 1
+6 59 2 2 3 4
+8 72 3 1 0 92
+11 0a 1 3
+12 b4 1 1 3
+13 72 3 2 0 1 90
+16 0c 1 3
+17 11 1 3
+class 11 Lfx/kotlin/generics/Maybe;
+method 50 Lfx/kotlin/generics/Maybe;-><init>()V 6616 1 1 1 4 0
+0 70 3 1 0 73
+3 0e 1
+method 51 Lfx/kotlin/generics/Maybe;-><init>(Lkotlin/jvm/internal/DefaultConstructorMarker;)V 6640 2 2 1 4 0
+0 70 3 1 0 50
+3 0e 1
+method 52 Lfx/kotlin/generics/Maybe;->orElse(Ljava/lang/Object;)Ljava/lang/Object; 6548 3 2 2 26 0
+0 62 2 0 6
+2 71 3 2 1 0 104
+5 0a 1 0
+6 38 2 0 3
+8 11 1 2
+9 20 2 2 1 19
+11 38 2 2 9
+13 1f 2 1 19
+15 6e 3 1 1 47
+18 0c 1 1
+19 11 1 1
+20 22 2 1 46
+22 70 3 1 1 96
+25 27 1 1
+class 12 Lfx/kotlin/generics/Maybe$None;
+method 40 Lfx/kotlin/generics/Maybe$None;-><clinit>()V 6176 1 0 1 8 0
+0 22 2 0 18
+2 70 3 1 0 41
+5 69 2 0 6
+7 0e 1
+method 41 Lfx/kotlin/generics/Maybe$None;-><init>()V 6208 2 1 2 5 0
+0 12 1 0 0
+1 70 3 2 1 0 51
+4 0e 1
+class 13 Lfx/kotlin/generics/Maybe$Some;
+method 42 Lfx/kotlin/generics/Maybe$Some;-><init>(Ljava/lang/Object;)V 6516 3 2 2 7 0
+0 12 1 0 0
+1 70 3 2 1 0 51
+4 5b 2 2 1 7
+6 0e 1
+method 45 Lfx/kotlin/generics/Maybe$Some;->copy$default(Lfx/kotlin/generics/Maybe$Some;Ljava/lang/Object;ILjava/lang/Object;)Lfx/kotlin/generics/Maybe$Some; 6300 4 4 2 11 0
+0 dd 2 2 2 1
+2 38 2 2 4
+4 54 2 1 0 7
+6 6e 3 2 0 1 44
+9 0c 1 0
+10 11 1 0
+method 43 Lfx/kotlin/generics/Maybe$Some;->component1()Ljava/lang/Object; 6408 1 1 0 3 0
+0 54 2 0 0 7
+2 11 1 0
+method 44 Lfx/kotlin/generics/Maybe$Some;->copy(Ljava/lang/Object;)Lfx/kotlin/generics/Maybe$Some; 6340 2 2 2 6 0
+0 22 2 0 19
+2 70 3 2 0 1 42
+5 11 1 0
+method 46 Lfx/kotlin/generics/Maybe$Some;->equals(Ljava/lang/Object;)Z 6236 5 2 2 24 0
+0 12 1 0 1
+1 33 2 3 4 3
+3 0f 1 0
+4 20 2 1 4 19
+6 12 1 2 0
+7 39 2 1 3
+9 0f 1 2
+10 1f 2 4 19
+12 54 2 3 3 7
+14 54 2 4 4 7
+16 71 3 2 3 4 104
+19 0a 1 3
+20 39 2 3 3
+22 0f 1 2
+23 0f 1 0
+method 47 Lfx/kotlin/generics/Maybe$Some;->getV()Ljava/lang/Object; 6432 1 1 0 3 0
+0 54 2 0 0 7
+2 11 1 0
+method 48 Lfx/kotlin/generics/Maybe$Some;->hashCode()I 6368 1 1 1 11 0
+0 54 2 0 0 7
+2 39 2 0 4
+4 12 1 0 0
+5 0f 1 0
+6 6e 3 1 0 75
+9 0a 1 0
+10 0f 1 0
+method 49 Lfx/kotlin/generics/Maybe$Some;->toString()Ljava/lang/String; 6456 3 1 2 22 0
+0 54 2 2 2 7
+2 22 2 0 37
+4 1a 2 1 169
+6 70 3 2 0 1 79
+9 6e 3 2 0 2 81
+12 1a 2 2 49
+14 6e 3 2 0 2 82
+17 6e 3 1 0 83
+20 0c 1 2
+21 11 1 2
+class 14 Lfx/kotlin/generics/Node;
+method 53 Lfx/kotlin/generics/Node;-><init>()V 6732 2 1 1 11 0
+0 70 3 1 1 73
+3 22 2 0 39
+5 70 3 1 0 84
+8 5b 2 0 1 8
+10 0e 1
+method 54 Lfx/kotlin/generics/Node;->add(Lfx/kotlin/generics/Node;)Lfx/kotlin/generics/Node; 6664 3 2 2 13 0
+0 6e 3 1 2 74
+3 54 2 0 1 8
+5 6e 3 2 0 2 85
+8 6e 3 1 1 56
+11 0c 1 1
+12 11 1 1
+method 55 Lfx/kotlin/generics/Node;->getChildren()Ljava/util/ArrayList; 6708 1 1 0 3 0
+0 54 2 0 0 8
+2 11 1 0
+class 15 Lfx/kotlin/generics/Pipeline;
+method 57 Lfx/kotlin/generics/Pipeline;-><init>(Lfx/kotlin/generics/Converter;Lfx/kotlin/generics/Converter;)V 6816 3 3 1 14 0
+0 6e 3 1 1 74
+3 6e 3 1 2 74
+6 70 3 1 0 73
+9 5b 2 1 0 9
+11 5b 2 2 0 10
+13 0e 1
+method 58 Lfx/kotlin/generics/Pipeline;->convert(Ljava/lang/Object;)Ljava/lang/Object; 6772 3 2 2 13 0
+0 54 2 0 1 10
+2 54 2 1 1 9
+4 72 3 2 1 2 10
+7 0c 1 1
+8 72 3 2 0 1 10
+11 0c 1 1
+12 11 1 1
+class 16 Lfx/kotlin/generics/Tree;
+method 61 Lfx/kotlin/generics/Tree;-><init>()V 6908 1 1 1 4 0
+0 70 3 1 0 53
+3 0e 1
+method 62 Lfx/kotlin/generics/Tree;->self()Lfx/kotlin/generics/Node; 6860 1 1 1 5 0
+0 6e 3 1 0 63
+3 0c 1 0
+4 11 1 0
+method 63 Lfx/kotlin/generics/Tree;->self()Lfx/kotlin/generics/Tree; 6888 1 1 0 1 0
+0 11 1 0

@@ -9,6 +9,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+dexrs-insn = { workspace = true }
 
 [dev-dependencies]
 dexrs-testkit = { workspace = true }

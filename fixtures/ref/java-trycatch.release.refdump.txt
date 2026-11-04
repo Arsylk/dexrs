@@ -1,0 +1,329 @@
+dex java-trycatch.release.dex
+class 0 Lfx/java/trycatch/TryCatch$Res;
+method 0 Lfx/java/trycatch/TryCatch$Res;-><init>(IZ)V 1360 3 3 1 8 0
+0 70 3 1 0 34
+3 59 2 1 0 1
+5 5c 2 2 0 0
+7 0e 1
+method 1 Lfx/java/trycatch/TryCatch$Res;->close()V 1392 2 1 2 13 0
+0 55 2 1 1 0
+2 39 2 1 3
+4 0e 1
+5 22 2 1 8
+7 1a 2 0 51
+9 70 3 2 1 0 27
+12 27 1 1
+method 2 Lfx/java/trycatch/TryCatch$Res;->value()I 1336 1 1 0 3 0
+0 52 2 0 0 1
+2 0f 1 0
+class 1 Lfx/java/trycatch/TryCatch;
+method 3 Lfx/java/trycatch/TryCatch;-><init>()V 3092 1 1 1 4 0
+0 70 3 1 0 34
+3 0e 1
+method 4 Lfx/java/trycatch/TryCatch;->alwaysThrows(Ljava/lang/String;)V 3116 2 1 2 6 0
+0 22 2 0 14
+2 70 3 2 0 1 30
+5 27 1 0
+method 5 Lfx/java/trycatch/TryCatch;->catchAll(Ljava/lang/Runnable;)I 1436 1 1 1 7 1
+0 72 3 1 0 35
+3 12 1 0 0
+4 0f 1 0
+5 12 1 0 1
+6 0f 1 0
+method 6 Lfx/java/trycatch/TryCatch;->checked(Lfx/java/trycatch/TryCatch$Res;)I 1480 1 1 1 8 0
+0 6e 3 1 0 1
+3 6e 3 1 0 2
+6 0a 1 0
+7 0f 1 0
+method 7 Lfx/java/trycatch/TryCatch;->deep(Ljava/lang/Object;Ljava/lang/String;[I)I 1512 3 3 1 22 1
+0 1f 2 0 21
+2 6e 3 1 0 39
+5 0a 1 0
+6 44 2 0 2 0
+8 71 3 1 1 32
+11 0a 1 1
+12 b3 1 0 1
+13 0f 1 0
+14 12 1 0 4
+15 0f 1 0
+16 12 1 0 3
+17 0f 1 0
+18 12 1 0 2
+19 0f 1 0
+20 12 1 0 1
+21 0f 1 0
+method 8 Lfx/java/trycatch/TryCatch;->finallyAfterReturnValue([I)I 1592 3 1 0 10 1
+0 12 1 0 0
+1 44 2 1 2 0
+3 4b 2 0 2 0
+5 0f 1 1
+6 0d 1 1
+7 4b 2 0 2 0
+9 27 1 1
+method 9 Lfx/java/trycatch/TryCatch;->finallyNoException(I)I 1640 1 1 0 5 0
+0 da 2 0 0 2
+2 d8 2 0 0 1
+4 0f 1 0
+method 10 Lfx/java/trycatch/TryCatch;->finallyWithException(Ljava/lang/String;)I 1668 2 1 1 27 1
+0 71 3 1 1 32
+3 0a 1 1
+4 60 2 0 2
+6 d8 2 0 0 1
+8 67 2 0 2
+10 0f 1 1
+11 0d 1 1
+12 60 2 0 2
+14 d8 2 0 0 1
+16 67 2 0 2
+18 27 1 1
+19 60 2 1 2
+21 d8 2 1 1 1
+23 67 2 1 2
+25 12 1 1 -1
+26 0f 1 1
+method 11 Lfx/java/trycatch/TryCatch;->handlerThrows(Ljava/lang/String;)I 1756 2 1 2 14 2
+0 71 3 1 1 32
+3 0a 1 1
+4 0f 1 1
+5 0d 1 1
+6 22 2 0 24
+8 70 3 2 0 1 45
+11 27 1 0
+12 12 1 1 -1
+13 0f 1 1
+method 12 Lfx/java/trycatch/TryCatch;->lockedTry(Ljava/lang/Object;Ljava/lang/String;)I 1828 2 2 1 14 2
+0 1d 1 0
+1 71 3 1 1 32
+4 0a 1 1
+5 1e 1 0
+6 0f 1 1
+7 0d 1 1
+8 28 1 4
+9 1e 1 0
+10 12 1 0 0
+11 0f 1 0
+12 1e 1 0
+13 27 1 1
+method 13 Lfx/java/trycatch/TryCatch;->message(Ljava/lang/String;)Ljava/lang/String; 3032 1 1 1 16 1
+0 71 3 1 0 32
+3 1a 2 0 76
+5 11 1 0
+6 0d 1 0
+7 6e 3 1 0 33
+10 0c 1 0
+11 39 2 0 4
+13 1a 2 0 74
+15 11 1 0
+method 14 Lfx/java/trycatch/TryCatch;->multiCatch(Ljava/lang/String;)I 1896 1 1 1 20 1
+0 6e 3 1 0 40
+3 0c 1 0
+4 71 3 1 0 32
+7 0a 1 0
+8 0f 1 0
+9 0d 1 0
+10 6e 3 1 0 36
+13 0c 1 0
+14 39 2 0 4
+16 12 1 0 -1
+17 28 1 2
+18 12 1 0 -2
+19 0f 1 0
+method 15 Lfx/java/trycatch/TryCatch;->nested(Ljava/lang/String;)I 1968 3 1 3 24 2
+0 71 3 1 2 32
+3 0a 1 2
+4 0f 1 2
+5 0d 1 0
+6 6e 3 1 2 38
+9 0a 1 2
+10 39 2 2 4
+12 12 1 2 -1
+13 0f 1 2
+14 22 2 2 14
+16 1a 2 1 54
+18 70 3 3 2 1 0 31
+21 27 1 2
+22 12 1 2 -2
+23 0f 1 2
+method 16 Lfx/java/trycatch/TryCatch;->nestedFinally(Lfx/java/trycatch/TryCatch$Res;)I 2060 2 1 1 56 5
+0 6e 3 1 1 2
+3 0a 1 0
+4 6e 3 1 1 1
+7 60 2 1 2
+9 d8 2 1 1 1
+11 67 2 1 2
+13 0f 1 0
+14 60 2 1 2
+16 d8 2 1 1 -1
+18 67 2 1 2
+20 28 1 -13
+21 0d 1 1
+22 60 2 0 2
+24 d8 2 0 0 1
+26 67 2 0 2
+28 27 1 1
+29 0d 1 0
+30 6e 3 1 1 1
+33 60 2 1 2
+35 d8 2 1 1 1
+37 67 2 1 2
+39 28 1 8
+40 60 2 1 2
+42 d8 2 1 1 -1
+44 67 2 1 2
+46 28 1 -13
+47 27 1 0
+48 0d 1 1
+49 60 2 0 2
+51 d8 2 0 0 1
+53 67 2 0 2
+55 27 1 1
+method 17 Lfx/java/trycatch/TryCatch;->oneResource(Lfx/java/trycatch/TryCatch$Res;)I 2244 2 1 2 22 2
+0 6e 3 1 1 2
+3 0a 1 0
+4 38 2 1 5
+6 6e 3 1 1 1
+9 0f 1 0
+10 0d 1 0
+11 38 2 1 10
+13 6e 3 1 1 1
+16 28 1 5
+17 0d 1 1
+18 6e 3 2 0 1 44
+21 27 1 0
+method 18 Lfx/java/trycatch/TryCatch;->ordered(Ljava/lang/Object;)I 2328 3 1 2 25 1
+0 07 1 0 2
+1 1f 2 0 21
+3 6e 3 1 0 39
+6 0a 1 0
+7 1f 2 2 21
+9 13 2 1 120
+11 6e 3 2 2 1 37
+14 0a 1 2
+15 b3 1 0 2
+16 0f 1 0
+17 12 1 2 4
+18 0f 1 2
+19 12 1 2 3
+20 0f 1 2
+21 12 1 2 2
+22 0f 1 2
+23 12 1 2 1
+24 0f 1 2
+method 19 Lfx/java/trycatch/TryCatch;->rethrow(Ljava/lang/Runnable;)V 3144 2 1 1 12 1
+0 72 3 1 1 35
+3 0e 1
+4 0d 1 1
+5 60 2 0 2
+7 d8 2 0 0 1
+9 67 2 0 2
+11 27 1 1
+method 20 Lfx/java/trycatch/TryCatch;->sharedHandlers(Ljava/lang/String;Ljava/lang/String;)I 2416 3 2 1 13 2
+0 12 1 0 0
+1 71 3 1 1 32
+4 0a 1 1
+5 28 1 2
+6 01 1 1 0
+7 71 3 1 2 32
+10 0a 1 0
+11 b0 1 1 0
+12 0f 1 1
+method 21 Lfx/java/trycatch/TryCatch;->simple(Ljava/lang/String;)I 2484 1 1 1 7 1
+0 71 3 1 0 32
+3 0a 1 0
+4 0f 1 0
+5 12 1 0 -1
+6 0f 1 0
+method 22 Lfx/java/trycatch/TryCatch;->throwInFinally(I)I 2528 3 1 2 24 1
+0 1a 2 0 71
+2 13 2 1 10
+4 b3 1 1 2
+5 3a 2 2 3
+7 0f 1 1
+8 22 2 2 13
+10 70 3 2 2 0 28
+13 27 1 2
+14 0d 1 1
+15 3b 2 2 8
+17 22 2 2 13
+19 70 3 2 2 0 28
+22 27 1 2
+23 27 1 1
+method 23 Lfx/java/trycatch/TryCatch;->tryAroundLoop([I)I 2604 5 1 0 17 1
+0 12 1 0 0
+1 01 1 1 0
+2 21 1 2 4
+3 35 2 0 2 11
+5 44 2 2 4 0
+7 13 2 3 100
+9 b3 1 3 2
+10 b0 1 1 3
+11 d8 2 0 0 1
+13 28 1 -11
+14 0f 1 1
+15 7b 1 4 1
+16 0f 1 4
+method 24 Lfx/java/trycatch/TryCatch;->tryInsideLoop([Ljava/lang/String;)I 2668 5 1 1 18 1
+0 21 1 0 4
+1 12 1 1 0
+2 01 1 2 1
+3 35 2 1 0 14
+5 46 2 3 4 1
+7 71 3 1 3 32
+10 0a 1 3
+11 b0 1 2 3
+12 d8 2 2 2 1
+14 d8 2 1 1 1
+16 28 1 -13
+17 0f 1 2
+method 25 Lfx/java/trycatch/TryCatch;->twoResources(Lfx/java/trycatch/TryCatch$Res;Lfx/java/trycatch/TryCatch$Res;)I 2732 4 2 2 66 7
+0 6e 3 1 2 2
+3 0a 1 0
+4 6e 3 1 3 2
+7 0a 1 1
+8 b0 1 0 1
+9 38 2 3 5
+11 6e 3 1 3 1
+14 38 2 2 5
+16 6e 3 1 2 1
+19 60 2 2 2
+21 d8 2 2 2 1
+23 67 2 2 2
+25 0f 1 0
+26 0d 1 0
+27 38 2 3 10
+29 6e 3 1 3 1
+32 28 1 5
+33 0d 1 3
+34 6e 3 2 0 3 44
+37 27 1 0
+38 0d 1 3
+39 38 2 2 10
+41 6e 3 1 2 1
+44 28 1 5
+45 0d 1 2
+46 6e 3 2 3 2 44
+49 27 1 3
+50 0d 1 2
+51 60 2 3 2
+53 d8 2 3 3 1
+55 67 2 3 2
+57 27 1 2
+58 60 2 2 2
+60 d8 2 2 2 1
+62 67 2 2 2
+64 12 1 2 -1
+65 0f 1 2
+method 26 Lfx/java/trycatch/TryCatch;->wrap(Ljava/lang/String;)I 2952 5 1 3 26 1
+0 71 3 1 4 32
+3 0a 1 4
+4 0f 1 4
+5 0d 1 0
+6 22 2 1 13
+8 22 2 2 22
+10 1a 2 3 47
+12 70 3 2 2 3 41
+15 6e 3 2 2 4 42
+18 6e 3 1 2 43
+21 0c 1 4
+22 70 3 3 1 4 0 29
+25 27 1 1

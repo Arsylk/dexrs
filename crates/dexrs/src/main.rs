@@ -1,33 +1,97 @@
-//! `dexrs` command line interface.
+//! The `dexrs` command line tool.
 //!
-//! Subcommands arrive with their phases: `info` and `dump` in Phase 1,
-//! `disasm` and `xrefs` in Phase 2, `decompile` and `export` in Phase 3.
-//! Arguments are parsed by hand; there is no external CLI dependency.
+//! A thin layer over the library: [`dexrs::cli::parse`] turns the arguments
+//! into a command, the command writes to a buffered standard output, and
+//! the result becomes the exit code: 0 for success, 1 when the command
+//! failed or its summary records a fault (the first reason goes to standard
+//! error), 2 when the command line could not be understood. Output cut short
+//! by a closed pipe, as with `dexrs dump app.apk | head`, ends the program
+//! quietly with 0.
 
 #![forbid(unsafe_code)]
-#![allow(clippy::print_stdout, clippy::print_stderr)]
 
+use std::ffi::OsString;
+use std::io::{self, BufWriter, Write};
 use std::process::ExitCode;
 
-const USAGE: &str = "\
-dexrs <command> [options] <file>
+use dexrs::cli::{self, Command};
+use dexrs::commands::{dump, info};
+use dexrs::{Error, Result};
 
-commands:
-  info <file>        summary of a DEX file or APK
-  dump <file>        every table and item of a DEX file
-
-run `dexrs <command> --help` for options.";
+/// Size of the standard output buffer; dumps are written in many small
+/// pieces.
+const OUT_BUFFER: usize = 1 << 16;
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        None | Some("-h" | "--help" | "help") => {
-            println!("{USAGE}");
-            ExitCode::SUCCESS
+    let args = match std::env::args_os()
+        .skip(1)
+        .map(OsString::into_string)
+        .collect::<std::result::Result<Vec<String>, OsString>>()
+    {
+        Ok(args) => args,
+        Err(arg) => {
+            return fail(&Error::Usage(format!(
+                "argument `{}` is not valid UTF-8",
+                arg.to_string_lossy()
+            )));
         }
-        Some(cmd) => {
-            eprintln!("dexrs: unknown command `{cmd}`\n\n{USAGE}");
-            ExitCode::from(2)
+    };
+    let command = match cli::parse(&args) {
+        Ok(command) => command,
+        Err(e) => return fail(&e),
+    };
+    match command {
+        Command::Help(text) => print(format_args!("{text}\n")),
+        Command::Version => print(format_args!("dexrs {}\n", env!("CARGO_PKG_VERSION"))),
+        Command::Info(options) => {
+            run(|out| info(&options, out).and_then(|s| verdict(s.first_error())))
+        }
+        Command::Dump(options) => {
+            run(|out| dump(&options, out).and_then(|s| verdict(s.first_error())))
         }
     }
+}
+
+/// A command's outcome from the first error its summary records.
+fn verdict(first_error: Option<Error>) -> Result<()> {
+    first_error.map_or(Ok(()), Err)
+}
+
+/// Runs a command into buffered standard output, flushes it, and reports
+/// the outcome.
+fn run(command: impl FnOnce(&mut dyn Write) -> Result<()>) -> ExitCode {
+    let stdout = io::stdout();
+    let mut out = BufWriter::with_capacity(OUT_BUFFER, stdout.lock());
+    let result = command(&mut out);
+    // The output written before a failure is kept, and goes out before the
+    // error message.
+    let flushed = out.flush().map_err(Error::from);
+    match result.and(flushed) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => fail(&e),
+    }
+}
+
+/// Writes text that is not command output (usage, version) to standard
+/// output.
+fn print(text: std::fmt::Arguments<'_>) -> ExitCode {
+    match io::stdout().lock().write_fmt(text) {
+        Err(e) if e.kind() != io::ErrorKind::BrokenPipe => ExitCode::FAILURE,
+        _ => ExitCode::SUCCESS,
+    }
+}
+
+/// Reports an error on standard error and returns its exit code; a closed
+/// output pipe is not reported.
+fn fail(error: &Error) -> ExitCode {
+    if error.is_broken_pipe() {
+        return ExitCode::SUCCESS;
+    }
+    let mut stderr = io::stderr().lock();
+    // There is nowhere left to report a failure to write to standard error.
+    let _ = match error {
+        Error::Usage(_) => writeln!(stderr, "dexrs: {error}\nrun `dexrs --help` for the usage"),
+        _ => writeln!(stderr, "dexrs: {error}"),
+    };
+    ExitCode::from(error.exit_code())
 }

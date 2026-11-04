@@ -1,0 +1,90 @@
+dex smali-misc.dex
+class 0 Lfx/smali/misc/Abstract;
+method 0 Lfx/smali/misc/Abstract;-><init>(I)V 4360 2 2 1 6 0
+0 70 3 1 0 45
+3 59 2 1 0 0
+5 0e 1
+method 1 Lfx/smali/misc/Abstract;->count()I 4388 1 0 0 3 0
+0 60 2 0 1
+2 0f 1 0
+method 4 Lfx/smali/misc/Abstract;->secret()I 4412 1 1 0 3 0
+0 60 2 0 1
+2 0f 1 0
+method 2 Lfx/smali/misc/Abstract;->id()I 4436 1 1 0 3 0
+0 52 2 0 0 0
+2 0f 1 0
+class 1 Lfx/smali/misc/BuildTime;
+class 2 Lfx/smali/misc/Color;
+method 6 Lfx/smali/misc/Color;-><clinit>()V 4460 5 0 4 58 0
+0 22 2 0 14
+2 1a 2 1 55
+4 12 1 2 0
+5 15 2 3 16711680
+7 70 3 4 0 1 2 3 7
+10 69 2 0 5
+12 22 2 0 14
+14 1a 2 1 18
+16 12 1 2 1
+17 14 3 3 65280
+20 70 3 4 0 1 2 3 7
+23 69 2 0 4
+25 22 2 0 14
+27 1a 2 1 10
+29 12 1 2 2
+30 13 2 3 255
+32 70 3 4 0 1 2 3 7
+35 69 2 0 3
+37 12 1 0 3
+38 23 2 0 0 33
+40 62 2 1 5
+42 12 1 2 0
+43 4d 2 1 0 2
+45 62 2 1 4
+47 12 1 2 1
+48 4d 2 1 0 2
+50 62 2 1 3
+52 12 1 2 2
+53 4d 2 1 0 2
+55 69 2 0 2
+57 0e 1
+method 7 Lfx/smali/misc/Color;-><init>(Ljava/lang/String;II)V 4592 4 4 3 6 0
+0 70 3 3 0 1 2 43
+3 59 2 3 0 6
+5 0e 1
+method 8 Lfx/smali/misc/Color;->valueOf(Ljava/lang/String;)Lfx/smali/misc/Color; 4620 2 1 2 9 0
+0 1c 2 0 14
+2 71 3 2 0 1 44
+5 0c 1 0
+6 1f 2 0 14
+8 11 1 0
+method 9 Lfx/smali/misc/Color;->values()[Lfx/smali/misc/Color; 4656 1 0 1 9 0
+0 62 2 0 2
+2 6e 3 1 0 46
+5 0c 1 0
+6 1f 2 0 33
+8 11 1 0
+class 3 Lfx/smali/misc/Every;
+class 4 Lfx/smali/misc/Iface;
+class 5 Lfx/smali/misc/Inner;
+class 6 Lfx/smali/misc/Misc;
+method 34 Lfx/smali/misc/Misc;-><init>()V 4692 3 1 1 8 0
+0 70 3 1 2 45
+3 16 2 0 0
+5 5a 2 0 2 9
+7 0e 1
+method 39 Lfx/smali/misc/Misc;->plain(I)I 4724 1 1 0 1 0
+0 0f 1 0
+method 41 Lfx/smali/misc/Misc;->strict(D)D 4744 2 2 0 1 0
+0 10 1 0
+method 42 Lfx/smali/misc/Misc;->variadic([I)I 4764 2 1 0 2 0
+0 21 1 0 1
+1 0f 1 0
+method 35 Lfx/smali/misc/Misc;->annotatedParams(ILjava/lang/String;)V 4784 3 3 0 1 0
+0 0e 1
+method 36 Lfx/smali/misc/Misc;->call(I)I 4804 2 2 0 1 0
+0 0f 1 1
+method 37 Lfx/smali/misc/Misc;->locked()V 4824 1 1 0 1 0
+0 0e 1
+method 40 Lfx/smali/misc/Misc;->plainBridge(Ljava/lang/Object;)Ljava/lang/Object; 4844 2 2 0 3 0
+0 1f 2 1 22
+2 11 1 1

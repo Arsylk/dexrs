@@ -1,0 +1,2525 @@
+Processing 'fixtures/dex/kotlin-lambdas.r8.dex'...
+Opened 'fixtures/dex/kotlin-lambdas.r8.dex', DEX version '038'
+DEX file header:
+magic               : 'dex\n038\0'
+checksum            : dda3ae41
+signature           : 9b31...fe0e
+file_size           : 16548
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 241
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 55
+type_ids_off        : 1076 (0x000434)
+proto_ids_size      : 62
+proto_ids_off       : 1296 (0x000510)
+field_ids_size      : 23
+field_ids_off       : 2040 (0x0007f8)
+method_ids_size     : 128
+method_ids_off      : 2224 (0x0008b0)
+class_defs_size     : 16
+class_defs_off      : 3248 (0x000cb0)
+data_size           : 12788
+data_off            : 3760 (0x000eb0)
+
+Class #0            -
+  Class descriptor  : 'Lfx/kotlin/lambdas/Holder$0;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lkotlin/jvm/functions/Function0;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/lambdas/Holder$0;)
+      name          : '$r8$classId'
+      type          : 'B'
+      access        : 0x1011 (PUBLIC FINAL SYNTHETIC)
+    #1              : (in Lfx/kotlin/lambdas/Holder$0;)
+      name          : 'f$0'
+      type          : 'Ljava/lang/Object;'
+      access        : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/lambdas/Holder$0;)
+      name          : '<init>'
+      type          : '(Ljava/lang/Object;B)V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 1
+      insns size    : 8 16-bit code units
+000f00:                                        |[000f00] fx.kotlin.lambdas.Holder$0.<init>:(Ljava/lang/Object;B)V
+000f10: 5d02 0000                              |0000: iput-byte v2, v0, Lfx/kotlin/lambdas/Holder$0;.$r8$classId:B // field@0000
+000f14: 5b01 0100                              |0002: iput-object v1, v0, Lfx/kotlin/lambdas/Holder$0;.f$0:Ljava/lang/Object; // field@0001
+000f18: 7010 6100 0000                         |0004: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0061
+000f1e: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/lambdas/Holder$0;)
+      name          : 'invoke'
+      type          : '()Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 32 16-bit code units
+000eb0:                                        |[000eb0] fx.kotlin.lambdas.Holder$0.invoke:()Ljava/lang/Object;
+000ec0: 5610 0000                              |0000: iget-byte v0, v1, Lfx/kotlin/lambdas/Holder$0;.$r8$classId:B // field@0000
+000ec4: 5411 0100                              |0002: iget-object v1, v1, Lfx/kotlin/lambdas/Holder$0;.f$0:Ljava/lang/Object; // field@0001
+000ec8: 2b00 1600 0000                         |0004: packed-switch v0, 0000001a // +00000016
+000ece: 1f01 2f00                              |0007: check-cast v1, Lkotlin/jvm/internal/Ref$IntRef; // type@002f
+000ed2: 7110 2600 0100                         |0009: invoke-static {v1}, Lfx/kotlin/lambdas/LambdasKt;.$r8$lambda$RpUCm9fsdoP0LZum4BXFnDVhfMo:(Lkotlin/jvm/internal/Ref$IntRef;)I // method@0026
+000ed8: 0a01                                   |000c: move-result v1
+000eda: 7110 5e00 0100                         |000d: invoke-static {v1}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+000ee0: 0c01                                   |0010: move-result-object v1
+000ee2: 1101                                   |0011: return-object v1
+000ee4: 1f01 0900                              |0012: check-cast v1, Lfx/kotlin/lambdas/Holder; // type@0009
+000ee8: 7110 0500 0100                         |0014: invoke-static {v1}, Lfx/kotlin/lambdas/Holder;.$r8$lambda$ZmzbrTngBi8Vgdg3nWgshHXa4hM:(Lfx/kotlin/lambdas/Holder;)I // method@0005
+000eee: 0a01                                   |0017: move-result v1
+000ef0: 28f5                                   |0018: goto 000d // -000b
+000ef2: 0000                                   |0019: nop // spacer
+000ef4: 0001 0100 0000 0000 0e00 0000          |001a: packed-switch-data (6 units)
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 119 (SourceFile)
+
+Class #1            -
+  Class descriptor  : 'Lfx/kotlin/lambdas/Holder$1;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lkotlin/jvm/functions/Function1;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/lambdas/Holder$1;)
+      name          : 'f$0'
+      type          : 'Lfx/kotlin/lambdas/Holder;'
+      access        : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/lambdas/Holder$1;)
+      name          : '<init>'
+      type          : '(Lfx/kotlin/lambdas/Holder;)V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+000f54:                                        |[000f54] fx.kotlin.lambdas.Holder$1.<init>:(Lfx/kotlin/lambdas/Holder;)V
+000f64: 7010 6100 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0061
+000f6a: 5b01 0200                              |0003: iput-object v1, v0, Lfx/kotlin/lambdas/Holder$1;.f$0:Lfx/kotlin/lambdas/Holder; // field@0002
+000f6e: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/lambdas/Holder$1;)
+      name          : 'invoke'
+      type          : '(Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 17 16-bit code units
+000f20:                                        |[000f20] fx.kotlin.lambdas.Holder$1.invoke:(Ljava/lang/Object;)Ljava/lang/Object;
+000f30: 1f01 1900                              |0000: check-cast v1, Ljava/lang/Integer; // type@0019
+000f34: 6e10 5d00 0100                         |0002: invoke-virtual {v1}, Ljava/lang/Integer;.intValue:()I // method@005d
+000f3a: 0a01                                   |0005: move-result v1
+000f3c: 5400 0200                              |0006: iget-object v0, v0, Lfx/kotlin/lambdas/Holder$1;.f$0:Lfx/kotlin/lambdas/Holder; // field@0002
+000f40: 7120 0400 1000                         |0008: invoke-static {v0, v1}, Lfx/kotlin/lambdas/Holder;.$r8$lambda$S5sOyK8ypNQCCSj2-rWl3WJoRdE:(Lfx/kotlin/lambdas/Holder;I)I // method@0004
+000f46: 0a00                                   |000b: move-result v0
+000f48: 7110 5e00 0000                         |000c: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+000f4e: 0c00                                   |000f: move-result-object v0
+000f50: 1100                                   |0010: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 119 (SourceFile)
+
+Class #2            -
+  Class descriptor  : 'Lfx/kotlin/lambdas/Holder;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/lambdas/Holder;)
+      name          : 'base'
+      type          : 'I'
+      access        : 0x0012 (PRIVATE FINAL)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/lambdas/Holder;)
+      name          : '$r8$lambda$S5sOyK8ypNQCCSj2-rWl3WJoRdE'
+      type          : '(Lfx/kotlin/lambdas/Holder;I)I'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 5 16-bit code units
+000f70:                                        |[000f70] fx.kotlin.lambdas.Holder.$r8$lambda$S5sOyK8ypNQCCSj2-rWl3WJoRdE:(Lfx/kotlin/lambdas/Holder;I)I
+000f80: 7120 0900 1000                         |0000: invoke-static {v0, v1}, Lfx/kotlin/lambdas/Holder;.inc$lambda$0:(Lfx/kotlin/lambdas/Holder;I)I // method@0009
+000f86: 0a00                                   |0003: move-result v0
+000f88: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/lambdas/Holder;)
+      name          : '$r8$lambda$ZmzbrTngBi8Vgdg3nWgshHXa4hM'
+      type          : '(Lfx/kotlin/lambdas/Holder;)I'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+000f8c:                                        |[000f8c] fx.kotlin.lambdas.Holder.$r8$lambda$ZmzbrTngBi8Vgdg3nWgshHXa4hM:(Lfx/kotlin/lambdas/Holder;)I
+000f9c: 7110 0b00 0000                         |0000: invoke-static {v0}, Lfx/kotlin/lambdas/Holder;.maker$lambda$0:(Lfx/kotlin/lambdas/Holder;)I // method@000b
+000fa2: 0a00                                   |0003: move-result v0
+000fa4: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/kotlin/lambdas/Holder;)
+      name          : '<init>'
+      type          : '(I)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+001030:                                        |[001030] fx.kotlin.lambdas.Holder.<init>:(I)V
+001040: 7010 6100 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0061
+001046: 5901 0300                              |0003: iput v1, v0, Lfx/kotlin/lambdas/Holder;.base:I // field@0003
+00104a: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=95
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lfx/kotlin/lambdas/Holder;
+        0x0000 - 0x0006 reg=1 (null) I
+
+    #3              : (in Lfx/kotlin/lambdas/Holder;)
+      name          : 'inc$lambda$0'
+      type          : '(Lfx/kotlin/lambdas/Holder;I)I'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 0
+      insns size    : 4 16-bit code units
+000fc0:                                        |[000fc0] fx.kotlin.lambdas.Holder.inc$lambda$0:(Lfx/kotlin/lambdas/Holder;I)I
+000fd0: 5200 0300                              |0000: iget v0, v0, Lfx/kotlin/lambdas/Holder;.base:I // field@0003
+000fd4: b001                                   |0002: add-int/2addr v1, v0
+000fd6: 0f01                                   |0003: return v1
+      catches       : (none)
+      positions     :
+        0x0000 line=97
+      locals        :
+        0x0000 - 0x0004 reg=0 (null) Lfx/kotlin/lambdas/Holder;
+        0x0000 - 0x0004 reg=1 (null) I
+
+    #4              : (in Lfx/kotlin/lambdas/Holder;)
+      name          : 'maker$lambda$0'
+      type          : '(Lfx/kotlin/lambdas/Holder;)I'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 5 16-bit code units
+000fd8:                                        |[000fd8] fx.kotlin.lambdas.Holder.maker$lambda$0:(Lfx/kotlin/lambdas/Holder;)I
+000fe8: 5200 0300                              |0000: iget v0, v0, Lfx/kotlin/lambdas/Holder;.base:I // field@0003
+000fec: d800 0001                              |0002: add-int/lit8 v0, v0, #int 1 // #01
+000ff0: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=96
+      locals        :
+        0x0000 - 0x0005 reg=0 (null) Lfx/kotlin/lambdas/Holder;
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/lambdas/Holder;)
+      name          : 'getBase'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+000fa8:                                        |[000fa8] fx.kotlin.lambdas.Holder.getBase:()I
+000fb8: 5200 0300                              |0000: iget v0, v0, Lfx/kotlin/lambdas/Holder;.base:I // field@0003
+000fbc: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=95
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/kotlin/lambdas/Holder;
+
+    #1              : (in Lfx/kotlin/lambdas/Holder;)
+      name          : 'inc'
+      type          : '()Lkotlin/jvm/functions/Function1;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 6 16-bit code units
+001014:                                        |[001014] fx.kotlin.lambdas.Holder.inc:()Lkotlin/jvm/functions/Function1;
+001024: 2200 0800                              |0000: new-instance v0, Lfx/kotlin/lambdas/Holder$1; // type@0008
+001028: 7020 0200 1000                         |0002: invoke-direct {v0, v1}, Lfx/kotlin/lambdas/Holder$1;.<init>:(Lfx/kotlin/lambdas/Holder;)V // method@0002
+00102e: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=97
+      locals        :
+        0x0000 - 0x0006 reg=1 this Lfx/kotlin/lambdas/Holder;
+
+    #2              : (in Lfx/kotlin/lambdas/Holder;)
+      name          : 'maker'
+      type          : '()Lkotlin/jvm/functions/Function0;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 3
+      insns size    : 7 16-bit code units
+000ff4:                                        |[000ff4] fx.kotlin.lambdas.Holder.maker:()Lkotlin/jvm/functions/Function0;
+001004: 2200 0700                              |0000: new-instance v0, Lfx/kotlin/lambdas/Holder$0; // type@0007
+001008: 1201                                   |0002: const/4 v1, #int 0 // #0
+00100a: 7030 0000 2001                         |0003: invoke-direct {v0, v2, v1}, Lfx/kotlin/lambdas/Holder$0;.<init>:(Ljava/lang/Object;B)V // method@0000
+001010: 1100                                   |0006: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=96
+      locals        :
+        0x0000 - 0x0007 reg=2 this Lfx/kotlin/lambdas/Holder;
+
+  source_file_idx   : 119 (SourceFile)
+
+Class #3            -
+  Class descriptor  : 'Lfx/kotlin/lambdas/LambdasKt$11;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/util/Comparator;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/lambdas/LambdasKt$11;)
+      name          : 'compare'
+      type          : '(Ljava/lang/Object;Ljava/lang/Object;)I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 2
+      insns size    : 9 16-bit code units
+00104c:                                        |[00104c] fx.kotlin.lambdas.LambdasKt$11.compare:(Ljava/lang/Object;Ljava/lang/Object;)I
+00105c: 1f01 1e00                              |0000: check-cast v1, Ljava/lang/String; // type@001e
+001060: 1f02 1e00                              |0002: check-cast v2, Ljava/lang/String; // type@001e
+001064: 7120 1f00 2100                         |0004: invoke-static {v1, v2}, Lfx/kotlin/lambdas/LambdasKt;.$r8$lambda$-S23MTejE6qNLVpuFqqG7jv5dbc:(Ljava/lang/String;Ljava/lang/String;)I // method@001f
+00106a: 0a00                                   |0007: move-result v0
+00106c: 0f00                                   |0008: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 119 (SourceFile)
+
+Class #4            -
+  Class descriptor  : 'Lfx/kotlin/lambdas/LambdasKt$12;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lkotlin/jvm/functions/Function1;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/lambdas/LambdasKt$12;)
+      name          : 'f$0'
+      type          : 'I'
+      access        : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/lambdas/LambdasKt$12;)
+      name          : '<init>'
+      type          : '(I)V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+00109c:                                        |[00109c] fx.kotlin.lambdas.LambdasKt$12.<init>:(I)V
+0010ac: 7010 6100 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0061
+0010b2: 5901 0400                              |0003: iput v1, v0, Lfx/kotlin/lambdas/LambdasKt$12;.f$0:I // field@0004
+0010b6: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/lambdas/LambdasKt$12;)
+      name          : 'invoke'
+      type          : '(Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 13 16-bit code units
+001070:                                        |[001070] fx.kotlin.lambdas.LambdasKt$12.invoke:(Ljava/lang/Object;)Ljava/lang/Object;
+001080: 1f01 1900                              |0000: check-cast v1, Ljava/lang/Integer; // type@0019
+001084: 6e10 5d00 0100                         |0002: invoke-virtual {v1}, Ljava/lang/Integer;.intValue:()I // method@005d
+00108a: 0a01                                   |0005: move-result v1
+00108c: 5200 0400                              |0006: iget v0, v0, Lfx/kotlin/lambdas/LambdasKt$12;.f$0:I // field@0004
+001090: 7120 2000 1000                         |0008: invoke-static {v0, v1}, Lfx/kotlin/lambdas/LambdasKt;.$r8$lambda$Aef5fv43pWXLKNiP0QZkt3Zw6gg:(II)Lkotlin/jvm/functions/Function1; // method@0020
+001096: 0c00                                   |000b: move-result-object v0
+001098: 1100                                   |000c: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 119 (SourceFile)
+
+Class #5            -
+  Class descriptor  : 'Lfx/kotlin/lambdas/LambdasKt$13;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lkotlin/jvm/functions/Function1;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/lambdas/LambdasKt$13;)
+      name          : 'f$0'
+      type          : 'I'
+      access        : 0x1011 (PUBLIC FINAL SYNTHETIC)
+    #1              : (in Lfx/kotlin/lambdas/LambdasKt$13;)
+      name          : 'f$1'
+      type          : 'I'
+      access        : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/lambdas/LambdasKt$13;)
+      name          : '<init>'
+      type          : '(II)V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 1
+      insns size    : 8 16-bit code units
+0010f0:                                        |[0010f0] fx.kotlin.lambdas.LambdasKt$13.<init>:(II)V
+001100: 7010 6100 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0061
+001106: 5901 0500                              |0003: iput v1, v0, Lfx/kotlin/lambdas/LambdasKt$13;.f$0:I // field@0005
+00110a: 5902 0600                              |0005: iput v2, v0, Lfx/kotlin/lambdas/LambdasKt$13;.f$1:I // field@0006
+00110e: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/lambdas/LambdasKt$13;)
+      name          : 'invoke'
+      type          : '(Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 3
+      insns size    : 19 16-bit code units
+0010b8:                                        |[0010b8] fx.kotlin.lambdas.LambdasKt$13.invoke:(Ljava/lang/Object;)Ljava/lang/Object;
+0010c8: 1f02 1900                              |0000: check-cast v2, Ljava/lang/Integer; // type@0019
+0010cc: 6e10 5d00 0200                         |0002: invoke-virtual {v2}, Ljava/lang/Integer;.intValue:()I // method@005d
+0010d2: 0a02                                   |0005: move-result v2
+0010d4: 5210 0500                              |0006: iget v0, v1, Lfx/kotlin/lambdas/LambdasKt$13;.f$0:I // field@0005
+0010d8: 5211 0600                              |0008: iget v1, v1, Lfx/kotlin/lambdas/LambdasKt$13;.f$1:I // field@0006
+0010dc: 7130 2b00 1002                         |000a: invoke-static {v0, v1, v2}, Lfx/kotlin/lambdas/LambdasKt;.$r8$lambda$qJZoEK_GGU4k0VvqxwhAk7f8AwI:(III)I // method@002b
+0010e2: 0a01                                   |000d: move-result v1
+0010e4: 7110 5e00 0100                         |000e: invoke-static {v1}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+0010ea: 0c01                                   |0011: move-result-object v1
+0010ec: 1101                                   |0012: return-object v1
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 119 (SourceFile)
+
+Class #6            -
+  Class descriptor  : 'Lfx/kotlin/lambdas/LambdasKt$1;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lkotlin/jvm/functions/Function1;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/lambdas/LambdasKt$1;)
+      name          : '$r8$classId'
+      type          : 'B'
+      access        : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/lambdas/LambdasKt$1;)
+      name          : '<init>'
+      type          : '(B)V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+001184:                                        |[001184] fx.kotlin.lambdas.LambdasKt$1.<init>:(B)V
+001194: 5d01 0700                              |0000: iput-byte v1, v0, Lfx/kotlin/lambdas/LambdasKt$1;.$r8$classId:B // field@0007
+001198: 7010 6100 0000                         |0002: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0061
+00119e: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/lambdas/LambdasKt$1;)
+      name          : 'invoke'
+      type          : '(Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 50 16-bit code units
+001110:                                        |[001110] fx.kotlin.lambdas.LambdasKt$1.invoke:(Ljava/lang/Object;)Ljava/lang/Object;
+001120: 5600 0700                              |0000: iget-byte v0, v0, Lfx/kotlin/lambdas/LambdasKt$1;.$r8$classId:B // field@0007
+001124: 2b00 2800 0000                         |0002: packed-switch v0, 0000002a // +00000028
+00112a: 1f01 1900                              |0005: check-cast v1, Ljava/lang/Integer; // type@0019
+00112e: 6e10 5d00 0100                         |0007: invoke-virtual {v1}, Ljava/lang/Integer;.intValue:()I // method@005d
+001134: 0a00                                   |000a: move-result v0
+001136: 7110 2800 0000                         |000b: invoke-static {v0}, Lfx/kotlin/lambdas/LambdasKt;.$r8$lambda$Z4P5JAHHJefK12R7twselDzbfwA:(I)I // method@0028
+00113c: 0a00                                   |000e: move-result v0
+00113e: 7110 5e00 0000                         |000f: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+001144: 0c00                                   |0012: move-result-object v0
+001146: 1100                                   |0013: return-object v0
+001148: 1f01 1e00                              |0014: check-cast v1, Ljava/lang/String; // type@001e
+00114c: 7110 2900 0100                         |0016: invoke-static {v1}, Lfx/kotlin/lambdas/LambdasKt;.$r8$lambda$lX0QqAbMzweK4qPRijjrvvWnbnM:(Ljava/lang/String;)Lkotlin/Unit; // method@0029
+001152: 0c00                                   |0019: move-result-object v0
+001154: 1100                                   |001a: return-object v0
+001156: 1f01 1900                              |001b: check-cast v1, Ljava/lang/Integer; // type@0019
+00115a: 6e10 5d00 0100                         |001d: invoke-virtual {v1}, Ljava/lang/Integer;.intValue:()I // method@005d
+001160: 0a00                                   |0020: move-result v0
+001162: 7110 2500 0000                         |0021: invoke-static {v0}, Lfx/kotlin/lambdas/LambdasKt;.$r8$lambda$OyInQQnzi_FEYxGjo2LIx2HdH_4:(I)I // method@0025
+001168: 0a00                                   |0024: move-result v0
+00116a: 7110 5e00 0000                         |0025: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+001170: 0c00                                   |0028: move-result-object v0
+001172: 1100                                   |0029: return-object v0
+001174: 0001 0200 0000 0000 1900 0000 1200 ... |002a: packed-switch-data (8 units)
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 119 (SourceFile)
+
+Class #7            -
+  Class descriptor  : 'Lfx/kotlin/lambdas/LambdasKt$2;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lkotlin/jvm/functions/Function2;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/lambdas/LambdasKt$2;)
+      name          : 'invoke'
+      type          : '(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 2
+      insns size    : 21 16-bit code units
+0011a0:                                        |[0011a0] fx.kotlin.lambdas.LambdasKt$2.invoke:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+0011b0: 1f01 1900                              |0000: check-cast v1, Ljava/lang/Integer; // type@0019
+0011b4: 6e10 5d00 0100                         |0002: invoke-virtual {v1}, Ljava/lang/Integer;.intValue:()I // method@005d
+0011ba: 0a00                                   |0005: move-result v0
+0011bc: 1f02 1900                              |0006: check-cast v2, Ljava/lang/Integer; // type@0019
+0011c0: 6e10 5d00 0200                         |0008: invoke-virtual {v2}, Ljava/lang/Integer;.intValue:()I // method@005d
+0011c6: 0a01                                   |000b: move-result v1
+0011c8: 7120 2a00 1000                         |000c: invoke-static {v0, v1}, Lfx/kotlin/lambdas/LambdasKt;.$r8$lambda$pzMqk-_6Yhjr9pH_igS-u6orTMA:(II)I // method@002a
+0011ce: 0a00                                   |000f: move-result v0
+0011d0: 7110 5e00 0000                         |0010: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+0011d6: 0c00                                   |0013: move-result-object v0
+0011d8: 1100                                   |0014: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 119 (SourceFile)
+
+Class #8            -
+  Class descriptor  : 'Lfx/kotlin/lambdas/LambdasKt$3;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lkotlin/jvm/functions/Function0;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/lambdas/LambdasKt$3;)
+      name          : '$r8$classId'
+      type          : 'B'
+      access        : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/lambdas/LambdasKt$3;)
+      name          : '<init>'
+      type          : '(B)V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+001218:                                        |[001218] fx.kotlin.lambdas.LambdasKt$3.<init>:(B)V
+001228: 5d01 0800                              |0000: iput-byte v1, v0, Lfx/kotlin/lambdas/LambdasKt$3;.$r8$classId:B // field@0008
+00122c: 7010 6100 0000                         |0002: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0061
+001232: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/lambdas/LambdasKt$3;)
+      name          : 'invoke'
+      type          : '()Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 22 16-bit code units
+0011dc:                                        |[0011dc] fx.kotlin.lambdas.LambdasKt$3.invoke:()Ljava/lang/Object;
+0011ec: 5600 0800                              |0000: iget-byte v0, v0, Lfx/kotlin/lambdas/LambdasKt$3;.$r8$classId:B // field@0008
+0011f0: 2b00 0e00 0000                         |0002: packed-switch v0, 00000010 // +0000000e
+0011f6: 7100 2200 0000                         |0005: invoke-static {}, Lfx/kotlin/lambdas/LambdasKt;.$r8$lambda$I9MFSVsZxcREvUJUbp9ssFOqH84:()Lkotlin/Unit; // method@0022
+0011fc: 0c00                                   |0008: move-result-object v0
+0011fe: 1100                                   |0009: return-object v0
+001200: 7100 2c00 0000                         |000a: invoke-static {}, Lfx/kotlin/lambdas/LambdasKt;.$r8$lambda$uO0n2XlbmfrW7y6_URSS-Xn2KI8:()Ljava/lang/String; // method@002c
+001206: 0c00                                   |000d: move-result-object v0
+001208: 1100                                   |000e: return-object v0
+00120a: 0000                                   |000f: nop // spacer
+00120c: 0001 0100 0000 0000 0800 0000          |0010: packed-switch-data (6 units)
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 119 (SourceFile)
+
+Class #9            -
+  Class descriptor  : 'Lfx/kotlin/lambdas/LambdasKt$6;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/Runnable;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/lambdas/LambdasKt$6;)
+      name          : '$r8$classId'
+      type          : 'B'
+      access        : 0x1011 (PUBLIC FINAL SYNTHETIC)
+    #1              : (in Lfx/kotlin/lambdas/LambdasKt$6;)
+      name          : 'f$0'
+      type          : 'Ljava/lang/Object;'
+      access        : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/lambdas/LambdasKt$6;)
+      name          : '<init>'
+      type          : '(Ljava/lang/Object;B)V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 1
+      insns size    : 8 16-bit code units
+001234:                                        |[001234] fx.kotlin.lambdas.LambdasKt$6.<init>:(Ljava/lang/Object;B)V
+001244: 5d02 0900                              |0000: iput-byte v2, v0, Lfx/kotlin/lambdas/LambdasKt$6;.$r8$classId:B // field@0009
+001248: 5b01 0a00                              |0002: iput-object v1, v0, Lfx/kotlin/lambdas/LambdasKt$6;.f$0:Ljava/lang/Object; // field@000a
+00124c: 7010 6100 0000                         |0004: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0061
+001252: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/lambdas/LambdasKt$6;)
+      name          : 'run'
+      type          : '()V'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 26 16-bit code units
+001254:                                        |[001254] fx.kotlin.lambdas.LambdasKt$6.run:()V
+001264: 5610 0900                              |0000: iget-byte v0, v1, Lfx/kotlin/lambdas/LambdasKt$6;.$r8$classId:B // field@0009
+001268: 5411 0a00                              |0002: iget-object v1, v1, Lfx/kotlin/lambdas/LambdasKt$6;.f$0:Ljava/lang/Object; // field@000a
+00126c: 2b00 1000 0000                         |0004: packed-switch v0, 00000014 // +00000010
+001272: 1f01 1e00                              |0007: check-cast v1, Ljava/lang/String; // type@001e
+001276: 7110 2400 0100                         |0009: invoke-static {v1}, Lfx/kotlin/lambdas/LambdasKt;.$r8$lambda$Lg5duklkHm_to_m-xJNT6bi6y9c:(Ljava/lang/String;)V // method@0024
+00127c: 0e00                                   |000c: return-void
+00127e: 1f01 2b00                              |000d: check-cast v1, Lkotlin/jvm/functions/Function0; // type@002b
+001282: 7110 2300 0100                         |000f: invoke-static {v1}, Lfx/kotlin/lambdas/LambdasKt;.$r8$lambda$KwTs3xzfc4qeEFc0nx4fM3tuyYw:(Lkotlin/jvm/functions/Function0;)V // method@0023
+001288: 0e00                                   |0012: return-void
+00128a: 0000                                   |0013: nop // spacer
+00128c: 0001 0100 0000 0000 0900 0000          |0014: packed-switch-data (6 units)
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 119 (SourceFile)
+
+Class #10            -
+  Class descriptor  : 'Lfx/kotlin/lambdas/LambdasKt$7;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/util/concurrent/Callable;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/lambdas/LambdasKt$7;)
+      name          : 'f$0'
+      type          : 'I'
+      access        : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/lambdas/LambdasKt$7;)
+      name          : '<init>'
+      type          : '(I)V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+0012b8:                                        |[0012b8] fx.kotlin.lambdas.LambdasKt$7.<init>:(I)V
+0012c8: 7010 6100 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0061
+0012ce: 5901 0b00                              |0003: iput v1, v0, Lfx/kotlin/lambdas/LambdasKt$7;.f$0:I // field@000b
+0012d2: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/lambdas/LambdasKt$7;)
+      name          : 'call'
+      type          : '()Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 7 16-bit code units
+001298:                                        |[001298] fx.kotlin.lambdas.LambdasKt$7.call:()Ljava/lang/Object;
+0012a8: 5200 0b00                              |0000: iget v0, v0, Lfx/kotlin/lambdas/LambdasKt$7;.f$0:I // field@000b
+0012ac: 7110 2700 0000                         |0002: invoke-static {v0}, Lfx/kotlin/lambdas/LambdasKt;.$r8$lambda$TehjyVZH1eWgoev5ls-6cLC4NI8:(I)Ljava/lang/Integer; // method@0027
+0012b2: 0c00                                   |0005: move-result-object v0
+0012b4: 1100                                   |0006: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 119 (SourceFile)
+
+Class #11            -
+  Class descriptor  : 'Lfx/kotlin/lambdas/Transformer;'
+  Access flags      : 0x0601 (PUBLIC INTERFACE ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/lambdas/Transformer;)
+      name          : 'transform'
+      type          : '(I)I'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+  source_file_idx   : 119 (SourceFile)
+
+Class #12            -
+  Class descriptor  : 'Lfx/kotlin/lambdas/LambdasKt$8;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lfx/kotlin/lambdas/Transformer;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/lambdas/LambdasKt$8;)
+      name          : 'transform'
+      type          : '(I)I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 5 16-bit code units
+0012d4:                                        |[0012d4] fx.kotlin.lambdas.LambdasKt$8.transform:(I)I
+0012e4: 7110 2100 0100                         |0000: invoke-static {v1}, Lfx/kotlin/lambdas/LambdasKt;.$r8$lambda$HG0Di_NvtleCPfGNP37vmp8kWwA:(I)I // method@0021
+0012ea: 0a00                                   |0003: move-result v0
+0012ec: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 119 (SourceFile)
+
+Class #13            -
+  Class descriptor  : 'Lfx/kotlin/lambdas/LambdasKt$references$unbound$1;'
+  Access flags      : 0x1010 (FINAL SYNTHETIC)
+  Superclass        : 'Lkotlin/jvm/internal/FunctionReferenceImpl;'
+  Interfaces        -
+    #0              : 'Lkotlin/jvm/functions/Function2;'
+  Static fields     -
+    #0              : (in Lfx/kotlin/lambdas/LambdasKt$references$unbound$1;)
+      name          : 'INSTANCE'
+      type          : 'Lfx/kotlin/lambdas/LambdasKt$references$unbound$1;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/lambdas/LambdasKt$references$unbound$1;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 8 16-bit code units
+001344:                                        |[001344] fx.kotlin.lambdas.LambdasKt$references$unbound$1.<clinit>:()V
+001354: 2200 1300                              |0000: new-instance v0, Lfx/kotlin/lambdas/LambdasKt$references$unbound$1; // type@0013
+001358: 7010 1c00 0000                         |0002: invoke-direct {v0}, Lfx/kotlin/lambdas/LambdasKt$references$unbound$1;.<init>:()V // method@001c
+00135e: 6900 0c00                              |0005: sput-object v0, Lfx/kotlin/lambdas/LambdasKt$references$unbound$1;.INSTANCE:Lfx/kotlin/lambdas/LambdasKt$references$unbound$1; // field@000c
+001362: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/lambdas/LambdasKt$references$unbound$1;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 7
+      ins           : 1
+      outs          : 6
+      insns size    : 13 16-bit code units
+001364:                                        |[001364] fx.kotlin.lambdas.LambdasKt$references$unbound$1.<init>:()V
+001374: 1a04 d700                              |0000: const-string v4, "scale(I)I" // string@00d7
+001378: 1205                                   |0002: const/4 v5, #int 0 // #0
+00137a: 1221                                   |0003: const/4 v1, #int 2 // #2
+00137c: 1c02 1500                              |0004: const-class v2, Lfx/kotlin/lambdas/Scaler; // type@0015
+001380: 1a03 d600                              |0006: const-string v3, "scale" // string@00d6
+001384: 0760                                   |0008: move-object v0, v6
+001386: 7606 7e00 0000                         |0009: invoke-direct/range {v0, v1, v2, v3, v4, v5}, Lkotlin/jvm/internal/FunctionReferenceImpl;.<init>:(ILjava/lang/Class;Ljava/lang/String;Ljava/lang/String;I)V // method@007e
+00138c: 0e00                                   |000c: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/lambdas/LambdasKt$references$unbound$1;)
+      name          : 'invoke'
+      type          : '(Lfx/kotlin/lambdas/Scaler;I)Ljava/lang/Integer;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 2
+      insns size    : 12 16-bit code units
+0012f0:                                        |[0012f0] fx.kotlin.lambdas.LambdasKt$references$unbound$1.invoke:(Lfx/kotlin/lambdas/Scaler;I)Ljava/lang/Integer;
+001300: 6e10 6200 0100                         |0000: invoke-virtual {v1}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0062
+001306: 6e20 5a00 2100                         |0003: invoke-virtual {v1, v2}, Lfx/kotlin/lambdas/Scaler;.scale:(I)I // method@005a
+00130c: 0a00                                   |0006: move-result v0
+00130e: 7110 5e00 0000                         |0007: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+001314: 0c00                                   |000a: move-result-object v0
+001316: 1100                                   |000b: return-object v0
+      catches       : (none)
+      positions     :
+        0x0003 line=66
+      locals        :
+        0x0000 - 0x000c reg=0 this Lfx/kotlin/lambdas/LambdasKt$references$unbound$1;
+        0x0000 - 0x000c reg=1 (null) Lfx/kotlin/lambdas/Scaler;
+        0x0000 - 0x000c reg=2 (null) I
+
+    #1              : (in Lfx/kotlin/lambdas/LambdasKt$references$unbound$1;)
+      name          : 'invoke'
+      type          : '(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x1041 (PUBLIC BRIDGE SYNTHETIC)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 3
+      insns size    : 13 16-bit code units
+001318:                                        |[001318] fx.kotlin.lambdas.LambdasKt$references$unbound$1.invoke:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+001328: 1f01 1500                              |0000: check-cast v1, Lfx/kotlin/lambdas/Scaler; // type@0015
+00132c: 1f02 1b00                              |0002: check-cast v2, Ljava/lang/Number; // type@001b
+001330: 6e10 6000 0200                         |0004: invoke-virtual {v2}, Ljava/lang/Number;.intValue:()I // method@0060
+001336: 0a02                                   |0007: move-result v2
+001338: 6e30 1d00 1002                         |0008: invoke-virtual {v0, v1, v2}, Lfx/kotlin/lambdas/LambdasKt$references$unbound$1;.invoke:(Lfx/kotlin/lambdas/Scaler;I)Ljava/lang/Integer; // method@001d
+00133e: 0c00                                   |000b: move-result-object v0
+001340: 1100                                   |000c: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=66
+      locals        :
+        0x0000 - 0x000d reg=0 this Lfx/kotlin/lambdas/LambdasKt$references$unbound$1;
+        0x0000 - 0x000d reg=1 (null) Ljava/lang/Object;
+        0x0000 - 0x000d reg=2 (null) Ljava/lang/Object;
+
+  source_file_idx   : 119 (SourceFile)
+
+Class #14            -
+  Class descriptor  : 'Lfx/kotlin/lambdas/LambdasKt;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'add'
+      type          : 'Lkotlin/jvm/functions/Function2;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+    #1              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'anon'
+      type          : 'Lkotlin/jvm/functions/Function1;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+    #2              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'noArgs'
+      type          : 'Lkotlin/jvm/functions/Function0;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+    #3              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'nullableFn'
+      type          : 'Lkotlin/jvm/functions/Function1;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+    #4              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'square'
+      type          : 'Lkotlin/jvm/functions/Function1;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+    #5              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'unitLambda'
+      type          : 'Lkotlin/jvm/functions/Function1;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : '$r8$lambda$-S23MTejE6qNLVpuFqqG7jv5dbc'
+      type          : '(Ljava/lang/String;Ljava/lang/String;)I'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 5 16-bit code units
+0013b0:                                        |[0013b0] fx.kotlin.lambdas.LambdasKt.$r8$lambda$-S23MTejE6qNLVpuFqqG7jv5dbc:(Ljava/lang/String;Ljava/lang/String;)I
+0013c0: 7120 4e00 1000                         |0000: invoke-static {v0, v1}, Lfx/kotlin/lambdas/LambdasKt;.sortedByLength$lambda$0:(Ljava/lang/String;Ljava/lang/String;)I // method@004e
+0013c6: 0a00                                   |0003: move-result v0
+0013c8: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : '$r8$lambda$Aef5fv43pWXLKNiP0QZkt3Zw6gg'
+      type          : '(II)Lkotlin/jvm/functions/Function1;'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 5 16-bit code units
+001e7c:                                        |[001e7c] fx.kotlin.lambdas.LambdasKt.$r8$lambda$Aef5fv43pWXLKNiP0QZkt3Zw6gg:(II)Lkotlin/jvm/functions/Function1;
+001e8c: 7120 3800 1000                         |0000: invoke-static {v0, v1}, Lfx/kotlin/lambdas/LambdasKt;.curried$lambda$0:(II)Lkotlin/jvm/functions/Function1; // method@0038
+001e92: 0c00                                   |0003: move-result-object v0
+001e94: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : '$r8$lambda$HG0Di_NvtleCPfGNP37vmp8kWwA'
+      type          : '(I)I'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+0013cc:                                        |[0013cc] fx.kotlin.lambdas.LambdasKt.$r8$lambda$HG0Di_NvtleCPfGNP37vmp8kWwA:(I)I
+0013dc: 7110 5500 0000                         |0000: invoke-static {v0}, Lfx/kotlin/lambdas/LambdasKt;.useTransformer$lambda$0:(I)I // method@0055
+0013e2: 0a00                                   |0003: move-result v0
+0013e4: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #3              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : '$r8$lambda$I9MFSVsZxcREvUJUbp9ssFOqH84'
+      type          : '()Lkotlin/Unit;'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 5 16-bit code units
+001db8:                                        |[001db8] fx.kotlin.lambdas.LambdasKt.$r8$lambda$I9MFSVsZxcREvUJUbp9ssFOqH84:()Lkotlin/Unit;
+001dc8: 7100 5300 0000                         |0000: invoke-static {}, Lfx/kotlin/lambdas/LambdasKt;.useAll$lambda$0:()Lkotlin/Unit; // method@0053
+001dce: 0c00                                   |0003: move-result-object v0
+001dd0: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #4              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : '$r8$lambda$KwTs3xzfc4qeEFc0nx4fM3tuyYw'
+      type          : '(Lkotlin/jvm/functions/Function0;)V'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001f9c:                                        |[001f9c] fx.kotlin.lambdas.LambdasKt.$r8$lambda$KwTs3xzfc4qeEFc0nx4fM3tuyYw:(Lkotlin/jvm/functions/Function0;)V
+001fac: 7110 4a00 0000                         |0000: invoke-static {v0}, Lfx/kotlin/lambdas/LambdasKt;.runLater$lambda$0:(Lkotlin/jvm/functions/Function0;)V // method@004a
+001fb2: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #5              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : '$r8$lambda$Lg5duklkHm_to_m-xJNT6bi6y9c'
+      type          : '(Ljava/lang/String;)V'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001fb4:                                        |[001fb4] fx.kotlin.lambdas.LambdasKt.$r8$lambda$Lg5duklkHm_to_m-xJNT6bi6y9c:(Ljava/lang/String;)V
+001fc4: 7110 4c00 0000                         |0000: invoke-static {v0}, Lfx/kotlin/lambdas/LambdasKt;.runnable$lambda$0:(Ljava/lang/String;)V // method@004c
+001fca: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #6              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : '$r8$lambda$OyInQQnzi_FEYxGjo2LIx2HdH_4'
+      type          : '(I)I'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+0013e8:                                        |[0013e8] fx.kotlin.lambdas.LambdasKt.$r8$lambda$OyInQQnzi_FEYxGjo2LIx2HdH_4:(I)I
+0013f8: 7110 4f00 0000                         |0000: invoke-static {v0}, Lfx/kotlin/lambdas/LambdasKt;.square$lambda$0:(I)I // method@004f
+0013fe: 0a00                                   |0003: move-result v0
+001400: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #7              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : '$r8$lambda$RpUCm9fsdoP0LZum4BXFnDVhfMo'
+      type          : '(Lkotlin/jvm/internal/Ref$IntRef;)I'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+001404:                                        |[001404] fx.kotlin.lambdas.LambdasKt.$r8$lambda$RpUCm9fsdoP0LZum4BXFnDVhfMo:(Lkotlin/jvm/internal/Ref$IntRef;)I
+001414: 7110 3600 0000                         |0000: invoke-static {v0}, Lfx/kotlin/lambdas/LambdasKt;.counterClosure$lambda$0:(Lkotlin/jvm/internal/Ref$IntRef;)I // method@0036
+00141a: 0a00                                   |0003: move-result v0
+00141c: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #8              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : '$r8$lambda$TehjyVZH1eWgoev5ls-6cLC4NI8'
+      type          : '(I)Ljava/lang/Integer;'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+0016f0:                                        |[0016f0] fx.kotlin.lambdas.LambdasKt.$r8$lambda$TehjyVZH1eWgoev5ls-6cLC4NI8:(I)Ljava/lang/Integer;
+001700: 7110 3300 0000                         |0000: invoke-static {v0}, Lfx/kotlin/lambdas/LambdasKt;.callable$lambda$0:(I)Ljava/lang/Integer; // method@0033
+001706: 0c00                                   |0003: move-result-object v0
+001708: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #9              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : '$r8$lambda$Z4P5JAHHJefK12R7twselDzbfwA'
+      type          : '(I)I'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+001420:                                        |[001420] fx.kotlin.lambdas.LambdasKt.$r8$lambda$Z4P5JAHHJefK12R7twselDzbfwA:(I)I
+001430: 7110 3000 0000                         |0000: invoke-static {v0}, Lfx/kotlin/lambdas/LambdasKt;.anon$lambda$0:(I)I // method@0030
+001436: 0a00                                   |0003: move-result v0
+001438: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #10              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : '$r8$lambda$lX0QqAbMzweK4qPRijjrvvWnbnM'
+      type          : '(Ljava/lang/String;)Lkotlin/Unit;'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+001dd4:                                        |[001dd4] fx.kotlin.lambdas.LambdasKt.$r8$lambda$lX0QqAbMzweK4qPRijjrvvWnbnM:(Ljava/lang/String;)Lkotlin/Unit;
+001de4: 7110 5100 0000                         |0000: invoke-static {v0}, Lfx/kotlin/lambdas/LambdasKt;.unitLambda$lambda$0:(Ljava/lang/String;)Lkotlin/Unit; // method@0051
+001dea: 0c00                                   |0003: move-result-object v0
+001dec: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #11              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : '$r8$lambda$pzMqk-_6Yhjr9pH_igS-u6orTMA'
+      type          : '(II)I'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 5 16-bit code units
+00143c:                                        |[00143c] fx.kotlin.lambdas.LambdasKt.$r8$lambda$pzMqk-_6Yhjr9pH_igS-u6orTMA:(II)I
+00144c: 7120 2f00 1000                         |0000: invoke-static {v0, v1}, Lfx/kotlin/lambdas/LambdasKt;.add$lambda$0:(II)I // method@002f
+001452: 0a00                                   |0003: move-result v0
+001454: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #12              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : '$r8$lambda$qJZoEK_GGU4k0VvqxwhAk7f8AwI'
+      type          : '(III)I'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 3
+      insns size    : 5 16-bit code units
+001458:                                        |[001458] fx.kotlin.lambdas.LambdasKt.$r8$lambda$qJZoEK_GGU4k0VvqxwhAk7f8AwI:(III)I
+001468: 7130 3900 1002                         |0000: invoke-static {v0, v1, v2}, Lfx/kotlin/lambdas/LambdasKt;.curried$lambda$0$0:(III)I // method@0039
+00146e: 0a00                                   |0003: move-result v0
+001470: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #13              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : '$r8$lambda$uO0n2XlbmfrW7y6_URSS-Xn2KI8'
+      type          : '()Ljava/lang/String;'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 5 16-bit code units
+001750:                                        |[001750] fx.kotlin.lambdas.LambdasKt.$r8$lambda$uO0n2XlbmfrW7y6_URSS-Xn2KI8:()Ljava/lang/String;
+001760: 7100 4600 0000                         |0000: invoke-static {}, Lfx/kotlin/lambdas/LambdasKt;.noArgs$lambda$0:()Ljava/lang/String; // method@0046
+001766: 0c00                                   |0003: move-result-object v0
+001768: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #14              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 39 16-bit code units
+001fcc:                                        |[001fcc] fx.kotlin.lambdas.LambdasKt.<clinit>:()V
+001fdc: 2200 0d00                              |0000: new-instance v0, Lfx/kotlin/lambdas/LambdasKt$1; // type@000d
+001fe0: 1201                                   |0002: const/4 v1, #int 0 // #0
+001fe2: 7020 1100 1000                         |0003: invoke-direct {v0, v1}, Lfx/kotlin/lambdas/LambdasKt$1;.<init>:(B)V // method@0011
+001fe8: 6900 1100                              |0006: sput-object v0, Lfx/kotlin/lambdas/LambdasKt;.square:Lkotlin/jvm/functions/Function1; // field@0011
+001fec: 2200 0e00                              |0008: new-instance v0, Lfx/kotlin/lambdas/LambdasKt$2; // type@000e
+001ff0: 7010 6100 0000                         |000a: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0061
+001ff6: 6900 0d00                              |000d: sput-object v0, Lfx/kotlin/lambdas/LambdasKt;.add:Lkotlin/jvm/functions/Function2; // field@000d
+001ffa: 2200 0f00                              |000f: new-instance v0, Lfx/kotlin/lambdas/LambdasKt$3; // type@000f
+001ffe: 7020 1400 1000                         |0011: invoke-direct {v0, v1}, Lfx/kotlin/lambdas/LambdasKt$3;.<init>:(B)V // method@0014
+002004: 6900 0f00                              |0014: sput-object v0, Lfx/kotlin/lambdas/LambdasKt;.noArgs:Lkotlin/jvm/functions/Function0; // field@000f
+002008: 2200 0d00                              |0016: new-instance v0, Lfx/kotlin/lambdas/LambdasKt$1; // type@000d
+00200c: 1211                                   |0018: const/4 v1, #int 1 // #1
+00200e: 7020 1100 1000                         |0019: invoke-direct {v0, v1}, Lfx/kotlin/lambdas/LambdasKt$1;.<init>:(B)V // method@0011
+002014: 6900 1200                              |001c: sput-object v0, Lfx/kotlin/lambdas/LambdasKt;.unitLambda:Lkotlin/jvm/functions/Function1; // field@0012
+002018: 2200 0d00                              |001e: new-instance v0, Lfx/kotlin/lambdas/LambdasKt$1; // type@000d
+00201c: 1221                                   |0020: const/4 v1, #int 2 // #2
+00201e: 7020 1100 1000                         |0021: invoke-direct {v0, v1}, Lfx/kotlin/lambdas/LambdasKt$1;.<init>:(B)V // method@0011
+002024: 6900 0e00                              |0024: sput-object v0, Lfx/kotlin/lambdas/LambdasKt;.anon:Lkotlin/jvm/functions/Function1; // field@000e
+002028: 0e00                                   |0026: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=11
+        0x0008 line=12
+        0x000f line=13
+        0x0016 line=14
+        0x001e line=92
+      locals        :
+
+    #15              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'accumulate'
+      type          : '(Ljava/util/List;)J'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 5
+      ins           : 1
+      outs          : 1
+      insns size    : 33 16-bit code units
+001f48:                                        |[001f48] fx.kotlin.lambdas.LambdasKt.accumulate:(Ljava/util/List;)J
+001f58: 6e10 6200 0400                         |0000: invoke-virtual {v4}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0062
+001f5e: 7210 5f00 0400                         |0003: invoke-interface {v4}, Ljava/lang/Iterable;.iterator:()Ljava/util/Iterator; // method@005f
+001f64: 0c04                                   |0006: move-result-object v4
+001f66: 1600 0000                              |0007: const-wide/16 v0, #int 0 // #0
+001f6a: 7210 7300 0400                         |0009: invoke-interface {v4}, Ljava/util/Iterator;.hasNext:()Z // method@0073
+001f70: 0a02                                   |000c: move-result v2
+001f72: 3802 1300                              |000d: if-eqz v2, 0020 // +0013
+001f76: 7210 7400 0400                         |000f: invoke-interface {v4}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0074
+001f7c: 0c02                                   |0012: move-result-object v2
+001f7e: 1f02 1b00                              |0013: check-cast v2, Ljava/lang/Number; // type@001b
+001f82: 6e10 6000 0200                         |0015: invoke-virtual {v2}, Ljava/lang/Number;.intValue:()I // method@0060
+001f88: 0a02                                   |0018: move-result v2
+001f8a: e002 0201                              |0019: shl-int/lit8 v2, v2, #int 1 // #01
+001f8e: d802 0203                              |001b: add-int/lit8 v2, v2, #int 3 // #03
+001f92: 8122                                   |001d: int-to-long v2, v2
+001f94: bb20                                   |001e: add-long/2addr v0, v2
+001f96: 28ea                                   |001f: goto 0009 // -0016
+001f98: 1000                                   |0020: return-wide v0
+      catches       : (none)
+      positions     :
+        0x0003 line=118
+      locals        :
+        0x0000 - 0x0021 reg=4 (null) Ljava/util/List;
+
+    #16              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'add$lambda$0'
+      type          : '(II)I'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 0
+      insns size    : 2 16-bit code units
+001474:                                        |[001474] fx.kotlin.lambdas.LambdasKt.add$lambda$0:(II)I
+001484: b010                                   |0000: add-int/2addr v0, v1
+001486: 0f00                                   |0001: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #17              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'anon$lambda$0'
+      type          : '(I)I'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+001488:                                        |[001488] fx.kotlin.lambdas.LambdasKt.anon$lambda$0:(I)I
+001498: d800 0001                              |0000: add-int/lit8 v0, v0, #int 1 // #01
+00149c: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #18              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'applyTwice'
+      type          : '(ILkotlin/jvm/functions/Function1;)I'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 22 16-bit code units
+0014a0:                                        |[0014a0] fx.kotlin.lambdas.LambdasKt.applyTwice:(ILkotlin/jvm/functions/Function1;)I
+0014b0: 6e10 6200 0100                         |0000: invoke-virtual {v1}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0062
+0014b6: 7110 5e00 0000                         |0003: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+0014bc: 0c00                                   |0006: move-result-object v0
+0014be: 7220 7c00 0100                         |0007: invoke-interface {v1, v0}, Lkotlin/jvm/functions/Function1;.invoke:(Ljava/lang/Object;)Ljava/lang/Object; // method@007c
+0014c4: 0c00                                   |000a: move-result-object v0
+0014c6: 7220 7c00 0100                         |000b: invoke-interface {v1, v0}, Lkotlin/jvm/functions/Function1;.invoke:(Ljava/lang/Object;)Ljava/lang/Object; // method@007c
+0014cc: 0c00                                   |000e: move-result-object v0
+0014ce: 1f00 1b00                              |000f: check-cast v0, Ljava/lang/Number; // type@001b
+0014d2: 6e10 6000 0000                         |0011: invoke-virtual {v0}, Ljava/lang/Number;.intValue:()I // method@0060
+0014d8: 0a00                                   |0014: move-result v0
+0014da: 0f00                                   |0015: return v0
+      catches       : (none)
+      positions     :
+        0x0003 line=18
+      locals        :
+        0x0000 - 0x0016 reg=0 (null) I
+        0x0000 - 0x0016 reg=1 (null) Lkotlin/jvm/functions/Function1;
+
+    #19              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'callable'
+      type          : '(I)Ljava/util/concurrent/Callable;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 6 16-bit code units
+001d9c:                                        |[001d9c] fx.kotlin.lambdas.LambdasKt.callable:(I)Ljava/util/concurrent/Callable;
+001dac: 2200 1100                              |0000: new-instance v0, Lfx/kotlin/lambdas/LambdasKt$7; // type@0011
+001db0: 7020 1800 1000                         |0002: invoke-direct {v0, v1}, Lfx/kotlin/lambdas/LambdasKt$7;.<init>:(I)V // method@0018
+001db6: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=40
+      locals        :
+        0x0000 - 0x0006 reg=1 (null) I
+
+    #20              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'callable$lambda$0'
+      type          : '(I)Ljava/lang/Integer;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 7 16-bit code units
+00170c:                                        |[00170c] fx.kotlin.lambdas.LambdasKt.callable$lambda$0:(I)Ljava/lang/Integer;
+00171c: e000 0001                              |0000: shl-int/lit8 v0, v0, #int 1 // #01
+001720: 7110 5e00 0000                         |0002: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+001726: 0c00                                   |0005: move-result-object v0
+001728: 1100                                   |0006: return-object v0
+      catches       : (none)
+      positions     :
+        0x0002 line=40
+      locals        :
+        0x0000 - 0x0007 reg=0 (null) I
+
+    #21              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'combine'
+      type          : '(IILkotlin/jvm/functions/Function2;)I'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 3
+      insns size    : 22 16-bit code units
+0014dc:                                        |[0014dc] fx.kotlin.lambdas.LambdasKt.combine:(IILkotlin/jvm/functions/Function2;)I
+0014ec: 6e10 6200 0200                         |0000: invoke-virtual {v2}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0062
+0014f2: 7110 5e00 0000                         |0003: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+0014f8: 0c00                                   |0006: move-result-object v0
+0014fa: 7110 5e00 0100                         |0007: invoke-static {v1}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+001500: 0c01                                   |000a: move-result-object v1
+001502: 7230 7d00 0201                         |000b: invoke-interface {v2, v0, v1}, Lkotlin/jvm/functions/Function2;.invoke:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object; // method@007d
+001508: 0c00                                   |000e: move-result-object v0
+00150a: 1f00 1b00                              |000f: check-cast v0, Ljava/lang/Number; // type@001b
+00150e: 6e10 6000 0000                         |0011: invoke-virtual {v0}, Ljava/lang/Number;.intValue:()I // method@0060
+001514: 0a00                                   |0014: move-result v0
+001516: 0f00                                   |0015: return v0
+      catches       : (none)
+      positions     :
+        0x0003 line=20
+      locals        :
+        0x0000 - 0x0016 reg=0 (null) I
+        0x0000 - 0x0016 reg=1 (null) I
+        0x0000 - 0x0016 reg=2 (null) Lkotlin/jvm/functions/Function2;
+
+    #22              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'counterClosure'
+      type          : '()Lkotlin/jvm/functions/Function0;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 0
+      outs          : 3
+      insns size    : 12 16-bit code units
+001e3c:                                        |[001e3c] fx.kotlin.lambdas.LambdasKt.counterClosure:()Lkotlin/jvm/functions/Function0;
+001e4c: 2200 2f00                              |0000: new-instance v0, Lkotlin/jvm/internal/Ref$IntRef; // type@002f
+001e50: 7010 7f00 0000                         |0002: invoke-direct {v0}, Lkotlin/jvm/internal/Ref$IntRef;.<init>:()V // method@007f
+001e56: 2201 0700                              |0005: new-instance v1, Lfx/kotlin/lambdas/Holder$0; // type@0007
+001e5a: 1212                                   |0007: const/4 v2, #int 1 // #1
+001e5c: 7030 0000 0102                         |0008: invoke-direct {v1, v0, v2}, Lfx/kotlin/lambdas/Holder$0;.<init>:(Ljava/lang/Object;B)V // method@0000
+001e62: 1101                                   |000b: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=24
+        0x0005 line=25
+      locals        :
+
+    #23              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'counterClosure$lambda$0'
+      type          : '(Lkotlin/jvm/internal/Ref$IntRef;)I'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 7 16-bit code units
+001518:                                        |[001518] fx.kotlin.lambdas.LambdasKt.counterClosure$lambda$0:(Lkotlin/jvm/internal/Ref$IntRef;)I
+001528: 5210 1600                              |0000: iget v0, v1, Lkotlin/jvm/internal/Ref$IntRef;.element:I // field@0016
+00152c: d800 0001                              |0002: add-int/lit8 v0, v0, #int 1 // #01
+001530: 5910 1600                              |0004: iput v0, v1, Lkotlin/jvm/internal/Ref$IntRef;.element:I // field@0016
+001534: 0f00                                   |0006: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=25
+      locals        :
+        0x0000 - 0x0007 reg=1 (null) Lkotlin/jvm/internal/Ref$IntRef;
+
+    #24              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'curried'
+      type          : '(I)Lkotlin/jvm/functions/Function1;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 6 16-bit code units
+001eb4:                                        |[001eb4] fx.kotlin.lambdas.LambdasKt.curried:(I)Lkotlin/jvm/functions/Function1;
+001ec4: 2200 0b00                              |0000: new-instance v0, Lfx/kotlin/lambdas/LambdasKt$12; // type@000b
+001ec8: 7020 0d00 1000                         |0002: invoke-direct {v0, v1}, Lfx/kotlin/lambdas/LambdasKt$12;.<init>:(I)V // method@000d
+001ece: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=77
+      locals        :
+        0x0000 - 0x0006 reg=1 (null) I
+
+    #25              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'curried$lambda$0'
+      type          : '(II)Lkotlin/jvm/functions/Function1;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 3
+      insns size    : 6 16-bit code units
+001e98:                                        |[001e98] fx.kotlin.lambdas.LambdasKt.curried$lambda$0:(II)Lkotlin/jvm/functions/Function1;
+001ea8: 2200 0c00                              |0000: new-instance v0, Lfx/kotlin/lambdas/LambdasKt$13; // type@000c
+001eac: 7030 0f00 1002                         |0002: invoke-direct {v0, v1, v2}, Lfx/kotlin/lambdas/LambdasKt$13;.<init>:(II)V // method@000f
+001eb2: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=77
+      locals        :
+        0x0000 - 0x0006 reg=1 (null) I
+        0x0000 - 0x0006 reg=2 (null) I
+
+    #26              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'curried$lambda$0$0'
+      type          : '(III)I'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 0
+      insns size    : 3 16-bit code units
+001538:                                        |[001538] fx.kotlin.lambdas.LambdasKt.curried$lambda$0$0:(III)I
+001548: b010                                   |0000: add-int/2addr v0, v1
+00154a: b020                                   |0001: add-int/2addr v0, v2
+00154c: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #27              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'exclaim'
+      type          : '(Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 21 16-bit code units
+00176c:                                        |[00176c] fx.kotlin.lambdas.LambdasKt.exclaim:(Ljava/lang/String;)Ljava/lang/String;
+00177c: 6e10 6200 0100                         |0000: invoke-virtual {v1}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0062
+001782: 2200 1f00                              |0003: new-instance v0, Ljava/lang/StringBuilder; // type@001f
+001786: 7010 6500 0000                         |0005: invoke-direct {v0}, Ljava/lang/StringBuilder;.<init>:()V // method@0065
+00178c: 6e20 6a00 1000                         |0008: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@006a
+001792: 1a01 0500                              |000b: const-string v1, "!" // string@0005
+001796: 6e20 6a00 1000                         |000d: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@006a
+00179c: 6e10 6b00 0000                         |0010: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@006b
+0017a2: 0c01                                   |0013: move-result-object v1
+0017a4: 1101                                   |0014: return-object v1
+      catches       : (none)
+      positions     :
+        0x0003 line=61
+      locals        :
+        0x0000 - 0x0015 reg=1 (null) Ljava/lang/String;
+
+    #28              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'firstBig'
+      type          : '(Ljava/util/List;)I'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 1
+      insns size    : 41 16-bit code units
+001550:                                        |[001550] fx.kotlin.lambdas.LambdasKt.firstBig:(Ljava/util/List;)I
+001560: 6e10 6200 0300                         |0000: invoke-virtual {v3}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0062
+001566: 7210 5f00 0300                         |0003: invoke-interface {v3}, Ljava/lang/Iterable;.iterator:()Ljava/util/Iterator; // method@005f
+00156c: 0c03                                   |0006: move-result-object v3
+00156e: 7210 7300 0300                         |0007: invoke-interface {v3}, Ljava/util/Iterator;.hasNext:()Z // method@0073
+001574: 0a00                                   |000a: move-result v0
+001576: 3800 1200                              |000b: if-eqz v0, 001d // +0012
+00157a: 7210 7400 0300                         |000d: invoke-interface {v3}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0074
+001580: 0c00                                   |0010: move-result-object v0
+001582: 0701                                   |0011: move-object v1, v0
+001584: 1f01 1b00                              |0012: check-cast v1, Ljava/lang/Number; // type@001b
+001588: 6e10 6000 0100                         |0014: invoke-virtual {v1}, Ljava/lang/Number;.intValue:()I // method@0060
+00158e: 0a01                                   |0017: move-result v1
+001590: 1302 0a00                              |0018: const/16 v2, #int 10 // #a
+001594: 3721 edff                              |001a: if-le v1, v2, 0007 // -0013
+001598: 2802                                   |001c: goto 001e // +0002
+00159a: 1200                                   |001d: const/4 v0, #int 0 // #0
+00159c: 1f00 1900                              |001e: check-cast v0, Ljava/lang/Integer; // type@0019
+0015a0: 3800 0700                              |0020: if-eqz v0, 0027 // +0007
+0015a4: 6e10 5d00 0000                         |0022: invoke-virtual {v0}, Ljava/lang/Integer;.intValue:()I // method@005d
+0015aa: 0a03                                   |0025: move-result v3
+0015ac: 0f03                                   |0026: return v3
+0015ae: 12f3                                   |0027: const/4 v3, #int -1 // #ff
+0015b0: 0f03                                   |0028: return v3
+      catches       : (none)
+      positions     :
+        0x0003 line=148
+        0x001e line=80
+      locals        :
+        0x0000 - 0x0029 reg=3 (null) Ljava/util/List;
+
+    #29              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'getAdd'
+      type          : '()Lkotlin/jvm/functions/Function2;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 3 16-bit code units
+001f30:                                        |[001f30] fx.kotlin.lambdas.LambdasKt.getAdd:()Lkotlin/jvm/functions/Function2;
+001f40: 6200 0d00                              |0000: sget-object v0, Lfx/kotlin/lambdas/LambdasKt;.add:Lkotlin/jvm/functions/Function2; // field@000d
+001f44: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=12
+      locals        :
+
+    #30              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'getAnon'
+      type          : '()Lkotlin/jvm/functions/Function1;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 3 16-bit code units
+001ed0:                                        |[001ed0] fx.kotlin.lambdas.LambdasKt.getAnon:()Lkotlin/jvm/functions/Function1;
+001ee0: 6200 0e00                              |0000: sget-object v0, Lfx/kotlin/lambdas/LambdasKt;.anon:Lkotlin/jvm/functions/Function1; // field@000e
+001ee4: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=92
+      locals        :
+
+    #31              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'getNoArgs'
+      type          : '()Lkotlin/jvm/functions/Function0;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 3 16-bit code units
+001e64:                                        |[001e64] fx.kotlin.lambdas.LambdasKt.getNoArgs:()Lkotlin/jvm/functions/Function0;
+001e74: 6200 0f00                              |0000: sget-object v0, Lfx/kotlin/lambdas/LambdasKt;.noArgs:Lkotlin/jvm/functions/Function0; // field@000f
+001e78: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=13
+      locals        :
+
+    #32              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'getNullableFn'
+      type          : '()Lkotlin/jvm/functions/Function1;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 3 16-bit code units
+001ee8:                                        |[001ee8] fx.kotlin.lambdas.LambdasKt.getNullableFn:()Lkotlin/jvm/functions/Function1;
+001ef8: 6200 1000                              |0000: sget-object v0, Lfx/kotlin/lambdas/LambdasKt;.nullableFn:Lkotlin/jvm/functions/Function1; // field@0010
+001efc: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=15
+      locals        :
+
+    #33              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'getSquare'
+      type          : '()Lkotlin/jvm/functions/Function1;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 3 16-bit code units
+001f00:                                        |[001f00] fx.kotlin.lambdas.LambdasKt.getSquare:()Lkotlin/jvm/functions/Function1;
+001f10: 6200 1100                              |0000: sget-object v0, Lfx/kotlin/lambdas/LambdasKt;.square:Lkotlin/jvm/functions/Function1; // field@0011
+001f14: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=11
+      locals        :
+
+    #34              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'getUnitLambda'
+      type          : '()Lkotlin/jvm/functions/Function1;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 3 16-bit code units
+001f18:                                        |[001f18] fx.kotlin.lambdas.LambdasKt.getUnitLambda:()Lkotlin/jvm/functions/Function1;
+001f28: 6200 1200                              |0000: sget-object v0, Lfx/kotlin/lambdas/LambdasKt;.unitLambda:Lkotlin/jvm/functions/Function1; // field@0012
+001f2c: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=14
+      locals        :
+
+    #35              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'isEven'
+      type          : '(I)Z'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 8 16-bit code units
+001390:                                        |[001390] fx.kotlin.lambdas.LambdasKt.isEven:(I)Z
+0013a0: dc00 0002                              |0000: rem-int/lit8 v0, v0, #int 2 // #02
+0013a4: 3900 0400                              |0002: if-nez v0, 0006 // +0004
+0013a8: 1210                                   |0004: const/4 v0, #int 1 // #1
+0013aa: 0f00                                   |0005: return v0
+0013ac: 1200                                   |0006: const/4 v0, #int 0 // #0
+0013ae: 0f00                                   |0007: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=54
+      locals        :
+        0x0000 - 0x0008 reg=0 (null) I
+
+    #36              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'labeled'
+      type          : '(Ljava/util/List;)I'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 1
+      insns size    : 29 16-bit code units
+0015b4:                                        |[0015b4] fx.kotlin.lambdas.LambdasKt.labeled:(Ljava/util/List;)I
+0015c4: 6e10 6200 0200                         |0000: invoke-virtual {v2}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0062
+0015ca: 7210 5f00 0200                         |0003: invoke-interface {v2}, Ljava/lang/Iterable;.iterator:()Ljava/util/Iterator; // method@005f
+0015d0: 0c02                                   |0006: move-result-object v2
+0015d2: 1200                                   |0007: const/4 v0, #int 0 // #0
+0015d4: 7210 7300 0200                         |0008: invoke-interface {v2}, Ljava/util/Iterator;.hasNext:()Z // method@0073
+0015da: 0a01                                   |000b: move-result v1
+0015dc: 3801 1000                              |000c: if-eqz v1, 001c // +0010
+0015e0: 7210 7400 0200                         |000e: invoke-interface {v2}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0074
+0015e6: 0c01                                   |0011: move-result-object v1
+0015e8: 1f01 1b00                              |0012: check-cast v1, Ljava/lang/Number; // type@001b
+0015ec: 6e10 6000 0100                         |0014: invoke-virtual {v1}, Ljava/lang/Number;.intValue:()I // method@0060
+0015f2: 0a01                                   |0017: move-result v1
+0015f4: 3a01 f0ff                              |0018: if-ltz v1, 0008 // -0010
+0015f8: b010                                   |001a: add-int/2addr v0, v1
+0015fa: 28ed                                   |001b: goto 0008 // -0013
+0015fc: 0f00                                   |001c: return v0
+      catches       : (none)
+      positions     :
+        0x0003 line=150
+      locals        :
+        0x0000 - 0x001d reg=2 (null) Ljava/util/List;
+
+    #37              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'main'
+      type          : '()V'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 10 16-bit code units
+00202c:                                        |[00202c] fx.kotlin.lambdas.LambdasKt.main:()V
+00203c: 6200 1200                              |0000: sget-object v0, Lfx/kotlin/lambdas/LambdasKt;.unitLambda:Lkotlin/jvm/functions/Function1; // field@0012
+002040: 7100 5200 0000                         |0002: invoke-static {}, Lfx/kotlin/lambdas/LambdasKt;.useAll:()Ljava/lang/String; // method@0052
+002046: 0c01                                   |0005: move-result-object v1
+002048: 7220 7c00 1000                         |0006: invoke-interface {v0, v1}, Lkotlin/jvm/functions/Function1;.invoke:(Ljava/lang/Object;)Ljava/lang/Object; // method@007c
+00204e: 0e00                                   |0009: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=115
+      locals        :
+
+    #38              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'main'
+      type          : '([Ljava/lang/String;)V'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 4 16-bit code units
+002050:                                        |[002050] fx.kotlin.lambdas.LambdasKt.main:([Ljava/lang/String;)V
+002060: 7100 4400 0000                         |0000: invoke-static {}, Lfx/kotlin/lambdas/LambdasKt;.main:()V // method@0044
+002066: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #39              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'noArgs$lambda$0'
+      type          : '()Ljava/lang/String;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 3 16-bit code units
+0017a8:                                        |[0017a8] fx.kotlin.lambdas.LambdasKt.noArgs$lambda$0:()Ljava/lang/String;
+0017b8: 1a00 c800                              |0000: const-string v0, "none" // string@00c8
+0017bc: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=13
+      locals        :
+
+    #40              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'references'
+      type          : '(Ljava/util/List;Lfx/kotlin/lambdas/Scaler;)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 9
+      ins           : 2
+      outs          : 3
+      insns size    : 326 16-bit code units
+0017c0:                                        |[0017c0] fx.kotlin.lambdas.LambdasKt.references:(Ljava/util/List;Lfx/kotlin/lambdas/Scaler;)Ljava/lang/String;
+0017d0: 6e10 6200 0700                         |0000: invoke-virtual {v7}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0062
+0017d6: 6e10 6200 0800                         |0003: invoke-virtual {v8}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0062
+0017dc: 2200 2200                              |0006: new-instance v0, Ljava/util/ArrayList; // type@0022
+0017e0: 7010 6e00 0000                         |0008: invoke-direct {v0}, Ljava/util/ArrayList;.<init>:()V // method@006e
+0017e6: 7210 5f00 0700                         |000b: invoke-interface {v7}, Ljava/lang/Iterable;.iterator:()Ljava/util/Iterator; // method@005f
+0017ec: 0c01                                   |000e: move-result-object v1
+0017ee: 7210 7300 0100                         |000f: invoke-interface {v1}, Ljava/util/Iterator;.hasNext:()Z // method@0073
+0017f4: 0a02                                   |0012: move-result v2
+0017f6: 3802 1700                              |0013: if-eqz v2, 002a // +0017
+0017fa: 7210 7400 0100                         |0015: invoke-interface {v1}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0074
+001800: 0c02                                   |0018: move-result-object v2
+001802: 0723                                   |0019: move-object v3, v2
+001804: 1f03 1b00                              |001a: check-cast v3, Ljava/lang/Number; // type@001b
+001808: 6e10 6000 0300                         |001c: invoke-virtual {v3}, Ljava/lang/Number;.intValue:()I // method@0060
+00180e: 0a03                                   |001f: move-result v3
+001810: 7110 4200 0300                         |0020: invoke-static {v3}, Lfx/kotlin/lambdas/LambdasKt;.isEven:(I)Z // method@0042
+001816: 0a03                                   |0023: move-result v3
+001818: 3803 ebff                              |0024: if-eqz v3, 000f // -0015
+00181c: 6e20 7000 2000                         |0026: invoke-virtual {v0, v2}, Ljava/util/ArrayList;.add:(Ljava/lang/Object;)Z // method@0070
+001822: 28e6                                   |0029: goto 000f // -001a
+001824: 2201 2200                              |002a: new-instance v1, Ljava/util/ArrayList; // type@0022
+001828: 1302 0a00                              |002c: const/16 v2, #int 10 // #a
+00182c: 7120 7700 2700                         |002e: invoke-static {v7, v2}, Lkotlin/collections/CollectionsKt;.collectionSizeOrDefault:(Ljava/lang/Iterable;I)I // method@0077
+001832: 0a03                                   |0031: move-result v3
+001834: 7020 6f00 3100                         |0032: invoke-direct {v1, v3}, Ljava/util/ArrayList;.<init>:(I)V // method@006f
+00183a: 7210 5f00 0700                         |0035: invoke-interface {v7}, Ljava/lang/Iterable;.iterator:()Ljava/util/Iterator; // method@005f
+001840: 0c03                                   |0038: move-result-object v3
+001842: 7210 7300 0300                         |0039: invoke-interface {v3}, Ljava/util/Iterator;.hasNext:()Z // method@0073
+001848: 0a04                                   |003c: move-result v4
+00184a: 3804 1800                              |003d: if-eqz v4, 0055 // +0018
+00184e: 7210 7400 0300                         |003f: invoke-interface {v3}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0074
+001854: 0c04                                   |0042: move-result-object v4
+001856: 1f04 1b00                              |0043: check-cast v4, Ljava/lang/Number; // type@001b
+00185a: 6e10 6000 0400                         |0045: invoke-virtual {v4}, Ljava/lang/Number;.intValue:()I // method@0060
+001860: 0a04                                   |0048: move-result v4
+001862: 6e20 5a00 4800                         |0049: invoke-virtual {v8, v4}, Lfx/kotlin/lambdas/Scaler;.scale:(I)I // method@005a
+001868: 0a04                                   |004c: move-result v4
+00186a: 7110 5e00 0400                         |004d: invoke-static {v4}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+001870: 0c04                                   |0050: move-result-object v4
+001872: 6e20 7000 4100                         |0051: invoke-virtual {v1, v4}, Ljava/util/ArrayList;.add:(Ljava/lang/Object;)Z // method@0070
+001878: 28e5                                   |0054: goto 0039 // -001b
+00187a: 6203 0c00                              |0055: sget-object v3, Lfx/kotlin/lambdas/LambdasKt$references$unbound$1;.INSTANCE:Lfx/kotlin/lambdas/LambdasKt$references$unbound$1; // field@000c
+00187e: 2204 2200                              |0057: new-instance v4, Ljava/util/ArrayList; // type@0022
+001882: 7120 7700 2700                         |0059: invoke-static {v7, v2}, Lkotlin/collections/CollectionsKt;.collectionSizeOrDefault:(Ljava/lang/Iterable;I)I // method@0077
+001888: 0a05                                   |005c: move-result v5
+00188a: 7020 6f00 5400                         |005d: invoke-direct {v4, v5}, Ljava/util/ArrayList;.<init>:(I)V // method@006f
+001890: 7210 5f00 0700                         |0060: invoke-interface {v7}, Ljava/lang/Iterable;.iterator:()Ljava/util/Iterator; // method@005f
+001896: 0c07                                   |0063: move-result-object v7
+001898: 7210 7300 0700                         |0064: invoke-interface {v7}, Ljava/util/Iterator;.hasNext:()Z // method@0073
+00189e: 0a05                                   |0067: move-result v5
+0018a0: 3805 1800                              |0068: if-eqz v5, 0080 // +0018
+0018a4: 7210 7400 0700                         |006a: invoke-interface {v7}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0074
+0018aa: 0c05                                   |006d: move-result-object v5
+0018ac: 1f05 1900                              |006e: check-cast v5, Ljava/lang/Integer; // type@0019
+0018b0: 6e10 5d00 0500                         |0070: invoke-virtual {v5}, Ljava/lang/Integer;.intValue:()I // method@005d
+0018b6: 0a05                                   |0073: move-result v5
+0018b8: 7130 4800 8305                         |0074: invoke-static {v3, v8, v5}, Lfx/kotlin/lambdas/LambdasKt;.references$lambda$0$0:(Lkotlin/reflect/KFunction;Lfx/kotlin/lambdas/Scaler;I)I // method@0048
+0018be: 0a05                                   |0077: move-result v5
+0018c0: 7110 5e00 0500                         |0078: invoke-static {v5}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+0018c6: 0c05                                   |007b: move-result-object v5
+0018c8: 6e20 7000 5400                         |007c: invoke-virtual {v4, v5}, Ljava/util/ArrayList;.add:(Ljava/lang/Object;)Z // method@0070
+0018ce: 28e5                                   |007f: goto 0064 // -001b
+0018d0: 1217                                   |0080: const/4 v7, #int 1 // #1
+0018d2: 7110 5e00 0700                         |0081: invoke-static {v7}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+0018d8: 0c07                                   |0084: move-result-object v7
+0018da: 1228                                   |0085: const/4 v8, #int 2 // #2
+0018dc: 7110 5e00 0800                         |0086: invoke-static {v8}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+0018e2: 0c08                                   |0089: move-result-object v8
+0018e4: 2420 3400 8700                         |008a: filled-new-array {v7, v8}, [Ljava/lang/Integer; // type@0034
+0018ea: 0c07                                   |008d: move-result-object v7
+0018ec: 7110 7900 0700                         |008e: invoke-static {v7}, Lkotlin/collections/CollectionsKt;.listOf:([Ljava/lang/Object;)Ljava/util/List; // method@0079
+0018f2: 0c07                                   |0091: move-result-object v7
+0018f4: 2208 2200                              |0092: new-instance v8, Ljava/util/ArrayList; // type@0022
+0018f8: 7120 7700 2700                         |0094: invoke-static {v7, v2}, Lkotlin/collections/CollectionsKt;.collectionSizeOrDefault:(Ljava/lang/Iterable;I)I // method@0077
+0018fe: 0a03                                   |0097: move-result v3
+001900: 7020 6f00 3800                         |0098: invoke-direct {v8, v3}, Ljava/util/ArrayList;.<init>:(I)V // method@006f
+001906: 7210 5f00 0700                         |009b: invoke-interface {v7}, Ljava/lang/Iterable;.iterator:()Ljava/util/Iterator; // method@005f
+00190c: 0c07                                   |009e: move-result-object v7
+00190e: 7210 7300 0700                         |009f: invoke-interface {v7}, Ljava/util/Iterator;.hasNext:()Z // method@0073
+001914: 0a03                                   |00a2: move-result v3
+001916: 3803 1500                              |00a3: if-eqz v3, 00b8 // +0015
+00191a: 7210 7400 0700                         |00a5: invoke-interface {v7}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0074
+001920: 0c03                                   |00a8: move-result-object v3
+001922: 1f03 1b00                              |00a9: check-cast v3, Ljava/lang/Number; // type@001b
+001926: 6e10 6000 0300                         |00ab: invoke-virtual {v3}, Ljava/lang/Number;.intValue:()I // method@0060
+00192c: 0a03                                   |00ae: move-result v3
+00192e: 2205 1500                              |00af: new-instance v5, Lfx/kotlin/lambdas/Scaler; // type@0015
+001932: 7020 5700 3500                         |00b1: invoke-direct {v5, v3}, Lfx/kotlin/lambdas/Scaler;.<init>:(I)V // method@0057
+001938: 6e20 7000 5800                         |00b4: invoke-virtual {v8, v5}, Ljava/util/ArrayList;.add:(Ljava/lang/Object;)Z // method@0070
+00193e: 28e8                                   |00b7: goto 009f // -0018
+001940: 2207 2200                              |00b8: new-instance v7, Ljava/util/ArrayList; // type@0022
+001944: 7120 7700 2800                         |00ba: invoke-static {v8, v2}, Lkotlin/collections/CollectionsKt;.collectionSizeOrDefault:(Ljava/lang/Iterable;I)I // method@0077
+00194a: 0a03                                   |00bd: move-result v3
+00194c: 7020 6f00 3700                         |00be: invoke-direct {v7, v3}, Ljava/util/ArrayList;.<init>:(I)V // method@006f
+001952: 6e10 7200 0800                         |00c1: invoke-virtual {v8}, Ljava/util/ArrayList;.size:()I // method@0072
+001958: 0a03                                   |00c4: move-result v3
+00195a: 1205                                   |00c5: const/4 v5, #int 0 // #0
+00195c: 3535 1200                              |00c6: if-ge v5, v3, 00d8 // +0012
+001960: 6e20 7100 5800                         |00c8: invoke-virtual {v8, v5}, Ljava/util/ArrayList;.get:(I)Ljava/lang/Object; // method@0071
+001966: 0c06                                   |00cb: move-result-object v6
+001968: d805 0501                              |00cc: add-int/lit8 v5, v5, #int 1 // #01
+00196c: 1f06 1500                              |00ce: check-cast v6, Lfx/kotlin/lambdas/Scaler; // type@0015
+001970: 6e10 5900 0600                         |00d0: invoke-virtual {v6}, Lfx/kotlin/lambdas/Scaler;.getLabel:()Ljava/lang/String; // method@0059
+001976: 0c06                                   |00d3: move-result-object v6
+001978: 6e20 7000 6700                         |00d4: invoke-virtual {v7, v6}, Ljava/util/ArrayList;.add:(Ljava/lang/Object;)Z // method@0070
+00197e: 28ef                                   |00d7: goto 00c6 // -0011
+001980: 1a08 8600                              |00d8: const-string v8, "a" // string@0086
+001984: 7110 7800 0800                         |00da: invoke-static {v8}, Lkotlin/collections/CollectionsKt;.listOf:(Ljava/lang/Object;)Ljava/util/List; // method@0078
+00198a: 0c08                                   |00dd: move-result-object v8
+00198c: 2203 2200                              |00de: new-instance v3, Ljava/util/ArrayList; // type@0022
+001990: 7120 7700 2800                         |00e0: invoke-static {v8, v2}, Lkotlin/collections/CollectionsKt;.collectionSizeOrDefault:(Ljava/lang/Iterable;I)I // method@0077
+001996: 0a05                                   |00e3: move-result v5
+001998: 7020 6f00 5300                         |00e4: invoke-direct {v3, v5}, Ljava/util/ArrayList;.<init>:(I)V // method@006f
+00199e: 7210 5f00 0800                         |00e7: invoke-interface {v8}, Ljava/lang/Iterable;.iterator:()Ljava/util/Iterator; // method@005f
+0019a4: 0c08                                   |00ea: move-result-object v8
+0019a6: 7210 7300 0800                         |00eb: invoke-interface {v8}, Ljava/util/Iterator;.hasNext:()Z // method@0073
+0019ac: 0a05                                   |00ee: move-result v5
+0019ae: 3805 1000                              |00ef: if-eqz v5, 00ff // +0010
+0019b2: 7210 7400 0800                         |00f1: invoke-interface {v8}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0074
+0019b8: 0c05                                   |00f4: move-result-object v5
+0019ba: 1f05 1e00                              |00f5: check-cast v5, Ljava/lang/String; // type@001e
+0019be: 7110 3a00 0500                         |00f7: invoke-static {v5}, Lfx/kotlin/lambdas/LambdasKt;.exclaim:(Ljava/lang/String;)Ljava/lang/String; // method@003a
+0019c4: 0c05                                   |00fa: move-result-object v5
+0019c6: 6e20 7000 5300                         |00fb: invoke-virtual {v3, v5}, Ljava/util/ArrayList;.add:(Ljava/lang/Object;)Z // method@0070
+0019cc: 28ed                                   |00fe: goto 00eb // -0013
+0019ce: 1a08 8700                              |00ff: const-string v8, "ab" // string@0087
+0019d2: 7110 7800 0800                         |0101: invoke-static {v8}, Lkotlin/collections/CollectionsKt;.listOf:(Ljava/lang/Object;)Ljava/util/List; // method@0078
+0019d8: 0c08                                   |0104: move-result-object v8
+0019da: 2205 2200                              |0105: new-instance v5, Ljava/util/ArrayList; // type@0022
+0019de: 7120 7700 2800                         |0107: invoke-static {v8, v2}, Lkotlin/collections/CollectionsKt;.collectionSizeOrDefault:(Ljava/lang/Iterable;I)I // method@0077
+0019e4: 0a02                                   |010a: move-result v2
+0019e6: 7020 6f00 2500                         |010b: invoke-direct {v5, v2}, Ljava/util/ArrayList;.<init>:(I)V // method@006f
+0019ec: 7210 5f00 0800                         |010e: invoke-interface {v8}, Ljava/lang/Iterable;.iterator:()Ljava/util/Iterator; // method@005f
+0019f2: 0c08                                   |0111: move-result-object v8
+0019f4: 7210 7300 0800                         |0112: invoke-interface {v8}, Ljava/util/Iterator;.hasNext:()Z // method@0073
+0019fa: 0a02                                   |0115: move-result v2
+0019fc: 3802 1400                              |0116: if-eqz v2, 012a // +0014
+001a00: 7210 7400 0800                         |0118: invoke-interface {v8}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0074
+001a06: 0c02                                   |011b: move-result-object v2
+001a08: 1f02 1e00                              |011c: check-cast v2, Ljava/lang/String; // type@001e
+001a0c: 6e10 6400 0200                         |011e: invoke-virtual {v2}, Ljava/lang/String;.length:()I // method@0064
+001a12: 0a02                                   |0121: move-result v2
+001a14: 7110 5e00 0200                         |0122: invoke-static {v2}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+001a1a: 0c02                                   |0125: move-result-object v2
+001a1c: 6e20 7000 2500                         |0126: invoke-virtual {v5, v2}, Ljava/util/ArrayList;.add:(Ljava/lang/Object;)Z // method@0070
+001a22: 28e9                                   |0129: goto 0112 // -0017
+001a24: 2208 1f00                              |012a: new-instance v8, Ljava/lang/StringBuilder; // type@001f
+001a28: 7010 6500 0800                         |012c: invoke-direct {v8}, Ljava/lang/StringBuilder;.<init>:()V // method@0065
+001a2e: 6e20 6900 0800                         |012f: invoke-virtual {v8, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0069
+001a34: 6e20 6900 1800                         |0132: invoke-virtual {v8, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0069
+001a3a: 6e20 6900 4800                         |0135: invoke-virtual {v8, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0069
+001a40: 6e20 6900 7800                         |0138: invoke-virtual {v8, v7}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0069
+001a46: 6e20 6900 3800                         |013b: invoke-virtual {v8, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0069
+001a4c: 6e20 6900 5800                         |013e: invoke-virtual {v8, v5}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0069
+001a52: 6e10 6b00 0800                         |0141: invoke-virtual {v8}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@006b
+001a58: 0c07                                   |0144: move-result-object v7
+001a5a: 1107                                   |0145: return-object v7
+      catches       : (none)
+      positions     :
+        0x0006 line=120
+        0x000b line=121
+        0x0020 line=64
+        0x0026 line=121
+        0x002a line=123
+        0x0035 line=124
+        0x0043 line=125
+        0x0049 line=65
+        0x0051 line=125
+        0x0055 line=66
+        0x0057 line=128
+        0x0060 line=129
+        0x006e line=130
+        0x0081 line=67
+        0x0092 line=132
+        0x009b line=133
+        0x00a9 line=134
+        0x00af line=67
+        0x00b4 line=134
+        0x00b8 line=136
+        0x00c1 line=137
+        0x00ce line=138
+        0x00d0 line=68
+        0x00d4 line=138
+        0x00d8 line=69
+        0x00de line=140
+        0x00e7 line=141
+        0x00f5 line=142
+        0x00f7 line=69
+        0x00fb line=142
+        0x00ff line=70
+        0x0105 line=144
+        0x010e line=145
+        0x011c line=146
+        0x011e line=70
+        0x0126 line=146
+        0x012a line=71
+      locals        :
+        0x0000 - 0x0146 reg=7 (null) Ljava/util/List;
+        0x0000 - 0x0146 reg=8 (null) Lfx/kotlin/lambdas/Scaler;
+
+    #41              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'references$lambda$0$0'
+      type          : '(Lkotlin/reflect/KFunction;Lfx/kotlin/lambdas/Scaler;I)I'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 3
+      insns size    : 17 16-bit code units
+001600:                                        |[001600] fx.kotlin.lambdas.LambdasKt.references$lambda$0$0:(Lkotlin/reflect/KFunction;Lfx/kotlin/lambdas/Scaler;I)I
+001610: 1f00 2d00                              |0000: check-cast v0, Lkotlin/jvm/functions/Function2; // type@002d
+001614: 7110 5e00 0200                         |0002: invoke-static {v2}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+00161a: 0c02                                   |0005: move-result-object v2
+00161c: 7230 7d00 1002                         |0006: invoke-interface {v0, v1, v2}, Lkotlin/jvm/functions/Function2;.invoke:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object; // method@007d
+001622: 0c00                                   |0009: move-result-object v0
+001624: 1f00 1b00                              |000a: check-cast v0, Ljava/lang/Number; // type@001b
+001628: 6e10 6000 0000                         |000c: invoke-virtual {v0}, Ljava/lang/Number;.intValue:()I // method@0060
+00162e: 0a00                                   |000f: move-result v0
+001630: 0f00                                   |0010: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=66
+      locals        :
+        0x0000 - 0x0011 reg=0 (null) Lkotlin/reflect/KFunction;
+        0x0000 - 0x0011 reg=1 (null) Lfx/kotlin/lambdas/Scaler;
+        0x0000 - 0x0011 reg=2 (null) I
+
+    #42              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'runLater'
+      type          : '(Lkotlin/jvm/functions/Function0;)Ljava/lang/Thread;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 3
+      insns size    : 15 16-bit code units
+001d40:                                        |[001d40] fx.kotlin.lambdas.LambdasKt.runLater:(Lkotlin/jvm/functions/Function0;)Ljava/lang/Thread;
+001d50: 6e10 6200 0300                         |0000: invoke-virtual {v3}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0062
+001d56: 2200 2100                              |0003: new-instance v0, Ljava/lang/Thread; // type@0021
+001d5a: 2201 1000                              |0005: new-instance v1, Lfx/kotlin/lambdas/LambdasKt$6; // type@0010
+001d5e: 1202                                   |0007: const/4 v2, #int 0 // #0
+001d60: 7030 1600 3102                         |0008: invoke-direct {v1, v3, v2}, Lfx/kotlin/lambdas/LambdasKt$6;.<init>:(Ljava/lang/Object;B)V // method@0016
+001d66: 7020 6c00 1000                         |000b: invoke-direct {v0, v1}, Ljava/lang/Thread;.<init>:(Ljava/lang/Runnable;)V // method@006c
+001d6c: 1100                                   |000e: return-object v0
+      catches       : (none)
+      positions     :
+        0x0003 line=43
+      locals        :
+        0x0000 - 0x000f reg=3 (null) Lkotlin/jvm/functions/Function0;
+
+    #43              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'runLater$lambda$0'
+      type          : '(Lkotlin/jvm/functions/Function0;)V'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+002068:                                        |[002068] fx.kotlin.lambdas.LambdasKt.runLater$lambda$0:(Lkotlin/jvm/functions/Function0;)V
+002078: 7210 7b00 0000                         |0000: invoke-interface {v0}, Lkotlin/jvm/functions/Function0;.invoke:()Ljava/lang/Object; // method@007b
+00207e: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=43
+      locals        :
+        0x0000 - 0x0004 reg=0 (null) Lkotlin/jvm/functions/Function0;
+
+    #44              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'runnable'
+      type          : '(Ljava/lang/String;)Ljava/lang/Runnable;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 3
+      insns size    : 10 16-bit code units
+00172c:                                        |[00172c] fx.kotlin.lambdas.LambdasKt.runnable:(Ljava/lang/String;)Ljava/lang/Runnable;
+00173c: 6e10 6200 0200                         |0000: invoke-virtual {v2}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0062
+001742: 2200 1000                              |0003: new-instance v0, Lfx/kotlin/lambdas/LambdasKt$6; // type@0010
+001746: 1211                                   |0005: const/4 v1, #int 1 // #1
+001748: 7030 1600 2001                         |0006: invoke-direct {v0, v2, v1}, Lfx/kotlin/lambdas/LambdasKt$6;.<init>:(Ljava/lang/Object;B)V // method@0016
+00174e: 1100                                   |0009: return-object v0
+      catches       : (none)
+      positions     :
+        0x0003 line=38
+      locals        :
+        0x0000 - 0x000a reg=2 (null) Ljava/lang/String;
+
+    #45              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'runnable$lambda$0'
+      type          : '(Ljava/lang/String;)V'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 6 16-bit code units
+002080:                                        |[002080] fx.kotlin.lambdas.LambdasKt.runnable$lambda$0:(Ljava/lang/String;)V
+002090: 6200 1400                              |0000: sget-object v0, Ljava/lang/System;.out:Ljava/io/PrintStream; // field@0014
+002094: 6e20 5c00 1000                         |0002: invoke-virtual {v0, v1}, Ljava/io/PrintStream;.println:(Ljava/lang/Object;)V // method@005c
+00209a: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=38
+      locals        :
+        0x0000 - 0x0006 reg=1 (null) Ljava/lang/String;
+
+    #46              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'sortedByLength'
+      type          : '(Ljava/util/List;)Ljava/util/List;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 13 16-bit code units
+001d70:                                        |[001d70] fx.kotlin.lambdas.LambdasKt.sortedByLength:(Ljava/util/List;)Ljava/util/List;
+001d80: 6e10 6200 0100                         |0000: invoke-virtual {v1}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0062
+001d86: 2200 0a00                              |0003: new-instance v0, Lfx/kotlin/lambdas/LambdasKt$11; // type@000a
+001d8a: 7010 6100 0000                         |0005: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0061
+001d90: 7120 7a00 0100                         |0008: invoke-static {v1, v0}, Lkotlin/collections/CollectionsKt;.sortedWith:(Ljava/lang/Iterable;Ljava/util/Comparator;)Ljava/util/List; // method@007a
+001d96: 0c01                                   |000b: move-result-object v1
+001d98: 1101                                   |000c: return-object v1
+      catches       : (none)
+      positions     :
+        0x0003 line=46
+      locals        :
+        0x0000 - 0x000d reg=1 (null) Ljava/util/List;
+
+    #47              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'sortedByLength$lambda$0'
+      type          : '(Ljava/lang/String;Ljava/lang/String;)I'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 10 16-bit code units
+001634:                                        |[001634] fx.kotlin.lambdas.LambdasKt.sortedByLength$lambda$0:(Ljava/lang/String;Ljava/lang/String;)I
+001644: 6e10 6400 0000                         |0000: invoke-virtual {v0}, Ljava/lang/String;.length:()I // method@0064
+00164a: 0a00                                   |0003: move-result v0
+00164c: 6e10 6400 0100                         |0004: invoke-virtual {v1}, Ljava/lang/String;.length:()I // method@0064
+001652: 0a01                                   |0007: move-result v1
+001654: b110                                   |0008: sub-int/2addr v0, v1
+001656: 0f00                                   |0009: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=46
+      locals        :
+        0x0000 - 0x000a reg=0 (null) Ljava/lang/String;
+        0x0000 - 0x000a reg=1 (null) Ljava/lang/String;
+
+    #48              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'square$lambda$0'
+      type          : '(I)I'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 2 16-bit code units
+001658:                                        |[001658] fx.kotlin.lambdas.LambdasKt.square$lambda$0:(I)I
+001668: b200                                   |0000: mul-int/2addr v0, v0
+00166a: 0f00                                   |0001: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #49              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'transformAll'
+      type          : '([ILfx/kotlin/lambdas/Transformer;)[I'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 6
+      ins           : 2
+      outs          : 2
+      insns size    : 24 16-bit code units
+001684:                                        |[001684] fx.kotlin.lambdas.LambdasKt.transformAll:([ILfx/kotlin/lambdas/Transformer;)[I
+001694: 6e10 6200 0400                         |0000: invoke-virtual {v4}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0062
+00169a: 6e10 6200 0500                         |0003: invoke-virtual {v5}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0062
+0016a0: 2140                                   |0006: array-length v0, v4
+0016a2: 2301 3300                              |0007: new-array v1, v0, [I // type@0033
+0016a6: 1202                                   |0009: const/4 v2, #int 0 // #0
+0016a8: 3502 0d00                              |000a: if-ge v2, v0, 0017 // +000d
+0016ac: 4403 0402                              |000c: aget v3, v4, v2
+0016b0: 7220 5b00 3500                         |000e: invoke-interface {v5, v3}, Lfx/kotlin/lambdas/Transformer;.transform:(I)I // method@005b
+0016b6: 0a03                                   |0011: move-result v3
+0016b8: 4b03 0102                              |0012: aput v3, v1, v2
+0016bc: d802 0201                              |0014: add-int/lit8 v2, v2, #int 1 // #01
+0016c0: 28f4                                   |0016: goto 000a // -000c
+0016c2: 1101                                   |0017: return-object v1
+      catches       : (none)
+      positions     :
+        0x0006 line=49
+      locals        :
+        0x0000 - 0x0018 reg=4 (null) [I
+        0x0000 - 0x0018 reg=5 (null) Lfx/kotlin/lambdas/Transformer;
+
+    #50              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'unitLambda$lambda$0'
+      type          : '(Ljava/lang/String;)Lkotlin/Unit;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 11 16-bit code units
+001df0:                                        |[001df0] fx.kotlin.lambdas.LambdasKt.unitLambda$lambda$0:(Ljava/lang/String;)Lkotlin/Unit;
+001e00: 6e10 6200 0100                         |0000: invoke-virtual {v1}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0062
+001e06: 6200 1400                              |0003: sget-object v0, Ljava/lang/System;.out:Ljava/io/PrintStream; // field@0014
+001e0a: 6e20 5c00 1000                         |0005: invoke-virtual {v0, v1}, Ljava/io/PrintStream;.println:(Ljava/lang/Object;)V // method@005c
+001e10: 6201 1500                              |0008: sget-object v1, Lkotlin/Unit;.INSTANCE:Lkotlin/Unit; // field@0015
+001e14: 1101                                   |000a: return-object v1
+      catches       : (none)
+      positions     :
+        0x0003 line=14
+      locals        :
+        0x0000 - 0x000b reg=1 (null) Ljava/lang/String;
+
+    #51              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'useAll'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 23
+      ins           : 0
+      outs          : 3
+      insns size    : 350 16-bit code units
+001a5c:                                        |[001a5c] fx.kotlin.lambdas.LambdasKt.useAll:()Ljava/lang/String;
+001a6c: 7100 3500 0000                         |0000: invoke-static {}, Lfx/kotlin/lambdas/LambdasKt;.counterClosure:()Lkotlin/jvm/functions/Function0; // method@0035
+001a72: 0c00                                   |0003: move-result-object v0
+001a74: 7210 7b00 0000                         |0004: invoke-interface {v0}, Lkotlin/jvm/functions/Function0;.invoke:()Ljava/lang/Object; // method@007b
+001a7a: 1a01 cd00                              |0007: const-string v1, "r" // string@00cd
+001a7e: 7110 4b00 0100                         |0009: invoke-static {v1}, Lfx/kotlin/lambdas/LambdasKt;.runnable:(Ljava/lang/String;)Ljava/lang/Runnable; // method@004b
+001a84: 0c01                                   |000c: move-result-object v1
+001a86: 7210 6300 0100                         |000d: invoke-interface {v1}, Ljava/lang/Runnable;.run:()V // method@0063
+001a8c: 2201 0f00                              |0010: new-instance v1, Lfx/kotlin/lambdas/LambdasKt$3; // type@000f
+001a90: 1212                                   |0012: const/4 v2, #int 1 // #1
+001a92: 7020 1400 2100                         |0013: invoke-direct {v1, v2}, Lfx/kotlin/lambdas/LambdasKt$3;.<init>:(B)V // method@0014
+001a98: 7110 4900 0100                         |0016: invoke-static {v1}, Lfx/kotlin/lambdas/LambdasKt;.runLater:(Lkotlin/jvm/functions/Function0;)Ljava/lang/Thread; // method@0049
+001a9e: 0c01                                   |0019: move-result-object v1
+001aa0: 1233                                   |001a: const/4 v3, #int 3 // #3
+001aa2: 7110 5e00 0300                         |001b: invoke-static {v3}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+001aa8: 0c04                                   |001e: move-result-object v4
+001aaa: 7110 3200 0300                         |001f: invoke-static {v3}, Lfx/kotlin/lambdas/LambdasKt;.callable:(I)Ljava/util/concurrent/Callable; // method@0032
+001ab0: 0c05                                   |0022: move-result-object v5
+001ab2: 7210 7500 0500                         |0023: invoke-interface {v5}, Ljava/util/concurrent/Callable;.call:()Ljava/lang/Object; // method@0075
+001ab8: 0c05                                   |0026: move-result-object v5
+001aba: 1f05 1900                              |0027: check-cast v5, Ljava/lang/Integer; // type@0019
+001abe: 6206 1100                              |0029: sget-object v6, Lfx/kotlin/lambdas/LambdasKt;.square:Lkotlin/jvm/functions/Function1; // field@0011
+001ac2: 7220 7c00 4600                         |002b: invoke-interface {v6, v4}, Lkotlin/jvm/functions/Function1;.invoke:(Ljava/lang/Object;)Ljava/lang/Object; // method@007c
+001ac8: 0c07                                   |002e: move-result-object v7
+001aca: 6208 0d00                              |002f: sget-object v8, Lfx/kotlin/lambdas/LambdasKt;.add:Lkotlin/jvm/functions/Function2; // field@000d
+001ace: 7110 5e00 0200                         |0031: invoke-static {v2}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+001ad4: 0c09                                   |0034: move-result-object v9
+001ad6: 122a                                   |0035: const/4 v10, #int 2 // #2
+001ad8: 7110 5e00 0a00                         |0036: invoke-static {v10}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+001ade: 0c0b                                   |0039: move-result-object v11
+001ae0: 7230 7d00 980b                         |003a: invoke-interface {v8, v9, v11}, Lkotlin/jvm/functions/Function2;.invoke:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object; // method@007d
+001ae6: 0c0c                                   |003d: move-result-object v12
+001ae8: 620d 0f00                              |003e: sget-object v13, Lfx/kotlin/lambdas/LambdasKt;.noArgs:Lkotlin/jvm/functions/Function0; // field@000f
+001aec: 7210 7b00 0d00                         |0040: invoke-interface {v13}, Lkotlin/jvm/functions/Function0;.invoke:()Ljava/lang/Object; // method@007b
+001af2: 0c0d                                   |0043: move-result-object v13
+001af4: 7120 3100 6a00                         |0044: invoke-static {v10, v6}, Lfx/kotlin/lambdas/LambdasKt;.applyTwice:(ILkotlin/jvm/functions/Function1;)I // method@0031
+001afa: 0a06                                   |0047: move-result v6
+001afc: 7130 3400 3a08                         |0048: invoke-static {v10, v3, v8}, Lfx/kotlin/lambdas/LambdasKt;.combine:(IILkotlin/jvm/functions/Function2;)I // method@0034
+001b02: 0a03                                   |004b: move-result v3
+001b04: 7210 7b00 0000                         |004c: invoke-interface {v0}, Lkotlin/jvm/functions/Function0;.invoke:()Ljava/lang/Object; // method@007b
+001b0a: 0c00                                   |004f: move-result-object v0
+001b0c: 2420 3400 b900                         |0050: filled-new-array {v9, v11}, [Ljava/lang/Integer; // type@0034
+001b12: 0c08                                   |0053: move-result-object v8
+001b14: 7110 7900 0800                         |0054: invoke-static {v8}, Lkotlin/collections/CollectionsKt;.listOf:([Ljava/lang/Object;)Ljava/util/List; // method@0079
+001b1a: 0c08                                   |0057: move-result-object v8
+001b1c: 7110 2e00 0800                         |0058: invoke-static {v8}, Lfx/kotlin/lambdas/LambdasKt;.accumulate:(Ljava/util/List;)J // method@002e
+001b22: 0b0e                                   |005b: move-result-wide v14
+001b24: 6e10 6d00 0100                         |005c: invoke-virtual {v1}, Ljava/lang/Thread;.getName:()Ljava/lang/String; // method@006d
+001b2a: 0c01                                   |005f: move-result-object v1
+001b2c: 6e10 6400 0100                         |0060: invoke-virtual {v1}, Ljava/lang/String;.length:()I // method@0064
+001b32: 0a01                                   |0063: move-result v1
+001b34: 1a08 9600                              |0064: const-string v8, "ccc" // string@0096
+001b38: 0210 0200                              |0066: move/from16 v16, v2
+001b3c: 1a02 8600                              |0068: const-string v2, "a" // string@0086
+001b40: 2420 3600 2800                         |006a: filled-new-array {v8, v2}, [Ljava/lang/String; // type@0036
+001b46: 0c02                                   |006d: move-result-object v2
+001b48: 7110 7900 0200                         |006e: invoke-static {v2}, Lkotlin/collections/CollectionsKt;.listOf:([Ljava/lang/Object;)Ljava/util/List; // method@0079
+001b4e: 0c02                                   |0071: move-result-object v2
+001b50: 7110 4d00 0200                         |0072: invoke-static {v2}, Lfx/kotlin/lambdas/LambdasKt;.sortedByLength:(Ljava/util/List;)Ljava/util/List; // method@004d
+001b56: 0c02                                   |0075: move-result-object v2
+001b58: 2501 3300 1000                         |0076: filled-new-array/range {v16}, [I // type@0033
+001b5e: 0c08                                   |0079: move-result-object v8
+001b60: 7110 5400 0800                         |007a: invoke-static {v8}, Lfx/kotlin/lambdas/LambdasKt;.useTransformer:([I)[I // method@0054
+001b66: 0c08                                   |007d: move-result-object v8
+001b68: 7110 7600 0800                         |007e: invoke-static {v8}, Lkotlin/collections/ArraysKt;.sum:([I)I // method@0076
+001b6e: 0a08                                   |0081: move-result v8
+001b70: 2430 3400 b904                         |0082: filled-new-array {v9, v11, v4}, [Ljava/lang/Integer; // type@0034
+001b76: 0c11                                   |0085: move-result-object v17
+001b78: 0212 0800                              |0086: move/from16 v18, v8
+001b7c: 7701 7900 1100                         |0088: invoke-static/range {v17}, Lkotlin/collections/CollectionsKt;.listOf:([Ljava/lang/Object;)Ljava/util/List; // method@0079
+001b82: 0c08                                   |008b: move-result-object v8
+001b84: 0811 0200                              |008c: move-object/from16 v17, v2
+001b88: 2202 1500                              |008e: new-instance v2, Lfx/kotlin/lambdas/Scaler; // type@0015
+001b8c: 7020 5700 a200                         |0090: invoke-direct {v2, v10}, Lfx/kotlin/lambdas/Scaler;.<init>:(I)V // method@0057
+001b92: 7120 4700 2800                         |0093: invoke-static {v8, v2}, Lfx/kotlin/lambdas/LambdasKt;.references:(Ljava/util/List;Lfx/kotlin/lambdas/Scaler;)Ljava/lang/String; // method@0047
+001b98: 0c02                                   |0096: move-result-object v2
+001b9a: 7100 5600 0000                         |0097: invoke-static {}, Lfx/kotlin/lambdas/LambdasKt;.withReceiver:()Ljava/lang/String; // method@0056
+001ba0: 0c08                                   |009a: move-result-object v8
+001ba2: 7701 3700 1000                         |009b: invoke-static/range {v16}, Lfx/kotlin/lambdas/LambdasKt;.curried:(I)Lkotlin/jvm/functions/Function1; // method@0037
+001ba8: 0c0a                                   |009e: move-result-object v10
+001baa: 7220 7c00 ba00                         |009f: invoke-interface {v10, v11}, Lkotlin/jvm/functions/Function1;.invoke:(Ljava/lang/Object;)Ljava/lang/Object; // method@007c
+001bb0: 0c0a                                   |00a2: move-result-object v10
+001bb2: 1f0a 2c00                              |00a3: check-cast v10, Lkotlin/jvm/functions/Function1; // type@002c
+001bb6: 7220 7c00 4a00                         |00a5: invoke-interface {v10, v4}, Lkotlin/jvm/functions/Function1;.invoke:(Ljava/lang/Object;)Ljava/lang/Object; // method@007c
+001bbc: 0c0a                                   |00a8: move-result-object v10
+001bbe: 1313 1400                              |00a9: const/16 v19, #int 20 // #14
+001bc2: 0814 0a00                              |00ab: move-object/from16 v20, v10
+001bc6: 7701 5e00 1300                         |00ad: invoke-static/range {v19}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+001bcc: 0c0a                                   |00b0: move-result-object v10
+001bce: 2420 3400 a900                         |00b1: filled-new-array {v9, v10}, [Ljava/lang/Integer; // type@0034
+001bd4: 0c0a                                   |00b4: move-result-object v10
+001bd6: 7110 7900 0a00                         |00b5: invoke-static {v10}, Lkotlin/collections/CollectionsKt;.listOf:([Ljava/lang/Object;)Ljava/util/List; // method@0079
+001bdc: 0c0a                                   |00b8: move-result-object v10
+001bde: 7110 3b00 0a00                         |00b9: invoke-static {v10}, Lfx/kotlin/lambdas/LambdasKt;.firstBig:(Ljava/util/List;)I // method@003b
+001be4: 0a0a                                   |00bc: move-result v10
+001be6: 1313 ffff                              |00bd: const/16 v19, #int -1 // #ffff
+001bea: 0215 0a00                              |00bf: move/from16 v21, v10
+001bee: 7701 5e00 1300                         |00c1: invoke-static/range {v19}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+001bf4: 0c0a                                   |00c4: move-result-object v10
+001bf6: 2420 3400 ba00                         |00c5: filled-new-array {v10, v11}, [Ljava/lang/Integer; // type@0034
+001bfc: 0c0a                                   |00c8: move-result-object v10
+001bfe: 7110 7900 0a00                         |00c9: invoke-static {v10}, Lkotlin/collections/CollectionsKt;.listOf:([Ljava/lang/Object;)Ljava/util/List; // method@0079
+001c04: 0c0a                                   |00cc: move-result-object v10
+001c06: 7110 4300 0a00                         |00cd: invoke-static {v10}, Lfx/kotlin/lambdas/LambdasKt;.labeled:(Ljava/util/List;)I // method@0043
+001c0c: 0a0a                                   |00d0: move-result v10
+001c0e: 620b 0e00                              |00d1: sget-object v11, Lfx/kotlin/lambdas/LambdasKt;.anon:Lkotlin/jvm/functions/Function1; // field@000e
+001c12: 7220 7c00 9b00                         |00d3: invoke-interface {v11, v9}, Lkotlin/jvm/functions/Function1;.invoke:(Ljava/lang/Object;)Ljava/lang/Object; // method@007c
+001c18: 0c0b                                   |00d6: move-result-object v11
+001c1a: 0813 0b00                              |00d7: move-object/from16 v19, v11
+001c1e: 220b 0900                              |00d9: new-instance v11, Lfx/kotlin/lambdas/Holder; // type@0009
+001c22: 0216 0a00                              |00db: move/from16 v22, v10
+001c26: 020a 1000                              |00dd: move/from16 v10, v16
+001c2a: 7020 0600 ab00                         |00df: invoke-direct {v11, v10}, Lfx/kotlin/lambdas/Holder;.<init>:(I)V // method@0006
+001c30: 6e10 0a00 0b00                         |00e2: invoke-virtual {v11}, Lfx/kotlin/lambdas/Holder;.maker:()Lkotlin/jvm/functions/Function0; // method@000a
+001c36: 0c0a                                   |00e5: move-result-object v10
+001c38: 7210 7b00 0a00                         |00e6: invoke-interface {v10}, Lkotlin/jvm/functions/Function0;.invoke:()Ljava/lang/Object; // method@007b
+001c3e: 0c0a                                   |00e9: move-result-object v10
+001c40: 220b 0900                              |00ea: new-instance v11, Lfx/kotlin/lambdas/Holder; // type@0009
+001c44: 0810 0a00                              |00ec: move-object/from16 v16, v10
+001c48: 122a                                   |00ee: const/4 v10, #int 2 // #2
+001c4a: 7020 0600 ab00                         |00ef: invoke-direct {v11, v10}, Lfx/kotlin/lambdas/Holder;.<init>:(I)V // method@0006
+001c50: 6e10 0800 0b00                         |00f2: invoke-virtual {v11}, Lfx/kotlin/lambdas/Holder;.inc:()Lkotlin/jvm/functions/Function1; // method@0008
+001c56: 0c0a                                   |00f5: move-result-object v10
+001c58: 7220 7c00 4a00                         |00f6: invoke-interface {v10, v4}, Lkotlin/jvm/functions/Function1;.invoke:(Ljava/lang/Object;)Ljava/lang/Object; // method@007c
+001c5e: 0c04                                   |00f9: move-result-object v4
+001c60: 620a 1000                              |00fa: sget-object v10, Lfx/kotlin/lambdas/LambdasKt;.nullableFn:Lkotlin/jvm/functions/Function1; // field@0010
+001c64: 380a 0d00                              |00fc: if-eqz v10, 0109 // +000d
+001c68: 7220 7c00 9a00                         |00fe: invoke-interface {v10, v9}, Lkotlin/jvm/functions/Function1;.invoke:(Ljava/lang/Object;)Ljava/lang/Object; // method@007c
+001c6e: 0c09                                   |0101: move-result-object v9
+001c70: 1f09 1b00                              |0102: check-cast v9, Ljava/lang/Number; // type@001b
+001c74: 6e10 6000 0900                         |0104: invoke-virtual {v9}, Ljava/lang/Number;.intValue:()I // method@0060
+001c7a: 0a09                                   |0107: move-result v9
+001c7c: 2802                                   |0108: goto 010a // +0002
+001c7e: 1209                                   |0109: const/4 v9, #int 0 // #0
+001c80: 220a 1f00                              |010a: new-instance v10, Ljava/lang/StringBuilder; // type@001f
+001c84: 7010 6500 0a00                         |010c: invoke-direct {v10}, Ljava/lang/StringBuilder;.<init>:()V // method@0065
+001c8a: 6e20 6900 7a00                         |010f: invoke-virtual {v10, v7}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0069
+001c90: 6e20 6900 ca00                         |0112: invoke-virtual {v10, v12}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0069
+001c96: 6e20 6900 da00                         |0115: invoke-virtual {v10, v13}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0069
+001c9c: 6e20 6700 6a00                         |0118: invoke-virtual {v10, v6}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0067
+001ca2: 6e20 6700 3a00                         |011b: invoke-virtual {v10, v3}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0067
+001ca8: 6e20 6900 0a00                         |011e: invoke-virtual {v10, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0069
+001cae: 6e30 6800 ea0f                         |0121: invoke-virtual {v10, v14, v15}, Ljava/lang/StringBuilder;.append:(J)Ljava/lang/StringBuilder; // method@0068
+001cb4: 6e20 6900 5a00                         |0124: invoke-virtual {v10, v5}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0069
+001cba: 6e20 6700 1a00                         |0127: invoke-virtual {v10, v1}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0067
+001cc0: 0800 1100                              |012a: move-object/from16 v0, v17
+001cc4: 6e20 6900 0a00                         |012c: invoke-virtual {v10, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0069
+001cca: 0200 1200                              |012f: move/from16 v0, v18
+001cce: 6e20 6700 0a00                         |0131: invoke-virtual {v10, v0}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0067
+001cd4: 6e20 6a00 2a00                         |0134: invoke-virtual {v10, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@006a
+001cda: 6e20 6a00 8a00                         |0137: invoke-virtual {v10, v8}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@006a
+001ce0: 0800 1400                              |013a: move-object/from16 v0, v20
+001ce4: 6e20 6900 0a00                         |013c: invoke-virtual {v10, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0069
+001cea: 0200 1500                              |013f: move/from16 v0, v21
+001cee: 6e20 6700 0a00                         |0141: invoke-virtual {v10, v0}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0067
+001cf4: 0200 1600                              |0144: move/from16 v0, v22
+001cf8: 6e20 6700 0a00                         |0146: invoke-virtual {v10, v0}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0067
+001cfe: 0800 1300                              |0149: move-object/from16 v0, v19
+001d02: 6e20 6900 0a00                         |014b: invoke-virtual {v10, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0069
+001d08: 0800 1000                              |014e: move-object/from16 v0, v16
+001d0c: 6e20 6900 0a00                         |0150: invoke-virtual {v10, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0069
+001d12: 6e20 6900 4a00                         |0153: invoke-virtual {v10, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0069
+001d18: 6e20 6700 9a00                         |0156: invoke-virtual {v10, v9}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0067
+001d1e: 6e10 6b00 0a00                         |0159: invoke-virtual {v10}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@006b
+001d24: 0c00                                   |015c: move-result-object v0
+001d26: 1100                                   |015d: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=101
+        0x0004 line=102
+        0x0007 line=103
+        0x000d line=104
+        0x0010 line=105
+        0x001b line=107
+        0x001f line=106
+        0x0029 line=107
+        0x0050 line=108
+        0x0076 line=109
+        0x009b line=110
+        0x00ea line=111
+      locals        :
+
+    #52              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'useAll$lambda$0'
+      type          : '()Lkotlin/Unit;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 10 16-bit code units
+001e18:                                        |[001e18] fx.kotlin.lambdas.LambdasKt.useAll$lambda$0:()Lkotlin/Unit;
+001e28: 1a00 bd00                              |0000: const-string v0, "later" // string@00bd
+001e2c: 6201 1400                              |0002: sget-object v1, Ljava/lang/System;.out:Ljava/io/PrintStream; // field@0014
+001e30: 6e20 5c00 0100                         |0004: invoke-virtual {v1, v0}, Ljava/io/PrintStream;.println:(Ljava/lang/Object;)V // method@005c
+001e36: 6200 1500                              |0007: sget-object v0, Lkotlin/Unit;.INSTANCE:Lkotlin/Unit; // field@0015
+001e3a: 1100                                   |0009: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=105
+      locals        :
+
+    #53              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'useTransformer'
+      type          : '([I)[I'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 13 16-bit code units
+0016c4:                                        |[0016c4] fx.kotlin.lambdas.LambdasKt.useTransformer:([I)[I
+0016d4: 6e10 6200 0100                         |0000: invoke-virtual {v1}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0062
+0016da: 2200 1200                              |0003: new-instance v0, Lfx/kotlin/lambdas/LambdasKt$8; // type@0012
+0016de: 7010 6100 0000                         |0005: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0061
+0016e4: 7120 5000 0100                         |0008: invoke-static {v1, v0}, Lfx/kotlin/lambdas/LambdasKt;.transformAll:([ILfx/kotlin/lambdas/Transformer;)[I // method@0050
+0016ea: 0c01                                   |000b: move-result-object v1
+0016ec: 1101                                   |000c: return-object v1
+      catches       : (none)
+      positions     :
+        0x0003 line=51
+      locals        :
+        0x0000 - 0x000d reg=1 (null) [I
+
+    #54              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'useTransformer$lambda$0'
+      type          : '(I)I'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+00166c:                                        |[00166c] fx.kotlin.lambdas.LambdasKt.useTransformer$lambda$0:(I)I
+00167c: d800 0001                              |0000: add-int/lit8 v0, v0, #int 1 // #01
+001680: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #55              : (in Lfx/kotlin/lambdas/LambdasKt;)
+      name          : 'withReceiver'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 3 16-bit code units
+001d28:                                        |[001d28] fx.kotlin.lambdas.LambdasKt.withReceiver:()Ljava/lang/String;
+001d38: 1a00 cd00                              |0000: const-string v0, "r" // string@00cd
+001d3c: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=75
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 119 (SourceFile)
+
+Class #15            -
+  Class descriptor  : 'Lfx/kotlin/lambdas/Scaler;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/lambdas/Scaler;)
+      name          : 'k'
+      type          : 'I'
+      access        : 0x0012 (PRIVATE FINAL)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/lambdas/Scaler;)
+      name          : '<init>'
+      type          : '(I)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+002100:                                        |[002100] fx.kotlin.lambdas.Scaler.<init>:(I)V
+002110: 7010 6100 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0061
+002116: 5901 1300                              |0003: iput v1, v0, Lfx/kotlin/lambdas/Scaler;.k:I // field@0013
+00211a: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=56
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lfx/kotlin/lambdas/Scaler;
+        0x0000 - 0x0006 reg=1 (null) I
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/lambdas/Scaler;)
+      name          : 'getK'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+00209c:                                        |[00209c] fx.kotlin.lambdas.Scaler.getK:()I
+0020ac: 5200 1300                              |0000: iget v0, v0, Lfx/kotlin/lambdas/Scaler;.k:I // field@0013
+0020b0: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=56
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/kotlin/lambdas/Scaler;
+
+    #1              : (in Lfx/kotlin/lambdas/Scaler;)
+      name          : 'getLabel'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 17 16-bit code units
+0020cc:                                        |[0020cc] fx.kotlin.lambdas.Scaler.getLabel:()Ljava/lang/String;
+0020dc: 5222 1300                              |0000: iget v2, v2, Lfx/kotlin/lambdas/Scaler;.k:I // field@0013
+0020e0: 2200 1f00                              |0002: new-instance v0, Ljava/lang/StringBuilder; // type@001f
+0020e4: 1a01 ed00                              |0004: const-string v1, "x" // string@00ed
+0020e8: 7020 6600 1000                         |0006: invoke-direct {v0, v1}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0066
+0020ee: 6e20 6700 2000                         |0009: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0067
+0020f4: 6e10 6b00 0000                         |000c: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@006b
+0020fa: 0c02                                   |000f: move-result-object v2
+0020fc: 1102                                   |0010: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=58
+      locals        :
+        0x0000 - 0x0011 reg=2 this Lfx/kotlin/lambdas/Scaler;
+
+    #2              : (in Lfx/kotlin/lambdas/Scaler;)
+      name          : 'scale'
+      type          : '(I)I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 0
+      insns size    : 4 16-bit code units
+0020b4:                                        |[0020b4] fx.kotlin.lambdas.Scaler.scale:(I)I
+0020c4: 5200 1300                              |0000: iget v0, v0, Lfx/kotlin/lambdas/Scaler;.k:I // field@0013
+0020c8: b201                                   |0002: mul-int/2addr v1, v0
+0020ca: 0f01                                   |0003: return v1
+      catches       : (none)
+      positions     :
+        0x0000 line=57
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/kotlin/lambdas/Scaler;
+        0x0000 - 0x0004 reg=1 (null) I
+
+  source_file_idx   : 119 (SourceFile)
+

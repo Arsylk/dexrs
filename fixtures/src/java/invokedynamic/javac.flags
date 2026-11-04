@@ -1,0 +1,3 @@
+# Keep string concatenation as StringBuilder chains so that only lambda and
+# method-reference call sites reach the DEX as invoke-custom.
+-XDstringConcat=inline

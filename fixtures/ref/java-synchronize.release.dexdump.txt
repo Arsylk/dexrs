@@ -1,0 +1,568 @@
+Processing 'fixtures/dex/java-synchronize.release.dex'...
+Opened 'fixtures/dex/java-synchronize.release.dex', DEX version '038'
+DEX file header:
+magic               : 'dex\n038\0'
+checksum            : 59c1b28c
+signature           : ae02...b5de
+file_size           : 3224
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 53
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 13
+type_ids_off        : 324 (0x000144)
+proto_ids_size      : 8
+proto_ids_off       : 376 (0x000178)
+field_ids_size      : 3
+field_ids_off       : 472 (0x0001d8)
+method_ids_size     : 21
+method_ids_off      : 496 (0x0001f0)
+class_defs_size     : 1
+class_defs_off      : 664 (0x000298)
+data_size           : 2528
+data_off            : 696 (0x0002b8)
+
+Class #0            -
+  Class descriptor  : 'Lfx/java/synchronize/Synchronize;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/java/synchronize/Synchronize;)
+      name          : 'total'
+      type          : 'I'
+      access        : 0x000a (PRIVATE STATIC)
+  Instance fields   -
+    #0              : (in Lfx/java/synchronize/Synchronize;)
+      name          : 'count'
+      type          : 'I'
+      access        : 0x0002 (PRIVATE)
+    #1              : (in Lfx/java/synchronize/Synchronize;)
+      name          : 'lock'
+      type          : 'Ljava/lang/Object;'
+      access        : 0x0012 (PRIVATE FINAL)
+  Direct methods    -
+    #0              : (in Lfx/java/synchronize/Synchronize;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 11 16-bit code units
+0003f4:                                        |[0003f4] fx.java.synchronize.Synchronize.<init>:()V
+000404: 7010 1100 0100                         |0000: invoke-direct {v1}, Ljava/lang/Object;.<init>:()V // method@0011
+00040a: 2200 0800                              |0003: new-instance v0, Ljava/lang/Object; // type@0008
+00040e: 7010 1100 0000                         |0005: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0011
+000414: 5b10 0100                              |0008: iput-object v0, v1, Lfx/java/synchronize/Synchronize;.lock:Ljava/lang/Object; // field@0001
+000418: 0e00                                   |000a: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=4
+        0x0003 line=6
+      locals        :
+        0x0000 - 0x000b reg=1 this Lfx/java/synchronize/Synchronize;
+
+    #1              : (in Lfx/java/synchronize/Synchronize;)
+      name          : 'blockOnClass'
+      type          : '()V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 0
+      insns size    : 14 16-bit code units
+000454:                                        |[000454] fx.java.synchronize.Synchronize.blockOnClass:()V
+000464: 1c00 0300                              |0000: const-class v0, Lfx/java/synchronize/Synchronize; // type@0003
+000468: 1d00                                   |0002: monitor-enter v0
+00046a: 6001 0200                              |0003: sget v1, Lfx/java/synchronize/Synchronize;.total:I // field@0002
+00046e: d801 0101                              |0005: add-int/lit8 v1, v1, #int 1 // #01
+000472: 6701 0200                              |0007: sput v1, Lfx/java/synchronize/Synchronize;.total:I // field@0002
+000476: 1e00                                   |0009: monitor-exit v0
+000478: 0e00                                   |000a: return-void
+00047a: 0d01                                   |000b: move-exception v1
+00047c: 1e00                                   |000c: monitor-exit v0
+00047e: 2701                                   |000d: throw v1
+      catches       : 1
+        0x0003 - 0x000d
+          <any> -> 0x000b
+      positions     :
+        0x0000 line=27
+        0x0003 line=28
+        0x0009 line=29
+      locals        :
+
+    #2              : (in Lfx/java/synchronize/Synchronize;)
+      name          : 'staticMethod'
+      type          : '(I)I'
+      access        : 0x20009 (PUBLIC STATIC DECLARED_SYNCHRONIZED)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 0
+      insns size    : 13 16-bit code units
+0003b4:                                        |[0003b4] fx.java.synchronize.Synchronize.staticMethod:(I)I
+0003c4: 1c00 0300                              |0000: const-class v0, Lfx/java/synchronize/Synchronize; // type@0003
+0003c8: 1d00                                   |0002: monitor-enter v0
+0003ca: 6001 0200                              |0003: sget v1, Lfx/java/synchronize/Synchronize;.total:I // field@0002
+0003ce: b021                                   |0005: add-int/2addr v1, v2
+0003d0: 6701 0200                              |0006: sput v1, Lfx/java/synchronize/Synchronize;.total:I // field@0002
+0003d4: 1e00                                   |0008: monitor-exit v0
+0003d6: 0f01                                   |0009: return v1
+0003d8: 0d02                                   |000a: move-exception v2
+0003da: 1e00                                   |000b: monitor-exit v0
+0003dc: 2702                                   |000c: throw v2
+      catches       : 2
+        0x0003 - 0x0008
+          <any> -> 0x000a
+        0x000b - 0x000c
+          <any> -> 0x000a
+      positions     :
+        0x0003 line=39
+        0x0008 line=40
+      locals        :
+        0x0000 - 0x000d reg=2 (null) I
+
+  Virtual methods   -
+    #0              : (in Lfx/java/synchronize/Synchronize;)
+      name          : 'block'
+      type          : '()V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 0
+      insns size    : 14 16-bit code units
+00041c:                                        |[00041c] fx.java.synchronize.Synchronize.block:()V
+00042c: 5420 0100                              |0000: iget-object v0, v2, Lfx/java/synchronize/Synchronize;.lock:Ljava/lang/Object; // field@0001
+000430: 1d00                                   |0002: monitor-enter v0
+000432: 5221 0000                              |0003: iget v1, v2, Lfx/java/synchronize/Synchronize;.count:I // field@0000
+000436: d801 0101                              |0005: add-int/lit8 v1, v1, #int 1 // #01
+00043a: 5921 0000                              |0007: iput v1, v2, Lfx/java/synchronize/Synchronize;.count:I // field@0000
+00043e: 1e00                                   |0009: monitor-exit v0
+000440: 0e00                                   |000a: return-void
+000442: 0d02                                   |000b: move-exception v2
+000444: 1e00                                   |000c: monitor-exit v0
+000446: 2702                                   |000d: throw v2
+      catches       : 1
+        0x0003 - 0x000d
+          <any> -> 0x000b
+      positions     :
+        0x0000 line=12
+        0x0003 line=13
+        0x0009 line=14
+      locals        :
+        0x0000 - 0x000e reg=2 this Lfx/java/synchronize/Synchronize;
+
+    #1              : (in Lfx/java/synchronize/Synchronize;)
+      name          : 'blockInLoop'
+      type          : '(I)I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 5
+      ins           : 2
+      outs          : 0
+      insns size    : 21 16-bit code units
+0002b8:                                        |[0002b8] fx.java.synchronize.Synchronize.blockInLoop:(I)I
+0002c8: 1200                                   |0000: const/4 v0, #int 0 // #0
+0002ca: 3540 1100                              |0001: if-ge v0, v4, 0012 // +0011
+0002ce: 5431 0100                              |0003: iget-object v1, v3, Lfx/java/synchronize/Synchronize;.lock:Ljava/lang/Object; // field@0001
+0002d2: 1d01                                   |0005: monitor-enter v1
+0002d4: 5232 0000                              |0006: iget v2, v3, Lfx/java/synchronize/Synchronize;.count:I // field@0000
+0002d8: b002                                   |0008: add-int/2addr v2, v0
+0002da: 5932 0000                              |0009: iput v2, v3, Lfx/java/synchronize/Synchronize;.count:I // field@0000
+0002de: 1e01                                   |000b: monitor-exit v1
+0002e0: d800 0001                              |000c: add-int/lit8 v0, v0, #int 1 // #01
+0002e4: 28f3                                   |000e: goto 0001 // -000d
+0002e6: 0d03                                   |000f: move-exception v3
+0002e8: 1e01                                   |0010: monitor-exit v1
+0002ea: 2703                                   |0011: throw v3
+0002ec: 5233 0000                              |0012: iget v3, v3, Lfx/java/synchronize/Synchronize;.count:I // field@0000
+0002f0: 0f03                                   |0014: return v3
+      catches       : 1
+        0x0006 - 0x0011
+          <any> -> 0x000f
+      positions     :
+        0x0003 line=97
+        0x0006 line=98
+        0x000b line=99
+        0x0012 line=101
+      locals        :
+        0x0000 - 0x0015 reg=3 this Lfx/java/synchronize/Synchronize;
+        0x0000 - 0x0015 reg=4 (null) I
+
+    #2              : (in Lfx/java/synchronize/Synchronize;)
+      name          : 'blockOnThis'
+      type          : '(I)I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 0
+      insns size    : 11 16-bit code units
+000300:                                        |[000300] fx.java.synchronize.Synchronize.blockOnThis:(I)I
+000310: 1d01                                   |0000: monitor-enter v1
+000312: 5210 0000                              |0001: iget v0, v1, Lfx/java/synchronize/Synchronize;.count:I // field@0000
+000316: b020                                   |0003: add-int/2addr v0, v2
+000318: 5910 0000                              |0004: iput v0, v1, Lfx/java/synchronize/Synchronize;.count:I // field@0000
+00031c: 1e01                                   |0006: monitor-exit v1
+00031e: 0f00                                   |0007: return v0
+000320: 0d02                                   |0008: move-exception v2
+000322: 1e01                                   |0009: monitor-exit v1
+000324: 2702                                   |000a: throw v2
+      catches       : 1
+        0x0001 - 0x000a
+          <any> -> 0x0008
+      positions     :
+        0x0000 line=19
+        0x0001 line=20
+        0x0006 line=21
+        0x0009 line=22
+      locals        :
+        0x0000 - 0x000b reg=1 this Lfx/java/synchronize/Synchronize;
+        0x0000 - 0x000b reg=2 (null) I
+
+    #3              : (in Lfx/java/synchronize/Synchronize;)
+      name          : 'blockWithTry'
+      type          : '(Ljava/lang/String;)I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 16 16-bit code units
+000334:                                        |[000334] fx.java.synchronize.Synchronize.blockWithTry:(Ljava/lang/String;)I
+000344: 5400 0100                              |0000: iget-object v0, v0, Lfx/java/synchronize/Synchronize;.lock:Ljava/lang/Object; // field@0001
+000348: 1d00                                   |0002: monitor-enter v0
+00034a: 7110 1000 0100                         |0003: invoke-static {v1}, Ljava/lang/Integer;.parseInt:(Ljava/lang/String;)I // method@0010
+000350: 0a01                                   |0006: move-result v1
+000352: 1e00                                   |0007: monitor-exit v0
+000354: 0f01                                   |0008: return v1
+000356: 0d01                                   |0009: move-exception v1
+000358: 2804                                   |000a: goto 000e // +0004
+00035a: 1e00                                   |000b: monitor-exit v0
+00035c: 12f0                                   |000c: const/4 v0, #int -1 // #ff
+00035e: 0f00                                   |000d: return v0
+000360: 1e00                                   |000e: monitor-exit v0
+000362: 2701                                   |000f: throw v1
+      catches       : 2
+        0x0003 - 0x0007
+          Ljava/lang/NumberFormatException; -> 0x000b
+          <any> -> 0x0009
+        0x0007 - 0x000f
+          <any> -> 0x0009
+      positions     :
+        0x0000 line=74
+        0x0003 line=76
+        0x000b line=78
+        0x000e line=80
+      locals        :
+        0x0000 - 0x0010 reg=0 this Lfx/java/synchronize/Synchronize;
+        0x0000 - 0x0010 reg=1 (null) Ljava/lang/String;
+
+    #4              : (in Lfx/java/synchronize/Synchronize;)
+      name          : 'callInside'
+      type          : '(Ljava/lang/Runnable;)V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 11 16-bit code units
+00048c:                                        |[00048c] fx.java.synchronize.Synchronize.callInside:(Ljava/lang/Runnable;)V
+00049c: 5400 0100                              |0000: iget-object v0, v0, Lfx/java/synchronize/Synchronize;.lock:Ljava/lang/Object; // field@0001
+0004a0: 1d00                                   |0002: monitor-enter v0
+0004a2: 7210 1400 0100                         |0003: invoke-interface {v1}, Ljava/lang/Runnable;.run:()V // method@0014
+0004a8: 1e00                                   |0006: monitor-exit v0
+0004aa: 0e00                                   |0007: return-void
+0004ac: 0d01                                   |0008: move-exception v1
+0004ae: 1e00                                   |0009: monitor-exit v0
+0004b0: 2701                                   |000a: throw v1
+      catches       : 1
+        0x0003 - 0x000a
+          <any> -> 0x0008
+      positions     :
+        0x0000 line=67
+        0x0003 line=68
+        0x0006 line=69
+      locals        :
+        0x0000 - 0x000b reg=0 this Lfx/java/synchronize/Synchronize;
+        0x0000 - 0x000b reg=1 (null) Ljava/lang/Runnable;
+
+    #5              : (in Lfx/java/synchronize/Synchronize;)
+      name          : 'method'
+      type          : '()V'
+      access        : 0x20001 (PUBLIC DECLARED_SYNCHRONIZED)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 12 16-bit code units
+0004c0:                                        |[0004c0] fx.java.synchronize.Synchronize.method:()V
+0004d0: 1d01                                   |0000: monitor-enter v1
+0004d2: 5210 0000                              |0001: iget v0, v1, Lfx/java/synchronize/Synchronize;.count:I // field@0000
+0004d6: d800 0001                              |0003: add-int/lit8 v0, v0, #int 1 // #01
+0004da: 5910 0000                              |0005: iput v0, v1, Lfx/java/synchronize/Synchronize;.count:I // field@0000
+0004de: 1e01                                   |0007: monitor-exit v1
+0004e0: 0e00                                   |0008: return-void
+0004e2: 0d00                                   |0009: move-exception v0
+0004e4: 1e01                                   |000a: monitor-exit v1
+0004e6: 2700                                   |000b: throw v0
+      catches       : 2
+        0x0001 - 0x0007
+          <any> -> 0x0009
+        0x000a - 0x000b
+          <any> -> 0x0009
+      positions     :
+        0x0001 line=34
+        0x0007 line=35
+      locals        :
+        0x0000 - 0x000c reg=1 this Lfx/java/synchronize/Synchronize;
+
+    #6              : (in Lfx/java/synchronize/Synchronize;)
+      name          : 'methodThrows'
+      type          : '(Z)V'
+      access        : 0x20001 (PUBLIC DECLARED_SYNCHRONIZED)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 2
+      insns size    : 23 16-bit code units
+0004fc:                                        |[0004fc] fx.java.synchronize.Synchronize.methodThrows:(Z)V
+00050c: 1d01                                   |0000: monitor-enter v1
+00050e: 3902 0c00                              |0001: if-nez v2, 000d // +000c
+000512: 5212 0000                              |0003: iget v2, v1, Lfx/java/synchronize/Synchronize;.count:I // field@0000
+000516: d802 0201                              |0005: add-int/lit8 v2, v2, #int 1 // #01
+00051a: 5912 0000                              |0007: iput v2, v1, Lfx/java/synchronize/Synchronize;.count:I // field@0000
+00051e: 1e01                                   |0009: monitor-exit v1
+000520: 0e00                                   |000a: return-void
+000522: 0d02                                   |000b: move-exception v2
+000524: 2809                                   |000c: goto 0015 // +0009
+000526: 2202 0400                              |000d: new-instance v2, Ljava/lang/IllegalStateException; // type@0004
+00052a: 1a00 1e00                              |000f: const-string v0, "fail" // string@001e
+00052e: 7020 0f00 0200                         |0011: invoke-direct {v2, v0}, Ljava/lang/IllegalStateException;.<init>:(Ljava/lang/String;)V // method@000f
+000534: 2702                                   |0014: throw v2
+000536: 1e01                                   |0015: monitor-exit v1
+000538: 2702                                   |0016: throw v2
+      catches       : 2
+        0x0003 - 0x0009
+          <any> -> 0x000b
+        0x000d - 0x0016
+          <any> -> 0x000b
+      positions     :
+        0x0003 line=126
+        0x0009 line=127
+        0x000d line=124
+      locals        :
+        0x0000 - 0x0017 reg=1 this Lfx/java/synchronize/Synchronize;
+        0x0000 - 0x0017 reg=2 (null) Z
+
+    #7              : (in Lfx/java/synchronize/Synchronize;)
+      name          : 'nested'
+      type          : '(Ljava/lang/Object;Ljava/lang/Object;)V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 4
+      ins           : 3
+      outs          : 0
+      insns size    : 23 16-bit code units
+000550:                                        |[000550] fx.java.synchronize.Synchronize.nested:(Ljava/lang/Object;Ljava/lang/Object;)V
+000560: 1d02                                   |0000: monitor-enter v2
+000562: 5210 0000                              |0001: iget v0, v1, Lfx/java/synchronize/Synchronize;.count:I // field@0000
+000566: d800 0001                              |0003: add-int/lit8 v0, v0, #int 1 // #01
+00056a: 5910 0000                              |0005: iput v0, v1, Lfx/java/synchronize/Synchronize;.count:I // field@0000
+00056e: 1d03                                   |0007: monitor-enter v3
+000570: 5210 0000                              |0008: iget v0, v1, Lfx/java/synchronize/Synchronize;.count:I // field@0000
+000574: 1e03                                   |000a: monitor-exit v3
+000576: d800 0002                              |000b: add-int/lit8 v0, v0, #int 2 // #02
+00057a: 5910 0000                              |000d: iput v0, v1, Lfx/java/synchronize/Synchronize;.count:I // field@0000
+00057e: 1e02                                   |000f: monitor-exit v2
+000580: 0e00                                   |0010: return-void
+000582: 0d01                                   |0011: move-exception v1
+000584: 1e03                                   |0012: monitor-exit v3
+000586: 2701                                   |0013: throw v1
+000588: 0d01                                   |0014: move-exception v1
+00058a: 1e02                                   |0015: monitor-exit v2
+00058c: 2701                                   |0016: throw v1
+      catches       : 5
+        0x0001 - 0x0008
+          <any> -> 0x0014
+        0x0008 - 0x000b
+          <any> -> 0x0011
+        0x000d - 0x0010
+          <any> -> 0x0014
+        0x0012 - 0x0013
+          <any> -> 0x0011
+        0x0013 - 0x0016
+          <any> -> 0x0014
+      positions     :
+        0x0000 line=45
+        0x0001 line=46
+        0x0007 line=47
+        0x0008 line=48
+        0x000a line=49
+        0x000d line=50
+        0x000f line=51
+        0x0012 line=49
+        0x0015 line=51
+      locals        :
+        0x0000 - 0x0017 reg=1 this Lfx/java/synchronize/Synchronize;
+        0x0000 - 0x0017 reg=2 (null) Ljava/lang/Object;
+        0x0000 - 0x0017 reg=3 (null) Ljava/lang/Object;
+
+    #8              : (in Lfx/java/synchronize/Synchronize;)
+      name          : 'onExpression'
+      type          : '(Lfx/java/synchronize/Synchronize;)V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 0
+      insns size    : 19 16-bit code units
+0005c0:                                        |[0005c0] fx.java.synchronize.Synchronize.onExpression:(Lfx/java/synchronize/Synchronize;)V
+0005d0: 3902 0500                              |0000: if-nez v2, 0005 // +0005
+0005d4: 5412 0100                              |0002: iget-object v2, v1, Lfx/java/synchronize/Synchronize;.lock:Ljava/lang/Object; // field@0001
+0005d8: 2803                                   |0004: goto 0007 // +0003
+0005da: 5422 0100                              |0005: iget-object v2, v2, Lfx/java/synchronize/Synchronize;.lock:Ljava/lang/Object; // field@0001
+0005de: 1d02                                   |0007: monitor-enter v2
+0005e0: 5210 0000                              |0008: iget v0, v1, Lfx/java/synchronize/Synchronize;.count:I // field@0000
+0005e4: d800 0001                              |000a: add-int/lit8 v0, v0, #int 1 // #01
+0005e8: 5910 0000                              |000c: iput v0, v1, Lfx/java/synchronize/Synchronize;.count:I // field@0000
+0005ec: 1e02                                   |000e: monitor-exit v2
+0005ee: 0e00                                   |000f: return-void
+0005f0: 0d01                                   |0010: move-exception v1
+0005f2: 1e02                                   |0011: monitor-exit v2
+0005f4: 2701                                   |0012: throw v1
+      catches       : 1
+        0x0008 - 0x0012
+          <any> -> 0x0010
+      positions     :
+        0x0002 line=106
+        0x0008 line=107
+        0x000e line=108
+      locals        :
+        0x0000 - 0x0013 reg=1 this Lfx/java/synchronize/Synchronize;
+        0x0000 - 0x0013 reg=2 (null) Lfx/java/synchronize/Synchronize;
+
+    #9              : (in Lfx/java/synchronize/Synchronize;)
+      name          : 'returnInside'
+      type          : '(I)I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 0
+      insns size    : 14 16-bit code units
+00037c:                                        |[00037c] fx.java.synchronize.Synchronize.returnInside:(I)I
+00038c: 5410 0100                              |0000: iget-object v0, v1, Lfx/java/synchronize/Synchronize;.lock:Ljava/lang/Object; // field@0001
+000390: 1d00                                   |0002: monitor-enter v0
+000392: 3d02 0400                              |0003: if-lez v2, 0007 // +0004
+000396: 1e00                                   |0005: monitor-exit v0
+000398: 0f02                                   |0006: return v2
+00039a: 5912 0000                              |0007: iput v2, v1, Lfx/java/synchronize/Synchronize;.count:I // field@0000
+00039e: 1e00                                   |0009: monitor-exit v0
+0003a0: 0f02                                   |000a: return v2
+0003a2: 0d01                                   |000b: move-exception v1
+0003a4: 1e00                                   |000c: monitor-exit v0
+0003a6: 2701                                   |000d: throw v1
+      catches       : 1
+        0x0005 - 0x000d
+          <any> -> 0x000b
+      positions     :
+        0x0000 line=56
+        0x0005 line=58
+        0x0007 line=60
+        0x0009 line=61
+      locals        :
+        0x0000 - 0x000e reg=1 this Lfx/java/synchronize/Synchronize;
+        0x0000 - 0x000e reg=2 (null) I
+
+    #10              : (in Lfx/java/synchronize/Synchronize;)
+      name          : 'tryAroundBlock'
+      type          : '(Ljava/lang/Runnable;)V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 1
+      insns size    : 25 16-bit code units
+000604:                                        |[000604] fx.java.synchronize.Synchronize.tryAroundBlock:(Ljava/lang/Runnable;)V
+000614: 5410 0100                              |0000: iget-object v0, v1, Lfx/java/synchronize/Synchronize;.lock:Ljava/lang/Object; // field@0001
+000618: 1d00                                   |0002: monitor-enter v0
+00061a: 7210 1400 0200                         |0003: invoke-interface {v2}, Ljava/lang/Runnable;.run:()V // method@0014
+000620: 1e00                                   |0006: monitor-exit v0
+000622: 5212 0000                              |0007: iget v2, v1, Lfx/java/synchronize/Synchronize;.count:I // field@0000
+000626: d802 0201                              |0009: add-int/lit8 v2, v2, #int 1 // #01
+00062a: 5912 0000                              |000b: iput v2, v1, Lfx/java/synchronize/Synchronize;.count:I // field@0000
+00062e: 0e00                                   |000d: return-void
+000630: 0d02                                   |000e: move-exception v2
+000632: 1e00                                   |000f: monitor-exit v0
+000634: 2702                                   |0010: throw v2
+000636: 0d02                                   |0011: move-exception v2
+000638: 5210 0000                              |0012: iget v0, v1, Lfx/java/synchronize/Synchronize;.count:I // field@0000
+00063c: d800 0001                              |0014: add-int/lit8 v0, v0, #int 1 // #01
+000640: 5910 0000                              |0016: iput v0, v1, Lfx/java/synchronize/Synchronize;.count:I // field@0000
+000644: 2702                                   |0018: throw v2
+      catches       : 4
+        0x0000 - 0x0003
+          <any> -> 0x0011
+        0x0003 - 0x0007
+          <any> -> 0x000e
+        0x000f - 0x0010
+          <any> -> 0x000e
+        0x0010 - 0x0011
+          <any> -> 0x0011
+      positions     :
+        0x0000 line=86
+        0x0003 line=87
+        0x0006 line=88
+        0x0007 line=90
+        0x000f line=88
+        0x0012 line=90
+        0x0018 line=91
+      locals        :
+        0x0000 - 0x0019 reg=1 this Lfx/java/synchronize/Synchronize;
+        0x0000 - 0x0019 reg=2 (null) Ljava/lang/Runnable;
+
+    #11              : (in Lfx/java/synchronize/Synchronize;)
+      name          : 'waitNotify'
+      type          : '()V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 1
+      insns size    : 21 16-bit code units
+000670:                                        |[000670] fx.java.synchronize.Synchronize.waitNotify:()V
+000680: 5430 0100                              |0000: iget-object v0, v3, Lfx/java/synchronize/Synchronize;.lock:Ljava/lang/Object; // field@0001
+000684: 1d00                                   |0002: monitor-enter v0
+000686: 5231 0000                              |0003: iget v1, v3, Lfx/java/synchronize/Synchronize;.count:I // field@0000
+00068a: 5432 0100                              |0005: iget-object v2, v3, Lfx/java/synchronize/Synchronize;.lock:Ljava/lang/Object; // field@0001
+00068e: 3901 0600                              |0007: if-nez v1, 000d // +0006
+000692: 6e10 1300 0200                         |0009: invoke-virtual {v2}, Ljava/lang/Object;.wait:()V // method@0013
+000698: 28f7                                   |000c: goto 0003 // -0009
+00069a: 6e10 1200 0200                         |000d: invoke-virtual {v2}, Ljava/lang/Object;.notifyAll:()V // method@0012
+0006a0: 1e00                                   |0010: monitor-exit v0
+0006a2: 0e00                                   |0011: return-void
+0006a4: 0d03                                   |0012: move-exception v3
+0006a6: 1e00                                   |0013: monitor-exit v0
+0006a8: 2703                                   |0014: throw v3
+      catches       : 2
+        0x0003 - 0x0005
+          <any> -> 0x0012
+        0x0009 - 0x0014
+          <any> -> 0x0012
+      positions     :
+        0x0000 line=113
+        0x0003 line=114
+        0x0005 line=117
+        0x0009 line=115
+        0x000d line=117
+        0x0010 line=118
+      locals        :
+        0x0000 - 0x0015 reg=3 this Lfx/java/synchronize/Synchronize;
+
+  source_file_idx   : 14 (Synchronize.java)
+

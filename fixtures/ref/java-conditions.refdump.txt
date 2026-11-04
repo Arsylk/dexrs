@@ -1,0 +1,341 @@
+dex java-conditions.dex
+class 0 Lfx/java/conditions/Conditions;
+method 0 Lfx/java/conditions/Conditions;-><init>()V 2628 1 1 1 4 0
+0 70 3 1 0 38
+3 0e 1
+method 1 Lfx/java/conditions/Conditions;->and(II)Z 1224 3 2 0 8 0
+0 3d 2 1 6
+2 3d 2 2 4
+4 12 1 0 1
+5 28 1 2
+6 12 1 0 0
+7 0f 1 0
+method 3 Lfx/java/conditions/Conditions;->bucket(I)Ljava/lang/String; 2488 2 1 0 24 0
+0 13 2 0 10
+2 35 2 1 0 5
+4 1a 2 0 91
+6 11 1 0
+7 13 2 0 100
+9 35 2 1 0 5
+11 1a 2 0 75
+13 11 1 0
+14 13 2 0 1000
+16 35 2 1 0 5
+18 1a 2 0 71
+20 11 1 0
+21 1a 2 0 55
+23 11 1 0
+method 4 Lfx/java/conditions/Conditions;->compareCompares(III)Z 1256 7 3 0 17 0
+0 12 1 0 1
+1 12 1 1 0
+2 35 2 4 5 4
+4 01 1 2 0
+5 28 1 2
+6 01 1 2 1
+7 35 2 5 6 4
+9 01 1 3 0
+10 28 1 2
+11 01 1 3 1
+12 33 2 2 3 3
+14 28 1 2
+15 01 1 0 1
+16 0f 1 0
+method 5 Lfx/java/conditions/Conditions;->compareDouble(DD)I 1544 5 4 0 14 0
+0 30 2 0 1 3
+2 3c 2 0 4
+4 12 1 0 -1
+5 0f 1 0
+6 2f 2 0 1 3
+8 3a 2 0 4
+10 12 1 0 1
+11 0f 1 0
+12 12 1 0 2
+13 0f 1 0
+method 6 Lfx/java/conditions/Conditions;->compareFloat(FF)I 1588 3 2 0 20 0
+0 2e 2 0 1 2
+2 3b 2 0 4
+4 12 1 0 -1
+5 0f 1 0
+6 2d 2 0 1 2
+8 3d 2 0 4
+10 12 1 0 1
+11 0f 1 0
+12 2d 2 0 1 2
+14 39 2 0 4
+16 12 1 0 0
+17 0f 1 0
+18 12 1 0 2
+19 0f 1 0
+method 7 Lfx/java/conditions/Conditions;->compareLong(JJ)I 1644 5 4 0 14 0
+0 31 2 0 1 3
+2 3b 2 0 4
+4 12 1 0 -1
+5 0f 1 0
+6 31 2 0 1 3
+8 3d 2 0 4
+10 12 1 0 1
+11 0f 1 0
+12 12 1 0 0
+13 0f 1 0
+method 8 Lfx/java/conditions/Conditions;->eager(ZZZ)Z 1308 5 3 0 6 0
+0 95 2 0 2 3
+2 97 2 1 3 4
+4 b6 1 0 1
+5 0f 1 0
+method 9 Lfx/java/conditions/Conditions;->guarded(Ljava/lang/String;I)I 1688 3 2 1 23 0
+0 38 2 1 10
+2 6e 3 1 1 40
+5 0a 1 0
+6 37 2 0 2 4
+8 12 1 0 1
+9 0f 1 0
+10 38 2 1 11
+12 6e 3 1 1 39
+15 0a 1 0
+16 38 2 0 3
+18 28 1 3
+19 12 1 0 3
+20 0f 1 0
+21 12 1 0 2
+22 0f 1 0
+method 10 Lfx/java/conditions/Conditions;->ifEq(II)I 1752 3 2 0 6 0
+0 33 2 1 2 4
+2 12 1 0 1
+3 0f 1 0
+4 12 1 0 0
+5 0f 1 0
+method 11 Lfx/java/conditions/Conditions;->ifEqz(I)I 1780 2 1 0 6 0
+0 39 2 1 4
+2 12 1 0 1
+3 0f 1 0
+4 12 1 0 0
+5 0f 1 0
+method 12 Lfx/java/conditions/Conditions;->ifGe(II)I 1808 3 2 0 6 0
+0 34 2 1 2 4
+2 12 1 0 1
+3 0f 1 0
+4 12 1 0 0
+5 0f 1 0
+method 13 Lfx/java/conditions/Conditions;->ifGez(I)I 1836 2 1 0 6 0
+0 3a 2 1 4
+2 12 1 0 1
+3 0f 1 0
+4 12 1 0 0
+5 0f 1 0
+method 14 Lfx/java/conditions/Conditions;->ifGt(II)I 1864 3 2 0 6 0
+0 37 2 1 2 4
+2 12 1 0 1
+3 0f 1 0
+4 12 1 0 0
+5 0f 1 0
+method 15 Lfx/java/conditions/Conditions;->ifGtz(I)I 1892 2 1 0 6 0
+0 3d 2 1 4
+2 12 1 0 1
+3 0f 1 0
+4 12 1 0 0
+5 0f 1 0
+method 16 Lfx/java/conditions/Conditions;->ifLe(II)I 1920 3 2 0 6 0
+0 36 2 1 2 4
+2 12 1 0 1
+3 0f 1 0
+4 12 1 0 0
+5 0f 1 0
+method 17 Lfx/java/conditions/Conditions;->ifLez(I)I 1948 2 1 0 6 0
+0 3c 2 1 4
+2 12 1 0 1
+3 0f 1 0
+4 12 1 0 0
+5 0f 1 0
+method 18 Lfx/java/conditions/Conditions;->ifLt(II)I 1976 3 2 0 6 0
+0 35 2 1 2 4
+2 12 1 0 1
+3 0f 1 0
+4 12 1 0 0
+5 0f 1 0
+method 19 Lfx/java/conditions/Conditions;->ifLtz(I)I 2004 2 1 0 6 0
+0 3b 2 1 4
+2 12 1 0 1
+3 0f 1 0
+4 12 1 0 0
+5 0f 1 0
+method 20 Lfx/java/conditions/Conditions;->ifNe(II)I 2032 3 2 0 6 0
+0 32 2 1 2 4
+2 12 1 0 1
+3 0f 1 0
+4 12 1 0 0
+5 0f 1 0
+method 21 Lfx/java/conditions/Conditions;->ifNez(I)I 2060 2 1 0 6 0
+0 38 2 1 4
+2 12 1 0 1
+3 0f 1 0
+4 12 1 0 0
+5 0f 1 0
+method 22 Lfx/java/conditions/Conditions;->isNull(Ljava/lang/Object;)Z 1336 2 1 0 6 0
+0 39 2 1 4
+2 12 1 0 1
+3 28 1 2
+4 12 1 0 0
+5 0f 1 0
+method 23 Lfx/java/conditions/Conditions;->max(II)I 2088 3 2 0 6 0
+0 37 2 1 2 4
+2 01 1 0 1
+3 28 1 2
+4 01 1 0 2
+5 0f 1 0
+method 24 Lfx/java/conditions/Conditions;->mixed(ZZZ)I 2116 4 3 0 25 0
+0 38 2 1 4
+2 39 2 2 6
+4 39 2 1 6
+6 38 2 3 4
+8 12 1 0 1
+9 0f 1 0
+10 39 2 1 13
+12 38 2 2 4
+14 38 2 3 9
+16 39 2 2 5
+18 38 2 3 3
+20 28 1 3
+21 12 1 0 0
+22 0f 1 0
+23 12 1 0 2
+24 0f 1 0
+method 25 Lfx/java/conditions/Conditions;->narrow(CB)Z 1364 3 2 0 10 0
+0 37 2 1 2 8
+2 13 2 0 120
+4 32 2 1 0 4
+6 12 1 0 1
+7 28 1 2
+8 12 1 0 0
+9 0f 1 0
+method 26 Lfx/java/conditions/Conditions;->nested(III)I 2184 4 3 0 22 0
+0 3d 2 1 12
+2 3d 2 2 8
+4 3d 2 3 4
+6 12 1 0 7
+7 0f 1 0
+8 12 1 0 6
+9 0f 1 0
+10 12 1 0 4
+11 0f 1 0
+12 3d 2 2 4
+14 12 1 0 2
+15 0f 1 0
+16 3d 2 3 4
+18 12 1 0 1
+19 0f 1 0
+20 12 1 0 0
+21 0f 1 0
+method 27 Lfx/java/conditions/Conditions;->notNull(Ljava/lang/Object;)Z 1400 2 1 0 6 0
+0 38 2 1 4
+2 12 1 0 1
+3 28 1 2
+4 12 1 0 0
+5 0f 1 0
+method 28 Lfx/java/conditions/Conditions;->or(II)Z 1428 3 2 0 9 0
+0 3c 2 1 7
+2 3d 2 2 3
+4 28 1 3
+5 12 1 0 0
+6 28 1 2
+7 12 1 0 1
+8 0f 1 0
+method 29 Lfx/java/conditions/Conditions;->pick(ZLjava/lang/String;Ljava/lang/String;)Ljava/lang/String; 2552 4 3 0 6 0
+0 38 2 1 4
+2 07 1 0 2
+3 28 1 2
+4 07 1 0 3
+5 11 1 0
+method 30 Lfx/java/conditions/Conditions;->same(Ljava/lang/Object;Ljava/lang/Object;)Z 1464 3 2 0 6 0
+0 33 2 1 2 4
+2 12 1 0 1
+3 28 1 2
+4 12 1 0 0
+5 0f 1 0
+method 31 Lfx/java/conditions/Conditions;->sideEffects([IZZ)I 2244 7 3 0 27 0
+0 12 1 0 0
+1 12 1 1 1
+2 38 2 5 11
+4 44 2 2 4 0
+6 d8 2 3 2 1
+8 4b 2 3 4 0
+10 3d 2 2 3
+12 0f 1 1
+13 39 2 6 12
+15 44 2 2 4 1
+17 d8 2 3 2 -1
+19 4b 2 3 4 1
+21 3b 2 2 3
+23 28 1 2
+24 0f 1 0
+25 12 1 0 2
+26 0f 1 0
+method 32 Lfx/java/conditions/Conditions;->sign(I)I 2316 2 1 0 10 0
+0 3b 2 1 4
+2 12 1 0 -1
+3 28 1 6
+4 39 2 1 4
+6 12 1 0 0
+7 28 1 2
+8 12 1 0 1
+9 0f 1 0
+method 33 Lfx/java/conditions/Conditions;->ternaryWide(ZJJ)J 2580 9 5 4 15 0
+0 38 2 4 4
+2 04 1 0 5
+3 28 1 2
+4 04 1 0 7
+5 38 2 4 4
+7 04 1 2 7
+8 28 1 2
+9 04 1 2 5
+10 71 3 4 0 1 2 3 37
+13 0b 1 0
+14 10 1 0
+method 34 Lfx/java/conditions/Conditions;->typeTest(Ljava/lang/Object;)I 2352 2 1 1 26 0
+0 20 2 0 1 11
+2 38 2 0 10
+4 07 1 0 1
+5 1f 2 0 11
+7 6e 3 1 0 40
+10 0a 1 0
+11 0f 1 0
+12 20 2 0 1 8
+14 38 2 0 10
+16 07 1 0 1
+17 1f 2 0 8
+19 6e 3 1 0 36
+22 0a 1 0
+23 0f 1 0
+24 12 1 0 -1
+25 0f 1 0
+method 35 Lfx/java/conditions/Conditions;->viaLocal(II)I 2420 5 2 0 26 0
+0 12 1 0 0
+1 12 1 1 1
+2 35 2 3 4 4
+4 01 1 2 1
+5 28 1 2
+6 01 1 2 0
+7 33 2 3 4 3
+9 01 1 0 1
+10 12 1 1 0
+11 38 2 2 4
+13 d8 2 1 1 1
+15 38 2 0 4
+17 d8 2 1 1 2
+19 39 2 2 6
+21 39 2 0 4
+23 d8 2 1 1 4
+25 0f 1 1
+method 2 Lfx/java/conditions/Conditions;->booleans(Z)I 1492 3 2 0 18 0
+0 38 2 2 4
+2 12 1 0 1
+3 0f 1 0
+4 55 2 0 1 0
+6 39 2 0 4
+8 12 1 0 2
+9 0f 1 0
+10 63 2 0 1
+12 38 2 0 4
+14 12 1 0 3
+15 0f 1 0
+16 12 1 0 0
+17 0f 1 0

@@ -1,0 +1,305 @@
+dex java-generics.dex
+class 0 Lcom/android/tools/r8/annotations/LambdaMethod;
+class 1 Lfx/java/generics/Generics$0;
+method 3 Lfx/java/generics/Generics$0;-><init>()V 2472 1 1 1 4 0
+0 70 3 1 0 35
+3 0e 1
+method 4 Lfx/java/generics/Generics$0;->apply(Ljava/lang/Object;)Ljava/lang/Object; 2432 2 2 1 11 0
+0 1f 2 1 23
+2 6e 3 1 1 36
+5 0a 1 1
+6 71 3 1 1 33
+9 0c 1 1
+10 11 1 1
+class 2 Lfx/java/generics/Generics$Box$Ref;
+method 5 Lfx/java/generics/Generics$Box$Ref;-><init>(Lfx/java/generics/Generics$Box;)V 2528 2 2 1 6 0
+0 5b 2 1 0 0
+2 70 3 1 0 35
+5 0e 1
+method 6 Lfx/java/generics/Generics$Box$Ref;->deref()Ljava/lang/Object; 2496 2 1 1 7 0
+0 54 2 0 1 0
+2 71 3 1 0 7
+5 0c 1 0
+6 11 1 0
+class 3 Lfx/java/generics/Generics$Box;
+method 7 Lfx/java/generics/Generics$Box;->-$$Nest$fgetvalue(Lfx/java/generics/Generics$Box;)Ljava/lang/Object; 2596 1 1 0 3 0
+0 54 2 0 0 1
+2 11 1 0
+method 8 Lfx/java/generics/Generics$Box;-><init>(Ljava/lang/Object;)V 2644 2 2 1 6 0
+0 70 3 1 0 35
+3 5b 2 1 0 1
+5 0e 1
+method 9 Lfx/java/generics/Generics$Box;->get()Ljava/lang/Object; 2620 2 1 0 3 0
+0 54 2 0 1 1
+2 11 1 0
+method 10 Lfx/java/generics/Generics$Box;->map(Ljava/util/function/Function;)Lfx/java/generics/Generics$Box; 2556 4 2 2 12 0
+0 22 2 0 11
+2 54 2 1 2 1
+4 72 3 2 3 1 57
+7 0c 1 1
+8 70 3 2 0 1 8
+11 11 1 0
+method 11 Lfx/java/generics/Generics$Box;->set(Ljava/lang/Object;)V 2672 2 2 0 3 0
+0 5b 2 1 0 1
+2 0e 1
+class 4 Lfx/java/generics/Generics$Node;
+method 13 Lfx/java/generics/Generics$Node;-><init>()V 2720 1 1 1 4 0
+0 70 3 1 0 35
+3 0e 1
+class 5 Lfx/java/generics/Generics$Leaf;
+method 12 Lfx/java/generics/Generics$Leaf;-><init>()V 2696 1 1 1 4 0
+0 70 3 1 0 13
+3 0e 1
+class 6 Lfx/java/generics/Generics$Pair;
+method 14 Lfx/java/generics/Generics$Pair;-><init>(Ljava/lang/Comparable;Ljava/lang/Object;)V 2828 3 3 2 6 0
+0 70 3 2 0 1 8
+3 5b 2 2 0 5
+5 0e 1
+method 15 Lfx/java/generics/Generics$Pair;->compareTo(Lfx/java/generics/Generics$Pair;)I 2744 4 2 2 17 0
+0 6e 3 1 2 17
+3 0c 1 0
+4 1f 2 0 17
+6 6e 3 1 3 17
+9 0c 1 1
+10 1f 2 1 17
+12 72 3 2 0 1 32
+15 0a 1 0
+16 0f 1 0
+method 16 Lfx/java/generics/Generics$Pair;->compareTo(Ljava/lang/Object;)I 2796 2 2 2 7 0
+0 1f 2 1 14
+2 6e 3 2 0 1 15
+5 0a 1 1
+6 0f 1 1
+class 7 Lfx/java/generics/Generics$Visitor;
+method 19 Lfx/java/generics/Generics$Visitor;->visitAll(Ljava/util/List;)Ljava/util/List; 2856 6 2 2 28 0
+0 22 2 0 30
+2 70 3 1 0 44
+5 72 3 1 5 51
+8 0c 1 1
+9 72 3 1 1 46
+12 0a 1 2
+13 38 2 2 14
+15 72 3 1 1 47
+18 0c 1 2
+19 72 3 2 4 2 18
+22 0c 1 3
+23 72 3 2 0 3 48
+26 28 1 -17
+27 11 1 0
+class 8 Lfx/java/generics/Generics;
+method 20 Lfx/java/generics/Generics;-><init>()V 3804 2 1 1 18 0
+0 70 3 1 1 35
+3 22 2 0 30
+5 70 3 1 0 44
+8 5b 2 0 1 8
+10 22 2 0 31
+12 70 3 1 0 45
+15 5b 2 0 1 10
+17 0e 1
+method 21 Lfx/java/generics/Generics;->clamp(Ljava/lang/Number;Ljava/lang/Number;Ljava/lang/Number;)Ljava/lang/Number; 3140 4 3 2 21 0
+0 07 1 0 1
+1 1f 2 0 17
+3 72 3 2 0 2 32
+6 0a 1 0
+7 3b 2 0 3
+9 11 1 2
+10 07 1 0 1
+11 1f 2 0 17
+13 72 3 2 0 3 32
+16 0a 1 0
+17 3d 2 0 3
+19 11 1 3
+20 11 1 1
+method 22 Lfx/java/generics/Generics;->fill(Ljava/util/List;I)V 3856 4 2 2 14 0
+0 12 1 0 0
+1 35 2 0 3 12
+3 71 3 1 0 33
+6 0c 1 1
+7 72 3 2 2 1 48
+10 d8 2 0 0 1
+12 28 1 -11
+13 0e 1
+method 23 Lfx/java/generics/Generics;->index(Ljava/util/List;)Ljava/util/Map; 3712 5 1 3 37 0
+0 22 2 0 31
+2 70 3 1 0 45
+5 72 3 1 4 51
+8 0c 1 1
+9 72 3 1 1 46
+12 0a 1 2
+13 38 2 2 23
+15 72 3 1 1 47
+18 0c 1 2
+19 1f 2 2 33
+21 72 3 1 2 50
+24 0a 1 3
+25 39 2 3 10
+27 12 1 3 0
+28 72 3 2 2 3 49
+31 0c 1 3
+32 72 3 3 0 3 2 54
+35 28 1 -26
+36 11 1 0
+method 24 Lfx/java/generics/Generics;->listOf([Ljava/lang/Object;)Ljava/util/List; 3660 5 1 2 18 0
+0 22 2 0 30
+2 70 3 1 0 44
+5 21 1 1 4
+6 12 1 2 0
+7 35 2 2 1 10
+9 46 2 3 4 2
+11 72 3 2 0 3 48
+14 d8 2 2 2 1
+16 28 1 -9
+17 11 1 0
+method 25 Lfx/java/generics/Generics;->max(Ljava/util/List;)Ljava/lang/Comparable; 3060 5 1 2 32 0
+0 12 1 0 0
+1 72 3 2 4 0 49
+4 0c 1 0
+5 1f 2 0 17
+7 72 3 1 4 51
+10 0c 1 1
+11 72 3 1 1 46
+14 0a 1 2
+15 38 2 2 16
+17 72 3 1 1 47
+20 0c 1 2
+21 1f 2 2 17
+23 72 3 2 2 0 32
+26 0a 1 3
+27 3d 2 3 3
+29 07 1 0 2
+30 28 1 -19
+31 11 1 0
+method 26 Lfx/java/generics/Generics;->rawSize(Ljava/util/List;)I 2996 2 1 2 10 0
+0 1a 2 0 213
+2 72 3 2 1 0 48
+5 72 3 1 1 52
+8 0a 1 0
+9 0f 1 0
+method 27 Lfx/java/generics/Generics;->size(Ljava/util/List;)I 3032 2 1 1 5 0
+0 72 3 1 1 52
+3 0a 1 0
+4 0f 1 0
+method 28 Lfx/java/generics/Generics;->sum(Ljava/util/List;)D 2928 7 1 1 25 0
+0 16 2 0 0
+2 72 3 1 6 51
+5 0c 1 2
+6 72 3 1 2 46
+9 0a 1 3
+10 38 2 3 14
+12 72 3 1 2 47
+15 0c 1 3
+16 1f 2 3 20
+18 6e 3 1 3 34
+21 0b 1 4
+22 cb 1 0 4
+23 28 1 -17
+24 10 1 0
+method 29 Lfx/java/generics/Generics;->throwIt(Ljava/lang/Exception;)V 3900 1 1 0 1 0
+0 27 1 0
+method 30 Lfx/java/generics/Generics;->toArray(Ljava/util/List;[Ljava/lang/Object;)[Ljava/lang/Object; 3200 3 2 2 5 0
+0 72 3 2 1 2 53
+3 0c 1 0
+4 11 1 0
+method 31 Lfx/java/generics/Generics;->useAll()Ljava/lang/String; 3228 19 0 3 207 0
+0 22 2 0 11
+2 1a 2 1 213
+4 70 3 2 0 1 8
+7 22 2 1 9
+9 70 3 1 1 3
+12 6e 3 2 0 1 10
+15 0c 1 1
+16 22 2 2 10
+18 71 3 1 0 56
+21 70 3 2 2 0 5
+24 22 2 3 14
+26 12 1 4 1
+27 71 3 1 4 33
+30 0c 1 5
+31 1a 2 6 143
+33 70 3 3 3 6 5 14
+36 22 2 6 12
+38 70 3 1 6 12
+41 5b 2 6 6 2
+43 12 1 7 3
+44 71 3 1 7 33
+47 0c 1 7
+48 12 1 8 2
+49 71 3 1 8 33
+52 0c 1 9
+53 24 3 3 7 5 9 40
+56 0c 1 9
+57 71 3 1 9 24
+60 0c 1 9
+61 71 3 1 9 25
+64 0c 1 10
+65 1f 2 10 19
+67 22 2 11 30
+69 70 3 1 11 44
+72 71 3 2 11 8 22
+75 6e 3 1 2 6
+78 0c 1 8
+79 1f 2 8 23
+81 6e 3 1 1 9
+84 0c 1 12
+85 71 3 1 12 37
+88 0c 1 12
+89 6e 3 2 3 3 15
+92 0a 1 13
+93 71 3 1 11 28
+96 0b 1 14
+97 71 3 1 9 27
+100 0a 1 4
+101 13 2 17 5
+103 08 2 18 0
+105 77 3 1 17 33
+108 0c 1 0
+109 71 3 3 0 5 7 21
+112 0c 1 0
+113 71 3 1 0 37
+116 0c 1 0
+117 12 1 5 1
+118 23 2 5 5 42
+120 12 1 7 0
+121 4d 2 9 5 7
+123 71 3 1 5 24
+126 0c 1 5
+127 71 3 1 5 23
+130 0c 1 5
+131 72 3 1 5 55
+134 0a 1 5
+135 23 2 7 7 40
+137 71 3 2 9 7 30
+140 0c 1 7
+141 1f 2 7 40
+143 21 1 7 7
+144 22 2 16 30
+146 76 3 1 16 44
+149 08 2 17 1
+151 77 3 1 16 26
+154 0a 1 1
+155 08 2 16 2
+157 22 2 2 24
+159 70 3 1 2 38
+162 6e 3 2 2 8 42
+165 0c 1 2
+166 6e 3 2 2 12 42
+169 0c 1 2
+170 6e 3 2 2 13 40
+173 0c 1 2
+174 6e 3 3 2 14 15 39
+177 0c 1 2
+178 6e 3 2 2 10 41
+181 0c 1 2
+182 6e 3 2 2 4 40
+185 0c 1 2
+186 6e 3 2 2 0 42
+189 0c 1 0
+190 6e 3 2 0 5 40
+193 0c 1 0
+194 6e 3 2 0 7 40
+197 0c 1 0
+198 6e 3 2 0 1 40
+201 0c 1 0
+202 6e 3 1 0 43
+205 0c 1 0
+206 11 1 0

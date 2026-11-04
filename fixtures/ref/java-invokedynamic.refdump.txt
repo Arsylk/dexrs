@@ -1,0 +1,284 @@
+dex java-invokedynamic.dex
+class 0 Lfx/java/invokedynamic/InvokeDynamic$Mapper;
+class 1 Lfx/java/invokedynamic/InvokeDynamic;
+method 1 Lfx/java/invokedynamic/InvokeDynamic;->$deserializeLambda$(Ljava/lang/invoke/SerializedLambda;)Ljava/lang/Object; 2692 3 1 2 120 0
+0 6e 3 1 2 50
+3 0c 1 0
+4 6e 3 1 0 34
+7 0a 1 1
+8 2b 3 1 100
+11 28 1 11
+12 1a 2 1 121
+14 6e 3 2 0 1 33
+17 0a 1 0
+18 38 2 0 -7
+20 12 1 0 0
+21 28 1 2
+22 12 1 0 -1
+23 2b 3 0 91
+26 28 1 73
+27 6e 3 1 2 49
+30 0a 1 0
+31 12 1 1 6
+32 33 2 0 1 -6
+34 6e 3 1 2 45
+37 0c 1 0
+38 1a 2 1 111
+40 6e 3 2 0 1 31
+43 0a 1 0
+44 38 2 0 -18
+46 6e 3 1 2 46
+49 0c 1 0
+50 1a 2 1 89
+52 6e 3 2 0 1 31
+55 0a 1 0
+56 38 2 0 -30
+58 6e 3 1 2 47
+61 0c 1 0
+62 1a 2 1 3
+64 6e 3 2 0 1 31
+67 0a 1 0
+68 38 2 0 -42
+70 6e 3 1 2 48
+73 0c 1 0
+74 1a 2 1 96
+76 6e 3 2 0 1 31
+79 0a 1 0
+80 38 2 0 -54
+82 6e 3 1 2 51
+85 0c 1 0
+86 1a 2 1 4
+88 6e 3 2 0 1 31
+91 0a 1 0
+92 38 2 0 -66
+94 fc 3 0 0
+97 0c 1 0
+98 11 1 0
+99 22 2 0 12
+101 1a 2 1 21
+103 70 3 2 0 1 26
+106 27 1 0
+107 00 1
+108 0100 6 1 1689058298 4
+114 0100 6 1 0 4
+method 2 Lfx/java/invokedynamic/InvokeDynamic;-><init>()V 3372 2 1 1 7 0
+0 70 3 1 1 30
+3 12 1 0 3
+4 59 2 0 1 0
+6 0e 1
+method 3 Lfx/java/invokedynamic/InvokeDynamic;->arrayConstructor()Ljava/util/function/Function; 3080 1 0 0 5 0
+0 fc 3 0 1
+3 0c 1 0
+4 11 1 0
+method 4 Lfx/java/invokedynamic/InvokeDynamic;->block()Ljava/util/function/IntUnaryOperator; 3192 1 0 0 5 0
+0 fc 3 0 2
+3 0c 1 0
+4 11 1 0
+method 6 Lfx/java/invokedynamic/InvokeDynamic;->capturing(I)Ljava/util/function/IntUnaryOperator; 3220 2 1 1 5 0
+0 fc 3 1 1 4
+3 0c 1 0
+4 11 1 0
+method 7 Lfx/java/invokedynamic/InvokeDynamic;->compose(Ljava/util/function/IntUnaryOperator;Ljava/util/function/IntUnaryOperator;)Ljava/util/function/IntUnaryOperator; 3248 3 2 2 5 0
+0 fc 3 2 2 1 5
+3 0c 1 0
+4 11 1 0
+method 8 Lfx/java/invokedynamic/InvokeDynamic;->constructor()Ljava/util/function/Supplier; 3276 1 0 0 5 0
+0 fc 3 0 6
+3 0c 1 0
+4 11 1 0
+method 9 Lfx/java/invokedynamic/InvokeDynamic;->generic()Lfx/java/invokedynamic/InvokeDynamic$Mapper; 2044 1 0 0 5 0
+0 fc 3 0 7
+3 0c 1 0
+4 11 1 0
+method 11 Lfx/java/invokedynamic/InvokeDynamic;->lambda$arrayConstructor$0(Ljava/lang/Integer;)[J 3340 2 1 1 7 0
+0 6e 3 1 1 27
+3 0a 1 0
+4 23 2 0 0 32
+6 11 1 0
+method 12 Lfx/java/invokedynamic/InvokeDynamic;->lambda$block$0(I)I 2096 3 1 0 8 0
+0 92 2 0 2 2
+2 13 2 1 100
+4 37 2 0 1 3
+6 0f 1 1
+7 0f 1 0
+method 13 Lfx/java/invokedynamic/InvokeDynamic;->lambda$capturing$0(II)I 2128 3 2 0 3 0
+0 90 2 0 2 1
+2 0f 1 0
+method 14 Lfx/java/invokedynamic/InvokeDynamic;->lambda$compose$0(Ljava/util/function/IntUnaryOperator;Ljava/util/function/IntUnaryOperator;I)I 2152 4 3 2 9 0
+0 72 3 2 2 3 57
+3 0a 1 0
+4 72 3 2 1 0 57
+7 0a 1 0
+8 0f 1 0
+method 15 Lfx/java/invokedynamic/InvokeDynamic;->lambda$generic$0(Ljava/lang/String;)Ljava/lang/Integer; 2640 3 1 2 17 0
+0 6e 3 1 2 35
+3 0a 1 0
+4 12 1 1 0
+5 38 2 0 3
+7 28 1 5
+8 6e 3 2 2 1 32
+11 0a 1 1
+12 71 3 1 1 29
+15 0c 1 0
+16 11 1 0
+method 16 Lfx/java/invokedynamic/InvokeDynamic;->lambda$multiCapture$0(Ljava/lang/String;IJD)Ljava/lang/String; 2948 7 6 3 26 0
+0 22 2 0 16
+2 70 3 1 0 37
+5 6e 3 2 0 1 41
+8 0c 1 0
+9 6e 3 2 0 2 39
+12 0c 1 0
+13 6e 3 3 0 3 4 40
+16 0c 1 0
+17 6e 3 3 0 5 6 38
+20 0c 1 0
+21 6e 3 1 0 42
+24 0c 1 0
+25 11 1 0
+method 17 Lfx/java/invokedynamic/InvokeDynamic;->lambda$nonCapturing$0(II)I 2188 4 2 1 8 0
+0 92 2 0 2 3
+2 71 3 1 2 23
+5 0a 1 1
+6 b0 1 0 1
+7 0f 1 0
+method 18 Lfx/java/invokedynamic/InvokeDynamic;->lambda$serializable$bd0e88d2$1(Ljava/lang/String;Ljava/lang/String;)I 2220 4 2 1 10 0
+0 6e 3 1 2 36
+3 0a 1 0
+4 6e 3 1 3 36
+7 0a 1 1
+8 b1 1 0 1
+9 0f 1 0
+method 19 Lfx/java/invokedynamic/InvokeDynamic;->multiCapture(IJDLjava/lang/String;)Ljava/util/function/Supplier; 3304 9 6 6 10 0
+0 04 1 1 4
+1 01 1 4 3
+2 07 1 3 8
+3 04 1 7 6
+4 04 1 5 1
+5 fd 3 6 3 8
+8 0c 1 0
+9 11 1 0
+method 20 Lfx/java/invokedynamic/InvokeDynamic;->nonCapturing()Ljava/util/function/IntBinaryOperator; 3136 1 0 0 5 0
+0 fc 3 0 9
+3 0c 1 0
+4 11 1 0
+method 21 Lfx/java/invokedynamic/InvokeDynamic;->serializable()Ljava/util/Comparator; 3016 1 0 0 9 0
+0 fc 3 0 10
+3 0c 1 0
+4 1f 2 0 11
+6 1f 2 0 23
+8 11 1 0
+method 22 Lfx/java/invokedynamic/InvokeDynamic;->staticRef()Ljava/util/function/BiFunction; 3052 1 0 0 5 0
+0 fc 3 0 11
+3 0c 1 0
+4 11 1 0
+method 23 Lfx/java/invokedynamic/InvokeDynamic;->twice(I)I 2256 2 1 0 3 0
+0 da 2 0 1 2
+2 0f 1 0
+method 24 Lfx/java/invokedynamic/InvokeDynamic;->unbound()Ljava/util/function/Function; 3108 1 0 0 5 0
+0 fc 3 0 12
+3 0c 1 0
+4 11 1 0
+method 25 Lfx/java/invokedynamic/InvokeDynamic;->useAll(Lfx/java/invokedynamic/InvokeDynamic;)I 2280 9 1 6 172 0
+0 12 1 0 1
+1 71 3 1 0 6
+4 0c 1 1
+5 12 1 2 2
+6 72 3 2 1 2 57
+9 0a 1 1
+10 71 3 0 20
+13 0c 1 3
+14 12 1 4 3
+15 12 1 5 4
+16 72 3 3 3 4 5 55
+19 0a 1 3
+20 b0 1 1 3
+21 6e 3 1 8 5
+24 0c 1 3
+25 72 3 1 3 56
+28 0a 1 3
+29 b0 1 1 3
+30 71 3 0 24
+33 0c 1 3
+34 1a 2 4 95
+36 72 3 2 3 4 54
+39 0c 1 3
+40 1f 2 3 13
+42 6e 3 1 3 27
+45 0a 1 3
+46 b0 1 1 3
+47 71 3 0 22
+50 0c 1 3
+51 12 1 4 6
+52 71 3 1 4 29
+55 0c 1 4
+56 12 1 5 7
+57 71 3 1 5 29
+60 0c 1 5
+61 72 3 3 3 4 5 53
+64 0c 1 3
+65 1f 2 3 13
+67 6e 3 1 3 27
+70 0a 1 3
+71 b0 1 1 3
+72 71 3 0 8
+75 0c 1 3
+76 72 3 1 3 58
+79 0c 1 3
+80 1f 2 3 10
+82 52 2 3 3 0
+84 b0 1 1 3
+85 71 3 0 3
+88 0c 1 3
+89 71 3 1 2 29
+92 0c 1 2
+93 72 3 2 3 2 54
+96 0c 1 2
+97 1f 2 2 32
+99 21 1 2 2
+100 b0 1 1 2
+101 71 3 0 21
+104 0c 1 2
+105 1a 2 3 74
+107 1a 2 4 83
+109 72 3 3 2 3 4 52
+112 0a 1 2
+113 b0 1 1 2
+114 19 2 5 4613937818241073152
+116 1a 2 7 7
+118 12 1 2 1
+119 16 2 3 2
+121 77 3 6 2 19
+124 0c 1 2
+125 72 3 1 2 58
+128 0c 1 2
+129 1f 2 2 15
+131 6e 3 1 2 36
+134 0a 1 2
+135 b0 1 1 2
+136 71 3 1 0 6
+139 0c 1 0
+140 71 3 0 4
+143 0c 1 2
+144 71 3 2 0 2 7
+147 0c 1 0
+148 12 1 2 5
+149 72 3 2 0 2 57
+152 0a 1 0
+153 b0 1 1 0
+154 71 3 0 9
+157 0c 1 0
+158 1a 2 2 142
+160 72 3 2 0 2 0
+163 0c 1 0
+164 1f 2 0 13
+166 6e 3 1 0 27
+169 0a 1 0
+170 b0 1 1 0
+171 0f 1 1
+method 5 Lfx/java/invokedynamic/InvokeDynamic;->bound()Ljava/util/function/IntSupplier; 3164 2 1 1 5 0
+0 fc 3 1 1 3
+3 0c 1 0
+4 11 1 0
+method 10 Lfx/java/invokedynamic/InvokeDynamic;->get()I 2072 2 1 0 3 0
+0 52 2 0 1 0
+2 0f 1 0

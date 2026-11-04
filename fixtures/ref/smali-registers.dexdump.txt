@@ -1,0 +1,373 @@
+Processing 'fixtures/dex/smali-registers.dex'...
+Opened 'fixtures/dex/smali-registers.dex', DEX version '038'
+DEX file header:
+magic               : 'dex\n038\0'
+checksum            : cfecfec0
+signature           : 80c5...e1ab
+file_size           : 1792
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 31
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 6
+type_ids_off        : 236 (0x0000ec)
+proto_ids_size      : 6
+proto_ids_off       : 260 (0x000104)
+field_ids_size      : 2
+field_ids_off       : 332 (0x00014c)
+method_ids_size     : 16
+method_ids_off      : 348 (0x00015c)
+class_defs_size     : 1
+class_defs_off      : 476 (0x0001dc)
+data_size           : 1284
+data_off            : 508 (0x0001fc)
+
+Class #0            -
+  Class descriptor  : 'Lfx/smali/registers/Registers;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/smali/registers/Registers;)
+      name          : 'f'
+      type          : 'I'
+      access        : 0x0001 (PUBLIC)
+    #1              : (in Lfx/smali/registers/Registers;)
+      name          : 'w'
+      type          : 'J'
+      access        : 0x0001 (PUBLIC)
+  Direct methods    -
+    #0              : (in Lfx/smali/registers/Registers;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000348:                                        |[000348] fx.smali.registers.Registers.<init>:()V
+000358: 7010 0f00 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@000f
+00035e: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/smali/registers/Registers;)
+      name          : 'byteWide'
+      type          : '()V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 260
+      ins           : 0
+      outs          : 0
+      insns size    : 37 16-bit code units
+000360:                                        |[000360] fx.smali.registers.Registers.byteWide:()V
+000370: 13ff ff7f                              |0000: const/16 v255, #int 32767 // #7fff
+000374: 13fe 0100                              |0002: const/16 v254, #int 1 // #1
+000378: 02ff fe00                              |0004: move/from16 v255, v254
+00037c: 90ff fffe                              |0006: add-int v255, v255, v254
+000380: d8ff fe05                              |0008: add-int/lit8 v255, v254, #int 5 // #05
+000384: d0ef 0005                              |000a: add-int/lit16 v15, v14, #int 1280 // #0500
+000388: 1301 0300                              |000c: const/16 v1, #int 3 // #3
+00038c: 231d 0500                              |000e: new-array v13, v1, [I // type@0005
+000390: 44ff 0dfe                              |0010: aget v255, v13, v254
+000394: 4bff 0dfe                              |0012: aput v255, v13, v254
+000398: 38ff 0200                              |0014: if-eqz v255, 0016 // +0002
+00039c: 1aff 1800                              |0016: const-string v255, "s" // string@0018
+0003a0: 08fc ff00                              |0018: move-object/from16 v252, v255
+0003a4: 0300 0001 ff00                         |001a: move/16 v256, v255
+0003aa: 02ff 0001                              |001d: move/from16 v255, v256
+0003ae: 0300 0101 0001                         |001f: move/16 v257, v256
+0003b4: 1300 0100                              |0022: const/16 v0, #int 1 // #1
+0003b8: 0e00                                   |0024: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/smali/registers/Registers;)
+      name          : 'farRange'
+      type          : '()I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 300
+      ins           : 0
+      outs          : 6
+      insns size    : 24 16-bit code units
+0003bc:                                        |[0003bc] fx.smali.registers.Registers.farRange:()I
+0003cc: 1210                                   |0000: const/4 v0, #int 1 // #1
+0003ce: 0300 2201 0000                         |0001: move/16 v290, v0
+0003d4: 0300 2301 0000                         |0004: move/16 v291, v0
+0003da: 0300 2401 0000                         |0007: move/16 v292, v0
+0003e0: 0300 2501 0000                         |000a: move/16 v293, v0
+0003e6: 0300 2601 0000                         |000d: move/16 v294, v0
+0003ec: 0300 2701 0000                         |0010: move/16 v295, v0
+0003f2: 7706 0c00 2201                         |0013: invoke-static/range {v290, v291, v292, v293, v294, v295}, Lfx/smali/registers/Registers;.six:(IIIIII)I // method@000c
+0003f8: 0a00                                   |0016: move-result v0
+0003fa: 0f00                                   |0017: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #3              : (in Lfx/smali/registers/Registers;)
+      name          : 'five'
+      type          : '(IIIII)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 5
+      ins           : 5
+      outs          : 0
+      insns size    : 1 16-bit code units
+0003fc:                                        |[0003fc] fx.smali.registers.Registers.five:(IIIII)I
+00040c: 0f04                                   |0000: return v4
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #4              : (in Lfx/smali/registers/Registers;)
+      name          : 'formsAt65534'
+      type          : '()V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 65535
+      ins           : 0
+      outs          : 0
+      insns size    : 24 16-bit code units
+000410:                                        |[000410] fx.smali.registers.Registers.formsAt65534:()V
+000420: 1210                                   |0000: const/4 v0, #int 1 // #1
+000422: 0300 feff 0000                         |0001: move/16 v65534, v0
+000428: 0300 0000 feff                         |0004: move/16 v0, v65534
+00042e: 02ff feff                              |0007: move/from16 v255, v65534
+000432: 1602 0100                              |0009: const-wide/16 v2, #int 1 // #1
+000436: 0600 fdff 0200                         |000b: move-wide/16 v65533, v2
+00043c: 0502 fdff                              |000e: move-wide/from16 v2, v65533
+000440: 1a04 1e00                              |0010: const-string v4, "x" // string@001e
+000444: 0900 feff 0400                         |0012: move-object/16 v65534, v4
+00044a: 08ff feff                              |0015: move-object/from16 v255, v65534
+00044e: 0e00                                   |0017: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #5              : (in Lfx/smali/registers/Registers;)
+      name          : 'full'
+      type          : '()V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 65535
+      ins           : 0
+      outs          : 0
+      insns size    : 30 16-bit code units
+000450:                                        |[000450] fx.smali.registers.Registers.full:()V
+000460: 1210                                   |0000: const/4 v0, #int 1 // #1
+000462: 0300 feff 0000                         |0001: move/16 v65534, v0
+000468: 0201 feff                              |0004: move/from16 v1, v65534
+00046c: 0300 fdff feff                         |0006: move/16 v65533, v65534
+000472: 1602 0200                              |0009: const-wide/16 v2, #int 2 // #2
+000476: 0600 fcff 0200                         |000b: move-wide/16 v65532, v2
+00047c: 0504 fcff                              |000e: move-wide/from16 v4, v65532
+000480: 0600 faff fcff                         |0010: move-wide/16 v65530, v65532
+000486: 1a06 0e00                              |0013: const-string v6, "far" // string@000e
+00048a: 0900 feff 0600                         |0015: move-object/16 v65534, v6
+000490: 0807 feff                              |0018: move-object/from16 v7, v65534
+000494: 0900 fdff feff                         |001a: move-object/16 v65533, v65534
+00049a: 0e00                                   |001d: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #6              : (in Lfx/smali/registers/Registers;)
+      name          : 'nibble'
+      type          : '()V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 17
+      ins           : 0
+      outs          : 0
+      insns size    : 22 16-bit code units
+00049c:                                        |[00049c] fx.smali.registers.Registers.nibble:()V
+0004ac: 127f                                   |0000: const/4 v15, #int 7 // #7
+0004ae: 121e                                   |0001: const/4 v14, #int 1 // #1
+0004b0: 01ef                                   |0002: move v15, v14
+0004b2: b0ef                                   |0003: add-int/2addr v15, v14
+0004b4: 900f 0f0e                              |0004: add-int v15, v15, v14
+0004b8: 32ef 0200                              |0006: if-eq v15, v14, 0008 // +0002
+0004bc: 0210 0f00                              |0008: move/from16 v16, v15
+0004c0: 020f 1000                              |000a: move/from16 v15, v16
+0004c4: 1220                                   |000c: const/4 v0, #int 2 // #2
+0004c6: 230d 0500                              |000d: new-array v13, v0, [I // type@0005
+0004ca: 440f 0d0e                              |000f: aget v15, v13, v14
+0004ce: 4b0f 0d0e                              |0011: aput v15, v13, v14
+0004d2: 81f0                                   |0013: int-to-long v0, v15
+0004d4: 7bef                                   |0014: neg-int v15, v14
+0004d6: 0e00                                   |0015: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #7              : (in Lfx/smali/registers/Registers;)
+      name          : 'oddParams'
+      type          : '(IJIJ)J'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 9
+      ins           : 6
+      outs          : 0
+      insns size    : 7 16-bit code units
+0004d8:                                        |[0004d8] fx.smali.registers.Registers.oddParams:(IJIJ)J
+0004e8: 0440                                   |0000: move-wide v0, v4
+0004ea: bb60                                   |0001: add-long/2addr v0, v6
+0004ec: 8132                                   |0002: int-to-long v2, v3
+0004ee: bb20                                   |0003: add-long/2addr v0, v2
+0004f0: 8152                                   |0004: int-to-long v2, v5
+0004f2: bb20                                   |0005: add-long/2addr v0, v2
+0004f4: 1000                                   |0006: return-wide v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #8              : (in Lfx/smali/registers/Registers;)
+      name          : 'six'
+      type          : '(IIIIII)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 6
+      ins           : 6
+      outs          : 0
+      insns size    : 1 16-bit code units
+0004f8:                                        |[0004f8] fx.smali.registers.Registers.six:(IIIIII)I
+000508: 0f05                                   |0000: return v5
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #9              : (in Lfx/smali/registers/Registers;)
+      name          : 'sixWide'
+      type          : '(JJJ)J'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 6
+      ins           : 6
+      outs          : 0
+      insns size    : 1 16-bit code units
+00050c:                                        |[00050c] fx.smali.registers.Registers.sixWide:(JJJ)J
+00051c: 1000                                   |0000: return-wide v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #10              : (in Lfx/smali/registers/Registers;)
+      name          : 'straddle'
+      type          : '()V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 260
+      ins           : 0
+      outs          : 0
+      insns size    : 32 16-bit code units
+000520:                                        |[000520] fx.smali.registers.Registers.straddle:()V
+000530: 1600 0100                              |0000: const-wide/16 v0, #int 1 // #1
+000534: 040e                                   |0002: move-wide v14, v0
+000536: 050f 0000                              |0003: move-wide/from16 v15, v0
+00053a: 0500 0f00                              |0005: move-wide/from16 v0, v15
+00053e: 05ff 0000                              |0007: move-wide/from16 v255, v0
+000542: 0600 0000 ff00                         |0009: move-wide/16 v0, v255
+000548: 0600 0001 0000                         |000c: move-wide/16 v256, v0
+00054e: 0600 ff00 0001                         |000f: move-wide/16 v255, v256
+000554: 160f 0200                              |0012: const-wide/16 v15, #int 2 // #2
+000558: 18ff efcd ab89 6745 2301               |0014: const-wide v255, #double 3.5127e-303 // #0123456789abcdef
+000562: 19fe 0040                              |0019: const-wide/high16 v254, #long 4611686018427387904 // #4000
+000566: 84f0                                   |001b: long-to-int v0, v15
+000568: 9b0f 0f00                              |001c: add-long v15, v15, v0
+00056c: bbe0                                   |001e: add-long/2addr v0, v14
+00056e: 0e00                                   |001f: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/smali/registers/Registers;)
+      name          : 'fieldsAtFifteen'
+      type          : '()V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 16
+      ins           : 1
+      outs          : 0
+      insns size    : 14 16-bit code units
+000570:                                        |[000570] fx.smali.registers.Registers.fieldsAtFifteen:()V
+000580: 07ff                                   |0000: move-object v15, v15
+000582: 52fe 0000                              |0001: iget v14, v15, Lfx/smali/registers/Registers;.f:I // field@0000
+000586: 59fe 0000                              |0003: iput v14, v15, Lfx/smali/registers/Registers;.f:I // field@0000
+00058a: 53fc 0100                              |0005: iget-wide v12, v15, Lfx/smali/registers/Registers;.w:J // field@0001
+00058e: 5afc 0100                              |0007: iput-wide v12, v15, Lfx/smali/registers/Registers;.w:J // field@0001
+000592: 20fe 0200                              |0009: instance-of v14, v15, Lfx/smali/registers/Registers; // type@0002
+000596: 23ed 0500                              |000b: new-array v13, v14, [I // type@0005
+00059a: 0e00                                   |000d: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/smali/registers/Registers;)
+      name          : 'rangeCalls'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 20
+      ins           : 1
+      outs          : 7
+      insns size    : 47 16-bit code units
+00059c:                                        |[00059c] fx.smali.registers.Registers.rangeCalls:()I
+0005ac: 1210                                   |0000: const/4 v0, #int 1 // #1
+0005ae: 1221                                   |0001: const/4 v1, #int 2 // #2
+0005b0: 1232                                   |0002: const/4 v2, #int 3 // #3
+0005b2: 1243                                   |0003: const/4 v3, #int 4 // #4
+0005b4: 1254                                   |0004: const/4 v4, #int 5 // #5
+0005b6: 1265                                   |0005: const/4 v5, #int 6 // #6
+0005b8: 7706 0c00 0000                         |0006: invoke-static/range {v0, v1, v2, v3, v4, v5}, Lfx/smali/registers/Registers;.six:(IIIIII)I // method@000c
+0005be: 0a06                                   |0009: move-result v6
+0005c0: 7154 0400 1032                         |000a: invoke-static {v0, v1, v2, v3, v4}, Lfx/smali/registers/Registers;.five:(IIIII)I // method@0004
+0005c6: 0a07                                   |000d: move-result v7
+0005c8: 0808 1300                              |000e: move-object/from16 v8, v19
+0005cc: 0109                                   |0010: move v9, v0
+0005ce: 011a                                   |0011: move v10, v1
+0005d0: 012b                                   |0012: move v11, v2
+0005d2: 013c                                   |0013: move v12, v3
+0005d4: 014d                                   |0014: move v13, v4
+0005d6: 015e                                   |0015: move v14, v5
+0005d8: 7407 0b00 0800                         |0016: invoke-virtual/range {v8, v9, v10, v11, v12, v13, v14}, Lfx/smali/registers/Registers;.seven:(IIIIII)I // method@000b
+0005de: 0a0f                                   |0019: move-result v15
+0005e0: 1609 0100                              |001a: const-wide/16 v9, #int 1 // #1
+0005e4: 160b 0200                              |001c: const-wide/16 v11, #int 2 // #2
+0005e8: 160d 0300                              |001e: const-wide/16 v13, #int 3 // #3
+0005ec: 7706 0d00 0900                         |0020: invoke-static/range {v9, v10, v11, v12, v13, v14}, Lfx/smali/registers/Registers;.sixWide:(JJJ)J // method@000d
+0005f2: 0b09                                   |0023: move-result-wide v9
+0005f4: 7401 0700 1300                         |0024: invoke-virtual/range {v19}, Lfx/smali/registers/Registers;.hashCode:()I // method@0007
+0005fa: 0a0b                                   |0027: move-result v11
+0005fc: 9006 0607                              |0028: add-int v6, v6, v7
+000600: 9006 060f                              |002a: add-int v6, v6, v15
+000604: 9006 060b                              |002c: add-int v6, v6, v11
+000608: 0f06                                   |002e: return v6
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/smali/registers/Registers;)
+      name          : 'seven'
+      type          : '(IIIIII)I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 7
+      ins           : 7
+      outs          : 0
+      insns size    : 1 16-bit code units
+00060c:                                        |[00060c] fx.smali.registers.Registers.seven:(IIIIII)I
+00061c: 0f06                                   |0000: return v6
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 9 (Registers.smali)
+

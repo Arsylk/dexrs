@@ -1,0 +1,2586 @@
+Processing 'fixtures/dex/kotlin-collections.dex'...
+Opened 'fixtures/dex/kotlin-collections.dex', DEX version '038'
+DEX file header:
+magic               : 'dex\n038\0'
+checksum            : b565e739
+signature           : 009e...9751
+file_size           : 21492
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 397
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 69
+type_ids_off        : 1700 (0x0006a4)
+proto_ids_size      : 78
+proto_ids_off       : 1976 (0x0007b8)
+field_ids_size      : 7
+field_ids_off       : 2912 (0x000b60)
+method_ids_size     : 152
+method_ids_off      : 2968 (0x000b98)
+class_defs_size     : 8
+class_defs_off      : 4184 (0x001058)
+data_size           : 17052
+data_off            : 4440 (0x001158)
+
+Class #0            -
+  Class descriptor  : 'Lcom/android/tools/r8/annotations/LambdaMethod;'
+  Access flags      : 0x3601 (PUBLIC INTERFACE ABSTRACT SYNTHETIC ANNOTATION)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/annotation/Annotation;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lcom/android/tools/r8/annotations/LambdaMethod;)
+      name          : 'holder'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #1              : (in Lcom/android/tools/r8/annotations/LambdaMethod;)
+      name          : 'method'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #2              : (in Lcom/android/tools/r8/annotations/LambdaMethod;)
+      name          : 'proto'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+  source_file_idx   : 95 (D8$$SyntheticClass)
+
+Class #1            -
+  Class descriptor  : 'Lfx/kotlin/collections/CollectionsKt$0;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lkotlin/jvm/functions/Function1;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/collections/CollectionsKt$0;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001180:                                        |[001180] fx.kotlin.collections.CollectionsKt$0.<init>:()V
+001190: 7010 3200 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0032
+001196: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/kotlin/collections/CollectionsKt$0;
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/collections/CollectionsKt$0;)
+      name          : 'invoke'
+      type          : '(Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 11 16-bit code units
+001158:                                        |[001158] fx.kotlin.collections.CollectionsKt$0.invoke:(Ljava/lang/Object;)Ljava/lang/Object;
+001168: 1f01 1400                              |0000: check-cast v1, Ljava/lang/Integer; // type@0014
+00116c: 6e10 2c00 0100                         |0002: invoke-virtual {v1}, Ljava/lang/Integer;.intValue:()I // method@002c
+001172: 0a01                                   |0005: move-result v1
+001174: 7110 1700 0100                         |0006: invoke-static {v1}, Lfx/kotlin/collections/CollectionsKt;.sequences$lambda$0:(I)Ljava/lang/Integer; // method@0017
+00117a: 0c01                                   |0009: move-result-object v1
+00117c: 1101                                   |000a: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x000b reg=0 this Lfx/kotlin/collections/CollectionsKt$0;
+        0x0000 - 0x000b reg=1 (null) Ljava/lang/Object;
+
+  source_file_idx   : 95 (D8$$SyntheticClass)
+
+Class #2            -
+  Class descriptor  : 'Lfx/kotlin/collections/CollectionsKt$1;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lkotlin/jvm/functions/Function1;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/collections/CollectionsKt$1;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0011c8:                                        |[0011c8] fx.kotlin.collections.CollectionsKt$1.<init>:()V
+0011d8: 7010 3200 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0032
+0011de: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/kotlin/collections/CollectionsKt$1;
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/collections/CollectionsKt$1;)
+      name          : 'invoke'
+      type          : '(Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 15 16-bit code units
+001198:                                        |[001198] fx.kotlin.collections.CollectionsKt$1.invoke:(Ljava/lang/Object;)Ljava/lang/Object;
+0011a8: 1f01 1400                              |0000: check-cast v1, Ljava/lang/Integer; // type@0014
+0011ac: 6e10 2c00 0100                         |0002: invoke-virtual {v1}, Ljava/lang/Integer;.intValue:()I // method@002c
+0011b2: 0a01                                   |0005: move-result v1
+0011b4: 7110 1800 0100                         |0006: invoke-static {v1}, Lfx/kotlin/collections/CollectionsKt;.sequences$lambda$1:(I)I // method@0018
+0011ba: 0a01                                   |0009: move-result v1
+0011bc: 7110 2d00 0100                         |000a: invoke-static {v1}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@002d
+0011c2: 0c01                                   |000d: move-result-object v1
+0011c4: 1101                                   |000e: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x000f reg=0 this Lfx/kotlin/collections/CollectionsKt$1;
+        0x0000 - 0x000f reg=1 (null) Ljava/lang/Object;
+
+  source_file_idx   : 95 (D8$$SyntheticClass)
+
+Class #3            -
+  Class descriptor  : 'Lfx/kotlin/collections/CollectionsKt$2;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lkotlin/jvm/functions/Function1;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/collections/CollectionsKt$2;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001210:                                        |[001210] fx.kotlin.collections.CollectionsKt$2.<init>:()V
+001220: 7010 3200 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0032
+001226: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/kotlin/collections/CollectionsKt$2;
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/collections/CollectionsKt$2;)
+      name          : 'invoke'
+      type          : '(Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 15 16-bit code units
+0011e0:                                        |[0011e0] fx.kotlin.collections.CollectionsKt$2.invoke:(Ljava/lang/Object;)Ljava/lang/Object;
+0011f0: 1f01 1400                              |0000: check-cast v1, Ljava/lang/Integer; // type@0014
+0011f4: 6e10 2c00 0100                         |0002: invoke-virtual {v1}, Ljava/lang/Integer;.intValue:()I // method@002c
+0011fa: 0a01                                   |0005: move-result v1
+0011fc: 7110 1900 0100                         |0006: invoke-static {v1}, Lfx/kotlin/collections/CollectionsKt;.sequences$lambda$2:(I)Z // method@0019
+001202: 0a01                                   |0009: move-result v1
+001204: 7110 2800 0100                         |000a: invoke-static {v1}, Ljava/lang/Boolean;.valueOf:(Z)Ljava/lang/Boolean; // method@0028
+00120a: 0c01                                   |000d: move-result-object v1
+00120c: 1101                                   |000e: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x000f reg=0 this Lfx/kotlin/collections/CollectionsKt$2;
+        0x0000 - 0x000f reg=1 (null) Ljava/lang/Object;
+
+  source_file_idx   : 95 (D8$$SyntheticClass)
+
+Class #4            -
+  Class descriptor  : 'Lfx/kotlin/collections/CollectionsKt$3;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lkotlin/jvm/functions/Function1;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/collections/CollectionsKt$3;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001248:                                        |[001248] fx.kotlin.collections.CollectionsKt$3.<init>:()V
+001258: 7010 3200 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0032
+00125e: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/kotlin/collections/CollectionsKt$3;
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/collections/CollectionsKt$3;)
+      name          : 'invoke'
+      type          : '(Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 7 16-bit code units
+001228:                                        |[001228] fx.kotlin.collections.CollectionsKt$3.invoke:(Ljava/lang/Object;)Ljava/lang/Object;
+001238: 1f01 0e00                              |0000: check-cast v1, Lfx/kotlin/collections/Person; // type@000e
+00123c: 7110 0e00 0100                         |0002: invoke-static {v1}, Lfx/kotlin/collections/CollectionsKt;.chains$lambda$11:(Lfx/kotlin/collections/Person;)Ljava/lang/CharSequence; // method@000e
+001242: 0c01                                   |0005: move-result-object v1
+001244: 1101                                   |0006: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0007 reg=0 this Lfx/kotlin/collections/CollectionsKt$3;
+        0x0000 - 0x0007 reg=1 (null) Ljava/lang/Object;
+
+  source_file_idx   : 95 (D8$$SyntheticClass)
+
+Class #5            -
+  Class descriptor  : 'Lfx/kotlin/collections/CollectionsKt$chains$$inlined$sortedBy$1;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/util/Comparator;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/collections/CollectionsKt$chains$$inlined$sortedBy$1;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0012b4:                                        |[0012b4] fx.kotlin.collections.CollectionsKt$chains$$inlined$sortedBy$1.<init>:()V
+0012c4: 7010 3200 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0032
+0012ca: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/collections/CollectionsKt$chains$$inlined$sortedBy$1;)
+      name          : 'compare'
+      type          : '(Ljava/lang/Object;Ljava/lang/Object;)I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 7
+      ins           : 3
+      outs          : 2
+      insns size    : 33 16-bit code units
+001260:                                        |[001260] fx.kotlin.collections.CollectionsKt$chains$$inlined$sortedBy$1.compare:(Ljava/lang/Object;Ljava/lang/Object;)I
+001270: 0750                                   |0000: move-object v0, v5
+001272: 1f00 0e00                              |0001: check-cast v0, Lfx/kotlin/collections/Person; // type@000e
+001276: 1201                                   |0003: const/4 v1, #int 0 // #0
+001278: 6e10 2200 0000                         |0004: invoke-virtual {v0}, Lfx/kotlin/collections/Person;.getAge:()I // method@0022
+00127e: 0a02                                   |0007: move-result v2
+001280: 7110 2d00 0200                         |0008: invoke-static {v2}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@002d
+001286: 0c00                                   |000b: move-result-object v0
+001288: 1f00 1200                              |000c: check-cast v0, Ljava/lang/Comparable; // type@0012
+00128c: 0761                                   |000e: move-object v1, v6
+00128e: 1f01 0e00                              |000f: check-cast v1, Lfx/kotlin/collections/Person; // type@000e
+001292: 1202                                   |0011: const/4 v2, #int 0 // #0
+001294: 6e10 2200 0100                         |0012: invoke-virtual {v1}, Lfx/kotlin/collections/Person;.getAge:()I // method@0022
+00129a: 0a03                                   |0015: move-result v3
+00129c: 7110 2d00 0300                         |0016: invoke-static {v3}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@002d
+0012a2: 0c01                                   |0019: move-result-object v1
+0012a4: 1f01 1200                              |001a: check-cast v1, Ljava/lang/Comparable; // type@0012
+0012a8: 7120 8b00 1000                         |001c: invoke-static {v0, v1}, Lkotlin/comparisons/ComparisonsKt;.compareValues:(Ljava/lang/Comparable;Ljava/lang/Comparable;)I // method@008b
+0012ae: 0a00                                   |001f: move-result v0
+0012b0: 0f00                                   |0020: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=101
+        0x0004 line=326
+        0x000c line=101
+        0x0012 line=326
+        0x001a line=101
+      locals        :
+        0x0003 - 0x000c reg=0 it Lfx/kotlin/collections/Person;
+        0x0004 - 0x000c reg=1 $i$a$-sortedBy-CollectionsKt$chains$names$2 I
+        0x0011 - 0x001a reg=1 it Lfx/kotlin/collections/Person;
+        0x0012 - 0x001a reg=2 $i$a$-sortedBy-CollectionsKt$chains$names$2 I
+        0x0000 - 0x0021 reg=4 this Lfx/kotlin/collections/CollectionsKt$chains$$inlined$sortedBy$1;
+        0x0000 - 0x0021 reg=5 a Ljava/lang/Object;
+        0x0000 - 0x0021 reg=6 b Ljava/lang/Object;
+
+  source_file_idx   : 93 (Comparisons.kt)
+
+Class #6            -
+  Class descriptor  : 'Lfx/kotlin/collections/CollectionsKt;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/collections/CollectionsKt;)
+      name          : 'chains'
+      type          : '(Ljava/util/List;)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 21
+      ins           : 1
+      outs          : 9
+      insns size    : 769 16-bit code units
+001ba4:                                        |[001ba4] fx.kotlin.collections.CollectionsKt.chains:(Ljava/util/List;)Ljava/lang/String;
+001bb4: 0800 1400                              |0000: move-object/from16 v0, v20
+001bb8: 1a01 5701                              |0002: const-string v1, "people" // string@0157
+001bbc: 7120 8e00 1000                         |0004: invoke-static {v0, v1}, Lkotlin/jvm/internal/Intrinsics;.checkNotNullParameter:(Ljava/lang/Object;Ljava/lang/String;)V // method@008e
+001bc2: 0701                                   |0007: move-object v1, v0
+001bc4: 1f01 1500                              |0008: check-cast v1, Ljava/lang/Iterable; // type@0015
+001bc8: 0000                                   |000a: nop // spacer
+001bca: 1202                                   |000b: const/4 v2, #int 0 // #0
+001bcc: 2203 2100                              |000c: new-instance v3, Ljava/util/ArrayList; // type@0021
+001bd0: 7010 3c00 0300                         |000e: invoke-direct {v3}, Ljava/util/ArrayList;.<init>:()V // method@003c
+001bd6: 1f03 2200                              |0011: check-cast v3, Ljava/util/Collection; // type@0022
+001bda: 0714                                   |0013: move-object v4, v1
+001bdc: 1205                                   |0014: const/4 v5, #int 0 // #0
+001bde: 7210 2e00 0400                         |0015: invoke-interface {v4}, Ljava/lang/Iterable;.iterator:()Ljava/util/Iterator; // method@002e
+001be4: 0c06                                   |0018: move-result-object v6
+001be6: 7210 4300 0600                         |0019: invoke-interface {v6}, Ljava/util/Iterator;.hasNext:()Z // method@0043
+001bec: 0a07                                   |001c: move-result v7
+001bee: 1219                                   |001d: const/4 v9, #int 1 // #1
+001bf0: 3807 1b00                              |001e: if-eqz v7, 0039 // +001b
+001bf4: 7210 4400 0600                         |0020: invoke-interface {v6}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0044
+001bfa: 0c07                                   |0023: move-result-object v7
+001bfc: 077a                                   |0024: move-object v10, v7
+001bfe: 1f0a 0e00                              |0025: check-cast v10, Lfx/kotlin/collections/Person; // type@000e
+001c02: 120b                                   |0027: const/4 v11, #int 0 // #0
+001c04: 6e10 2200 0a00                         |0028: invoke-virtual {v10}, Lfx/kotlin/collections/Person;.getAge:()I // method@0022
+001c0a: 0a0c                                   |002b: move-result v12
+001c0c: 130d 1200                              |002c: const/16 v13, #int 18 // #12
+001c10: 34dc 0400                              |002e: if-lt v12, v13, 0032 // +0004
+001c14: 0198                                   |0030: move v8, v9
+001c16: 2802                                   |0031: goto 0033 // +0002
+001c18: 1208                                   |0032: const/4 v8, #int 0 // #0
+001c1a: 3808 e6ff                              |0033: if-eqz v8, 0019 // -001a
+001c1e: 7220 4000 7300                         |0035: invoke-interface {v3, v7}, Ljava/util/Collection;.add:(Ljava/lang/Object;)Z // method@0040
+001c24: 28e1                                   |0038: goto 0019 // -001f
+001c26: 0000                                   |0039: nop // spacer
+001c28: 1f03 2800                              |003a: check-cast v3, Ljava/util/List; // type@0028
+001c2c: 0000                                   |003c: nop // spacer
+001c2e: 1f03 1500                              |003d: check-cast v3, Ljava/lang/Iterable; // type@0015
+001c32: 0000                                   |003f: nop // spacer
+001c34: 1201                                   |0040: const/4 v1, #int 0 // #0
+001c36: 2202 0c00                              |0041: new-instance v2, Lfx/kotlin/collections/CollectionsKt$chains$$inlined$sortedBy$1; // type@000c
+001c3a: 7010 0b00 0200                         |0043: invoke-direct {v2}, Lfx/kotlin/collections/CollectionsKt$chains$$inlined$sortedBy$1;.<init>:()V // method@000b
+001c40: 1f02 2300                              |0046: check-cast v2, Ljava/util/Comparator; // type@0023
+001c44: 7120 7b00 2300                         |0048: invoke-static {v3, v2}, Lkotlin/collections/CollectionsKt;.sortedWith:(Ljava/lang/Iterable;Ljava/util/Comparator;)Ljava/util/List; // method@007b
+001c4a: 0c01                                   |004b: move-result-object v1
+001c4c: 1f01 1500                              |004c: check-cast v1, Ljava/lang/Iterable; // type@0015
+001c50: 0000                                   |004e: nop // spacer
+001c52: 1202                                   |004f: const/4 v2, #int 0 // #0
+001c54: 2203 2100                              |0050: new-instance v3, Ljava/util/ArrayList; // type@0021
+001c58: 1304 0a00                              |0052: const/16 v4, #int 10 // #a
+001c5c: 7120 6f00 4100                         |0054: invoke-static {v1, v4}, Lkotlin/collections/CollectionsKt;.collectionSizeOrDefault:(Ljava/lang/Iterable;I)I // method@006f
+001c62: 0a04                                   |0057: move-result v4
+001c64: 7020 3d00 4300                         |0058: invoke-direct {v3, v4}, Ljava/util/ArrayList;.<init>:(I)V // method@003d
+001c6a: 1f03 2200                              |005b: check-cast v3, Ljava/util/Collection; // type@0022
+001c6e: 0714                                   |005d: move-object v4, v1
+001c70: 1205                                   |005e: const/4 v5, #int 0 // #0
+001c72: 7210 2e00 0400                         |005f: invoke-interface {v4}, Ljava/lang/Iterable;.iterator:()Ljava/util/Iterator; // method@002e
+001c78: 0c06                                   |0062: move-result-object v6
+001c7a: 7210 4300 0600                         |0063: invoke-interface {v6}, Ljava/util/Iterator;.hasNext:()Z // method@0043
+001c80: 0a07                                   |0066: move-result v7
+001c82: 3807 1d00                              |0067: if-eqz v7, 0084 // +001d
+001c86: 7210 4400 0600                         |0069: invoke-interface {v6}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0044
+001c8c: 0c07                                   |006c: move-result-object v7
+001c8e: 077a                                   |006d: move-object v10, v7
+001c90: 1f0a 0e00                              |006e: check-cast v10, Lfx/kotlin/collections/Person; // type@000e
+001c94: 120b                                   |0070: const/4 v11, #int 0 // #0
+001c96: 6e10 2400 0a00                         |0071: invoke-virtual {v10}, Lfx/kotlin/collections/Person;.getName:()Ljava/lang/String; // method@0024
+001c9c: 0c0c                                   |0074: move-result-object v12
+001c9e: 620d 0600                              |0075: sget-object v13, Ljava/util/Locale;.ROOT:Ljava/util/Locale; // field@0006
+001ca2: 6e20 3500 dc00                         |0077: invoke-virtual {v12, v13}, Ljava/lang/String;.toUpperCase:(Ljava/util/Locale;)Ljava/lang/String; // method@0035
+001ca8: 0c0c                                   |007a: move-result-object v12
+001caa: 1a0d 7701                              |007b: const-string v13, "toUpperCase(...)" // string@0177
+001cae: 7120 8d00 dc00                         |007d: invoke-static {v12, v13}, Lkotlin/jvm/internal/Intrinsics;.checkNotNullExpressionValue:(Ljava/lang/Object;Ljava/lang/String;)V // method@008d
+001cb4: 7220 4000 c300                         |0080: invoke-interface {v3, v12}, Ljava/util/Collection;.add:(Ljava/lang/Object;)Z // method@0040
+001cba: 28e0                                   |0083: goto 0063 // -0020
+001cbc: 0000                                   |0084: nop // spacer
+001cbe: 1f03 2800                              |0085: check-cast v3, Ljava/util/List; // type@0028
+001cc2: 0000                                   |0087: nop // spacer
+001cc4: 0000                                   |0088: nop // spacer
+001cc6: 0000                                   |0089: nop // spacer
+001cc8: 0701                                   |008a: move-object v1, v0
+001cca: 1f01 1500                              |008b: check-cast v1, Ljava/lang/Iterable; // type@0015
+001cce: 1202                                   |008d: const/4 v2, #int 0 // #0
+001cd0: 2204 2600                              |008e: new-instance v4, Ljava/util/LinkedHashMap; // type@0026
+001cd4: 7010 4600 0400                         |0090: invoke-direct {v4}, Ljava/util/LinkedHashMap;.<init>:()V // method@0046
+001cda: 1f04 2b00                              |0093: check-cast v4, Ljava/util/Map; // type@002b
+001cde: 0715                                   |0095: move-object v5, v1
+001ce0: 1206                                   |0096: const/4 v6, #int 0 // #0
+001ce2: 7210 2e00 0500                         |0097: invoke-interface {v5}, Ljava/lang/Iterable;.iterator:()Ljava/util/Iterator; // method@002e
+001ce8: 0c07                                   |009a: move-result-object v7
+001cea: 7210 4300 0700                         |009b: invoke-interface {v7}, Ljava/util/Iterator;.hasNext:()Z // method@0043
+001cf0: 0a0a                                   |009e: move-result v10
+001cf2: 380a 3500                              |009f: if-eqz v10, 00d4 // +0035
+001cf6: 7210 4400 0700                         |00a1: invoke-interface {v7}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0044
+001cfc: 0c0a                                   |00a4: move-result-object v10
+001cfe: 07ab                                   |00a5: move-object v11, v10
+001d00: 1f0b 0e00                              |00a6: check-cast v11, Lfx/kotlin/collections/Person; // type@000e
+001d04: 120c                                   |00a8: const/4 v12, #int 0 // #0
+001d06: 6e10 2300 0b00                         |00a9: invoke-virtual {v11}, Lfx/kotlin/collections/Person;.getCity:()Ljava/lang/String; // method@0023
+001d0c: 0c0b                                   |00ac: move-result-object v11
+001d0e: 0000                                   |00ad: nop // spacer
+001d10: 07bc                                   |00ae: move-object v12, v11
+001d12: 074d                                   |00af: move-object v13, v4
+001d14: 120e                                   |00b0: const/4 v14, #int 0 // #0
+001d16: 7220 5300 cd00                         |00b1: invoke-interface {v13, v12}, Ljava/util/Map;.get:(Ljava/lang/Object;)Ljava/lang/Object; // method@0053
+001d1c: 0c0f                                   |00b4: move-result-object v15
+001d1e: 390f 1400                              |00b5: if-nez v15, 00c9 // +0014
+001d22: 1310 0000                              |00b7: const/16 v16, #int 0 // #0
+001d26: 2211 2100                              |00b9: new-instance v17, Ljava/util/ArrayList; // type@0021
+001d2a: 7601 3c00 1100                         |00bb: invoke-direct/range {v17}, Ljava/util/ArrayList;.<init>:()V // method@003c
+001d30: 1f11 2800                              |00be: check-cast v17, Ljava/util/List; // type@0028
+001d34: 0810 1100                              |00c0: move-object/from16 v16, v17
+001d38: 0808 1000                              |00c2: move-object/from16 v8, v16
+001d3c: 7230 5500 cd08                         |00c4: invoke-interface {v13, v12, v8}, Ljava/util/Map;.put:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object; // method@0055
+001d42: 0000                                   |00c7: nop // spacer
+001d44: 2803                                   |00c8: goto 00cb // +0003
+001d46: 0810 0f00                              |00c9: move-object/from16 v16, v15
+001d4a: 0000                                   |00cb: nop // spacer
+001d4c: 0808 1000                              |00cc: move-object/from16 v8, v16
+001d50: 1f08 2800                              |00ce: check-cast v8, Ljava/util/List; // type@0028
+001d54: 7220 4a00 a800                         |00d0: invoke-interface {v8, v10}, Ljava/util/List;.add:(Ljava/lang/Object;)Z // method@004a
+001d5a: 28c8                                   |00d3: goto 009b // -0038
+001d5c: 0000                                   |00d4: nop // spacer
+001d5e: 0000                                   |00d5: nop // spacer
+001d60: 0000                                   |00d6: nop // spacer
+001d62: 0701                                   |00d7: move-object v1, v0
+001d64: 1f01 1500                              |00d8: check-cast v1, Ljava/lang/Iterable; // type@0015
+001d68: 7210 2e00 0100                         |00da: invoke-interface {v1}, Ljava/lang/Iterable;.iterator:()Ljava/util/Iterator; // method@002e
+001d6e: 0c01                                   |00dd: move-result-object v1
+001d70: 1202                                   |00de: const/4 v2, #int 0 // #0
+001d72: 7210 4300 0100                         |00df: invoke-interface {v1}, Ljava/util/Iterator;.hasNext:()Z // method@0043
+001d78: 0a05                                   |00e2: move-result v5
+001d7a: 3805 1000                              |00e3: if-eqz v5, 00f3 // +0010
+001d7e: 7210 4400 0100                         |00e5: invoke-interface {v1}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0044
+001d84: 0c05                                   |00e8: move-result-object v5
+001d86: 1f05 0e00                              |00e9: check-cast v5, Lfx/kotlin/collections/Person; // type@000e
+001d8a: 0000                                   |00eb: nop // spacer
+001d8c: 1206                                   |00ec: const/4 v6, #int 0 // #0
+001d8e: 6e10 2200 0500                         |00ed: invoke-virtual {v5}, Lfx/kotlin/collections/Person;.getAge:()I // method@0022
+001d94: 0a05                                   |00f0: move-result v5
+001d96: b052                                   |00f1: add-int/2addr v2, v5
+001d98: 28ed                                   |00f2: goto 00df // -0013
+001d9a: 0701                                   |00f3: move-object v1, v0
+001d9c: 1f01 1500                              |00f4: check-cast v1, Ljava/lang/Iterable; // type@0015
+001da0: 1205                                   |00f6: const/4 v5, #int 0 // #0
+001da2: 7210 2e00 0100                         |00f7: invoke-interface {v1}, Ljava/lang/Iterable;.iterator:()Ljava/util/Iterator; // method@002e
+001da8: 0c06                                   |00fa: move-result-object v6
+001daa: 7210 4300 0600                         |00fb: invoke-interface {v6}, Ljava/util/Iterator;.hasNext:()Z // method@0043
+001db0: 0a07                                   |00fe: move-result v7
+001db2: 3907 0400                              |00ff: if-nez v7, 0103 // +0004
+001db6: 1207                                   |0101: const/4 v7, #int 0 // #0
+001db8: 282d                                   |0102: goto 012f // +002d
+001dba: 7210 4400 0600                         |0103: invoke-interface {v6}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0044
+001dc0: 0c07                                   |0106: move-result-object v7
+001dc2: 7210 4300 0600                         |0107: invoke-interface {v6}, Ljava/util/Iterator;.hasNext:()Z // method@0043
+001dc8: 0a08                                   |010a: move-result v8
+001dca: 3908 0300                              |010b: if-nez v8, 010e // +0003
+001dce: 2822                                   |010d: goto 012f // +0022
+001dd0: 0778                                   |010e: move-object v8, v7
+001dd2: 1f08 0e00                              |010f: check-cast v8, Lfx/kotlin/collections/Person; // type@000e
+001dd6: 120a                                   |0111: const/4 v10, #int 0 // #0
+001dd8: 6e10 2200 0800                         |0112: invoke-virtual {v8}, Lfx/kotlin/collections/Person;.getAge:()I // method@0022
+001dde: 0a08                                   |0115: move-result v8
+001de0: 0000                                   |0116: nop // spacer
+001de2: 7210 4400 0600                         |0117: invoke-interface {v6}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0044
+001de8: 0c0a                                   |011a: move-result-object v10
+001dea: 07ab                                   |011b: move-object v11, v10
+001dec: 1f0b 0e00                              |011c: check-cast v11, Lfx/kotlin/collections/Person; // type@000e
+001df0: 120c                                   |011e: const/4 v12, #int 0 // #0
+001df2: 6e10 2200 0b00                         |011f: invoke-virtual {v11}, Lfx/kotlin/collections/Person;.getAge:()I // method@0022
+001df8: 0a0b                                   |0122: move-result v11
+001dfa: 0000                                   |0123: nop // spacer
+001dfc: 35b8 0400                              |0124: if-ge v8, v11, 0128 // +0004
+001e00: 07a7                                   |0126: move-object v7, v10
+001e02: 01b8                                   |0127: move v8, v11
+001e04: 7210 4300 0600                         |0128: invoke-interface {v6}, Ljava/util/Iterator;.hasNext:()Z // method@0043
+001e0a: 0a0a                                   |012b: move-result v10
+001e0c: 390a d101                              |012c: if-nez v10, 02fd // +01d1
+001e10: 0000                                   |012e: nop // spacer
+001e12: 0771                                   |012f: move-object v1, v7
+001e14: 1f01 0e00                              |0130: check-cast v1, Lfx/kotlin/collections/Person; // type@000e
+001e18: 0705                                   |0132: move-object v5, v0
+001e1a: 1f05 1500                              |0133: check-cast v5, Ljava/lang/Iterable; // type@0015
+001e1e: 1206                                   |0135: const/4 v6, #int 0 // #0
+001e20: 2207 2100                              |0136: new-instance v7, Ljava/util/ArrayList; // type@0021
+001e24: 7010 3c00 0700                         |0138: invoke-direct {v7}, Ljava/util/ArrayList;.<init>:()V // method@003c
+001e2a: 1f07 2200                              |013b: check-cast v7, Ljava/util/Collection; // type@0022
+001e2e: 0758                                   |013d: move-object v8, v5
+001e30: 120a                                   |013e: const/4 v10, #int 0 // #0
+001e32: 7210 2e00 0800                         |013f: invoke-interface {v8}, Ljava/lang/Iterable;.iterator:()Ljava/util/Iterator; // method@002e
+001e38: 0c0b                                   |0142: move-result-object v11
+001e3a: 7210 4300 0b00                         |0143: invoke-interface {v11}, Ljava/util/Iterator;.hasNext:()Z // method@0043
+001e40: 0a0c                                   |0146: move-result v12
+001e42: 380c 1b00                              |0147: if-eqz v12, 0162 // +001b
+001e46: 7210 4400 0b00                         |0149: invoke-interface {v11}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0044
+001e4c: 0c0c                                   |014c: move-result-object v12
+001e4e: 07cd                                   |014d: move-object v13, v12
+001e50: 1f0d 0e00                              |014e: check-cast v13, Lfx/kotlin/collections/Person; // type@000e
+001e54: 120e                                   |0150: const/4 v14, #int 0 // #0
+001e56: 6e10 2400 0d00                         |0151: invoke-virtual {v13}, Lfx/kotlin/collections/Person;.getName:()Ljava/lang/String; // method@0024
+001e5c: 0c0f                                   |0154: move-result-object v15
+001e5e: 1f0f 1100                              |0155: check-cast v15, Ljava/lang/CharSequence; // type@0011
+001e62: 7110 9700 0f00                         |0157: invoke-static {v15}, Lkotlin/text/StringsKt;.toList:(Ljava/lang/CharSequence;)Ljava/util/List; // method@0097
+001e68: 0c0f                                   |015a: move-result-object v15
+001e6a: 1f0f 1500                              |015b: check-cast v15, Ljava/lang/Iterable; // type@0015
+001e6e: 0000                                   |015d: nop // spacer
+001e70: 7120 6b00 f700                         |015e: invoke-static {v7, v15}, Lkotlin/collections/CollectionsKt;.addAll:(Ljava/util/Collection;Ljava/lang/Iterable;)Z // method@006b
+001e76: 28e2                                   |0161: goto 0143 // -001e
+001e78: 0000                                   |0162: nop // spacer
+001e7a: 1f07 2800                              |0163: check-cast v7, Ljava/util/List; // type@0028
+001e7e: 0000                                   |0165: nop // spacer
+001e80: 1f07 1500                              |0166: check-cast v7, Ljava/lang/Iterable; // type@0015
+001e84: 7110 7000 0700                         |0168: invoke-static {v7}, Lkotlin/collections/CollectionsKt;.distinct:(Ljava/lang/Iterable;)Ljava/util/List; // method@0070
+001e8a: 0c05                                   |016b: move-result-object v5
+001e8c: 1f05 1500                              |016c: check-cast v5, Ljava/lang/Iterable; // type@0015
+001e90: 1236                                   |016e: const/4 v6, #int 3 // #3
+001e92: 7120 7d00 6500                         |016f: invoke-static {v5, v6}, Lkotlin/collections/CollectionsKt;.take:(Ljava/lang/Iterable;I)Ljava/util/List; // method@007d
+001e98: 0c05                                   |0172: move-result-object v5
+001e9a: 0706                                   |0173: move-object v6, v0
+001e9c: 1f06 1500                              |0174: check-cast v6, Ljava/lang/Iterable; // type@0015
+001ea0: 1207                                   |0176: const/4 v7, #int 0 // #0
+001ea2: 1208                                   |0177: const/4 v8, #int 0 // #0
+001ea4: 017a                                   |0178: move v10, v7
+001ea6: 7210 2e00 0600                         |0179: invoke-interface {v6}, Ljava/lang/Iterable;.iterator:()Ljava/util/Iterator; // method@002e
+001eac: 0c0b                                   |017c: move-result-object v11
+001eae: 7210 4300 0b00                         |017d: invoke-interface {v11}, Ljava/util/Iterator;.hasNext:()Z // method@0043
+001eb4: 0a0c                                   |0180: move-result v12
+001eb6: 380c 1700                              |0181: if-eqz v12, 0198 // +0017
+001eba: 7210 4400 0b00                         |0183: invoke-interface {v11}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0044
+001ec0: 0c0c                                   |0186: move-result-object v12
+001ec2: 07cd                                   |0187: move-object v13, v12
+001ec4: 1f0d 0e00                              |0188: check-cast v13, Lfx/kotlin/collections/Person; // type@000e
+001ec8: 01ae                                   |018a: move v14, v10
+001eca: 120f                                   |018b: const/4 v15, #int 0 // #0
+001ecc: 6e10 2400 0d00                         |018c: invoke-virtual {v13}, Lfx/kotlin/collections/Person;.getName:()Ljava/lang/String; // method@0024
+001ed2: 0c10                                   |018f: move-result-object v16
+001ed4: 7401 3400 1000                         |0190: invoke-virtual/range {v16}, Ljava/lang/String;.length:()I // method@0034
+001eda: 0a10                                   |0193: move-result v16
+001edc: 900e 0e10                              |0194: add-int v14, v14, v16
+001ee0: 01ea                                   |0196: move v10, v14
+001ee2: 28e6                                   |0197: goto 017d // -001a
+001ee4: 0000                                   |0198: nop // spacer
+001ee6: 0000                                   |0199: nop // spacer
+001ee8: 0706                                   |019a: move-object v6, v0
+001eea: 1f06 1500                              |019b: check-cast v6, Ljava/lang/Iterable; // type@0015
+001eee: 1207                                   |019d: const/4 v7, #int 0 // #0
+001ef0: 2068 2200                              |019e: instance-of v8, v6, Ljava/util/Collection; // type@0022
+001ef4: 3808 0d00                              |01a0: if-eqz v8, 01ad // +000d
+001ef8: 0768                                   |01a2: move-object v8, v6
+001efa: 1f08 2200                              |01a3: check-cast v8, Ljava/util/Collection; // type@0022
+001efe: 7210 4100 0800                         |01a5: invoke-interface {v8}, Ljava/util/Collection;.isEmpty:()Z // method@0041
+001f04: 0a08                                   |01a8: move-result v8
+001f06: 3808 0400                              |01a9: if-eqz v8, 01ad // +0004
+001f0a: 1206                                   |01ab: const/4 v6, #int 0 // #0
+001f0c: 2822                                   |01ac: goto 01ce // +0022
+001f0e: 7210 2e00 0600                         |01ad: invoke-interface {v6}, Ljava/lang/Iterable;.iterator:()Ljava/util/Iterator; // method@002e
+001f14: 0c08                                   |01b0: move-result-object v8
+001f16: 7210 4300 0800                         |01b1: invoke-interface {v8}, Ljava/util/Iterator;.hasNext:()Z // method@0043
+001f1c: 0a0b                                   |01b4: move-result v11
+001f1e: 380b 1800                              |01b5: if-eqz v11, 01cd // +0018
+001f22: 7210 4400 0800                         |01b7: invoke-interface {v8}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0044
+001f28: 0c0b                                   |01ba: move-result-object v11
+001f2a: 07bc                                   |01bb: move-object v12, v11
+001f2c: 1f0c 0e00                              |01bc: check-cast v12, Lfx/kotlin/collections/Person; // type@000e
+001f30: 120d                                   |01be: const/4 v13, #int 0 // #0
+001f32: 6e10 2300 0c00                         |01bf: invoke-virtual {v12}, Lfx/kotlin/collections/Person;.getCity:()Ljava/lang/String; // method@0023
+001f38: 0c0e                                   |01c2: move-result-object v14
+001f3a: 1a0f af00                              |01c3: const-string v15, "Oslo" // string@00af
+001f3e: 7120 8c00 fe00                         |01c5: invoke-static {v14, v15}, Lkotlin/jvm/internal/Intrinsics;.areEqual:(Ljava/lang/Object;Ljava/lang/Object;)Z // method@008c
+001f44: 0a0c                                   |01c8: move-result v12
+001f46: 380c e8ff                              |01c9: if-eqz v12, 01b1 // -0018
+001f4a: 0196                                   |01cb: move v6, v9
+001f4c: 2802                                   |01cc: goto 01ce // +0002
+001f4e: 1206                                   |01cd: const/4 v6, #int 0 // #0
+001f50: 3806 7400                              |01ce: if-eqz v6, 0242 // +0074
+001f54: 0706                                   |01d0: move-object v6, v0
+001f56: 1f06 1500                              |01d1: check-cast v6, Ljava/lang/Iterable; // type@0015
+001f5a: 1207                                   |01d3: const/4 v7, #int 0 // #0
+001f5c: 2068 2200                              |01d4: instance-of v8, v6, Ljava/util/Collection; // type@0022
+001f60: 3808 0d00                              |01d6: if-eqz v8, 01e3 // +000d
+001f64: 0768                                   |01d8: move-object v8, v6
+001f66: 1f08 2200                              |01d9: check-cast v8, Ljava/util/Collection; // type@0022
+001f6a: 7210 4100 0800                         |01db: invoke-interface {v8}, Ljava/util/Collection;.isEmpty:()Z // method@0041
+001f70: 0a08                                   |01de: move-result v8
+001f72: 3808 0400                              |01df: if-eqz v8, 01e3 // +0004
+001f76: 0196                                   |01e1: move v6, v9
+001f78: 2821                                   |01e2: goto 0203 // +0021
+001f7a: 7210 2e00 0600                         |01e3: invoke-interface {v6}, Ljava/lang/Iterable;.iterator:()Ljava/util/Iterator; // method@002e
+001f80: 0c08                                   |01e6: move-result-object v8
+001f82: 7210 4300 0800                         |01e7: invoke-interface {v8}, Ljava/util/Iterator;.hasNext:()Z // method@0043
+001f88: 0a0b                                   |01ea: move-result v11
+001f8a: 380b 1700                              |01eb: if-eqz v11, 0202 // +0017
+001f8e: 7210 4400 0800                         |01ed: invoke-interface {v8}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0044
+001f94: 0c0b                                   |01f0: move-result-object v11
+001f96: 07bc                                   |01f1: move-object v12, v11
+001f98: 1f0c 0e00                              |01f2: check-cast v12, Lfx/kotlin/collections/Person; // type@000e
+001f9c: 120d                                   |01f4: const/4 v13, #int 0 // #0
+001f9e: 6e10 2200 0c00                         |01f5: invoke-virtual {v12}, Lfx/kotlin/collections/Person;.getAge:()I // method@0022
+001fa4: 0a0e                                   |01f8: move-result v14
+001fa6: 3d0e 0400                              |01f9: if-lez v14, 01fd // +0004
+001faa: 019c                                   |01fb: move v12, v9
+001fac: 2802                                   |01fc: goto 01fe // +0002
+001fae: 120c                                   |01fd: const/4 v12, #int 0 // #0
+001fb0: 390c e9ff                              |01fe: if-nez v12, 01e7 // -0017
+001fb4: 1206                                   |0200: const/4 v6, #int 0 // #0
+001fb6: 2802                                   |0201: goto 0203 // +0002
+001fb8: 0196                                   |0202: move v6, v9
+001fba: 3806 3f00                              |0203: if-eqz v6, 0242 // +003f
+001fbe: 0706                                   |0205: move-object v6, v0
+001fc0: 1f06 1500                              |0206: check-cast v6, Ljava/lang/Iterable; // type@0015
+001fc4: 1207                                   |0208: const/4 v7, #int 0 // #0
+001fc6: 2068 2200                              |0209: instance-of v8, v6, Ljava/util/Collection; // type@0022
+001fca: 3808 0d00                              |020b: if-eqz v8, 0218 // +000d
+001fce: 0768                                   |020d: move-object v8, v6
+001fd0: 1f08 2200                              |020e: check-cast v8, Ljava/util/Collection; // type@0022
+001fd4: 7210 4100 0800                         |0210: invoke-interface {v8}, Ljava/util/Collection;.isEmpty:()Z // method@0041
+001fda: 0a08                                   |0213: move-result v8
+001fdc: 3808 0400                              |0214: if-eqz v8, 0218 // +0004
+001fe0: 0196                                   |0216: move v6, v9
+001fe2: 2827                                   |0217: goto 023e // +0027
+001fe4: 7210 2e00 0600                         |0218: invoke-interface {v6}, Ljava/lang/Iterable;.iterator:()Ljava/util/Iterator; // method@002e
+001fea: 0c08                                   |021b: move-result-object v8
+001fec: 7210 4300 0800                         |021c: invoke-interface {v8}, Ljava/util/Iterator;.hasNext:()Z // method@0043
+001ff2: 0a0b                                   |021f: move-result v11
+001ff4: 380b 1d00                              |0220: if-eqz v11, 023d // +001d
+001ff8: 7210 4400 0800                         |0222: invoke-interface {v8}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0044
+001ffe: 0c0b                                   |0225: move-result-object v11
+002000: 07bc                                   |0226: move-object v12, v11
+002002: 1f0c 0e00                              |0227: check-cast v12, Lfx/kotlin/collections/Person; // type@000e
+002006: 120d                                   |0229: const/4 v13, #int 0 // #0
+002008: 6e10 2400 0c00                         |022a: invoke-virtual {v12}, Lfx/kotlin/collections/Person;.getName:()Ljava/lang/String; // method@0024
+00200e: 0c0e                                   |022d: move-result-object v14
+002010: 1f0e 1100                              |022e: check-cast v14, Ljava/lang/CharSequence; // type@0011
+002014: 7210 2900 0e00                         |0230: invoke-interface {v14}, Ljava/lang/CharSequence;.length:()I // method@0029
+00201a: 0a0e                                   |0233: move-result v14
+00201c: 390e 0400                              |0234: if-nez v14, 0238 // +0004
+002020: 019e                                   |0236: move v14, v9
+002022: 2802                                   |0237: goto 0239 // +0002
+002024: 120e                                   |0238: const/4 v14, #int 0 // #0
+002026: 380e e3ff                              |0239: if-eqz v14, 021c // -001d
+00202a: 1206                                   |023b: const/4 v6, #int 0 // #0
+00202c: 2802                                   |023c: goto 023e // +0002
+00202e: 0196                                   |023d: move v6, v9
+002030: 3806 0400                              |023e: if-eqz v6, 0242 // +0004
+002034: 0198                                   |0240: move v8, v9
+002036: 2802                                   |0241: goto 0243 // +0002
+002038: 1208                                   |0242: const/4 v8, #int 0 // #0
+00203a: 070b                                   |0243: move-object v11, v0
+00203c: 1f0b 1500                              |0244: check-cast v11, Ljava/lang/Iterable; // type@0015
+002040: 1a06 5200                              |0246: const-string v6, ";" // string@0052
+002044: 076c                                   |0248: move-object v12, v6
+002046: 1f0c 1100                              |0249: check-cast v12, Ljava/lang/CharSequence; // type@0011
+00204a: 1a06 5300                              |024b: const-string v6, "<" // string@0053
+00204e: 076d                                   |024d: move-object v13, v6
+002050: 1f0d 1100                              |024e: check-cast v13, Ljava/lang/CharSequence; // type@0011
+002054: 1a06 5600                              |0250: const-string v6, ">" // string@0056
+002058: 076e                                   |0252: move-object v14, v6
+00205a: 1f0e 1100                              |0253: check-cast v14, Ljava/lang/CharSequence; // type@0011
+00205e: 2211 0b00                              |0255: new-instance v17, Lfx/kotlin/collections/CollectionsKt$3; // type@000b
+002062: 7601 0900 1100                         |0257: invoke-direct/range {v17}, Lfx/kotlin/collections/CollectionsKt$3;.<init>:()V // method@0009
+002068: 1312 1800                              |025a: const/16 v18, #int 24 // #18
+00206c: 1313 0000                              |025c: const/16 v19, #int 0 // #0
+002070: 120f                                   |025e: const/4 v15, #int 0 // #0
+002072: 1310 0000                              |025f: const/16 v16, #int 0 // #0
+002076: 7709 7400 0b00                         |0261: invoke-static/range {v11, v12, v13, v14, v15, v16, v17, v18, v19}, Lkotlin/collections/CollectionsKt;.joinToString$default:(Ljava/lang/Iterable;Ljava/lang/CharSequence;Ljava/lang/CharSequence;Ljava/lang/CharSequence;ILjava/lang/CharSequence;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ljava/lang/String; // method@0074
+00207c: 0c06                                   |0264: move-result-object v6
+00207e: 2207 1a00                              |0265: new-instance v7, Ljava/lang/StringBuilder; // type@001a
+002082: 7010 3600 0700                         |0267: invoke-direct {v7}, Ljava/lang/StringBuilder;.<init>:()V // method@0036
+002088: 0749                                   |026a: move-object v9, v4
+00208a: 120b                                   |026b: const/4 v11, #int 0 // #0
+00208c: 7210 5200 0900                         |026c: invoke-interface {v9}, Ljava/util/Map;.entrySet:()Ljava/util/Set; // method@0052
+002092: 0c0c                                   |026f: move-result-object v12
+002094: 7210 5a00 0c00                         |0270: invoke-interface {v12}, Ljava/util/Set;.iterator:()Ljava/util/Iterator; // method@005a
+00209a: 0c0c                                   |0273: move-result-object v12
+00209c: 7210 4300 0c00                         |0274: invoke-interface {v12}, Ljava/util/Iterator;.hasNext:()Z // method@0043
+0020a2: 0a0d                                   |0277: move-result v13
+0020a4: 380d 2700                              |0278: if-eqz v13, 029f // +0027
+0020a8: 7210 4400 0c00                         |027a: invoke-interface {v12}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0044
+0020ae: 0c0d                                   |027d: move-result-object v13
+0020b0: 1f0d 2a00                              |027e: check-cast v13, Ljava/util/Map$Entry; // type@002a
+0020b4: 120e                                   |0280: const/4 v14, #int 0 // #0
+0020b6: 7210 5000 0d00                         |0281: invoke-interface {v13}, Ljava/util/Map$Entry;.getKey:()Ljava/lang/Object; // method@0050
+0020bc: 0c0f                                   |0284: move-result-object v15
+0020be: 1f0f 1900                              |0285: check-cast v15, Ljava/lang/String; // type@0019
+0020c2: 7210 5100 0d00                         |0287: invoke-interface {v13}, Ljava/util/Map$Entry;.getValue:()Ljava/lang/Object; // method@0051
+0020c8: 0c10                                   |028a: move-result-object v16
+0020ca: 1f10 2800                              |028b: check-cast v16, Ljava/util/List; // type@0028
+0020ce: 6e20 3900 f700                         |028d: invoke-virtual {v7, v15}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0039
+0020d4: 0c00                                   |0290: move-result-object v0
+0020d6: 0811 0900                              |0291: move-object/from16 v17, v9
+0020da: 7801 4f00 1000                         |0293: invoke-interface/range {v16}, Ljava/util/List;.size:()I // method@004f
+0020e0: 0a09                                   |0296: move-result v9
+0020e2: 6e20 3700 9000                         |0297: invoke-virtual {v0, v9}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0037
+0020e8: 0800 1400                              |029a: move-object/from16 v0, v20
+0020ec: 0809 1100                              |029c: move-object/from16 v9, v17
+0020f0: 28d6                                   |029e: goto 0274 // -002a
+0020f2: 0811 0900                              |029f: move-object/from16 v17, v9
+0020f6: 0730                                   |02a1: move-object v0, v3
+0020f8: 1f00 1500                              |02a2: check-cast v0, Ljava/lang/Iterable; // type@0015
+0020fc: 1209                                   |02a4: const/4 v9, #int 0 // #0
+0020fe: 120b                                   |02a5: const/4 v11, #int 0 // #0
+002100: 7210 2e00 0000                         |02a6: invoke-interface {v0}, Ljava/lang/Iterable;.iterator:()Ljava/util/Iterator; // method@002e
+002106: 0c0c                                   |02a9: move-result-object v12
+002108: 7210 4300 0c00                         |02aa: invoke-interface {v12}, Ljava/util/Iterator;.hasNext:()Z // method@0043
+00210e: 0a0d                                   |02ad: move-result v13
+002110: 380d 1f00                              |02ae: if-eqz v13, 02cd // +001f
+002114: 7210 4400 0c00                         |02b0: invoke-interface {v12}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0044
+00211a: 0c0d                                   |02b3: move-result-object v13
+00211c: d80e 0b01                              |02b4: add-int/lit8 v14, v11, #int 1 // #01
+002120: 3b0b 0500                              |02b6: if-gez v11, 02bb // +0005
+002124: 7100 7e00 0000                         |02b8: invoke-static {}, Lkotlin/collections/CollectionsKt;.throwIndexOverflow:()V // method@007e
+00212a: 07df                                   |02bb: move-object v15, v13
+00212c: 1f0f 1900                              |02bc: check-cast v15, Ljava/lang/String; // type@0019
+002130: 1310 0000                              |02be: const/16 v16, #int 0 // #0
+002134: 0811 0000                              |02c0: move-object/from16 v17, v0
+002138: 6e20 3700 b700                         |02c2: invoke-virtual {v7, v11}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0037
+00213e: 0c00                                   |02c5: move-result-object v0
+002140: 6e20 3900 f000                         |02c6: invoke-virtual {v0, v15}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0039
+002146: 01eb                                   |02c9: move v11, v14
+002148: 0800 1100                              |02ca: move-object/from16 v0, v17
+00214c: 28de                                   |02cc: goto 02aa // -0022
+00214e: 0811 0000                              |02cd: move-object/from16 v17, v0
+002152: 2200 1a00                              |02cf: new-instance v0, Ljava/lang/StringBuilder; // type@001a
+002156: 7010 3600 0000                         |02d1: invoke-direct {v0}, Ljava/lang/StringBuilder;.<init>:()V // method@0036
+00215c: 6e20 3800 3000                         |02d4: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0038
+002162: 0c00                                   |02d7: move-result-object v0
+002164: 6e20 3800 4000                         |02d8: invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0038
+00216a: 0c00                                   |02db: move-result-object v0
+00216c: 6e20 3700 2000                         |02dc: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0037
+002172: 0c00                                   |02df: move-result-object v0
+002174: 6e20 3800 1000                         |02e0: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0038
+00217a: 0c00                                   |02e3: move-result-object v0
+00217c: 6e20 3800 5000                         |02e4: invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0038
+002182: 0c00                                   |02e7: move-result-object v0
+002184: 6e20 3700 a000                         |02e8: invoke-virtual {v0, v10}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0037
+00218a: 0c00                                   |02eb: move-result-object v0
+00218c: 6e20 3a00 8000                         |02ec: invoke-virtual {v0, v8}, Ljava/lang/StringBuilder;.append:(Z)Ljava/lang/StringBuilder; // method@003a
+002192: 0c00                                   |02ef: move-result-object v0
+002194: 6e20 3900 6000                         |02f0: invoke-virtual {v0, v6}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0039
+00219a: 0c00                                   |02f3: move-result-object v0
+00219c: 6e20 3800 7000                         |02f4: invoke-virtual {v0, v7}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0038
+0021a2: 0c00                                   |02f7: move-result-object v0
+0021a4: 6e10 3b00 0000                         |02f8: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@003b
+0021aa: 0c00                                   |02fb: move-result-object v0
+0021ac: 1100                                   |02fc: return-object v0
+0021ae: 0800 1400                              |02fd: move-object/from16 v0, v20
+0021b2: 2900 18fe                              |02ff: goto/16 0117 // -01e8
+      catches       : (none)
+      positions     :
+        0x0007 line=29
+        0x000a line=30
+        0x000c line=131
+        0x0015 line=132
+        0x0028 line=30
+        0x0033 line=132
+        0x0039 line=133
+        0x003c line=131
+        0x003f line=31
+        0x0041 line=134
+        0x004e line=32
+        0x0050 line=135
+        0x005f line=136
+        0x006d line=137
+        0x0071 line=32
+        0x0080 line=137
+        0x0084 line=138
+        0x0087 line=135
+        0x0088 line=32
+        0x0089 line=29
+        0x008a line=33
+        0x008e line=139
+        0x0097 line=140
+        0x00a5 line=141
+        0x00a9 line=33
+        0x00ad line=141
+        0x00ae line=142
+        0x00b1 line=143
+        0x00b5 line=144
+        0x00b7 line=145
+        0x00b9 line=142
+        0x00c0 line=145
+        0x00c2 line=146
+        0x00c7 line=147
+        0x00c9 line=149
+        0x00cb line=144
+        0x00cc line=142
+        0x00d0 line=150
+        0x00d4 line=152
+        0x00d5 line=139
+        0x00d6 line=33
+        0x00d7 line=34
+        0x00eb line=153
+        0x00ed line=34
+        0x00f3 line=35
+        0x00f7 line=154
+        0x00fb line=155
+        0x0103 line=156
+        0x0107 line=157
+        0x010e line=158
+        0x0112 line=35
+        0x0116 line=158
+        0x0117 line=160
+        0x011b line=161
+        0x011f line=35
+        0x0123 line=161
+        0x0124 line=162
+        0x0126 line=163
+        0x0127 line=164
+        0x0128 line=166
+        0x012e line=167
+        0x012f line=35
+        0x0132 line=36
+        0x0136 line=168
+        0x013f line=169
+        0x014d line=170
+        0x0151 line=36
+        0x015d line=170
+        0x015e line=171
+        0x0162 line=173
+        0x0165 line=168
+        0x0168 line=36
+        0x0173 line=37
+        0x0178 line=174
+        0x0179 line=175
+        0x018c line=37
+        0x0196 line=175
+        0x0198 line=176
+        0x0199 line=37
+        0x019a line=38
+        0x019e line=177
+        0x01ad line=178
+        0x01bf line=38
+        0x01c9 line=178
+        0x01cd line=179
+        0x01ce line=38
+        0x01d4 line=180
+        0x01e3 line=181
+        0x01f5 line=38
+        0x01fe line=181
+        0x0202 line=182
+        0x0203 line=38
+        0x0209 line=183
+        0x0218 line=184
+        0x022a line=38
+        0x0239 line=184
+        0x023d line=185
+        0x023e line=38
+        0x0243 line=39
+        0x0265 line=40
+        0x026a line=41
+        0x026c line=186
+        0x028d line=41
+        0x029a line=186
+        0x029f line=187
+        0x02a1 line=42
+        0x02a5 line=188
+        0x02a6 line=189
+        0x02c0 line=42
+        0x02c9 line=189
+        0x02cd line=190
+        0x02cf line=43
+        0x02fd line=166
+      locals        :
+        0x0027 - 0x0033 reg=10 it Lfx/kotlin/collections/Person;
+        0x0028 - 0x0033 reg=11 $i$a$-filter-CollectionsKt$chains$names$1 I
+        0x0024 - 0x0039 reg=7 element$iv$iv Ljava/lang/Object;
+        0x0013 - 0x003a reg=3 destination$iv$iv Ljava/util/Collection;
+        0x0014 - 0x003a reg=4 $this$filterTo$iv$iv Ljava/lang/Iterable;
+        0x0015 - 0x003a reg=5 $i$f$filterTo I
+        0x000b - 0x003d reg=1 $this$filter$iv Ljava/lang/Iterable;
+        0x000c - 0x003d reg=2 $i$f$filter I
+        0x0041 - 0x004c reg=1 $i$f$sortedBy I
+        0x0040 - 0x004c reg=3 $this$sortedBy$iv Ljava/lang/Iterable;
+        0x0070 - 0x0080 reg=10 it Lfx/kotlin/collections/Person;
+        0x0071 - 0x0080 reg=11 $i$a$-map-CollectionsKt$chains$names$3 I
+        0x006d - 0x0084 reg=7 item$iv$iv Ljava/lang/Object;
+        0x005d - 0x0085 reg=3 destination$iv$iv Ljava/util/Collection;
+        0x005e - 0x0085 reg=4 $this$mapTo$iv$iv Ljava/lang/Iterable;
+        0x005f - 0x0085 reg=5 $i$f$mapTo I
+        0x004f - 0x0088 reg=1 $this$map$iv Ljava/lang/Iterable;
+        0x0050 - 0x0088 reg=2 $i$f$map I
+        0x00a8 - 0x00ad reg=11 it Lfx/kotlin/collections/Person;
+        0x00a9 - 0x00ad reg=12 $i$a$-groupBy-CollectionsKt$chains$byCity$1 I
+        0x00b9 - 0x00c0 reg=16 $i$a$-getOrPut-CollectionsKt___CollectionsKt$groupByTo$list$1$iv$iv I
+        0x00c2 - 0x00c4 reg=16 answer$iv$iv$iv Ljava/lang/Object;
+        0x00c4 - 0x00c8 reg=8 answer$iv$iv$iv Ljava/lang/Object;
+        0x00af - 0x00cc reg=12 key$iv$iv$iv Ljava/lang/Object;
+        0x00b0 - 0x00cc reg=13 $this$getOrPut$iv$iv$iv Ljava/util/Map;
+        0x00b1 - 0x00cc reg=14 $i$f$getOrPut I
+        0x00b5 - 0x00cc reg=15 value$iv$iv$iv Ljava/lang/Object;
+        0x00d0 - 0x00d4 reg=8 list$iv$iv Ljava/util/List;
+        0x00a5 - 0x00d4 reg=10 element$iv$iv Ljava/lang/Object;
+        0x00ae - 0x00d4 reg=11 key$iv$iv Ljava/lang/Object;
+        0x0095 - 0x00d5 reg=4 destination$iv$iv Ljava/util/Map;
+        0x0096 - 0x00d5 reg=5 $this$groupByTo$iv$iv Ljava/lang/Iterable;
+        0x0097 - 0x00d5 reg=6 $i$f$groupByTo I
+        0x008d - 0x00d6 reg=1 $this$groupBy$iv Ljava/lang/Iterable;
+        0x008e - 0x00d6 reg=2 $i$f$groupBy I
+        0x00ec - 0x00f1 reg=5 it Lfx/kotlin/collections/Person;
+        0x00ed - 0x00f1 reg=6 $i$a$-sumOfInt-CollectionsKt$chains$totalAge$1 I
+        0x0111 - 0x0116 reg=8 it Lfx/kotlin/collections/Person;
+        0x0112 - 0x0116 reg=10 $i$a$-maxByOrNull-CollectionsKt$chains$oldest$1 I
+        0x011e - 0x0123 reg=11 it Lfx/kotlin/collections/Person;
+        0x011f - 0x0123 reg=12 $i$a$-maxByOrNull-CollectionsKt$chains$oldest$1 I
+        0x011b - 0x0128 reg=10 e$iv Ljava/lang/Object;
+        0x0124 - 0x0128 reg=11 v$iv I
+        0x00f6 - 0x012f reg=1 $this$maxByOrNull$iv Ljava/lang/Iterable;
+        0x00f7 - 0x012f reg=5 $i$f$maxByOrNull I
+        0x00fb - 0x012f reg=6 iterator$iv Ljava/util/Iterator;
+        0x0107 - 0x012f reg=7 maxElem$iv Ljava/lang/Object;
+        0x0117 - 0x012f reg=8 maxValue$iv I
+        0x0150 - 0x015d reg=13 it Lfx/kotlin/collections/Person;
+        0x0151 - 0x015d reg=14 $i$a$-flatMap-CollectionsKt$chains$initials$1 I
+        0x014d - 0x0162 reg=12 element$iv$iv Ljava/lang/Object;
+        0x015e - 0x0162 reg=15 list$iv$iv Ljava/lang/Iterable;
+        0x013d - 0x0163 reg=7 destination$iv$iv Ljava/util/Collection;
+        0x013e - 0x0163 reg=8 $this$flatMapTo$iv$iv Ljava/lang/Iterable;
+        0x013f - 0x0163 reg=10 $i$f$flatMapTo I
+        0x0135 - 0x0166 reg=5 $this$flatMap$iv Ljava/lang/Iterable;
+        0x0136 - 0x0166 reg=6 $i$f$flatMap I
+        0x018a - 0x0196 reg=13 p Lfx/kotlin/collections/Person;
+        0x018b - 0x0196 reg=14 acc I
+        0x018c - 0x0196 reg=15 $i$a$-fold-CollectionsKt$chains$folded$1 I
+        0x0187 - 0x0197 reg=12 element$iv Ljava/lang/Object;
+        0x0176 - 0x0199 reg=6 $this$fold$iv Ljava/lang/Iterable;
+        0x0177 - 0x0199 reg=7 initial$iv I
+        0x0178 - 0x0199 reg=8 $i$f$fold I
+        0x0179 - 0x0199 reg=10 accumulator$iv I
+        0x01be - 0x01c9 reg=12 it Lfx/kotlin/collections/Person;
+        0x01bf - 0x01c9 reg=13 $i$a$-any-CollectionsKt$chains$any$1 I
+        0x01bb - 0x01cd reg=11 element$iv Ljava/lang/Object;
+        0x019d - 0x01ce reg=6 $this$any$iv Ljava/lang/Iterable;
+        0x019e - 0x01ce reg=7 $i$f$any I
+        0x01f4 - 0x01fe reg=12 it Lfx/kotlin/collections/Person;
+        0x01f5 - 0x01fe reg=13 $i$a$-all-CollectionsKt$chains$any$2 I
+        0x01f1 - 0x0202 reg=11 element$iv Ljava/lang/Object;
+        0x01d3 - 0x0203 reg=6 $this$all$iv Ljava/lang/Iterable;
+        0x01d4 - 0x0203 reg=7 $i$f$all I
+        0x0229 - 0x0239 reg=12 it Lfx/kotlin/collections/Person;
+        0x022a - 0x0239 reg=13 $i$a$-none-CollectionsKt$chains$any$3 I
+        0x0226 - 0x023d reg=11 element$iv Ljava/lang/Object;
+        0x0208 - 0x023e reg=6 $this$none$iv Ljava/lang/Iterable;
+        0x0209 - 0x023e reg=7 $i$f$none I
+        0x026b - 0x0293 reg=9 $this$forEach$iv Ljava/util/Map;
+        0x0281 - 0x029a reg=14 $i$a$-forEach-CollectionsKt$chains$1 I
+        0x0287 - 0x029a reg=15 city Ljava/lang/String;
+        0x028d - 0x029a reg=16 members Ljava/util/List;
+        0x0280 - 0x029e reg=13 element$iv Ljava/util/Map$Entry;
+        0x0293 - 0x029f reg=17 $this$forEach$iv Ljava/util/Map;
+        0x029f - 0x02a1 reg=9 $this$forEach$iv Ljava/util/Map;
+        0x026c - 0x02a1 reg=11 $i$f$forEach I
+        0x02a6 - 0x02b6 reg=11 index$iv I
+        0x02a4 - 0x02c2 reg=0 $this$forEachIndexed$iv Ljava/lang/Iterable;
+        0x02be - 0x02c9 reg=11 i I
+        0x02be - 0x02c9 reg=15 n Ljava/lang/String;
+        0x02c0 - 0x02c9 reg=16 $i$a$-forEachIndexed-CollectionsKt$chains$2 I
+        0x02b4 - 0x02cc reg=13 item$iv Ljava/lang/Object;
+        0x02b6 - 0x02cd reg=14 index$iv I
+        0x02c2 - 0x02cd reg=17 $this$forEachIndexed$iv Ljava/lang/Iterable;
+        0x02cd - 0x02cf reg=0 $this$forEachIndexed$iv Ljava/lang/Iterable;
+        0x02a5 - 0x02cf reg=9 $i$f$forEachIndexed I
+        0x02cd - 0x02cf reg=11 index$iv I
+        0x019a - 0x02fd reg=10 folded I
+        0x0132 - 0x02fd reg=1 oldest Lfx/kotlin/collections/Person;
+        0x0173 - 0x02fd reg=5 initials Ljava/util/List;
+        0x0265 - 0x02fd reg=6 joined Ljava/lang/String;
+        0x026a - 0x02fd reg=7 sb Ljava/lang/StringBuilder;
+        0x0243 - 0x02fd reg=8 any Z
+        0x02fd - 0x0301 reg=1 $this$maxByOrNull$iv Ljava/lang/Iterable;
+        0x00f3 - 0x0301 reg=2 totalAge I
+        0x008a - 0x0301 reg=3 names Ljava/util/List;
+        0x00d7 - 0x0301 reg=4 byCity Ljava/util/Map;
+        0x02fd - 0x0301 reg=5 $i$f$maxByOrNull I
+        0x02fd - 0x0301 reg=6 iterator$iv Ljava/util/Iterator;
+        0x02fd - 0x0301 reg=7 maxElem$iv Ljava/lang/Object;
+        0x02fd - 0x0301 reg=8 maxValue$iv I
+        0x0000 - 0x0301 reg=20 people Ljava/util/List;
+
+    #1              : (in Lfx/kotlin/collections/CollectionsKt;)
+      name          : 'chains$lambda$11'
+      type          : '(Lfx/kotlin/collections/Person;)Ljava/lang/CharSequence;'
+      access        : 0x0018 (STATIC FINAL)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 2
+      insns size    : 39 16-bit code units
+001b24:                                        |[001b24] fx.kotlin.collections.CollectionsKt.chains$lambda$11:(Lfx/kotlin/collections/Person;)Ljava/lang/CharSequence;
+001b34: 1a00 2101                              |0000: const-string v0, "it" // string@0121
+001b38: 7120 8e00 0300                         |0002: invoke-static {v3, v0}, Lkotlin/jvm/internal/Intrinsics;.checkNotNullParameter:(Ljava/lang/Object;Ljava/lang/String;)V // method@008e
+001b3e: 6e10 2400 0300                         |0005: invoke-virtual {v3}, Lfx/kotlin/collections/Person;.getName:()Ljava/lang/String; // method@0024
+001b44: 0c00                                   |0008: move-result-object v0
+001b46: 6e10 2200 0300                         |0009: invoke-virtual {v3}, Lfx/kotlin/collections/Person;.getAge:()I // method@0022
+001b4c: 0a01                                   |000c: move-result v1
+001b4e: 2202 1a00                              |000d: new-instance v2, Ljava/lang/StringBuilder; // type@001a
+001b52: 7010 3600 0200                         |000f: invoke-direct {v2}, Ljava/lang/StringBuilder;.<init>:()V // method@0036
+001b58: 6e20 3900 0200                         |0012: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0039
+001b5e: 0c00                                   |0015: move-result-object v0
+001b60: 1a02 5100                              |0016: const-string v2, ":" // string@0051
+001b64: 6e20 3900 2000                         |0018: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0039
+001b6a: 0c00                                   |001b: move-result-object v0
+001b6c: 6e20 3700 1000                         |001c: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0037
+001b72: 0c00                                   |001f: move-result-object v0
+001b74: 6e10 3b00 0000                         |0020: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@003b
+001b7a: 0c00                                   |0023: move-result-object v0
+001b7c: 1f00 1100                              |0024: check-cast v0, Ljava/lang/CharSequence; // type@0011
+001b80: 1100                                   |0026: return-object v0
+      catches       : (none)
+      positions     :
+        0x0005 line=39
+      locals        :
+        0x0000 - 0x0027 reg=3 it Lfx/kotlin/collections/Person;
+
+    #2              : (in Lfx/kotlin/collections/CollectionsKt;)
+      name          : 'destructuring'
+      type          : '(Ljava/util/List;Ljava/util/Map;)I'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 27
+      ins           : 2
+      outs          : 4
+      insns size    : 390 16-bit code units
+0012ec:                                        |[0012ec] fx.kotlin.collections.CollectionsKt.destructuring:(Ljava/util/List;Ljava/util/Map;)I
+0012fc: 0800 1900                              |0000: move-object/from16 v0, v25
+001300: 1a01 5701                              |0002: const-string v1, "people" // string@0157
+001304: 7120 8e00 1000                         |0004: invoke-static {v0, v1}, Lkotlin/jvm/internal/Intrinsics;.checkNotNullParameter:(Ljava/lang/Object;Ljava/lang/String;)V // method@008e
+00130a: 1a01 3801                              |0007: const-string v1, "m" // string@0138
+00130e: 0802 1a00                              |0009: move-object/from16 v2, v26
+001312: 7120 8e00 1200                         |000b: invoke-static {v2, v1}, Lkotlin/jvm/internal/Intrinsics;.checkNotNullParameter:(Ljava/lang/Object;Ljava/lang/String;)V // method@008e
+001318: 1201                                   |000e: const/4 v1, #int 0 // #0
+00131a: 7220 4b00 1000                         |000f: invoke-interface {v0, v1}, Ljava/util/List;.get:(I)Ljava/lang/Object; // method@004b
+001320: 0c03                                   |0012: move-result-object v3
+001322: 1f03 0e00                              |0013: check-cast v3, Lfx/kotlin/collections/Person; // type@000e
+001326: 6e10 1c00 0300                         |0015: invoke-virtual {v3}, Lfx/kotlin/collections/Person;.component1:()Ljava/lang/String; // method@001c
+00132c: 0c04                                   |0018: move-result-object v4
+00132e: 6e10 1d00 0300                         |0019: invoke-virtual {v3}, Lfx/kotlin/collections/Person;.component2:()I // method@001d
+001334: 0a05                                   |001c: move-result v5
+001336: 6e10 1e00 0300                         |001d: invoke-virtual {v3}, Lfx/kotlin/collections/Person;.component3:()Ljava/lang/String; // method@001e
+00133c: 0c03                                   |0020: move-result-object v3
+00133e: 2206 2f00                              |0021: new-instance v6, Lkotlin/Triple; // type@002f
+001342: 1217                                   |0023: const/4 v7, #int 1 // #1
+001344: 7110 2d00 0700                         |0024: invoke-static {v7}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@002d
+00134a: 0c08                                   |0027: move-result-object v8
+00134c: 1909 0840                              |0028: const-wide/high16 v9, #long 4613937818241073152 // #4008
+001350: 7120 2a00 a900                         |002a: invoke-static {v9, v10}, Ljava/lang/Double;.valueOf:(D)Ljava/lang/Double; // method@002a
+001356: 0c09                                   |002d: move-result-object v9
+001358: 1a0a 6a01                              |002e: const-string v10, "skip" // string@016a
+00135c: 7040 6300 869a                         |0030: invoke-direct {v6, v8, v10, v9}, Lkotlin/Triple;.<init>:(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)V // method@0063
+001362: 6e10 6400 0600                         |0033: invoke-virtual {v6}, Lkotlin/Triple;.component1:()Ljava/lang/Object; // method@0064
+001368: 0c08                                   |0036: move-result-object v8
+00136a: 1f08 1700                              |0037: check-cast v8, Ljava/lang/Number; // type@0017
+00136e: 6e10 3100 0800                         |0039: invoke-virtual {v8}, Ljava/lang/Number;.intValue:()I // method@0031
+001374: 0a08                                   |003c: move-result v8
+001376: 6e10 6500 0600                         |003d: invoke-virtual {v6}, Lkotlin/Triple;.component3:()Ljava/lang/Object; // method@0065
+00137c: 0c06                                   |0040: move-result-object v6
+00137e: 1f06 1700                              |0041: check-cast v6, Ljava/lang/Number; // type@0017
+001382: 6e10 3000 0600                         |0043: invoke-virtual {v6}, Ljava/lang/Number;.doubleValue:()D // method@0030
+001388: 0b09                                   |0046: move-result-wide v9
+00138a: 1226                                   |0047: const/4 v6, #int 2 // #2
+00138c: 7110 2d00 0600                         |0048: invoke-static {v6}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@002d
+001392: 0c06                                   |004b: move-result-object v6
+001394: 1a0b ca00                              |004c: const-string v11, "a" // string@00ca
+001398: 7120 6800 6b00                         |004e: invoke-static {v11, v6}, Lkotlin/TuplesKt;.to:(Ljava/lang/Object;Ljava/lang/Object;)Lkotlin/Pair; // method@0068
+00139e: 0c06                                   |0051: move-result-object v6
+0013a0: 6e10 5e00 0600                         |0052: invoke-virtual {v6}, Lkotlin/Pair;.component1:()Ljava/lang/Object; // method@005e
+0013a6: 0c0b                                   |0055: move-result-object v11
+0013a8: 1f0b 1900                              |0056: check-cast v11, Ljava/lang/String; // type@0019
+0013ac: 6e10 5f00 0600                         |0058: invoke-virtual {v6}, Lkotlin/Pair;.component2:()Ljava/lang/Object; // method@005f
+0013b2: 0c0c                                   |005b: move-result-object v12
+0013b4: 1f0c 1700                              |005c: check-cast v12, Ljava/lang/Number; // type@0017
+0013b8: 6e10 3100 0c00                         |005e: invoke-virtual {v12}, Ljava/lang/Number;.intValue:()I // method@0031
+0013be: 0a0c                                   |0061: move-result v12
+0013c0: 130d 0a00                              |0062: const/16 v13, #int 10 // #a
+0013c4: 7110 2d00 0d00                         |0064: invoke-static {v13}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@002d
+0013ca: 0c0e                                   |0067: move-result-object v14
+0013cc: 130f 1400                              |0068: const/16 v15, #int 20 // #14
+0013d0: 7110 2d00 0f00                         |006a: invoke-static {v15}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@002d
+0013d6: 0c0f                                   |006d: move-result-object v15
+0013d8: 2420 4100 fe00                         |006e: filled-new-array {v14, v15}, [Ljava/lang/Integer; // type@0041
+0013de: 0c0e                                   |0071: move-result-object v14
+0013e0: 7110 7700 0e00                         |0072: invoke-static {v14}, Lkotlin/collections/CollectionsKt;.listOf:([Ljava/lang/Object;)Ljava/util/List; // method@0077
+0013e6: 0c0e                                   |0075: move-result-object v14
+0013e8: 7220 4b00 1e00                         |0076: invoke-interface {v14, v1}, Ljava/util/List;.get:(I)Ljava/lang/Object; // method@004b
+0013ee: 0c0f                                   |0079: move-result-object v15
+0013f0: 1f0f 1700                              |007a: check-cast v15, Ljava/lang/Number; // type@0017
+0013f4: 6e10 3100 0f00                         |007c: invoke-virtual {v15}, Ljava/lang/Number;.intValue:()I // method@0031
+0013fa: 0a0f                                   |007f: move-result v15
+0013fc: 7220 4b00 7e00                         |0080: invoke-interface {v14, v7}, Ljava/util/List;.get:(I)Ljava/lang/Object; // method@004b
+001402: 0c0e                                   |0083: move-result-object v14
+001404: 1f0e 1700                              |0084: check-cast v14, Ljava/lang/Number; // type@0017
+001408: 6e10 3100 0e00                         |0086: invoke-virtual {v14}, Ljava/lang/Number;.intValue:()I // method@0031
+00140e: 0a0e                                   |0089: move-result v14
+001410: 1310 0000                              |008a: const/16 v16, #int 0 // #0
+001414: 6e10 3400 0400                         |008c: invoke-virtual {v4}, Ljava/lang/String;.length:()I // method@0034
+00141a: 0a11                                   |008f: move-result v17
+00141c: 9011 1105                              |0090: add-int v17, v17, v5
+001420: 6e10 3400 0300                         |0092: invoke-virtual {v3}, Ljava/lang/String;.length:()I // method@0034
+001426: 0a12                                   |0095: move-result v18
+001428: 9011 1112                              |0096: add-int v17, v17, v18
+00142c: 9011 1108                              |0098: add-int v17, v17, v8
+001430: 8a91                                   |009a: double-to-int v1, v9
+001432: 9011 1101                              |009b: add-int v17, v17, v1
+001436: 6e10 3400 0b00                         |009d: invoke-virtual {v11}, Ljava/lang/String;.length:()I // method@0034
+00143c: 0a01                                   |00a0: move-result v1
+00143e: 9011 1101                              |00a1: add-int v17, v17, v1
+001442: 9011 110c                              |00a3: add-int v17, v17, v12
+001446: 9011 110f                              |00a5: add-int v17, v17, v15
+00144a: 9011 110e                              |00a7: add-int v17, v17, v14
+00144e: 7210 5200 0200                         |00a9: invoke-interface {v2}, Ljava/util/Map;.entrySet:()Ljava/util/Set; // method@0052
+001454: 0c01                                   |00ac: move-result-object v1
+001456: 7210 5a00 0100                         |00ad: invoke-interface {v1}, Ljava/util/Set;.iterator:()Ljava/util/Iterator; // method@005a
+00145c: 0c01                                   |00b0: move-result-object v1
+00145e: 7210 4300 0100                         |00b1: invoke-interface {v1}, Ljava/util/Iterator;.hasNext:()Z // method@0043
+001464: 0a10                                   |00b4: move-result v16
+001466: 3810 2100                              |00b5: if-eqz v16, 00d6 // +0021
+00146a: 7210 4400 0100                         |00b7: invoke-interface {v1}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0044
+001470: 0c10                                   |00ba: move-result-object v16
+001472: 1f10 2a00                              |00bb: check-cast v16, Ljava/util/Map$Entry; // type@002a
+001476: 7801 5000 1000                         |00bd: invoke-interface/range {v16}, Ljava/util/Map$Entry;.getKey:()Ljava/lang/Object; // method@0050
+00147c: 0c13                                   |00c0: move-result-object v19
+00147e: 1f13 1900                              |00c1: check-cast v19, Ljava/lang/String; // type@0019
+001482: 7801 5100 1000                         |00c3: invoke-interface/range {v16}, Ljava/util/Map$Entry;.getValue:()Ljava/lang/Object; // method@0051
+001488: 0c10                                   |00c6: move-result-object v16
+00148a: 1f10 1700                              |00c7: check-cast v16, Ljava/lang/Number; // type@0017
+00148e: 7401 3100 1000                         |00c9: invoke-virtual/range {v16}, Ljava/lang/Number;.intValue:()I // method@0031
+001494: 0a10                                   |00cc: move-result v16
+001496: 7401 3400 1300                         |00cd: invoke-virtual/range {v19}, Ljava/lang/String;.length:()I // method@0034
+00149c: 0a14                                   |00d0: move-result v20
+00149e: 9014 1410                              |00d1: add-int v20, v20, v16
+0014a2: 9011 1114                              |00d3: add-int v17, v17, v20
+0014a6: 28dc                                   |00d5: goto 00b1 // -0024
+0014a8: 7210 5200 0200                         |00d6: invoke-interface {v2}, Ljava/util/Map;.entrySet:()Ljava/util/Set; // method@0052
+0014ae: 0c01                                   |00d9: move-result-object v1
+0014b0: 1f01 1500                              |00da: check-cast v1, Ljava/lang/Iterable; // type@0015
+0014b4: 1310 0000                              |00dc: const/16 v16, #int 0 // #0
+0014b8: 7210 2e00 0100                         |00de: invoke-interface {v1}, Ljava/lang/Iterable;.iterator:()Ljava/util/Iterator; // method@002e
+0014be: 0c13                                   |00e1: move-result-object v19
+0014c0: 7801 4300 1300                         |00e2: invoke-interface/range {v19}, Ljava/util/Iterator;.hasNext:()Z // method@0043
+0014c6: 0a14                                   |00e5: move-result v20
+0014c8: 3814 2600                              |00e6: if-eqz v20, 010c // +0026
+0014cc: 7801 4400 1300                         |00e8: invoke-interface/range {v19}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0044
+0014d2: 0c14                                   |00eb: move-result-object v20
+0014d4: 0815 1400                              |00ec: move-object/from16 v21, v20
+0014d8: 1f15 2a00                              |00ee: check-cast v21, Ljava/util/Map$Entry; // type@002a
+0014dc: 1316 0000                              |00f0: const/16 v22, #int 0 // #0
+0014e0: 7801 5000 1500                         |00f2: invoke-interface/range {v21}, Ljava/util/Map$Entry;.getKey:()Ljava/lang/Object; // method@0050
+0014e6: 0c17                                   |00f5: move-result-object v23
+0014e8: 1f17 1900                              |00f6: check-cast v23, Ljava/lang/String; // type@0019
+0014ec: 7801 5100 1500                         |00f8: invoke-interface/range {v21}, Ljava/util/Map$Entry;.getValue:()Ljava/lang/Object; // method@0051
+0014f2: 0c15                                   |00fb: move-result-object v21
+0014f4: 1f15 1700                              |00fc: check-cast v21, Ljava/lang/Number; // type@0017
+0014f8: 7401 3100 1500                         |00fe: invoke-virtual/range {v21}, Ljava/lang/Number;.intValue:()I // method@0031
+0014fe: 0a15                                   |0101: move-result v21
+001500: 7401 3400 1700                         |0102: invoke-virtual/range {v23}, Ljava/lang/String;.length:()I // method@0034
+001506: 0a18                                   |0105: move-result v24
+001508: 9218 1815                              |0106: mul-int v24, v24, v21
+00150c: 9011 1118                              |0108: add-int v17, v17, v24
+001510: 0000                                   |010a: nop // spacer
+001512: 28d7                                   |010b: goto 00e2 // -0029
+001514: 0000                                   |010c: nop // spacer
+001516: 2201 3700                              |010d: new-instance v1, Lkotlin/ranges/IntRange; // type@0037
+00151a: 7030 8f00 710d                         |010f: invoke-direct {v1, v7, v13}, Lkotlin/ranges/IntRange;.<init>:(II)V // method@008f
+001520: 1f01 1500                              |0112: check-cast v1, Ljava/lang/Iterable; // type@0015
+001524: 120d                                   |0114: const/4 v13, #int 0 // #0
+001526: 2210 2100                              |0115: new-instance v16, Ljava/util/ArrayList; // type@0021
+00152a: 7601 3c00 1000                         |0117: invoke-direct/range {v16}, Ljava/util/ArrayList;.<init>:()V // method@003c
+001530: 0813 1000                              |011a: move-object/from16 v19, v16
+001534: 2210 2100                              |011c: new-instance v16, Ljava/util/ArrayList; // type@0021
+001538: 7601 3c00 1000                         |011e: invoke-direct/range {v16}, Ljava/util/ArrayList;.<init>:()V // method@003c
+00153e: 0814 1000                              |0121: move-object/from16 v20, v16
+001542: 7210 2e00 0100                         |0123: invoke-interface {v1}, Ljava/lang/Iterable;.iterator:()Ljava/util/Iterator; // method@002e
+001548: 0c10                                   |0126: move-result-object v16
+00154a: 7801 4300 1000                         |0127: invoke-interface/range {v16}, Ljava/util/Iterator;.hasNext:()Z // method@0043
+001550: 0a15                                   |012a: move-result v21
+001552: 3815 3800                              |012b: if-eqz v21, 0163 // +0038
+001556: 7801 4400 1000                         |012d: invoke-interface/range {v16}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0044
+00155c: 0c07                                   |0130: move-result-object v7
+00155e: 0816 0700                              |0131: move-object/from16 v22, v7
+001562: 1f16 1700                              |0133: check-cast v22, Ljava/lang/Number; // type@0017
+001566: 7401 3100 1600                         |0135: invoke-virtual/range {v22}, Ljava/lang/Number;.intValue:()I // method@0031
+00156c: 0a16                                   |0138: move-result v22
+00156e: 1317 0000                              |0139: const/16 v23, #int 0 // #0
+001572: dc18 1602                              |013b: rem-int/lit8 v24, v22, #int 2 // #02
+001576: 3918 0500                              |013d: if-nez v24, 0142 // +0005
+00157a: 1316 0100                              |013f: const/16 v22, #int 1 // #1
+00157e: 2803                                   |0141: goto 0144 // +0003
+001580: 1316 0000                              |0142: const/16 v22, #int 0 // #0
+001584: 3816 0c00                              |0144: if-eqz v22, 0150 // +000c
+001588: 0800 1300                              |0146: move-object/from16 v0, v19
+00158c: 6e20 3e00 7000                         |0148: invoke-virtual {v0, v7}, Ljava/util/ArrayList;.add:(Ljava/lang/Object;)Z // method@003e
+001592: 0813 0100                              |014b: move-object/from16 v19, v1
+001596: 0801 1400                              |014d: move-object/from16 v1, v20
+00159a: 280a                                   |014f: goto 0159 // +000a
+00159c: 0800 1300                              |0150: move-object/from16 v0, v19
+0015a0: 0813 0100                              |0152: move-object/from16 v19, v1
+0015a4: 0801 1400                              |0154: move-object/from16 v1, v20
+0015a8: 6e20 3e00 7100                         |0156: invoke-virtual {v1, v7}, Ljava/util/ArrayList;.add:(Ljava/lang/Object;)Z // method@003e
+0015ae: 0814 0100                              |0159: move-object/from16 v20, v1
+0015b2: 0801 1300                              |015b: move-object/from16 v1, v19
+0015b6: 1217                                   |015d: const/4 v7, #int 1 // #1
+0015b8: 0813 0000                              |015e: move-object/from16 v19, v0
+0015bc: 0800 1900                              |0160: move-object/from16 v0, v25
+0015c0: 28c5                                   |0162: goto 0127 // -003b
+0015c2: 0800 1300                              |0163: move-object/from16 v0, v19
+0015c6: 0813 0100                              |0165: move-object/from16 v19, v1
+0015ca: 0801 1400                              |0167: move-object/from16 v1, v20
+0015ce: 2207 2e00                              |0169: new-instance v7, Lkotlin/Pair; // type@002e
+0015d2: 7030 5d00 0701                         |016b: invoke-direct {v7, v0, v1}, Lkotlin/Pair;.<init>:(Ljava/lang/Object;Ljava/lang/Object;)V // method@005d
+0015d8: 6e10 5e00 0700                         |016e: invoke-virtual {v7}, Lkotlin/Pair;.component1:()Ljava/lang/Object; // method@005e
+0015de: 0c00                                   |0171: move-result-object v0
+0015e0: 1f00 2800                              |0172: check-cast v0, Ljava/util/List; // type@0028
+0015e4: 6e10 5f00 0700                         |0174: invoke-virtual {v7}, Lkotlin/Pair;.component2:()Ljava/lang/Object; // method@005f
+0015ea: 0c01                                   |0177: move-result-object v1
+0015ec: 1f01 2800                              |0178: check-cast v1, Ljava/util/List; // type@0028
+0015f0: 7210 4f00 0000                         |017a: invoke-interface {v0}, Ljava/util/List;.size:()I // method@004f
+0015f6: 0a07                                   |017d: move-result v7
+0015f8: 9007 1107                              |017e: add-int v7, v17, v7
+0015fc: 7210 4f00 0100                         |0180: invoke-interface {v1}, Ljava/util/List;.size:()I // method@004f
+001602: 0a0d                                   |0183: move-result v13
+001604: b1d7                                   |0184: sub-int/2addr v7, v13
+001606: 0f07                                   |0185: return v7
+      catches       : (none)
+      positions     :
+        0x000e line=48
+        0x0021 line=49
+        0x0047 line=50
+        0x0052 line=51
+        0x0062 line=52
+        0x008a line=53
+        0x00a9 line=54
+        0x00d6 line=55
+        0x00de line=191
+        0x0102 line=55
+        0x010a line=191
+        0x010c line=192
+        0x010d line=56
+        0x0115 line=193
+        0x011c line=194
+        0x0123 line=195
+        0x0131 line=196
+        0x013b line=56
+        0x0144 line=196
+        0x0146 line=197
+        0x0150 line=199
+        0x0163 line=202
+        0x016e line=56
+        0x017a line=57
+      locals        :
+        0x008c - 0x00a9 reg=16 acc I
+        0x00cd - 0x00d5 reg=16 value I
+        0x00c3 - 0x00d5 reg=19 key Ljava/lang/String;
+        0x0102 - 0x010a reg=21 value I
+        0x00f2 - 0x010a reg=22 $i$a$-forEach-CollectionsKt$destructuring$1 I
+        0x00f8 - 0x010a reg=23 key Ljava/lang/String;
+        0x00ec - 0x010b reg=20 element$iv Ljava/lang/Object;
+        0x00dc - 0x010d reg=1 $this$forEach$iv Ljava/lang/Iterable;
+        0x00de - 0x010d reg=16 $i$f$forEach I
+        0x0139 - 0x0144 reg=22 it I
+        0x013b - 0x0144 reg=23 $i$a$-partition-CollectionsKt$destructuring$2 I
+        0x011c - 0x0148 reg=19 first$iv Ljava/util/ArrayList;
+        0x0148 - 0x0150 reg=0 first$iv Ljava/util/ArrayList;
+        0x0150 - 0x0152 reg=19 first$iv Ljava/util/ArrayList;
+        0x0123 - 0x0156 reg=20 second$iv Ljava/util/ArrayList;
+        0x0114 - 0x0156 reg=1 $this$partition$iv Ljava/lang/Iterable;
+        0x0152 - 0x0163 reg=0 first$iv Ljava/util/ArrayList;
+        0x0131 - 0x0163 reg=7 element$iv Ljava/lang/Object;
+        0x0156 - 0x0163 reg=1 second$iv Ljava/util/ArrayList;
+        0x0156 - 0x0163 reg=19 $this$partition$iv Ljava/lang/Iterable;
+        0x0163 - 0x0169 reg=20 second$iv Ljava/util/ArrayList;
+        0x0163 - 0x0169 reg=1 $this$partition$iv Ljava/lang/Iterable;
+        0x0163 - 0x0169 reg=19 first$iv Ljava/util/ArrayList;
+        0x0169 - 0x016e reg=0 first$iv Ljava/util/ArrayList;
+        0x0169 - 0x016e reg=1 second$iv Ljava/util/ArrayList;
+        0x0115 - 0x016e reg=13 $i$f$partition I
+        0x0169 - 0x016e reg=19 $this$partition$iv Ljava/lang/Iterable;
+        0x0174 - 0x0186 reg=0 even Ljava/util/List;
+        0x017a - 0x0186 reg=1 odd Ljava/util/List;
+        0x0021 - 0x0186 reg=3 city Ljava/lang/String;
+        0x0019 - 0x0186 reg=4 name Ljava/lang/String;
+        0x001d - 0x0186 reg=5 age I
+        0x0052 - 0x0186 reg=6 pair Lkotlin/Pair;
+        0x003d - 0x0186 reg=8 first I
+        0x0047 - 0x0186 reg=9 third D
+        0x0058 - 0x0186 reg=11 k Ljava/lang/String;
+        0x0062 - 0x0186 reg=12 v I
+        0x008a - 0x0186 reg=14 y I
+        0x0080 - 0x0186 reg=15 x I
+        0x00a9 - 0x0186 reg=17 acc I
+        0x0000 - 0x0186 reg=25 people Ljava/util/List;
+        0x0000 - 0x0186 reg=26 m Ljava/util/Map;
+
+    #3              : (in Lfx/kotlin/collections/CollectionsKt;)
+      name          : 'factories'
+      type          : '()I'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 18
+      ins           : 0
+      outs          : 4
+      insns size    : 224 16-bit code units
+001608:                                        |[001608] fx.kotlin.collections.CollectionsKt.factories:()I
+001618: 1230                                   |0000: const/4 v0, #int 3 // #3
+00161a: 7110 2d00 0000                         |0001: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@002d
+001620: 0c01                                   |0004: move-result-object v1
+001622: 1212                                   |0005: const/4 v2, #int 1 // #1
+001624: 7110 2d00 0200                         |0006: invoke-static {v2}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@002d
+00162a: 0c03                                   |0009: move-result-object v3
+00162c: 1224                                   |000a: const/4 v4, #int 2 // #2
+00162e: 7110 2d00 0400                         |000b: invoke-static {v4}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@002d
+001634: 0c05                                   |000e: move-result-object v5
+001636: 2430 4100 3105                         |000f: filled-new-array {v1, v3, v5}, [Ljava/lang/Integer; // type@0041
+00163c: 0c06                                   |0012: move-result-object v6
+00163e: 7110 7700 0600                         |0013: invoke-static {v6}, Lkotlin/collections/CollectionsKt;.listOf:([Ljava/lang/Object;)Ljava/util/List; // method@0077
+001644: 0c06                                   |0016: move-result-object v6
+001646: 7100 7100 0000                         |0017: invoke-static {}, Lkotlin/collections/CollectionsKt;.emptyList:()Ljava/util/List; // method@0071
+00164c: 0c07                                   |001a: move-result-object v7
+00164e: 1a08 db00                              |001b: const-string v8, "b" // string@00db
+001652: 1a09 ca00                              |001d: const-string v9, "a" // string@00ca
+001656: 2420 4300 8900                         |001f: filled-new-array {v9, v8}, [Ljava/lang/String; // type@0043
+00165c: 0c08                                   |0022: move-result-object v8
+00165e: 7110 7800 0800                         |0023: invoke-static {v8}, Lkotlin/collections/CollectionsKt;.mutableListOf:([Ljava/lang/Object;)Ljava/util/List; // method@0078
+001664: 0c08                                   |0026: move-result-object v8
+001666: 2440 4100 5315                         |0027: filled-new-array {v3, v5, v5, v1}, [Ljava/lang/Integer; // type@0041
+00166c: 0c01                                   |002a: move-result-object v1
+00166e: 7110 8a00 0100                         |002b: invoke-static {v1}, Lkotlin/collections/SetsKt;.setOf:([Ljava/lang/Object;)Ljava/util/Set; // method@008a
+001674: 0c01                                   |002e: move-result-object v1
+001676: 234a 4400                              |002f: new-array v10, v4, [Lkotlin/Pair; // type@0044
+00167a: 1a0b 5101                              |0031: const-string v11, "one" // string@0151
+00167e: 7120 6800 3b00                         |0033: invoke-static {v11, v3}, Lkotlin/TuplesKt;.to:(Ljava/lang/Object;Ljava/lang/Object;)Lkotlin/Pair; // method@0068
+001684: 0c0b                                   |0036: move-result-object v11
+001686: 120c                                   |0037: const/4 v12, #int 0 // #0
+001688: 4d0b 0a0c                              |0038: aput-object v11, v10, v12
+00168c: 1a0b 7901                              |003a: const-string v11, "two" // string@0179
+001690: 7120 6800 5b00                         |003c: invoke-static {v11, v5}, Lkotlin/TuplesKt;.to:(Ljava/lang/Object;Ljava/lang/Object;)Lkotlin/Pair; // method@0068
+001696: 0c0b                                   |003f: move-result-object v11
+001698: 4d0b 0a02                              |0040: aput-object v11, v10, v2
+00169c: 7110 8500 0a00                         |0042: invoke-static {v10}, Lkotlin/collections/MapsKt;.mapOf:([Lkotlin/Pair;)Ljava/util/Map; // method@0085
+0016a2: 0c0a                                   |0045: move-result-object v10
+0016a4: 220b 2600                              |0046: new-instance v11, Ljava/util/LinkedHashMap; // type@0026
+0016a8: 7010 4600 0b00                         |0048: invoke-direct {v11}, Ljava/util/LinkedHashMap;.<init>:()V // method@0046
+0016ae: 1f0b 2b00                              |004b: check-cast v11, Ljava/util/Map; // type@002b
+0016b2: 1a0d 8601                              |004d: const-string v13, "x" // string@0186
+0016b6: 1a0e 8901                              |004f: const-string v14, "y" // string@0189
+0016ba: 2420 4300 ed00                         |0051: filled-new-array {v13, v14}, [Ljava/lang/String; // type@0043
+0016c0: 0c0d                                   |0054: move-result-object v13
+0016c2: 2430 3e00 4200                         |0055: filled-new-array {v2, v4, v0}, [I // type@003e
+0016c8: 0c00                                   |0058: move-result-object v0
+0016ca: 2344 3f00                              |0059: new-array v4, v4, [J // type@003f
+0016ce: 2604 7900 0000                         |005b: fill-array-data v4, 000000d4 // +00000079
+0016d4: 2322 4400                              |005e: new-array v2, v2, [Lkotlin/Pair; // type@0044
+0016d8: 7120 6800 9300                         |0060: invoke-static {v3, v9}, Lkotlin/TuplesKt;.to:(Ljava/lang/Object;Ljava/lang/Object;)Lkotlin/Pair; // method@0068
+0016de: 0c09                                   |0063: move-result-object v9
+0016e0: 4d09 020c                              |0064: aput-object v9, v2, v12
+0016e4: 7110 8200 0200                         |0066: invoke-static {v2}, Lkotlin/collections/MapsKt;.hashMapOf:([Lkotlin/Pair;)Ljava/util/HashMap; // method@0082
+0016ea: 0c02                                   |0069: move-result-object v2
+0016ec: 2420 4100 5300                         |006a: filled-new-array {v3, v5}, [Ljava/lang/Integer; // type@0041
+0016f2: 0c09                                   |006d: move-result-object v9
+0016f4: 7110 8700 0900                         |006e: invoke-static {v9}, Lkotlin/collections/SetsKt;.linkedSetOf:([Ljava/lang/Object;)Ljava/util/LinkedHashSet; // method@0087
+0016fa: 0c09                                   |0071: move-result-object v9
+0016fc: 2410 4100 0300                         |0072: filled-new-array {v3}, [Ljava/lang/Integer; // type@0041
+001702: 0c0c                                   |0075: move-result-object v12
+001704: 7110 6c00 0c00                         |0076: invoke-static {v12}, Lkotlin/collections/CollectionsKt;.arrayListOf:([Ljava/lang/Object;)Ljava/util/ArrayList; // method@006c
+00170a: 0c0c                                   |0079: move-result-object v12
+00170c: 1a0e de00                              |007a: const-string v14, "c" // string@00de
+001710: 7220 4a00 e800                         |007c: invoke-interface {v8, v14}, Ljava/util/List;.add:(Ljava/lang/Object;)Z // method@004a
+001716: 078e                                   |007f: move-object v14, v8
+001718: 1f0e 2200                              |0080: check-cast v14, Ljava/util/Collection; // type@0022
+00171c: 1a0f f000                              |0082: const-string v15, "d" // string@00f0
+001720: 7220 4000 fe00                         |0084: invoke-interface {v14, v15}, Ljava/util/Collection;.add:(Ljava/lang/Object;)Z // method@0040
+001726: 1a0e 2901                              |0087: const-string v14, "k" // string@0129
+00172a: 7230 5500 eb03                         |0089: invoke-interface {v11, v14, v3}, Ljava/util/Map;.put:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object; // method@0055
+001730: 1a03 2601                              |008c: const-string v3, "j" // string@0126
+001734: 07be                                   |008e: move-object v14, v11
+001736: 120f                                   |008f: const/4 v15, #int 0 // #0
+001738: 7220 5300 3e00                         |0090: invoke-interface {v14, v3}, Ljava/util/Map;.get:(Ljava/lang/Object;)Ljava/lang/Object; // method@0053
+00173e: 0c10                                   |0093: move-result-object v16
+001740: 3910 0b00                              |0094: if-nez v16, 009f // +000b
+001744: 1311 0000                              |0096: const/16 v17, #int 0 // #0
+001748: 0000                                   |0098: nop // spacer
+00174a: 0000                                   |0099: nop // spacer
+00174c: 7230 5500 3e05                         |009a: invoke-interface {v14, v3, v5}, Ljava/util/Map;.put:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object; // method@0055
+001752: 0000                                   |009d: nop // spacer
+001754: 2802                                   |009e: goto 00a0 // +0002
+001756: 0000                                   |009f: nop // spacer
+001758: 0000                                   |00a0: nop // spacer
+00175a: 7210 4f00 0600                         |00a1: invoke-interface {v6}, Ljava/util/List;.size:()I // method@004f
+001760: 0a03                                   |00a4: move-result v3
+001762: 7210 4f00 0700                         |00a5: invoke-interface {v7}, Ljava/util/List;.size:()I // method@004f
+001768: 0a05                                   |00a8: move-result v5
+00176a: b053                                   |00a9: add-int/2addr v3, v5
+00176c: 7210 4f00 0800                         |00aa: invoke-interface {v8}, Ljava/util/List;.size:()I // method@004f
+001772: 0a05                                   |00ad: move-result v5
+001774: b053                                   |00ae: add-int/2addr v3, v5
+001776: 7210 5c00 0100                         |00af: invoke-interface {v1}, Ljava/util/Set;.size:()I // method@005c
+00177c: 0a05                                   |00b2: move-result v5
+00177e: b053                                   |00b3: add-int/2addr v3, v5
+001780: 7210 5800 0a00                         |00b4: invoke-interface {v10}, Ljava/util/Map;.size:()I // method@0058
+001786: 0a05                                   |00b7: move-result v5
+001788: b053                                   |00b8: add-int/2addr v3, v5
+00178a: 7210 5800 0b00                         |00b9: invoke-interface {v11}, Ljava/util/Map;.size:()I // method@0058
+001790: 0a05                                   |00bc: move-result v5
+001792: b053                                   |00bd: add-int/2addr v3, v5
+001794: 21d5                                   |00be: array-length v5, v13
+001796: b053                                   |00bf: add-int/2addr v3, v5
+001798: 2105                                   |00c0: array-length v5, v0
+00179a: b053                                   |00c1: add-int/2addr v3, v5
+00179c: 2145                                   |00c2: array-length v5, v4
+00179e: b053                                   |00c3: add-int/2addr v3, v5
+0017a0: 6e10 4200 0200                         |00c4: invoke-virtual {v2}, Ljava/util/HashMap;.size:()I // method@0042
+0017a6: 0a05                                   |00c7: move-result v5
+0017a8: b053                                   |00c8: add-int/2addr v3, v5
+0017aa: 6e10 4800 0900                         |00c9: invoke-virtual {v9}, Ljava/util/LinkedHashSet;.size:()I // method@0048
+0017b0: 0a05                                   |00cc: move-result v5
+0017b2: b053                                   |00cd: add-int/2addr v3, v5
+0017b4: 6e10 3f00 0c00                         |00ce: invoke-virtual {v12}, Ljava/util/ArrayList;.size:()I // method@003f
+0017ba: 0a05                                   |00d1: move-result v5
+0017bc: b053                                   |00d2: add-int/2addr v3, v5
+0017be: 0f03                                   |00d3: return v3
+0017c0: 0003 0800 0200 0000 0100 0000 0000 ... |00d4: array-data (12 units)
+      catches       : (none)
+      positions     :
+        0x0000 line=7
+        0x0017 line=8
+        0x001b line=9
+        0x0027 line=10
+        0x002f line=11
+        0x0046 line=12
+        0x004d line=13
+        0x0055 line=14
+        0x0059 line=15
+        0x005e line=16
+        0x006a line=17
+        0x0072 line=18
+        0x007a line=19
+        0x007f line=20
+        0x0087 line=21
+        0x008c line=22
+        0x0090 line=124
+        0x0094 line=125
+        0x0096 line=126
+        0x0098 line=22
+        0x0099 line=126
+        0x009a line=127
+        0x009d line=128
+        0x009f line=130
+        0x00a0 line=125
+        0x00a1 line=23
+        0x00c2 line=24
+        0x00c3 line=23
+        0x00c4 line=24
+        0x00c8 line=23
+        0x00c9 line=24
+        0x00cd line=23
+        0x00ce line=24
+        0x00d2 line=23
+      locals        :
+        0x0098 - 0x0099 reg=17 $i$a$-getOrPut-CollectionsKt$factories$1 I
+        0x009a - 0x009e reg=5 answer$iv Ljava/lang/Object;
+        0x008e - 0x00a1 reg=3 key$iv Ljava/lang/Object;
+        0x008f - 0x00a1 reg=14 $this$getOrPut$iv Ljava/util/Map;
+        0x0090 - 0x00a1 reg=15 $i$f$getOrPut I
+        0x0094 - 0x00a1 reg=16 value$iv Ljava/lang/Object;
+        0x0059 - 0x00e0 reg=0 ints [I
+        0x002f - 0x00e0 reg=1 set Ljava/util/Set;
+        0x006a - 0x00e0 reg=2 hash Ljava/util/HashMap;
+        0x005e - 0x00e0 reg=4 longs [J
+        0x0017 - 0x00e0 reg=6 list Ljava/util/List;
+        0x001b - 0x00e0 reg=7 empty Ljava/util/List;
+        0x0027 - 0x00e0 reg=8 mutable Ljava/util/List;
+        0x0072 - 0x00e0 reg=9 linked Ljava/util/LinkedHashSet;
+        0x0046 - 0x00e0 reg=10 map Ljava/util/Map;
+        0x004d - 0x00e0 reg=11 mutableMap Ljava/util/Map;
+        0x007a - 0x00e0 reg=12 arrayList Ljava/util/ArrayList;
+        0x0055 - 0x00e0 reg=13 array [Ljava/lang/String;
+
+    #4              : (in Lfx/kotlin/collections/CollectionsKt;)
+      name          : 'main'
+      type          : '()V'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 10 16-bit code units
+002578:                                        |[002578] fx.kotlin.collections.CollectionsKt.main:()V
+002588: 7100 1a00 0000                         |0000: invoke-static {}, Lfx/kotlin/collections/CollectionsKt;.useAll:()Ljava/lang/String; // method@001a
+00258e: 0c00                                   |0003: move-result-object v0
+002590: 6201 0300                              |0004: sget-object v1, Ljava/lang/System;.out:Ljava/io/PrintStream; // field@0003
+002594: 6e20 2700 0100                         |0006: invoke-virtual {v1, v0}, Ljava/io/PrintStream;.println:(Ljava/lang/Object;)V // method@0027
+00259a: 0e00                                   |0009: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=121
+        0x0009 line=122
+      locals        :
+
+    #5              : (in Lfx/kotlin/collections/CollectionsKt;)
+      name          : 'main'
+      type          : '([Ljava/lang/String;)V'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 4 16-bit code units
+00259c:                                        |[00259c] fx.kotlin.collections.CollectionsKt.main:([Ljava/lang/String;)V
+0025ac: 7100 1100 0000                         |0000: invoke-static {}, Lfx/kotlin/collections/CollectionsKt;.main:()V // method@0011
+0025b2: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #6              : (in Lfx/kotlin/collections/CollectionsKt;)
+      name          : 'mutation'
+      type          : '()I'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 9
+      ins           : 0
+      outs          : 3
+      insns size    : 157 16-bit code units
+0017d8:                                        |[0017d8] fx.kotlin.collections.CollectionsKt.mutation:()I
+0017e8: 1250                                   |0000: const/4 v0, #int 5 // #5
+0017ea: 7110 2d00 0000                         |0001: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@002d
+0017f0: 0c00                                   |0004: move-result-object v0
+0017f2: 1231                                   |0005: const/4 v1, #int 3 // #3
+0017f4: 7110 2d00 0100                         |0006: invoke-static {v1}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@002d
+0017fa: 0c02                                   |0009: move-result-object v2
+0017fc: 1213                                   |000a: const/4 v3, #int 1 // #1
+0017fe: 7110 2d00 0300                         |000b: invoke-static {v3}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@002d
+001804: 0c04                                   |000e: move-result-object v4
+001806: 2430 4100 2004                         |000f: filled-new-array {v0, v2, v4}, [Ljava/lang/Integer; // type@0041
+00180c: 0c00                                   |0012: move-result-object v0
+00180e: 7110 7800 0000                         |0013: invoke-static {v0}, Lkotlin/collections/CollectionsKt;.mutableListOf:([Ljava/lang/Object;)Ljava/util/List; // method@0078
+001814: 0c00                                   |0016: move-result-object v0
+001816: 7110 7a00 0000                         |0017: invoke-static {v0}, Lkotlin/collections/CollectionsKt;.sort:(Ljava/util/List;)V // method@007a
+00181c: 1205                                   |001a: const/4 v5, #int 0 // #0
+00181e: 7220 4e00 5000                         |001b: invoke-interface {v0, v5}, Ljava/util/List;.remove:(I)Ljava/lang/Object; // method@004e
+001824: 1306 0900                              |001e: const/16 v6, #int 9 // #9
+001828: 7110 2d00 0600                         |0020: invoke-static {v6}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@002d
+00182e: 0c06                                   |0023: move-result-object v6
+001830: 7230 4900 5006                         |0024: invoke-interface {v0, v5, v6}, Ljava/util/List;.add:(ILjava/lang/Object;)V // method@0049
+001836: 7210 4d00 0000                         |0027: invoke-interface {v0}, Ljava/util/List;.iterator:()Ljava/util/Iterator; // method@004d
+00183c: 0c06                                   |002a: move-result-object v6
+00183e: 1207                                   |002b: const/4 v7, #int 0 // #0
+001840: 7210 4300 0600                         |002c: invoke-interface {v6}, Ljava/util/Iterator;.hasNext:()Z // method@0043
+001846: 0a08                                   |002f: move-result v8
+001848: 3808 1400                              |0030: if-eqz v8, 0044 // +0014
+00184c: 7210 4400 0600                         |0032: invoke-interface {v6}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0044
+001852: 0c08                                   |0035: move-result-object v8
+001854: 1f08 1700                              |0036: check-cast v8, Ljava/lang/Number; // type@0017
+001858: 6e10 3100 0800                         |0038: invoke-virtual {v8}, Ljava/lang/Number;.intValue:()I // method@0031
+00185e: 0a08                                   |003b: move-result v8
+001860: 3318 0600                              |003c: if-ne v8, v1, 0042 // +0006
+001864: 7210 4500 0600                         |003e: invoke-interface {v6}, Ljava/util/Iterator;.remove:()V // method@0045
+00186a: 28eb                                   |0041: goto 002c // -0015
+00186c: b087                                   |0042: add-int/2addr v7, v8
+00186e: 28e9                                   |0043: goto 002c // -0017
+001870: 2331 4400                              |0044: new-array v1, v3, [Lkotlin/Pair; // type@0044
+001874: 1a03 ca00                              |0046: const-string v3, "a" // string@00ca
+001878: 7120 6800 4300                         |0048: invoke-static {v3, v4}, Lkotlin/TuplesKt;.to:(Ljava/lang/Object;Ljava/lang/Object;)Lkotlin/Pair; // method@0068
+00187e: 0c08                                   |004b: move-result-object v8
+001880: 4d08 0105                              |004c: aput-object v8, v1, v5
+001884: 7110 8600 0100                         |004e: invoke-static {v1}, Lkotlin/collections/MapsKt;.mutableMapOf:([Lkotlin/Pair;)Ljava/util/Map; // method@0086
+00188a: 0c01                                   |0051: move-result-object v1
+00188c: 7220 5700 3100                         |0052: invoke-interface {v1, v3}, Ljava/util/Map;.remove:(Ljava/lang/Object;)Ljava/lang/Object; // method@0057
+001892: 1a03 db00                              |0055: const-string v3, "b" // string@00db
+001896: 1225                                   |0057: const/4 v5, #int 2 // #2
+001898: 7110 2d00 0500                         |0058: invoke-static {v5}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@002d
+00189e: 0c08                                   |005b: move-result-object v8
+0018a0: 7120 6800 8300                         |005c: invoke-static {v3, v8}, Lkotlin/TuplesKt;.to:(Ljava/lang/Object;Ljava/lang/Object;)Lkotlin/Pair; // method@0068
+0018a6: 0c03                                   |005f: move-result-object v3
+0018a8: 7110 8400 0300                         |0060: invoke-static {v3}, Lkotlin/collections/MapsKt;.mapOf:(Lkotlin/Pair;)Ljava/util/Map; // method@0084
+0018ae: 0c03                                   |0063: move-result-object v3
+0018b0: 7220 5600 3100                         |0064: invoke-interface {v1, v3}, Ljava/util/Map;.putAll:(Ljava/util/Map;)V // method@0056
+0018b6: 2410 4100 0400                         |0067: filled-new-array {v4}, [Ljava/lang/Integer; // type@0041
+0018bc: 0c03                                   |006a: move-result-object v3
+0018be: 7110 8800 0300                         |006b: invoke-static {v3}, Lkotlin/collections/SetsKt;.mutableSetOf:([Ljava/lang/Object;)Ljava/util/Set; // method@0088
+0018c4: 0c03                                   |006e: move-result-object v3
+0018c6: 7110 2d00 0500                         |006f: invoke-static {v5}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@002d
+0018cc: 0c04                                   |0072: move-result-object v4
+0018ce: 2420 4100 2400                         |0073: filled-new-array {v4, v2}, [Ljava/lang/Integer; // type@0041
+0018d4: 0c02                                   |0076: move-result-object v2
+0018d6: 7110 7700 0200                         |0077: invoke-static {v2}, Lkotlin/collections/CollectionsKt;.listOf:([Ljava/lang/Object;)Ljava/util/List; // method@0077
+0018dc: 0c02                                   |007a: move-result-object v2
+0018de: 1f02 2200                              |007b: check-cast v2, Ljava/util/Collection; // type@0022
+0018e2: 7220 5900 2300                         |007d: invoke-interface {v3, v2}, Ljava/util/Set;.addAll:(Ljava/util/Collection;)Z // method@0059
+0018e8: 7110 2d00 0500                         |0080: invoke-static {v5}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@002d
+0018ee: 0c02                                   |0083: move-result-object v2
+0018f0: 7110 8900 0200                         |0084: invoke-static {v2}, Lkotlin/collections/SetsKt;.setOf:(Ljava/lang/Object;)Ljava/util/Set; // method@0089
+0018f6: 0c02                                   |0087: move-result-object v2
+0018f8: 1f02 2200                              |0088: check-cast v2, Ljava/util/Collection; // type@0022
+0018fc: 7220 5b00 2300                         |008a: invoke-interface {v3, v2}, Ljava/util/Set;.retainAll:(Ljava/util/Collection;)Z // method@005b
+001902: 7210 4f00 0000                         |008d: invoke-interface {v0}, Ljava/util/List;.size:()I // method@004f
+001908: 0a02                                   |0090: move-result v2
+00190a: b072                                   |0091: add-int/2addr v2, v7
+00190c: 7210 5800 0100                         |0092: invoke-interface {v1}, Ljava/util/Map;.size:()I // method@0058
+001912: 0a04                                   |0095: move-result v4
+001914: b042                                   |0096: add-int/2addr v2, v4
+001916: 7210 5c00 0300                         |0097: invoke-interface {v3}, Ljava/util/Set;.size:()I // method@005c
+00191c: 0a04                                   |009a: move-result v4
+00191e: b042                                   |009b: add-int/2addr v2, v4
+001920: 0f02                                   |009c: return v2
+      catches       : (none)
+      positions     :
+        0x0000 line=85
+        0x0017 line=86
+        0x001a line=87
+        0x001e line=88
+        0x0027 line=89
+        0x002b line=90
+        0x002c line=91
+        0x0032 line=92
+        0x003c line=93
+        0x0044 line=95
+        0x0052 line=96
+        0x0055 line=97
+        0x0067 line=98
+        0x006f line=99
+        0x0080 line=100
+        0x008d line=101
+      locals        :
+        0x003c - 0x0043 reg=8 v I
+        0x0017 - 0x009d reg=0 list Ljava/util/List;
+        0x0052 - 0x009d reg=1 map Ljava/util/Map;
+        0x006f - 0x009d reg=3 set Ljava/util/Set;
+        0x002b - 0x009d reg=6 it Ljava/util/Iterator;
+        0x002c - 0x009d reg=7 acc I
+
+    #7              : (in Lfx/kotlin/collections/CollectionsKt;)
+      name          : 'nulls'
+      type          : '(Ljava/util/List;Ljava/util/Map;)I'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 9
+      ins           : 2
+      outs          : 3
+      insns size    : 124 16-bit code units
+001924:                                        |[001924] fx.kotlin.collections.CollectionsKt.nulls:(Ljava/util/List;Ljava/util/Map;)I
+001934: 1a00 8801                              |0000: const-string v0, "xs" // string@0188
+001938: 7120 8e00 0700                         |0002: invoke-static {v7, v0}, Lkotlin/jvm/internal/Intrinsics;.checkNotNullParameter:(Ljava/lang/Object;Ljava/lang/String;)V // method@008e
+00193e: 1a00 3801                              |0005: const-string v0, "m" // string@0138
+001942: 7120 8e00 0800                         |0007: invoke-static {v8, v0}, Lkotlin/jvm/internal/Intrinsics;.checkNotNullParameter:(Ljava/lang/Object;Ljava/lang/String;)V // method@008e
+001948: 0770                                   |000a: move-object v0, v7
+00194a: 1f00 1500                              |000b: check-cast v0, Ljava/lang/Iterable; // type@0015
+00194e: 7110 7200 0000                         |000d: invoke-static {v0}, Lkotlin/collections/CollectionsKt;.filterNotNull:(Ljava/lang/Iterable;)Ljava/util/List; // method@0072
+001954: 0c00                                   |0010: move-result-object v0
+001956: 7110 7300 0700                         |0011: invoke-static {v7}, Lkotlin/collections/CollectionsKt;.firstOrNull:(Ljava/util/List;)Ljava/lang/Object; // method@0073
+00195c: 0c01                                   |0014: move-result-object v1
+00195e: 1f01 1400                              |0015: check-cast v1, Ljava/lang/Integer; // type@0014
+001962: 1202                                   |0017: const/4 v2, #int 0 // #0
+001964: 3801 0700                              |0018: if-eqz v1, 001f // +0007
+001968: 6e10 2c00 0100                         |001a: invoke-virtual {v1}, Ljava/lang/Integer;.intValue:()I // method@002c
+00196e: 0a01                                   |001d: move-result v1
+001970: 2802                                   |001e: goto 0020 // +0002
+001972: 0121                                   |001f: move v1, v2
+001974: 1a03 4101                              |0020: const-string v3, "missing" // string@0141
+001978: 7220 5300 3800                         |0022: invoke-interface {v8, v3}, Ljava/util/Map;.get:(Ljava/lang/Object;)Ljava/lang/Object; // method@0053
+00197e: 0c03                                   |0025: move-result-object v3
+001980: 1f03 1400                              |0026: check-cast v3, Ljava/lang/Integer; // type@0014
+001984: 1214                                   |0028: const/4 v4, #int 1 // #1
+001986: 3803 0700                              |0029: if-eqz v3, 0030 // +0007
+00198a: 6e10 2c00 0300                         |002b: invoke-virtual {v3}, Ljava/lang/Integer;.intValue:()I // method@002c
+001990: 0a03                                   |002e: move-result v3
+001992: 2811                                   |002f: goto 0040 // +0011
+001994: 1a03 8601                              |0030: const-string v3, "x" // string@0186
+001998: 7110 2d00 0400                         |0032: invoke-static {v4}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@002d
+00199e: 0c05                                   |0035: move-result-object v5
+0019a0: 7230 5400 3805                         |0036: invoke-interface {v8, v3, v5}, Ljava/util/Map;.getOrDefault:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object; // method@0054
+0019a6: 0c03                                   |0039: move-result-object v3
+0019a8: 1f03 1700                              |003a: check-cast v3, Ljava/lang/Number; // type@0017
+0019ac: 6e10 3100 0300                         |003c: invoke-virtual {v3}, Ljava/lang/Number;.intValue:()I // method@0031
+0019b2: 0a03                                   |003f: move-result v3
+0019b4: 7210 4f00 0000                         |0040: invoke-interface {v0}, Ljava/util/List;.size:()I // method@004f
+0019ba: 0a05                                   |0043: move-result v5
+0019bc: 1256                                   |0044: const/4 v6, #int 5 // #5
+0019be: 3556 0300                              |0045: if-ge v6, v5, 0048 // +0003
+0019c2: 2802                                   |0047: goto 0049 // +0002
+0019c4: 0124                                   |0048: move v4, v2
+0019c6: 3804 0700                              |0049: if-eqz v4, 0050 // +0007
+0019ca: 7220 4b00 6000                         |004b: invoke-interface {v0, v6}, Ljava/util/List;.get:(I)Ljava/lang/Object; // method@004b
+0019d0: 0c04                                   |004e: move-result-object v4
+0019d2: 2807                                   |004f: goto 0056 // +0007
+0019d4: 1204                                   |0050: const/4 v4, #int 0 // #0
+0019d6: 12f4                                   |0051: const/4 v4, #int -1 // #ff
+0019d8: 7110 2d00 0400                         |0052: invoke-static {v4}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@002d
+0019de: 0c04                                   |0055: move-result-object v4
+0019e0: 1f04 1700                              |0056: check-cast v4, Ljava/lang/Number; // type@0017
+0019e4: 6e10 3100 0400                         |0058: invoke-virtual {v4}, Ljava/lang/Number;.intValue:()I // method@0031
+0019ea: 0a04                                   |005b: move-result v4
+0019ec: 7110 7500 0000                         |005c: invoke-static {v0}, Lkotlin/collections/CollectionsKt;.lastOrNull:(Ljava/util/List;)Ljava/lang/Object; // method@0075
+0019f2: 0c05                                   |005f: move-result-object v5
+0019f4: 1f05 1400                              |0060: check-cast v5, Ljava/lang/Integer; // type@0014
+0019f8: 3805 0b00                              |0062: if-eqz v5, 006d // +000b
+0019fc: 1f05 1700                              |0064: check-cast v5, Ljava/lang/Number; // type@0017
+001a00: 6e10 3100 0500                         |0066: invoke-virtual {v5}, Ljava/lang/Number;.intValue:()I // method@0031
+001a06: 0a02                                   |0069: move-result v2
+001a08: 1205                                   |006a: const/4 v5, #int 0 // #0
+001a0a: da02 0202                              |006b: mul-int/lit8 v2, v2, #int 2 // #02
+001a0e: 7210 4f00 0000                         |006d: invoke-interface {v0}, Ljava/util/List;.size:()I // method@004f
+001a14: 0a05                                   |0070: move-result v5
+001a16: b015                                   |0071: add-int/2addr v5, v1
+001a18: b035                                   |0072: add-int/2addr v5, v3
+001a1a: b045                                   |0073: add-int/2addr v5, v4
+001a1c: b025                                   |0074: add-int/2addr v5, v2
+001a1e: 1206                                   |0075: const/4 v6, #int 0 // #0
+001a20: 7220 4c00 6700                         |0076: invoke-interface {v7, v6}, Ljava/util/List;.indexOf:(Ljava/lang/Object;)I // method@004c
+001a26: 0a06                                   |0079: move-result v6
+001a28: b065                                   |007a: add-int/2addr v5, v6
+001a2a: 0f05                                   |007b: return v5
+      catches       : (none)
+      positions     :
+        0x000a line=106
+        0x0011 line=107
+        0x0020 line=108
+        0x0040 line=109
+        0x0050 line=153
+        0x0051 line=109
+        0x005c line=110
+        0x006a line=153
+        0x006b line=110
+        0x006d line=111
+      locals        :
+        0x0051 - 0x0052 reg=4 $i$a$-getOrElse-CollectionsKt$nulls$idx$1 I
+        0x0050 - 0x0052 reg=6 it I
+        0x006b - 0x006d reg=5 $i$a$-let-CollectionsKt$nulls$last$1 I
+        0x006a - 0x006d reg=2 it I
+        0x0011 - 0x007c reg=0 notNull Ljava/util/List;
+        0x0020 - 0x007c reg=1 first I
+        0x006d - 0x007c reg=2 last I
+        0x0040 - 0x007c reg=3 get I
+        0x005c - 0x007c reg=4 idx I
+        0x0000 - 0x007c reg=7 xs Ljava/util/List;
+        0x0000 - 0x007c reg=8 m Ljava/util/Map;
+
+    #8              : (in Lfx/kotlin/collections/CollectionsKt;)
+      name          : 'pairs'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 20
+      ins           : 0
+      outs          : 5
+      insns size    : 323 16-bit code units
+0021b8:                                        |[0021b8] fx.kotlin.collections.CollectionsKt.pairs:()Ljava/lang/String;
+0021c8: 2200 2e00                              |0000: new-instance v0, Lkotlin/Pair; // type@002e
+0021cc: 1211                                   |0002: const/4 v1, #int 1 // #1
+0021ce: 7110 2d00 0100                         |0003: invoke-static {v1}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@002d
+0021d4: 0c02                                   |0006: move-result-object v2
+0021d6: 1a03 8601                              |0007: const-string v3, "x" // string@0186
+0021da: 7030 5d00 3002                         |0009: invoke-direct {v0, v3, v2}, Lkotlin/Pair;.<init>:(Ljava/lang/Object;Ljava/lang/Object;)V // method@005d
+0021e0: 1223                                   |000c: const/4 v3, #int 2 // #2
+0021e2: 7110 2d00 0300                         |000d: invoke-static {v3}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@002d
+0021e8: 0c03                                   |0010: move-result-object v3
+0021ea: 1204                                   |0011: const/4 v4, #int 0 // #0
+0021ec: 7154 6000 4013                         |0012: invoke-static {v0, v4, v3, v1, v4}, Lkotlin/Pair;.copy$default:(Lkotlin/Pair;Ljava/lang/Object;Ljava/lang/Object;ILjava/lang/Object;)Lkotlin/Pair; // method@0060
+0021f2: 0c01                                   |0015: move-result-object v1
+0021f4: 2204 2f00                              |0016: new-instance v4, Lkotlin/Triple; // type@002f
+0021f8: 6e10 6100 0000                         |0018: invoke-virtual {v0}, Lkotlin/Pair;.getFirst:()Ljava/lang/Object; // method@0061
+0021fe: 0c05                                   |001b: move-result-object v5
+002200: 6e10 6200 0100                         |001c: invoke-virtual {v1}, Lkotlin/Pair;.getSecond:()Ljava/lang/Object; // method@0062
+002206: 0c06                                   |001f: move-result-object v6
+002208: 1607 0300                              |0020: const-wide/16 v7, #int 3 // #3
+00220c: 7120 2f00 8700                         |0022: invoke-static {v7, v8}, Ljava/lang/Long;.valueOf:(J)Ljava/lang/Long; // method@002f
+002212: 0c07                                   |0025: move-result-object v7
+002214: 7040 6300 5476                         |0026: invoke-direct {v4, v5, v6, v7}, Lkotlin/Triple;.<init>:(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)V // method@0063
+00221a: 6e10 6700 0400                         |0029: invoke-virtual {v4}, Lkotlin/Triple;.getSecond:()Ljava/lang/Object; // method@0067
+002220: 0c05                                   |002c: move-result-object v5
+002222: 6e10 6600 0400                         |002d: invoke-virtual {v4}, Lkotlin/Triple;.getFirst:()Ljava/lang/Object; // method@0066
+002228: 0c06                                   |0030: move-result-object v6
+00222a: 7120 6800 6500                         |0031: invoke-static {v5, v6}, Lkotlin/TuplesKt;.to:(Ljava/lang/Object;Ljava/lang/Object;)Lkotlin/Pair; // method@0068
+002230: 0c05                                   |0034: move-result-object v5
+002232: 7110 6900 0000                         |0035: invoke-static {v0}, Lkotlin/TuplesKt;.toList:(Lkotlin/Pair;)Ljava/util/List; // method@0069
+002238: 0c06                                   |0038: move-result-object v6
+00223a: 1f06 2200                              |0039: check-cast v6, Ljava/util/Collection; // type@0022
+00223e: 7110 6a00 0400                         |003b: invoke-static {v4}, Lkotlin/TuplesKt;.toList:(Lkotlin/Triple;)Ljava/util/List; // method@006a
+002244: 0c07                                   |003e: move-result-object v7
+002246: 1f07 1500                              |003f: check-cast v7, Ljava/lang/Iterable; // type@0015
+00224a: 7120 7900 7600                         |0041: invoke-static {v6, v7}, Lkotlin/collections/CollectionsKt;.plus:(Ljava/util/Collection;Ljava/lang/Iterable;)Ljava/util/List; // method@0079
+002250: 0c06                                   |0044: move-result-object v6
+002252: 2420 4100 3200                         |0045: filled-new-array {v2, v3}, [Ljava/lang/Integer; // type@0041
+002258: 0c02                                   |0048: move-result-object v2
+00225a: 7110 7700 0200                         |0049: invoke-static {v2}, Lkotlin/collections/CollectionsKt;.listOf:([Ljava/lang/Object;)Ljava/util/List; // method@0077
+002260: 0c02                                   |004c: move-result-object v2
+002262: 1f02 1500                              |004d: check-cast v2, Ljava/lang/Iterable; // type@0015
+002266: 1a03 db00                              |004f: const-string v3, "b" // string@00db
+00226a: 1a07 ca00                              |0051: const-string v7, "a" // string@00ca
+00226e: 2420 4300 3700                         |0053: filled-new-array {v7, v3}, [Ljava/lang/String; // type@0043
+002274: 0c03                                   |0056: move-result-object v3
+002276: 7110 7700 0300                         |0057: invoke-static {v3}, Lkotlin/collections/CollectionsKt;.listOf:([Ljava/lang/Object;)Ljava/util/List; // method@0077
+00227c: 0c03                                   |005a: move-result-object v3
+00227e: 1f03 1500                              |005b: check-cast v3, Ljava/lang/Iterable; // type@0015
+002282: 7120 8100 3200                         |005d: invoke-static {v2, v3}, Lkotlin/collections/CollectionsKt;.zip:(Ljava/lang/Iterable;Ljava/lang/Iterable;)Ljava/util/List; // method@0081
+002288: 0c02                                   |0060: move-result-object v2
+00228a: 0723                                   |0061: move-object v3, v2
+00228c: 1f03 1500                              |0062: check-cast v3, Ljava/lang/Iterable; // type@0015
+002290: 7110 7f00 0300                         |0064: invoke-static {v3}, Lkotlin/collections/CollectionsKt;.unzip:(Ljava/lang/Iterable;)Lkotlin/Pair; // method@007f
+002296: 0c03                                   |0067: move-result-object v3
+002298: 1a08 dc00                              |0068: const-string v8, "bb" // string@00dc
+00229c: 2420 4300 8700                         |006a: filled-new-array {v7, v8}, [Ljava/lang/String; // type@0043
+0022a2: 0c07                                   |006d: move-result-object v7
+0022a4: 7110 7700 0700                         |006e: invoke-static {v7}, Lkotlin/collections/CollectionsKt;.listOf:([Ljava/lang/Object;)Ljava/util/List; // method@0077
+0022aa: 0c07                                   |0071: move-result-object v7
+0022ac: 1f07 1500                              |0072: check-cast v7, Ljava/lang/Iterable; // type@0015
+0022b0: 1208                                   |0074: const/4 v8, #int 0 // #0
+0022b2: 1309 0a00                              |0075: const/16 v9, #int 10 // #a
+0022b6: 7120 6f00 9700                         |0077: invoke-static {v7, v9}, Lkotlin/collections/CollectionsKt;.collectionSizeOrDefault:(Ljava/lang/Iterable;I)I // method@006f
+0022bc: 0a0a                                   |007a: move-result v10
+0022be: 7110 8300 0a00                         |007b: invoke-static {v10}, Lkotlin/collections/MapsKt;.mapCapacity:(I)I // method@0083
+0022c4: 0a0a                                   |007e: move-result v10
+0022c6: 130b 1000                              |007f: const/16 v11, #int 16 // #10
+0022ca: 7120 9000 ba00                         |0081: invoke-static {v10, v11}, Lkotlin/ranges/RangesKt;.coerceAtLeast:(II)I // method@0090
+0022d0: 0a0a                                   |0084: move-result v10
+0022d2: 220b 2600                              |0085: new-instance v11, Ljava/util/LinkedHashMap; // type@0026
+0022d6: 7020 4700 ab00                         |0087: invoke-direct {v11, v10}, Ljava/util/LinkedHashMap;.<init>:(I)V // method@0047
+0022dc: 1f0b 2b00                              |008a: check-cast v11, Ljava/util/Map; // type@002b
+0022e0: 077c                                   |008c: move-object v12, v7
+0022e2: 120d                                   |008d: const/4 v13, #int 0 // #0
+0022e4: 7210 2e00 0c00                         |008e: invoke-interface {v12}, Ljava/lang/Iterable;.iterator:()Ljava/util/Iterator; // method@002e
+0022ea: 0c0e                                   |0091: move-result-object v14
+0022ec: 7210 4300 0e00                         |0092: invoke-interface {v14}, Ljava/util/Iterator;.hasNext:()Z // method@0043
+0022f2: 0a0f                                   |0095: move-result v15
+0022f4: 380f 2900                              |0096: if-eqz v15, 00bf // +0029
+0022f8: 7210 4400 0e00                         |0098: invoke-interface {v14}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0044
+0022fe: 0c0f                                   |009b: move-result-object v15
+002300: 07f9                                   |009c: move-object v9, v15
+002302: 1f09 1900                              |009d: check-cast v9, Ljava/lang/String; // type@0019
+002306: 1311 0000                              |009f: const/16 v17, #int 0 // #0
+00230a: 6e10 3400 0900                         |00a1: invoke-virtual {v9}, Ljava/lang/String;.length:()I // method@0034
+002310: 0a12                                   |00a4: move-result v18
+002312: 0813 0700                              |00a5: move-object/from16 v19, v7
+002316: 7701 2d00 1200                         |00a7: invoke-static/range {v18}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@002d
+00231c: 0c07                                   |00aa: move-result-object v7
+00231e: 7120 6800 7900                         |00ab: invoke-static {v9, v7}, Lkotlin/TuplesKt;.to:(Ljava/lang/Object;Ljava/lang/Object;)Lkotlin/Pair; // method@0068
+002324: 0c07                                   |00ae: move-result-object v7
+002326: 6e10 6100 0700                         |00af: invoke-virtual {v7}, Lkotlin/Pair;.getFirst:()Ljava/lang/Object; // method@0061
+00232c: 0c09                                   |00b2: move-result-object v9
+00232e: 6e10 6200 0700                         |00b3: invoke-virtual {v7}, Lkotlin/Pair;.getSecond:()Ljava/lang/Object; // method@0062
+002334: 0c07                                   |00b6: move-result-object v7
+002336: 7230 5500 9b07                         |00b7: invoke-interface {v11, v9, v7}, Ljava/util/Map;.put:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object; // method@0055
+00233c: 0807 1300                              |00ba: move-object/from16 v7, v19
+002340: 1309 0a00                              |00bc: const/16 v9, #int 10 // #a
+002344: 28d4                                   |00be: goto 0092 // -002c
+002346: 0813 0700                              |00bf: move-object/from16 v19, v7
+00234a: 0000                                   |00c1: nop // spacer
+00234c: 0000                                   |00c2: nop // spacer
+00234e: 1a07 5d01                              |00c3: const-string v7, "q" // string@015d
+002352: 7110 7600 0700                         |00c5: invoke-static {v7}, Lkotlin/collections/CollectionsKt;.listOf:(Ljava/lang/Object;)Ljava/util/List; // method@0076
+002358: 0c07                                   |00c8: move-result-object v7
+00235a: 1f07 1500                              |00c9: check-cast v7, Ljava/lang/Iterable; // type@0015
+00235e: 1208                                   |00cb: const/4 v8, #int 0 // #0
+002360: 2209 2100                              |00cc: new-instance v9, Ljava/util/ArrayList; // type@0021
+002364: 130a 0a00                              |00ce: const/16 v10, #int 10 // #a
+002368: 7120 6f00 a700                         |00d0: invoke-static {v7, v10}, Lkotlin/collections/CollectionsKt;.collectionSizeOrDefault:(Ljava/lang/Iterable;I)I // method@006f
+00236e: 0a0a                                   |00d3: move-result v10
+002370: 7020 3d00 a900                         |00d4: invoke-direct {v9, v10}, Ljava/util/ArrayList;.<init>:(I)V // method@003d
+002376: 1f09 2200                              |00d7: check-cast v9, Ljava/util/Collection; // type@0022
+00237a: 077a                                   |00d9: move-object v10, v7
+00237c: 120c                                   |00da: const/4 v12, #int 0 // #0
+00237e: 120d                                   |00db: const/4 v13, #int 0 // #0
+002380: 7210 2e00 0a00                         |00dc: invoke-interface {v10}, Ljava/lang/Iterable;.iterator:()Ljava/util/Iterator; // method@002e
+002386: 0c0e                                   |00df: move-result-object v14
+002388: 7210 4300 0e00                         |00e0: invoke-interface {v14}, Ljava/util/Iterator;.hasNext:()Z // method@0043
+00238e: 0a0f                                   |00e3: move-result v15
+002390: 380f 2800                              |00e4: if-eqz v15, 010c // +0028
+002394: 7210 4400 0e00                         |00e6: invoke-interface {v14}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0044
+00239a: 0c0f                                   |00e9: move-result-object v15
+00239c: d810 0d01                              |00ea: add-int/lit8 v16, v13, #int 1 // #01
+0023a0: 3b0d 0500                              |00ec: if-gez v13, 00f1 // +0005
+0023a4: 7100 7e00 0000                         |00ee: invoke-static {}, Lkotlin/collections/CollectionsKt;.throwIndexOverflow:()V // method@007e
+0023aa: 0811 0700                              |00f1: move-object/from16 v17, v7
+0023ae: 07f7                                   |00f3: move-object v7, v15
+0023b0: 1f07 1900                              |00f4: check-cast v7, Ljava/lang/String; // type@0019
+0023b4: 1312 0000                              |00f6: const/16 v18, #int 0 // #0
+0023b8: 0213 0800                              |00f8: move/from16 v19, v8
+0023bc: 7110 2d00 0d00                         |00fa: invoke-static {v13}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@002d
+0023c2: 0c08                                   |00fd: move-result-object v8
+0023c4: 7120 6800 7800                         |00fe: invoke-static {v8, v7}, Lkotlin/TuplesKt;.to:(Ljava/lang/Object;Ljava/lang/Object;)Lkotlin/Pair; // method@0068
+0023ca: 0c07                                   |0101: move-result-object v7
+0023cc: 7220 4000 7900                         |0102: invoke-interface {v9, v7}, Ljava/util/Collection;.add:(Ljava/lang/Object;)Z // method@0040
+0023d2: 020d 1000                              |0105: move/from16 v13, v16
+0023d6: 0807 1100                              |0107: move-object/from16 v7, v17
+0023da: 0208 1300                              |0109: move/from16 v8, v19
+0023de: 28d5                                   |010b: goto 00e0 // -002b
+0023e0: 0811 0700                              |010c: move-object/from16 v17, v7
+0023e4: 0213 0800                              |010e: move/from16 v19, v8
+0023e8: 0797                                   |0110: move-object v7, v9
+0023ea: 1f07 2800                              |0111: check-cast v7, Ljava/util/List; // type@0028
+0023ee: 0000                                   |0113: nop // spacer
+0023f0: 0000                                   |0114: nop // spacer
+0023f2: 2208 1a00                              |0115: new-instance v8, Ljava/lang/StringBuilder; // type@001a
+0023f6: 7010 3600 0800                         |0117: invoke-direct {v8}, Ljava/lang/StringBuilder;.<init>:()V // method@0036
+0023fc: 6e20 3800 0800                         |011a: invoke-virtual {v8, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0038
+002402: 0c08                                   |011d: move-result-object v8
+002404: 6e20 3800 1800                         |011e: invoke-virtual {v8, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0038
+00240a: 0c08                                   |0121: move-result-object v8
+00240c: 6e20 3800 4800                         |0122: invoke-virtual {v8, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0038
+002412: 0c08                                   |0125: move-result-object v8
+002414: 6e20 3800 5800                         |0126: invoke-virtual {v8, v5}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0038
+00241a: 0c08                                   |0129: move-result-object v8
+00241c: 6e20 3800 6800                         |012a: invoke-virtual {v8, v6}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0038
+002422: 0c08                                   |012d: move-result-object v8
+002424: 6e20 3800 2800                         |012e: invoke-virtual {v8, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0038
+00242a: 0c08                                   |0131: move-result-object v8
+00242c: 6e20 3800 3800                         |0132: invoke-virtual {v8, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0038
+002432: 0c08                                   |0135: move-result-object v8
+002434: 6e20 3800 b800                         |0136: invoke-virtual {v8, v11}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0038
+00243a: 0c08                                   |0139: move-result-object v8
+00243c: 6e20 3800 7800                         |013a: invoke-virtual {v8, v7}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0038
+002442: 0c08                                   |013d: move-result-object v8
+002444: 6e10 3b00 0800                         |013e: invoke-virtual {v8}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@003b
+00244a: 0c08                                   |0141: move-result-object v8
+00244c: 1108                                   |0142: return-object v8
+      catches       : (none)
+      positions     :
+        0x0000 line=62
+        0x000c line=63
+        0x0016 line=64
+        0x0029 line=65
+        0x0035 line=66
+        0x0045 line=67
+        0x0061 line=68
+        0x0068 line=69
+        0x0075 line=203
+        0x0085 line=204
+        0x008e line=205
+        0x009c line=206
+        0x00a1 line=69
+        0x00af line=206
+        0x00bf line=208
+        0x00c1 line=204
+        0x00c2 line=69
+        0x00c3 line=70
+        0x00cc line=209
+        0x00db line=210
+        0x00dc line=211
+        0x00ea line=212
+        0x00f8 line=70
+        0x0102 line=212
+        0x010c line=213
+        0x0113 line=209
+        0x0114 line=70
+        0x0115 line=71
+      locals        :
+        0x0074 - 0x00a7 reg=7 $this$associate$iv Ljava/lang/Iterable;
+        0x009f - 0x00af reg=9 it Ljava/lang/String;
+        0x00a1 - 0x00af reg=17 $i$a$-associate-CollectionsKt$pairs$assoc$1 I
+        0x009c - 0x00bf reg=15 element$iv$iv Ljava/lang/Object;
+        0x00a7 - 0x00bf reg=19 $this$associate$iv Ljava/lang/Iterable;
+        0x00bf - 0x00c1 reg=7 $this$associate$iv Ljava/lang/Iterable;
+        0x008c - 0x00c1 reg=11 destination$iv$iv Ljava/util/Map;
+        0x008d - 0x00c1 reg=12 $this$associateTo$iv$iv Ljava/lang/Iterable;
+        0x008e - 0x00c1 reg=13 $i$f$associateTo I
+        0x0075 - 0x00c2 reg=8 $i$f$associate I
+        0x0085 - 0x00c2 reg=10 capacity$iv I
+        0x00c1 - 0x00c2 reg=19 $this$associate$iv Ljava/lang/Iterable;
+        0x00dc - 0x00ec reg=13 index$iv$iv I
+        0x00cb - 0x00f3 reg=7 $this$mapIndexed$iv Ljava/lang/Iterable;
+        0x00cc - 0x00fa reg=8 $i$f$mapIndexed I
+        0x00f6 - 0x0102 reg=7 s Ljava/lang/String;
+        0x00f6 - 0x0102 reg=13 i I
+        0x00f8 - 0x0102 reg=18 $i$a$-mapIndexed-CollectionsKt$pairs$withIdx$1 I
+        0x00ea - 0x010c reg=15 item$iv$iv Ljava/lang/Object;
+        0x00ec - 0x010c reg=16 index$iv$iv I
+        0x00f3 - 0x010c reg=17 $this$mapIndexed$iv Ljava/lang/Iterable;
+        0x00fa - 0x010c reg=19 $i$f$mapIndexed I
+        0x010c - 0x0110 reg=7 $this$mapIndexed$iv Ljava/lang/Iterable;
+        0x010c - 0x0110 reg=8 $i$f$mapIndexed I
+        0x00d9 - 0x0110 reg=9 destination$iv$iv Ljava/util/Collection;
+        0x00da - 0x0110 reg=10 $this$mapIndexedTo$iv$iv Ljava/lang/Iterable;
+        0x00db - 0x0110 reg=12 $i$f$mapIndexedTo I
+        0x010c - 0x0110 reg=13 index$iv$iv I
+        0x0110 - 0x0114 reg=17 $this$mapIndexed$iv Ljava/lang/Iterable;
+        0x0110 - 0x0114 reg=19 $i$f$mapIndexed I
+        0x000c - 0x0143 reg=0 p Lkotlin/Pair;
+        0x0016 - 0x0143 reg=1 q Lkotlin/Pair;
+        0x0061 - 0x0143 reg=2 zipped Ljava/util/List;
+        0x0068 - 0x0143 reg=3 unzipped Lkotlin/Pair;
+        0x0029 - 0x0143 reg=4 t Lkotlin/Triple;
+        0x0035 - 0x0143 reg=5 swapped Lkotlin/Pair;
+        0x0045 - 0x0143 reg=6 list Ljava/util/List;
+        0x0115 - 0x0143 reg=7 withIdx Ljava/util/List;
+        0x00c3 - 0x0143 reg=11 assoc Ljava/util/Map;
+
+    #9              : (in Lfx/kotlin/collections/CollectionsKt;)
+      name          : 'sequences'
+      type          : '(I)I'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 10
+      ins           : 1
+      outs          : 6
+      insns size    : 104 16-bit code units
+001a44:                                        |[001a44] fx.kotlin.collections.CollectionsKt.sequences:(I)I
+001a54: 1200                                   |0000: const/4 v0, #int 0 // #0
+001a56: 7110 2d00 0000                         |0001: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@002d
+001a5c: 0c00                                   |0004: move-result-object v0
+001a5e: 2201 0800                              |0005: new-instance v1, Lfx/kotlin/collections/CollectionsKt$0; // type@0008
+001a62: 7010 0300 0100                         |0007: invoke-direct {v1}, Lfx/kotlin/collections/CollectionsKt$0;.<init>:()V // method@0003
+001a68: 7120 9200 1000                         |000a: invoke-static {v0, v1}, Lkotlin/sequences/SequencesKt;.generateSequence:(Ljava/lang/Object;Lkotlin/jvm/functions/Function1;)Lkotlin/sequences/Sequence; // method@0092
+001a6e: 0c00                                   |000d: move-result-object v0
+001a70: 7120 9500 9000                         |000e: invoke-static {v0, v9}, Lkotlin/sequences/SequencesKt;.take:(Lkotlin/sequences/Sequence;I)Lkotlin/sequences/Sequence; // method@0095
+001a76: 0c00                                   |0011: move-result-object v0
+001a78: 7110 9600 0000                         |0012: invoke-static {v0}, Lkotlin/sequences/SequencesKt;.toList:(Lkotlin/sequences/Sequence;)Ljava/util/List; // method@0096
+001a7e: 0c00                                   |0015: move-result-object v0
+001a80: 2201 3700                              |0016: new-instance v1, Lkotlin/ranges/IntRange; // type@0037
+001a84: 1212                                   |0018: const/4 v2, #int 1 // #1
+001a86: 7030 8f00 2109                         |0019: invoke-direct {v1, v2, v9}, Lkotlin/ranges/IntRange;.<init>:(II)V // method@008f
+001a8c: 0713                                   |001c: move-object v3, v1
+001a8e: 1f03 1500                              |001d: check-cast v3, Ljava/lang/Iterable; // type@0015
+001a92: 1247                                   |001f: const/4 v7, #int 4 // #4
+001a94: 1208                                   |0020: const/4 v8, #int 0 // #0
+001a96: 1224                                   |0021: const/4 v4, #int 2 // #2
+001a98: 1215                                   |0022: const/4 v5, #int 1 // #1
+001a9a: 1206                                   |0023: const/4 v6, #int 0 // #0
+001a9c: 7706 8000 0300                         |0024: invoke-static/range {v3, v4, v5, v6, v7, v8}, Lkotlin/collections/CollectionsKt;.windowed$default:(Ljava/lang/Iterable;IIZILjava/lang/Object;)Ljava/util/List; // method@0080
+001aa2: 0c01                                   |0027: move-result-object v1
+001aa4: 7210 4f00 0100                         |0028: invoke-interface {v1}, Ljava/util/List;.size:()I // method@004f
+001aaa: 0a01                                   |002b: move-result v1
+001aac: 2203 3700                              |002c: new-instance v3, Lkotlin/ranges/IntRange; // type@0037
+001ab0: 7030 8f00 2309                         |002e: invoke-direct {v3, v2, v9}, Lkotlin/ranges/IntRange;.<init>:(II)V // method@008f
+001ab6: 1f03 1500                              |0031: check-cast v3, Ljava/lang/Iterable; // type@0015
+001aba: 1234                                   |0033: const/4 v4, #int 3 // #3
+001abc: 7120 6e00 4300                         |0034: invoke-static {v3, v4}, Lkotlin/collections/CollectionsKt;.chunked:(Ljava/lang/Iterable;I)Ljava/util/List; // method@006e
+001ac2: 0c03                                   |0037: move-result-object v3
+001ac4: 7210 4f00 0300                         |0038: invoke-interface {v3}, Ljava/util/List;.size:()I // method@004f
+001aca: 0a03                                   |003b: move-result v3
+001acc: 2204 3700                              |003c: new-instance v4, Lkotlin/ranges/IntRange; // type@0037
+001ad0: 7030 8f00 2409                         |003e: invoke-direct {v4, v2, v9}, Lkotlin/ranges/IntRange;.<init>:(II)V // method@008f
+001ad6: 1f04 1500                              |0041: check-cast v4, Ljava/lang/Iterable; // type@0015
+001ada: 7110 6d00 0400                         |0043: invoke-static {v4}, Lkotlin/collections/CollectionsKt;.asSequence:(Ljava/lang/Iterable;)Lkotlin/sequences/Sequence; // method@006d
+001ae0: 0c02                                   |0046: move-result-object v2
+001ae2: 2204 0900                              |0047: new-instance v4, Lfx/kotlin/collections/CollectionsKt$1; // type@0009
+001ae6: 7010 0500 0400                         |0049: invoke-direct {v4}, Lfx/kotlin/collections/CollectionsKt$1;.<init>:()V // method@0005
+001aec: 7120 9300 4200                         |004c: invoke-static {v2, v4}, Lkotlin/sequences/SequencesKt;.map:(Lkotlin/sequences/Sequence;Lkotlin/jvm/functions/Function1;)Lkotlin/sequences/Sequence; // method@0093
+001af2: 0c02                                   |004f: move-result-object v2
+001af4: 2204 0a00                              |0050: new-instance v4, Lfx/kotlin/collections/CollectionsKt$2; // type@000a
+001af8: 7010 0700 0400                         |0052: invoke-direct {v4}, Lfx/kotlin/collections/CollectionsKt$2;.<init>:()V // method@0007
+001afe: 7120 9100 4200                         |0055: invoke-static {v2, v4}, Lkotlin/sequences/SequencesKt;.filter:(Lkotlin/sequences/Sequence;Lkotlin/jvm/functions/Function1;)Lkotlin/sequences/Sequence; // method@0091
+001b04: 0c02                                   |0058: move-result-object v2
+001b06: 7110 9400 0200                         |0059: invoke-static {v2}, Lkotlin/sequences/SequencesKt;.sumOfInt:(Lkotlin/sequences/Sequence;)I // method@0094
+001b0c: 0a02                                   |005c: move-result v2
+001b0e: 0704                                   |005d: move-object v4, v0
+001b10: 1f04 1500                              |005e: check-cast v4, Ljava/lang/Iterable; // type@0015
+001b14: 7110 7c00 0400                         |0060: invoke-static {v4}, Lkotlin/collections/CollectionsKt;.sumOfInt:(Ljava/lang/Iterable;)I // method@007c
+001b1a: 0a04                                   |0063: move-result v4
+001b1c: b014                                   |0064: add-int/2addr v4, v1
+001b1e: b034                                   |0065: add-int/2addr v4, v3
+001b20: b024                                   |0066: add-int/2addr v4, v2
+001b22: 0f04                                   |0067: return v4
+      catches       : (none)
+      positions     :
+        0x0000 line=76
+        0x0016 line=77
+        0x002c line=78
+        0x003c line=79
+        0x005d line=80
+      locals        :
+        0x0016 - 0x0068 reg=0 evens Ljava/util/List;
+        0x002c - 0x0068 reg=1 windows I
+        0x005d - 0x0068 reg=2 lazy I
+        0x003c - 0x0068 reg=3 chunks I
+        0x0000 - 0x0068 reg=9 n I
+
+    #10              : (in Lfx/kotlin/collections/CollectionsKt;)
+      name          : 'sequences$lambda$0'
+      type          : '(I)Ljava/lang/Integer;'
+      access        : 0x0018 (STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 7 16-bit code units
+001b84:                                        |[001b84] fx.kotlin.collections.CollectionsKt.sequences$lambda$0:(I)Ljava/lang/Integer;
+001b94: d800 0102                              |0000: add-int/lit8 v0, v1, #int 2 // #02
+001b98: 7110 2d00 0000                         |0002: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@002d
+001b9e: 0c00                                   |0005: move-result-object v0
+001ba0: 1100                                   |0006: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=76
+      locals        :
+        0x0000 - 0x0007 reg=1 it I
+
+    #11              : (in Lfx/kotlin/collections/CollectionsKt;)
+      name          : 'sequences$lambda$1'
+      type          : '(I)I'
+      access        : 0x0018 (STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+001a2c:                                        |[001a2c] fx.kotlin.collections.CollectionsKt.sequences$lambda$1:(I)I
+001a3c: 9200 0101                              |0000: mul-int v0, v1, v1
+001a40: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=79
+      locals        :
+        0x0000 - 0x0003 reg=1 it I
+
+    #12              : (in Lfx/kotlin/collections/CollectionsKt;)
+      name          : 'sequences$lambda$2'
+      type          : '(I)Z'
+      access        : 0x0018 (STATIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 0
+      insns size    : 8 16-bit code units
+0012cc:                                        |[0012cc] fx.kotlin.collections.CollectionsKt.sequences$lambda$2:(I)Z
+0012dc: dc00 0202                              |0000: rem-int/lit8 v0, v2, #int 2 // #02
+0012e0: 1211                                   |0002: const/4 v1, #int 1 // #1
+0012e2: 3310 0300                              |0003: if-ne v0, v1, 0006 // +0003
+0012e6: 2802                                   |0005: goto 0007 // +0002
+0012e8: 1201                                   |0006: const/4 v1, #int 0 // #0
+0012ea: 0f01                                   |0007: return v1
+      catches       : (none)
+      positions     :
+        0x0000 line=79
+      locals        :
+        0x0000 - 0x0008 reg=2 it I
+
+    #13              : (in Lfx/kotlin/collections/CollectionsKt;)
+      name          : 'useAll'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 10
+      ins           : 0
+      outs          : 4
+      insns size    : 139 16-bit code units
+002450:                                        |[002450] fx.kotlin.collections.CollectionsKt.useAll:()Ljava/lang/String;
+002460: 1220                                   |0000: const/4 v0, #int 2 // #2
+002462: 2301 4000                              |0001: new-array v1, v0, [Lfx/kotlin/collections/Person; // type@0040
+002466: 2202 0e00                              |0003: new-instance v2, Lfx/kotlin/collections/Person; // type@000e
+00246a: 1303 1e00                              |0005: const/16 v3, #int 30 // #1e
+00246e: 1a04 af00                              |0007: const-string v4, "Oslo" // string@00af
+002472: 1a05 5a00                              |0009: const-string v5, "Ann" // string@005a
+002476: 7040 1b00 5243                         |000b: invoke-direct {v2, v5, v3, v4}, Lfx/kotlin/collections/Person;.<init>:(Ljava/lang/String;ILjava/lang/String;)V // method@001b
+00247c: 1203                                   |000e: const/4 v3, #int 0 // #0
+00247e: 4d02 0103                              |000f: aput-object v2, v1, v3
+002482: 2202 0e00                              |0011: new-instance v2, Lfx/kotlin/collections/Person; // type@000e
+002486: 1303 1100                              |0013: const/16 v3, #int 17 // #11
+00248a: 1a04 b300                              |0015: const-string v4, "Rome" // string@00b3
+00248e: 1a05 5b00                              |0017: const-string v5, "Bob" // string@005b
+002492: 7040 1b00 5243                         |0019: invoke-direct {v2, v5, v3, v4}, Lfx/kotlin/collections/Person;.<init>:(Ljava/lang/String;ILjava/lang/String;)V // method@001b
+002498: 1213                                   |001c: const/4 v3, #int 1 // #1
+00249a: 7110 2d00 0300                         |001d: invoke-static {v3}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@002d
+0024a0: 0c04                                   |0020: move-result-object v4
+0024a2: 4d02 0103                              |0021: aput-object v2, v1, v3
+0024a6: 7110 7700 0100                         |0023: invoke-static {v1}, Lkotlin/collections/CollectionsKt;.listOf:([Ljava/lang/Object;)Ljava/util/List; // method@0077
+0024ac: 0c01                                   |0026: move-result-object v1
+0024ae: 7100 1000 0000                         |0027: invoke-static {}, Lfx/kotlin/collections/CollectionsKt;.factories:()I // method@0010
+0024b4: 0a02                                   |002a: move-result v2
+0024b6: 7110 0d00 0100                         |002b: invoke-static {v1}, Lfx/kotlin/collections/CollectionsKt;.chains:(Ljava/util/List;)Ljava/lang/String; // method@000d
+0024bc: 0c03                                   |002e: move-result-object v3
+0024be: 1a05 2901                              |002f: const-string v5, "k" // string@0129
+0024c2: 7120 6800 4500                         |0031: invoke-static {v5, v4}, Lkotlin/TuplesKt;.to:(Ljava/lang/Object;Ljava/lang/Object;)Lkotlin/Pair; // method@0068
+0024c8: 0c05                                   |0034: move-result-object v5
+0024ca: 7110 8400 0500                         |0035: invoke-static {v5}, Lkotlin/collections/MapsKt;.mapOf:(Lkotlin/Pair;)Ljava/util/Map; // method@0084
+0024d0: 0c05                                   |0038: move-result-object v5
+0024d2: 7120 0f00 5100                         |0039: invoke-static {v1, v5}, Lfx/kotlin/collections/CollectionsKt;.destructuring:(Ljava/util/List;Ljava/util/Map;)I // method@000f
+0024d8: 0a05                                   |003c: move-result v5
+0024da: 7100 1500 0000                         |003d: invoke-static {}, Lfx/kotlin/collections/CollectionsKt;.pairs:()Ljava/lang/String; // method@0015
+0024e0: 0c06                                   |0040: move-result-object v6
+0024e2: 1257                                   |0041: const/4 v7, #int 5 // #5
+0024e4: 7110 1600 0700                         |0042: invoke-static {v7}, Lfx/kotlin/collections/CollectionsKt;.sequences:(I)I // method@0016
+0024ea: 0a07                                   |0045: move-result v7
+0024ec: 7100 1300 0000                         |0046: invoke-static {}, Lfx/kotlin/collections/CollectionsKt;.mutation:()I // method@0013
+0024f2: 0a08                                   |0049: move-result v8
+0024f4: 1209                                   |004a: const/4 v9, #int 0 // #0
+0024f6: 2420 4100 9400                         |004b: filled-new-array {v4, v9}, [Ljava/lang/Integer; // type@0041
+0024fc: 0c04                                   |004e: move-result-object v4
+0024fe: 7110 7700 0400                         |004f: invoke-static {v4}, Lkotlin/collections/CollectionsKt;.listOf:([Ljava/lang/Object;)Ljava/util/List; // method@0077
+002504: 0c04                                   |0052: move-result-object v4
+002506: 1a09 8601                              |0053: const-string v9, "x" // string@0186
+00250a: 7110 2d00 0000                         |0055: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@002d
+002510: 0c00                                   |0058: move-result-object v0
+002512: 7120 6800 0900                         |0059: invoke-static {v9, v0}, Lkotlin/TuplesKt;.to:(Ljava/lang/Object;Ljava/lang/Object;)Lkotlin/Pair; // method@0068
+002518: 0c00                                   |005c: move-result-object v0
+00251a: 7110 8400 0000                         |005d: invoke-static {v0}, Lkotlin/collections/MapsKt;.mapOf:(Lkotlin/Pair;)Ljava/util/Map; // method@0084
+002520: 0c00                                   |0060: move-result-object v0
+002522: 7120 1400 0400                         |0061: invoke-static {v4, v0}, Lfx/kotlin/collections/CollectionsKt;.nulls:(Ljava/util/List;Ljava/util/Map;)I // method@0014
+002528: 0a00                                   |0064: move-result v0
+00252a: 2204 1a00                              |0065: new-instance v4, Ljava/lang/StringBuilder; // type@001a
+00252e: 7010 3600 0400                         |0067: invoke-direct {v4}, Ljava/lang/StringBuilder;.<init>:()V // method@0036
+002534: 6e20 3700 2400                         |006a: invoke-virtual {v4, v2}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0037
+00253a: 0c02                                   |006d: move-result-object v2
+00253c: 6e20 3900 3200                         |006e: invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0039
+002542: 0c02                                   |0071: move-result-object v2
+002544: 6e20 3700 5200                         |0072: invoke-virtual {v2, v5}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0037
+00254a: 0c02                                   |0075: move-result-object v2
+00254c: 6e20 3900 6200                         |0076: invoke-virtual {v2, v6}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0039
+002552: 0c02                                   |0079: move-result-object v2
+002554: 6e20 3700 7200                         |007a: invoke-virtual {v2, v7}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0037
+00255a: 0c02                                   |007d: move-result-object v2
+00255c: 6e20 3700 8200                         |007e: invoke-virtual {v2, v8}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0037
+002562: 0c02                                   |0081: move-result-object v2
+002564: 6e20 3700 0200                         |0082: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0037
+00256a: 0c00                                   |0085: move-result-object v0
+00256c: 6e10 3b00 0000                         |0086: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@003b
+002572: 0c00                                   |0089: move-result-object v0
+002574: 1100                                   |008a: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=115
+        0x001d line=116
+        0x0021 line=115
+        0x0027 line=116
+        0x0046 line=117
+        0x008a line=116
+      locals        :
+        0x0027 - 0x008b reg=1 people Ljava/util/List;
+
+  Virtual methods   -
+  source_file_idx   : 92 (Collections.kt)
+
+Class #7            -
+  Class descriptor  : 'Lfx/kotlin/collections/Person;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/collections/Person;)
+      name          : 'age'
+      type          : 'I'
+      access        : 0x0012 (PRIVATE FINAL)
+    #1              : (in Lfx/kotlin/collections/Person;)
+      name          : 'city'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0012 (PRIVATE FINAL)
+    #2              : (in Lfx/kotlin/collections/Person;)
+      name          : 'name'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0012 (PRIVATE FINAL)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/collections/Person;)
+      name          : '<init>'
+      type          : '(Ljava/lang/String;ILjava/lang/String;)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 5
+      ins           : 4
+      outs          : 2
+      insns size    : 20 16-bit code units
+0027d8:                                        |[0027d8] fx.kotlin.collections.Person.<init>:(Ljava/lang/String;ILjava/lang/String;)V
+0027e8: 1a00 4a01                              |0000: const-string v0, "name" // string@014a
+0027ec: 7120 8e00 0200                         |0002: invoke-static {v2, v0}, Lkotlin/jvm/internal/Intrinsics;.checkNotNullParameter:(Ljava/lang/Object;Ljava/lang/String;)V // method@008e
+0027f2: 1a00 e600                              |0005: const-string v0, "city" // string@00e6
+0027f6: 7120 8e00 0400                         |0007: invoke-static {v4, v0}, Lkotlin/jvm/internal/Intrinsics;.checkNotNullParameter:(Ljava/lang/Object;Ljava/lang/String;)V // method@008e
+0027fc: 7010 3200 0100                         |000a: invoke-direct {v1}, Ljava/lang/Object;.<init>:()V // method@0032
+002802: 5b12 0200                              |000d: iput-object v2, v1, Lfx/kotlin/collections/Person;.name:Ljava/lang/String; // field@0002
+002806: 5913 0000                              |000f: iput v3, v1, Lfx/kotlin/collections/Person;.age:I // field@0000
+00280a: 5b14 0100                              |0011: iput-object v4, v1, Lfx/kotlin/collections/Person;.city:Ljava/lang/String; // field@0001
+00280e: 0e00                                   |0013: return-void
+      catches       : (none)
+      positions     :
+        0x000a line=3
+      locals        :
+        0x0000 - 0x0014 reg=1 this Lfx/kotlin/collections/Person;
+        0x0000 - 0x0014 reg=2 name Ljava/lang/String;
+        0x0000 - 0x0014 reg=3 age I
+        0x0000 - 0x0014 reg=4 city Ljava/lang/String;
+
+    #1              : (in Lfx/kotlin/collections/Person;)
+      name          : 'copy$default'
+      type          : '(Lfx/kotlin/collections/Person;Ljava/lang/String;ILjava/lang/String;ILjava/lang/Object;)Lfx/kotlin/collections/Person;'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 6
+      ins           : 6
+      outs          : 4
+      insns size    : 23 16-bit code units
+00261c:                                        |[00261c] fx.kotlin.collections.Person.copy$default:(Lfx/kotlin/collections/Person;Ljava/lang/String;ILjava/lang/String;ILjava/lang/Object;)Lfx/kotlin/collections/Person;
+00262c: dd05 0401                              |0000: and-int/lit8 v5, v4, #int 1 // #01
+002630: 3805 0400                              |0002: if-eqz v5, 0006 // +0004
+002634: 5401 0200                              |0004: iget-object v1, v0, Lfx/kotlin/collections/Person;.name:Ljava/lang/String; // field@0002
+002638: dd05 0402                              |0006: and-int/lit8 v5, v4, #int 2 // #02
+00263c: 3805 0400                              |0008: if-eqz v5, 000c // +0004
+002640: 5202 0000                              |000a: iget v2, v0, Lfx/kotlin/collections/Person;.age:I // field@0000
+002644: dd04 0404                              |000c: and-int/lit8 v4, v4, #int 4 // #04
+002648: 3804 0400                              |000e: if-eqz v4, 0012 // +0004
+00264c: 5403 0100                              |0010: iget-object v3, v0, Lfx/kotlin/collections/Person;.city:Ljava/lang/String; // field@0001
+002650: 6e40 1f00 1032                         |0012: invoke-virtual {v0, v1, v2, v3}, Lfx/kotlin/collections/Person;.copy:(Ljava/lang/String;ILjava/lang/String;)Lfx/kotlin/collections/Person; // method@001f
+002656: 0c00                                   |0015: move-result-object v0
+002658: 1100                                   |0016: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/collections/Person;)
+      name          : 'component1'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+002700:                                        |[002700] fx.kotlin.collections.Person.component1:()Ljava/lang/String;
+002710: 5410 0200                              |0000: iget-object v0, v1, Lfx/kotlin/collections/Person;.name:Ljava/lang/String; // field@0002
+002714: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/collections/Person;)
+      name          : 'component2'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+00268c:                                        |[00268c] fx.kotlin.collections.Person.component2:()I
+00269c: 5210 0000                              |0000: iget v0, v1, Lfx/kotlin/collections/Person;.age:I // field@0000
+0026a0: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/kotlin/collections/Person;)
+      name          : 'component3'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+002718:                                        |[002718] fx.kotlin.collections.Person.component3:()Ljava/lang/String;
+002728: 5410 0100                              |0000: iget-object v0, v1, Lfx/kotlin/collections/Person;.city:Ljava/lang/String; // field@0001
+00272c: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #3              : (in Lfx/kotlin/collections/Person;)
+      name          : 'copy'
+      type          : '(Ljava/lang/String;ILjava/lang/String;)Lfx/kotlin/collections/Person;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 5
+      ins           : 4
+      outs          : 4
+      insns size    : 16 16-bit code units
+00265c:                                        |[00265c] fx.kotlin.collections.Person.copy:(Ljava/lang/String;ILjava/lang/String;)Lfx/kotlin/collections/Person;
+00266c: 1a00 4a01                              |0000: const-string v0, "name" // string@014a
+002670: 7120 8e00 0200                         |0002: invoke-static {v2, v0}, Lkotlin/jvm/internal/Intrinsics;.checkNotNullParameter:(Ljava/lang/Object;Ljava/lang/String;)V // method@008e
+002676: 1a00 e600                              |0005: const-string v0, "city" // string@00e6
+00267a: 7120 8e00 0400                         |0007: invoke-static {v4, v0}, Lkotlin/jvm/internal/Intrinsics;.checkNotNullParameter:(Ljava/lang/Object;Ljava/lang/String;)V // method@008e
+002680: 2200 0e00                              |000a: new-instance v0, Lfx/kotlin/collections/Person; // type@000e
+002684: 7040 1b00 2043                         |000c: invoke-direct {v0, v2, v3, v4}, Lfx/kotlin/collections/Person;.<init>:(Ljava/lang/String;ILjava/lang/String;)V // method@001b
+00268a: 1100                                   |000f: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #4              : (in Lfx/kotlin/collections/Person;)
+      name          : 'equals'
+      type          : '(Ljava/lang/Object;)Z'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 7
+      ins           : 2
+      outs          : 2
+      insns size    : 43 16-bit code units
+0025b4:                                        |[0025b4] fx.kotlin.collections.Person.equals:(Ljava/lang/Object;)Z
+0025c4: 1210                                   |0000: const/4 v0, #int 1 // #1
+0025c6: 3365 0300                              |0001: if-ne v5, v6, 0004 // +0003
+0025ca: 0f00                                   |0003: return v0
+0025cc: 2061 0e00                              |0004: instance-of v1, v6, Lfx/kotlin/collections/Person; // type@000e
+0025d0: 1202                                   |0006: const/4 v2, #int 0 // #0
+0025d2: 3901 0300                              |0007: if-nez v1, 000a // +0003
+0025d6: 0f02                                   |0009: return v2
+0025d8: 0761                                   |000a: move-object v1, v6
+0025da: 1f01 0e00                              |000b: check-cast v1, Lfx/kotlin/collections/Person; // type@000e
+0025de: 5453 0200                              |000d: iget-object v3, v5, Lfx/kotlin/collections/Person;.name:Ljava/lang/String; // field@0002
+0025e2: 5414 0200                              |000f: iget-object v4, v1, Lfx/kotlin/collections/Person;.name:Ljava/lang/String; // field@0002
+0025e6: 7120 8c00 4300                         |0011: invoke-static {v3, v4}, Lkotlin/jvm/internal/Intrinsics;.areEqual:(Ljava/lang/Object;Ljava/lang/Object;)Z // method@008c
+0025ec: 0a03                                   |0014: move-result v3
+0025ee: 3903 0300                              |0015: if-nez v3, 0018 // +0003
+0025f2: 0f02                                   |0017: return v2
+0025f4: 5253 0000                              |0018: iget v3, v5, Lfx/kotlin/collections/Person;.age:I // field@0000
+0025f8: 5214 0000                              |001a: iget v4, v1, Lfx/kotlin/collections/Person;.age:I // field@0000
+0025fc: 3243 0300                              |001c: if-eq v3, v4, 001f // +0003
+002600: 0f02                                   |001e: return v2
+002602: 5453 0100                              |001f: iget-object v3, v5, Lfx/kotlin/collections/Person;.city:Ljava/lang/String; // field@0001
+002606: 5411 0100                              |0021: iget-object v1, v1, Lfx/kotlin/collections/Person;.city:Ljava/lang/String; // field@0001
+00260a: 7120 8c00 1300                         |0023: invoke-static {v3, v1}, Lkotlin/jvm/internal/Intrinsics;.areEqual:(Ljava/lang/Object;Ljava/lang/Object;)Z // method@008c
+002610: 0a01                                   |0026: move-result v1
+002612: 3901 0300                              |0027: if-nez v1, 002a // +0003
+002616: 0f02                                   |0029: return v2
+002618: 0f00                                   |002a: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #5              : (in Lfx/kotlin/collections/Person;)
+      name          : 'getAge'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0026a4:                                        |[0026a4] fx.kotlin.collections.Person.getAge:()I
+0026b4: 5210 0000                              |0000: iget v0, v1, Lfx/kotlin/collections/Person;.age:I // field@0000
+0026b8: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=3
+      locals        :
+        0x0000 - 0x0003 reg=1 this Lfx/kotlin/collections/Person;
+
+    #6              : (in Lfx/kotlin/collections/Person;)
+      name          : 'getCity'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+002730:                                        |[002730] fx.kotlin.collections.Person.getCity:()Ljava/lang/String;
+002740: 5410 0100                              |0000: iget-object v0, v1, Lfx/kotlin/collections/Person;.city:Ljava/lang/String; // field@0001
+002744: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=3
+      locals        :
+        0x0000 - 0x0003 reg=1 this Lfx/kotlin/collections/Person;
+
+    #7              : (in Lfx/kotlin/collections/Person;)
+      name          : 'getName'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+002748:                                        |[002748] fx.kotlin.collections.Person.getName:()Ljava/lang/String;
+002758: 5410 0200                              |0000: iget-object v0, v1, Lfx/kotlin/collections/Person;.name:Ljava/lang/String; // field@0002
+00275c: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=3
+      locals        :
+        0x0000 - 0x0003 reg=1 this Lfx/kotlin/collections/Person;
+
+    #8              : (in Lfx/kotlin/collections/Person;)
+      name          : 'hashCode'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 1
+      insns size    : 25 16-bit code units
+0026bc:                                        |[0026bc] fx.kotlin.collections.Person.hashCode:()I
+0026cc: 5430 0200                              |0000: iget-object v0, v3, Lfx/kotlin/collections/Person;.name:Ljava/lang/String; // field@0002
+0026d0: 6e10 3300 0000                         |0002: invoke-virtual {v0}, Ljava/lang/String;.hashCode:()I // method@0033
+0026d6: 0a00                                   |0005: move-result v0
+0026d8: da01 001f                              |0006: mul-int/lit8 v1, v0, #int 31 // #1f
+0026dc: 5232 0000                              |0008: iget v2, v3, Lfx/kotlin/collections/Person;.age:I // field@0000
+0026e0: 7110 2b00 0200                         |000a: invoke-static {v2}, Ljava/lang/Integer;.hashCode:(I)I // method@002b
+0026e6: 0a02                                   |000d: move-result v2
+0026e8: b021                                   |000e: add-int/2addr v1, v2
+0026ea: da00 011f                              |000f: mul-int/lit8 v0, v1, #int 31 // #1f
+0026ee: 5432 0100                              |0011: iget-object v2, v3, Lfx/kotlin/collections/Person;.city:Ljava/lang/String; // field@0001
+0026f2: 6e10 3300 0200                         |0013: invoke-virtual {v2}, Ljava/lang/String;.hashCode:()I // method@0033
+0026f8: 0a02                                   |0016: move-result v2
+0026fa: b020                                   |0017: add-int/2addr v0, v2
+0026fc: 0f00                                   |0018: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #9              : (in Lfx/kotlin/collections/Person;)
+      name          : 'toString'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 6
+      ins           : 1
+      outs          : 2
+      insns size    : 52 16-bit code units
+002760:                                        |[002760] fx.kotlin.collections.Person.toString:()Ljava/lang/String;
+002770: 5450 0200                              |0000: iget-object v0, v5, Lfx/kotlin/collections/Person;.name:Ljava/lang/String; // field@0002
+002774: 5251 0000                              |0002: iget v1, v5, Lfx/kotlin/collections/Person;.age:I // field@0000
+002778: 5452 0100                              |0004: iget-object v2, v5, Lfx/kotlin/collections/Person;.city:Ljava/lang/String; // field@0001
+00277c: 2203 1a00                              |0006: new-instance v3, Ljava/lang/StringBuilder; // type@001a
+002780: 7010 3600 0300                         |0008: invoke-direct {v3}, Ljava/lang/StringBuilder;.<init>:()V // method@0036
+002786: 1a04 b000                              |000b: const-string v4, "Person(name=" // string@00b0
+00278a: 6e20 3900 4300                         |000d: invoke-virtual {v3, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0039
+002790: 0c03                                   |0010: move-result-object v3
+002792: 6e20 3900 0300                         |0011: invoke-virtual {v3, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0039
+002798: 0c00                                   |0014: move-result-object v0
+00279a: 1a03 4f00                              |0015: const-string v3, ", age=" // string@004f
+00279e: 6e20 3900 3000                         |0017: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0039
+0027a4: 0c00                                   |001a: move-result-object v0
+0027a6: 6e20 3700 1000                         |001b: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0037
+0027ac: 0c00                                   |001e: move-result-object v0
+0027ae: 1a01 5000                              |001f: const-string v1, ", city=" // string@0050
+0027b2: 6e20 3900 1000                         |0021: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0039
+0027b8: 0c00                                   |0024: move-result-object v0
+0027ba: 6e20 3900 2000                         |0025: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0039
+0027c0: 0c00                                   |0028: move-result-object v0
+0027c2: 1a01 4e00                              |0029: const-string v1, ")" // string@004e
+0027c6: 6e20 3900 1000                         |002b: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0039
+0027cc: 0c00                                   |002e: move-result-object v0
+0027ce: 6e10 3b00 0000                         |002f: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@003b
+0027d4: 0c00                                   |0032: move-result-object v0
+0027d6: 1100                                   |0033: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 92 (Collections.kt)
+

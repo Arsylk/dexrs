@@ -49,6 +49,7 @@ dependencies = [
  "dexrs-container",
  "dexrs-format",
  "dexrs-insn",
+ "dexrs-testkit",
 ]
 
 [[package]]
@@ -66,6 +67,7 @@ dependencies = [
 name = "dexrs-format"
 version = "0.1.0"
 dependencies = [
+ "dexrs-insn",
  "dexrs-testkit",
 ]
 
@@ -73,6 +75,7 @@ dependencies = [
 name = "dexrs-insn"
 version = "0.1.0"
 dependencies = [
+ "dexrs-container",
  "dexrs-format",
  "dexrs-testkit",
 ]
@@ -80,6 +83,9 @@ dependencies = [
 [[package]]
 name = "dexrs-testkit"
 version = "0.1.0"
+dependencies = [
+ "miniz_oxide",
+]
 
 [[package]]
 name = "digest"
