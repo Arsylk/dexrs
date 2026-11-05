@@ -1,0 +1,19 @@
+[package]
+name = "dexrs-ast"
+description = "Language-neutral typed JVM AST, its structural verifier, and the Java printer with source maps"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+dexrs-model = { workspace = true }
+dexrs-ir = { workspace = true }
+
+[dev-dependencies]
+dexrs-testkit = { workspace = true }
+
+[lints]
+workspace = true

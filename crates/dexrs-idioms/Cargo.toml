@@ -1,0 +1,24 @@
+[package]
+name = "dexrs-idioms"
+description = "javac, d8 and R8 idiom recovery: AST-to-AST passes, JLS typing of printed forms, legalise"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+dexrs-ast = { workspace = true }
+dexrs-types = { workspace = true }
+dexrs-ir = { workspace = true }
+dexrs-model = { workspace = true }
+
+[dev-dependencies]
+dexrs-lift = { workspace = true }
+dexrs-structure = { workspace = true }
+dexrs-container = { workspace = true }
+dexrs-testkit = { workspace = true }
+
+[lints]
+workspace = true

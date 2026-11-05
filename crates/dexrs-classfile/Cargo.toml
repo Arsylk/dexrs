@@ -1,0 +1,18 @@
+[package]
+name = "dexrs-classfile"
+description = "JVM class-file declarations reader: constant pool, members, signatures, attributes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+dexrs-container = { workspace = true }
+dexrs-testkit = { workspace = true }
+
+[lints]
+workspace = true

@@ -79,6 +79,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "dexrs-ast"
+version = "0.1.0"
+dependencies = [
+ "dexrs-ir",
+ "dexrs-model",
+ "dexrs-testkit",
+]
+
+[[package]]
+name = "dexrs-classfile"
+version = "0.1.0"
+dependencies = [
+ "dexrs-container",
+ "dexrs-testkit",
+]
+
+[[package]]
 name = "dexrs-container"
 version = "0.1.0"
 dependencies = [
@@ -90,11 +107,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "dexrs-decompile"
+version = "0.1.0"
+dependencies = [
+ "dexrs-ast",
+ "dexrs-classfile",
+ "dexrs-container",
+ "dexrs-format",
+ "dexrs-idioms",
+ "dexrs-ir",
+ "dexrs-lift",
+ "dexrs-model",
+ "dexrs-smali",
+ "dexrs-structure",
+ "dexrs-testkit",
+ "dexrs-types",
+ "miniz_oxide",
+ "rayon",
+]
+
+[[package]]
 name = "dexrs-format"
 version = "0.1.0"
 dependencies = [
  "dexrs-insn",
  "dexrs-testkit",
+]
+
+[[package]]
+name = "dexrs-idioms"
+version = "0.1.0"
+dependencies = [
+ "dexrs-ast",
+ "dexrs-container",
+ "dexrs-ir",
+ "dexrs-lift",
+ "dexrs-model",
+ "dexrs-structure",
+ "dexrs-testkit",
+ "dexrs-types",
 ]
 
 [[package]]
@@ -159,10 +210,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "dexrs-structure"
+version = "0.1.0"
+dependencies = [
+ "dexrs-ast",
+ "dexrs-container",
+ "dexrs-ir",
+ "dexrs-lift",
+ "dexrs-model",
+ "dexrs-testkit",
+ "dexrs-types",
+]
+
+[[package]]
 name = "dexrs-testkit"
 version = "0.1.0"
 dependencies = [
  "miniz_oxide",
+]
+
+[[package]]
+name = "dexrs-types"
+version = "0.1.0"
+dependencies = [
+ "dexrs-container",
+ "dexrs-ir",
+ "dexrs-lift",
+ "dexrs-model",
+ "dexrs-testkit",
 ]
 
 [[package]]

@@ -1,0 +1,30 @@
+[package]
+name = "dexrs-decompile"
+description = "Program plan, per-unit decompilation driver, class assembly, fallback tiers, export"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+dexrs-idioms = { workspace = true }
+dexrs-structure = { workspace = true }
+dexrs-ast = { workspace = true }
+dexrs-types = { workspace = true }
+dexrs-lift = { workspace = true }
+dexrs-ir = { workspace = true }
+dexrs-model = { workspace = true }
+dexrs-smali = { workspace = true }
+dexrs-format = { workspace = true }
+rayon = { workspace = true }
+miniz_oxide = { workspace = true }
+
+[dev-dependencies]
+dexrs-classfile = { workspace = true }
+dexrs-container = { workspace = true }
+dexrs-testkit = { workspace = true }
+
+[lints]
+workspace = true
