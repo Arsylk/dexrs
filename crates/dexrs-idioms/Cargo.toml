@@ -15,10 +15,9 @@ dexrs-ir = { workspace = true }
 dexrs-model = { workspace = true }
 
 [dev-dependencies]
-dexrs-lift = { workspace = true }
-dexrs-structure = { workspace = true }
 dexrs-container = { workspace = true }
-dexrs-testkit = { workspace = true }
+# `classset`: the platform-matched class set of docs/DECOMPILE.md §3 for the typing tests.
+dexrs-testkit = { workspace = true, features = ["classset"] }
 
 [lints]
 workspace = true

@@ -65,6 +65,10 @@ pub enum JTypeVarOwner {
     Class(TypeId),
     /// A generic method or constructor.
     Method(MethodId),
+    /// The synthesised method ([`SynthMethodAst`](crate::SynthMethodAst)) whose
+    /// declaration or body holds the type: it has no id, and only its own code names its
+    /// type parameters.
+    Synth,
 }
 
 impl JType {

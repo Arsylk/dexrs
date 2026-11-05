@@ -9,11 +9,12 @@ use super::{CodeFrame, Frame, Printer};
 use crate::expr::{Expr, LocalId};
 use crate::literal::Literal;
 use crate::source_map::SpanId;
+use crate::stmt::Body;
 use crate::stmt::LocalDecl;
 use crate::ty::JType;
 use crate::unit::{
-    ClassAst, FieldAst, JAnnotation, JClassKind, JElementValue, JEnumConstant, JTypeParam,
-    MemberAst, MemberKey, MethodAst, MethodKind, Tier,
+    ClassAst, FieldAst, JAnnotation, JClassKind, JElementValue, JEnumConstant, JParam, JTypeParam,
+    MemberAst, MemberKey, MethodAst, MethodKind, SynthMethodAst, Tier,
 };
 
 /// Where a class declaration prints.
@@ -192,6 +193,7 @@ impl<'a> Printer<'a> {
             match m {
                 MemberAst::Field(f) => self.field_decl(c, f),
                 MemberAst::Method(x) => self.method_decl(c, x),
+                MemberAst::Synth(x) => self.synth_method_decl(c, x),
                 MemberAst::Class(id) => {
                     if let Some(inner) = self.classes.get(id).copied() {
                         self.class_decl(inner, Placement::Member(c.kind));
@@ -207,6 +209,7 @@ impl<'a> Printer<'a> {
         match m {
             MemberAst::Field(f) => f.hidden.is_none(),
             MemberAst::Method(x) => x.hidden.is_none(),
+            MemberAst::Synth(_) => true,
             MemberAst::Class(id) => self.classes.get(id).is_some_and(|c| c.hidden.is_none()),
         }
     }
@@ -513,9 +516,15 @@ impl<'a> Printer<'a> {
     }
 
     fn params(&mut self, m: &'a MethodAst) {
+        self.param_list(&m.params, &m.body, m.access.is_varargs());
+    }
+
+    /// Writes `(T a, U... b)` for `params`, whose types and `final` come from `body`'s
+    /// local table.
+    fn param_list(&mut self, params: &'a [JParam], body: &'a Body, varargs: bool) {
         self.out.w("(");
-        let n = m.params.len();
-        for (i, p) in m.params.iter().enumerate() {
+        let n = params.len();
+        for (i, p) in params.iter().enumerate() {
             if i > 0 {
                 self.out.w(", ");
             }
@@ -523,13 +532,13 @@ impl<'a> Printer<'a> {
                 self.annotation(a);
                 self.out.w(" ");
             }
-            let decl = m.body.local(p.local);
+            let decl = body.local(p.local);
             if decl.is_some_and(|d| d.is_final) {
                 self.out.w("final ");
             }
             let ty = decl.map_or(&JType::Null, |d| &d.ty);
             match ty {
-                JType::Array(elem) if m.access.is_varargs() && i + 1 == n => {
+                JType::Array(elem) if varargs && i + 1 == n => {
                     self.ty(elem, TyMode::Decl);
                     self.out.w("...");
                 }
@@ -539,6 +548,65 @@ impl<'a> Printer<'a> {
             self.local_name(p.local);
         }
         self.out.w(")");
+    }
+
+    /// Prints a method a pass synthesised: like any method, under its own name, its span
+    /// carrying the id of the member that caused it.
+    fn synth_method_decl(&mut self, c: &'a ClassAst, m: &'a SynthMethodAst) {
+        let outer_member = self.member.replace(m.cause);
+        let start = self.out.start();
+        for text in &m.comments {
+            self.comment_lines(text);
+        }
+        let params: Vec<LocalId> = m.params.iter().map(|p| p.local).collect();
+        self.push_code(&m.body.locals, &params, &m.body.stmts, &[], false);
+        let a = m.access;
+        if c.kind.is_interface() {
+            if a.is_private() {
+                self.out.w("private ");
+            }
+            if a.is_static() {
+                self.out.w("static ");
+            } else if !a.is_private() {
+                self.out.w("default ");
+            }
+        } else {
+            self.access_modifier(a, true);
+            if a.is_static() {
+                self.out.w("static ");
+            }
+            if a.is_final() {
+                self.out.w("final ");
+            }
+        }
+        if !m.type_params.is_empty() {
+            self.type_params(&m.type_params);
+            self.out.w(" ");
+        }
+        self.ty(&m.ret, TyMode::Decl);
+        self.out.w(" ");
+        self.ident(&m.name);
+        self.param_list(&m.params, &m.body, a.is_varargs());
+        if !m.throws.is_empty() {
+            self.out.w(" throws ");
+            for (i, t) in m.throws.iter().enumerate() {
+                if i > 0 {
+                    self.out.w(", ");
+                }
+                self.ty(t, TyMode::Decl);
+            }
+        }
+        self.out.w(" ");
+        self.body_block(&m.body.stmts);
+        self.frames.pop();
+        let id = match m.cause {
+            MemberKey::Class(x) => SpanId::Class(x),
+            MemberKey::Field(x) => SpanId::Field(x),
+            MemberKey::Method(x) => SpanId::Method(x),
+        };
+        self.out.span(start, id);
+        self.out.nl();
+        self.member = outer_member;
     }
 
     /// Writes an annotation (no line break).

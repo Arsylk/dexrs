@@ -144,9 +144,7 @@ dependencies = [
  "dexrs-ast",
  "dexrs-container",
  "dexrs-ir",
- "dexrs-lift",
  "dexrs-model",
- "dexrs-structure",
  "dexrs-testkit",
  "dexrs-types",
 ]

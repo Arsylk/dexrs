@@ -121,7 +121,10 @@ impl Expr {
     #[must_use]
     pub const fn is_statement_expression(&self) -> bool {
         match &self.kind {
-            ExprKind::Assign { .. } | ExprKind::Call { .. } | ExprKind::New { .. } => true,
+            ExprKind::Assign { .. }
+            | ExprKind::Call { .. }
+            | ExprKind::SynthCall { .. }
+            | ExprKind::New { .. } => true,
             ExprKind::Unary { op, .. } => op.is_increment(),
             _ => false,
         }
@@ -194,6 +197,21 @@ pub enum ExprKind {
         /// Explicit type arguments (`this.<T>m()`), usually empty.
         type_args: Vec<JType>,
         /// The arguments, without the receiver.
+        args: Vec<Expr>,
+    },
+    /// A call of a method a pass synthesised ([`SynthMethodAst`](crate::SynthMethodAst)),
+    /// which has no id: named by the class that declares it and its name. A static call has
+    /// no receiver and prints `name(..)` inside that class, `Cls.name(..)` elsewhere.
+    SynthCall {
+        /// The class that declares the method.
+        class: TypeId,
+        /// The method's name.
+        name: Box<str>,
+        /// The receiver, `None` for a static call.
+        recv: Option<Box<Expr>>,
+        /// Explicit type arguments, usually empty.
+        type_args: Vec<JType>,
+        /// The arguments.
         args: Vec<Expr>,
     },
     /// `new T(args)`, `outer.new Inner(args)` or an anonymous class `new T(args) { .. }`.
@@ -350,7 +368,7 @@ impl ExprKind {
                 f(idx);
             }
             Self::ArrayLength(a) => f(a),
-            Self::Call { recv, args, .. } => {
+            Self::Call { recv, args, .. } | Self::SynthCall { recv, args, .. } => {
                 if let Some(r) = recv {
                     f(r);
                 }
@@ -417,7 +435,7 @@ impl ExprKind {
                 f(idx);
             }
             Self::ArrayLength(a) => f(a),
-            Self::Call { recv, args, .. } => {
+            Self::Call { recv, args, .. } | Self::SynthCall { recv, args, .. } => {
                 if let Some(r) = recv {
                     f(r);
                 }

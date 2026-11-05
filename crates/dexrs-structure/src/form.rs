@@ -1,0 +1,2019 @@
+//! Step 5 and 6 of `docs/STRUCTURE.md` §2: expressions and variables.
+//!
+//! The region tree is walked list by list. Each instruction becomes an expression; a
+//! value used once, later in the same list, is held back (pending) and inlined into its
+//! use when the effect-order rule of §1 allows it ([`consume_plan`]), and otherwise
+//! becomes an assignment to its variable. Constants print as literals at each use, typed
+//! by that use; the repairs type inference recorded are applied at their use sites. Phis
+//! become variables assigned on their incoming edges by parallel copies, sequentialised
+//! with a temporary per cycle. A phi joined by two arms that only assign it becomes a
+//! conditional expression.
+
+use std::collections::{BTreeSet, HashMap};
+
+use dexrs_ast::{
+    Body, Case, CaseLabel, CatchClause, CtorKind, Expr, ExprKind, JBinOp, JString, JType, JUnOp,
+    LabelId, Literal, LocalDecl, LocalId, Provenance, Stmt,
+};
+use dexrs_ir::{
+    BinOp, BlockId, CmpOp, Cond as IrCond, ConstValue, Def, ElemKind, InstId, InvokeKind,
+    InvokeTarget, Op, Terminator, UnOp, ValueId,
+};
+use dexrs_model::Prim;
+use dexrs_types::{Conversion, Type, UseAt, UseSite};
+
+use crate::cx::{Cx, PhiCopy, Special, UseRef, op_effectful};
+use crate::error::{Error, Result};
+use crate::items::{Cond, Item, SCase, SClause};
+use crate::wait::Waiting;
+
+/// The deepest expression the former builds before it stores a value in a variable.
+const EXPR_DEPTH: usize = 48;
+
+/// A definition waiting for its single use: its expression and that expression's depth.
+#[derive(Clone, Debug)]
+struct Pending {
+    expr: PExpr,
+    depth: usize,
+}
+
+#[derive(Clone, Debug)]
+enum PExpr {
+    Expr(Expr),
+    /// A `Compare` whose only use is an `If` against zero: it prints as one Java
+    /// comparison there.
+    Cmp {
+        op: CmpOp,
+        l: Expr,
+        r: Expr,
+        prov: Option<Provenance>,
+    },
+}
+
+/// One statement list being formed.
+struct List {
+    /// Distinguishes the lists of one method.
+    id: u64,
+    pending: Waiting<Pending>,
+    out: Vec<Stmt>,
+}
+
+pub(crate) struct Former<'c, 'a, 'p> {
+    pub cx: &'c mut Cx<'a, 'p>,
+    pub body: Body,
+    var_of: HashMap<ValueId, LocalId>,
+    /// The number of parameter locals at the start of the local table.
+    pub params: usize,
+    /// Exception values read outside their catch clause.
+    pub escaping: BTreeSet<ValueId>,
+    /// Their copy variables.
+    escape_var: HashMap<ValueId, LocalId>,
+    /// The exception values of the catch clauses being formed, innermost last.
+    active: Vec<ValueId>,
+    /// The lists made so far.
+    lists: u64,
+    /// For each object a fused `NewInstance` allocates: the list it lies in and the
+    /// definitions of that list waiting before it, which must not move into the `new`
+    /// (Java allocates before it evaluates the arguments).
+    allocs: HashMap<ValueId, (u64, u64)>,
+}
+
+impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
+    pub fn new(cx: &'c mut Cx<'a, 'p>) -> Result<Self> {
+        let mut f = Self {
+            cx,
+            body: Body::new(),
+            var_of: HashMap::new(),
+            params: 0,
+            escaping: BTreeSet::new(),
+            escape_var: HashMap::new(),
+            active: Vec::new(),
+            lists: 0,
+            allocs: HashMap::new(),
+        };
+        let params = f.cx.ir.params.clone();
+        for v in params {
+            if Some(v) == f.cx.this {
+                continue;
+            }
+            let ty = f.jtype(v);
+            let mut decl = LocalDecl::param(ty);
+            decl.values.push(v);
+            decl.name_hint = f.name_hint(v);
+            let id = f.add_local(decl)?;
+            f.var_of.insert(v, id);
+            f.params += 1;
+        }
+        Ok(f)
+    }
+
+    fn add_local(&mut self, decl: LocalDecl) -> Result<LocalId> {
+        self.body.add_local(decl).ok_or(Error::Malformed {
+            what: "too many locals",
+            block: None,
+        })
+    }
+
+    fn name_hint(&self, v: ValueId) -> Option<dexrs_model::StringId> {
+        let l = self.cx.table.owner(v)?;
+        match self.cx.ir.local(l)?.name {
+            dexrs_ir::VarName::Named(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    fn jtype(&self, v: ValueId) -> JType {
+        self.cx.conv.jtype(self.cx.ty(v))
+    }
+
+    /// The variable of value `v`, created on first use.
+    pub fn var(&mut self, v: ValueId) -> Result<LocalId> {
+        if let Some(&l) = self.var_of.get(&v) {
+            return Ok(l);
+        }
+        let mut decl = LocalDecl::var(self.jtype(v));
+        decl.values.push(v);
+        decl.name_hint = self.name_hint(v);
+        let l = self.add_local(decl)?;
+        self.var_of.insert(v, l);
+        Ok(l)
+    }
+
+    fn prov(&self, at: dexrs_model::CodeUnit) -> Provenance {
+        Provenance {
+            method: self.cx.info.id,
+            at,
+        }
+    }
+
+    /// Forms the whole method.
+    pub fn method(&mut self, items: &[Item]) -> Result<Vec<Stmt>> {
+        self.list(items)
+    }
+
+    fn new_list(&mut self) -> List {
+        self.lists += 1;
+        List {
+            id: self.lists,
+            pending: Waiting::default(),
+            out: Vec::new(),
+        }
+    }
+
+    fn list(&mut self, items: &[Item]) -> Result<Vec<Stmt>> {
+        let mut l = self.new_list();
+        for it in items {
+            self.cx.charge(1)?;
+            self.item(&mut l, it)?;
+            self.cx.settle()?;
+        }
+        self.flush_all(&mut l)?;
+        Ok(l.out)
+    }
+
+    // ---- pending definitions ----
+
+    /// Emits the pending definitions in slots `idx`, every effectful one below slot
+    /// `below`, and every effectful one before the last effectful one of `idx` (none of
+    /// which may be overtaken), as statements in definition order.
+    fn flush_slots(&mut self, l: &mut List, idx: &[usize], below: Option<usize>) -> Result<()> {
+        let mut set: BTreeSet<usize> = idx
+            .iter()
+            .copied()
+            .filter(|&k| l.pending.get(k).is_some())
+            .collect();
+        let max_eff = set
+            .iter()
+            .copied()
+            .filter(|&k| l.pending.get(k).is_some_and(|p| p.effectful))
+            .max();
+        let bound = below.unwrap_or(0).max(max_eff.unwrap_or(0));
+        if bound > 0 {
+            set.extend(l.pending.effectful_below(bound));
+        }
+        self.cx.charge(set.len() as u64)?;
+        for k in set {
+            if let Some(p) = l.pending.take(k) {
+                let e = self.pexpr(l, p.data.expr)?;
+                self.store(l, p.value, e)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn flush_all(&mut self, l: &mut List) -> Result<()> {
+        if l.pending.is_empty() {
+            return Ok(());
+        }
+        let all = l.pending.all();
+        self.flush_slots(l, &all, None)
+    }
+
+    fn flush_effectful(&mut self, l: &mut List) -> Result<()> {
+        if l.pending.is_empty() {
+            return Ok(());
+        }
+        self.flush_slots(l, &[], Some(usize::MAX))
+    }
+
+    /// `var(v) = e;`, or `e;` for a value nothing reads.
+    fn store(&mut self, l: &mut List, v: ValueId, e: Expr) -> Result<()> {
+        if self.cx.val(v).uses == 0 && !self.cx.val(v).must_var {
+            l.out.push(Stmt::Expr(e));
+            return Ok(());
+        }
+        let var = self.var(v)?;
+        let ty = e.ty.clone();
+        l.out.push(Stmt::Expr(Expr::synth(
+            ExprKind::Assign {
+                target: Box::new(Expr::local(var, self.local_ty(var))),
+                op: None,
+                value: Box::new(e),
+            },
+            ty,
+        )));
+        Ok(())
+    }
+
+    /// The declared type of local `l`, copied: the copy counts towards the budget (a
+    /// read of a variable carries its type).
+    fn local_ty(&self, l: LocalId) -> JType {
+        let ty = self.body.local(l).map_or(JType::INT, |d| d.ty.clone());
+        let work = &self.cx.conv.work;
+        work.set(work.get() + crate::jtype::nodes(&ty));
+        ty
+    }
+
+    /// The value of a pending expression. A comparison folded for an `If` that is
+    /// needed as a value reads its operands twice: an operand with an effect is stored
+    /// in a variable first (in `l`), so it is evaluated once.
+    fn pexpr(&mut self, l: &mut List, p: PExpr) -> Result<Expr> {
+        match p {
+            PExpr::Expr(e) => Ok(e),
+            PExpr::Cmp {
+                op,
+                l: a,
+                r: b,
+                prov,
+            } => {
+                let a = self.once(l, a)?;
+                let b = self.once(l, b)?;
+                Ok(Self::compare_value(op, &a, &b, prov))
+            }
+        }
+    }
+
+    /// `e` itself when evaluating it has no effect; otherwise a new variable assigned `e`
+    /// in `l`, read in its place.
+    fn once(&mut self, l: &mut List, e: Expr) -> Result<Expr> {
+        if !has_effect(&e) {
+            return Ok(e);
+        }
+        let ty = e.ty.clone();
+        let tmp = self.add_local(LocalDecl::var(ty.clone()))?;
+        self.assign_local(l, tmp, e);
+        Ok(Expr::local(tmp, ty))
+    }
+
+    /// Whether `v` may wait for its use instead of becoming a variable.
+    fn inlinable(&self, v: ValueId, def: InstId) -> bool {
+        let info = self.cx.val(v);
+        if info.uses != 1 || info.must_var {
+            return false;
+        }
+        if self.cx.tier == dexrs_ast::Tier::Expression {
+            return true;
+        }
+        // Tier 2: only `new` expressions and the arguments of `super(..)`/`this(..)`.
+        matches!(self.cx.special(def), Special::NewInit(_))
+            || info
+                .user
+                .is_some_and(|u| matches!(u, UseRef::Inst(i) if matches!(self.cx.special(i), Special::CtorCall { .. })))
+    }
+
+    /// Records the definition of `v` by `e`: pending when it can wait for its use, an
+    /// assignment otherwise.
+    fn define(
+        &mut self,
+        l: &mut List,
+        v: ValueId,
+        def: InstId,
+        e: PExpr,
+        effectful: bool,
+        depth: usize,
+    ) -> Result<()> {
+        if self.inlinable(v, def) && depth <= EXPR_DEPTH {
+            l.pending.push(v, effectful, Pending { expr: e, depth });
+            return Ok(());
+        }
+        if effectful {
+            self.flush_effectful(l)?;
+        }
+        let e = self.pexpr(l, e)?;
+        self.store(l, v, e)
+    }
+
+    /// Forms the operands of one user: decides which pending definitions it inlines,
+    /// emits the definitions that must come first, and returns the operand expressions
+    /// in order with their depth and whether any inlined one has an effect.
+    fn user(
+        &mut self,
+        l: &mut List,
+        ops: &[(ValueId, UseSite)],
+        user_effectful: bool,
+        mode: Mode,
+    ) -> Result<(Vec<Operand>, bool, usize)> {
+        self.user_after(l, ops, user_effectful, mode, None)
+    }
+
+    /// [`Self::user`] for a user that must not take an effectful definition waiting in
+    /// `l` from before definition number `after` (the arguments of a `new` computed
+    /// before its allocation): those become statements first.
+    fn user_after(
+        &mut self,
+        l: &mut List,
+        ops: &[(ValueId, UseSite)],
+        user_effectful: bool,
+        mode: Mode,
+        after: Option<u64>,
+    ) -> Result<(Vec<Operand>, bool, usize)> {
+        let vals: Vec<ValueId> = ops.iter().map(|o| o.0).collect();
+        self.cx.charge(vals.len() as u64)?;
+        let plan = l.pending.plan(&vals, user_effectful);
+        let mut consume = plan.consume;
+        let mut flush: Vec<usize> = Vec::new();
+        if mode != Mode::Inline {
+            // Keep only what the mode allows; the rest of the operands become variables.
+            consume.retain(|&k| {
+                let ok = mode == Mode::Pure && l.pending.get(k).is_some_and(|p| !p.effectful);
+                if !ok {
+                    flush.push(k);
+                }
+                ok
+            });
+        }
+        if let Some(after) = after {
+            consume.retain(|&k| {
+                let ok = l
+                    .pending
+                    .get(k)
+                    .is_none_or(|p| !p.effectful || p.seq >= after);
+                if !ok {
+                    flush.push(k);
+                }
+                ok
+            });
+        }
+        // Operands that are pending but not consumed must be stored before the user.
+        let consumed: BTreeSet<usize> = consume.iter().copied().collect();
+        for &k in &plan.operands {
+            if !consumed.contains(&k) {
+                flush.push(k);
+            }
+        }
+        // Take the consumed definitions out first; flushing then emits the rest.
+        self.cx.charge(consume.len() as u64)?;
+        let mut taken: HashMap<ValueId, Pending> = HashMap::new();
+        let mut any_eff = false;
+        for &k in &consume {
+            if let Some(p) = l.pending.take(k) {
+                any_eff |= p.effectful;
+                taken.insert(p.value, p.data);
+            }
+        }
+        self.flush_slots(l, &flush, plan.flush_below)?;
+        let mut depth = 0;
+        let mut out = Vec::with_capacity(ops.len());
+        for &(v, site) in ops {
+            if let Some(p) = taken.remove(&v) {
+                depth = depth.max(p.depth);
+                out.push(Operand::Pending(Box::new(p.expr), site));
+            } else {
+                out.push(Operand::Value(v, site));
+            }
+        }
+        Ok((out, any_eff, depth))
+    }
+
+    /// The expression of an operand at its use site, with the repair recorded there.
+    fn operand(&mut self, o: Operand) -> Result<Expr> {
+        let (e, site) = match o {
+            Operand::Pending(p, site) => match *p {
+                PExpr::Expr(e) => (e, site),
+                // Only the `If` the comparison was folded for consumes it; any other user
+                // reads it as a value, with operands that have no effect.
+                PExpr::Cmp { op, l, r, prov } => {
+                    if has_effect(&l) || has_effect(&r) {
+                        return Err(Error::Malformed {
+                            what: "a folded comparison with effects used as a value",
+                            block: None,
+                        });
+                    }
+                    (Self::compare_value(op, &l, &r, prov), site)
+                }
+            },
+            Operand::Value(v, site) => (self.value_expr(v, site)?, site),
+        };
+        Ok(self.repair(e, site))
+    }
+
+    fn operands(&mut self, ops: Vec<Operand>) -> Result<Vec<Expr>> {
+        ops.into_iter().map(|o| self.operand(o)).collect()
+    }
+
+    /// The expression that reads value `v` at `site`: a literal for a constant, `this`,
+    /// or its variable.
+    fn value_expr(&mut self, v: ValueId, site: UseSite) -> Result<Expr> {
+        let value = self.cx.ir.value(v).ok_or(Error::Malformed {
+            what: "a value id outside the method",
+            block: None,
+        })?;
+        if let Def::Inst(i) = value.def {
+            let inst = self.cx.inst(i)?;
+            if let Op::Const { value: cv, .. } = inst.op {
+                let ty = self
+                    .cx
+                    .table
+                    .const_use(site)
+                    .cloned()
+                    .unwrap_or_else(|| self.cx.ty(v).clone());
+                self.cx.ledger.head(i);
+                let mut e = self.literal(cv, &ty)?;
+                e.prov = Some(self.prov(inst.at));
+                return Ok(e);
+            }
+            if self.cx.special(i) == Special::Transparent {
+                // An unprinted erasure cast reads its operand's variable when it has one.
+                if let Some(&l) = self.var_of.get(&v) {
+                    return Ok(Expr::local(l, self.local_ty(l)));
+                }
+            }
+        }
+        if Some(v) == self.cx.this {
+            return Ok(Expr::synth(ExprKind::This, self.jtype(v)));
+        }
+        if self.escaping.contains(&v) && !self.active.contains(&v) {
+            let l = self.escape_var(v)?;
+            return Ok(Expr::local(l, self.local_ty(l)));
+        }
+        let l = self.var(v)?;
+        Ok(Expr::local(l, self.local_ty(l)))
+    }
+
+    fn escape_var(&mut self, v: ValueId) -> Result<LocalId> {
+        if let Some(&l) = self.escape_var.get(&v) {
+            return Ok(l);
+        }
+        let mut decl = LocalDecl::var(self.jtype(v));
+        decl.name_hint = self.name_hint(v);
+        let l = self.add_local(decl)?;
+        self.escape_var.insert(v, l);
+        Ok(l)
+    }
+
+    fn literal(&self, cv: ConstValue, ty: &Type) -> Result<Expr> {
+        let jt = self.cx.conv.jtype(ty);
+        Ok(match cv {
+            ConstValue::I32(x) => {
+                let lit = match ty {
+                    Type::Prim(Prim::Boolean) => Some(Literal::Bool(x != 0)),
+                    Type::Prim(Prim::Byte) => i8::try_from(x).ok().map(Literal::Byte),
+                    Type::Prim(Prim::Short) => i16::try_from(x).ok().map(Literal::Short),
+                    Type::Prim(Prim::Char) => u16::try_from(x).ok().map(Literal::Char),
+                    Type::Prim(Prim::Float) => Some(Literal::Float(x as u32)),
+                    Type::Prim(Prim::Int) => Some(Literal::Int(x)),
+                    Type::Null | Type::Class { .. } | Type::Array(_) | Type::TypeVar(_)
+                        if x == 0 =>
+                    {
+                        Some(Literal::Null)
+                    }
+                    _ => None,
+                };
+                match lit {
+                    Some(lit) => Expr::lit(lit, jt),
+                    None if jt.is_primitive() && !matches!(ty, Type::Prim(Prim::Boolean)) => {
+                        // A value that does not fit its use: an int with a cast.
+                        Expr::synth(
+                            ExprKind::Cast {
+                                ty: jt.clone(),
+                                e: Box::new(Expr::lit(Literal::Int(x), JType::INT)),
+                            },
+                            jt,
+                        )
+                    }
+                    None => Expr::lit(Literal::Int(x), JType::INT),
+                }
+            }
+            ConstValue::I64(x) => match ty {
+                Type::Prim(Prim::Double) => Expr::lit(Literal::Double(x as u64), JType::DOUBLE),
+                _ => Expr::lit(Literal::Long(x), JType::LONG),
+            },
+            ConstValue::String(s) => {
+                let sym = self.cx.symbols();
+                let js = sym
+                    .get_string_mutf8(s)
+                    .and_then(JString::from_mutf8)
+                    .unwrap_or_else(|| JString::from(sym.get_string(s).unwrap_or("")));
+                Expr::lit(Literal::Str(js), jt)
+            }
+            ConstValue::Class(t) => Expr::synth(ExprKind::ClassLit(self.named(t)?), jt),
+            ConstValue::MethodHandle(h) => Expr::synth(ExprKind::MethodHandleConst(h), jt),
+            ConstValue::MethodType(p) => Expr::synth(ExprKind::MethodTypeConst(p), jt),
+        })
+    }
+
+    /// The source type of a type the code tests, casts to, allocates or names: never a
+    /// stand-in (`docs/STRUCTURE.md` §1, the output is never wrong).
+    fn named(&self, t: dexrs_model::TypeId) -> Result<JType> {
+        self.cx
+            .conv
+            .named_type_id(t)
+            .ok_or(Error::UnnamedType { ty: t })
+    }
+
+    /// Applies the repair recorded at `site` (`docs/TYPES.md` §4).
+    fn repair(&self, e: Expr, site: UseSite) -> Expr {
+        let Some(r) = self.cx.table.repair_at(site) else {
+            return e;
+        };
+        match &r.conversion {
+            Conversion::Cast(t) => {
+                let ty = self.cx.conv.jtype(t);
+                Expr::synth(
+                    ExprKind::Cast {
+                        ty: ty.clone(),
+                        e: Box::new(e),
+                    },
+                    ty,
+                )
+            }
+            Conversion::BoolToInt => bool_to_int(e),
+            Conversion::BoolToNarrow(p) => {
+                let i = bool_to_int(e);
+                Expr::synth(
+                    ExprKind::Cast {
+                        ty: JType::Prim(*p),
+                        e: Box::new(i),
+                    },
+                    JType::Prim(*p),
+                )
+            }
+            Conversion::IntToBool => Expr::synth(
+                ExprKind::Binary {
+                    op: JBinOp::Ne,
+                    l: Box::new(e),
+                    r: Box::new(Expr::lit(Literal::Int(0), JType::INT)),
+                },
+                JType::BOOLEAN,
+            ),
+            Conversion::Narrow(p) => Expr::synth(
+                ExprKind::Cast {
+                    ty: JType::Prim(*p),
+                    e: Box::new(e),
+                },
+                JType::Prim(*p),
+            ),
+        }
+    }
+
+    // ---- items ----
+
+    fn item(&mut self, l: &mut List, it: &Item) -> Result<()> {
+        match it {
+            Item::Block(b) => self.block(l, *b),
+            Item::EntryCopies(b) => {
+                let copies = self.cx.exception_copies(*b)?;
+                self.copies(l, &copies)
+            }
+            Item::Copies(e) => {
+                let copies = self.cx.edge_copies(*e)?;
+                self.cx.ledger.copy(e.from, e.idx);
+                self.copies(l, &copies)
+            }
+            Item::If { cond, then, else_ } => self.if_item(l, cond, then, else_),
+            Item::Switch {
+                block,
+                label,
+                cases,
+            } => self.switch(l, *block, *label, cases),
+            Item::Loop { label, body } => {
+                self.flush_all(l)?;
+                let body = self.list(body)?;
+                l.out.push(Stmt::While {
+                    cond: Expr::lit(Literal::Bool(true), JType::BOOLEAN),
+                    body,
+                    label: Some(LabelId(*label)),
+                });
+                Ok(())
+            }
+            Item::Labeled { label, body } => {
+                self.flush_all(l)?;
+                let body = self.list(body)?;
+                l.out.push(Stmt::Labeled {
+                    label: LabelId(*label),
+                    stmt: Box::new(Stmt::Nested(body)),
+                });
+                Ok(())
+            }
+            Item::Try { body, clauses } => self.try_item(l, body, clauses),
+            Item::Sync { enter, lock, body } => {
+                let site = UseSite {
+                    at: UseAt::Inst(*enter),
+                    slot: 0,
+                };
+                let (ops, _, _) = self.user(l, &[(*lock, site)], true, Mode::Inline)?;
+                let mut es = self.operands(ops)?;
+                self.flush_all(l)?;
+                let lock = es.pop().ok_or(Error::Malformed {
+                    what: "a synchronized statement without a lock",
+                    block: None,
+                })?;
+                let body = self.list(body)?;
+                l.out.push(Stmt::Synchronized { lock, body });
+                Ok(())
+            }
+            Item::Break(x) => {
+                self.flush_all(l)?;
+                l.out.push(Stmt::Break(Some(LabelId(*x))));
+                Ok(())
+            }
+            Item::Continue(x) => {
+                self.flush_all(l)?;
+                l.out.push(Stmt::Continue(Some(LabelId(*x))));
+                Ok(())
+            }
+            Item::Return(b) => self.ret(l, *b),
+            Item::Throw(b) => self.throw(l, *b),
+        }
+    }
+
+    fn block(&mut self, l: &mut List, b: BlockId) -> Result<()> {
+        self.cx.ledger.occur(b);
+        let insts: Vec<InstId> = self.cx.block(b)?.insts.clone();
+        for i in insts {
+            self.cx.charge(1)?;
+            self.inst(l, i)?;
+            self.cx.settle()?;
+        }
+        Ok(())
+    }
+
+    fn sites(i: InstId, vals: &[ValueId]) -> Vec<(ValueId, UseSite)> {
+        vals.iter()
+            .enumerate()
+            .map(|(k, &v)| {
+                (
+                    v,
+                    UseSite {
+                        at: UseAt::Inst(i),
+                        slot: k as u32,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn inst(&mut self, l: &mut List, i: InstId) -> Result<()> {
+        let inst = *self.cx.inst(i)?;
+        if self.cx.removed(i) && self.cx.special(i) != Special::Transparent {
+            if let Op::NewInstance { dst, .. } = inst.op {
+                // The allocation's place: what waits from before it stays out of the
+                // `new` formed at the <init>.
+                self.allocs.insert(dst, (l.id, l.pending.next_seq()));
+            }
+            return Ok(());
+        }
+        let op = inst.op;
+        match op {
+            Op::Phi { .. } | Op::Exception { .. } | Op::Const { .. } => return Ok(()),
+            _ => {}
+        }
+        let prov = Some(self.prov(inst.at));
+        let all: Vec<ValueId> = self.cx.ir.uses_of(&inst).collect();
+        let effectful = op_effectful(self.cx.ir, &op);
+        match self.cx.special(i) {
+            Special::Transparent => {
+                let Op::CheckCast { dst, .. } = op else {
+                    return Ok(());
+                };
+                let ops = Self::sites(i, &all);
+                let (ops, eff, depth) = self.user(l, &ops, false, Mode::Inline)?;
+                let mut es = self.operands(ops)?;
+                let e = es.pop().ok_or(Error::Malformed {
+                    what: "a cast without an operand",
+                    block: Some(inst.block),
+                })?;
+                let mut e = e;
+                e.ty = self.jtype(dst);
+                return self.define(l, dst, i, PExpr::Expr(e), eff, depth);
+            }
+            Special::NewInit(v) => {
+                let ops = Self::sites(i, &all);
+                let ops: Vec<_> = ops.into_iter().skip(1).collect();
+                let waits = self.inlinable(v, i);
+                let after = self
+                    .allocs
+                    .get(&v)
+                    .filter(|&&(list, _)| list == l.id)
+                    .map(|&(_, seq)| seq);
+                let (ops, _, depth) = self.user_after(l, &ops, !waits, Mode::Inline, after)?;
+                let args = self.operands(ops)?;
+                let (ty, ctor) = self.new_target(v, &op)?;
+                self.cx.ledger.head(i);
+                let e = Expr::new(
+                    ExprKind::New {
+                        outer: None,
+                        ty,
+                        ctor,
+                        args,
+                        body: None,
+                    },
+                    self.jtype(v),
+                    prov,
+                );
+                return self.define(l, v, i, PExpr::Expr(e), true, depth + 1);
+            }
+            Special::CtorCall { this } => {
+                let ops = Self::sites(i, &all);
+                let ops: Vec<_> = ops.into_iter().skip(1).collect();
+                let (ops, _, _) = self.user(l, &ops, true, Mode::Inline)?;
+                let args = self.operands(ops)?;
+                self.flush_effectful(l)?;
+                self.cx.ledger.ctor_calls += 1;
+                l.out.push(Stmt::CtorCall {
+                    kind: if this {
+                        CtorKind::This
+                    } else {
+                        CtorKind::Super
+                    },
+                    outer: None,
+                    ctor: op_method(&op),
+                    args,
+                    implicit: false,
+                });
+                return Ok(());
+            }
+            Special::None => {}
+        }
+        match op {
+            Op::MonitorEnter { obj } | Op::MonitorExit { obj } => {
+                let ops = Self::sites(i, &[obj]);
+                let (ops, _, _) = self.user(l, &ops, true, Mode::Inline)?;
+                let mut es = self.operands(ops)?;
+                self.flush_effectful(l)?;
+                let obj = es.pop().ok_or(Error::Malformed {
+                    what: "a monitor operation without an object",
+                    block: Some(inst.block),
+                })?;
+                self.cx.ledger.monitors += 1;
+                l.out.push(Stmt::Monitor {
+                    enter: matches!(op, Op::MonitorEnter { .. }),
+                    obj,
+                });
+                return Ok(());
+            }
+            Op::FillArrayData { array, data } => return self.fill(l, i, array, data, prov),
+            Op::Compare {
+                dst,
+                op: cmp,
+                lhs,
+                rhs,
+            } => {
+                let as_cond = self.compare_feeds_if(dst);
+                let ops = Self::sites(i, &[lhs, rhs]);
+                let mode = if as_cond {
+                    Mode::Inline
+                } else {
+                    Mode::NoInline
+                };
+                let (ops, eff, depth) = self.user(l, &ops, false, mode)?;
+                let mut es = self.operands(ops)?;
+                let r = es
+                    .pop()
+                    .unwrap_or_else(|| Expr::lit(Literal::Int(0), JType::INT));
+                let lft = es
+                    .pop()
+                    .unwrap_or_else(|| Expr::lit(Literal::Int(0), JType::INT));
+                self.cx.ledger.head(i);
+                let pe = if as_cond {
+                    PExpr::Cmp {
+                        op: cmp,
+                        l: lft,
+                        r,
+                        prov,
+                    }
+                } else {
+                    PExpr::Expr(Self::compare_value(cmp, &lft, &r, prov))
+                };
+                return self.define(l, dst, i, pe, eff, depth + 2);
+            }
+            _ => {}
+        }
+        let ops = Self::sites(i, &all);
+        // A definition that waits for its use moves its effect there, after whatever is
+        // still pending; one that is stored now must come after them.
+        let waits = op.dst().is_some_and(|v| self.inlinable(v, i));
+        let (ops, eff, depth) = self.user(l, &ops, effectful && !waits, Mode::Inline)?;
+        let es = self.operands(ops)?;
+        self.cx.ledger.head(i);
+        let any_eff = eff || effectful;
+        if let Some(dst) = op.dst() {
+            let ty = self.jtype(dst);
+            let e = self.value_op(i, &op, es, ty, prov)?;
+            self.define(l, dst, i, PExpr::Expr(e), any_eff, depth + 1)
+        } else {
+            let e = self.effect_op(&op, es, prov)?;
+            self.flush_effectful(l)?;
+            l.out.push(Stmt::Expr(e));
+            Ok(())
+        }
+    }
+
+    fn compare_feeds_if(&self, v: ValueId) -> bool {
+        let info = self.cx.val(v);
+        if info.uses != 1 || self.cx.tier != dexrs_ast::Tier::Expression {
+            return false;
+        }
+        match info.user {
+            Some(UseRef::Term(b)) => self.cx.ir.block(b).is_some_and(
+                |blk| matches!(blk.term, Terminator::If { lhs, rhs: None, .. } if lhs == v),
+            ),
+            _ => false,
+        }
+    }
+
+    fn new_target(&self, v: ValueId, op: &Op) -> Result<(JType, Option<dexrs_model::MethodId>)> {
+        let ctor = op_method(op);
+        let class = match self.cx.ir.value(v).map(|x| x.def) {
+            Some(Def::Inst(n)) => match self.cx.inst(n)?.op {
+                Op::NewInstance { ty, .. } => Some(ty),
+                _ => None,
+            },
+            _ => None,
+        };
+        let ty = class.map_or_else(|| self.jtype(v), JType::class);
+        Ok((ty, ctor))
+    }
+
+    /// The expression of a value-producing operation.
+    fn value_op(
+        &mut self,
+        i: InstId,
+        op: &Op,
+        mut es: Vec<Expr>,
+        ty: JType,
+        prov: Option<Provenance>,
+    ) -> Result<Expr> {
+        let bad = Error::Malformed {
+            what: "an instruction with too few operands",
+            block: None,
+        };
+        let kind = match *op {
+            Op::Unary { op: u, .. } => {
+                let e = es.pop().ok_or(bad)?;
+                unary(u, e)
+            }
+            Op::Binary { op: b, .. } => {
+                let r = es.pop().ok_or(bad.clone())?;
+                let lft = es.pop().ok_or(bad)?;
+                binary(b, lft, r)
+            }
+            Op::InstanceOf { ty: t, .. } => ExprKind::InstanceOf {
+                e: Box::new(es.pop().ok_or(bad)?),
+                ty: self.named(t)?,
+            },
+            Op::CheckCast { ty: t, .. } => {
+                let target = match self.cx.table.erasure_cast(i) {
+                    Some(c) if c.printed => self.cx.conv.jtype(&c.ty),
+                    _ => self.named(t)?,
+                };
+                ExprKind::Cast {
+                    ty: target,
+                    e: Box::new(es.pop().ok_or(bad)?),
+                }
+            }
+            Op::ArrayLength { .. } => ExprKind::ArrayLength(Box::new(es.pop().ok_or(bad)?)),
+            Op::NewInstance { ty: t, .. } => {
+                // Fusion failed only for objects used before their <init>, which the
+                // setup rejects; print the allocation as a raw `new` without arguments.
+                ExprKind::New {
+                    outer: None,
+                    ty: JType::class(t),
+                    ctor: None,
+                    args: Vec::new(),
+                    body: None,
+                }
+            }
+            Op::NewArray { ty: t, .. } => ExprKind::NewArray {
+                ty: self.named(t)?,
+                dims: vec![es.pop().ok_or(bad)?],
+                init: None,
+            },
+            Op::FilledNewArray { ty: t, .. } => ExprKind::NewArray {
+                ty: self.named(t)?,
+                dims: Vec::new(),
+                init: Some(es),
+            },
+            Op::ArrayGet { .. } => {
+                let idx = es.pop().ok_or(bad.clone())?;
+                let arr = es.pop().ok_or(bad)?;
+                ExprKind::ArrayIndex {
+                    arr: Box::new(arr),
+                    idx: Box::new(idx),
+                }
+            }
+            Op::InstanceGet { field, .. } => ExprKind::Field {
+                obj: Some(Box::new(es.pop().ok_or(bad)?)),
+                field,
+            },
+            Op::StaticGet { field, .. } => ExprKind::Field { obj: None, field },
+            Op::Invoke { kind, target, .. } => self.call(kind, target, es),
+            _ => {
+                return Err(Error::Malformed {
+                    what: "an operation without a value form",
+                    block: None,
+                });
+            }
+        };
+        Ok(Expr::new(kind, ty, prov))
+    }
+
+    /// The statement expression of an operation without a result.
+    fn effect_op(&mut self, op: &Op, mut es: Vec<Expr>, prov: Option<Provenance>) -> Result<Expr> {
+        let bad = Error::Malformed {
+            what: "an instruction with too few operands",
+            block: None,
+        };
+        let assign = |target: Expr, value: Expr| {
+            let ty = target.ty.clone();
+            Expr::new(
+                ExprKind::Assign {
+                    target: Box::new(target),
+                    op: None,
+                    value: Box::new(value),
+                },
+                ty,
+                prov,
+            )
+        };
+        Ok(match *op {
+            Op::ArrayPut { kind, .. } => {
+                let value = es.pop().ok_or(bad.clone())?;
+                let idx = es.pop().ok_or(bad.clone())?;
+                let arr = es.pop().ok_or(bad)?;
+                let ety = arr
+                    .ty
+                    .component()
+                    .cloned()
+                    .unwrap_or_else(|| elem_type(kind, &value.ty));
+                assign(
+                    Expr::synth(
+                        ExprKind::ArrayIndex {
+                            arr: Box::new(arr),
+                            idx: Box::new(idx),
+                        },
+                        ety,
+                    ),
+                    value,
+                )
+            }
+            Op::InstancePut { field, .. } => {
+                let value = es.pop().ok_or(bad.clone())?;
+                let obj = es.pop().ok_or(bad)?;
+                let fty = self.field_type(field);
+                assign(
+                    Expr::synth(
+                        ExprKind::Field {
+                            obj: Some(Box::new(obj)),
+                            field,
+                        },
+                        fty,
+                    ),
+                    value,
+                )
+            }
+            Op::StaticPut { field, .. } => {
+                let value = es.pop().ok_or(bad)?;
+                let fty = self.field_type(field);
+                assign(
+                    Expr::synth(ExprKind::Field { obj: None, field }, fty),
+                    value,
+                )
+            }
+            Op::Invoke { kind, target, .. } => {
+                let ty = self.return_type(target);
+                Expr::new(self.call(kind, target, es), ty, prov)
+            }
+            Op::FilledNewArray { ty, .. } => {
+                let t = self.named(ty)?;
+                Expr::new(
+                    ExprKind::NewArray {
+                        ty: t.clone(),
+                        dims: Vec::new(),
+                        init: Some(es),
+                    },
+                    t,
+                    prov,
+                )
+            }
+            _ => {
+                return Err(Error::Malformed {
+                    what: "an operation without a statement form",
+                    block: None,
+                });
+            }
+        })
+    }
+
+    fn field_type(&self, f: dexrs_model::FieldId) -> JType {
+        self.cx
+            .symbols()
+            .get_field(f)
+            .map_or(JType::INT, |s| self.cx.conv.of_type_id(s.ty))
+    }
+
+    fn return_type(&self, target: InvokeTarget) -> JType {
+        let s = self.cx.symbols();
+        match target {
+            InvokeTarget::Method(m) => s
+                .get_method(m)
+                .and_then(|m| s.get_proto(m.proto))
+                .map_or(JType::VOID, |p| self.cx.conv.of_type_id(p.ret)),
+            InvokeTarget::Polymorphic { proto, .. } => s
+                .get_proto(proto)
+                .map_or(JType::VOID, |p| self.cx.conv.of_type_id(p.ret)),
+            InvokeTarget::CallSite(_) => JType::VOID,
+        }
+    }
+
+    fn call(&self, kind: InvokeKind, target: InvokeTarget, mut es: Vec<Expr>) -> ExprKind {
+        if let InvokeTarget::CallSite(site) = target {
+            return ExprKind::CallSite { site, args: es };
+        }
+        match kind {
+            InvokeKind::Static | InvokeKind::Custom => ExprKind::Call {
+                recv: None,
+                target,
+                kind,
+                type_args: Vec::new(),
+                args: es,
+            },
+            _ => {
+                let recv = if es.is_empty() {
+                    None
+                } else {
+                    Some(es.remove(0))
+                };
+                let recv = if kind == InvokeKind::Super {
+                    Some(Expr::synth(
+                        ExprKind::Super,
+                        recv.as_ref()
+                            .map_or_else(|| self.cx.conv.object_type(), |r| r.ty.clone()),
+                    ))
+                } else {
+                    recv
+                };
+                ExprKind::Call {
+                    recv: recv.map(Box::new),
+                    target,
+                    kind,
+                    type_args: Vec::new(),
+                    args: es,
+                }
+            }
+        }
+    }
+
+    /// `arr[k] = element;` for each element of a `fill-array-data` payload.
+    fn fill(
+        &mut self,
+        l: &mut List,
+        i: InstId,
+        array: ValueId,
+        data: dexrs_ir::ArrayDataId,
+        prov: Option<Provenance>,
+    ) -> Result<()> {
+        self.flush_all(l)?;
+        let payload = self.cx.ir.array_data_at(data).cloned().unwrap_or_default();
+        let arr_ty = self.jtype(array);
+        let elem = arr_ty.component().cloned().unwrap_or(JType::INT);
+        let n = payload.len();
+        let site = UseSite {
+            at: UseAt::Inst(i),
+            slot: 0,
+        };
+        for k in 0..n {
+            self.cx.charge(1)?;
+            let raw = payload.value(k).unwrap_or(0);
+            let width = payload.element_width;
+            let lit = element_literal(raw, width, &elem).ok_or(Error::Malformed {
+                what: "a fill-array-data payload whose width does not match the array's element type",
+                block: self.cx.ir.inst(i).map(|x| x.block),
+            })?;
+            let arr = self.value_expr(array, site)?;
+            let idx = Expr::lit(Literal::Int(k as i32), JType::INT);
+            l.out.push(Stmt::Expr(Expr::new(
+                ExprKind::Assign {
+                    target: Box::new(Expr::synth(
+                        ExprKind::ArrayIndex {
+                            arr: Box::new(arr),
+                            idx: Box::new(idx),
+                        },
+                        elem.clone(),
+                    )),
+                    op: None,
+                    value: Box::new(Expr::lit(lit, elem.clone())),
+                },
+                elem.clone(),
+                prov,
+            )));
+        }
+        self.cx.ledger.heads_n(i, n as u32);
+        Ok(())
+    }
+
+    fn compare_value(op: CmpOp, l: &Expr, r: &Expr, prov: Option<Provenance>) -> Expr {
+        let int = |x: i32| Expr::lit(Literal::Int(x), JType::INT);
+        let bin = |o: JBinOp, a: &Expr, b: &Expr| {
+            Expr::synth(
+                ExprKind::Binary {
+                    op: o,
+                    l: Box::new(a.clone()),
+                    r: Box::new(b.clone()),
+                },
+                JType::BOOLEAN,
+            )
+        };
+        let cond = |c: Expr, t: Expr, e: Expr| {
+            Expr::synth(
+                ExprKind::Cond {
+                    c: Box::new(c),
+                    t: Box::new(t),
+                    e: Box::new(e),
+                },
+                JType::INT,
+            )
+        };
+        // The second copies of the operands carry no provenance: each instruction is
+        // counted once.
+        let l2 = strip_prov(l.clone());
+        let r2 = strip_prov(r.clone());
+        let mut e = match op {
+            CmpOp::CmplFloat | CmpOp::CmplDouble => cond(
+                bin(JBinOp::Gt, l, r),
+                int(1),
+                cond(bin(JBinOp::Eq, &l2, &r2), int(0), int(-1)),
+            ),
+            CmpOp::CmpgFloat | CmpOp::CmpgDouble | CmpOp::CmpLong => cond(
+                bin(JBinOp::Lt, l, r),
+                int(-1),
+                cond(bin(JBinOp::Eq, &l2, &r2), int(0), int(1)),
+            ),
+        };
+        e.prov = prov;
+        e
+    }
+
+    // ---- control items ----
+
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "condition, then, else, expressions"
+    )]
+    fn if_item(&mut self, l: &mut List, cond: &Cond, then: &[Item], else_: &[Item]) -> Result<()> {
+        let c = self.condition(l, cond)?;
+        self.flush_all(l)?;
+        let t = self.list(then)?;
+        let e = self.list(else_)?;
+        if let Some((phi, var, te, ee)) = self.ternary(&t, &e) {
+            let eff = has_effect(&c) || has_effect(&te) || has_effect(&ee);
+            let depth = expr_depth(&c).max(expr_depth(&te)).max(expr_depth(&ee)) + 1;
+            let ty = self.local_ty(var);
+            let e = Expr::synth(
+                ExprKind::Cond {
+                    c: Box::new(c),
+                    t: Box::new(te),
+                    e: Box::new(ee),
+                },
+                ty,
+            );
+            let def = match self.cx.ir.value(phi).map(|v| v.def) {
+                Some(Def::Phi(i)) => i,
+                _ => InstId(u32::MAX),
+            };
+            if self.inlinable(phi, def) && self.phi_preds(phi) == 2 && depth <= EXPR_DEPTH {
+                l.pending.push(
+                    phi,
+                    eff,
+                    Pending {
+                        expr: PExpr::Expr(e),
+                        depth,
+                    },
+                );
+            } else {
+                self.store(l, phi, e)?;
+            }
+            return Ok(());
+        }
+        l.out.push(Stmt::If {
+            cond: c,
+            then: t,
+            else_: e,
+        });
+        Ok(())
+    }
+
+    fn phi_preds(&self, phi: ValueId) -> usize {
+        match self.cx.ir.value(phi).map(|v| v.def) {
+            Some(Def::Phi(i)) => self
+                .cx
+                .ir
+                .inst(i)
+                .and_then(|inst| self.cx.ir.block(inst.block))
+                .map_or(0, |b| b.preds.len()),
+            _ => 0,
+        }
+    }
+
+    /// Two arms that each only assign one phi's variable: `(phi, var, then, else)`.
+    fn ternary(&self, t: &[Stmt], e: &[Stmt]) -> Option<(ValueId, LocalId, Expr, Expr)> {
+        let one = |s: &[Stmt]| -> Option<(LocalId, Expr)> {
+            let [
+                Stmt::Expr(Expr {
+                    kind:
+                        ExprKind::Assign {
+                            target,
+                            op: None,
+                            value,
+                        },
+                    ..
+                }),
+            ] = s
+            else {
+                return None;
+            };
+            let ExprKind::Local(v) = target.kind else {
+                return None;
+            };
+            Some((v, (**value).clone()))
+        };
+        let (a, te) = one(t)?;
+        let (b, ee) = one(e)?;
+        if a != b {
+            return None;
+        }
+        let decl = self.body.local(a)?;
+        let [phi] = decl.values.as_slice() else {
+            return None;
+        };
+        let is_phi = matches!(self.cx.ir.value(*phi).map(|v| v.def), Some(Def::Phi(_)));
+        is_phi.then_some((*phi, a, te, ee))
+    }
+
+    /// The expression of a branch condition.
+    fn condition(&mut self, l: &mut List, cond: &Cond) -> Result<Expr> {
+        let mut blocks = Vec::new();
+        cond.blocks(&mut blocks);
+        if blocks.len() > 1 {
+            // Values the absorbed blocks read from this list must be stored first: those
+            // blocks are evaluated conditionally.
+            let mut need: Vec<usize> = Vec::new();
+            for &(b, absorbed) in &blocks {
+                if !absorbed {
+                    continue;
+                }
+                for v in self.reads_of(b)? {
+                    if let Some(k) = l.pending.slot(v) {
+                        need.push(k);
+                    }
+                }
+            }
+            self.flush_slots(l, &need, None)?;
+        }
+        self.cond_expr(l, cond, blocks.len() > 1)
+    }
+
+    /// The values block `b` reads that it does not define.
+    fn reads_of(&self, b: BlockId) -> Result<Vec<ValueId>> {
+        let mut defined = BTreeSet::new();
+        let mut out = Vec::new();
+        for (_, inst) in self.cx.ir.insts_of(b) {
+            for u in self.cx.ir.uses_of(inst) {
+                if !defined.contains(&u) {
+                    out.push(u);
+                }
+            }
+            if let Some(d) = inst.op.dst() {
+                defined.insert(d);
+            }
+        }
+        for u in self.cx.block(b)?.term.uses().into_iter().flatten() {
+            if !defined.contains(&u) {
+                out.push(u);
+            }
+        }
+        Ok(out)
+    }
+
+    #[allow(clippy::many_single_char_names, reason = "terms of a condition")]
+    fn cond_expr(&mut self, l: &mut List, cond: &Cond, compound: bool) -> Result<Expr> {
+        match cond {
+            Cond::Term {
+                block,
+                negate: neg,
+                absorbed,
+            } => {
+                let e = if *absorbed {
+                    let mut own = self.new_list();
+                    self.block(&mut own, *block)?;
+                    if !own.out.is_empty() {
+                        return Err(Error::Incomplete {
+                            what: format!("{block}: an absorbed condition block left statements"),
+                        });
+                    }
+                    let e = self.if_term(&mut own, *block, false)?;
+                    if !own.pending.is_empty() || !own.out.is_empty() {
+                        return Err(Error::Incomplete {
+                            what: format!("{block}: an absorbed condition block left values"),
+                        });
+                    }
+                    self.cx.ledger.absorbed.push(*block);
+                    e
+                } else {
+                    self.if_term(l, *block, compound)?
+                };
+                Ok(if *neg { negate(e) } else { e })
+            }
+            Cond::And(a, b) => {
+                let x = self.cond_expr(l, a, compound)?;
+                let y = self.cond_expr(l, b, compound)?;
+                Ok(and(x, y))
+            }
+            Cond::Not(a) => {
+                let x = self.cond_expr(l, a, compound)?;
+                Ok(negate(x))
+            }
+        }
+    }
+
+    /// The comparison of block `b`'s `If`.
+    fn if_term(&mut self, l: &mut List, b: BlockId, compound: bool) -> Result<Expr> {
+        let blk = self.cx.block(b)?;
+        let Terminator::If { cond, lhs, rhs, .. } = blk.term else {
+            return Err(Error::Malformed {
+                what: "a condition on a block without an If",
+                block: Some(b),
+            });
+        };
+        let site = |slot| UseSite {
+            at: UseAt::Term(b),
+            slot,
+        };
+        let prov = blk.term_at.map(|at| self.prov(at));
+        let mut ops = vec![(lhs, site(0))];
+        if let Some(r) = rhs {
+            ops.push((r, site(1)));
+        }
+        let (ops, _, _) = self.user(l, &ops, compound, Mode::Inline)?;
+        let mut it = ops.into_iter();
+        let lhs_op = it.next();
+        let rhs_op = it.next();
+        // A float, double or long comparison folded into the test.
+        if let (Some(Operand::Pending(p, _)), None) = (&lhs_op, &rhs_op) {
+            if let PExpr::Cmp {
+                op,
+                l: a,
+                r: c,
+                prov: cp,
+            } = &**p
+            {
+                let mut e = cmp_cond(*op, cond, a, c);
+                e.prov = *cp;
+                return Ok(e);
+            }
+        }
+        let _ = prov;
+        let lhs_ty = self.operand_type(lhs, site(0));
+        let le = match lhs_op {
+            Some(o) => self.operand(o)?,
+            None => {
+                return Err(Error::Malformed {
+                    what: "an If without operands",
+                    block: Some(b),
+                });
+            }
+        };
+        let re = match rhs_op {
+            Some(o) => Some(self.operand(o)?),
+            None => None,
+        };
+        Ok(test(cond, le, re, &lhs_ty))
+    }
+
+    /// The type a use site reads: the constant's use type or the value's type, after a
+    /// repair's conversion.
+    fn operand_type(&self, v: ValueId, site: UseSite) -> Type {
+        if let Some(r) = self.cx.table.repair_at(site) {
+            match &r.conversion {
+                Conversion::Cast(t) => return t.clone(),
+                Conversion::BoolToInt => return Type::Prim(Prim::Int),
+                Conversion::BoolToNarrow(p) | Conversion::Narrow(p) => return Type::Prim(*p),
+                Conversion::IntToBool => return Type::Prim(Prim::Boolean),
+            }
+        }
+        self.cx
+            .table
+            .const_use(site)
+            .cloned()
+            .unwrap_or_else(|| self.cx.ty(v).clone())
+    }
+
+    fn switch(&mut self, l: &mut List, b: BlockId, label: u32, cases: &[SCase]) -> Result<()> {
+        let blk = self.cx.block(b)?;
+        let Terminator::Switch { key, .. } = blk.term else {
+            return Err(Error::Malformed {
+                what: "a switch item on a block without a switch",
+                block: Some(b),
+            });
+        };
+        let site = UseSite {
+            at: UseAt::Term(b),
+            slot: 0,
+        };
+        let key_ty = self.operand_type(key, site);
+        let (ops, _, _) = self.user(l, &[(key, site)], false, Mode::Inline)?;
+        let mut es = self.operands(ops)?;
+        self.flush_all(l)?;
+        let mut subject = es.pop().ok_or(Error::Malformed {
+            what: "a switch without a key",
+            block: Some(b),
+        })?;
+        let fits = |k: i32| match key_ty {
+            Type::Prim(Prim::Byte) => i8::try_from(k).is_ok(),
+            Type::Prim(Prim::Short) => i16::try_from(k).is_ok(),
+            Type::Prim(Prim::Char) => u16::try_from(k).is_ok(),
+            _ => true,
+        };
+        let char_keys = matches!(key_ty, Type::Prim(Prim::Char));
+        let all_fit = cases.iter().all(|c| c.keys.iter().all(|&k| fits(k)));
+        if !all_fit
+            || !matches!(
+                key_ty,
+                Type::Prim(Prim::Int | Prim::Byte | Prim::Short | Prim::Char)
+            )
+        {
+            subject = Expr::synth(
+                ExprKind::Cast {
+                    ty: JType::INT,
+                    e: Box::new(subject),
+                },
+                JType::INT,
+            );
+        }
+        let mut out_cases = Vec::new();
+        for c in cases {
+            let body = self.list(&c.body)?;
+            let labels = c
+                .keys
+                .iter()
+                .map(|&k| {
+                    CaseLabel::Lit(match u16::try_from(k) {
+                        Ok(ch) if char_keys && all_fit => Literal::Char(ch),
+                        _ => Literal::Int(k),
+                    })
+                })
+                .collect();
+            out_cases.push(Case {
+                labels,
+                is_default: c.is_default,
+                body,
+            });
+        }
+        l.out.push(Stmt::Labeled {
+            label: LabelId(label),
+            stmt: Box::new(Stmt::Switch {
+                subject,
+                cases: out_cases,
+            }),
+        });
+        Ok(())
+    }
+
+    fn try_item(&mut self, l: &mut List, body: &[Item], clauses: &[SClause]) -> Result<()> {
+        self.flush_all(l)?;
+        let body = self.list(body)?;
+        let mut catches = Vec::new();
+        for c in clauses {
+            let ex = self.cx.exception_value(c.handler).ok_or(Error::Malformed {
+                what: "a handler without an Exception",
+                block: Some(c.handler),
+            })?;
+            let param = self.var(ex)?;
+            let mut types = Vec::new();
+            for t in &c.types {
+                match t {
+                    Some(t) => types.push(JType::class(*t)),
+                    None => match self.cx.throwable {
+                        Some(th) => types.push(JType::class(th)),
+                        None => {
+                            return Err(Error::Malformed {
+                                what: "a catch-all without java.lang.Throwable interned",
+                                block: Some(c.handler),
+                            });
+                        }
+                    },
+                }
+            }
+            self.active.push(ex);
+            let stmts = self.list(&c.body);
+            self.active.pop();
+            let mut stmts = stmts?;
+            if self.escaping.contains(&ex) {
+                // Reads outside the clause go through a copy; the parameter itself stays
+                // the clause's (`docs/STRUCTURE.md` §2 step 1).
+                let copy = self.escape_var(ex)?;
+                let ty = self.local_ty(copy);
+                let read = Expr::local(param, self.local_ty(param));
+                stmts.insert(
+                    0,
+                    Stmt::Expr(Expr::synth(
+                        ExprKind::Assign {
+                            target: Box::new(Expr::local(copy, ty.clone())),
+                            op: None,
+                            value: Box::new(read),
+                        },
+                        ty,
+                    )),
+                );
+            }
+            catches.push(CatchClause {
+                types,
+                param,
+                body: stmts,
+            });
+        }
+        l.out.push(Stmt::Try {
+            resources: Vec::new(),
+            body,
+            catches,
+            finally: None,
+        });
+        Ok(())
+    }
+
+    fn ret(&mut self, l: &mut List, b: BlockId) -> Result<()> {
+        let blk = self.cx.block(b)?;
+        let Terminator::Return(v) = blk.term else {
+            return Ok(());
+        };
+        if let Some(v) = v {
+            let site = UseSite {
+                at: UseAt::Term(b),
+                slot: 0,
+            };
+            let (ops, _, _) = self.user(l, &[(v, site)], true, Mode::Inline)?;
+            let mut es = self.operands(ops)?;
+            self.flush_all(l)?;
+            l.out.push(Stmt::Return(es.pop()));
+        } else {
+            self.flush_all(l)?;
+            l.out.push(Stmt::Return(None));
+        }
+        Ok(())
+    }
+
+    fn throw(&mut self, l: &mut List, b: BlockId) -> Result<()> {
+        let blk = self.cx.block(b)?;
+        let Terminator::Throw(v) = blk.term else {
+            return Ok(());
+        };
+        let site = UseSite {
+            at: UseAt::Term(b),
+            slot: 0,
+        };
+        let (ops, _, _) = self.user(l, &[(v, site)], true, Mode::Inline)?;
+        let mut es = self.operands(ops)?;
+        self.flush_all(l)?;
+        let e = es.pop().ok_or(Error::Malformed {
+            what: "a throw without a value",
+            block: Some(b),
+        })?;
+        l.out.push(Stmt::Throw(e));
+        Ok(())
+    }
+
+    /// A parallel copy: the phis' variables take the sources at once. Sources read
+    /// before any variable they read is written; a cycle goes through a temporary.
+    fn copies(&mut self, l: &mut List, copies: &[PhiCopy]) -> Result<()> {
+        let copies: Vec<PhiCopy> = copies.iter().copied().filter(|c| c.src != c.dst).collect();
+        if copies.is_empty() {
+            return Ok(());
+        }
+        let ops: Vec<(ValueId, UseSite)> = copies
+            .iter()
+            .map(|c| {
+                (
+                    c.src,
+                    UseSite {
+                        at: UseAt::Inst(c.phi),
+                        slot: c.slot,
+                    },
+                )
+            })
+            .collect();
+        let mode = if copies.len() == 1 {
+            Mode::Inline
+        } else {
+            Mode::Pure
+        };
+        let (ops, _, _) = self.user(l, &ops, false, mode)?;
+        let srcs = self.operands(ops)?;
+        // Everything still pending reads values the copies may overwrite: store it first.
+        self.flush_all(l)?;
+        let mut work: Vec<(LocalId, Expr)> = Vec::new();
+        for (c, e) in copies.iter().zip(srcs) {
+            let dst = self.var(c.dst)?;
+            work.push((dst, e));
+        }
+        while !work.is_empty() {
+            self.cx.charge(work.len() as u64)?;
+            let ready = (0..work.len()).find(|&k| {
+                let Some((d, _)) = work.get(k) else {
+                    return false;
+                };
+                !work
+                    .iter()
+                    .enumerate()
+                    .any(|(j, (_, e))| j != k && reads(e, *d))
+            });
+            if let Some(k) = ready {
+                let (d, e) = work.remove(k);
+                self.assign_local(l, d, e);
+            } else {
+                // A cycle: save the first destination and read the copy instead.
+                let Some(&(d, _)) = work.first() else { break };
+                let ty = self.local_ty(d);
+                let tmp = self.add_local(LocalDecl::var(ty.clone()))?;
+                self.assign_local(l, tmp, Expr::local(d, ty));
+                for (_, e) in &mut work {
+                    replace_local(e, d, tmp);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn assign_local(&mut self, l: &mut List, d: LocalId, e: Expr) {
+        let ty = self.local_ty(d);
+        l.out.push(Stmt::Expr(Expr::synth(
+            ExprKind::Assign {
+                target: Box::new(Expr::local(d, ty.clone())),
+                op: None,
+                value: Box::new(e),
+            },
+            ty,
+        )));
+    }
+}
+
+/// How a user may take its pending operands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    /// By the effect-order rule.
+    Inline,
+    /// Only pure ones (the order of the user's parts may change).
+    Pure,
+    /// None (the user reads its operands twice).
+    NoInline,
+}
+
+enum Operand {
+    Pending(Box<PExpr>, UseSite),
+    Value(ValueId, UseSite),
+}
+
+fn op_method(op: &Op) -> Option<dexrs_model::MethodId> {
+    match *op {
+        Op::Invoke { target, .. } => target.method(),
+        _ => None,
+    }
+}
+
+fn strip_prov(mut e: Expr) -> Expr {
+    strip_all(&mut e);
+    e
+}
+
+fn strip_all(e: &mut Expr) {
+    e.prov = None;
+    e.for_each_child_mut(strip_all);
+}
+
+fn bool_to_int(e: Expr) -> Expr {
+    Expr::synth(
+        ExprKind::Cond {
+            c: Box::new(e),
+            t: Box::new(Expr::lit(Literal::Int(1), JType::INT)),
+            e: Box::new(Expr::lit(Literal::Int(0), JType::INT)),
+        },
+        JType::INT,
+    )
+}
+
+fn unary(u: UnOp, e: Expr) -> ExprKind {
+    match u {
+        UnOp::NegInt | UnOp::NegLong | UnOp::NegFloat | UnOp::NegDouble => ExprKind::Unary {
+            op: JUnOp::Neg,
+            e: Box::new(e),
+        },
+        UnOp::NotInt | UnOp::NotLong => ExprKind::Unary {
+            op: JUnOp::BitNot,
+            e: Box::new(e),
+        },
+        conv => ExprKind::Cast {
+            ty: JType::Prim(conv.result()),
+            e: Box::new(e),
+        },
+    }
+}
+
+fn binary(b: BinOp, l: Expr, r: Expr) -> ExprKind {
+    let op = match b {
+        BinOp::Add => JBinOp::Add,
+        BinOp::Sub => JBinOp::Sub,
+        BinOp::Mul => JBinOp::Mul,
+        BinOp::Div => JBinOp::Div,
+        BinOp::Rem => JBinOp::Rem,
+        BinOp::And => JBinOp::And,
+        BinOp::Or => JBinOp::Or,
+        BinOp::Xor => JBinOp::Xor,
+        BinOp::Shl => JBinOp::Shl,
+        BinOp::Shr => JBinOp::Shr,
+        BinOp::Ushr => JBinOp::Ushr,
+    };
+    ExprKind::Binary {
+        op,
+        l: Box::new(l),
+        r: Box::new(r),
+    }
+}
+
+fn elem_type(kind: ElemKind, value: &JType) -> JType {
+    match kind {
+        ElemKind::Boolean => JType::BOOLEAN,
+        ElemKind::Byte => JType::BYTE,
+        ElemKind::Char => JType::CHAR,
+        ElemKind::Short => JType::SHORT,
+        _ => value.clone(),
+    }
+}
+
+/// The literal of one `fill-array-data` element: the payload's raw bits read as the
+/// array's element type. The payload width must be that type's width (the verifier
+/// requires it); otherwise, or when the element type is unknown, the bits have no single
+/// meaning (four bytes are an `int` or a `float`, eight a `long` or a `double`) and the
+/// method is not structured.
+pub(crate) fn element_literal(raw: u64, width: u16, elem: &JType) -> Option<Literal> {
+    let p = elem.prim()?;
+    let expected = match p {
+        Prim::Boolean | Prim::Byte => 1,
+        Prim::Char | Prim::Short => 2,
+        Prim::Int | Prim::Float => 4,
+        Prim::Long | Prim::Double => 8,
+        Prim::Void => return None,
+    };
+    if width != expected {
+        return None;
+    }
+    Some(match p {
+        Prim::Boolean => Literal::Bool(raw != 0),
+        Prim::Byte => Literal::Byte(raw as u8 as i8),
+        Prim::Char => Literal::Char(raw as u16),
+        Prim::Short => Literal::Short(raw as u16 as i16),
+        Prim::Int => Literal::Int(raw as u32 as i32),
+        Prim::Float => Literal::Float(raw as u32),
+        Prim::Long => Literal::Long(raw as i64),
+        Prim::Double | Prim::Void => Literal::Double(raw),
+    })
+}
+
+fn jcmp(c: IrCond) -> JBinOp {
+    match c {
+        IrCond::Eq => JBinOp::Eq,
+        IrCond::Ne => JBinOp::Ne,
+        IrCond::Lt => JBinOp::Lt,
+        IrCond::Ge => JBinOp::Ge,
+        IrCond::Gt => JBinOp::Gt,
+        IrCond::Le => JBinOp::Le,
+    }
+}
+
+fn binop(op: JBinOp, l: Expr, r: Expr, ty: JType) -> Expr {
+    Expr::synth(
+        ExprKind::Binary {
+            op,
+            l: Box::new(l),
+            r: Box::new(r),
+        },
+        ty,
+    )
+}
+
+/// The Java comparison a `Compare` against zero means, keeping NaN's result
+/// (`docs/STRUCTURE.md` §2 step 5).
+fn cmp_cond(op: CmpOp, c: IrCond, a: &Expr, b: &Expr) -> Expr {
+    let cmp = |o: JBinOp| binop(o, a.clone(), b.clone(), JType::BOOLEAN);
+    let not = |e: Expr| {
+        Expr::synth(
+            ExprKind::Unary {
+                op: JUnOp::Not,
+                e: Box::new(e),
+            },
+            JType::BOOLEAN,
+        )
+    };
+    match op {
+        CmpOp::CmpLong => cmp(jcmp(c)),
+        CmpOp::CmpgFloat | CmpOp::CmpgDouble => match c {
+            IrCond::Lt => cmp(JBinOp::Lt),
+            IrCond::Le => cmp(JBinOp::Le),
+            IrCond::Eq => cmp(JBinOp::Eq),
+            IrCond::Ne => cmp(JBinOp::Ne),
+            IrCond::Gt => not(cmp(JBinOp::Le)),
+            IrCond::Ge => not(cmp(JBinOp::Lt)),
+        },
+        CmpOp::CmplFloat | CmpOp::CmplDouble => match c {
+            IrCond::Gt => cmp(JBinOp::Gt),
+            IrCond::Ge => cmp(JBinOp::Ge),
+            IrCond::Eq => cmp(JBinOp::Eq),
+            IrCond::Ne => cmp(JBinOp::Ne),
+            IrCond::Lt => not(cmp(JBinOp::Ge)),
+            IrCond::Le => not(cmp(JBinOp::Gt)),
+        },
+    }
+}
+
+/// The test of an `If` on operands of type `ty`.
+fn test(c: IrCond, l: Expr, r: Option<Expr>, ty: &Type) -> Expr {
+    let op = jcmp(c);
+    match (ty, r) {
+        (Type::Prim(Prim::Boolean), None) => match c {
+            IrCond::Ne => l,
+            IrCond::Eq => Expr::synth(
+                ExprKind::Unary {
+                    op: JUnOp::Not,
+                    e: Box::new(l),
+                },
+                JType::BOOLEAN,
+            ),
+            _ => binop(
+                op,
+                bool_to_int(l),
+                Expr::lit(Literal::Int(0), JType::INT),
+                JType::BOOLEAN,
+            ),
+        },
+        (t, None) if t.is_reference() || matches!(t, Type::Null) => {
+            binop(op, l, Expr::lit(Literal::Null, JType::Null), JType::BOOLEAN)
+        }
+        (_, None) => binop(
+            op,
+            l,
+            Expr::lit(Literal::Int(0), JType::INT),
+            JType::BOOLEAN,
+        ),
+        (Type::Prim(Prim::Boolean), Some(r)) if !matches!(c, IrCond::Eq | IrCond::Ne) => {
+            binop(op, bool_to_int(l), bool_to_int(r), JType::BOOLEAN)
+        }
+        (_, Some(r)) => binop(op, l, r, JType::BOOLEAN),
+    }
+}
+
+fn is_float(e: &Expr) -> bool {
+    matches!(e.ty, JType::Prim(Prim::Float | Prim::Double))
+}
+
+/// The negation of a condition. Integer and reference comparisons flip their operator;
+/// a float or double comparison is wrapped in `!(..)`, which keeps NaN's result.
+pub(crate) fn negate(e: Expr) -> Expr {
+    let Expr { kind, ty, prov } = e;
+    match kind {
+        ExprKind::Unary { op: JUnOp::Not, e } if prov.is_none() || e.prov.is_none() => {
+            let mut inner = *e;
+            inner.prov = inner.prov.or(prov);
+            inner
+        }
+        ExprKind::Lit(Literal::Bool(b)) if prov.is_none() => Expr::lit(Literal::Bool(!b), ty),
+        ExprKind::Binary { op, l, r } if op.is_comparison() && !is_float(&l) && !is_float(&r) => {
+            let flipped = match op {
+                JBinOp::Eq => JBinOp::Ne,
+                JBinOp::Ne => JBinOp::Eq,
+                JBinOp::Lt => JBinOp::Ge,
+                JBinOp::Ge => JBinOp::Lt,
+                JBinOp::Gt => JBinOp::Le,
+                _ => JBinOp::Gt,
+            };
+            Expr::new(ExprKind::Binary { op: flipped, l, r }, ty, prov)
+        }
+        ExprKind::Binary {
+            op: JBinOp::CondAnd,
+            l,
+            r,
+        } => Expr::new(
+            ExprKind::Binary {
+                op: JBinOp::CondOr,
+                l: Box::new(negate(*l)),
+                r: Box::new(negate(*r)),
+            },
+            ty,
+            prov,
+        ),
+        ExprKind::Binary {
+            op: JBinOp::CondOr,
+            l,
+            r,
+        } => Expr::new(
+            ExprKind::Binary {
+                op: JBinOp::CondAnd,
+                l: Box::new(negate(*l)),
+                r: Box::new(negate(*r)),
+            },
+            ty,
+            prov,
+        ),
+        kind => Expr::synth(
+            ExprKind::Unary {
+                op: JUnOp::Not,
+                e: Box::new(Expr::new(kind, ty, prov)),
+            },
+            JType::BOOLEAN,
+        ),
+    }
+}
+
+fn and(a: Expr, b: Expr) -> Expr {
+    binop(JBinOp::CondAnd, a, b, JType::BOOLEAN)
+}
+
+/// Whether an expression reads local `l`.
+fn reads(e: &Expr, l: LocalId) -> bool {
+    if matches!(e.kind, ExprKind::Local(x) if x == l) {
+        return true;
+    }
+    let mut found = false;
+    e.for_each_child(|c| found |= reads(c, l));
+    found
+}
+
+fn replace_local(e: &mut Expr, from: LocalId, to: LocalId) {
+    if let ExprKind::Local(x) = &mut e.kind {
+        if *x == from {
+            *x = to;
+        }
+    }
+    e.for_each_child_mut(|c| replace_local(c, from, to));
+}
+
+/// Whether evaluating the expression can have an effect (a call, an allocation, a field
+/// or array access, a cast, a division: anything that can throw or write).
+pub(crate) fn has_effect(e: &Expr) -> bool {
+    let own = match &e.kind {
+        ExprKind::Call { .. }
+        | ExprKind::New { .. }
+        | ExprKind::NewArray { .. }
+        | ExprKind::Field { .. }
+        | ExprKind::ArrayIndex { .. }
+        | ExprKind::ArrayLength(_)
+        | ExprKind::Assign { .. }
+        | ExprKind::Cast { .. }
+        | ExprKind::InstanceOf { .. }
+        | ExprKind::CallSite { .. } => true,
+        ExprKind::Binary { op, r, .. } => {
+            matches!(op, JBinOp::Div | JBinOp::Rem) && !is_nonzero_literal(r)
+        }
+        _ => false,
+    };
+    if own {
+        return true;
+    }
+    let mut found = false;
+    e.for_each_child(|c| found |= has_effect(c));
+    found
+}
+
+pub(crate) fn expr_depth(e: &Expr) -> usize {
+    let mut d = 0;
+    e.for_each_child(|c| d = d.max(expr_depth(c)));
+    d + 1
+}
+
+fn is_nonzero_literal(e: &Expr) -> bool {
+    match e.kind {
+        ExprKind::Lit(Literal::Int(x)) => x != 0,
+        ExprKind::Lit(Literal::Long(x)) => x != 0,
+        ExprKind::Lit(Literal::Byte(x)) => x != 0,
+        ExprKind::Lit(Literal::Short(x)) => x != 0,
+        ExprKind::Lit(Literal::Char(x)) => x != 0,
+        _ => false,
+    }
+}

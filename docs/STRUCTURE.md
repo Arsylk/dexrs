@@ -63,7 +63,14 @@ Phase 4, Kotlin). This is the contract for both. Read `docs/IR.md`,
      catch clauses, in handler order; ranges nest or are disjoint after the
      lifter's splitting. A catch clause's parameter is the handler's
      `Exception` value itself and is never copied to another local (javac's
-     precise rethrow depends on it).
+     precise rethrow depends on it). When code outside the clause reads that
+     value (Kotlin's `use`: an enclosing handler reads the inner clause's
+     exception), the clause's first statement assigns it to a separate
+     escape variable, which those reads use. A catch clause's own code must
+     throw to exactly its try's enclosing chain of handlers; a shape where it
+     does not (and the other try nestings no Java nesting expresses without
+     duplicating a handler) is a structuring failure with reason
+     `structure: try nesting`.
 2. **Loops.** From the loop forest (back edges on the dominator tree). Each
    loop is a region with a header; exits are refined: a single exit that
    post-dominates the body becomes the loop condition (`while`), a condition
@@ -170,6 +177,7 @@ ExprKind ::= Lit(Literal) | Local(LocalId) | This | Super | OuterThis(TypeId) | 
           | NewArray { ty, dims, init } | ArrayLit(..)
           | Unary { op: JUnOp, e } | Binary { op: JBinOp, l, r } | Assign { target, op: Option<JBinOp>, value } | Cond { c, t, e }
           | Cast { ty, e } | InstanceOf { e, ty } | Lambda { params, body } | MethodRef { .. } | ClassLit(JType)
+          | SynthCall { class: TypeId, name, recv, type_args, args }   // a call to a synthesised member (below)
           | raw, no Java form: CallSite { site: CallSiteId, args } | MethodHandleConst(MethodHandleId) | MethodTypeConst(ProtoId)
           | Kotlin only (Phase 4): SafeCall, Elvis, NotNull, StringTemplate, When, IfExpr, TryExpr, Range, In, Is
 Stmt    ::= Expr(Expr) | Declare { local: LocalId, init: Option<Expr> } | If { cond, then, else_ }
@@ -197,7 +205,14 @@ nested classes; a body past a bound fails `verify`, and the printer marks
 what it cut. `OuterSuper(T)` is `T.super`, the receiver of a call to an
 enclosing class's superclass method.
 
-\1 every local is
+A class may also hold synthesised members, which no DEX id names
+(`MemberAst::Synth(SynthMethodAst)`, called through `ExprKind::SynthCall`,
+their type parameters owned by `JTypeVarOwner::Synth`): legalise's
+`dexrs$sneaky` helper is one (`docs/DECOMPILE.md` §8). They carry their
+printed name, which the alias table never assigns, and the source map
+attributes a diagnostic inside one to the method that caused it.
+
+`dexrs_ast::verify(&Body, MethodKind)` is structural: every local is
 declared before use and in scope, labels resolve, a `CtorCall` appears only
 as the first statement of a constructor body and every tier 1 and 2
 constructor has one (possibly implicit), and no raw node is present. Type

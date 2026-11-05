@@ -179,7 +179,9 @@ pub fn xrefs_to_field(&self, f: FieldId) -> &[Site];      // plus read/write fil
 pub fn xrefs_to_type(&self, t: TypeId) -> &[Site];
 pub fn xrefs_to_string(&self, s: StringId) -> &[Site];
 pub fn strings_matching(&self, needle: &str) -> impl Iterator<Item = StringId>;   // substring, over the interner
-\1
+pub fn callees(&self, m: MethodId) -> Callees<'_>;   // (CodeUnit, MethodId, InvokeKind), decoded on demand
+```
+
 Each `call_site_item` is decoded once per offset, with at most one value per
 entry byte (`Anomaly::CallSiteTargetsTruncated` beyond that); handle-target
 sites are counted per instruction, not per handle target.
@@ -239,8 +241,11 @@ interned then, each distinct string once. Its members are not interned: a
 member reference of the program is matched by name (through a map from the
 program's string ids to the set's, built at the join) and by descriptor text,
 compared without allocating. `framework()` gives the set, `is_framework(ty)`
-says whether a type is a framework class, and
-\1
+says whether a type is a framework class, and `framework_methods(ty, name)`
+gives the overload set a framework class declares under a name (each
+`FrameworkMethod` with its descriptor text, its id when the program
+references it, and its declaration), interning nothing.
+
 `ClassSet::from_bytes` bounds every list total by the pool and every value's
 text by the set's size, and the builder refuses the same; framework access
 flags are normalised as d8 writes them.
@@ -276,7 +281,8 @@ typed by the field's descriptor as DEX types it (a `char` constant is a
 binary name after the last `/`. `ProgramValue` is a constant in program ids
 (`Byte` ... `Double`, `Boolean`, `Null`, `String(StringId)`, `Type`, `Field`,
 `Method`, `Enum(FieldId)`, `MethodType(ProtoId)`, `MethodHandle(MethodHandleId)`,
-\1
+`Array(Box<[ProgramValue]>)`, `Annotation(Box<ProgramAnnotation>)`).
+
 Declaration texts are bounded by `MAX_DECL_TEXT`; `field_decls(class)` and
 `method_decls(class)` give a class's declarations at once.
 

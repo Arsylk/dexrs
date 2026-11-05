@@ -1,5 +1,84 @@
-//! javac, d8 and R8 idiom recovery: AST-to-AST passes, JLS typing of printed forms, legalise
+//! javac, d8 and R8 idiom recovery: AST-to-AST passes, JLS typing of printed forms, legalise.
 //!
-//! The contract is `docs/DECOMPILE.md` §2 (the plan) and §8.
+//! The contract is `docs/DECOMPILE.md` §2 (the plan) and §8 (the passes). This crate holds:
+//!
+//! - **The plan** ([`Plan`]): the program-wide state every unit shares, which
+//!   `dexrs-decompile` computes once and builds with [`Plan::new`] from [`PlanParts`]: the
+//!   units ([`UnitPlan`], [`UnitId`]), the alias table and name environment the printer
+//!   reads, the throws table ([`MethodThrows`]), the references declarations make
+//!   ([`DeclRefs`]), the framework identity ([`FrameworkInfo`]) and the types Java's rules
+//!   name ([`KnownTypes`]).
+//! - **The pass framework**: what a pass reads ([`UnitFacts`], [`MethodFacts`]), the
+//!   [`Pass`] trait, the pass lists in table order ([`common_passes`], [`pass_list`],
+//!   [`COMMON_ORDER`], [`IdiomTarget`]), the fixpoint driver ([`run_fixpoint`], at most
+//!   [`MAX_ROUNDS`] rounds, under a [`Fuel`](dexrs_ir::Fuel) budget) and the legalise hook
+//!   ([`run_legalise`], [`run_idioms`]). The passes themselves live in [`class`] and
+//!   [`expr`], which register them.
+//! - **JLS typing**: [`Scope`], [`java_type`] (the type javac gives a printed expression)
+//!   and [`check_types`] (assignment and argument compatibility, which finish runs on every
+//!   body), each under a work budget ([`java_type_with_fuel`], [`check_types_with_fuel`]
+//!   charge the caller's fuel), with the conversions between `dexrs-types` and `dexrs-ast`
+//!   types ([`type_to_jtype`], [`jtype_to_type`]) and an index of a unit's declarations
+//!   ([`UnitIndex`]) that the scopes of one unit share.
+//! - **Helpers for the passes**: walking, finding and rewriting statements and expressions
+//!   ([`walk`]), reference queries ([`referring_classes`],
+//!   [`UnitFacts::all_refs_in_unit`], [`printed_refs`], [`printed_refs_without`]), and
+//!   hiding with reasons ([`hide`]).
+//!
+//! # Determinism and bounds
+//!
+//! Nothing here iterates a hash map into its output; the driver runs passes in list order.
+//! Every walk is bounded by a depth ([`walk::WALK_DEPTH`]), the driver charges fuel per
+//! pass run in proportion to the unit, and every typing query spends work units from a
+//! budget, so hostile input cannot make the idioms loop or recurse without bound.
 
 #![forbid(unsafe_code)]
+// Tests assert on inputs they built themselves, so unwrap, indexing and panic are the intended
+// failure mode there. The lints stay on for the library build, which --all-targets also runs.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::panic
+    )
+)]
+
+mod check;
+pub mod class;
+mod driver;
+mod error;
+pub mod expr;
+mod facts;
+pub mod hide;
+mod index;
+mod plan;
+mod refs;
+mod scope;
+mod typing;
+pub mod walk;
+
+pub use check::{
+    TypeError, TypeErrorKind, check_expr, check_expr_with_fuel, check_synth, check_types,
+    check_types_with_fuel,
+};
+pub use driver::{
+    COMMON_ORDER, FixpointReport, IdiomTarget, JAVA_ORDER, LEGALISE, MAX_ROUNDS, Pass, PassRun,
+    common_passes, legalise_pass, pass_list, run_fixpoint, run_idioms, run_legalise, target_passes,
+};
+pub use error::{Error, Result};
+pub use facts::{MethodFacts, UnitFacts};
+pub use index::UnitIndex;
+pub use plan::{
+    DeclRefs, FrameworkInfo, KnownTypes, MethodThrows, Plan, PlanParts, RefKey, UnitId, UnitParts,
+    UnitPlan,
+};
+pub use refs::{
+    PrintedRefs, printed_classes, printed_refs, printed_refs_without, referring_classes,
+};
+pub use scope::Scope;
+pub use typing::{
+    STEPS_BASE, STEPS_PER_NODE, java_type, java_type_with_fuel, jtype_to_type, owner_from_j,
+    owner_to_j, type_to_jtype,
+};

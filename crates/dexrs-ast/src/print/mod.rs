@@ -219,6 +219,11 @@ impl<'a> Printer<'a> {
                     type_params.insert(tp.name.clone());
                 }
             }
+            for m in c.synth_methods() {
+                for tp in &m.type_params {
+                    type_params.insert(tp.name.clone());
+                }
+            }
             for n in ctx.env.member_types(c.ty) {
                 member_types.insert(n.into());
             }
@@ -298,7 +303,7 @@ impl<'a> Printer<'a> {
                             v.push((MemberKey::Method(x.id), by));
                         }
                     }
-                    crate::unit::MemberAst::Class(_) => {}
+                    crate::unit::MemberAst::Class(_) | crate::unit::MemberAst::Synth(_) => {}
                 }
             }
         }

@@ -124,7 +124,7 @@ pub use ty::{JType, JTypeArg, JTypeVarOwner};
 pub use unit::{
     ClassAst, FieldAst, HiddenReason, HideKind, JAnnotation, JAnnotationElement, JClassKind,
     JElementValue, JEnumConstant, JParam, JRecordComponent, JTypeParam, MemberAst, MemberKey,
-    MethodAst, MethodKind, Tier, UnitAst,
+    MethodAst, MethodKind, SynthMethodAst, Tier, UnitAst,
 };
 pub use verify::{BodyError, BodyErrorKind, verify};
 

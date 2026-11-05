@@ -217,6 +217,28 @@ impl ClassAst {
             _ => None,
         })
     }
+
+    /// The synthesised methods among the members, in order.
+    pub fn synth_methods(&self) -> impl Iterator<Item = &SynthMethodAst> {
+        self.members.iter().filter_map(|m| match m {
+            MemberAst::Synth(s) => Some(s),
+            _ => None,
+        })
+    }
+
+    /// The synthesised method named `name`.
+    #[must_use]
+    pub fn synth_method(&self, name: &str) -> Option<&SynthMethodAst> {
+        self.synth_methods().find(|s| &*s.name == name)
+    }
+
+    /// The synthesised method named `name` mutably.
+    pub fn synth_method_mut(&mut self, name: &str) -> Option<&mut SynthMethodAst> {
+        self.members.iter_mut().find_map(|m| match m {
+            MemberAst::Synth(s) if &*s.name == name => Some(s),
+            _ => None,
+        })
+    }
 }
 
 /// A member of a class, in print order.
@@ -228,6 +250,9 @@ pub enum MemberAst {
     Method(MethodAst),
     /// A member class, printed nested.
     Class(ClassId),
+    /// A method a pass synthesised, which has no id (legalise's `dexrs$sneaky` helper,
+    /// `docs/DECOMPILE.md` §8).
+    Synth(SynthMethodAst),
 }
 
 /// A field declaration.
@@ -413,6 +438,64 @@ impl MethodAst {
     #[must_use]
     pub const fn has_no_body(&self) -> bool {
         self.access.is_abstract() || self.access.is_native()
+    }
+}
+
+/// A method a pass synthesised: it has no id in the program, and the class it is added to
+/// declares it under [`name`](Self::name), which the alias table never assigns (legalise's
+/// `dexrs$sneaky` helper, `docs/DECOMPILE.md` §8). It prints like any other method; calls
+/// to it are [`ExprKind::SynthCall`](crate::ExprKind::SynthCall). Its declaration's span in
+/// the source map carries the id of [`cause`](Self::cause), so a diagnostic inside it is
+/// attributed to the member whose code made the pass add it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SynthMethodAst {
+    /// The printed name, a Java identifier unique among the class's methods with the same
+    /// parameter types.
+    pub name: Box<str>,
+    /// The member that caused the pass to add it.
+    pub cause: MemberKey,
+    /// Its access flags (`static`, the access modifier, `final`, `ACC_VARARGS`).
+    pub access: AccessFlags,
+    /// Its type parameters.
+    pub type_params: Vec<JTypeParam>,
+    /// Its return type.
+    pub ret: JType,
+    /// Its parameters, each naming an entry of `body.locals` with role
+    /// [`LocalRole::Param`](crate::LocalRole::Param).
+    pub params: Vec<JParam>,
+    /// Its `throws` clause.
+    pub throws: Vec<JType>,
+    /// Its body and local table.
+    pub body: Body,
+    /// Comments printed before the declaration.
+    pub comments: Vec<Box<str>>,
+}
+
+impl SynthMethodAst {
+    /// A synthesised method with an empty body.
+    #[must_use]
+    pub const fn new(name: Box<str>, cause: MemberKey, access: AccessFlags, ret: JType) -> Self {
+        Self {
+            name,
+            cause,
+            access,
+            type_params: Vec::new(),
+            ret,
+            params: Vec::new(),
+            throws: Vec::new(),
+            body: Body::new(),
+            comments: Vec::new(),
+        }
+    }
+
+    /// What it is: a static or an instance method.
+    #[must_use]
+    pub const fn kind(&self) -> MethodKind {
+        if self.access.is_static() {
+            MethodKind::Static
+        } else {
+            MethodKind::Instance
+        }
     }
 }
 

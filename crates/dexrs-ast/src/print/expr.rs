@@ -181,6 +181,13 @@ impl<'a> Printer<'a> {
                 args,
                 ..
             } => self.call(recv.as_deref(), *target, type_args, args),
+            ExprKind::SynthCall {
+                class,
+                name,
+                recv,
+                type_args,
+                args,
+            } => self.synth_call(*class, name, recv.as_deref(), type_args, args),
             ExprKind::New {
                 outer,
                 ty,
@@ -452,6 +459,36 @@ impl<'a> Printer<'a> {
             }
         }
         self.ident(name);
+    }
+
+    /// A call of a synthesised method of class `class`: unqualified inside that class,
+    /// `Cls.name(..)` (or through its receiver) elsewhere.
+    fn synth_call(
+        &mut self,
+        class: TypeId,
+        name: &str,
+        recv: Option<&'a Expr>,
+        type_args: &[JType],
+        args: &'a [Expr],
+    ) {
+        let own = self.is_current(class) && type_args.is_empty();
+        match recv {
+            Some(r) if matches!(r.kind, ExprKind::This) && own => {}
+            Some(r) => {
+                self.receiver(r);
+                self.out.w(".");
+            }
+            None => {
+                if !own {
+                    self.static_qualifier(class);
+                }
+            }
+        }
+        if !type_args.is_empty() {
+            self.ty_list(type_args);
+        }
+        self.ident(name);
+        self.args(args);
     }
 
     fn call(

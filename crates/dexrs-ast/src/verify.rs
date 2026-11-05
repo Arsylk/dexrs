@@ -682,6 +682,20 @@ impl Checker<'_> {
                 }
                 args.iter().try_for_each(|a| self.expr(a))
             }
+            ExprKind::SynthCall {
+                recv,
+                type_args,
+                args,
+                ..
+            } => {
+                for t in type_args {
+                    self.check_ty(t)?;
+                }
+                if let Some(r) = recv {
+                    self.expr(r)?;
+                }
+                args.iter().try_for_each(|a| self.expr(a))
+            }
             ExprKind::Unary { op, e: operand } => {
                 if op.is_increment() && !operand.is_variable() {
                     return Err(self.fail(BodyErrorKind::NotAssignable));

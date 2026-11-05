@@ -17,7 +17,7 @@ dexrs-model = { workspace = true }
 [dev-dependencies]
 dexrs-lift = { workspace = true }
 dexrs-container = { workspace = true }
-dexrs-testkit = { workspace = true }
+dexrs-testkit = { workspace = true, features = ["classset"] }
 
 [lints]
 workspace = true

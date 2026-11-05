@@ -459,8 +459,9 @@ After the idiom fixpoint and legalise, per unit:
 
 `docs/STRUCTURE.md` §4 defines the tiers. A lift error, an exhausted lift
 budget included, drops a method directly to the bytecode tier (there is no
-IR). A structuring failure ends at the listing tier, because the statement
-tier uses the same region tree. A type `Bottom`, a `verify` or `check_types`
+IR). A structuring failure (reason `structure: <kind>`, the kinds being
+`dexrs_structure::Error`'s, `unnamed type` among them) ends at the listing
+tier, because the statement tier uses the same region tree. A type `Bottom`, a `verify` or `check_types`
 failure, a raw node left after the idioms (reason `no Java form: <node>`),
 or an exhausted budget in infer, structure or the idioms (reason `budget`)
 drops a method one tier at a time.
