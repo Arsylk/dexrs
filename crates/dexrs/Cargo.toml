@@ -1,6 +1,6 @@
 [package]
 name = "dexrs"
-description = "Command line interface: info, dump, disasm, xrefs, decompile, export"
+description = "Command line interface: info, dump, disasm, xrefs, classset, decompile, export"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -23,9 +23,14 @@ dexrs-format = { workspace = true }
 dexrs-insn = { workspace = true }
 dexrs-container = { workspace = true }
 dexrs-smali = { workspace = true }
+dexrs-classfile = { workspace = true }
+dexrs-model = { workspace = true }
+miniz_oxide = { workspace = true }
 
 [dev-dependencies]
-dexrs-testkit = { workspace = true }
+# `classset` gives the tests the platform-matched class set of docs/DECOMPILE.md §3, which the
+# test kit builds with this crate's `classset` command.
+dexrs-testkit = { workspace = true, features = ["classset"] }
 
 [lints]
 workspace = true

@@ -67,6 +67,40 @@ pub enum Error {
         /// How many items failed.
         errors: u64,
     },
+    /// An entry of an input of `classset` is not a class file that can be
+    /// read.
+    ClassFile {
+        /// The input, a JAR, `.jmod` or `ct.sym`.
+        input: String,
+        /// The archive entry.
+        entry: String,
+        /// What the class-file reader reported.
+        source: dexrs_classfile::Error,
+    },
+    /// A class read by `classset` cannot go into a class set.
+    ClassRecord {
+        /// The input, a JAR, `.jmod` or `ct.sym`.
+        input: String,
+        /// The archive entry the class was read from.
+        entry: String,
+        /// Why the set cannot hold it.
+        source: dexrs_model::Error,
+    },
+    /// An input of `classset`, or a class set file, cannot be read or used.
+    ClassSetInput {
+        /// The file.
+        input: String,
+        /// Why, with the archive entry first when one entry is at fault.
+        reason: String,
+    },
+    /// A class set could not be built, or a class set file does not hold
+    /// one.
+    ClassSet {
+        /// The class set file.
+        path: String,
+        /// What the model reported.
+        source: dexrs_model::Error,
+    },
 }
 
 impl Error {
@@ -121,6 +155,18 @@ impl fmt::Display for Message<'_> {
                 "dump incomplete: {errors} item{} could not be read (marked `!!` in the output)",
                 if *errors == 1 { "" } else { "s" }
             ),
+            Error::ClassFile {
+                input,
+                entry,
+                source,
+            } => write!(f, "{input}: {entry}: not a readable class file: {source}"),
+            Error::ClassRecord {
+                input,
+                entry,
+                source,
+            } => write!(f, "{input}: {entry}: {source}"),
+            Error::ClassSetInput { input, reason } => write!(f, "{input}: {reason}"),
+            Error::ClassSet { path, source } => write!(f, "{path}: {source}"),
         }
     }
 }
@@ -131,11 +177,14 @@ impl std::error::Error for Error {
             Self::Io(e) => Some(e),
             Self::Open(e) => Some(e),
             Self::Format { source, .. } | Self::Invalid { source, .. } => Some(source),
+            Self::ClassFile { source, .. } => Some(source),
+            Self::ClassRecord { source, .. } | Self::ClassSet { source, .. } => Some(source),
             Self::Usage(_)
             | Self::ChecksumMismatch { .. }
             | Self::ClassNotFound { .. }
             | Self::EntryNotFound { .. }
-            | Self::Incomplete { .. } => None,
+            | Self::Incomplete { .. }
+            | Self::ClassSetInput { .. } => None,
         }
     }
 }
@@ -287,6 +336,41 @@ mod tests {
         // A message that echoes the command line, too; backslashes stay.
         let e = Error::Usage("unknown option `--\u{202e}x\\`".into());
         assert_eq!(e.to_string(), "unknown option `--\\u202ex\\`");
+    }
+
+    #[test]
+    fn class_set_errors_name_input_and_entry_safely() {
+        let e = Error::ClassFile {
+            input: "a.jar".into(),
+            entry: "x\u{1b}.class".into(),
+            source: dexrs_classfile::Error::InputTooLarge { len: 5 },
+        };
+        assert!(
+            e.to_string()
+                .starts_with("a.jar: x\\u001b.class: not a readable class file: "),
+            "{e}"
+        );
+        assert!(e.source().is_some());
+        assert_eq!(e.exit_code(), 1);
+        let e = Error::ClassRecord {
+            input: "a.jar".into(),
+            entry: "A.class".into(),
+            source: dexrs_model::Error::FrameworkAfterFinish,
+        };
+        assert!(e.to_string().starts_with("a.jar: A.class: "), "{e}");
+        assert!(e.source().is_some());
+        let e = Error::ClassSetInput {
+            input: "ct.sym".into(),
+            reason: "has no class for release 3".into(),
+        };
+        assert_eq!(e.to_string(), "ct.sym: has no class for release 3");
+        assert!(e.source().is_none());
+        let e = Error::ClassSet {
+            path: "out.dxcs".into(),
+            source: dexrs_model::Error::FrameworkAfterFinish,
+        };
+        assert!(e.to_string().starts_with("out.dxcs: "), "{e}");
+        assert!(e.source().is_some());
     }
 
     #[test]

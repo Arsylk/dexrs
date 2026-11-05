@@ -19,9 +19,9 @@ setting, and every javac rule cited was confirmed with that javac.
 ```
 plan                once per program      dexrs-decompile   units, aliases, name environment, throws (§2)
 per unit, in parallel over units:
-  signatures        once per unit         dexrs-types       UnitSignatures for the unit's callees and fields
+  lift              each method with code dexrs-lift        code item -> MethodIr (SSA, local bindings)
+  signatures        once per unit         dexrs-types       UnitSignatures from the unit's IRs (callees, fields, classes)
   for each method with code, in parallel:
-    lift                                  dexrs-lift        code item -> MethodIr (SSA, local bindings)
     infer                                 dexrs-types       MethodIr -> TypeTable
     structure                             dexrs-structure   MethodIr + TypeTable -> Body (typed AST), completeness check
   skeleton                                dexrs-decompile   UnitAst: every class of the unit, declarations, bodies (§9)
@@ -145,8 +145,9 @@ same reason.
   for methods the parameter names and flags and the annotation default, for
   fields the constant value. `ClassSet` owns its bytes. `dexrs classset
   <jar|jmod|ct.sym>... -o <file>` builds one (`--release N` selects a release
-  of `ct.sym`; a package an earlier input defines is not taken from a later
-  one). The repository carries `assets/framework/android-37.dxcs`, built from
+  of `ct.sym`; a package an earlier `ct.sym` or `.jmod` input defines is not
+  taken from a later input, as a platform module hides it; between JARs the
+  class path merges and the first class of a name wins). The repository carries `assets/framework/android-37.dxcs`, built from
   the local SDK's `android-37.0/android.jar`, compressed, under 4 MB.
   `dexrs_decompile::embedded_framework() -> Result<ClassSet>` inflates it.
   Whoever builds the `Program` (the CLI, the tests) owns the set, calls

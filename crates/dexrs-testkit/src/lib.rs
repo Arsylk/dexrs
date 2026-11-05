@@ -11,7 +11,9 @@
 //! `tools/javacheck` once per test process ([`javacheck`], [`javacheck_or_skip`]), compiles
 //! the Java fixture sets with the fixture build's command ([`compile_java_fixture`]), reads
 //! and writes the JSON the tools speak ([`JsonValue`]) and hands out scratch directories
-//! ([`ScratchDir`]).
+//! ([`ScratchDir`]). It finds the inputs of the platform-matched class set of
+//! `docs/DECOMPILE.md` §3 ([`jdk_ct_sym`], [`android_jar`]) and, with the `classset` feature,
+//! builds that set once per test process (`platform_class_set`, `platform_class_set_or_skip`).
 
 #![forbid(unsafe_code)]
 // Test support: a missing or unreadable fixture is a test failure, so panicking with a clear
@@ -26,8 +28,13 @@
 
 use std::path::{Path, PathBuf};
 
+mod classset;
 mod javacheck;
 pub mod json;
+
+pub use classset::{ANDROID_PLATFORM, PLATFORM_RELEASE, android_jar, class_sets_dir, jdk_ct_sym};
+#[cfg(feature = "classset")]
+pub use classset::{platform_class_set, platform_class_set_or_skip};
 
 pub use javacheck::{
     Javacheck, Jdk, MIN_JDK_FEATURE, ScratchDir, compile_java_fixture, copy_tree,

@@ -10,6 +10,15 @@ authors.workspace = true
 
 [dependencies]
 miniz_oxide = { workspace = true }
+# Only with the `classset` feature: the platform-matched class set is built by the CLI's
+# `classset` command (one implementation for the tool, the asset and the tests). The CLI crate
+# dev-depends on this one, a cycle Cargo allows for dev-dependencies; the feature keeps it out of
+# the crates that do not ask for the set.
+dexrs = { path = "../dexrs", optional = true }
+
+[features]
+# `platform_class_set` and `platform_class_set_or_skip` (docs/DECOMPILE.md §3).
+classset = ["dep:dexrs"]
 
 # The javacheck self-tests read the per-method constants and signatures of the Java fixtures'
 # DEX files. Dev-dependencies only: the crates below dev-depend on this one.

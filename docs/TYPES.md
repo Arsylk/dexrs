@@ -48,7 +48,18 @@ be used where T is required without a conversion instruction".
 **Reference order.** `dexrs-model`'s hierarchy, which with a class set loaded
 covers framework types (`docs/DECOMPILE.md` §3). The least upper bound of two
 class types is the model's `lub`; when it widens through an unknown type to
-`java.lang.Object` the value is marked `widened`.
+`java.lang.Object` the value is marked `widened`. Two parameterizations of
+one class join in their least containing arguments (JLS 4.10.4, simplified):
+an argument both sides give stays, otherwise it becomes `? extends lub(a,
+b)`, or `?` when that lub is `Object`, widened, more than 8 levels deep or
+involves a lower bound; an argument holding a hole stays a hole.
+
+**Bounds.** No type this crate builds nests deeper than `MAX_TYPE_DEPTH`
+(320 levels, array dimensions included) or holds more than `MAX_TYPE_NODES`
+(1024 nodes). A signature whose type would exceed them is ignored
+(`IgnoreReason::TooDeep`) and the member is used by its erasure; an inferred
+type deeper than 32 levels is replaced by its erasure. Every hierarchy walk,
+substitution and unification step is charged to the method's fuel.
 
 `Candidates` is a small bit set over the primitives and `AnyRef`.
 
@@ -110,10 +121,28 @@ Signatures come through the declarations view and are parsed by
 `dexrs_types::signature` (JVMS §4.7.9.1).
 
 - An invoke result or field read takes the member's generic type with the
-  receiver's type arguments substituted; a wildcard becomes its upper bound,
-  and a raw receiver gives the erasure.
+  receiver's type arguments substituted. A wildcard argument at a type
+  position becomes its upper bound, which for `?` and `? super X` is the
+  variable's declared bound (its erasure); a wildcard that is itself a type
+  argument stays (`Collection<?>`). A type argument that the substitution
+  made inexact becomes `? extends` itself, so the result is a supertype of
+  the capture (JLS 5.1.10) and a local of that type compiles. A raw receiver
+  gives the erasure of the member's type, method type parameters included
+  (JLS 4.8). A substitution whose result would exceed the bounds of §2 is
+  not made: the member is used by its erasure.
 - A method type parameter of a call is inferred from the arguments when they
-  determine it; otherwise its bound is used.
+  determine it (the least upper bound of what each gives; it stays unbound
+  when that lub widened). Otherwise its bound's erasure is used where it is
+  the result or the result's element type, and inside a type argument it is
+  a hole, which prints raw (`collect(Collectors.toList())` gives a raw
+  `List`).
+- Type variables in scope: the method's own always; the enclosing class's
+  unless the method is static; a static nested class ends the chain at
+  itself; a local or anonymous class sees its enclosing method's variables,
+  and that method's class's only when the method is not static. Inference
+  never leaves a variable out of scope in a value's type. `this` keeps its
+  class's generic type even where its local declares only the erasure
+  (kotlinc writes no signature for `this`).
 - A `CheckCast` whose target is the erasure of its operand's generic type,
   or of a type variable that its result must satisfy, is an erasure cast: its
   result takes the generic type. The cast is not printed when the operand's
@@ -142,8 +171,14 @@ a cast or a split expresses it, and the repair is recorded in the
 
 1. an erasure cast is retyped to the type variable and printed as §3.2 says;
 2. a reference value that is not a subtype of a use's declared type gets an
-   explicit cast at that use (R8 drops checkcasts its analysis proves);
-3. a boolean used where an `int` is required prints `(x ? 1 : 0)`, and an
+   explicit cast at that use (R8 drops checkcasts its analysis proves); when
+   the erasure fits and only the type arguments are not contained in the
+   slot's (JLS 4.5.1, 4.10.2), the cast is to the slot's raw type, an
+   unchecked conversion javac accepts where a cast to the parameterized type
+   is inconvertible (Kotlin passes `Continuation<? super Unit>` where
+   `Continuation<Object>` is declared);
+3. a boolean used where an `int` is required prints `(x ? 1 : 0)`, where a
+   byte, short or char is required `(byte) (x ? 1 : 0)` (and so on), and an
    int-family value used where a `boolean` is required prints `x != 0`;
 4. phi operands that conflict are split into separate variables with a cast
    at the merge;
@@ -176,7 +211,10 @@ nullability, which `dexrs-kotlin` fills (this crate never names a
 the unit's methods are inferred and read-only afterwards. The pass is pure
 and deterministic;
 running it twice on the same input gives the same table, and the tests check
-that.
+that. Building `UnitSignatures` is charged too
+(`SignaturesBuilder::finish_charged(&mut Fuel)`; `budget_exhausted()` says
+when it stopped short). The table's counts include `const_holes`, the
+constant uses typed as holes; a use site's operand slot is a `u32`.
 
 ## 6. Tests and the oracle
 

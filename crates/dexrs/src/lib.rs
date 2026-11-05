@@ -12,8 +12,10 @@
 //! success, 1 the command failed, 2 the arguments were bad).
 //!
 //! Phase 1 ships `info` (a summary of a DEX file, DEX container or APK) and
-//! `dump` (a complete, readable dump of every table and item). Later phases
-//! add `disasm`, `xrefs`, `decompile` and `export`.
+//! `dump` (a complete, readable dump of every table and item), Phase 2
+//! `disasm` (smali text), and Phase 3 `classset` (the framework class set
+//! the decompiler reads, built from JARs, `.jmod` files and `ct.sym`). Later
+//! units add `xrefs`, `decompile` and `export`.
 //!
 //! # Example
 //!

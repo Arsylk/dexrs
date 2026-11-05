@@ -15,6 +15,7 @@ dexrs-ir = { workspace = true }
 [dev-dependencies]
 dexrs-lift = { workspace = true }
 dexrs-container = { workspace = true }
+dexrs-classfile = { workspace = true }
 dexrs-testkit = { workspace = true }
 
 [lints]

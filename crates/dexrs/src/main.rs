@@ -52,6 +52,9 @@ fn main() -> ExitCode {
         Command::Disasm(options) => {
             run(|out| dexrs::commands::disasm(&options, out).and_then(|s| verdict(s.first_error())))
         }
+        Command::Classset(options) => run(|out| {
+            dexrs::commands::classset(&options, out).and_then(|s| verdict(s.first_error()))
+        }),
     }
 }
 

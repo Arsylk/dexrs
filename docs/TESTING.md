@@ -338,6 +338,16 @@ which git ignores. Every command reads one JSON document and writes one;
   `java_fixture_sets`, `java_fixture_sources`, `java_fixture_harness_sources`,
   `java_fixture_javac_args` and `fixture_set_flags` (any per-set file, read as
   the build script's `set_flags` reads it) give the pieces.
+- `android_jar()` and `jdk_ct_sym()` find the inputs of the platform-matched
+  class set (`docs/DECOMPILE.md` §3), and `class_sets_dir()` is
+  `target-shared/classsets`. With the `classset` feature,
+  `platform_class_set()` builds the set once per test process through the
+  CLI's `classset` command (uncompressed; `ClassSet::from_bytes` reads it)
+  into `platform-r17-android-37.0-<hash>.dxcs`, the hash covering the inputs'
+  identity and a compile-time fingerprint of the sources that decide its
+  bytes, so concurrent processes share it; sets of other hashes are removed
+  only after a day. `platform_class_set_or_skip(test)` skips without a JDK,
+  without `ct.sym` release 17 or without the SDK's `android.jar`.
 - `JsonValue` reads and writes the tools' JSON, strings as UTF-16 units so
   that lone surrogates survive; `ScratchDir` is a temporary directory removed
   on drop (kept when `DEXRS_KEEP_SCRATCH` is set); `copy_tree` copies one.

@@ -329,7 +329,7 @@ pub fn javacheck_or_skip(test: &str) -> Option<&'static Javacheck> {
 }
 
 /// FNV-1a, enough to name a build directory after its inputs.
-fn fnv1a(hash: u64, bytes: &[u8]) -> u64 {
+pub(crate) fn fnv1a(hash: u64, bytes: &[u8]) -> u64 {
     bytes.iter().fold(hash, |h, &b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
     })

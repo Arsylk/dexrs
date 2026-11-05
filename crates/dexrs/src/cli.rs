@@ -8,6 +8,7 @@
 
 use std::path::PathBuf;
 
+use crate::commands::classset::{ClassSetOptions, release_letter};
 use crate::commands::disasm::DisasmOptions;
 use crate::commands::dump::{DumpOptions, Section};
 use crate::commands::info::InfoOptions;
@@ -21,6 +22,8 @@ commands:
   info <file>    summary of a DEX file, DEX container or APK
   dump <file>    every table and item of a DEX file, readable
   disasm <file>  smali text of every class, or of one with --class
+  classset <input>... -o <file>
+                 framework class set from JARs, .jmod files and ct.sym
   help           this text
 
 run `dexrs <command> --help` for the options of a command.";
@@ -95,6 +98,38 @@ options:
                           accessors
   -h, --help              this text";
 
+/// The usage text of `classset`.
+pub const CLASSSET_USAGE: &str = "\
+usage: dexrs classset [options] -o <file> <input>...
+
+Builds a class set, the declarations file the decompiler reads for framework
+knowledge, from the class files of its inputs: the .class entries of a JAR
+(outside META-INF/), the .class entries under classes/ of a .jmod file, and
+the .sig entries of one release of a JDK's lib/ct.sym. A class is read only
+from the entry its name gives (p/A.class for p.A), as javac reads it. The set
+keeps, per class, its descriptor, access flags, InnerClasses entry, member
+classes, superclass, interfaces and generic signature, and per field and
+method its declaration. Inputs are read in order: a class whose package an
+earlier ct.sym or jmod input defines is left out, as a platform module hides
+it; between JARs the class path merges, and the first class of a name wins.
+
+An input that cannot be used, an entry that is not a readable class file and
+a class the set cannot hold are each reported on a `!!` line; then nothing is
+written and the exit code is 1. The file is replaced only by a whole set.
+
+options:
+  -o, --output <file>  the class set file to write (required)
+  --release <N>        read the .sig entries of release N (17 for JDK 17) from
+                       ct.sym, needed when an input is a ct.sym, and the
+                       META-INF/versions/ entries of a multi-release JAR up
+                       to release N, as javac --release N does (without it,
+                       only the JAR's base entries)
+  --label <text>       the label the set carries (default: the input file
+                       names)
+  --compress           write the set as one zlib stream, as the embedded
+                       assets/framework/android-37.dxcs is stored
+  -h, --help           this text";
+
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -108,6 +143,8 @@ pub enum Command {
     Dump(DumpOptions),
     /// Run `disasm`.
     Disasm(DisasmOptions),
+    /// Run `classset`.
+    Classset(ClassSetOptions),
 }
 
 /// Parses the arguments after the program name.
@@ -126,6 +163,7 @@ where
         "info" => parse_info(rest),
         "dump" => parse_dump(rest),
         "disasm" => parse_disasm(rest),
+        "classset" => parse_classset(rest),
         other if other.starts_with('-') => Err(usage(format!("unknown option `{other}`"))),
         other => Err(usage(format!("unknown command `{other}`"))),
     }
@@ -294,6 +332,54 @@ fn parse_disasm(args: &[String]) -> Result<Command> {
     Ok(Command::Disasm(options))
 }
 
+fn parse_classset(args: &[String]) -> Result<Command> {
+    let mut options = ClassSetOptions::new(Vec::<PathBuf>::new(), PathBuf::new());
+    let mut output = None;
+    let mut positional_only = false;
+    let mut rest = args.iter().map(String::as_str);
+    while let Some(arg) = rest.next() {
+        if positional_only || !is_option(arg) {
+            options.inputs.push(PathBuf::from(arg));
+            continue;
+        }
+        let (name, inline) = split_option(arg);
+        match name {
+            "--" => positional_only = true,
+            "-h" | "--help" => return Ok(Command::Help(CLASSSET_USAGE)),
+            "-o" | "--output" => {
+                if output.is_some() {
+                    return Err(usage(format!("option `{name}` given twice")));
+                }
+                output = Some(PathBuf::from(take_value(name, inline, &mut rest)?));
+            }
+            "--release" => {
+                let value = take_value(name, inline, &mut rest)?;
+                let release = value
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|&r| release_letter(r).is_some())
+                    .ok_or_else(|| {
+                        usage(format!(
+                            "`--release {value}`: a release is a number from 0 to 35"
+                        ))
+                    })?;
+                options.release = Some(release);
+            }
+            "--label" => options.label = Some(take_value(name, inline, &mut rest)?.to_owned()),
+            "--compress" => {
+                no_value(name, inline)?;
+                options.compress = true;
+            }
+            _ => return Err(usage(format!("unknown option `{name}` for classset"))),
+        }
+    }
+    if options.inputs.is_empty() {
+        return Err(usage("classset needs an input: a JAR, jmod or ct.sym"));
+    }
+    options.output = output.ok_or_else(|| usage("classset needs an output file: -o <file>"))?;
+    Ok(Command::Classset(options))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -422,6 +508,70 @@ mod tests {
         );
         assert_eq!(parse_err(&["frobnicate"]), "unknown command `frobnicate`");
         assert_eq!(parse_err(&["--bogus"]), "unknown option `--bogus`");
+    }
+
+    #[test]
+    fn classset_arguments() {
+        assert_eq!(
+            parse_ok(&["classset", "a.jar", "-o", "out.dxcs"]),
+            Command::Classset(ClassSetOptions::new(["a.jar"], "out.dxcs"))
+        );
+        let full = parse_ok(&[
+            "classset",
+            "--release=17",
+            "ct.sym",
+            "--output=s.dxcs",
+            "--label",
+            "platform",
+            "android.jar",
+            "--compress",
+            "--",
+            "-odd.jar",
+        ]);
+        assert_eq!(
+            full,
+            Command::Classset(ClassSetOptions {
+                inputs: vec!["ct.sym".into(), "android.jar".into(), "-odd.jar".into()],
+                output: "s.dxcs".into(),
+                release: Some(17),
+                label: Some("platform".into()),
+                compress: true,
+            })
+        );
+        assert_eq!(
+            parse_ok(&["classset", "--help"]),
+            Command::Help(CLASSSET_USAGE)
+        );
+        assert_eq!(
+            parse_err(&["classset", "-o", "x"]),
+            "classset needs an input: a JAR, jmod or ct.sym"
+        );
+        assert_eq!(
+            parse_err(&["classset", "a.jar"]),
+            "classset needs an output file: -o <file>"
+        );
+        assert_eq!(
+            parse_err(&["classset", "a.jar", "-o"]),
+            "option `-o` needs a value"
+        );
+        assert_eq!(
+            parse_err(&["classset", "a.jar", "-o", "x", "--output", "y"]),
+            "option `--output` given twice"
+        );
+        for bad in ["36", "-1", "x", ""] {
+            assert_eq!(
+                parse_err(&["classset", "a.jar", "-o", "x", &format!("--release={bad}")]),
+                format!("`--release {bad}`: a release is a number from 0 to 35")
+            );
+        }
+        assert_eq!(
+            parse_err(&["classset", "a.jar", "-o", "x", "--compress=1"]),
+            "option `--compress` takes no value"
+        );
+        assert_eq!(
+            parse_err(&["classset", "a.jar", "-o", "x", "--class", "y"]),
+            "unknown option `--class` for classset"
+        );
     }
 
     #[test]
