@@ -1,25 +1,29 @@
 # Type inference
 
-`dexrs-types` assigns a type to every IR value. It is the pass every other
-attempt at a fast decompiler skipped or faked, and it is where the output
-stops being pseudocode. This document is its contract. Read `docs/IR.md`
-first.
+`dexrs-types` assigns a type to every IR value and to every use of a
+constant. It is where the output stops being pseudocode. This document is
+its contract. Read `docs/IR.md` first; `docs/DECOMPILE.md` §4 and §5 add the
+local bindings and the declarations view it reads.
 
 ## 1. What Dalvik leaves undetermined
 
 Registers are untyped. The bytecode proves only what `TypeHint` records: a
-`const` is 32 bits of something, an `add-int` operates on ints, an invoke
-result has the proto's declared type, a `new-instance` has an exact class.
-Everything else is inference:
+`const` is 32 bits of something, an `add-int` operates on 32-bit values, an
+invoke result has the prototype's declared type, a `new-instance` has an
+exact class. Everything else is inference:
 
 - `Int32` values may be `int`, `float`, `boolean`, `byte`, `char`, `short`,
-  or `null`. The distinction between `boolean`/`byte`/`char`/`short` and
-  `int` comes only from uses (a field put, an invoke argument, an array
-  access with a typed width, a return) and from declared debug info.
-- `Wide` values are `long` or `double`.
+  or `null`. Dalvik has no implicit widening: a `byte`, `char` or `short`
+  value feeds `add-int`, `int-to-long` or an `int` parameter directly, and a
+  `boolean` feeds `and-int`, `or-int` and `xor-int` (`!a` is `xor-int/lit8 a,
+  1`).
+- `Wide` values are `long` or `double`. `aget`/`aput` serve `int[]` and
+  `float[]`; `aget-wide`/`aput-wide` serve `long[]` and `double[]`.
 - `Ref` values have an unknown class until a use or a definition pins it.
+- One constant register may feed uses of different types (d8 shares `const/4
+  v1, 1` between `append(I)` and `append(Z)`).
 - Generic arguments and nullability exist nowhere in the bytecode; they come
-  from `Signature` annotations, from Kotlin `Metadata`, and from flow.
+  from signatures, Kotlin facts and flow.
 
 ## 2. The lattice
 
@@ -28,87 +32,182 @@ Type ::= Prim(Z B C S I J F D)               // exact primitive
        | Class(TypeId, args: [TypeArg])      // reference type with generic arguments
        | Array(elem: Type)
        | Null                                // the null literal
-       | TypeVar(id)                         // a method or class type parameter
+       | TypeVar(owner, index)               // a class or method type parameter
        | Hole { candidates: Candidates }     // unresolved; printed as a marked best guess
-       | Bottom                              // conflicting constraints (an error of the input or of a pass)
+       | Bottom                              // conflicting constraints after repair (§4)
+TypeArg ::= Type | Wildcard { bound: Option<(Variance, Type)> }
 Nullability ::= NotNull | Nullable | Unknown // tracked per value for Kotlin output
 ```
 
-`Candidates` is a small bit set for primitives (`int|float|boolean|...`) or
-`AnyRef`. The join of two class types asks `dexrs-model` for the least upper
-bound; when either side is external and no library is loaded the join is
-`java.lang.Object` and the value is marked `widened`.
+**Primitive widening.** For the 32-bit family: `byte ≤ short ≤ int`, `char ≤
+int`; `boolean` is comparable only to itself; `float`, `long` and `double`
+only to themselves (Java's widening to `float`/`long`/`double` is a Dalvik
+conversion instruction, never implicit). `x ≤ T` reads "a value of type x can
+be used where T is required without a conversion instruction".
+
+**Reference order.** `dexrs-model`'s hierarchy, which with a class set loaded
+covers framework types (`docs/DECOMPILE.md` §3). The least upper bound of two
+class types is the model's `lub`; when it widens through an unknown type to
+`java.lang.Object` the value is marked `widened`.
+
+`Candidates` is a small bit set over the primitives and `AnyRef`.
 
 ## 3. Constraints
 
-Every value has a type variable. Instructions emit constraints in one pass:
+Every value has a type variable, and so does every use of a `Const` (§3.1).
+Instructions emit constraints in one pass. `WidensTo(v, T)` is `type(v) ≤ T`
+under the primitive widening order or `SubtypeOf` for references;
+`Exact(v, T)` pins a type.
 
 | source | constraint |
 |---|---|
-| `Const I32` | `IntLike(v)` (int, float, boolean, byte, char, short, or null) |
-| `Const I64` | `WideLike(v)` |
-| `Binary` with `NumKind` | `Eq(dst, lhs, rhs, Prim(kind))` |
-| `Unary` conversion | source and destination exact primitives |
-| `Compare` | operands exact, result `int` |
-| `If` with `rhs: None` on a `Ref`/unknown | `IsRefOrInt(lhs)`; on `Int32` with a null use elsewhere, `Null` |
-| `ArrayGet/Put` with `ElemKind` | array is `Array(elem)` with `elem` from the kind; value `Eq(elem)` |
-| field get/put, invoke args, return | `SubtypeOf(value, declared)` for references, `Eq` for primitives |
-| `Invoke` result, `InstanceGet` | `Exact(declared)` |
-| `NewInstance`, `CheckCast`, `Const Class/String` | `Exact` |
-| `Phi` | `Join(dst, args...)` |
-| `MonitorEnter/Exit`, `Throw` | `SubtypeOf(obj, Object)` / `SubtypeOf(v, Throwable)` |
-| `InstanceOf`, `ArrayLength` | result `boolean` / `int` |
-| debug-info local with a type at a position | `Declared(value, type)` (strong but not infallible: R8 can leave stale entries; a declared type that conflicts with an `Exact` loses, and the method is marked) |
+| `Const I32` | its value variable: `OneOf{int, float, boolean, byte, char, short, null}`; each use: see §3.1 |
+| `Const I64` | `OneOf{long, double}` |
+| `Binary` Add, Sub, Mul, Div, Rem of kind Int | operands `WidensTo(int)`; result `int` |
+| `Binary` Shl, Shr, Ushr of kind Int or Long | left `WidensTo(kind)`; right `WidensTo(int)`; result `kind` |
+| `Binary` And, Or, Xor of kind Int | either all three `boolean` (printed `&`, `|`, `^`; `x ^ 1` on a boolean prints `!x`) or operands `WidensTo(int)` with result `int` |
+| `Binary` of kind Long, Float, Double | operands and result exactly `kind` (shifts as above) |
+| `Unary` NegInt, NotInt | operand `WidensTo(int)`; result `int` |
+| `Unary` NegLong, NotLong, NegFloat, NegDouble | operand and result exactly the kind |
+| `Unary` conversions | source `WidensTo(conversion's source kind)`; result exactly its result kind |
+| `Compare` | operands exactly the comparison's kind; result `int` |
+| `If` with `rhs` | both operands `WidensTo(int)`, both `boolean` (`==`/`!=` only), or both references (`==`/`!=` only) |
+| `If` with `rhs: None` | operand `WidensTo(int)`, `boolean` (`eqz` prints `!x`, `nez` prints `x`), or a reference (`== null`, `!= null`) |
+| `Switch` key | `WidensTo(int)` |
+| `ArrayGet`/`ArrayPut` | ElemKind Int: array `Array(e)` with `e ∈ {int, float}`; Wide: `e ∈ {long, double}`; Object: `e` a reference; Boolean, Byte, Char, Short: exactly that; the value equals `e` for gets, `WidensTo(e)` for puts (repair 5 for a narrow element); the index `WidensTo(int)` |
+| field put, invoke argument, return | `WidensTo(declared)`, the declared type taken generically (§3.2); an int-family operand that fails it for a byte, char or short slot takes repair 5 (§4) instead of conflicting |
+| invoke result, field get | `Exact(declared)`, taken generically (§3.2) |
+| `NewInstance`, `NewArray`, `FilledNewArray`, `Const Class/String/MethodHandle/MethodType` | `Exact` |
+| `CheckCast` | result `Exact(target)`, except erasure casts (§3.2) |
+| `InstanceOf`, `ArrayLength` | result `boolean` / `int`; operand a reference |
+| `Phi` | `Join(dst, args…)` |
+| `MonitorEnter/Exit`, `Throw` | a reference / `SubtypeOf(Throwable)` |
+| `Exception` | as `docs/IR.md` §2 hints it |
+| local binding (`docs/DECOMPILE.md` §4) | `Declared(value, type)` from the value's owning local (below): strong but not infallible; a declared type that conflicts with an `Exact` loses and the method is marked |
 
-Generic arguments: `Signature` annotations on the declaring class, fields and
-methods give the declared generic shape; Kotlin `Metadata` gives it with
-nullability. The solver propagates arguments through `SubtypeOf` edges by
-substitution and leaves holes where a raw type is all it can see.
+### 3.1 Constants
+
+A `Const` does not unify its uses. Each use of a constant has its own type
+variable, constrained by that use alone, so one `const/4 1` prints `1` at an
+`int` use and `true` at a `boolean` use.
+A constant that is a phi operand is a use like any other: each operand position
+has its own type variable, which joins that phi; no type variable links two
+phis through a shared constant. The `TypeTable` records the type of each
+constant use.
+
+### 3.1a Values bound by several locals
+
+Moves are renamed away, so one value can be bound by several debug locals
+(`Object k = h;` binds h's value to `k` too). The value belongs to the local
+that acquires it first (the smallest binding `at`, `docs/DECOMPILE.md` §4;
+ties: the lowest local index), which gives the `Declared` constraint; every
+other such local becomes a copy of the value at its binding's `at`, typed by
+that local's declared type (`docs/STRUCTURE.md` §2, step 6).
+
+### 3.2 Generics
+
+Signatures come through the declarations view and are parsed by
+`dexrs_types::signature` (JVMS §4.7.9.1).
+
+- An invoke result or field read takes the member's generic type with the
+  receiver's type arguments substituted; a wildcard becomes its upper bound,
+  and a raw receiver gives the erasure.
+- A method type parameter of a call is inferred from the arguments when they
+  determine it; otherwise its bound is used.
+- A `CheckCast` whose target is the erasure of its operand's generic type,
+  or of a type variable that its result must satisfy, is an erasure cast: its
+  result takes the generic type. The cast is not printed when the operand's
+  own generic type already is that type (`List<T>.get` gives `T`); otherwise
+  it prints as the unchecked cast `(T) expr`. javac rejects `T best =
+  (Comparable) xs.get(0)`; the cast to `Comparable` here is the erasure of
+  `T`.
+- A local whose value reaches a position typed with a type variable takes
+  that type variable.
+- Generic arguments propagate through `WidensTo` edges by substitution;
+  where only a raw type is visible the argument stays a hole and prints raw.
 
 ## 4. Solving
 
-Union-find over type variables for `Eq`; a worklist that applies `Exact`,
-`SubtypeOf` (meet with the declared type), `IntLike`/`WideLike` candidate
-narrowing, and `Join` (least upper bound of the current solutions, recomputed
-when an input changes) until nothing changes. Because the lattice is finite
-in height for primitives and the class hierarchy is finite, termination is
-guaranteed; the solver also caps iterations and reports a `Bottom` rather
-than looping on a malformed program.
+A worklist over the type variables: `Exact` pins, `OneOf` narrows candidate
+sets, `WidensTo` meets with the set of types that widen to the bound, `Join`
+recomputes the least upper bound of its inputs when one changes. The
+lattice has finite height for primitives and the hierarchy is finite, so
+the fixpoint is reached; the solver also stops when its fuel runs out and
+records reason `budget` in the `TypeTable` (`docs/DECOMPILE.md` §11) rather
+than loop on hostile input.
 
-After the fixpoint:
+**Repair before conflict.** A constraint that cannot be met is repaired when
+a cast or a split expresses it, and the repair is recorded in the
+`TypeTable` for the printer:
 
-- a variable with a single primitive candidate becomes that `Prim`;
-- `IntLike` with no narrowing use becomes `int`, marked `defaulted` so the
-  printer can show it as such in debug output;
-- `Null` with no other use stays `Null` and prints as `null`;
-- a `Ref` with no class becomes `java.lang.Object` marked `widened`;
-- anything else that is unresolved is a `Hole` with its candidates.
+1. an erasure cast is retyped to the type variable and printed as §3.2 says;
+2. a reference value that is not a subtype of a use's declared type gets an
+   explicit cast at that use (R8 drops checkcasts its analysis proves);
+3. a boolean used where an `int` is required prints `(x ? 1 : 0)`, and an
+   int-family value used where a `boolean` is required prints `x != 0`;
+4. phi operands that conflict are split into separate variables with a cast
+   at the merge;
+5. an int-family value used where a byte, short or char is required gets a
+   narrowing cast at that use (Dalvik accepts any integral value in a narrow
+   slot, for example where R8 dropped a conversion).
 
-Marks (`defaulted`, `widened`, `hole`, `conflict`) are kept per value and
-surface in the decompiler's per-method report. The verifier treats `conflict`
-as a rejection.
+Only what remains is `Bottom`, which drops the method to a fallback tier.
+
+**Defaults after the fixpoint.** A single primitive candidate becomes that
+primitive; an int-family value with no narrowing use becomes `int`, marked
+`defaulted`; `Null` with no other use stays `Null`; a reference with no
+class becomes `java.lang.Object`, marked `widened`; anything else is a
+`Hole` with its candidates. The marks (`defaulted`, `widened`, `hole`,
+`repaired`) are kept per value and appear in the method report.
 
 ## 5. Output
 
 ```rust
-pub struct TypeTable { /* ValueId -> Type, nullability, marks */ }
-pub fn infer(ir: &MethodIr, program: &Program, decl: &DeclaredTypes) -> TypeTable;
+pub struct TypeTable { /* ValueId -> Type, nullability, marks; constant use -> Type; repairs */ }
+pub fn infer(ir: &MethodIr, program: &Program<'_>, decl: &DeclaredTypes, sigs: &UnitSignatures, fuel: &mut Fuel) -> TypeTable;
 ```
 
-`DeclaredTypes` carries the method's own proto, the `Signature` of its class
-and members, Kotlin metadata for the class when present, and the debug-info
-local table. The pass is pure and deterministic; running it twice on the same
-input gives the same table, and the tests check that.
+`DeclaredTypes` holds only facts of the method itself, in `dexrs-types`
+vocabulary: its own prototype taken generically, the local bindings with their declared types, and, in Phase 4,
+`kotlin: Option<KotlinDecl { params, ret, receiver, fields }>` with
+nullability, which `dexrs-kotlin` fills (this crate never names a
+`dexrs-kotlin` type). Callee, field and enclosing-class signatures come from
+`UnitSignatures`, built once per unit through the declarations view before
+the unit's methods are inferred and read-only afterwards. The pass is pure
+and deterministic;
+running it twice on the same input gives the same table, and the tests check
+that.
 
-## 6. Tests
+## 6. Tests and the oracle
 
-- Unit tests over hand-built IR for every constraint rule and every lattice
-  operation, including conflicts and holes.
-- Fixture tests: for every method in the Java and Kotlin fixture corpora with
-  debug info, inference run **without** the debug-info locals must agree with
-  the declared local types for at least 95% of values that have a debug
-  entry, and the disagreements are listed by the test. This is the
-  measurement that keeps the solver honest: debug info is the oracle, not an
-  input.
-- Real applications: no `Bottom`, hole and widened rates reported per
-  application.
+- Unit tests over hand-built IR for every constraint rule, every repair and
+  every lattice operation, including the fixture shapes that motivated them:
+  byte, short, char and boolean arithmetic (`Types.byteOps`, `shortOps`,
+  `charOps`, `boolOps`, `implicit`, `unsigned`, `compoundNarrow`;
+  `Conditions.eager`; `Strings.digitSum`; `DebugInfo.manyLocals`), `float[]`
+  and `double[]` through `aget`/`aget-wide` (`Arrays.scaleFloat`,
+  `accumulateDouble`, `negateShort`), a shared constant used as `int` and
+  `boolean` (`Strings.builder`), `if-eqz`/`if-nez` on a boolean and
+  `if-eq`/`if-ne` on two booleans (`Conditions.viaLocal`,
+  `Conditions.compareCompares`), long shifts by an `int`, erasure casts
+  (`Generics.max`, `Annotations.Subject.generic`).
+- **The oracle.** Corpus: the d8 `--debug` builds only (`java-<set>.dex`,
+  `kotlin-<set>.dex`); release and R8 builds are reported, not measured, because
+  d8 `--release` keeps only parameter entries and R8 can leave stale ones.
+  Measured values: those bound to a local range that starts after code unit
+  0, so parameters are excluded. They split into *determined* (a value not
+  defined by a phi whose hint is `Exact` or `Prim`) and *inferred* (every
+  other measured value).
+  Inference runs with the local bindings withheld. Primitives agree when the
+  kind matches exactly. References agree when the inferred erasure equals the
+  declared erasure or is a subtype of it and is neither widened nor a hole;
+  `Null` agrees with any reference. A value with several entries is compared
+  with its most specific declared type. A measured value defined by a
+  `Const` that feeds no phi is compared through its uses: it agrees when every
+  use's type (the constant-use entries of the `TypeTable`) agrees with the
+  declared type; a `Const` with no use is excluded and counted. Generic
+  arguments are reported separately. **Thresholds:** determined 100% (any miss is a bug), inferred
+  at least 95%. The test also prints the agreement of a hint-only baseline
+  solver, so the margin the real solver earns is visible.
+- Real applications: the `Bottom`, hole, widened and repaired counts are
+  reported per application.

@@ -1,8 +1,9 @@
 # Structuring and the AST
 
 `dexrs-structure` turns a typed SSA method into a tree of statements and
-expressions; `dexrs-ast` holds that tree and prints it as Java or Kotlin.
-This is the contract for both. Read `docs/IR.md` and `docs/TYPES.md` first.
+expressions; `dexrs-ast` holds that tree and prints it as Java (and, in
+Phase 4, Kotlin). This is the contract for both. Read `docs/IR.md`,
+`docs/TYPES.md` and `docs/DECOMPILE.md` first.
 
 ## 1. Principles
 
@@ -11,111 +12,231 @@ This is the contract for both. Read `docs/IR.md` and `docs/TYPES.md` first.
   conditions under which each block executes. Any reducible or irreducible
   graph structures; the result may contain labeled breaks and continues and,
   as a last resort, a `goto`-free state machine, but it is never wrong.
+- **The IR is not changed.** Structuring builds a `Region` tree over the
+  lifted blocks. Tail duplication and edge copies exist only in that tree: a
+  region may name a `BlockId` more than once, and an edge-copy node holds the
+  phi assignments of one CFG edge. No IR block, instruction or value is
+  created, so the `TypeTable`, the dominators, the local bindings and the
+  source map stay keyed by the lifted ids.
 - **Expression oriented.** A phi at a join point whose arguments are the
   results of the two arms becomes a conditional expression (`?:` in Java,
-  `if`/`when` expressions in Kotlin). Switches with phi results become
-  `when` expressions. Try blocks with a phi result become `try` expressions
-  in Kotlin.
-- **Effect order is explicit.** Single-use values are inlined into their use
-  only when no instruction with an effect (call, store, monitor, throw, or a
-  division that can trap) lies between the definition and the use on the
-  block's instruction list. Otherwise they become local variables. This is
-  the rule, there is no heuristic.
-- **Exceptions first.** Try regions are placed before loops and
-  conditionals, from the original try ranges, so that `catch` clause order
-  and nesting match the bytecode.
+  `if`/`when` in Kotlin), when the arms have no other effect. Switches with
+  phi results become `when` expressions in Kotlin.
+- **Effect order follows Java's evaluation order.** A single-use value
+  defined at D may be inlined into its use U when every effectful
+  instruction between D and U (a call, a store, a monitor operation, a
+  throw, an allocation, a division that can trap, a field or array read that
+  can throw) is itself inlined into U's expression at a position Java
+  evaluates after D's (JLS §15.7, left to right, operands before the
+  operation), and no effectful instruction that stays a statement lies
+  between them. So `f(a(), b())` and `sb.append(x()).append(y())` keep their
+  shape, and the arguments of `super(..)` are always expressions.
+- **Exceptions and monitors first.** Monitor regions and try regions are
+  placed before loops and conditionals, from the original try ranges, so
+  that `catch` clause order and nesting match the bytecode.
 
 ## 2. Algorithm
 
-1. **Regions from exceptions.** Group blocks by the innermost try range that
-   covers them (ranges nest or are disjoint after the lifter's splitting).
-   Each try range becomes a region with its handler blocks as children.
-   `finally` is recognised as a handler for catch-all whose body is
-   duplicated on every exit of the try (the duplicates are matched by
-   provenance and the structure of their instruction sequence), and the
-   duplicates are removed from the normal exits.
+1. **Monitor and exception regions.**
+   - *synchronized.* javac and d8 protect a `synchronized` body with a
+     catch-all handler that releases the monitor and rethrows, and that
+     handler lies inside its own try range (its `monitor-exit` before
+     `:try_end`). Because the lifter splits before every throwing instruction
+     in a try range, the handler's `monitor-exit` starts a block whose catch
+     edge leads back to the handler: a two-block cycle. A catch-all handler
+     whose body is `monitor-exit m; throw e` and which covers itself this way
+     is a *monitor handler*, and that edge its *monitor edge*; the structurer
+     discards any natural loop that `dexrs_ir::Loops` reports whose only back
+     edge is a monitor edge. The blocks from
+     `MonitorEnter m` to the `MonitorExit m` on every normal exit, protected
+     by that handler, become `Synchronized { lock: m, body }`; those
+     `MonitorExit`s and the handler are removed. When the method is
+     `ACC_DECLARED_SYNCHRONIZED` and the block covers the whole body and locks
+     `this` (or the class literal in a static method), the block is dropped
+     and the modifier printed. Monitor operations that match no such region
+     become raw `Stmt::Monitor` nodes, which force a fallback tier.
+   - *finally.* A catch-all handler whose body is duplicated on every exit of
+     the try (matched by provenance and the shape of the instruction
+     sequence) and that ends by rethrowing its exception becomes `Try {
+     finally }`; the duplicates on the normal exits are removed.
+   - *try.* Every other try range becomes a try region with its handlers as
+     catch clauses, in handler order; ranges nest or are disjoint after the
+     lifter's splitting. A catch clause's parameter is the handler's
+     `Exception` value itself and is never copied to another local (javac's
+     precise rethrow depends on it).
 2. **Loops.** From the loop forest (back edges on the dominator tree). Each
    loop is a region with a header; exits are refined: a single exit that
    post-dominates the body becomes the loop condition (`while`), a condition
    at the end becomes `do-while`, multiple exits become `break`s with labels
-   only when nesting requires them. Loop-carried phis become variables
-   assigned before the loop and at the latch.
+   only when nesting requires them.
 3. **Acyclic regions.** For every remaining region, compute for each block
    the reaching condition (the boolean expression of branch outcomes under
    which it executes, over the region's entry). Blocks with the same
    condition are sequenced; blocks whose conditions are complementary form
-   `if`/`else`; nested conditions nest. Conditions are simplified
-   structurally (shared prefixes factor out, `a && b` / `a || b` recovered
-   from short-circuit diamonds). Blocks reachable under several conditions
-   are duplicated when small (R8 merges shared tails; tail duplication puts
-   them back) and otherwise emitted once after the conditional with the
-   remaining control expressed as early `return`/`continue`/`break`.
-4. **Switches.** `Switch` terminators become `switch`/`when` with case
-   grouping for shared targets and fallthrough detection. String switches
-   (hash-then-equals chains) and enum switches (ordinal through a synthetic
-   switch-map array) are recovered here as `when` over the original values.
-5. **Expressions.** With the region tree fixed, SSA values are turned into
-   expressions: constants, operators with precedence recorded in the AST,
-   casts, calls, field and array accesses, `new`, `instanceof`. Values used
-   more than once, or whose inlining would reorder an effect, become local
-   variables declared at the lowest common ancestor of their uses that is
-   dominated by the definition, named from debug info when present.
-6. **Variables.** Phis that did not become expressions become variables with
-   assignments on the incoming edges, placed at the end of the predecessor's
-   statement list (or in a synthesised block for critical edges).
+   `if`/`else`; nested conditions nest. Conditions simplify structurally
+   (shared prefixes factor out; `a && b` and `a || b` come back from
+   short-circuit diamonds). Blocks reachable under several conditions are
+   duplicated in the region tree when small (R8 merges shared tails) and
+   otherwise emitted once after the conditional, the remaining control
+   expressed as early `return`, `continue` or `break`.
+4. **Switches.** `Switch` terminators become `switch` statements with case
+   grouping for shared targets and fallthrough detection. A case body that
+   cannot complete normally gets no trailing `break`, and no statement
+   follows a statement that cannot complete normally (JLS §14.22). String
+   and enum switches are recovered later by `dexrs-idioms`, which can read
+   other methods; the structurer emits the plain switches.
+5. **Expressions.** With the region tree fixed, SSA values become
+   expressions under the effect-order rule of §1.
+   - *Constructors.* `NewInstance v` and the `invoke-direct <init>` whose
+     receiver is `v` form one `New` expression placed at the invoke; later
+     uses of `v` read that expression's value. A `NewInstance` whose
+     `<init>` is missing or lies on more than one path is a structuring
+     failure (`docs/DECOMPILE.md` §11): no tier can print an uninitialised
+     object. In a constructor, the `invoke-direct
+     <init>` on `this` becomes `CtorCall { Super | This, args }`. The
+     structurer emits the statements that precede it in the bytecode
+     (synthetic `this$0`/`val$x` stores) as they are; the inner-classes pass
+     removes them, and finish checks that every tier 1 and 2 constructor body
+     starts with its `CtorCall`, which a pass may have marked implicit
+     (`docs/DECOMPILE.md` §10).
+     The stub bodies of tiers 3 and 4 make their own call
+     (`docs/DECOMPILE.md` §11).
+   - *Constants* print as literals at each use, typed by that use
+     (`docs/TYPES.md` §3.1); a constant becomes a local only when it feeds a
+     phi.
+   - *Comparisons.* A `Compare` of float or double kind feeding an `If`
+     becomes one Java comparison that keeps the NaN result: for `cmpg`,
+     `<0` is `a < b`, `<=0` is `a <= b`, `==0` is `a == b`, `!=0` is `a !=
+     b`, `>0` is `!(a <= b)` and `>=0` is `!(a < b)`; for `cmpl` the mirror
+     image (`>0` is `a > b`, `<0` is `!(a >= b)`, …). `cmp-long` maps
+     directly. A float or double comparison is negated by wrapping it in
+     `!(..)`, never by switching to the complementary operator. A `Compare`
+     used as a value prints `Long.compare(a, b)` for long and, for float and
+     double, a conditional expression that applies the same NaN result.
+   - *Repairs* recorded by type inference (casts, `x != 0`, `(b ? 1 : 0)`,
+     split variables) are applied here.
+6. **Variables (out of SSA).**
+   - Phi webs whose live ranges do not interfere are coalesced into one
+     variable, together with the values one debug local binds, and only when
+     those live ranges do not interfere either; values captured by a lambda,
+     anonymous or local class are never coalesced, so they stay effectively
+     final. A value bound by several locals belongs to the local that
+     acquires it first (`docs/TYPES.md` §3.1a); each other such local is a
+     copy of the value, assigned at its binding's `at`
+     (`docs/DECOMPILE.md` §4).
+   - The remaining copies of one edge are a parallel copy, sequentialised
+     with a temporary for each cycle (Boissinot et al.); a value is inlined
+     into a copy only if no earlier copy of the group writes a variable it
+     reads. Copies of a normal edge whose predecessor has one successor go at
+     the end of the predecessor's statements. Copies of a critical edge (the
+     predecessor ends in an `if` or a `switch` with several successors) form
+     that edge's edge-copy node (§1), placed at the start of the branch arm or
+     switch case that takes the edge. Copies of an exception edge from B go
+     before B's first statement, because the edge carries B's entry state
+     (`docs/IR.md` §2). An edge with no arm of its own gets one: a loop whose
+     back edge or condition exit carries copies prints as `while (true) { ..;
+     if (!c) { <exit copies> break; } <back-edge copies> }` instead of
+     `while` or `do-while`, and a switch case entered both by its label and
+     by fallthrough is not entered by fallthrough when its switch edge
+     carries copies (the shared tail is duplicated, step 3).
+   - A variable is declared where Java's definite-assignment rules (JLS
+     chapter 16) let every use see it assigned, not merely at the lowest
+     common dominator: a definition inside a try never makes a variable
+     definitely assigned in that try's catch or finally, so a variable read
+     there is declared before the try, with an initialiser when it is not
+     definitely assigned on entry. Names follow `docs/DECOMPILE.md` §7.
 
-Every step is pure over the IR and produces or refines the same `Region`
-tree; the tree is printable at every step for debugging.
+Every step is a pure function over the IR and the type table and produces or
+refines the same `Region` tree; the tree is printable at every step for
+debugging.
 
 ## 3. The AST
 
-Language neutral, printed by two printers. A statement list is a `Body` and a catch clause a
-`CatchClause`, so that no AST type shares a name with an IR type (`Block`,
-`Catch`).
+Language neutral, printed by two printers. A statement list is a `Body`, a
+catch clause a `CatchClause`, a source type a `JType` and its operators
+`JUnOp` and `JBinOp`, so that no AST type shares a name with an IR or
+type-inference type. `dexrs-ast` depends
+only on `dexrs-model` and the ids and `InvokeTarget` of `dexrs-ir`; `dexrs-structure` converts
+`dexrs-types` results into `JType`.
 
 ```
-Class   { ty, access, superclass, interfaces, type_params, fields, methods, inner, annotations, kotlin: Option<KotlinClassInfo> }
-Method  { id, access, type_params, params: [Param { name, ty, annotations }], ret, throws, body: Option<Body>, kotlin: Option<KotlinFunInfo> }
-Stmt    ::= Expr(Expr) | Local { name, ty, init } | If { cond, then, else_ } | While { cond, body, label } | DoWhile
-          | For { init, cond, update, body } | ForEach { var, iter, body } | Switch { subject, cases: [Case { labels, body, falls_through }] }
-          | Try { body, catches: [CatchClause { types, name, body }], finally }  | Synchronized { lock, body }
-          | Return(Option<Expr>) | Throw(Expr) | Break(label) | Continue(label) | Block([Stmt]) | Labeled { label, stmt }
-          | Comment(String)  // only for markers the printers must show (fallback tiers, holes)
-Expr    ::= Lit(Literal) | Var(Name) | This | Field { obj, field } | StaticField(field) | ArrayIndex { arr, idx } | ArrayLength(arr)
-          | Call { recv: Option<Expr>, method, args, kind } | New { ty, args } | NewArray { ty, dims, init } | ArrayLit
-          | Unary { op, e } | Binary { op, l, r } | Assign { target, op: Option<BinOp>, value } | Cond { c, t, e }
-          | Cast { ty, e } | InstanceOf { e, ty } | Lambda { params, body } | MethodRef | ClassLit(ty)
-          | Kotlin-only: SafeCall, Elvis, NotNull(!!), StringTemplate, When { subject, branches }, IfExpr, TryExpr, Range, In, Is
+JType   ::= Prim(p) | Class { ty: TypeId, args: [JTypeArg], outer: Option<JType> } | Array(JType)
+          | TypeVar { owner, index, name } | Wildcard(..) | Null | Intersection([JType])
+Expr    { kind: ExprKind, ty: JType, prov: Provenance }        // Provenance { method: MethodId, at: CodeUnit } or synthesised
+ExprKind ::= Lit(Literal) | Local(LocalId) | This | Super | OuterThis(TypeId)
+          | Field { obj: Option<Expr>, field: FieldId } | ArrayIndex { arr, idx } | ArrayLength(arr)
+          | Call { recv: Option<Expr>, target: InvokeTarget, kind: InvokeKind, type_args, args }
+          | New { outer: Option<Expr>, ty: JType, args, body: Option<ClassId> }
+          | NewArray { ty, dims, init } | ArrayLit(..)
+          | Unary { op: JUnOp, e } | Binary { op: JBinOp, l, r } | Assign { target, op: Option<JBinOp>, value } | Cond { c, t, e }
+          | Cast { ty, e } | InstanceOf { e, ty } | Lambda { params, body } | MethodRef { .. } | ClassLit(JType)
+          | raw, no Java form: CallSite { site: CallSiteId, args } | MethodHandleConst(MethodHandleId) | MethodTypeConst(ProtoId)
+          | Kotlin only (Phase 4): SafeCall, Elvis, NotNull, StringTemplate, When, IfExpr, TryExpr, Range, In, Is
+Stmt    ::= Expr(Expr) | Declare { local: LocalId, init: Option<Expr> } | If { cond, then, else_ }
+          | While { cond, body, label } | DoWhile { .. } | For { init, cond, update, body, label } | ForEach { var, iter, body, label }
+          | Switch { subject, cases: [Case { labels, body }] } | Try { resources, body, catches: [CatchClause { types, param, body }], finally }
+          | Synchronized { lock, body } | CtorCall { kind: Super | This, outer: Option<Expr>, args, implicit: bool }
+          | LocalClass(ClassId) | Return(Option<Expr>) | Throw(Expr) | Break(label) | Continue(label)
+          | Labeled { label, stmt } | Nested(Body) | Comment(String)
+          | raw, no Java form: Monitor { enter: bool, obj }
+Body    { stmts: [Stmt], locals: [LocalDecl { name_hint: Option<StringId>, ty: JType, values: [ValueId], is_final }] }
 ```
 
-Every node carries `Provenance` (the code unit of the instruction it came
-from, or none for synthesised nodes) so a source map from printed text to
-bytecode and back is produced by the printer without a separate pass.
+Calls and field nodes carry ids; the printers add names through the alias
+table. The printer omits an implicit `CtorCall` (a no-argument `super()`, an
+enum's `Enum` call and a record's `Record` call, which Java forbids writing).
+`Comment` exists only for markers the printers must show (fallback tiers,
+holes, renamed declarations, synthetic members and classes, anonymous
+classes placed as local classes). A `UnitAst` holds the classes of a unit
+with their declarations and members; classes, fields and methods carry
+`hidden: Option<HiddenReason>` (`docs/DECOMPILE.md` §10).
 
-Names, imports, precedence, parenthesisation, keyword escaping and
-formatting belong to the printers. The structurer never produces text.
+`dexrs_ast::verify(&Body, MethodKind)` is structural: every local is
+declared before use and in scope, labels resolve, a `CtorCall` appears only
+as the first statement of a constructor body and every tier 1 and 2
+constructor has one (possibly implicit), and no raw node is present. Type
+compatibility is checked by `dexrs_idioms::check_types`, which needs
+`java_type` (`docs/DECOMPILE.md` §8). Finish runs both after legalise; a
+body that fails is reported with reason `verify`, `types`, or, for a raw
+node, `no Java form: <node>` (`docs/DECOMPILE.md` §10, §11).
 
-## 4. Fallback tiers
+## 4. Fallback tiers and the completeness check
 
-Per method, in order, each taken when the previous one fails or is rejected
-by the verifier:
+Per method, in order, each taken when the previous one fails:
 
 1. expression tier: the full structuring above;
-2. statement tier: every SSA value becomes a local, no expression inlining,
-   control flow as in tier 1;
-3. listing tier: the IR printed as a comment, with the method signature;
-4. bytecode tier: the disassembly as a comment.
+2. statement tier: every value that is not a constant, a `New` or a
+   `CtorCall` argument becomes a local; control flow as in tier 1;
+3. listing tier: the IR printed in a comment, with a compilable stub body;
+4. bytecode tier: the smali printed in a comment, with a compilable stub
+   body.
 
-The tier is recorded per method and reported by the driver. Tiers 2 to 4 are
-visible in the output as a marker comment, never silent.
+The stub bodies are defined in `docs/DECOMPILE.md` §11. The tier is recorded
+per method and reported; tiers 2 to 4 are visible in the output as a marker
+comment, never silent.
+
+**Completeness check.** It runs on the structurer's output, before the
+idioms: every IR instruction appears in the AST exactly once (a `Const`
+once per use, as a literal or as the initialiser of the local it becomes; a
+`Phi` as its variable and its edge copies), or once per recorded duplicate
+(finally bodies, tail duplication), or was removed by a recorded rule (the
+monitor operations of a recognised region; the `Exception` and rethrow of a
+monitor or finally handler absorbed into `Synchronized` or `Try { finally
+}`; constructor fusion; erasure casts that `docs/TYPES.md` §3.2 leaves
+unprinted); every terminator edge is represented; every use lies within the
+scope of its definition or declaration. A violation is a structuring
+failure.
 
 ## 5. Tests
 
-- Unit tests over hand-built IR for each structuring rule, including
-  irreducible graphs, shared tails, nested finally, loops with multiple
-  exits and switch fallthrough.
+- Unit tests over hand-built IR for each structuring rule: irreducible
+  graphs, shared tails, nested finally, synchronized blocks including the
+  self-covering handler, loops with multiple exits, switch fallthrough,
+  parallel copies with swaps and lost copies, exception-edge copies,
+  declarations read in a catch, NaN comparisons with every operator and
+  negation, constructor fusion across blocks.
 - Golden tests on fixture methods (`fixtures/ast/...`), regenerated with
   `UPDATE_GOLDEN=1`.
-- Recompilation: the Java fixtures decompile to Java that `javac` accepts
-  (Phase 3 acceptance in `docs/ROADMAP.md`), and the Kotlin fixtures to
-  Kotlin that `kotlinc` accepts (Phase 4).
+- The completeness check runs on every method of every fixture and of both
+  real applications.
+- Recompilation and execution equivalence: `docs/DECOMPILE.md` §13.

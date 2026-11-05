@@ -1,0 +1,715 @@
+# Decompilation
+
+This is the contract for turning the program model into Java source: the
+program-wide plan, the per-unit pipeline, framework knowledge, the idiom
+passes, class assembly, fallback, and the oracles that decide whether the
+output is right. Read `docs/ARCHITECTURE.md`, `docs/IR.md`, `docs/MODEL.md`,
+`docs/TYPES.md` and `docs/STRUCTURE.md` first. Kotlin output (Phase 4) reuses
+everything here, adds the passes of `dexrs-kotlin` and a second printer, and
+re-lowers whole units for its verifier.
+
+The rules below were written against the d8 and javac that build the fixture
+corpus (d8 9.2.4, R8 9.5.28, javac 25 at `--release 17`) and checked against
+them: every d8 and R8 shape named here occurs in `fixtures/dex` unless it is
+marked *(no fixture)*, which means it comes from another compiler, version or
+setting, and every javac rule cited was confirmed with that javac.
+
+## 1. Pipeline
+
+```
+plan                once per program      dexrs-decompile   units, aliases, name environment, throws (§2)
+per unit, in parallel over units:
+  signatures        once per unit         dexrs-types       UnitSignatures for the unit's callees and fields
+  for each method with code, in parallel:
+    lift                                  dexrs-lift        code item -> MethodIr (SSA, local bindings)
+    infer                                 dexrs-types       MethodIr -> TypeTable
+    structure                             dexrs-structure   MethodIr + TypeTable -> Body (typed AST), completeness check
+  skeleton                                dexrs-decompile   UnitAst: every class of the unit, declarations, bodies (§9)
+  idioms            fixpoint              dexrs-idioms      UnitAst -> UnitAst (§8)
+  legalise          after each fixpoint   dexrs-idioms      casts, copies and qualification javac needs (§8)
+  finish                                  dexrs-decompile   verify, tier drops, derived hiding, class placement (§10)
+  print                                   dexrs-ast         Java text + source map (§7)
+```
+
+Every step is a pure function of its inputs, the finished `Program` and the
+`Plan`. The plan is the only state shared across units; it is computed once,
+deterministically in `ClassId` order, and never changes afterwards. A step
+that fails for one method drops that method to a fallback tier (§11); it
+never fails the unit. Every stage of a method (lift, infer, structure,
+idioms) runs under a deterministic fuel budget (`dexrs_ir::Fuel`, counted in
+work units, not time). `structure` takes the output target (Java now, Kotlin
+in Phase 4), and so does every cache key.
+
+## 2. The plan
+
+`Plan` is a `dexrs-idioms` type: the passes read it, and it holds the alias
+table (`dexrs_ast::AliasTable`) and the name environment
+(`dexrs_ast::NameEnv`) that the printer reads. `dexrs-decompile` computes it
+with `plan(program: &Program<'_>, opts: &DecompileOptions) -> Plan`, which
+requires a finished program with its reverse-reference index built
+(`program.build_xrefs()`).
+
+- **References.** "Every reference to X lies in unit U" counts instruction
+  sites from the index (with the method-handle targets of §4), method
+  prototypes, field types, superclasses and interfaces that name X, and the
+  annotation references (annotation types, `Class` and enum element values)
+  that the plan collects itself from every annotation set.
+- **Units.** A unit is one top-level class and everything printed inside it.
+  (1) A class whose `dalvik/annotation/EnclosingClass` or `EnclosingMethod`
+  annotation names a defined class joins that class's unit, transitively.
+  (2) A synthetic class with no enclosing annotation joins a unit when every
+  reference to it lies in that unit; this is how d8's lambda classes
+  `Outer$N` (synthetic, final, source file `D8$$SyntheticClass`), its
+  constructor tag classes `Outer-IA` (referenced only from prototypes) and
+  `$$ExternalSyntheticLambdaN` classes *(no fixture)* find their unit. Rule (2) is applied
+  repeatedly in `ClassId` order until no class moves. (3) Every other class,
+  including a class with no reference at all, is its own unit and prints as a
+  top-level class under its binary name. A pass may fold or hide a class or
+  member only when every reference to it lies in the pass's unit.
+- **Aliases.** One program-wide table gives the printed name of every class,
+  field and method; the printer takes every name from it. It renames names
+  that are not Java identifiers or are keywords (JLS §3.8, §3.9); two fields
+  of one class with one name; two methods of one class with one parameter
+  list, unless one is a bridge of the other that javac regenerates (§9), in
+  which case the pair is one source method; a nested class named like an
+  enclosing class; the unnamed package (mapped to `defpackage` when classes
+  in named packages refer to it); fields named like a root package used in
+  the same scope; and, always, fields named `$assertionsDisabled` or
+  `val$<name>` and methods named `$deserializeLambda$` or starting with
+  `lambda$` (javac rejects a declared field that collides with the
+  `$assertionsDisabled` or `val$x` it synthesises, and for the methods it
+  writes a duplicate the JVM rejects; it renames its own `this$N` and
+  `$VALUES` on a collision, so those keep their names). Keys: classes by `TypeId`; fields by their resolved
+  declaration (`resolve_field`); methods by override group: the connected
+  components, built with union-find, of the `overridden_by` relation over
+  every declared method, plus a link, for every class C, between each
+  interface method C must implement and the method of the same name and
+  descriptor C inherits from its superclass chain. A group that contains a
+  framework method (with or without a `MethodId`, §4) is never renamed. A new
+  name derives from its key (`C`, `f` or `m` followed by the class,
+  declaration or group representative number), so every unit and every
+  reference agrees; its declaration prints `/* renamed from: <escaped
+  original> */`. A pass that folds a renamed member hides it under its alias.
+  Export writes a renamed class under its new name.
+- **Name environment.** For every class: the classes of its package, the
+  member types of the class and of all its supertypes (framework ones
+  included), and the simple names they hide (§7).
+- **Throws.** The plan lifts every method with code once, in parallel, with
+  hints only, and keeps a per-method summary: the checked types each `throw`
+  can raise and the handlers that cover it. A program-wide fixpoint over the
+  call graph then computes the checked exceptions each body can raise
+  uncaught: a `throw` of a checked type; a throw of a handler's own exception
+  value that is not reassigned (a catch parameter, or the catch-all rethrow of
+  finally, synchronized and try-with-resources) contributes only the checked
+  exceptions its protected range can raise that this handler catches and no
+  earlier handler of the range catches (precise rethrow, JLS §11.2.2); plus
+  each callee's declared exceptions (from `Throws` or the class set) or, for a
+  callee in the program without `Throws`, its computed set; minus what an
+  enclosing handler catches. A method with a `Throws` annotation prints exactly
+  that list; any other method prints its computed set reduced to its maximal
+  elements. An override that would add an exception its overridden method
+  does not declare is reported, and legalise handles the throwing statement
+  (§8). `--class` pays the cost of the summaries too.
+- **Framework.** Whether a class set is loaded, and which; the report shows
+  it.
+
+## 3. Framework knowledge
+
+Application code calls the platform. Without the platform's declarations the
+decompiler cannot compute least upper bounds across framework types, resolve
+overloads, know which checked exceptions a call throws, read generic
+signatures such as `List<E>.get` returning `E`, or print `Map.Entry` instead
+of `Map$Entry`. jadx ships a compact set of framework declarations for the
+same reason.
+
+- **`dexrs-classfile`** reads the declarations of one JVM class file from its
+  bytes: constant pool (every tag), access flags, this, super and interfaces,
+  fields (name, descriptor, access, `Signature`, `ConstantValue`), methods
+  (name, descriptor, access, `Signature`, `Exceptions`, `MethodParameters`,
+  `AnnotationDefault`), runtime-visible and invisible annotations and
+  parameter annotations, and the class attributes `Signature`,
+  `InnerClasses`, `EnclosingMethod`, `NestHost`, `NestMembers`, `Record` and
+  `PermittedSubclasses`. `Code` and other attributes are length-checked and
+  skipped. It is a leaf crate with the rules of `dexrs-format`: zero copy, no
+  external crates, every offset checked, errors with positions. JARs,
+  `.jmod` files (after their 4-byte `JM` header) and the JDK's `lib/ct.sym`
+  are ZIP archives: the `dexrs classset` command and the tests open them with
+  `dexrs-container`'s ZIP reader and pass each `.class` or `.sig` entry to
+  `dexrs-classfile`. Oracle: `javap -p -s -v` declarations on every class of
+  `android.jar` and of the JDK's `java.base`.
+- **The class set** (`dexrs_model::classset`) is a compact binary file of
+  declarations: one string table; per class its descriptor, access, its
+  `InnerClasses` entry (outer class, simple name, inner access flags), its
+  member classes, superclass, interfaces and generic signature; per member
+  its name, descriptor, access, generic signature, declared exceptions, and
+  for methods the parameter names and flags and the annotation default, for
+  fields the constant value. `ClassSet` owns its bytes. `dexrs classset
+  <jar|jmod|ct.sym>... -o <file>` builds one (`--release N` selects a release
+  of `ct.sym`; a package an earlier input defines is not taken from a later
+  one). The repository carries `assets/framework/android-37.dxcs`, built from
+  the local SDK's `android-37.0/android.jar`, compressed, under 4 MB.
+  `dexrs_decompile::embedded_framework() -> Result<ClassSet>` inflates it.
+  Whoever builds the `Program` (the CLI, the tests) owns the set, calls
+  `program.set_framework(&set)` before `finish()` and `build_xrefs()` after.
+- **Platform of the oracles.** javac `--release 17` takes `java.*`, `javax.*`
+  and the other JDK packages from its release-17 platform, not from
+  `android.jar`. The tests therefore decompile with a class set built from
+  the release-17 declarations of the running JDK's `lib/ct.sym` followed by
+  the same `android-37.0/android.jar`, so overload and cast decisions match
+  the javac that judges them. Real applications use the embedded set.
+
+Budget: loading the embedded set and joining it to the hierarchy takes under
+50 ms.
+
+## 4. Changes to the earlier layers
+
+Phase 3 extends the Phase 2 contracts of the IR and lifter, the model and
+the smali printer. They are folded into `docs/IR.md`, `docs/MODEL.md` and
+`docs/ARCHITECTURE.md` §4.4 when Phase 2 is committed.
+
+- **IR: ids and fuel.** `CallSiteId` and `MethodHandleId` move from
+  `dexrs-ir` to `dexrs_model::ids`; `dexrs-ir` re-exports them, as it does
+  `InvokeKind`. `dexrs_ir::Fuel` is a work-unit budget; `lift`, `lift_method`,
+  `infer`, `structure` and the idiom driver take `&mut Fuel`. `lift` and
+  `lift_method` fail with reason `budget` when it runs out; `infer` records
+  the reason in its `TypeTable` (`docs/TYPES.md` §4); `structure` and the
+  idiom driver report it.
+- **IR and lifter: local bindings.** `MethodIr` gains `local_bindings:
+  Vec<LocalBinding { local: LocalRangeId, value: ValueId, at: CodeUnit }>`,
+  where `LocalRangeId` is a new `dexrs-ir` id indexing `meta.locals` and `at`
+  is where the local acquires the value. The lifter records the candidate
+  writes while building SSA and decides the bindings after phi pruning, when
+  phi hints and `Null` hints are final. It binds each debug local range
+  `(reg, start, end)`:
+  - to the value current in `reg` at `start` (what `read_variable` returns
+    there, after the instruction that ends at `start`, or the phi at a block
+    start), with `at = start`, when that value has the local's width and its
+    hint does not contradict the declared type;
+  - to every value that an instruction at `p` of `n` code units writes to
+    exactly `reg` (the whole pair for a wide local) with `start < p + n <
+    end` (`at = p + n`), and every phi placed for `reg` at a block start `b`
+    with `start < b < end` (`at = b`), under the same width and hint
+    condition. A value written by the instruction that ends a range belongs to
+    the range that opens there.
+  A hint contradicts the declared type when it is `Prim` or `Exact` of
+  another primitive kind or an unrelated class, `Wide` for a reference,
+  `Int32` for a reference unless the value is a `Const` 0 (`docs/IR.md` gives
+  a null `Null` only at a direct reference use), or `Ref` for a primitive. Any other write to `reg`, or to a
+  register overlapping it, ends the binding for the rest of the range; the
+  method report counts ranges ended this way. Bindings are remapped through
+  compaction and pruning and sorted by `(local, at)`. A new invariant:
+  every binding names a live value whose width matches the local's type.
+  Lifter tests cover locals over moves, phis, wide pairs and register reuse
+  (`TryCatch.sharedHandlers`, `DebugInfo`).
+- **Model: framework classes.** `Program::set_framework(&mut self, set: &'a
+  ClassSet)` before `finish()`. At `finish()` every set class whose
+  descriptor no DEX entry defines, whatever the entry's role, gets a `TypeId`
+  and a node in the hierarchy. Every walker (`superclass`,
+  `superclass_chain`, `is_subtype`, `lub`, `resolve_*`, `overridden_by`,
+  `possible_targets`) runs over one internal node index covering defined and
+  framework classes; `subclasses` and `implementers` keep returning defined
+  `ClassId`s. A member found in a framework class resolves to `External {
+  kind: Framework }`. `overridden_by(&self, m: MethodId) -> Vec<Overridden>`
+  with `Overridden::{Method(MethodId), Framework { ty: TypeId, name:
+  Box<str>, descriptor: Box<str> }}` also reports framework methods that have
+  no `MethodId`.
+  Without a set, the node space equals the `ClassId`s and every existing
+  result is unchanged.
+- **Model: declarations view.** One view answers identically for DEX-defined
+  and framework classes: `Program::class_decl(ty) -> Option<ClassDecl>`
+  (access with the `InnerClass` flags, superclass, interfaces, signature
+  text, `Enclosing::{None, Class(TypeId), Method(MethodId)}`, simple name,
+  member classes), `method_decl(m)` (access, signature text, throws,
+  parameter names and flags, annotation default), `field_decl(f)` (access,
+  signature text, constant value), and `framework_methods(ty, name)`, which
+  returns an overload set with descriptors as text and interns nothing.
+- **Model: call sites and method handles.** `Program::call_site(CallSiteId)
+  -> Result<CallSiteSym>` (bootstrap handle, name, `ProtoId`, extra arguments
+  as program values) and `method_handle(MethodHandleId) ->
+  Result<MethodHandleSym { kind, target: Method(MethodId) | Field(FieldId)
+  }>`, decoded on demand through `DexMap`. The reverse-reference index also
+  files method-handle targets under the method or field they name.
+- **Smali: one method.** `dexrs-smali` gains `Printer::write_method(&mut
+  self, class: ClassDefIdx, method: MethodIdx, out: &mut dyn fmt::Write) ->
+  Result<()>` (the first definition of `method` in the class data), used by
+  the bytecode tier.
+
+## 5. Types
+
+`docs/TYPES.md` holds. Declared types come from, strongest first: the
+method's prototype and field types; generic signatures, read through the
+declarations view into a `UnitSignatures` built once per unit before its
+methods run and read-only afterwards, parsed by `dexrs_types::signature`
+(JVMS §4.7.9.1, complete, malformed input rejected with a position); Kotlin
+facts in `dexrs-types` vocabulary (Phase 4); and debug-info locals through
+the lifter's local bindings. `UnitSignatures` applies a method `Signature`
+to the descriptor's parameters after removing those that `MethodParameters`
+marks synthetic or mandated, aligned from the end; the skeleton re-applies
+the alignment for printing after the passes, also removing the parameters a
+pass hid (enum name and ordinal, outer instance, captures). If the counts
+still differ, or a parsed type's erasure differs from the descriptor type,
+the signature is ignored for that member and the report says so. Field and class signatures
+are validated the same way.
+
+## 6. The AST
+
+`docs/STRUCTURE.md` §3 defines the AST: typed expressions (`JType`, with the
+operators `JUnOp` and `JBinOp`, defined in `dexrs-ast`), locals by
+`LocalId`, member references by id, provenance `(MethodId, CodeUnit)`, raw
+nodes for operations with no Java form, and the structural check
+`dexrs_ast::verify(&Body, MethodKind)`. `dexrs-ast` also defines
+`AliasTable`, `NameEnv`, `Tier` and `PrintOptions`. A `UnitAst` holds every
+class of a unit with its declarations and members; each class, field and
+method carries `hidden: Option<HiddenReason>`.
+
+## 7. The Java printer
+
+- **Names.** Classes, fields and methods print through the alias table
+  (§2). A local or lambda parameter name is unique among all locals and
+  parameters whose scopes enclose it or that it encloses in the method,
+  lambda bodies inlined into it included (JLS §6.4); it may shadow a field
+  only when that field is not referenced by its simple name in the local's
+  scope, and it avoids the simple names of types and root packages used in
+  its scope. Locals are named from debug info when bound, otherwise from
+  their type (`str`, `list`, `i`, `obj`, `arr`).
+- **Imports.** A simple name is imported only if no type declared in the
+  compilation unit, no member type of any of its classes or their
+  supertypes, and no type of the same package has that name (name
+  environment, §2). Otherwise the type prints fully qualified; a hidden
+  `java.lang` name prints as `java.lang.X`. A nested type prints as
+  `Outer.Inner` from the `InnerClasses` relation, framework types included.
+  `PrintOptions::qualify_all: BTreeSet<ClassId>` prints every type of the
+  listed units (named by their top-level class) fully qualified; the oracle
+  uses it to retry a unit whose imports fail.
+- **Literals.** Exact values: Java escapes for chars and strings (printable
+  non-ASCII characters as they are; the file is UTF-8 and javac is given
+  `-encoding UTF-8`), `L`, `f` and `d` suffixes, `Float.NaN` and
+  `Double.POSITIVE_INFINITY` style for non-finite values, `Integer.MIN_VALUE`
+  style for extremes, a cast where the literal alone would change the type,
+  char literals for char-typed values.
+- **Forms javac requires.** An `invoke-super` of an interface method prints
+  as `Iface.super.m(..)`. An enum switch label prints the constant's simple
+  name. A case group that declares a local prints as a braced block. A `for`
+  initialiser variable read after the loop is declared before the `for`. No
+  statement follows one that cannot complete normally (JLS §14.22).
+- **Precedence.** Parentheses exactly where Java's precedence and
+  associativity require them, plus around mixed `&&`/`||` and around shifts
+  inside arithmetic.
+- **Comments.** All comment text the printer emits has every backslash
+  doubled, so that no `\u` in it is eligible as a Unicode escape (JLS §3.3),
+  and every `*/` written as `* /`.
+- **Layout.** Four spaces, braces on the same line, one statement per line, a
+  blank line between members.
+- **Source map.** For every printed declaration and every expression with
+  provenance, its range in UTF-16 code units of the file (javac's diagnostic
+  positions) and its id: `ClassId`, `FieldId`, `MethodId`, or provenance
+  `(MethodId, CodeUnit)`. A hidden member's range attributes to the member
+  that absorbed it. Export writes it as `<Unit>.java.map` beside the source.
+
+## 8. Idiom passes
+
+`dexrs-idioms` turns what javac, d8 and R8 generate back into the source
+constructs they came from. Every pass is a rewrite of the `UnitAst` with a
+pattern and a safety condition; a pass that cannot prove its condition leaves
+the code alone. Patterns key on flags, attributes and body shapes. The names
+the JLS or javac fixes for a construct (`values`, `valueOf`, `$VALUES`,
+`$values`, `$assertionsDisabled`, `$deserializeLambda$`) may be part of a
+pattern together with its flags; other names (`access$NNN`, `-$$Nest$`,
+`$r8$lambda$`, `Outer$N`, `-IA`) are hints at most.
+
+```rust
+pub struct UnitFacts<'p> {
+    pub program: &'p Program<'p>,
+    pub plan: &'p Plan,
+    pub sigs: &'p UnitSignatures,
+    pub methods: &'p [MethodFacts],   // per unit method: MethodIr, TypeTable, Tier
+    pub lift_other: &'p (dyn Fn(MethodId) -> Option<MethodIr> + Sync), // outside the unit, uncached
+}
+pub trait Pass {
+    fn name(&self) -> &'static str;
+    fn run(&self, unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool;  // true when it changed something
+}
+pub struct Scope<'a> { /* facts, the enclosing class and method, the locals in scope */ }
+pub fn java_type(expr: &Expr, scope: &Scope<'_>) -> JType;    // JLS typing of a printed expression
+pub fn check_types(body: &Body, scope: &Scope<'_>) -> Result<(), TypeError>;
+```
+
+`java_type` applies JLS typing to printed forms: member lookup with type
+argument substitution through the receiver's type (§15.12), conditional
+expressions (§15.25), binary numeric promotion, boxing and unboxing, string
+concatenation. Boxing, generic casts, string concatenation and legalise
+decide by it, never by the SSA `TypeTable`, which no longer describes the
+code once passes rewrite it. `check_types` checks assignment and argument
+compatibility under `java_type`; finish runs it (§10).
+
+The pass list is `COMMON` (every row below except the last two) followed by
+the target's own list (`JAVA`: records; Kotlin adds its passes in Phase 4).
+The driver runs the list in order, repeating it until no pass changes
+anything, at most 8 rounds. Legalise is not in the list: it runs after each
+fixpoint, before finish, and again on every body finish rebuilds (§10).
+
+| pass | pattern | safety condition |
+|---|---|---|
+| inner and local classes | a constructor parameter that the constructor stores, before `super(..)`/`this(..)`, into a synthetic instance field of its class (`this$N` typed as an enclosing class, `val$x`), or passes unchanged as the corresponding argument of a `this(..)` call to a constructor that does (javac compiles `In() { this(1); }` in an inner class to `In(Outer o) { this(o, 1); }`, which stores nothing itself); `MethodParameters` flags 0x8000/0x1000 confirm it when present but are not required | drop those parameters, fields and stores; read the fields as `Outer.this` and the captured variable; creation sites become `new In(..)`, or `expr.new In(..)` absorbing the `Objects.requireNonNull(expr)` d8 puts before it; every `CtorCall` to such a constructor (`this(..)`, or `super(..)` in a subclass) drops the same arguments, printing `expr.super(..)` when the outer argument is not the caller's own outer instance; a local class is declared in the innermost block enclosing every reference to it (creation sites and uses of its type), before the first such reference and after the definitions of what it captures |
+| access constructors | a synthetic constructor whose extra last parameter has the type of an empty synthetic tag class (d8 `Outer-IA`; javac 8 `Outer$1` *(no fixture)*), whose body only delegates to another constructor of its class | callers pass `null` for the tag; `new C(args, null)` becomes `new C(args)` and `super(args, null)`/`this(args, null)` become `super(args)`/`this(args)`; the constructor and the tag class are hidden |
+| accessors | a static synthetic method whose body is one field read, one field write, or one call and return (`-$$Nest$[s]f{get,put}…`, `-$$Nest$[s]m…`, `$r8$lambda$…` forwarders; javac 8 and Kotlin `access$NNN`) | a call is rewritten only when caller and target print in the same unit; the accessor is hidden once no printed body calls it |
+| enums | a class extending `java.lang.Enum` with `$VALUES` (assigned directly or from a private static synthetic `$values()`), `values()`, `valueOf()`, the name and ordinal constructor parameters, `<clinit>` building the constants, constant bodies in anonymous subclasses, constants built through access constructors | the class is `ACC_ENUM` and `<clinit>` has the javac or d8 shape; the constructors' `Enum` superclass calls are kept and marked implicit (Java forbids writing them, JLS §8.9.2); on failure the class-level fallback of §11 prints it |
+| anonymous classes | `new Outer$K(captures)` where `Outer$K` has an `InnerClass` annotation without a name and one creation site | the class is not `ACC_ENUM` and its superclass is not an enum; captures map to effectively final locals or `Outer.this` |
+| lambdas | `invoke-custom` through `LambdaMetafactory.metafactory` or `altMetafactory` (serializable and marker flags print as an intersection cast such as `(Comparator<String> & Serializable)`); d8 lambda classes: synthetic, final, no `InnerClass`, one constructor that only stores its parameters into synthetic fields, one interface method that (after boxing, unboxing and casts) calls one method, directly or through a static synthetic forwarder of its holder, or allocates one instance through one constructor (`C::new`), created at one site; a `com.android.tools.r8.annotations.LambdaMethod` annotation, when present, names the target | a synthetic `lambda$…` implementation method has no other caller (`$deserializeLambda$` does not count, and is always hidden); a method reference needs no condition on its target's callers; captured values are effectively final; the lambda class, its forwarder and the annotation class are hidden once nothing printed refers to them |
+| string concat | `new StringBuilder(..).append(..)…toString()`, and `invoke-custom` to `StringConcatFactory.makeConcatWithConstants` with its recipe *(no fixture: d8 desugars it at these settings)* | operands keep `String.valueOf` semantics: no `char[]` operand, the chain is not used otherwise, and the leftmost operand's `java_type` is `String` or a `""` is added |
+| string switch | `switch (s.hashCode())` with `equals` tests assigning an index, then `switch (index)` | both switches in one region, the index variable used nowhere else; a null `s` behaves the same (the original also calls `hashCode()`) |
+| enum switch | d8's `switch (e.ordinal())`, and `switch ($SwitchMap$…[e.ordinal()])` through a synthetic map class *(no fixture)* | for the ordinal form, every case key is the ordinal of exactly one constant, read from the enum's `<clinit>` (the `new E("NAME", k)` arguments, through `lift_other` when the enum is outside the unit), and a framework enum is left alone unless the class set records its constants in declaration order; for the map form, the map class's `<clinit>` maps every case to one constant and the map class is otherwise unused |
+| boxing | `Integer.valueOf(x)`, `x.intValue()` and the like | `java_type` shows Java inserts exactly that conversion at that position, and removing it does not retype an enclosing conditional expression |
+| compound assignment | `x = x op y`, `x = x + 1` | the implicit narrowing of `op=` and `++` gives the same value for the variable's type |
+| array initialisers | `new-array` followed by `fill-array-data`, `filled-new-array`, or consecutive constant-index stores | the array does not escape before the last store |
+| class literals | `Integer.TYPE` and the like | always |
+| assert | `$assertionsDisabled` tests guarding `throw new AssertionError(..)` | the field is the class's synthetic one; the field is hidden once no printed body reads it |
+| try-with-resources | javac's expansion with `addSuppressed` | the resource variable is used only as the expansion uses it |
+| for loops | an init, a condition at the head, an update at the end of the body | the update is the last statement on every path to the back edge |
+| for-each | array index loops over a local copy of the array and its length; `iterator()`, `hasNext()`, `next()` with a cast | the index or iterator is used only by the loop |
+| outer access | `this.this$0.x` that the inner-classes pass did not reach | `Outer.this.x`, or `x` when nothing in scope hides it |
+| field initialisers | static: the leading `<clinit>` stores; instance: the shared prefix, after `super(..)`, of every constructor that calls `super(..)` | only the first store of a field becomes its initialiser; its right-hand side reads only constants, static fields, fields that already have initialisers, and calls whose arguments are such, never a parameter, a local or `this` outside a field access, and not the field itself or anything a skipped store writes; in an interface every `<clinit>` statement must become an initialiser, otherwise `<clinit>` falls back as a whole |
+| constructors | `super()` with no arguments, a default constructor | the `CtorCall` is kept and marked implicit, never removed; a default constructor is hidden only when javac regenerates it |
+| generic casts | a cast whose target is the erasure of the generic type `java_type` already gives the expression | the declared type comes from a signature; the receiver's printed type carries the type arguments |
+| records (`JAVA`) | a class with a `dalvik.annotation.Record` annotation (d8 at min-api 34 or higher) or a `com.android.tools.r8.RecordTag` superclass (d8's desugaring below 34) | components, canonical constructor and accessors have the generated shape, and the generated `equals`, `hashCode` and `toString` are hidden; the `Record` superclass call is kept and marked implicit (JLS §8.10.4); on failure the class-level fallback of §11 prints it |
+| legalise (after the fixpoint) | javac compatibility: casts that make overload resolution pick the called method (`java_type` of every argument against the overload set from the declarations view); casts on `null` arguments; a narrowing cast wherever an int-typed value reaches a byte, char or short slot, and `x != 0` wherever an int-family value reaches a boolean slot (`docs/TYPES.md` §4); a field access that name lookup from the receiver's static type would bind to another field prints as `super.f` or `((Declaring) recv).f`; a hidden static field prints qualified; a read in a field initialiser or an initializer block of a field declared after it prints qualified (`Cls.f`, `this.f`, JLS §8.3.3); a value captured by a lambda, anonymous or local class is read through a variable assigned once, and a fresh `final` copy is declared before the capture when the original is assigned elsewhere; a catch clause for a checked exception class its try body cannot throw (JLS §11.2.3) keeps its type and the try body gains a first statement `if (false) { throw (E) null; }`, which javac compiles to nothing; a checked exception an override may not declare is rethrown through a generic helper `static <X extends Throwable> RuntimeException dexrs$sneaky(Throwable t) throws X { throw (X) t; }` added to the class, which keeps the exception's class | always; it only adds what javac needs |
+
+`synchronized`, `finally` and the try regions are recovered by the
+structurer (`docs/STRUCTURE.md` §2, step 1), where the monitor and exception
+edges are. The idioms never recover monitor operations: those the structurer
+could not place reach them only as raw `Stmt::Monitor` nodes, which they
+leave for finish.
+
+## 9. Skeleton: class assembly
+
+`dexrs-decompile` builds the `UnitAst` from the plan, the declarations view
+and the structured bodies.
+
+- **Nesting.** A class whose `EnclosingClass` or `EnclosingMethod` names a
+  class of the unit prints inside it: member classes as members, local
+  classes in the method `EnclosingMethod` names (placed by the inner-classes
+  pass, or by finish), anonymous classes at their creation site (by the
+  anonymous-classes pass, or by finish as a local class with a comment).
+  Synthetic classes that joined the unit by rule (2) of §2 print nested only
+  if a pass folds them; otherwise finish prints them as static member classes
+  of the unit's top-level class, under their aliases, with a `/* synthetic */`
+  comment.
+- **Modifiers.** A nested class's modifiers, `static`, `private` and
+  `protected` included, come from its `InnerClass` annotation's access flags,
+  not from `class_def`; a member class with no constructor taking its
+  enclosing class first prints `static` even when R8 dropped the flag.
+  Modifiers print in JLS order.
+- **Members and order.** Fields and the static initialiser print in
+  `<clinit>` execution order (the field-initialisers pass decides the
+  initialisers); instance fields in the order of their initialisers; then
+  constructors and methods in DEX order. Legalise qualifies forward
+  references (§8).
+- **Static values.** A static field's initialiser is its folded `<clinit>`
+  store when there is one; otherwise its `static_values` entry, printed only
+  when it is not the type's default or the field is final. d8 writes
+  `static_values` in field-index order up to the last non-default field, with
+  explicit defaults for every field before it, so a default entry for a field
+  `<clinit>` assigns is not an initialiser. A static final field with neither
+  a `<clinit>` store nor an entry gets its type's default.
+- **Declarations.** Annotations with `RUNTIME` and `BUILD` visibility; system
+  annotations translated (`Signature` to generic parameters and types, after
+  the alignment of §5; `throws` per §2; `AnnotationDefault` to `default` in
+  annotation types; `MethodParameters` to parameter names and `final`;
+  `InnerClass`, `MemberClasses`, `EnclosingClass`, `EnclosingMethod` to
+  nesting); interfaces with default, static and private methods;
+  `@interface`; `enum`; `record`; constant fields with their initial values.
+- **Members not printed.** A bridge method is hidden when it is not static
+  and javac regenerates it from the printed declarations; otherwise it
+  prints. Every other synthetic member prints with a `/* synthetic */`
+  comment unless a pass hid it.
+
+## 10. Finish
+
+After the idiom fixpoint and legalise, per unit:
+
+1. Every method body is checked with `dexrs_ast::verify` (scope, labels, a
+   `CtorCall` only as the first statement of a constructor body and present,
+   possibly implicit, in every tier 1 and 2 constructor; no raw node) and
+   `dexrs_idioms::check_types`. A failing method drops one
+   tier and is rebuilt from its IR. A rebuilt body passes through the
+   `COMMON` idioms and legalise again before it is checked, and keeps the
+   removals that class-level passes (field initialisers, inner classes,
+   enums) applied to its method; when it cannot keep them, those passes are
+   undone for its class and the class is run through the fixpoint again.
+   This repeats until every method passes or reaches the bytecode tier.
+2. Hiding is derived, not commanded: a member or class a pass marked hidden
+   is printed after all if a final body (any tier) still refers to it. If a
+   final body refers to a field whose stores a pass removed, or calls a
+   constructor whose parameters a pass removed, that body drops to the
+   bytecode tier instead.
+3. Local and anonymous classes no pass placed are placed (§9, nesting).
+4. Each method's report records its tier, the reasons for any fallback, and
+   the passes that changed it.
+
+## 11. Fallback
+
+`docs/STRUCTURE.md` §4 defines the tiers. A lift error, an exhausted lift
+budget included, drops a method directly to the bytecode tier (there is no
+IR). A structuring failure ends at the listing tier, because the statement
+tier uses the same region tree. A type `Bottom`, a `verify` or `check_types`
+failure, a raw node left after the idioms (reason `no Java form: <node>`),
+or an exhausted budget in infer, structure or the idioms (reason `budget`)
+drops a method one tier at a time.
+
+- **Bodies of tiers 3 and 4.** Tier 3 prints the method's IR listing and tier
+  4 its smali (`Printer::write_method`; when that fails, the error and the
+  code item's code units in hex) inside a comment, followed by a body that
+  keeps the class compilable. A method throws `new
+  UnsupportedOperationException("dex-rs: <reason>")`. A constructor (not of
+  an enum or record) first calls an accessible `super(..)`, or `this(..)` only to a
+  constructor whose own chain reaches `super(..)`, with every argument cast
+  to its parameter type (`(T) null`, `(byte) 0`, `(char) 0`, `(short) 0`,
+  `0`, `0L`, `0f`, `0d`, `false`), then `if (true) { throw ..; }`. An enum
+  constructor only throws. A record's canonical constructor only throws; a
+  non-canonical record constructor calls the canonical one through
+  `this(..)` with cast default arguments, then throws. A static initialiser
+  is `static { if (true) { throw ..; } }` (javac accepts it, and blank static
+  finals stay definitely assigned). An interface field whose initialiser
+  cannot be printed calls a private static method that throws.
+- **Class-level fallback.** A class whose Java form is a class-level
+  construct prints in that form even when its pass fails. An enum prints its
+  constants from the `ACC_ENUM` fields, each passing cast default arguments to
+  an accessible constructor; `values()`, `valueOf(String)`, `$values()`,
+  `$VALUES` and the constant-building part of `<clinit>` are always hidden; a
+  constant whose field `<clinit>` assigns an instance of an `ACC_ENUM`
+  subclass prints as `NAME(defaults) { .. }` holding that subclass's fields
+  and its methods other than constructors (a constant body cannot declare
+  one), each at its own tier or as a throwing stub; no `ACC_ENUM` subclass of
+  the enum is ever printed as a class, whether or not a constant was matched
+  to it; when `<clinit>` cannot be read, every constant of an enum with
+  abstract methods gets a body stubbing each of them. A record prints its
+  components from its `dalvik.annotation.Record` annotation, or from the
+  instance fields of a `RecordTag` class. The members the pass
+  could not account for drop to the bytecode tier, and the class is marked in
+  the report.
+- **Oracle options.** `DecompileOptions::force_fallback: BTreeSet<MethodId>`
+  prints the listed methods at the bytecode tier with reason `forced`;
+  `DecompileOptions::erase_class: BTreeSet<ClassId>` prints the listed
+  classes without generic signatures or annotations; `PrintOptions::
+  qualify_all` (§7). The recompilation oracle uses all three.
+- **Panics** are bugs. The driver catches them per method in debug builds
+  only, to report the method's name.
+
+## 12. Driver and CLI
+
+```rust
+pub fn embedded_framework() -> Result<ClassSet>;
+pub fn plan(program: &Program<'_>, opts: &DecompileOptions) -> Plan;
+pub fn decompile_unit(program: &Program<'_>, plan: &Plan, unit: UnitId, opts: &DecompileOptions) -> UnitOutput;
+pub fn export(program: &Program<'_>, plan: &Plan, out_dir: &Path, opts: &DecompileOptions) -> ExportReport; // rayon over units
+```
+
+`UnitOutput { ast: UnitAst, text: String, source_map, methods: Vec<MethodReport> }`.
+
+`dexrs decompile <file> [--class <name>] [--framework <dxcs>|--no-framework]`
+prints one unit (the one containing `--class`) or all; `dexrs export <file>
+-o <dir> [--framework <dxcs>|--no-framework] [--threads N] [--force-fallback
+<file>] [--erase-class <file>] [--qualify-all <file>]` writes one `.java` per unit
+under its package path, a `.java.map` beside each, and `report.json` with the
+tier distribution, fallback reasons, budgets hit, the framework set, and
+timings. `dexrs classset` builds class sets (§3). Output is byte-identical
+whatever the thread count.
+
+## 13. Oracles and acceptance
+
+### 13.1 Corpus and variants
+
+The Java fixtures are built three ways: `java-<set>.dex` (d8 `--debug`),
+`java-<set>.release.dex` (d8 `--release`) and `java-<set>.r8.dex` (R8
+`--release --min-api <api> --no-minification --lib <android.jar>` plus the
+set's `d8.flags`, with `-keep class ** { *; }`, `-dontobfuscate`,
+`-keepattributes *`), the last added in Phase 3 so that R8 shapes meet an
+oracle. Phase 3 also adds two Java sets for constructs the corpus lacks:
+`java17` (records, sealed interfaces, switch expressions with `yield`,
+pattern-matching `instanceof`, text blocks, `assert`) and `records34` (a
+record built at min-api 34, which d8 keeps as a `dalvik.annotation.Record`
+class). Every threshold of §13.2 to §13.5 and §13.7 applies to each variant
+separately; §13.6 measures the d8 `--debug` builds only. The original
+classes are compiled at test time with the fixture build's command (`javac
+-g -parameters --release 17 -encoding UTF-8 -Xlint:none` plus the set's
+`javac.flags`). `<android.jar>` is the `android-37.0/android.jar` the
+embedded class set was built from. The harness runs on the JDK that runs
+`javacheck` (17 or newer), and the test prints its version.
+
+**Denominator**, per variant: DEX methods with code that are neither
+synthetic nor bridge, constructors and `<clinit>` included. Members a pass
+hid are reported and excluded.
+
+### 13.2 Recompilation
+
+`tools/javacheck` (Java, built like `tools/kmdump`) runs the protocol; the
+Rust test drives it and prints the results.
+
+1. Export every unit of the variant with the platform-matched class set (§3).
+2. Round 0 parses each source (`JavacTask.parse`); a syntax error fails its
+   whole unit and is reported as a printer bug.
+3. Round k compiles all remaining sources with `javac --release 17
+   -proc:none -encoding UTF-8 -parameters -implicit:none -Xmaxerrs 1000000
+   -Xmaxwarns 0 -XDshould-stop.ifError=FLOW` plus the set's `javac.flags`,
+   `-cp <android.jar> -d <out>` (FLOW makes javac report definite-assignment,
+   unreachable-code, exception and capture errors even where attribution
+   errors exist), and attributes each diagnostic through the source map to
+   the innermost range carrying a `MethodId`. A diagnostic inside a member's
+   declaration but outside its body or initialiser is a declaration error of
+   that member. Diagnostics outside every member range are class-level.
+   - A unit with class-level errors in its imports is re-exported with
+     `--qualify-all`; a unit with an error in a class header, an annotation or
+     a declaration is re-exported with that class in `--erase-class`. In a
+     round that re-exports a unit this way, no method of that unit is forced.
+   - Otherwise every method with an attributed error is added to
+     `--force-fallback`. A declaration error that persists after erasure
+     counts as class-level.
+   - Rounds repeat, at most 6; if method-attributed errors remain after
+     round 6, every such method is forced and one more round runs. Units
+     still failing are removed from the source list and listed.
+4. **Final round.** The remaining units compile with `-cp <original classes
+   of the variant>:<android.jar>` into a fresh directory; a unit that reports
+   any error is removed and listed, and the round repeats until javac
+   reports no error.
+5. A method **recompiles** when it is in the denominator, printed at tier 1
+   or 2, never forced, in a unit compiled in the error-free final round.
+
+`unreported exception` diagnostics count against the caller and are also
+listed against the callee's `throws`. The test prints, per set and variant,
+methods and classes recompiling over the denominator, the tier counts, the
+removed units, and the diagnostics grouped by javac code.
+
+**Acceptance:** at least 80% of the denominator recompiles in each variant,
+and at least 50% in every set of every variant.
+
+### 13.3 Execution equivalence
+
+`tools/javacheck` calls the original and the recompiled code side by side and
+compares what it observes.
+
+- **Environment.** A child JVM per variant: `java
+  -XX:+UnlockExperimentalVMOptions -XX:hashCode=2
+  -XX:-ShowCodeDetailsInExceptionMessages -Xmx512m -Xss4m`, restarted after
+  any timeout. No `android.jar` at run time.
+- **Loaders.** Per subject, three fresh `URLClassLoader`s with the platform
+  loader as parent: O1 and O2 over the original classes, R over the final
+  round's recompiled classes plus the original class files of removed units.
+  No object crosses loaders except JDK values; set-typed arguments are built
+  in each loader by name.
+- **Subjects.** The original's non-synthetic, non-bridge methods and
+  constructors of named classes (top-level and member), of any access
+  (`setAccessible`), and class initialisation (static state right after
+  `Class.forName(name, true, loader)`). They are matched in R by binary name,
+  member name and erased descriptor. A subject of a unit that §13.2 removed
+  is not called, although R holds its original class file; it is reported as
+  `unit-excluded` and counts as not executed. Any other subject missing in R
+  is a difference. Anonymous, local, lambda and
+  synthetic classes are never matched by name; they are observed through the
+  projection. Classes defined only in R are allowed and listed. Subjects run
+  sorted by class, name and descriptor, arguments in a fixed order, identical
+  on both sides.
+- **Domain.** boolean {false, true}. byte, short, int, long {0, 1, -1, 7, 42,
+  MIN, MAX} plus every integer constant of the method in the DEX (switch
+  keys, literal operands) and its neighbours. char {'\0', 'a', 'x', ' ',
+  '\n', 'é', '￿'} plus the method's char constants. float and double {0,
+  -0.0, 1, -1, 1.5, MIN_VALUE, MAX_VALUE, NaN, ±∞}. String {null, "", "abc",
+  "42", "-7", " 5 "} plus the method's string constants. Arrays of any
+  dimension whose innermost component is primitive, String, Object or a boxed
+  type: {null, empty, three elements drawn from the component's domain}.
+  Object {null, "abc", Integer 7, int[]{1,2,3}}. Boxed types {null} plus the
+  boxed primitive domain. List, Collection and Iterable: {null, an empty
+  `ArrayList`, an `ArrayList` of three elements from the domain of the element
+  type the parameter's signature gives (its bound for a type variable or
+  wildcard; `Integer` when raw or unbounded)}. Enums of the set {null} plus
+  every constant, by name. Functional and one-method interfaces: {null, a
+  `Proxy` returning a fixed value, one throwing `IllegalStateException`}. Set
+  classes: {null} plus instances built in each loader with each constructor
+  whose parameters are in the domain, using the first tuple of that
+  constructor's domain, in which every set-class value is null. Receivers:
+  those instances, and every constant for enum instance methods. Tuples: the
+  full product up to 512, otherwise a deterministic all-pairs cover with every
+  value at least once in every position. A set may add drivers under
+  `fixtures/src/java/<set>/harness/`, compiled once against the original
+  classes and loaded unchanged in every loader.
+- **Observation.** Per call: the result or the thrown exception; the
+  post-call state of every array or set-class argument, of the receiver, and
+  of the static fields of the declaring class and its nested classes; and
+  `System.out` and `System.err` written during the call. Arguments are built
+  fresh per call and side.
+- **Projection.** Values compare through a loader-neutral projection: null;
+  primitives and boxes as (type, value), floating values through
+  `floatToIntBits`/`doubleToLongBits` (keeping -0.0, canonicalising NaN);
+  String by content; Class by name; enum constants by (declaring class,
+  `name()`, `ordinal()`); arrays by component type and elements; List in
+  order, Set and Map as multisets; Throwable by (class, message with
+  `@[0-9a-f]+` and loader descriptions removed, cause classes); set-class
+  instances by (binary name, or `anonymous:<super>:<interfaces>` for
+  anonymous, lambda and synthetic classes) and every non-synthetic instance
+  field, inherited included, to depth 3 with cycle detection; a functional
+  value applied to its domain at depth 1; other JDK objects by class name,
+  and content for `CharSequence`.
+- **Determinism and termination.** The original runs twice, in O1 and O2; a
+  component that differs between them is nondeterministic and excluded for
+  that call. Each call has a 2 s deadline; a tuple whose original times out
+  or throws a `VirtualMachineError` is excluded (`original-diverges`). On the
+  recompiled side a timeout or `VirtualMachineError` where the original
+  completed is re-run once with ten times the deadline and four times the
+  memory, and counts only if it persists.
+- **Exclusions.** A call is `fallback-reached` when the recompiled run throws
+  an `UnsupportedOperationException` whose message starts with `dex-rs:`
+  anywhere in its cause chain, and `fallback-tainted` when the subject can
+  reach a forced or tier-3/4 method through the program model
+  (`possible_targets`, plus an edge from every member of a class to its
+  `<clinit>`). Neither counts as a difference; both are reported.
+
+**Acceptance:** no difference at all; and per variant at least 75% of the
+methods the domain can call on the original are executed on the recompiled
+side with at least one non-excluded tuple. Per set the test prints calls
+executed, nondeterministic, original-diverges, fallback-reached,
+fallback-tainted, unit-excluded, and differences.
+
+### 13.4 Declarations
+
+`dexrs-classfile` reads the original and the recompiled class files. For
+every non-synthetic named class: access flags, superclass, interfaces,
+`Signature`, its `InnerClasses` entry, `EnclosingMethod` and `NestHost`; for
+every non-synthetic field: name, descriptor, flags, `Signature`,
+`ConstantValue`; for every non-synthetic, non-bridge method: name,
+descriptor, flags (`ACC_VARARGS` included), `Signature`, `Exceptions`,
+`MethodParameters`, `AnnotationDefault`; runtime-visible annotations and
+parameter annotations by type and element values. **Acceptance:** no
+difference on classes that compile.
+
+### 13.5 Reference profile
+
+The recompiled class files are dexed again with the variant's own d8 or R8
+mode and flags, and both DEX files are lifted. For every matched method the
+test compares the multisets of invoke targets with their kinds, field reads
+and writes, the types of `new-instance`, `new-array`, `check-cast`,
+`instance-of` and `const-class`, string constants, catch-handler types, and
+the counts of `monitor-enter` and `throw`, after following d8's accessors and
+lambda classes to their targets. This catches wrong code the execution
+oracle cannot reach. **Acceptance:** at least 95% of recompiled methods have
+equal profiles in each variant; every difference is listed.
+
+### 13.6 Types
+
+`docs/TYPES.md` §6.
+
+### 13.7 Determinism
+
+Every fixture is exported twice, with `--threads 1` and `--threads 16`; the
+`.java` and `.java.map` files and `report.json` without timings are
+byte-identical.
+
+### 13.8 Real applications
+
+Both applications decompile in full with no panic. On each, at least 90% of
+methods with code reach tier 1 or 2; the tier distribution, the fallback
+reasons and the number of methods with a type `Bottom` are listed. No method
+takes over 200 ms in a release build; the 20 slowest are listed. Exporting
+the 151 MB application takes under 60 s on 16 threads. The 9 MB
+application's export is compiled with the §13.2 command against
+`android.jar`; the test reports its method recompile rate under the §13.2
+attribution, diagnostics grouped by javac code, and errors on `java.*`
+members absent from the `--release 17` platform counted separately.

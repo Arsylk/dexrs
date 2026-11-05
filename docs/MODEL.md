@@ -56,23 +56,38 @@ impl<'a> Program<'a> {
 
 pub struct ClassDef {
     pub id: ClassId, pub ty: TypeId, pub dex: DexId, pub def_idx: ClassDefIdx,
-    pub access: AccessFlags, pub superclass: Option<TypeId>, pub interfaces: Box<[TypeId]>,
+    pub access: AccessFlags, pub superclass: Option<TypeId>,
+    pub interfaces: Arc<[TypeId]>,   // file order; classes of one entry sharing an interfaces_off share the list
     pub source_file: Option<StringId>,
     pub fields: Box<[FieldDef]>,     // { id: FieldId, access, is_static, index_in_class_data }
-    pub methods: Box<[MethodDef]>,   // { id: MethodId, access, is_direct, code: Option<Offset> }
+    pub methods: Box<[MethodDef]>,   // { id: MethodId, idx: MethodIdx, access, is_direct, index_in_class_data, code: Option<Offset> }
     pub duplicates: Box<[DexId]>,    // other entries defining the same class; the first entry in classesN order wins
 }
 ```
 
 A method's code is read through `program.dex(def.dex).code(off)` on demand.
-The model stores no decoded code.
+The model stores no decoded code. `MethodDef` carries the method's identity in
+the entry that holds the definition: `idx` is its index in that entry's
+`method_ids`, and `index_in_class_data` its position in the class data's
+method lists (direct methods first), which is also its position in
+`ClassDef::methods` because every listing is kept, a repeated one included.
+`MethodDef::encoded()` gives the `dexrs_format::EncodedMethod` the definition
+was read from, for the format layer's per-method readers (debug info, local
+variables), so nothing walks the class data again. `FieldDef` has the same
+`index_in_class_data`, which static values and hidden-API flags follow.
+
+`Program::new()` interns `java.lang.Object` (`object_type()`, the root of every
+hierarchy and the fallback of `join`) and `java.lang.Throwable`
+(`throwable_type()`, the exception type of a catch-all handler) before any
+entry is added.
 
 ## 4. Hierarchy
 
 Built in `finish()`: for every defined class, its superclass and interfaces;
 reverse edges `subclasses(TypeId) -> &[ClassId]` and `implementers(TypeId) ->
-&[ClassId]`; `superclass_chain(ty)`; `is_subtype(sub, sup)`;
-`join(a, b) -> TypeId` (least upper bound) for type inference. Types that are
+&[ClassId]`; `superclass(ty) -> Option<TypeId>`; `superclass_chain(ty)`;
+`is_subtype(sub, sup)`; `lub(a, b) -> Lub { ty, widened }` (least upper
+bound for type inference; `join(a, b)` is its `ty`). Types that are
 not defined in any loaded artifact are external: their hierarchy is unknown,
 `is_subtype` answers `Unknown`, and `join` falls back to `java.lang.Object`
 unless a framework or library artifact (loaded with `Role::Framework` or

@@ -52,16 +52,34 @@ Acceptance:
 
 ## Phase 3: types, structure, Java output
 
-Crates: `dexrs-types`, `dexrs-structure`, `dexrs-ast`, `dexrs-decompile`,
-CLI `decompile` and `export`.
+Crates: `dexrs-classfile`, `dexrs-types`, `dexrs-ast`, `dexrs-structure`,
+`dexrs-idioms`, `dexrs-decompile`, and the Phase 3 extensions of
+`dexrs-model`, `dexrs-ir`, `dexrs-lift` and `dexrs-smali`
+(`docs/DECOMPILE.md` §4). Assets and tools: the class set of `android.jar` in
+`assets/framework/`, `tools/javacheck`, an R8 build of every Java fixture
+(`java-<set>.r8.dex`). CLI: `classset`, `decompile`, `export`. The contract
+is `docs/DECOMPILE.md`; `docs/TYPES.md` and `docs/STRUCTURE.md` hold for
+their crates.
 
-Acceptance:
-- Java fixture corpus: decompile, then recompile with `javac`; report the pass
-  rate per sample directory. Target for the phase: 80% of samples recompile.
-- No panics on (apk) both real APKs; every method ends in a tier and the tier
-  distribution is reported.
-- Full export of the 151 MB APK in under 60 s on 16 threads (Phase 5 brings
-  this to the budget in the architecture).
+Acceptance (`docs/DECOMPILE.md` §13). The recompilation, execution,
+declaration, reference-profile and determinism thresholds apply to each Java
+variant (d8 debug, d8 release, R8) separately:
+- Class files: the declarations reader agrees with `javap` on every class of
+  `android.jar` and `java.base`.
+- Types: on the d8 `--debug` builds of the Java and Kotlin fixtures
+  (`java-<set>.dex`, `kotlin-<set>.dex`), with local bindings withheld,
+  determined values agree 100% and inferred values at least 95%
+  (`docs/TYPES.md` §6).
+- Recompilation: at least 80% of the denominator recompiles at tier 1 or 2
+  under the §13.2 protocol, and at least 50% in every set.
+- Execution equivalence: no difference at all, with at least 75% of the
+  methods the domain can call executed on the recompiled side (§13.3).
+- Declarations: no difference on classes that compile (§13.4).
+- Reference profile: at least 95% of recompiled methods equal (§13.5).
+- Determinism: exports with 1 and 16 threads are byte-identical (§13.7).
+- Real applications (apk): no panic; at least 90% of methods with code at
+  tier 1 or 2; no method over 200 ms; the 151 MB application exports in under
+  60 s on 16 threads; the 9 MB application's javac results reported (§13.8).
 
 ## Phase 4: Kotlin
 

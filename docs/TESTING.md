@@ -19,11 +19,13 @@ reference output are committed so tests run without the toolchain.
 
 Fixture sets:
 
-- `java/`: one directory per language feature, mirroring the integration
-  sample directories of jadx (arith, arrays, conditions, enums, generics,
-  inner, invoke, java8, loops, switches, synchronize, trycatch, types, ...).
-  Compiled with `javac -g -parameters --release 17` then `d8 --debug`, and
-  again with `d8 --release` into `<name>.release.dex`.
+- `java/`: one directory per language feature (annotations, arith, arrays,
+  conditions, debuginfo, enums, generics, inner, interfaces, invoke,
+  invokedynamic, loops, statics, strings, switches, synchronize, trycatch,
+  types). Compiled with `javac -g -parameters --release 17 -encoding UTF-8
+  -Xlint:none` plus the set's `javac.flags`, then `d8 --debug`, again with
+  `d8 --release` into `<name>.release.dex`, and from Phase 3 with R8 into
+  `<name>.r8.dex` (`docs/DECOMPILE.md` §13.1).
 - `kotlin/`: idioms the Kotlin passes must recover (properties, data classes,
   lambdas, when, safe calls, string templates, coroutines, sealed classes,
   companions, extension functions, inline classes, default arguments,
@@ -72,7 +74,8 @@ full in `fixtures/README.md`:
   prints is safe for a terminal (`dexrs/tests/mutation.rs`,
   `dexrs/tests/hostile.rs`). The decoder mutates code items rather than files
   (`dexrs-insn/tests/fixture_mutation.rs`), because a file-level flip rarely
-  lands in an instruction stream.
+  lands in an instruction stream; the lifter does the same
+  (`dexrs-lift/tests/mutation.rs`).
 - Real applications: when `DEXRS_APKS=/path/a.apk:/path/b.apk` is set, the
   `apk` integration tests parse, decode, lift and (later) decompile every
   class, assert no error from the format layer, and print timings. CI on this
@@ -177,3 +180,61 @@ through `tools/refdump/regen-fixtures.sh [fixture ...]` when a `go` is on
 deterministic: rebuilding unchanged fixtures leaves every reference
 byte-identical, and `refdump_diff.rs` fails with the name of any fixture whose
 listing is missing.
+
+## Model and Kotlin metadata oracles
+
+Two more tools give Phase 2 its oracles, each with its output format written
+down exactly in its README and its references committed under `fixtures/ref`,
+one file per fixture file (for `external-multidex.apk` one covering both of its
+DEX files), gzipped with `gzip -n -9` for the `external-*` set like every other
+reference of that set. `dexrs_testkit::read_ref` reads them plain or gzipped,
+and `dexrs_testkit::find_ref(stem, suffix)` finds them.
+
+- `tools/refmodel` (Go, over the `dex-mcp` engine at `/opt/github/dex-mcp` and
+  `github.com/arsylk/dexfile` v0.2.1) writes `<name>.refmodel.txt`: one `class`
+  line per class definition with its superclass and interfaces, in load order,
+  then one `xref` line per method, field, string and type that instructions
+  reference, with the number of referencing instructions in the whole artifact,
+  in byte order (`LC_ALL=C sort`; `field` before `method`, `string` and
+  `type`). Subclass and implementer sets are the class lines read backwards.
+  `dexrs-model` prints the same listing from its program model and compares it
+  with these on the fixtures, and with the tool run at test time on the real
+  applications when a `go` is on `PATH`. The tool's own `go test` requires
+  every count to equal the number of instructions that the fixture's
+  `dexdump -d -f` reference prints with that symbol's index, and its class
+  lines to name the classes of the fixture's refdump listing in order.
+- `tools/kmdump` (one Java source file, built with `javac` against the
+  smali-dexlib2 3.0.10, guava, `kotlin-metadata-jvm` 2.4.21 and `kotlin-stdlib`
+  jars of the jadx distribution) writes `<name>.kotlin-metadata.json`: for
+  every class that carries a `kotlin.Metadata` annotation, the annotation's
+  elements as dexlib2 reads them and what `KotlinClassMetadata.readStrict` (or,
+  flagged, `readLenient`) decodes from them, as one JSON object keyed by class
+  descriptor: kind, metadata version, flags, type parameters, supertypes,
+  constructors, functions, properties and type aliases with their JVM
+  signatures, nested classes, companion, sealed subclasses, enum entries,
+  lambdas, and every type as a Kotlin type string. Fixtures without Kotlin
+  classes get `{}`; the 22 `kotlin-*` fixtures hold 210 classes, all read
+  strictly. `dexrs-kotlin` decodes the same annotations with its own protobuf
+  reader and compares its structures with these. `KmDump --self-test` checks
+  the escaping, the layout, the type strings, the flag lists, the selection of
+  archive entries, the walk over a container's logical files, the error
+  entries of metadata that cannot be written out or overflows the stack, and a
+  class written with `kotlin-metadata-jvm` and read back through an
+  annotation.
+
+`scripts/build-fixtures.sh` rewrites both files for the fixtures it builds,
+after the refdump listings. It runs `tools/refmodel/regen-fixtures.sh
+[fixture ...]` when the `go` on `PATH` can load the tool's packages offline,
+including the dex-mcp checkout that its `go.mod` names, and
+`tools/kmdump/regen-fixtures.sh [fixture ...]` when `JADX_LIB` holds one jar of
+each kind the tool needs or `KMDUMP_CP` names the classpath. Without the
+toolchain of a tool it keeps that tool's files, also through the wipe of a full
+rebuild, and warns that they may be stale. When one tool fails, the other still
+runs, and the script fails after both. Both scripts check their tool
+before writing anything (`go vet` and `go test`; `javac -Xlint:all -Werror` and
+`--self-test`), and `EXTERNAL_REF_GZIP=0` writes the external files plain. The
+script's verification pass requires both files for every fixture file, the
+class lines of each refmodel listing to name the classes of its refdump listing
+in order, and classes in the Kotlin metadata of every `kotlin-*` fixture. Both
+tools are deterministic: rebuilding unchanged fixtures leaves both sets of
+files byte-identical.

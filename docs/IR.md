@@ -35,9 +35,12 @@ pub struct Block {
     pub succs: Vec<Succ>,          // Succ { block: BlockId, edge: EdgeKind }, derived from term and catches
     pub catches: Vec<Catch>,       // Catch { ty: Option<TypeId>, handler: BlockId }, in handler priority order; None = catch-all
     pub start: CodeUnit,           // first code unit covered, for provenance and ordering
+    pub term_at: Option<CodeUnit>, // position of the terminator's own instruction; None when the block falls through
 }
 
 pub enum EdgeKind { Fallthrough, Jump, IfTrue, IfFalse, Switch(i32), SwitchDefault, Catch(Option<TypeId>) }
+// A Goto's edge is Jump when term_at is Some (a goto instruction) and Fallthrough when it is None.
+// InvokeKind is dexrs_model::InvokeKind, re-exported by dexrs-ir, not a second type.
 
 pub enum Terminator {
     Goto(BlockId),
@@ -145,6 +148,43 @@ contributes no edges.
 rebuild `catch` clause order; `Block.succs` lists catch successors after the
 terminator's successors.
 
+Decisions the lifter takes where the rules above are silent:
+
+- **Handler reachability.** A handler is lifted only when a reachable
+  instruction that can throw inside its try range can enter it. A try range
+  that covers only non-throwing reachable code contributes no edge, and its
+  handler is not lifted unless something else reaches it.
+- **Range boundaries.** A try-range boundary is where the covering range
+  changes between an instruction and the one it falls into. A `move-result*`
+  takes the coverage of the invoke or `filled-new-array` it follows, because
+  it cannot throw, so the pair is never split.
+- **Synthetic blocks.** When code unit 0 has predecessors, an empty entry
+  block `B0` falls through to it. When a handler's first instruction is also
+  reached normally, a handler block (phis, `Exception`, fallthrough) is put in
+  front of it; a `move-exception` reached normally is rejected, as ART rejects
+  it. Block ids follow code order, so the entry is always `B0`.
+- **Catch order.** Each type is caught once per block: the first handler for
+  a type wins, as at run time, and a shadowed duplicate is not lifted. The
+  catch-all comes last. `MethodMeta.tries` keeps every handler as the file
+  lists it.
+- **Hints.** `Exact` for parameters (prototype types), `this`, field reads,
+  invoke results, `new-instance`, `new-array`, `filled-new-array`,
+  `check-cast` and a caught exception of one type; `const-string`,
+  `const-class`, `const-method-handle` and `const-method-type` give
+  `Exact(java.lang.String / Class / invoke.MethodHandle / invoke.MethodType)`;
+  `Prim` for the conversions, `cmp*`, `array-length` and `instance-of`;
+  `Int32`, `Wide` or `Ref` for arithmetic and `aget*`; `Null` for a `const 0`
+  used directly where a reference is required. Phi hints are a monotone join
+  of their operands.
+- **Rejections.** Bytecode that ART's verifier rejects is a lift error naming
+  the instruction: overlapping or unsorted try ranges, flow into a payload or
+  off the end of the code, a `move-result*` not directly after its producer,
+  category mismatches in returns, invoke arguments and field accesses, and the
+  like. Nine hand-written methods of the smali fixtures are such bytecode:
+  they exist to exercise every opcode for the decoder and disassembler
+  oracles, which do not verify, and the lifter's tests list them as expected
+  rejections.
+
 ## 3. Construction
 
 `dexrs-lift` builds the IR in one forward pass with Braun, Buchwald, Hack,
@@ -182,8 +222,16 @@ lifting (instruction count bounds `insts` and `values`, block splits bound
    the only producer of its value.
 6. Widths agree: a value hinted `Wide` is used only where Dalvik expects a
    pair, and vice versa. Operands slices lie inside the pool.
-7. Every `at` is a code unit inside the method's code, and every block's
-   `start` is unique.
+7. Every `at` is a code unit inside the method's code, and among the blocks
+   that cover code (an instruction other than a phi or `Exception`, or a
+   terminator position) every `start` is unique. Synthetic entry and handler
+   blocks share the start of the block they lead to.
+
+`verify` checks the invariants that need no symbols. `verify_with(&ir,
+&symbols)` adds the width checks that need prototypes and field types:
+invoke arguments and results, returned values, parameters, and values
+hinted `Exact`. The first error wins and names the block, instruction,
+value and invariant.
 
 `verify` is run by the lifter's tests on every method of every fixture and
 of the real applications, and by the driver in debug builds.

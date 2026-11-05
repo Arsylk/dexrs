@@ -20,7 +20,7 @@ changing the code.
    every metadata structure: annotations, encoded values, debug info, call
    sites, method handles, hiddenapi flags, Kotlin `Metadata`.
 3. **Fast.** Zero-copy over memory-mapped input, no allocation per
-   instruction, class-level parallelism, lazy everything, content-addressed
+   instruction, unit-level parallelism, lazy everything, content-addressed
    cache. Budget on a 150 MB APK with 113k classes: load under 1.5 s, warm
    single-class decompile 1 to 5 ms, full export 10 to 20 s on 16 threads.
 4. **Clean.** Small crates with one responsibility each, acyclic dependency
@@ -36,12 +36,13 @@ All crates live under `crates/`. Arrows point at dependencies. A crate may only
 depend on crates below it in this list.
 
 ```
-dexrs              (bin)   CLI: info, dump, disasm, xrefs, decompile, export
-dexrs-decompile            per-class driver, pass pipeline, fallback tiers, cache
+dexrs              (bin)   CLI: info, dump, disasm, xrefs, classset, decompile, export
+dexrs-decompile            program plan, per-unit driver, class assembly, fallback tiers, cache
 dexrs-verify               re-lowering verifier: AST -> SSA, compare with lifted SSA
 dexrs-kotlin               kotlin.Metadata decoder + Kotlin recovery passes
-dexrs-ast                  language-neutral JVM AST, Java printer, Kotlin printer
+dexrs-idioms               javac, d8 and R8 idiom recovery: AST-to-AST passes
 dexrs-structure            region structuring, expression formation, SSA -> AST
+dexrs-ast                  language-neutral JVM AST, Java printer, Kotlin printer
 dexrs-types                type lattice, constraint generation and solving
 dexrs-lift                 bytecode -> CFG -> SSA (with exception edges)
 dexrs-ir                   SSA IR definitions, arenas, invariants checker
@@ -49,8 +50,9 @@ dexrs-model                program model across DEX files: interned symbols,
                            hierarchy, resolution, reverse-reference index
 dexrs-smali                disassembler to smali text (reassemblable by smali)
 dexrs-container            APK/ZIP reading, multidex enumeration, mmap, hashing
-dexrs-insn                 Dalvik instruction set: opcode table, formats, decoder
 dexrs-format               zero-copy DEX file reader: every table and item
+dexrs-insn                 Dalvik instruction set: opcode table, formats, decoder
+dexrs-classfile            JVM class-file declarations reader (framework knowledge)
 dexrs-testkit     (dev)    fixture discovery, env-gated real-APK tests, helpers
 ```
 
@@ -62,8 +64,24 @@ Hard rules:
 - `dexrs-format` depends only on `dexrs-insn`, for the one `CodeUnit` type
   that try ranges, handler addresses, debug-info addresses and decoded
   instructions share. Neither crate uses an external crate.
-- `dexrs-ir` depends only on `dexrs-model` types for symbols. It does not know
-  how bytecode is lifted or how text is printed.
+- `dexrs-ir` depends only on `dexrs-model` (symbols) and `dexrs-insn`
+  (`CodeUnit`). It does not know how bytecode is lifted or how text is
+  printed.
+- `dexrs-ast` depends on `dexrs-model` and the ids and `InvokeTarget` of
+  `dexrs-ir` only. Its source types (`JType`) are its own;
+  `dexrs-structure` converts `dexrs-types` results into them. It defines the
+  alias table, the name environment, `Tier` and `PrintOptions` that the plan
+  fills and the printer reads; the `Plan` itself is a `dexrs-idioms` type
+  that `dexrs-decompile` computes.
+- `dexrs-classfile` reads one class file from its bytes and depends on
+  nothing; ZIP-shaped inputs (JAR, `.jmod`, `ct.sym`) are opened by its
+  callers through `dexrs-container`.
+- `dexrs-types` never names a `dexrs-kotlin` type. Kotlin facts reach type
+  inference as `KotlinDecl` values in `dexrs-types` vocabulary, which
+  `dexrs-kotlin` builds from its metadata (Phase 4).
+- Dev-dependencies are exempt from the order: a crate's tests may use any
+  workspace crate (the differential tests of `dexrs-insn` open files through
+  `dexrs-format` and `dexrs-container`).
 - No crate reaches around the one below it. The decompiler never touches raw
   bytes; the lifter never touches text.
 - External dependencies are a short allowlist in the workspace `Cargo.toml`:
@@ -96,8 +114,8 @@ with different names, and so are its records (`ClassDef`, `FieldSym`,
 `MethodSym`, `ProtoSym`). The format crate's records of the id tables and of
 `class_def` therefore keep the spec's `Item` suffix: `StringIdItem`,
 `TypeIdItem`, `ProtoIdItem`, `FieldIdItem`, `MethodIdItem`, `ClassDefItem`,
-`CallSiteIdItem`, `MethodHandleItem`. Apart from each crate's `Error` and
-`Result`, no two public types in the workspace share a name.
+`CallSiteIdItem`, `MethodHandleItem`; `map_item` is `MapItem`. Apart from
+each crate's `Error` and `Result`, no two public types in the workspace share a name.
 
 ### Lifetimes and zero copy
 
@@ -124,7 +142,8 @@ internal invariants only.
 - Hot loops (table walks, instruction decoding, SSA construction) allocate
   nothing per element. Allocation happens per method or per class into arenas
   that are dropped when the class is done.
-- Parallelism lives in the driver only (rayon over classes). Library types are
+- Parallelism lives in the driver and in `Program::build_xrefs` only (rayon
+  over units, methods and classes). Library types are
   `Send + Sync` and free of interior mutability, apart from write-once caches
   (`std::sync::OnceLock`) of a value computed from immutable input, such as
   the SHA-256 of an artifact or of a DEX file's bytes.
@@ -225,7 +244,8 @@ local`, `.prologue`/`.epilogue`.
 
 One program across many DEX files. Interns every class, string, proto, field
 and method into global IDs; builds the class hierarchy; resolves references to
-`DefinedHere | DefinedInOtherDex | External(framework|library) | Unresolved`;
+`Defined | DefinedInSuper | External { Framework | Library | Unknown } |
+Unresolved` (`docs/MODEL.md` §5);
 builds the reverse-reference index by one parallel sweep over all code; offers
 subclass, implementer, override and call-target queries. This is the index the
 LSP/MCP layer serves and the decompiler consults for virtual dispatch.
@@ -234,16 +254,18 @@ LSP/MCP layer serves and the decompiler consults for virtual dispatch.
 
 One SSA IR for the whole pipeline. Per method:
 
-- `Block`s in an arena, with ordered `Insn`s, a terminator, successor edges
-  tagged `Fallthrough | Branch | SwitchCase(key) | Default | Exception(catch
-  type or any)`, and predecessor lists.
-- `Value`s in an arena, each defined once by an instruction or a phi, carrying
-  a `TypeSlot` and a `Provenance { code_unit, kind }`.
+- `Block`s in an arena, with ordered `Inst`s, a terminator, successor edges
+  tagged by `EdgeKind` (`Fallthrough | Jump | IfTrue | IfFalse | Switch(key) |
+  SwitchDefault | Catch(type or any)`), and predecessor lists.
+- `Value`s in an arena, each defined once by an instruction, a phi, a
+  parameter or a handler's `Exception`, carrying their `Def` and a
+  `TypeHint`; every `Inst` records its code unit (`at`).
 - Instructions are an enum of operations over `ValueId`s, not over registers.
   Register names disappear at lift time. Wide pairs are one value.
 - Exception edges are explicit: every throwing instruction splits its block or
   the block is split at try-range boundaries, so handler blocks have precise
-  predecessors and the caught-exception value is a block parameter.
+  predecessors and the caught-exception value is defined by the handler
+  block's `Exception` instruction.
 - SSA is built directly from bytecode with Braun et al.'s on-the-fly algorithm
   (no dominance frontiers needed), then pruned. Dominators via
   Cooper-Harvey-Kennedy. `ir::verify()` checks every invariant and runs in
@@ -256,23 +278,26 @@ The IR does not change shape between passes. Later passes add attributes
 ### 4.7 `dexrs-types`
 
 A lattice over JVM types extended with Kotlin nullability and generic
-arguments. Every value gets a type variable; definitions and uses emit
-constraints (`Eq`, `SubtypeOf`, `Width(32|64)`, `IntLike`, `OneOf`); declared
-sources (protos, field types, `Signature`, Kotlin `Metadata`, debug info) are
-fixed points. Solving is union-find with lattice meet/join and worklist
-propagation. An unsolved variable stays `Hole { candidates }`; codegen prints
-the safest representation and marks it.
+arguments. Every value, and every use of a constant, gets a type variable;
+instructions emit `Exact`, `OneOf`, `WidensTo`, `SubtypeOf`, `Join` and, for
+debug-info locals, `Declared` constraints, solved by a worklist with repair
+before conflict. Prototypes and field types are fixed points; a signature is
+ignored when its erasure disagrees with the descriptor, and a debug-info
+type loses to an `Exact`. An unsolved variable stays `Hole { candidates }`.
+The contract is `docs/TYPES.md`.
 
 ### 4.8 `dexrs-structure` and `dexrs-ast`
 
 Pattern-independent structuring on the dominator tree: try regions first, then
 loops from back edges with exit refinement, then acyclic regions by condition
 based refinement, with tail duplication where R8 merged shared tails. Phis at
-join points become `if`/`when` expressions when Kotlin is the target.
-Expression formation inlines single-use values under an explicit effect order.
-The AST is language-neutral; the printers own precedence, imports, shadowing,
-escaping and formatting. Every AST node keeps its provenance so navigation and
-source maps are free.
+join points become conditional expressions (`?:` in Java, `if`/`when` in
+Kotlin). Expression formation inlines single-use values in Java's evaluation
+order. The AST is language-neutral and typed; the printers own precedence,
+imports, local naming, escaping and formatting, and the field qualification
+javac needs belongs to legalise (`docs/DECOMPILE.md` §8). Every expression
+keeps its provenance so navigation and source maps are free. The contract is
+`docs/STRUCTURE.md`.
 
 ### 4.9 `dexrs-kotlin`
 
@@ -285,12 +310,20 @@ Compose boilerplate, R8 inversions (outlines, merged classes, enum unboxing).
 
 ### 4.10 `dexrs-verify` and `dexrs-decompile`
 
-The verifier lowers the emitted AST back to the IR and checks it is isomorphic
-(modulo names) to the lifted IR after the same canonicalisation. The driver
-runs the pipeline per class in parallel, applies fallback tiers per method
-(expression, statement, SSA listing, bytecode listing) when a pass or the
-verifier rejects, and keeps a content-addressed cache keyed by DEX entry hash,
-class and tool version.
+The verifier re-lowers a whole unit (field initialisers back into
+constructors and `<clinit>`, lambda and anonymous bodies back into their
+methods) and checks, for each original `MethodId`, that the re-lowered IR is
+isomorphic (modulo names) to the lifted IR after the same canonicalisation,
+grouping AST nodes by the method their provenance names. The driver computes
+the program plan once, runs the pipeline per unit (a top-level class and
+everything printed inside it) in parallel, and per method inside a unit,
+applies fallback tiers per method (expression, statement, IR listing,
+bytecode listing), and keeps a content-addressed cache keyed by the hashes of
+every input artifact and of the class set, the unit, the output target, the
+options and the tool version. `docs/DECOMPILE.md` is the contract for the pipeline,
+framework knowledge (`dexrs-classfile` and the class set of `android.jar`),
+the idiom passes of `dexrs-idioms`, class assembly, and the recompilation and
+execution oracles.
 
 ## 5. Phase plan
 
