@@ -33,4 +33,5 @@ line @0003 13
 line @0009 14
 line @000a 15
 line @000b 14
-local r2 @0000..@000e this Lfx/java/synchronize/Synchronize;
+local l0 r2 @0000..@000e this Lfx/java/synchronize/Synchronize;
+bind l0 this v0 @0000

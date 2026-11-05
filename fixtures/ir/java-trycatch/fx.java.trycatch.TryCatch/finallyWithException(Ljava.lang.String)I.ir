@@ -36,5 +36,7 @@ line @0013 72
 line @0014 73
 line @0015 75
 line @001b 73
-local r0 @0014..@001d "e" Ljava/lang/NumberFormatException;
-local r2 @0000..@001d "s" Ljava/lang/String;
+local l0 r0 @0014..@001d "e" Ljava/lang/NumberFormatException;
+local l1 r2 @0000..@001d "s" Ljava/lang/String;
+bind l0 "e" v6 @0014
+bind l1 "s" v0 @0000

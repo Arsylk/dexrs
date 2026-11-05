@@ -1918,3 +1918,274 @@ fn every_error_names_its_invariant_in_its_message() {
     assert_eq!(Invariant::NoMoves.number(), Some(5));
     assert_eq!(Invariant::Structure.number(), None);
 }
+
+// ---- 8: local bindings ----
+
+/// The base method with three debug locals: `a` (I) in r5 over 0..16, `w` (J) in r6
+/// over 2..16 and `u` (no type) in r0 over 0..4, and the bindings `a` = v1 at 0, `a` =
+/// v4 at 3 and `w` = v2 at 2.
+fn with_locals() -> Base {
+    use dexrs_ir::{LocalBinding, LocalRange, LocalRangeId, VarName};
+    let mut base = base();
+    let int = base.names.add_type("I");
+    let long = base.names.add_type("J");
+    let local = |reg, ty, start, end| LocalRange {
+        reg,
+        name: VarName::Anonymous,
+        ty,
+        signature: None,
+        start: CodeUnit(start),
+        end: CodeUnit(end),
+    };
+    base.ir.meta.locals = vec![
+        local(5, Some(int), 0, 16),
+        local(6, Some(long), 2, 16),
+        local(0, None, 0, 4),
+    ];
+    let bind = |l, value, at| LocalBinding {
+        local: LocalRangeId(l),
+        value: v(value),
+        at: CodeUnit(at),
+    };
+    base.ir.local_bindings = vec![bind(0, 1, 0), bind(0, 4, 3), bind(1, 2, 2)];
+    base.ir.locals_ended = 1;
+    base
+}
+
+#[test]
+fn bindings_name_typed_locals_and_live_values_inside_their_ranges() {
+    use dexrs_ir::{LocalBinding, LocalRangeId};
+    let base = with_locals();
+    verify(&base.ir).unwrap();
+    verify_with(&base.ir, &base.names).unwrap();
+
+    let mut ir = base.ir.clone();
+    ir.local_bindings[1].local = LocalRangeId(3);
+    let e = rejected(&ir);
+    assert!(
+        matches!(
+            e,
+            VerifyError::BindingUnknownLocal {
+                binding: 1,
+                locals: 3,
+                ..
+            }
+        ),
+        "{e}"
+    );
+    assert_eq!(e.invariant(), Invariant::Structure);
+
+    let mut ir = base.ir.clone();
+    ir.local_bindings[2].value = v(11);
+    let e = rejected(&ir);
+    assert!(
+        matches!(e, VerifyError::BindingUnknownValue { binding: 2, .. }),
+        "{e}"
+    );
+    assert_eq!(e.value(), Some(v(11)));
+
+    let mut ir = base.ir.clone();
+    ir.local_bindings.push(LocalBinding {
+        local: LocalRangeId(2),
+        value: v(3),
+        at: CodeUnit(1),
+    });
+    let e = rejected(&ir);
+    assert!(
+        matches!(e, VerifyError::BindingUntyped { binding: 3, .. }),
+        "{e}"
+    );
+    assert_eq!(e.invariant(), Invariant::Bindings);
+    assert_eq!(e.invariant().number(), Some(8));
+
+    let mut ir = base.ir.clone();
+    ir.local_bindings[2].at = CodeUnit(1);
+    let e = rejected(&ir);
+    assert!(
+        matches!(
+            e,
+            VerifyError::BindingOutsideRange {
+                binding: 2,
+                at: CodeUnit(1),
+                start: CodeUnit(2),
+                ..
+            }
+        ),
+        "{e}"
+    );
+    assert_eq!(
+        e.to_string(),
+        "invariant 8 (bindings): local binding 2 binds l1 at 0001, outside its range \
+         0002..0010"
+    );
+
+    let mut ir = base.ir.clone();
+    ir.local_bindings[1].at = CodeUnit(16);
+    assert!(matches!(
+        rejected(&ir),
+        VerifyError::BindingOutsideRange { binding: 1, .. }
+    ));
+
+    let mut ir = base.ir.clone();
+    ir.locals_ended = 4;
+    assert!(matches!(
+        rejected(&ir),
+        VerifyError::TooManyLocalsEnded {
+            count: 4,
+            locals: 3
+        }
+    ));
+}
+
+#[test]
+fn bindings_ascend_by_local_position_and_value() {
+    let base = with_locals();
+    let mut ir = base.ir.clone();
+    ir.local_bindings.swap(0, 1);
+    assert!(matches!(
+        rejected(&ir),
+        VerifyError::BindingsUnsorted { binding: 1 }
+    ));
+    let mut ir = base.ir.clone();
+    let repeat = ir.local_bindings[0];
+    ir.local_bindings.insert(1, repeat);
+    assert!(matches!(
+        rejected(&ir),
+        VerifyError::BindingsUnsorted { binding: 1 }
+    ));
+    // Two values at one position ascend by value.
+    let mut ir = base.ir.clone();
+    ir.local_bindings[1].at = CodeUnit(0);
+    verify(&ir).unwrap();
+    ir.local_bindings.swap(0, 1);
+    assert!(matches!(
+        rejected(&ir),
+        VerifyError::BindingsUnsorted { binding: 1 }
+    ));
+}
+
+#[test]
+fn a_bound_value_has_the_width_of_its_locals_type() {
+    let base = with_locals();
+    // v3, a const, in the long `w`.
+    let mut ir = base.ir.clone();
+    ir.local_bindings[2].value = v(3);
+    let e = rejected_with(&ir, &base.names);
+    assert!(
+        matches!(
+            e,
+            VerifyError::BindingWidthMismatch {
+                binding: 2,
+                expected: RegWidth::Pair,
+                found: RegWidth::Single,
+                ..
+            }
+        ),
+        "{e}"
+    );
+    assert_eq!(e.invariant(), Invariant::Bindings);
+    // v7, an add.long, in the int `a`.
+    let mut ir = base.ir.clone();
+    ir.local_bindings[1].value = v(7);
+    assert!(matches!(
+        rejected_with(&ir, &base.names),
+        VerifyError::BindingWidthMismatch {
+            expected: RegWidth::Single,
+            found: RegWidth::Pair,
+            ..
+        }
+    ));
+    // A local whose type has no width (`V`) binds nothing.
+    let mut base = with_locals();
+    let void = base.names.add_type("V");
+    base.ir.meta.locals[0].ty = Some(void);
+    assert!(matches!(
+        rejected_with(&base.ir, &base.names),
+        VerifyError::BindingUntyped { binding: 0, .. }
+    ));
+}
+
+#[test]
+fn the_builder_renumbers_sorts_and_drops_bindings() {
+    use dexrs_ir::{Error, LocalRange, LocalRangeId, VarName};
+    let mut names = NameTable::new();
+    let m = names.add_method("Lp/S;", "k", "I", &["I"]);
+    let int = names.add_type("I");
+    let meta = MethodMeta {
+        registers: 2,
+        ins: 1,
+        units: 8,
+        locals: vec![LocalRange {
+            reg: 0,
+            name: VarName::Anonymous,
+            ty: Some(int),
+            signature: None,
+            start: CodeUnit(0),
+            end: CodeUnit(8),
+        }],
+        ..MethodMeta::default()
+    };
+    let mut b = IrBuilder::new(m, meta.clone());
+    let entry = b.new_block(CodeUnit(0));
+    let next = b.new_block(CodeUnit(2));
+    let p = b.new_param(TypeHint::Exact(int));
+    // A phi that turns out trivial, and one that is removed as dead.
+    let trivial = b.new_value(TypeHint::Int32);
+    let phi = b.push_inst(
+        next,
+        Op::Phi {
+            dst: trivial,
+            args: Operands::EMPTY,
+        },
+        CodeUnit(2),
+    );
+    let dead = b.new_value(TypeHint::Int32);
+    let dead_phi = b.push_inst(
+        next,
+        Op::Phi {
+            dst: dead,
+            args: Operands::EMPTY,
+        },
+        CodeUnit(2),
+    );
+    b.set_term(entry, Terminator::Goto(next), Some(CodeUnit(0)));
+    b.set_term(next, Terminator::Return(Some(trivial)), Some(CodeUnit(2)));
+    b.set_phi_args(phi, &[p]);
+    b.set_phi_args(dead_phi, &[p]);
+    b.replace_phi(phi, p);
+    b.remove_inst(dead_phi);
+    b.bind_local(LocalRangeId(0), dead, CodeUnit(2));
+    b.bind_local(LocalRangeId(0), trivial, CodeUnit(2));
+    b.bind_local(LocalRangeId(0), p, CodeUnit(0));
+    b.bind_local(LocalRangeId(0), p, CodeUnit(0));
+    b.set_locals_ended(1);
+    assert_eq!(b.local_bindings().len(), 4);
+    let ir = b.finish().unwrap();
+    let got: Vec<_> = ir
+        .local_bindings
+        .iter()
+        .map(|b| (b.local.0, b.value.0, b.at.0))
+        .collect();
+    assert_eq!(
+        got,
+        [(0, 0, 0), (0, 0, 2)],
+        "the phi's binding names its replacement, the dead one is dropped, the repeat is \
+         merged"
+    );
+    assert_eq!(ir.locals_ended, 1);
+    assert_eq!(ir.bindings_of(LocalRangeId(0)).len(), 2);
+    assert!(ir.bindings_of(LocalRangeId(1)).is_empty());
+    verify_with(&ir, &names).unwrap();
+
+    let mut b = IrBuilder::new(m, meta);
+    b.new_block(CodeUnit(0));
+    let p = b.new_param(TypeHint::Exact(int));
+    b.bind_local(LocalRangeId(1), p, CodeUnit(0));
+    assert!(matches!(
+        b.finish(),
+        Err(Error::UnknownLocal {
+            call: "bind_local",
+            local: LocalRangeId(1)
+        })
+    ));
+}

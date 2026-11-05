@@ -1,0 +1,542 @@
+Processing 'fixtures/dex/java-debuginfo.r8.dex'...
+Opened 'fixtures/dex/java-debuginfo.r8.dex', DEX version '038'
+DEX file header:
+magic               : 'dex\n038\0'
+checksum            : fd3f7535
+signature           : ac6c...06ec
+file_size           : 4148
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 101
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 23
+type_ids_off        : 516 (0x000204)
+proto_ids_size      : 22
+proto_ids_off       : 608 (0x000260)
+field_ids_size      : 3
+field_ids_off       : 872 (0x000368)
+method_ids_size     : 37
+method_ids_off      : 896 (0x000380)
+class_defs_size     : 2
+class_defs_off      : 1192 (0x0004a8)
+data_size           : 2892
+data_off            : 1256 (0x0004e8)
+
+Class #0            -
+  Class descriptor  : 'Lfx/java/debuginfo/DebugInfo$0;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/Runnable;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/debuginfo/DebugInfo$0;)
+      name          : 'f$0'
+      type          : 'I'
+      access        : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lfx/java/debuginfo/DebugInfo$0;)
+      name          : '<init>'
+      type          : '(I)V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+0004e8:                                        |[0004e8] fx.java.debuginfo.DebugInfo$0.<init>:(I)V
+0004f8: 7010 1200 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0012
+0004fe: 5901 0000                              |0003: iput v1, v0, Lfx/java/debuginfo/DebugInfo$0;.f$0:I // field@0000
+000502: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/java/debuginfo/DebugInfo$0;)
+      name          : 'run'
+      type          : '()V'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 6 16-bit code units
+000504:                                        |[000504] fx.java.debuginfo.DebugInfo$0.run:()V
+000514: 5200 0000                              |0000: iget v0, v0, Lfx/java/debuginfo/DebugInfo$0;.f$0:I // field@0000
+000518: 7110 0200 0000                         |0002: invoke-static {v0}, Lfx/java/debuginfo/DebugInfo;.$r8$lambda$Bp_e0ObmmvKSiYfyiDU3OX-Ix-Y:(I)V // method@0002
+00051e: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 42 (SourceFile)
+
+Class #1            -
+  Class descriptor  : 'Lfx/java/debuginfo/DebugInfo;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/debuginfo/DebugInfo;)
+      name          : 'field'
+      type          : 'I'
+      access        : 0x0002 (PRIVATE)
+  Direct methods    -
+    #0              : (in Lfx/java/debuginfo/DebugInfo;)
+      name          : '$r8$lambda$Bp_e0ObmmvKSiYfyiDU3OX-Ix-Y'
+      type          : '(I)V'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000838:                                        |[000838] fx.java.debuginfo.DebugInfo.$r8$lambda$Bp_e0ObmmvKSiYfyiDU3OX-Ix-Y:(I)V
+000848: 7110 0a00 0000                         |0000: invoke-static {v0}, Lfx/java/debuginfo/DebugInfo;.lambda$lambda$0:(I)V // method@000a
+00084e: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/java/debuginfo/DebugInfo;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000850:                                        |[000850] fx.java.debuginfo.DebugInfo.<init>:()V
+000860: 7010 1200 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0012
+000866: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=8
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/debuginfo/DebugInfo;
+
+    #2              : (in Lfx/java/debuginfo/DebugInfo;)
+      name          : 'earlyEnd'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 9 16-bit code units
+000598:                                        |[000598] fx.java.debuginfo.DebugInfo.earlyEnd:(I)I
+0005a8: e000 0001                              |0000: shl-int/lit8 v0, v0, #int 1 // #01
+0005ac: d800 0001                              |0002: add-int/lit8 v0, v0, #int 1 // #01
+0005b0: da00 0003                              |0004: mul-int/lit8 v0, v0, #int 3 // #03
+0005b4: d800 00ff                              |0006: add-int/lit8 v0, v0, #int -1 // #ff
+0005b8: 0f00                                   |0008: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #3              : (in Lfx/java/debuginfo/DebugInfo;)
+      name          : 'empty'
+      type          : '()V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 0
+      ins           : 0
+      outs          : 0
+      insns size    : 1 16-bit code units
+000868:                                        |[000868] fx.java.debuginfo.DebugInfo.empty:()V
+000878: 0e00                                   |0000: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #4              : (in Lfx/java/debuginfo/DebugInfo;)
+      name          : 'genericLocal'
+      type          : '(Ljava/util/List;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 13 16-bit code units
+0005bc:                                        |[0005bc] fx.java.debuginfo.DebugInfo.genericLocal:(Ljava/util/List;)I
+0005cc: 2200 1100                              |0000: new-instance v0, Ljava/util/ArrayList; // type@0011
+0005d0: 7010 2100 0000                         |0002: invoke-direct {v0}, Ljava/util/ArrayList;.<init>:()V // method@0021
+0005d6: 6e20 2200 1000                         |0005: invoke-virtual {v0, v1}, Ljava/util/ArrayList;.add:(Ljava/lang/Object;)Z // method@0022
+0005dc: 6e10 2300 0000                         |0008: invoke-virtual {v0}, Ljava/util/ArrayList;.size:()I // method@0023
+0005e2: 0a01                                   |000b: move-result v1
+0005e4: 0f01                                   |000c: return v1
+      catches       : (none)
+      positions     :
+        0x0000 line=162
+        0x0005 line=163
+        0x0008 line=165
+      locals        :
+        0x0000 - 0x000d reg=1 (null) Ljava/util/List;
+
+    #5              : (in Lfx/java/debuginfo/DebugInfo;)
+      name          : 'lambda'
+      type          : '(I)Ljava/lang/Runnable;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 6 16-bit code units
+0006ec:                                        |[0006ec] fx.java.debuginfo.DebugInfo.lambda:(I)Ljava/lang/Runnable;
+0006fc: 2200 0800                              |0000: new-instance v0, Lfx/java/debuginfo/DebugInfo$0; // type@0008
+000700: 7020 0000 1000                         |0002: invoke-direct {v0, v1}, Lfx/java/debuginfo/DebugInfo$0;.<init>:(I)V // method@0000
+000706: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=174
+      locals        :
+        0x0000 - 0x0006 reg=1 (null) I
+
+    #6              : (in Lfx/java/debuginfo/DebugInfo;)
+      name          : 'lambda$lambda$0'
+      type          : '(I)V'
+      access        : 0x100a (PRIVATE STATIC SYNTHETIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 6 16-bit code units
+000898:                                        |[000898] fx.java.debuginfo.DebugInfo.lambda$lambda$0:(I)V
+0008a8: 6200 0200                              |0000: sget-object v0, Ljava/lang/System;.out:Ljava/io/PrintStream; // field@0002
+0008ac: 6e20 1100 1000                         |0002: invoke-virtual {v0, v1}, Ljava/io/PrintStream;.println:(I)V // method@0011
+0008b2: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=174
+      locals        :
+        0x0000 - 0x0006 reg=1 (null) I
+
+    #7              : (in Lfx/java/debuginfo/DebugInfo;)
+      name          : 'lateStart'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 5 16-bit code units
+0005e8:                                        |[0005e8] fx.java.debuginfo.DebugInfo.lateStart:(I)I
+0005f8: 3d00 0300                              |0000: if-lez v0, 0003 // +0003
+0005fc: 0f00                                   |0002: return v0
+0005fe: 7b00                                   |0003: neg-int v0, v0
+000600: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #8              : (in Lfx/java/debuginfo/DebugInfo;)
+      name          : 'lines'
+      type          : '(I[I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 5
+      ins           : 2
+      outs          : 0
+      insns size    : 30 16-bit code units
+000604:                                        |[000604] fx.java.debuginfo.DebugInfo.lines:(I[I)I
+000614: d800 0303                              |0000: add-int/lit8 v0, v3, #int 3 // #03
+000618: 1231                                   |0002: const/4 v1, #int 3 // #3
+00061a: 3610 0400                              |0003: if-gt v0, v1, 0007 // +0004
+00061e: d803 0306                              |0005: add-int/lit8 v3, v3, #int 6 // #06
+000622: 2140                                   |0007: array-length v0, v4
+000624: 1201                                   |0008: const/4 v1, #int 0 // #0
+000626: 3501 0800                              |0009: if-ge v1, v0, 0011 // +0008
+00062a: 4402 0401                              |000b: aget v2, v4, v1
+00062e: b023                                   |000d: add-int/2addr v3, v2
+000630: d801 0101                              |000e: add-int/lit8 v1, v1, #int 1 // #01
+000634: 28f9                                   |0010: goto 0009 // -0007
+000636: 1210                                   |0011: const/4 v0, #int 1 // #1
+000638: 3203 0500                              |0012: if-eq v3, v0, 0017 // +0005
+00063c: 1303 1400                              |0014: const/16 v3, #int 20 // #14
+000640: 2803                                   |0016: goto 0019 // +0003
+000642: 1303 0a00                              |0017: const/16 v3, #int 10 // #a
+000646: 2144                                   |0019: array-length v4, v4
+000648: b343                                   |001a: div-int/2addr v3, v4
+00064a: 0f03                                   |001b: return v3
+00064c: 12f3                                   |001c: const/4 v3, #int -1 // #ff
+00064e: 0f03                                   |001d: return v3
+      catches       : 1
+        0x0019 - 0x001b
+          Ljava/lang/ArithmeticException; -> 0x001c
+      positions     :
+        0x0007 line=92
+        0x0019 line=103
+      locals        :
+        0x0000 - 0x001e reg=3 (null) I
+        0x0000 - 0x001e reg=4 (null) [I
+
+    #9              : (in Lfx/java/debuginfo/DebugInfo;)
+      name          : 'loops'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 8
+      ins           : 1
+      outs          : 0
+      insns size    : 31 16-bit code units
+00065c:                                        |[00065c] fx.java.debuginfo.DebugInfo.loops:(I)I
+00066c: 1200                                   |0000: const/4 v0, #int 0 // #0
+00066e: 0101                                   |0001: move v1, v0
+000670: 0112                                   |0002: move v2, v1
+000672: 3571 0600                              |0003: if-ge v1, v7, 0009 // +0006
+000676: b012                                   |0005: add-int/2addr v2, v1
+000678: d801 0101                              |0006: add-int/lit8 v1, v1, #int 1 // #01
+00067c: 28fb                                   |0008: goto 0003 // -0005
+00067e: 8173                                   |0009: int-to-long v3, v7
+000680: 1605 0000                              |000a: const-wide/16 v5, #int 0 // #0
+000684: 3101 0305                              |000c: cmp-long v1, v3, v5
+000688: 3d01 0800                              |000e: if-lez v1, 0016 // +0008
+00068c: 8431                                   |0010: long-to-int v1, v3
+00068e: b012                                   |0011: add-int/2addr v2, v1
+000690: 1605 0100                              |0012: const-wide/16 v5, #int 1 // #1
+000694: bc53                                   |0014: sub-long/2addr v3, v5
+000696: 28f5                                   |0015: goto 000a // -000b
+000698: 3570 0800                              |0016: if-ge v0, v7, 001e // +0008
+00069c: e001 0001                              |0018: shl-int/lit8 v1, v0, #int 1 // #01
+0006a0: b012                                   |001a: add-int/2addr v2, v1
+0006a2: d800 0001                              |001b: add-int/lit8 v0, v0, #int 1 // #01
+0006a6: 28f9                                   |001d: goto 0016 // -0007
+0006a8: 0f02                                   |001e: return v2
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #10              : (in Lfx/java/debuginfo/DebugInfo;)
+      name          : 'manyLocals'
+      type          : '(I)J'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 15
+      ins           : 1
+      outs          : 3
+      insns size    : 84 16-bit code units
+000780:                                        |[000780] fx.java.debuginfo.DebugInfo.manyLocals:(I)J
+000790: d800 0e01                              |0000: add-int/lit8 v0, v14, #int 1 // #01
+000794: d801 0e03                              |0002: add-int/lit8 v1, v14, #int 3 // #03
+000798: d80e 0e06                              |0004: add-int/lit8 v14, v14, #int 6 // #06
+00079c: 81e2                                   |0006: int-to-long v2, v14
+00079e: 1604 0400                              |0007: const-wide/16 v4, #int 4 // #4
+0007a2: bb24                                   |0009: add-long/2addr v4, v2
+0007a4: 1606 0900                              |000a: const-wide/16 v6, #int 9 // #9
+0007a8: bb62                                   |000c: add-long/2addr v2, v6
+0007aa: 8526                                   |000d: long-to-float v6, v2
+0007ac: 1507 c040                              |000e: const/high16 v7, #int 1086324736 // #40c0
+0007b0: c676                                   |0010: add-float/2addr v6, v7
+0007b2: 8967                                   |0011: float-to-double v7, v6
+0007b4: 1909 1c40                              |0012: const-wide/high16 v9, #long 4619567317775286272 // #401c
+0007b8: cb97                                   |0014: add-double/2addr v7, v9
+0007ba: 2209 0f00                              |0015: new-instance v9, Ljava/lang/StringBuilder; // type@000f
+0007be: 1a0a 4300                              |0017: const-string v10, "h" // string@0043
+0007c2: 7020 1800 a900                         |0019: invoke-direct {v9, v10}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0018
+0007c8: 6e30 1a00 7908                         |001c: invoke-virtual {v9, v7, v8}, Ljava/lang/StringBuilder;.append:(D)Ljava/lang/StringBuilder; // method@001a
+0007ce: 6e10 2000 0900                         |001f: invoke-virtual {v9}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0020
+0007d4: 0c09                                   |0022: move-result-object v9
+0007d6: 220a 1100                              |0023: new-instance v10, Ljava/util/ArrayList; // type@0011
+0007da: 7010 2100 0a00                         |0025: invoke-direct {v10}, Ljava/util/ArrayList;.<init>:()V // method@0021
+0007e0: 6e20 2200 9a00                         |0028: invoke-virtual {v10, v9}, Ljava/util/ArrayList;.add:(Ljava/lang/Object;)Z // method@0022
+0007e6: 120b                                   |002b: const/4 v11, #int 0 // #0
+0007e8: 6e20 1400 b900                         |002c: invoke-virtual {v9, v11}, Ljava/lang/String;.charAt:(I)C // method@0014
+0007ee: 0a0b                                   |002f: move-result v11
+0007f0: 8fbc                                   |0030: int-to-short v12, v11
+0007f2: 8dcd                                   |0031: int-to-byte v13, v12
+0007f4: b010                                   |0032: add-int/2addr v0, v1
+0007f6: b0e0                                   |0033: add-int/2addr v0, v14
+0007f8: 8100                                   |0034: int-to-long v0, v0
+0007fa: bb40                                   |0035: add-long/2addr v0, v4
+0007fc: bb20                                   |0036: add-long/2addr v0, v2
+0007fe: 8862                                   |0037: float-to-long v2, v6
+000800: bb20                                   |0038: add-long/2addr v0, v2
+000802: 8b72                                   |0039: double-to-long v2, v7
+000804: bb20                                   |003a: add-long/2addr v0, v2
+000806: 6e10 1300 0900                         |003b: invoke-virtual {v9}, Ljava/lang/Object;.hashCode:()I // method@0013
+00080c: 0a0e                                   |003e: move-result v14
+00080e: 81e2                                   |003f: int-to-long v2, v14
+000810: bb20                                   |0040: add-long/2addr v0, v2
+000812: 1602 0300                              |0041: const-wide/16 v2, #int 3 // #3
+000816: bb20                                   |0043: add-long/2addr v0, v2
+000818: 6e10 2300 0a00                         |0044: invoke-virtual {v10}, Ljava/util/ArrayList;.size:()I // method@0023
+00081e: 0a0e                                   |0047: move-result v14
+000820: 81e2                                   |0048: int-to-long v2, v14
+000822: bb20                                   |0049: add-long/2addr v0, v2
+000824: 121e                                   |004a: const/4 v14, #int 1 // #1
+000826: 81e2                                   |004b: int-to-long v2, v14
+000828: bb20                                   |004c: add-long/2addr v0, v2
+00082a: 81b2                                   |004d: int-to-long v2, v11
+00082c: bb20                                   |004e: add-long/2addr v0, v2
+00082e: 81c2                                   |004f: int-to-long v2, v12
+000830: bb20                                   |0050: add-long/2addr v0, v2
+000832: 81d2                                   |0051: int-to-long v2, v13
+000834: bb20                                   |0052: add-long/2addr v0, v2
+000836: 1000                                   |0053: return-wide v0
+      catches       : (none)
+      positions     :
+        0x0015 line=69
+        0x0023 line=72
+        0x0028 line=73
+        0x002c line=76
+        0x003b line=79
+      locals        :
+        0x0000 - 0x0054 reg=14 (null) I
+
+    #11              : (in Lfx/java/debuginfo/DebugInfo;)
+      name          : 'params'
+      type          : '(BSCZIJFDLjava/lang/Object;[ILjava/util/List;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 14
+      ins           : 13
+      outs          : 3
+      insns size    : 52 16-bit code units
+000708:                                        |[000708] fx.java.debuginfo.DebugInfo.params:(BSCZIJFDLjava/lang/Object;[ILjava/util/List;)Ljava/lang/String;
+000718: 7110 1600 0b00                         |0000: invoke-static {v11}, Ljava/lang/String;.valueOf:(Ljava/lang/Object;)Ljava/lang/String; // method@0016
+00071e: 0c0b                                   |0003: move-result-object v11
+000720: 21cc                                   |0004: array-length v12, v12
+000722: 7210 2400 0d00                         |0005: invoke-interface {v13}, Ljava/util/List;.size:()I // method@0024
+000728: 0a0d                                   |0008: move-result v13
+00072a: 2200 0f00                              |0009: new-instance v0, Ljava/lang/StringBuilder; // type@000f
+00072e: 7010 1700 0000                         |000b: invoke-direct {v0}, Ljava/lang/StringBuilder;.<init>:()V // method@0017
+000734: 6e20 1c00 1000                         |000e: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@001c
+00073a: 6e20 1c00 2000                         |0011: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@001c
+000740: 6e20 1900 3000                         |0014: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@0019
+000746: 6e20 1f00 4000                         |0017: invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;.append:(Z)Ljava/lang/StringBuilder; // method@001f
+00074c: 6e20 1c00 5000                         |001a: invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@001c
+000752: 6e30 1d00 6007                         |001d: invoke-virtual {v0, v6, v7}, Ljava/lang/StringBuilder;.append:(J)Ljava/lang/StringBuilder; // method@001d
+000758: 6e20 1b00 8000                         |0020: invoke-virtual {v0, v8}, Ljava/lang/StringBuilder;.append:(F)Ljava/lang/StringBuilder; // method@001b
+00075e: 6e30 1a00 900a                         |0023: invoke-virtual {v0, v9, v10}, Ljava/lang/StringBuilder;.append:(D)Ljava/lang/StringBuilder; // method@001a
+000764: 6e20 1e00 b000                         |0026: invoke-virtual {v0, v11}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001e
+00076a: 6e20 1c00 c000                         |0029: invoke-virtual {v0, v12}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@001c
+000770: 6e20 1c00 d000                         |002c: invoke-virtual {v0, v13}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@001c
+000776: 6e10 2000 0000                         |002f: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0020
+00077c: 0c01                                   |0032: move-result-object v1
+00077e: 1101                                   |0033: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=15
+      locals        :
+        0x0000 - 0x0034 reg=1 (null) B
+        0x0000 - 0x0034 reg=2 (null) S
+        0x0000 - 0x0034 reg=3 (null) C
+        0x0000 - 0x0034 reg=4 (null) Z
+        0x0000 - 0x0034 reg=5 (null) I
+        0x0000 - 0x0034 reg=6 (null) J
+        0x0000 - 0x0034 reg=8 (null) F
+        0x0000 - 0x0034 reg=9 (null) D
+        0x0000 - 0x0034 reg=11 (null) Ljava/lang/Object;
+        0x0000 - 0x0034 reg=12 (null) [I
+        0x0000 - 0x0034 reg=13 (null) Ljava/util/List;
+
+    #12              : (in Lfx/java/debuginfo/DebugInfo;)
+      name          : 'reuse'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 23 16-bit code units
+0006ac:                                        |[0006ac] fx.java.debuginfo.DebugInfo.reuse:(I)I
+0006bc: d802 0201                              |0000: add-int/lit8 v2, v2, #int 1 // #01
+0006c0: 2200 0f00                              |0002: new-instance v0, Ljava/lang/StringBuilder; // type@000f
+0006c4: 1a01 5900                              |0004: const-string v1, "s" // string@0059
+0006c8: 7020 1800 1000                         |0006: invoke-direct {v0, v1}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0018
+0006ce: 6e20 1c00 2000                         |0009: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@001c
+0006d4: 6e10 2000 0000                         |000c: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0020
+0006da: 0c02                                   |000f: move-result-object v2
+0006dc: 6e10 1500 0200                         |0010: invoke-virtual {v2}, Ljava/lang/String;.length:()I // method@0015
+0006e2: 0a02                                   |0013: move-result v2
+0006e4: 8120                                   |0014: int-to-long v0, v2
+0006e6: 8402                                   |0015: long-to-int v2, v0
+0006e8: 0f02                                   |0016: return v2
+      catches       : (none)
+      positions     :
+        0x0002 line=50
+        0x0010 line=51
+      locals        :
+        0x0000 - 0x0017 reg=2 (null) I
+
+  Virtual methods   -
+    #0              : (in Lfx/java/debuginfo/DebugInfo;)
+      name          : 'compute'
+      type          : '(IJLjava/lang/String;)I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 7
+      ins           : 5
+      outs          : 2
+      insns size    : 52 16-bit code units
+000520:                                        |[000520] fx.java.debuginfo.DebugInfo.compute:(IJLjava/lang/String;)I
+000530: d803 0301                              |0000: add-int/lit8 v3, v3, #int 1 // #01
+000534: e002 0301                              |0002: shl-int/lit8 v2, v3, #int 1 // #01
+000538: b023                                   |0004: add-int/2addr v3, v2
+00053a: 2202 0f00                              |0005: new-instance v2, Ljava/lang/StringBuilder; // type@000f
+00053e: 7010 1700 0200                         |0007: invoke-direct {v2}, Ljava/lang/StringBuilder;.<init>:()V // method@0017
+000544: 6e20 1e00 6200                         |000a: invoke-virtual {v2, v6}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001e
+00054a: 6e20 1c00 3200                         |000d: invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@001c
+000550: 6e10 2000 0200                         |0010: invoke-virtual {v2}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0020
+000556: 0c02                                   |0013: move-result-object v2
+000558: 6e10 1500 0200                         |0014: invoke-virtual {v2}, Ljava/lang/String;.length:()I // method@0015
+00055e: 0a02                                   |0017: move-result v2
+000560: b032                                   |0018: add-int/2addr v2, v3
+000562: 1203                                   |0019: const/4 v3, #int 0 // #0
+000564: 3523 0800                              |001a: if-ge v3, v2, 0022 // +0008
+000568: 8130                                   |001c: int-to-long v0, v3
+00056a: bd00                                   |001d: mul-long/2addr v0, v0
+00056c: bb04                                   |001e: add-long/2addr v4, v0
+00056e: d803 0301                              |001f: add-int/lit8 v3, v3, #int 1 // #01
+000572: 28f9                                   |0021: goto 001a // -0007
+000574: 1602 0a00                              |0022: const-wide/16 v2, #int 10 // #a
+000578: 3102 0402                              |0024: cmp-long v2, v4, v2
+00057c: 3d02 0800                              |0026: if-lez v2, 002e // +0008
+000580: 8642                                   |0028: long-to-double v2, v4
+000582: 1904 0040                              |0029: const-wide/high16 v4, #long 4611686018427387904 // #4000
+000586: ce42                                   |002b: div-double/2addr v2, v4
+000588: 8a22                                   |002c: double-to-int v2, v2
+00058a: 0f02                                   |002d: return v2
+00058c: 8542                                   |002e: long-to-float v2, v4
+00058e: 1503 8040                              |002f: const/high16 v3, #int 1082130432 // #4080
+000592: c932                                   |0031: div-float/2addr v2, v3
+000594: 8722                                   |0032: float-to-int v2, v2
+000596: 0f02                                   |0033: return v2
+      catches       : (none)
+      positions     :
+        0x0005 line=26
+        0x0014 line=27
+      locals        :
+        0x0000 - 0x0034 reg=2 this Lfx/java/debuginfo/DebugInfo;
+        0x0000 - 0x0034 reg=3 (null) I
+        0x0000 - 0x0034 reg=4 (null) J
+        0x0000 - 0x0034 reg=6 (null) Ljava/lang/String;
+
+    #1              : (in Lfx/java/debuginfo/DebugInfo;)
+      name          : 'instance'
+      type          : '(I)V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 0
+      insns size    : 6 16-bit code units
+00087c:                                        |[00087c] fx.java.debuginfo.DebugInfo.instance:(I)V
+00088c: 5210 0100                              |0000: iget v0, v1, Lfx/java/debuginfo/DebugInfo;.field:I // field@0001
+000890: b002                                   |0002: add-int/2addr v2, v0
+000892: 5912 0100                              |0003: iput v2, v1, Lfx/java/debuginfo/DebugInfo;.field:I // field@0001
+000896: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=112
+        0x0003 line=113
+      locals        :
+        0x0000 - 0x0006 reg=1 this Lfx/java/debuginfo/DebugInfo;
+        0x0000 - 0x0006 reg=2 (null) I
+
+  source_file_idx   : 42 (SourceFile)
+

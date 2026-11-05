@@ -17,9 +17,9 @@ use std::path::Path;
 use dexrs_insn::CodeUnit;
 use dexrs_ir::{
     ArrayData, BinOp, BlockId, CallSiteId, CmpOp, Cond, ConstValue, ElemKind, InstId, InvokeKind,
-    InvokeTarget, IrBuilder, LineEntry, LocalRange, MethodHandleId, MethodIr, MethodMeta,
-    NameTable, NumKind, Op, Operands, SwitchCase, SwitchId, SwitchTable, Terminator, TryHandler,
-    TryRange, TypeHint, UnOp, ValueId, VarName, print, print_to, verify,
+    InvokeTarget, IrBuilder, LineEntry, LocalRange, LocalRangeId, MethodHandleId, MethodIr,
+    MethodMeta, NameTable, NumKind, Op, Operands, SwitchCase, SwitchId, SwitchTable, Terminator,
+    TryHandler, TryRange, TypeHint, UnOp, ValueId, VarName, print, print_to, verify,
 };
 use dexrs_model::{CallSiteIdx, DexId, MethodHandleIdx, Prim};
 
@@ -564,6 +564,11 @@ fn every_op(names: &mut NameTable) -> MethodIr {
     let preds = b.preds(blk[4]).len();
     assert_eq!(preds, 5, "B1 default, B2 iftrue, B3 twice, B6");
     b.set_phi_args(phi, &[minus5, minus5, x, x, x]);
+    // Recorded out of order; finish sorts them by local.
+    b.bind_local(LocalRangeId(1), minus5, cu(2));
+    b.bind_local(LocalRangeId(1), x, cu(0x20));
+    b.bind_local(LocalRangeId(0), this, cu(0));
+    b.set_locals_ended(1);
     b.finish().unwrap()
 }
 
@@ -586,9 +591,11 @@ fn every_operation_prints() {
         "  catch <any> -> B6",
         "data ad0 width=2 count=2: 0x0001 0xfffe",
         "try @0020..@0040: Ljava/lang/ArithmeticException; @0050, <any> @0054",
-        "local r5 @0002..@0040 \"count\" I sig \"TT;\"",
-        "local r4 @0000..@0060 this Lp/All;",
-        "local r6 @0004..@0006 <anonymous> -",
+        "local l1 r5 @0002..@0040 \"count\" I sig \"TT;\"",
+        "local l0 r4 @0000..@0060 this Lp/All;",
+        "local l2 r6 @0004..@0006 <anonymous> -",
+        "bind l0 this v0 @0000\nbind l1 \"count\" v4 @0002\nbind l1 \"count\" v1 @0020\n",
+        "\nlocals ended early: 1\n",
     ] {
         assert!(text.contains(needle), "missing {needle:?} in\n{text}");
     }
@@ -693,8 +700,14 @@ fn malformed_methods_print_without_panicking() {
     }
     ir.array_data[0].element_width = 0;
     ir.entry = BlockId(77);
+    ir.local_bindings.push(dexrs_ir::LocalBinding {
+        local: LocalRangeId(9),
+        value: ValueId(600),
+        at: cu(3),
+    });
     let text = print(&ir, &names);
     golden("malformed", &text);
+    assert!(text.contains("\nbind l9 ? v600 @0003\n"));
     assert!(text.contains("<missing i999>"));
     assert!(text.contains("<no value>"));
     assert!(text.contains("?: v"));

@@ -163,7 +163,7 @@ only on `dexrs-model` and the ids and `InvokeTarget` of `dexrs-ir`; `dexrs-struc
 JType   ::= Prim(p) | Class { ty: TypeId, args: [JTypeArg], outer: Option<JType> } | Array(JType)
           | TypeVar { owner, index, name } | Wildcard(..) | Null | Intersection([JType])
 Expr    { kind: ExprKind, ty: JType, prov: Provenance }        // Provenance { method: MethodId, at: CodeUnit } or synthesised
-ExprKind ::= Lit(Literal) | Local(LocalId) | This | Super | OuterThis(TypeId)
+ExprKind ::= Lit(Literal) | Local(LocalId) | This | Super | OuterThis(TypeId) | OuterSuper(TypeId)
           | Field { obj: Option<Expr>, field: FieldId } | ArrayIndex { arr, idx } | ArrayLength(arr)
           | Call { recv: Option<Expr>, target: InvokeTarget, kind: InvokeKind, type_args, args }
           | New { outer: Option<Expr>, ty: JType, args, body: Option<ClassId> }
@@ -191,7 +191,13 @@ classes placed as local classes). A `UnitAst` holds the classes of a unit
 with their declarations and members; classes, fields and methods carry
 `hidden: Option<HiddenReason>` (`docs/DECOMPILE.md` §10).
 
-`dexrs_ast::verify(&Body, MethodKind)` is structural: every local is
+Nesting is bounded: `dexrs_ast::MAX_DEPTH` (200) for statements and
+expressions within one body, `MAX_TYPE_DEPTH` (64) for types, and 64 for
+nested classes; a body past a bound fails `verify`, and the printer marks
+what it cut. `OuterSuper(T)` is `T.super`, the receiver of a call to an
+enclosing class's superclass method.
+
+\1 every local is
 declared before use and in scope, labels resolve, a `CtorCall` appears only
 as the first statement of a constructor body and every tier 1 and 2
 constructor has one (possibly implicit), and no raw node is present. Type

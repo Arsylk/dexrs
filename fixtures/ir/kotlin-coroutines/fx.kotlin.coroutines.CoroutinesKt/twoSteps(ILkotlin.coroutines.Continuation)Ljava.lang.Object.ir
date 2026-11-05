@@ -107,16 +107,37 @@ line @0070 25
 line @007f 22
 line @0080 25
 line @0087 26
-local r0 @0019..@0024 "$continuation" Lkotlin/coroutines/Continuation;
-local r1 @001b..@0024 "$result" Ljava/lang/Object;
-local r2 @002e..@0037 "b" I
-local r3 @0030..@0037 "a" I
-local r3 @0039..@0040 "a" I
-local r4 @0070..@0081 "b" I
-local r0 @002c..@009c "$continuation" Lkotlin/coroutines/Continuation;
-local r1 @002c..@009c "$result" Ljava/lang/Object;
-local r2 @0081..@009c "b" I
-local r3 @005c..@009c "a" I
-local r4 @0087..@009c "c" I
-local r6 @0000..@009c "x" I
-local r7 @0000..@009c "$completion" Lkotlin/coroutines/Continuation;
+local l0 r0 @0019..@0024 "$continuation" Lkotlin/coroutines/Continuation;
+local l1 r1 @001b..@0024 "$result" Ljava/lang/Object;
+local l2 r2 @002e..@0037 "b" I
+local l3 r3 @0030..@0037 "a" I
+local l4 r3 @0039..@0040 "a" I
+local l5 r4 @0070..@0081 "b" I
+local l6 r0 @002c..@009c "$continuation" Lkotlin/coroutines/Continuation;
+local l7 r1 @002c..@009c "$result" Ljava/lang/Object;
+local l8 r2 @0081..@009c "b" I
+local l9 r3 @005c..@009c "a" I
+local l10 r4 @0087..@009c "c" I
+local l11 r6 @0000..@009c "x" I
+local l12 r7 @0000..@009c "$completion" Lkotlin/coroutines/Continuation;
+bind l0 "$continuation" v10 @0019
+bind l1 "$result" v11 @001b
+bind l2 "b" v16 @002e
+bind l3 "a" v17 @0030
+bind l4 "a" v19 @0039
+bind l5 "b" v32 @0070
+bind l6 "$continuation" v10 @002c
+bind l7 "$result" v11 @002c
+bind l8 "b" v43 @0081
+bind l9 "a" v26 @005c
+bind l9 "a" v34 @006a
+bind l9 "a" v41 @0081
+bind l10 "c" v39 @0087
+bind l11 "x" v0 @0000
+bind l11 "x" v18 @0032
+bind l11 "x" v20 @003b
+bind l11 "x" v21 @0042
+bind l11 "x" v27 @0056
+bind l11 "x" v33 @006a
+bind l11 "x" v40 @0081
+bind l12 "$completion" v1 @0000

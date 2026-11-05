@@ -1,5 +1,145 @@
-//! Language-neutral typed JVM AST, its structural verifier, and the Java printer with source maps
+//! Language-neutral typed JVM AST, its structural verifier, and the Java printer with
+//! source maps.
 //!
 //! The contract is `docs/STRUCTURE.md` §3 and `docs/DECOMPILE.md` §6 and §7.
+//!
+//! - The AST: source types [`JType`]; expressions [`Expr`] (`kind`, `ty`, `prov`) with
+//!   operators [`JUnOp`] and [`JBinOp`], typed [`Literal`]s and the raw nodes Java cannot
+//!   express; statements [`Stmt`]; method bodies [`Body`] with their local tables
+//!   ([`LocalDecl`], indexed by [`LocalId`]); and the class level, [`UnitAst`] with
+//!   [`ClassAst`], [`FieldAst`] and [`MethodAst`], each carrying
+//!   `hidden: Option<`[`HiddenReason`]`>`.
+//! - [`verify()`] is the structural check of a body; [`BodyError`] says what failed and
+//!   where.
+//! - [`print_java`] prints a unit as one Java compilation unit with its [`SourceMap`],
+//!   taking names from the [`AliasTable`], deciding imports through the [`NameEnv`], under
+//!   [`PrintOptions`].
+//!
+//! # Printing rules
+//!
+//! The printer follows `docs/DECOMPILE.md` §7. Decisions it makes where the contract is
+//! silent:
+//!
+//! - **Members.** A static field or method of the class being printed is written by its
+//!   simple name (`f`, `m()`), any other as `Cls.f`, `Cls.m()`; inside a field initialiser,
+//!   an enum constant's arguments and `static { .. }`, static fields are read qualified
+//!   (JLS §8.3.3), the target of a compound assignment, increment or decrement included,
+//!   and only the target of a plain `=` that is a static field of the class keeps its
+//!   simple name (JLS §16, blank finals). Instance fields are always `this.f` or `expr.f`.
+//!   An instance call on `this` to a method of the class being printed is written `m()`,
+//!   except a method named `yield`, which keeps `this.` or `Cls.` (JLS §15.12). A simple
+//!   name never collides with a local in scope: locals avoid the field names written that
+//!   way. An `invoke-super` prints `super.m()`, `Iface.super.m()` for a method of a direct
+//!   superinterface, or `Outer.super.m()` ([`ExprKind::OuterSuper`]).
+//! - **Locals.** Names come from the hint when it is a Java identifier, else from the type
+//!   (`i`, `j`, `z`, `b`, `s`, `c`, `f`, `d` for primitives, `str`, `obj`, `cls`, `sb`,
+//!   `arr`, or the class's simple name with a lower-case first letter), then get a numeric
+//!   suffix (`str2`) until no local in an enclosing or enclosed scope has the name, the
+//!   name is no reserved or restricted word, and it is neither the simple name of a type
+//!   nor a root package the unit prints. Sibling scopes may reuse a name. A captured local
+//!   of a local or anonymous class prints with the enclosing method's name for it.
+//! - **Imports.** A top-level type of another package prints by its simple name, with an
+//!   import, when no class of the unit declares or inherits a member type of that name, no
+//!   type of the unit's package has it, no type parameter of the unit has it, and it is the
+//!   first by package of the referenced types with that name (a `java.lang` type wins and
+//!   needs no import). A type of the unit's package or `java.lang` needs no import under
+//!   the same conditions. Everything else prints fully qualified. A member type of a class
+//!   lexically enclosing the code prints by its simple name when nothing between hides it
+//!   (a member type of a class between, a type parameter, or a local class of the unit with
+//!   that name); other member types print `Outer.Inner`. A class's own member types are not
+//!   in scope in its header (type parameters, `extends`, `implements`, `permits`, record
+//!   components), so they print `Self.Inner` there.
+//! - **Obscuring.** In an expression context (`X.m()`, `X.f`, `X::m`, an enum constant in
+//!   an annotation) a field in scope with the type's simple name wins over the type (JLS
+//!   §6.4.2), and in `Outer.X` a field `X` of `Outer` does. A top-level type then prints
+//!   fully qualified and a member type `Outer.X`; the qualifier of a static member whose
+//!   class no such name reaches (`Outer` declares a field `X`, or a local class is obscured)
+//!   prints as a cast, `((X) null).m()`, which names the class in a type context and is
+//!   evaluated and discarded. A method reference or annotation value has no such form and
+//!   prints a marker javac rejects (`dexrs$obscured`); the plan must rename.
+//! - **Statements.** No statement follows one that cannot complete normally (JLS §14.22,
+//!   with constant conditions evaluated as JLS §15.29 does for literals, operators and
+//!   `final` locals with constant initialisers); such statements are not printed. An
+//!   expression statement that Java does not accept as one prints as the declaration of a
+//!   fresh variable named `unused` (with a suffix). A `for` initialiser that is not one
+//!   declaration or a list of expression statements, or whose variables are used after
+//!   the loop, prints before the `for`.
+//! - **Markers.** A method below tier 1 prints `/* dex-rs: tier N (name) */` before its
+//!   declaration; renamed declarations print `/* renamed from: <original> */`; synthetic
+//!   and bridge members and classes print `/* synthetic */` and `/* bridge */`.
+//! - **Nesting.** Statements and expressions nest at most [`MAX_DEPTH`] levels within one
+//!   body (a method body, a field initialiser, an enum constant's arguments; the body of a
+//!   local or anonymous class starts its own count), and a type at most [`MAX_TYPE_DEPTH`]
+//!   levels. Deeper code fails [`verify()`]. The printer also bounds its stack across
+//!   bodies: classes nest at most 64 deep, and the statement and expression levels of all
+//!   enclosing bodies, two per enclosing class, add up to at most 300. Past any of these
+//!   limits it prints a marker javac rejects (a comment and a name javac cannot resolve,
+//!   `dexrs$tooDeep` or `dexrs$TooDeep`, never a silent omission) and lists the member in
+//!   [`JavaOutput::too_deep`]; a body that passed [`verify()`] reaches one only through the
+//!   cross-body limits. Indentation stops growing at 64 levels.
+//!
+//! # Source map
+//!
+//! See [`source_map`] for the spans recorded and the `.java.map` format.
 
 #![forbid(unsafe_code)]
+// Tests assert on inputs they built themselves, so unwrap, indexing and panic are the intended
+// failure mode there. The lints stay on for the library build, which --all-targets also runs.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::panic
+    )
+)]
+
+mod alias;
+mod env;
+mod error;
+mod expr;
+mod literal;
+mod print;
+pub mod source_map;
+mod stmt;
+mod ty;
+mod unit;
+mod verify;
+
+pub use alias::{
+    AliasTable, ClassAlias, ClassName, ClassNesting, MemberAlias, RESERVED_WORDS,
+    RESTRICTED_IDENTIFIERS, is_java_identifier, is_reserved_word,
+};
+pub use env::NameEnv;
+pub use error::{Error, Result};
+pub use expr::{Expr, ExprKind, JBinOp, JRefQualifier, JUnOp, LambdaBody, LocalId, Provenance};
+pub use literal::{JString, Literal, escape_comment, is_printable};
+pub use print::{JavaOutput, PrintContext, PrintOptions, can_complete_normally, print_java};
+pub use source_map::{SourceMap, SourceSpan, SpanId};
+pub use stmt::{
+    Body, Case, CaseLabel, CatchClause, CtorKind, LabelId, LocalDecl, LocalRole, Stmt, TryResource,
+};
+pub use ty::{JType, JTypeArg, JTypeVarOwner};
+pub use unit::{
+    ClassAst, FieldAst, HiddenReason, HideKind, JAnnotation, JAnnotationElement, JClassKind,
+    JElementValue, JEnumConstant, JParam, JRecordComponent, JTypeParam, MemberAst, MemberKey,
+    MethodAst, MethodKind, Tier, UnitAst,
+};
+pub use verify::{BodyError, BodyErrorKind, verify};
+
+/// The deepest nesting of statements and expressions within one body that [`verify()`]
+/// accepts and the printer prints. Deeper code would exhaust the stack of the printer, of
+/// `javac`, or of whatever walks it recursively; the structurer keeps expressions shallower
+/// by storing intermediate values in locals.
+///
+/// The value is sized so that [`verify()`] and [`print_java`] handle a body of this depth,
+/// of any statement kind, on a 2 MiB thread (the stack of test threads and of rayon
+/// workers) in a debug build, with room to spare.
+pub const MAX_DEPTH: usize = 200;
+
+/// The deepest nesting of a type that [`verify()`] accepts in a body and the printer
+/// prints: a type is one level, each type argument, wildcard bound, enclosing type or
+/// intersection component inside it one more, and an array with all its dimensions one
+/// level above its element type ([`JType::fits_depth`]).
+pub const MAX_TYPE_DEPTH: usize = 64;

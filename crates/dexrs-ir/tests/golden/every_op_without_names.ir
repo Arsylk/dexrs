@@ -59,6 +59,10 @@ data ad0 width=2 count=2: 0x0001 0xfffe
 try @0020..@0040: <type#7> @0050, <any> @0054
 line @0000 10
 line @0020 11
-local r4 @0000..@0060 this <type#0>
-local r5 @0002..@0040 <string#25> <type#2> sig <string#26>
-local r6 @0004..@0006 <anonymous> -
+local l0 r4 @0000..@0060 this <type#0>
+local l1 r5 @0002..@0040 <string#25> <type#2> sig <string#26>
+local l2 r6 @0004..@0006 <anonymous> -
+bind l0 this v0 @0000
+bind l1 <string#25> v4 @0002
+bind l1 <string#25> v1 @0020
+locals ended early: 1

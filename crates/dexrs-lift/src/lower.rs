@@ -5,26 +5,30 @@ use dexrs_format::{CallSiteIdx, Dex, FieldIdx, MethodHandleIdx, MethodIdx, Proto
 use dexrs_format::{StringIdx, TypeIdx};
 use dexrs_insn::{CodeUnit, FillArrayData, Insn, Opcode, RefKind};
 use dexrs_ir::{
-    ArrayData, BinOp, BlockId, CallSiteId, CmpOp, Cond, ConstValue, EdgeKind, ElemKind, InvokeKind,
-    InvokeTarget, IrBuilder, MethodHandleId, MethodIr, MethodMeta, NumKind, Op, SwitchCase,
-    SwitchTable, Terminator, TypeHint, UnOp, ValueId,
+    ArrayData, BinOp, BlockId, CallSiteId, CmpOp, Cond, ConstValue, EdgeKind, ElemKind, Fuel,
+    InvokeKind, InvokeTarget, IrBuilder, MethodHandleId, MethodIr, MethodMeta, NumKind, Op,
+    SwitchCase, SwitchTable, Terminator, TypeHint, UnOp, ValueId,
 };
 use dexrs_model::TypeKind;
 use dexrs_model::{
-    DexId, DexMap, FieldId, MethodId, Prim, ProtoId, ProtoSym, StringId, Symbols, TypeId,
+    DexId, DexMap, FieldId, MethodId, Prim, Program, ProtoId, ProtoSym, StringId, Symbols, TypeId,
 };
 
+use crate::bind::{Writes, bind_locals};
 use crate::cfg::{Cfg, ends_block, is_move_result};
 use crate::error::{Error, Result};
 use crate::ssa::Ssa;
 
 /// The steps of SSA construction one method may take: phi creation, state walking and
 /// the operand scans of trivial-phi removal. Real methods take a few per instruction;
-/// the bound keeps hostile ones from running for minutes.
+/// the bound keeps hostile ones from running for minutes. The walks that find the
+/// values at local range starts have a bound of the same size of their own.
 pub(crate) const SSA_BUDGET: u64 = 1 << 25;
 
 /// What the lowering looks symbols up in.
 pub(crate) struct Ctx<'p, 'a> {
+    /// The program, for the class hierarchy the local bindings consult.
+    pub program: &'p Program<'a>,
     pub symbols: &'p Symbols,
     pub map: &'p DexMap,
     pub dex: &'p Dex<'a>,
@@ -41,7 +45,8 @@ pub(crate) struct Ctx<'p, 'a> {
     pub method_type: Option<TypeId>,
     /// `java.lang.Throwable`, the type of a catch-all's exception.
     pub throwable: TypeId,
-    /// The steps of SSA construction the method may take.
+    /// The steps of SSA construction the method may take, and separately the steps of
+    /// the walks of local binding.
     pub ssa_budget: u64,
 }
 
@@ -81,7 +86,7 @@ fn component(symbols: &Symbols, t: TypeId) -> Option<(Category, u16)> {
     })
 }
 
-/// Lifts the blocks of `cfg` into a method.
+/// Lifts the blocks of `cfg` into a method, charging the work to `fuel`.
 pub(crate) fn lower(
     ctx: &Ctx<'_, '_>,
     cfg: &Cfg,
@@ -89,10 +94,12 @@ pub(crate) fn lower(
     meta: MethodMeta,
     this: Option<TypeId>,
     params: &[TypeId],
+    fuel: &mut Fuel,
 ) -> Result<MethodIr> {
     let registers = meta.registers;
     let ins = meta.ins;
     let units = meta.units;
+    let writes = Writes::new(!meta.locals.is_empty());
     let mut b = IrBuilder::new(method, meta);
     let n_insns = cfg.insns.len();
     b.reserve(
@@ -108,7 +115,7 @@ pub(crate) fn lower(
             b.add_catch(BlockId(i as u32), ty, BlockId(handler));
         }
     }
-    let mut ssa = Ssa::new(cfg, registers, ctx.ssa_budget);
+    let mut ssa = Ssa::new(cfg, registers, ctx.ssa_budget, fuel);
     let mut reg = registers.saturating_sub(ins);
     if let Some(t) = this {
         let v = b.new_param(TypeHint::Exact(t));
@@ -130,6 +137,8 @@ pub(crate) fn lower(
         vals: Vec::new(),
         zero: Vec::new(),
         data_budget: (units as usize).saturating_mul(4),
+        writes,
+        end: 0,
     };
     for &blk in &cfg.rpo {
         l.block(blk)?;
@@ -138,6 +147,20 @@ pub(crate) fn lower(
         return Err(bug("a block was never sealed"));
     }
     l.ssa.finish(&mut l.b, cfg.blocks.len(), ctx.symbols)?;
+    // The bindings read what construction left; the fuel goes along and comes back.
+    let writes = std::mem::take(&mut l.writes);
+    let mut left = *l.ssa.fuel();
+    let bound = bind_locals(
+        ctx.program,
+        cfg,
+        &mut l.b,
+        &l.ssa,
+        writes,
+        &mut left,
+        ctx.ssa_budget,
+    );
+    *l.ssa.fuel() = left;
+    bound?;
     // Phi operands follow the Cfg's predecessor order, and the builder derives its own
     // from the same edges by the same rule; `verify` cannot see a disagreement, which
     // would permute phi operands. Debug and test builds check it; release builds trust it.
@@ -170,26 +193,37 @@ const fn bug(what: &'static str) -> Error {
     Error::Internal { what }
 }
 
-struct Lower<'c, 'p, 'a> {
+struct Lower<'c, 'p, 'a, 'f> {
     ctx: &'c Ctx<'p, 'a>,
     cfg: &'c Cfg,
     b: IrBuilder,
-    ssa: Ssa,
+    ssa: Ssa<'f>,
     regs: Vec<u16>,
     vals: Vec<ValueId>,
     /// Per value: whether it is a `const` of 0, which a reference use makes `null`.
     zero: Vec<bool>,
     /// The payload bytes still allowed to be copied into the method.
     data_budget: usize,
+    /// The instructions' writes to registers, for the local bindings.
+    writes: Writes,
+    /// The code unit after the instruction being lowered.
+    end: u32,
 }
 
-impl Lower<'_, '_, '_> {
+/// The code unit after `insn`.
+fn end_of(insn: &Insn) -> u32 {
+    insn.next().map_or(insn.at().0, |n| n.0)
+}
+
+impl Lower<'_, '_, '_, '_> {
     fn block(&mut self, blk: u32) -> Result<()> {
         let cfg = self.cfg;
         let block = cfg.block(blk).ok_or(bug("unknown block"))?;
         let id = BlockId(blk);
         self.ssa.begin_block(blk);
         let insns = cfg.insns_of(blk);
+        // One unit per instruction lowered; reads and phis are charged as they happen.
+        self.ssa.charge(insns.len() as u64 + 1)?;
         let mut k = 0usize;
         if block.is_handler {
             let hint = self.exception_hint(blk);
@@ -198,7 +232,8 @@ impl Lower<'_, '_, '_> {
                 .push_inst(id, Op::Exception { dst: exc }, CodeUnit(block.start));
             if let Some(first) = insns.first() {
                 if first.opcode() == Opcode::MoveException {
-                    self.ssa.write(first.va(), exc, false, first.at())?;
+                    self.end = end_of(first);
+                    self.write(first.va(), exc, false, first.at())?;
                     k = 1;
                 }
             }
@@ -208,6 +243,7 @@ impl Lower<'_, '_, '_> {
                 self.terminator(blk, insn)?;
                 break;
             }
+            self.end = end_of(insn);
             k += self.insn(id, insn, insns.get(k + 1))?;
         }
         if block.falls_through {
@@ -260,8 +296,12 @@ impl Lower<'_, '_, '_> {
         }
     }
 
+    /// Writes `v` to `reg` (the pair from `reg` when `wide`) for the instruction at `at`,
+    /// which ends at [`Self::end`].
     fn write(&mut self, reg: u16, v: ValueId, wide: bool, at: CodeUnit) -> Result<()> {
-        self.ssa.write(reg, v, wide, at)
+        self.ssa.write(reg, v, wide, at)?;
+        self.writes.push(reg, wide, v, self.end);
+        Ok(())
     }
 
     /// A new value defined by `op(dst)` at `at` in block `id`.
@@ -876,7 +916,11 @@ impl Lower<'_, '_, '_> {
     /// The result of the instruction at `at` that the `move-result*` `next` moves, if it
     /// is one: its register and width, after checking that it fits a result of type
     /// `ret`.
-    fn result_of(&self, next: Option<&Insn>, ret: TypeId) -> Result<Option<(u16, bool, CodeUnit)>> {
+    fn result_of(
+        &self,
+        next: Option<&Insn>,
+        ret: TypeId,
+    ) -> Result<Option<(u16, bool, CodeUnit, u32)>> {
         let Some(mr) = next.filter(|n| is_move_result(n.opcode())) else {
             return Ok(None);
         };
@@ -896,6 +940,7 @@ impl Lower<'_, '_, '_> {
             mr.va(),
             mr.opcode() == Opcode::MoveResultWide,
             mr.at(),
+            end_of(mr),
         )))
     }
 
@@ -993,7 +1038,8 @@ impl Lower<'_, '_, '_> {
             at,
         );
         match (dst, result) {
-            (Some(v), Some((reg, wide, mat))) => {
+            (Some(v), Some((reg, wide, mat, end))) => {
+                self.end = end;
                 self.write(reg, v, wide, mat)?;
                 Ok(2)
             }
@@ -1035,7 +1081,8 @@ impl Lower<'_, '_, '_> {
         let dst = result.map(|_| self.b.new_value(TypeHint::Exact(ty)));
         self.push(id, Op::FilledNewArray { dst, ty, elems }, at);
         match (dst, result) {
-            (Some(v), Some((reg, wide, mat))) => {
+            (Some(v), Some((reg, wide, mat, end))) => {
+                self.end = end;
                 self.write(reg, v, wide, mat)?;
                 Ok(2)
             }

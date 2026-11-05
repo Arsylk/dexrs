@@ -22,6 +22,11 @@ line @0002 144
 line @0008 145
 line @0009 144
 line @000c 147
-local r4 @0008..@0009 "x" J
-local r0 @0002..@000d "t" J
-local r6 @0000..@000d "xs" [J
+local l0 r4 @0008..@0009 "x" J
+local l1 r0 @0002..@000d "t" J
+local l2 r6 @0000..@000d "xs" [J
+bind l0 "x" v5 @0008
+bind l1 "t" v1 @0002
+bind l1 "t" v6 @0004
+bind l1 "t" v7 @0009
+bind l2 "xs" v0 @0000

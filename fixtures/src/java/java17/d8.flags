@@ -1,0 +1,3 @@
+# d8 and R8 remove javac's assertion code by default when they write DEX
+# (only the $assertionsDisabled field is left); keep it as javac wrote it.
+--force-passthrough-assertions

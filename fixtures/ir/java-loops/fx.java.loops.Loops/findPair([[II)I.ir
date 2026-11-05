@@ -46,8 +46,17 @@ line @0015 82
 line @0016 79
 line @0019 78
 line @001c 86
-local r2 @0006..@0019 "j" I
-local r1 @0002..@001c "i" I
-local r0 @0001..@001d "hits" I
-local r4 @0000..@001d "grid" [[I
-local r5 @0000..@001d "target" I
+local l0 r2 @0006..@0019 "j" I
+local l1 r1 @0002..@001c "i" I
+local l2 r0 @0001..@001d "hits" I
+local l3 r4 @0000..@001d "grid" [[I
+local l4 r5 @0000..@001d "target" I
+bind l0 "j" v9 @0006
+bind l0 "j" v16 @0018
+bind l1 "i" v5 @0002
+bind l1 "i" v18 @001b
+bind l2 "hits" v2 @0001
+bind l2 "hits" v14 @0015
+bind l2 "hits" v19 @001c
+bind l3 "grid" v0 @0000
+bind l4 "target" v1 @0000

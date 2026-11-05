@@ -9,13 +9,14 @@
 use dexrs_format::{Dex, MethodIdx};
 use dexrs_insn::{CodeUnit, Opcode as O};
 use dexrs_ir::{
-    BlockId, ConstValue, Def, EdgeKind, ElemKind, InvokeKind, InvokeTarget, MethodIr, Op,
+    BlockId, ConstValue, Def, EdgeKind, ElemKind, Fuel, InvokeKind, InvokeTarget, MethodIr, Op,
     Terminator, TypeHint, ValueId, VarName,
 };
 use dexrs_model::{DexId, Prim, Program, Role};
 
 use crate::testdex::{Asm, Builder, ClassItem, CodeItem, Handler, MethodItem, Value};
 use crate::{Error, lift_method};
+use dexrs_format::bytes::encode_uleb128;
 
 const PUBLIC: u32 = 0x1;
 const STATIC: u32 = 0x8;
@@ -110,7 +111,7 @@ fn lift(c: Case, m: u32) -> Result<(MethodIr, String), Error> {
         .unwrap()
         .method(MethodIdx(m))
         .unwrap();
-    let ir = lift_method(&program, id)?;
+    let ir = lift_method(&program, id, &mut Fuel::unlimited())?;
     let text = dexrs_ir::print(&ir, program.symbols());
     if let Err(e) = dexrs_ir::verify_with(&ir, program.symbols()) {
         panic!("{e}\n{text}");
@@ -1709,10 +1710,13 @@ fn lift_method_reports_methods_without_code() {
         .unwrap()
         .method(MethodIdx(abs))
         .unwrap();
-    assert_eq!(lift_method(&program, id), Err(Error::NoCode { method: id }));
+    assert_eq!(
+        lift_method(&program, id, &mut Fuel::unlimited()),
+        Err(Error::NoCode { method: id })
+    );
     let foreign = dexrs_model::MethodId(9_999);
     assert_eq!(
-        lift_method(&program, foreign),
+        lift_method(&program, foreign, &mut Fuel::unlimited()),
         Err(Error::NotDefined { method: foreign })
     );
 }
@@ -1738,13 +1742,30 @@ fn lift_takes_the_method_entry_from_its_definition() {
     let def = class.methods[index];
     assert_eq!(def.encoded().method_idx, MethodIdx(f));
     let code = program.dex(class.dex).code(def.code.unwrap()).unwrap();
-    assert!(crate::lift(&program, class.dex, class, &def, &code).is_ok());
+    assert!(
+        crate::lift(
+            &program,
+            class.dex,
+            class,
+            &def,
+            &code,
+            &mut Fuel::unlimited()
+        )
+        .is_ok()
+    );
     let wrong = dexrs_model::MethodDef {
         idx: MethodIdx(g),
         ..def
     };
     assert_eq!(
-        crate::lift(&program, class.dex, class, &wrong, &code),
+        crate::lift(
+            &program,
+            class.dex,
+            class,
+            &wrong,
+            &code,
+            &mut Fuel::unlimited()
+        ),
         Err(Error::NotDefined { method: id })
     );
 }
@@ -2039,7 +2060,8 @@ fn lift_quiet(c: Case, m: u32, budget: u64) -> Result<MethodIr, Error> {
     let (class, index) = program.method_def(id).unwrap();
     let def = &class.methods[index];
     let code = program.dex(class.dex).code(def.code.unwrap()).unwrap();
-    let ir = crate::lift_with(&program, class.dex, class, def, &code, budget)?;
+    let mut fuel = Fuel::unlimited();
+    let ir = crate::lift_with(&program, class.dex, class, def, &code, &mut fuel, budget)?;
     dexrs_ir::verify(&ir).unwrap();
     Ok(ir)
 }
@@ -2365,7 +2387,7 @@ fn constant_classes_are_exact_when_the_program_interns_them() {
         .unwrap()
         .method(MethodIdx(m))
         .unwrap();
-    let ir = lift_method(&program, id).unwrap();
+    let ir = lift_method(&program, id, &mut Fuel::unlimited()).unwrap();
     let hints: Vec<TypeHint> = ir
         .insts
         .iter()
@@ -2572,8 +2594,22 @@ fn random_programs_lift_and_verify_or_fail_cleanly() {
         let item = random_code(&mut rng, callee, exception);
         let raw = Builder::code_item_bytes(&item);
         let parsed = dexrs_format::Code::parse(&raw, dexrs_format::Offset(0)).unwrap();
-        let first = crate::lift(&program, class.dex, class, def, &parsed);
-        let again = crate::lift(&program, class.dex, class, def, &parsed);
+        let first = crate::lift(
+            &program,
+            class.dex,
+            class,
+            def,
+            &parsed,
+            &mut Fuel::unlimited(),
+        );
+        let again = crate::lift(
+            &program,
+            class.dex,
+            class,
+            def,
+            &parsed,
+            &mut Fuel::unlimited(),
+        );
         assert_eq!(first, again, "seed {seed}: lifting is deterministic");
         match first {
             Ok(ir) => {
@@ -2628,4 +2664,1028 @@ fn a_long_chain_of_joins_needs_no_stack() {
         .join()
         .unwrap();
     assert_eq!(lifted, (N + 1, 0, true));
+}
+
+// ---- local bindings (docs/IR.md §6) ----
+
+/// A `debug_info_item` without its end: line 1, the given parameter names (string
+/// indices, `None` for an unnamed parameter), then local events in address order.
+struct Dbg {
+    bytes: Vec<u8>,
+    pc: u32,
+}
+
+impl Dbg {
+    fn new(params: &[Option<u32>]) -> Self {
+        let mut bytes = Vec::new();
+        encode_uleb128(1, &mut bytes);
+        encode_uleb128(params.len() as u32, &mut bytes);
+        for p in params {
+            encode_uleb128(p.map_or(0, |s| s + 1), &mut bytes);
+        }
+        Self { bytes, pc: 0 }
+    }
+
+    fn advance(&mut self, at: u32) {
+        assert!(at >= self.pc, "events go in address order");
+        if at > self.pc {
+            self.bytes.push(0x01);
+            encode_uleb128(at - self.pc, &mut self.bytes);
+            self.pc = at;
+        }
+    }
+
+    /// `DBG_START_LOCAL` of `reg` named `name` with type `ty` (`None`: no type) at `at`.
+    fn start(&mut self, at: u32, reg: u16, name: u32, ty: Option<u32>) -> &mut Self {
+        self.advance(at);
+        self.bytes.push(0x03);
+        encode_uleb128(u32::from(reg), &mut self.bytes);
+        encode_uleb128(name + 1, &mut self.bytes);
+        encode_uleb128(ty.map_or(0, |t| t + 1), &mut self.bytes);
+        self
+    }
+
+    /// `DBG_END_LOCAL` of `reg` at `at`.
+    fn end(&mut self, at: u32, reg: u16) -> &mut Self {
+        self.advance(at);
+        self.bytes.push(0x05);
+        encode_uleb128(u32::from(reg), &mut self.bytes);
+        self
+    }
+
+    /// `DBG_ADVANCE_PC` by `delta`, which wraps the address as ART's `uint32_t` address
+    /// does.
+    fn advance_by(&mut self, delta: u32) -> &mut Self {
+        self.bytes.push(0x01);
+        encode_uleb128(delta, &mut self.bytes);
+        self.pc = self.pc.wrapping_add(delta);
+        self
+    }
+
+    fn finish(&self) -> Vec<u8> {
+        self.bytes.clone()
+    }
+}
+
+/// Lifts method `m` of `c` with `fuel` and checks a lifted method with both verifiers,
+/// printing nothing: for inputs too large to print.
+fn lift_fueled(c: Case, m: u32, fuel: &mut Fuel) -> Result<MethodIr, Error> {
+    let bytes = c.build();
+    let dex = Dex::open(&bytes).expect("the builder writes a readable file");
+    let mut program = Program::new();
+    program.add_dex("t.dex", dex, Role::Primary).unwrap();
+    program.finish().unwrap();
+    let id = program
+        .dex_map(DexId(0))
+        .unwrap()
+        .method(MethodIdx(m))
+        .unwrap();
+    let ir = lift_method(&program, id, fuel)?;
+    dexrs_ir::verify_with(&ir, program.symbols()).unwrap();
+    Ok(ir)
+}
+
+/// [`lift_fueled`] with an unlimited budget: the IR and the fuel the lift took.
+fn lift_counted(c: Case, m: u32) -> (MethodIr, u64) {
+    let mut fuel = Fuel::unlimited();
+    let ir = lift_fueled(c, m, &mut fuel).unwrap_or_else(|e| panic!("lift failed: {e}"));
+    (ir, u64::MAX - fuel.remaining())
+}
+
+/// The bindings of `ir` as `(register, start of the range, value, at)`, in the IR's
+/// order.
+fn binds(ir: &MethodIr) -> Vec<(u16, u32, ValueId, u32)> {
+    ir.local_bindings
+        .iter()
+        .map(|b| {
+            let l = ir.local(b.local).unwrap();
+            (l.reg, l.start.0, b.value, b.at.0)
+        })
+        .collect()
+}
+
+/// The bindings of the range of `reg` that starts at `start`, as `(value, at)`.
+fn binds_of(ir: &MethodIr, reg: u16, start: u32) -> Vec<(ValueId, u32)> {
+    binds(ir)
+        .into_iter()
+        .filter(|&(r, s, _, _)| r == reg && s == start)
+        .map(|(_, _, v, at)| (v, at))
+        .collect()
+}
+
+/// The value the last instruction at code unit `at` that defines one defines (the
+/// operation, not the literal of a `/lit` form).
+fn defined_at(ir: &MethodIr, at: u32) -> ValueId {
+    ir.insts
+        .iter()
+        .rev()
+        .filter(|i| i.at.0 == at && !i.op.is_phi())
+        .find_map(|i| i.op.dst())
+        .unwrap_or_else(|| panic!("nothing is defined at {at:04x}"))
+}
+
+/// The phi of block `b` (the only one, or the first).
+fn phi_in(ir: &MethodIr, b: BlockId) -> ValueId {
+    phis(ir, b).first().map(|p| p.0).expect("a phi")
+}
+
+#[test]
+fn a_local_binds_its_start_value_and_the_writes_inside_its_range() {
+    let mut c = Case::new();
+    let x = c.d.string("x");
+    let s = c.d.string("s");
+    let int = c.d.type_("I");
+    let mut a = Asm::new();
+    a.i11n(O::Const4, 0, 1) // 0
+        .i22b(O::AddIntLit8, 0, 0, 2) // 1..3
+        .i21c(O::ConstString, 0, s) // 3..5: a String in the int's register
+        .i11n(O::Const4, 0, 3) // 5..6
+        .i11x(O::Return, 0); // 6
+    let mut item = code(1, 0, &a);
+    item.debug = Some(Dbg::new(&[]).start(1, 0, x, Some(int)).finish());
+    let m = c.static_method("f", "I", &[], item);
+    let (ir, text) = lift_ok(c, m);
+    assert_eq!(
+        binds_of(&ir, 0, 1),
+        [(defined_at(&ir, 0), 1), (defined_at(&ir, 1), 3)],
+        "{text}"
+    );
+    assert_eq!(
+        ir.locals_ended, 1,
+        "the String ends the int's range\n{text}"
+    );
+}
+
+#[test]
+fn a_move_binds_the_moved_value_to_both_locals() {
+    let mut c = Case::new();
+    let n = c.d.string("n");
+    let copy = c.d.string("copy");
+    let int = c.d.type_("I");
+    let mut a = Asm::new();
+    a.i12x(O::Move, 0, 1) // 0..1
+        .i22b(O::AddIntLit8, 1, 0, 1) // 1..3: n = copy + 1
+        .i11x(O::Return, 1); // 3
+    let mut item = code(2, 1, &a);
+    item.debug = Some(Dbg::new(&[Some(n)]).start(1, 0, copy, Some(int)).finish());
+    let m = c.static_method("f", "I", &["I"], item);
+    let (ir, text) = lift_ok(c, m);
+    let param = ir.params[0];
+    assert_eq!(
+        binds_of(&ir, 1, 0),
+        [(param, 0), (defined_at(&ir, 1), 3)],
+        "{text}"
+    );
+    assert_eq!(binds_of(&ir, 0, 1), [(param, 1)], "{text}");
+    assert_eq!(ir.locals_ended, 0);
+}
+
+#[test]
+fn phis_inside_a_range_are_bound_at_their_block_start() {
+    let mut c = Case::new();
+    let n = c.d.string("n");
+    let s = c.d.string("s");
+    let int = c.d.type_("I");
+    let mut a = Asm::new();
+    a.i11n(O::Const4, 0, 0) // 0: s = 0
+        .label("loop")
+        .ifz(O::IfLez, 1, "done") // 1..3
+        .i12x(O::AddInt2addr, 0, 1) // 3..4: s += n
+        .i22b(O::AddIntLit8, 1, 1, -1) // 4..6: n -= 1
+        .goto("loop") // 6
+        .label("done")
+        .i11x(O::Return, 0); // 7
+    let mut item = code(2, 1, &a);
+    item.debug = Some(Dbg::new(&[Some(n)]).start(1, 0, s, Some(int)).finish());
+    let m = c.static_method("f", "I", &["I"], item);
+    let (ir, text) = lift_ok(c, m);
+    let header = block_at(&ir, 1);
+    let phi_of = |reg: u16| {
+        // The header's phi whose loop operand is the add of `reg`'s loop write.
+        let at = if reg == 0 { 3 } else { 4 };
+        let add = defined_at(&ir, at);
+        phis(&ir, header)
+            .into_iter()
+            .find(|(_, args)| args.contains(&add))
+            .map(|p| p.0)
+            .unwrap()
+    };
+    // s: the phi at its start, then the add inside the loop.
+    assert_eq!(
+        binds_of(&ir, 0, 1),
+        [(phi_of(0), 1), (defined_at(&ir, 3), 4)],
+        "{text}"
+    );
+    // n: the parameter at 0, the loop phi at the header, then the decrement.
+    assert_eq!(
+        binds_of(&ir, 1, 0),
+        [(ir.params[0], 0), (phi_of(1), 1), (defined_at(&ir, 4), 6)],
+        "{text}"
+    );
+    assert_eq!(ir.locals_ended, 0);
+}
+
+#[test]
+fn wide_locals_bind_whole_pairs_and_end_when_a_half_is_written() {
+    let mut c = Case::new();
+    let w = c.d.string("w");
+    let hi = c.d.string("hi");
+    let bad = c.d.string("bad");
+    let long = c.d.type_("J");
+    let int = c.d.type_("I");
+    let mut a = Asm::new();
+    a.i21s(O::ConstWide16, 0, 5) // 0..2: w = 5
+        .i21s(O::ConstWide16, 0, 7) // 2..4: w = 7
+        .i11n(O::Const4, 1, 0) // 4..5: the high half of w's pair
+        .i21s(O::ConstWide16, 0, 9) // 5..7: a pair over hi's register
+        .i11x(O::ReturnWide, 0); // 7
+    let mut item = code(3, 0, &a);
+    item.debug = Some(
+        Dbg::new(&[])
+            .start(2, 0, w, Some(long))
+            .start(2, 2, bad, Some(int))
+            .end(3, 2)
+            .start(5, 1, hi, Some(int))
+            .finish(),
+    );
+    let m = c.static_method("f", "J", &[], item);
+    let (ir, text) = lift_ok(c, m);
+    assert_eq!(
+        binds_of(&ir, 0, 2),
+        [(defined_at(&ir, 0), 2), (defined_at(&ir, 2), 4)],
+        "a whole pair is bound; the write to its high half ends it\n{text}"
+    );
+    assert_eq!(
+        binds_of(&ir, 1, 5),
+        [(defined_at(&ir, 4), 5)],
+        "the narrow local starts with the int, and the pair written over it ends it\n{text}"
+    );
+    assert!(binds_of(&ir, 2, 2).is_empty(), "nothing writes r2\n{text}");
+    assert_eq!(ir.locals_ended, 2, "{text}");
+}
+
+#[test]
+fn a_local_starting_on_half_a_pair_is_not_bound_and_a_pair_write_ends_it() {
+    let mut c = Case::new();
+    let x = c.d.string("x");
+    let int = c.d.type_("I");
+    let mut a = Asm::new();
+    a.i21s(O::ConstWide16, 0, 5) // 0..2: r1 holds the high half
+        .i21s(O::ConstWide16, 0, 6) // 2..4: overlaps x
+        .i11x(O::ReturnWide, 0); // 4
+    let mut item = code(2, 0, &a);
+    item.debug = Some(Dbg::new(&[]).start(2, 1, x, Some(int)).finish());
+    let m = c.static_method("f", "J", &[], item);
+    let (ir, text) = lift_ok(c, m);
+    assert!(ir.local_bindings.is_empty(), "{text}");
+    assert_eq!(ir.locals_ended, 1, "{text}");
+}
+
+#[test]
+fn reference_locals_take_null_constants_and_subtypes_but_not_other_ints() {
+    let mut c = Case::new();
+    let o = c.d.string("o");
+    let p = c.d.string("p");
+    let s = c.d.string("s");
+    let object = c.d.type_("Ljava/lang/Object;");
+    let mut a = Asm::new();
+    a.i11n(O::Const4, 0, 0) // 0..1: o = null
+        .i11n(O::Const4, 1, 1) // 1..2: an int where p is declared
+        .i21c(O::ConstString, 0, s) // 2..4: o = "s"
+        .i11x(O::ReturnObject, 0); // 4
+    let mut item = code(2, 0, &a);
+    item.debug = Some(
+        Dbg::new(&[])
+            .start(1, 0, o, Some(object))
+            .start(2, 1, p, Some(object))
+            .finish(),
+    );
+    let m = c.static_method("f", "Ljava/lang/Object;", &[], item);
+    let (ir, text) = lift_ok(c, m);
+    assert_eq!(hint(&ir, defined_at(&ir, 0)), TypeHint::Int32, "{text}");
+    assert_eq!(
+        binds_of(&ir, 0, 1),
+        [(defined_at(&ir, 0), 1), (defined_at(&ir, 2), 4)],
+        "{text}"
+    );
+    assert!(
+        binds_of(&ir, 1, 2).is_empty(),
+        "an int 1 is no reference\n{text}"
+    );
+    assert_eq!(
+        ir.locals_ended, 0,
+        "a start value that does not fit ends nothing"
+    );
+}
+
+#[test]
+fn primitive_kinds_must_match_exactly_and_widening_kinds_are_passed_over() {
+    let mut c = Case::new();
+    let x = c.d.string("x");
+    let z = c.d.string("z");
+    let int = c.d.type_("I");
+    let boolean = c.d.type_("Z");
+    let string = c.d.type_("Ljava/lang/String;");
+    let char_of = c.callee("ch", "C", &[]);
+    let mut a = Asm::new();
+    a.i35c(O::InvokeStatic, &[], char_of) // 0..3
+        .i11x(O::MoveResult, 0) // 3..4: a char where x:int is declared
+        .i22c(O::InstanceOf, 1, 2, string) // 4..6: z = p instanceof String
+        .i35c(O::InvokeStatic, &[], char_of) // 6..9
+        .i11x(O::MoveResult, 0) // 9..10: another char inside x's range
+        .i22b(O::AddIntLit8, 0, 0, 1) // 10..12: an int inside x's range
+        .i11x(O::Return, 1); // 12
+    let mut item = code(3, 1, &a);
+    item.debug = Some(
+        Dbg::new(&[None])
+            .start(4, 0, x, Some(int))
+            .start(6, 1, z, Some(boolean))
+            .finish(),
+    );
+    let m = c.static_method("f", "Z", &["Ljava/lang/String;"], item);
+    let (ir, text) = lift_ok(c, m);
+    // A char is no int, so neither char is bound; Java widens a char into an int
+    // without a conversion, so neither ends x either, and the int after them binds.
+    assert_eq!(binds_of(&ir, 0, 4), [(defined_at(&ir, 10), 12)], "{text}");
+    assert_eq!(binds_of(&ir, 1, 6), [(defined_at(&ir, 4), 6)], "{text}");
+    assert_eq!(ir.locals_ended, 0, "a widening write ends nothing\n{text}");
+}
+
+#[test]
+fn only_widening_without_a_conversion_is_passed_over() {
+    // byte into short and int, short and char into int widen; an int into a char
+    // (narrowing) and a boolean into an int contradict and end the range.
+    let lifted = |ret: &'static str, local: &'static str| {
+        let mut c = Case::new();
+        let x = c.d.string("x");
+        let ty = c.d.type_(local);
+        let value_of = c.callee("v", ret, &[]);
+        let mut a = Asm::new();
+        a.i11n(O::Const4, 0, 0) // 0..1: x = 0
+            .i35c(O::InvokeStatic, &[], value_of) // 1..4
+            .i11x(O::MoveResult, 0) // 4..5: x = v()
+            .i11n(O::Const4, 0, 1) // 5..6: x = 1
+            .i11x(O::Return, 0); // 6
+        let mut item = code(1, 0, &a);
+        item.debug = Some(Dbg::new(&[]).start(1, 0, x, Some(ty)).finish());
+        let m = c.static_method("f", local, &[], item);
+        lift_ok(c, m)
+    };
+    for (ret, local) in [("B", "S"), ("B", "I"), ("S", "I"), ("C", "I")] {
+        let (ir, text) = lifted(ret, local);
+        assert_eq!(
+            binds_of(&ir, 0, 1),
+            [(defined_at(&ir, 0), 1), (defined_at(&ir, 5), 6)],
+            "{ret} into {local}\n{text}"
+        );
+        assert_eq!(ir.locals_ended, 0, "{ret} into {local}\n{text}");
+    }
+    for (ret, local) in [("I", "C"), ("Z", "I"), ("C", "S"), ("S", "B")] {
+        let (ir, text) = lifted(ret, local);
+        assert_eq!(
+            binds_of(&ir, 0, 1),
+            [(defined_at(&ir, 0), 1)],
+            "{ret} into {local}\n{text}"
+        );
+        assert_eq!(ir.locals_ended, 1, "{ret} into {local}\n{text}");
+    }
+}
+
+#[test]
+fn a_widening_start_value_is_left_unbound_and_the_range_stays_open() {
+    // `int c = s.charAt(0); c += 1;` and a loop whose exit phi joins a char and an
+    // int: the char is not bound, ends nothing, and the values after it are bound.
+    let mut c = Case::new();
+    let name = c.d.string("c");
+    let int = c.d.type_("I");
+    let char_of = c.callee("ch", "C", &[]);
+    let mut a = Asm::new();
+    a.i35c(O::InvokeStatic, &[], char_of) // 0..3
+        .i11x(O::MoveResult, 0) // 3..4: c = ch()
+        .i22b(O::AddIntLit8, 0, 0, 1) // 4..6: c += 1
+        .label("loop")
+        .ifz(O::IfEqz, 1, "done") // 6..8
+        .i35c(O::InvokeStatic, &[], char_of) // 8..11
+        .i11x(O::MoveResult, 0) // 11..12: c = ch()
+        .goto("loop") // 12
+        .label("done")
+        .i11x(O::Return, 0); // 13
+    let mut item = code(2, 1, &a);
+    item.debug = Some(Dbg::new(&[None]).start(4, 0, name, Some(int)).finish());
+    let m = c.static_method("f", "I", &["I"], item);
+    let (ir, text) = lift_ok(c, m);
+    let header = block_at(&ir, 6);
+    let phi = phi_in(&ir, header);
+    // The start value is the char: not bound. `c += 1` and the loop phi joining it with
+    // the second char (an int32) are bound; the second char inside the loop ends nothing.
+    assert_eq!(hint(&ir, phi), TypeHint::Int32, "{text}");
+    assert_eq!(
+        binds_of(&ir, 0, 4),
+        [(defined_at(&ir, 4), 6), (phi, 6)],
+        "{text}"
+    );
+    assert_eq!(ir.locals_ended, 0, "{text}");
+}
+
+#[test]
+fn a_class_unrelated_to_the_declared_one_is_not_bound() {
+    let mut c = Case::new();
+    let b = c.d.string("b");
+    let o = c.d.string("o");
+    let object = c.d.type_("Ljava/lang/Object;");
+    let class_a = c.d.type_("LA;");
+    let class_b = c.d.type_("LB;");
+    for class in [class_a, class_b] {
+        c.d.classes.push(ClassItem {
+            class,
+            access: PUBLIC,
+            superclass: Some(object),
+            direct: Vec::new(),
+            virtuals: Vec::new(),
+        });
+    }
+    let mut a = Asm::new();
+    a.i21c(O::NewInstance, 0, class_a) // 0..2: an A where b:B is declared
+        .i21c(O::NewInstance, 1, class_a) // 2..4: an A where o:Object is declared
+        .i10x(O::ReturnVoid); // 4
+    let mut item = code(2, 0, &a);
+    item.debug = Some(
+        Dbg::new(&[])
+            .start(2, 0, b, Some(class_b))
+            .start(4, 1, o, Some(object))
+            .finish(),
+    );
+    let m = c.static_method("f", "V", &[], item);
+    let (ir, text) = lift_ok(c, m);
+    assert!(binds_of(&ir, 0, 2).is_empty(), "{text}");
+    assert_eq!(binds_of(&ir, 1, 4), [(defined_at(&ir, 2), 4)], "{text}");
+}
+
+#[test]
+fn the_write_that_ends_a_range_belongs_to_the_range_that_opens_there() {
+    let mut c = Case::new();
+    let x = c.d.string("x");
+    let y = c.d.string("y");
+    let int = c.d.type_("I");
+    let mut a = Asm::new();
+    a.i11n(O::Const4, 0, 1) // 0..1
+        .i22b(O::AddIntLit8, 0, 0, 2) // 1..3
+        .i11x(O::Return, 0); // 3
+    let mut item = code(1, 0, &a);
+    item.debug = Some(
+        Dbg::new(&[])
+            .start(1, 0, x, Some(int))
+            .end(3, 0)
+            .start(3, 0, y, Some(int))
+            .finish(),
+    );
+    let m = c.static_method("f", "I", &[], item);
+    let (ir, text) = lift_ok(c, m);
+    assert_eq!(binds_of(&ir, 0, 1), [(defined_at(&ir, 0), 1)], "{text}");
+    assert_eq!(binds_of(&ir, 0, 3), [(defined_at(&ir, 1), 3)], "{text}");
+    assert_eq!(ir.locals_ended, 0);
+}
+
+#[test]
+fn a_local_without_a_declared_type_is_not_bound() {
+    let mut c = Case::new();
+    let x = c.d.string("x");
+    let mut a = Asm::new();
+    a.i11n(O::Const4, 0, 1).i11x(O::Return, 0);
+    let mut item = code(1, 0, &a);
+    item.debug = Some(Dbg::new(&[]).start(1, 0, x, None).finish());
+    let m = c.static_method("f", "I", &[], item);
+    let (ir, text) = lift_ok(c, m);
+    assert_eq!(ir.meta.locals.len(), 1, "{text}");
+    assert!(ir.local_bindings.is_empty(), "{text}");
+}
+
+#[test]
+fn a_join_nothing_reads_binds_the_value_every_path_brings() {
+    // r0 is 5 on both paths into the join, and nothing reads it there: no phi exists,
+    // and the local still binds the 5.
+    let lifted = |second: Option<i8>| {
+        let mut c = Case::new();
+        let k = c.d.string("k");
+        let int = c.d.type_("I");
+        let mut a = Asm::new();
+        a.i11n(O::Const4, 0, 5) // 0
+            .ifz(O::IfEqz, 1, "other") // 1..3
+            .goto("join") // 3
+            .label("other");
+        match second {
+            Some(v) => a.i11n(O::Const4, 0, v), // 4
+            None => a.i10x(O::Nop),
+        };
+        a.label("join").i11x(O::Return, 1); // 5
+        let mut item = code(2, 1, &a);
+        item.debug = Some(Dbg::new(&[None]).start(5, 0, k, Some(int)).finish());
+        let m = c.static_method("f", "I", &["I"], item);
+        lift_ok(c, m)
+    };
+    let (ir, text) = lifted(None);
+    assert_eq!(all_phis(&ir), 0, "{text}");
+    assert_eq!(binds_of(&ir, 0, 5), [(defined_at(&ir, 0), 5)], "{text}");
+    // With a 6 on one path a phi would be needed, and there is none to bind.
+    let (ir, text) = lifted(Some(6));
+    assert_eq!(all_phis(&ir), 0, "{text}");
+    assert!(binds_of(&ir, 0, 5).is_empty(), "{text}");
+}
+
+#[test]
+fn a_copy_of_a_pruned_phi_is_passed_over() {
+    // The loop phi of r1 is only copied into r0, which nothing reads: construction prunes
+    // it, so the copy has no value of the IR to bind, and it ends nothing either.
+    let mut c = Case::new();
+    let k = c.d.string("k");
+    let int = c.d.type_("I");
+    let mut a = Asm::new();
+    a.i11n(O::Const4, 0, 0) // 0..1: k = 0
+        .i11n(O::Const4, 1, 1) // 1..2
+        .label("loop")
+        .i12x(O::Move, 0, 1) // 2..3: k = r1 (a phi of the loop)
+        .i11n(O::Const4, 1, 2) // 3..4
+        .ifz(O::IfEqz, 2, "loop") // 4..6
+        .i11x(O::Return, 2); // 6
+    let mut item = code(3, 1, &a);
+    item.debug = Some(Dbg::new(&[None]).start(1, 0, k, Some(int)).finish());
+    let m = c.static_method("f", "I", &["I"], item);
+    let (ir, text) = lift_ok(c, m);
+    assert_eq!(all_phis(&ir), 0, "{text}");
+    assert_eq!(binds_of(&ir, 0, 1), [(defined_at(&ir, 0), 1)], "{text}");
+    assert_eq!(ir.locals_ended, 0, "{text}");
+}
+
+#[test]
+fn lifting_charges_fuel_and_fails_with_budget_when_it_runs_out() {
+    let mut c = Case::new();
+    let n = c.d.string("n");
+    let s = c.d.string("s");
+    let int = c.d.type_("I");
+    let mut a = Asm::new();
+    a.i11n(O::Const4, 0, 0)
+        .label("loop")
+        .ifz(O::IfLez, 1, "done")
+        .i12x(O::AddInt2addr, 0, 1)
+        .i22b(O::AddIntLit8, 1, 1, -1)
+        .goto("loop")
+        .label("done")
+        .i11x(O::Return, 0);
+    let mut item = code(2, 1, &a);
+    item.debug = Some(Dbg::new(&[Some(n)]).start(1, 0, s, Some(int)).finish());
+    let m = c.static_method("f", "I", &["I"], item);
+    let bytes = c.build();
+    let dex = Dex::open(&bytes).unwrap();
+    let mut program = Program::new();
+    program.add_dex("t.dex", dex, Role::Primary).unwrap();
+    program.finish().unwrap();
+    let id = program
+        .dex_map(DexId(0))
+        .unwrap()
+        .method(MethodIdx(m))
+        .unwrap();
+    let plenty = 1_000_000;
+    let mut fuel = Fuel::new(plenty);
+    let ir = lift_method(&program, id, &mut fuel).unwrap();
+    let used = plenty - fuel.remaining();
+    assert!(used > 20, "every stage charges: {used}");
+    assert!(!ir.local_bindings.is_empty());
+    // The same input costs the same, and exactly that much is enough.
+    let mut again = Fuel::new(plenty);
+    assert_eq!(lift_method(&program, id, &mut again), Ok(ir.clone()));
+    assert_eq!(plenty - again.remaining(), used);
+    let mut exact = Fuel::new(used);
+    assert_eq!(lift_method(&program, id, &mut exact), Ok(ir));
+    assert!(exact.is_exhausted());
+    // Any less fails with the budget reason, wherever it runs out, and leaves none.
+    for budget in 0..used {
+        let mut short = Fuel::new(budget);
+        let e = lift_method(&program, id, &mut short).unwrap_err();
+        assert_eq!(e, Error::Budget, "with {budget} of {used}");
+        assert_eq!(e.kind(), "budget");
+        assert!(!e.is_bug() && e.at().is_none());
+        assert!(short.is_exhausted());
+    }
+}
+
+#[test]
+fn the_start_value_reaches_through_a_catch_edge_as_the_state_before_the_throw() {
+    // r0 is 7 before the throwing invoke; the try block then writes 8 or nothing. The
+    // handler's code is also reached normally, so a synthetic handler block leads into
+    // it, and nothing reads r0 there. Through the catch edge r0 is the 7 the throwing
+    // block started with; through the fallthrough it is the try block's last write.
+    let lifted = |write_8: bool| {
+        let mut c = Case::new();
+        let k = c.d.string("k");
+        let int = c.d.type_("I");
+        let may = may_throw(&mut c);
+        let mut a = Asm::new();
+        a.i11n(O::Const4, 0, 7) // 0
+            .label("try")
+            .i35c(O::InvokeStatic, &[], may); // 1..4
+        if write_8 {
+            a.i11n(O::Const4, 0, 8); // 4..5
+        } else {
+            a.i10x(O::Nop);
+        }
+        a.label("handler").i11x(O::Return, 1); // 5
+        let mut item = code(2, 1, &a);
+        item.tries = vec![(a.at("try"), 4, 0)];
+        item.handlers = vec![Handler {
+            catches: vec![],
+            catch_all: Some(a.at("handler")),
+        }];
+        item.debug = Some(Dbg::new(&[None]).start(5, 0, k, Some(int)).finish());
+        let m = c.static_method("f", "I", &["I"], item);
+        lift_ok(c, m)
+    };
+    let (ir, text) = lifted(false);
+    let synthetic = ir.blocks.iter().filter(|b| b.start.0 == 5).count();
+    assert_eq!(
+        synthetic, 2,
+        "a synthetic handler block and the code\n{text}"
+    );
+    assert_eq!(binds_of(&ir, 0, 5), [(defined_at(&ir, 0), 5)], "{text}");
+    // With the 8, the catch edge still brings the 7: the paths disagree and no phi
+    // exists to bind.
+    let (ir, text) = lifted(true);
+    assert_eq!(all_phis(&ir), 0, "{text}");
+    assert!(binds_of(&ir, 0, 5).is_empty(), "{text}");
+}
+
+#[test]
+fn a_phi_of_nulls_is_no_const_and_ends_a_reference_local() {
+    // Both paths assign a `const 0` that is never used as a reference directly, so the
+    // join's phi is hinted int32. Only a `Const` 0 may be bound to a reference local
+    // with that hint (docs/IR.md §6), so the phi ends the range.
+    let mut c = Case::new();
+    let o = c.d.string("o");
+    let object = c.d.type_("Ljava/lang/Object;");
+    let mut a = Asm::new();
+    a.i11n(O::Const4, 0, 0) // 0..1: o = null
+        .ifz(O::IfEqz, 1, "join") // 1..3
+        .i11n(O::Const4, 0, 0) // 3..4: o = null
+        .label("join")
+        .ifz(O::IfEqz, 0, "out") // 4..6: reads o
+        .label("out")
+        .i10x(O::ReturnVoid); // 6
+    let mut item = code(2, 1, &a);
+    item.debug = Some(Dbg::new(&[None]).start(1, 0, o, Some(object)).finish());
+    let m = c.static_method("f", "V", &["I"], item);
+    let (ir, text) = lift_ok(c, m);
+    let join = block_at(&ir, 4);
+    assert_eq!(hint(&ir, phi_in(&ir, join)), TypeHint::Int32, "{text}");
+    assert_eq!(
+        binds_of(&ir, 0, 1),
+        [(defined_at(&ir, 0), 1), (defined_at(&ir, 3), 4)],
+        "{text}"
+    );
+    assert_eq!(ir.locals_ended, 1, "{text}");
+}
+
+#[test]
+fn a_value_of_a_proper_supertype_is_not_bound() {
+    // B extends A. An A where b:B is declared is no B (Java would need a cast): it is not
+    // bound at b's start, and as a later write it ends b. A B where a:A is declared
+    // binds. java.lang.Object is a subtype of nothing else, defined or not, so an Object
+    // where s:String is declared is not bound either.
+    let mut c = Case::new();
+    let a_name = c.d.string("a");
+    let b_name = c.d.string("b");
+    let s_name = c.d.string("s");
+    let object = c.d.type_("Ljava/lang/Object;");
+    let string = c.d.type_("Ljava/lang/String;");
+    let class_a = c.d.type_("LA;");
+    let class_b = c.d.type_("LB;");
+    for (class, superclass) in [(class_a, object), (class_b, class_a)] {
+        c.d.classes.push(ClassItem {
+            class,
+            access: PUBLIC,
+            superclass: Some(superclass),
+            direct: Vec::new(),
+            virtuals: Vec::new(),
+        });
+    }
+    let object_of = c.callee("o", "Ljava/lang/Object;", &[]);
+    let mut a = Asm::new();
+    a.i21c(O::NewInstance, 0, class_a) // 0..2: an A where b:B starts
+        .i21c(O::NewInstance, 1, class_b) // 2..4: a B where a:A starts
+        .i21c(O::NewInstance, 0, class_b) // 4..6: a B inside b's range
+        .i21c(O::NewInstance, 0, class_a) // 6..8: an A inside b's range
+        .i35c(O::InvokeStatic, &[], object_of) // 8..11
+        .i11x(O::MoveResultObject, 2) // 11..12: an Object where s:String starts
+        .i10x(O::ReturnVoid); // 12
+    let mut item = code(3, 0, &a);
+    item.debug = Some(
+        Dbg::new(&[])
+            .start(2, 0, b_name, Some(class_b))
+            .start(4, 1, a_name, Some(class_a))
+            .start(12, 2, s_name, Some(string))
+            .finish(),
+    );
+    let m = c.static_method("f", "V", &[], item);
+    let (ir, text) = lift_ok(c, m);
+    assert_eq!(binds_of(&ir, 0, 2), [(defined_at(&ir, 4), 6)], "{text}");
+    assert_eq!(binds_of(&ir, 1, 4), [(defined_at(&ir, 2), 4)], "{text}");
+    assert!(binds_of(&ir, 2, 12).is_empty(), "{text}");
+    assert_eq!(ir.locals_ended, 1, "the A at 0008 ends b\n{text}");
+}
+
+#[test]
+fn a_reference_cast_in_place_is_passed_over_for_the_cast() {
+    // `p = (P) o()`: the invoke's Object lands in p's register and check-cast narrows it
+    // in place. The Object is no P, but the cast that follows decides, and binds. A cast
+    // to a class that is no P ends the range at the cast; an Object that something
+    // other than a cast of it replaces ends the range itself.
+    let lifted = |cast_to: &'static str, intervene: bool| {
+        let mut c = Case::new();
+        let p_name = c.d.string("p");
+        let object = c.d.type_("Ljava/lang/Object;");
+        let class_p = c.d.type_("LP;");
+        let class_q = c.d.type_("LQ;");
+        for class in [class_p, class_q] {
+            c.d.classes.push(ClassItem {
+                class,
+                access: PUBLIC,
+                superclass: Some(object),
+                direct: Vec::new(),
+                virtuals: Vec::new(),
+            });
+        }
+        let target = c.d.type_(cast_to);
+        let object_of = c.callee("o", "Ljava/lang/Object;", &[]);
+        let mut a = Asm::new();
+        a.i21c(O::NewInstance, 0, class_p) // 0..2: p = new P
+            .i35c(O::InvokeStatic, &[], object_of) // 2..5
+            .i11x(O::MoveResultObject, 0); // 5..6: the Object in p's register
+        if intervene {
+            a.i12x(O::MoveObject, 0, 1); // 6..7: p = the parameter
+        }
+        a.i21c(O::CheckCast, 0, target) // the cast in place
+            .i10x(O::ReturnVoid);
+        let mut item = code(2, 1, &a);
+        item.debug = Some(
+            Dbg::new(&[None])
+                .start(2, 0, p_name, Some(class_p))
+                .finish(),
+        );
+        let m = c.static_method("f", "V", &["LP;"], item);
+        lift_ok(c, m)
+    };
+    let (ir, text) = lifted("LP;", false);
+    assert_eq!(
+        binds_of(&ir, 0, 2),
+        [(defined_at(&ir, 0), 2), (defined_at(&ir, 6), 8)],
+        "{text}"
+    );
+    assert_eq!(ir.locals_ended, 0, "{text}");
+    let (ir, text) = lifted("LQ;", false);
+    assert_eq!(binds_of(&ir, 0, 2), [(defined_at(&ir, 0), 2)], "{text}");
+    assert_eq!(ir.locals_ended, 1, "a Q is no P\n{text}");
+    let (ir, text) = lifted("LP;", true);
+    assert_eq!(
+        binds_of(&ir, 0, 2),
+        [(defined_at(&ir, 0), 2)],
+        "the Object ends p before the move\n{text}"
+    );
+    assert_eq!(ir.locals_ended, 1, "{text}");
+}
+
+#[test]
+fn a_dead_copy_over_a_local_ends_nothing_whatever_registers_it_writes() {
+    // The review's shape: the wide phi of v2 at the join is only copied over v0 and v1 by
+    // a move-wide whose value the next write discards, so pruning removes it. The copy
+    // overlaps n in v1, but it is no value of the IR and nothing assigns it: it ends
+    // nothing. When a later instruction reads the copy, the phi survives and the copy,
+    // a pair over n's register, ends n.
+    let lifted = |read_copy: bool| {
+        let mut c = Case::new();
+        let n = c.d.string("n");
+        let int = c.d.type_("I");
+        let mut a = Asm::new();
+        a.ifz(O::IfEqz, 4, "b") // 0..2
+            .i12x(O::MoveWide, 2, 5) // 2..3
+            .goto("join") // 3
+            .label("b")
+            .i12x(O::MoveWide, 2, 7) // 4..5
+            .label("join")
+            .i11n(O::Const4, 1, 7) // 5..6
+            .i12x(O::MoveWide, 0, 2); // 6..7: over v0 and n's v1
+        if read_copy {
+            a.i12x(O::LongToInt, 0, 0); // 7..8
+        } else {
+            a.i11n(O::Const4, 0, 0); // 7..8
+        }
+        a.i11x(O::Return, 0); // 8
+        let mut item = code(9, 5, &a);
+        item.debug = Some(
+            Dbg::new(&[None, None, None])
+                .start(6, 1, n, Some(int))
+                .finish(),
+        );
+        let m = c.static_method("f", "I", &["Z", "J", "J"], item);
+        lift_ok(c, m)
+    };
+    let (ir, text) = lifted(false);
+    assert_eq!(all_phis(&ir), 0, "{text}");
+    assert_eq!(binds_of(&ir, 1, 6), [(defined_at(&ir, 5), 6)], "{text}");
+    assert_eq!(ir.locals_ended, 0, "{text}");
+    let (ir, text) = lifted(true);
+    assert_eq!(all_phis(&ir), 1, "{text}");
+    assert_eq!(binds_of(&ir, 1, 6), [(defined_at(&ir, 5), 6)], "{text}");
+    assert_eq!(ir.locals_ended, 1, "{text}");
+}
+
+#[test]
+fn overlapping_ranges_of_a_wrapping_address_are_bound_once() {
+    // DBG_ADVANCE_PC wraps the address as ART's uint32_t address does, so 17 bytes of
+    // debug info can open the range [0, W) of r0 once more: at W a new start closes it,
+    // and back at 0 the next start drops the empty range it left. Binding every copy
+    // would cost the W writes once per copy; only the first of one register's
+    // overlapping ranges is bound, so bindings and fuel stay linear.
+    const W: u32 = 200;
+    const K: u32 = 1000;
+    let lifted = |k: u32| {
+        let mut c = Case::new();
+        let x = c.d.string("x");
+        let int = c.d.type_("I");
+        let mut a = Asm::new();
+        for _ in 0..W {
+            a.i11n(O::Const4, 0, 1);
+        }
+        a.i10x(O::ReturnVoid);
+        let mut debug = Dbg::new(&[]);
+        debug.start(0, 0, x, Some(int));
+        for _ in 0..k {
+            debug
+                .advance_by(W)
+                .start(W, 0, x, Some(int))
+                .advance_by(W.wrapping_neg())
+                .start(0, 0, x, Some(int));
+        }
+        let mut item = code(1, 0, &a);
+        item.debug = Some(debug.finish());
+        let m = c.static_method("f", "V", &[], item);
+        lift_counted(c, m)
+    };
+    let (one, used_one) = lifted(1);
+    let (ir, used) = lifted(K);
+    // K copies of [0, W), then the last start's range to the end, over [0, W) as well.
+    assert_eq!(ir.meta.locals.len(), K as usize + 1);
+    assert!(
+        ir.meta
+            .locals
+            .iter()
+            .all(|l| l.reg == 0 && l.start.0 == 0 && l.end.0 >= W)
+    );
+    // Nothing is in r0 at 0; each write at 1..W - 1 is bound once.
+    for lifted in [&one, &ir] {
+        assert_eq!(lifted.local_bindings.len(), W as usize - 1);
+        assert!(lifted.local_bindings.iter().all(|b| b.local.0 == 0));
+        assert_eq!(lifted.locals_ended, 0);
+    }
+    // Each copy costs its own bytes, decoded twice, and its range; not the writes again.
+    let per_copy = (used - used_one) / u64::from(K - 1);
+    assert!(per_copy < 64, "{per_copy} units per copy of the range");
+}
+
+#[test]
+fn start_values_behind_a_chain_of_joins_cost_linear_fuel() {
+    // The review's shape: v0 is written once and never read, and a local starts on it at
+    // every join of a chain of N. Each start walks back through every join before it to
+    // the write; the walks remember each state they resolve, so binding costs a few
+    // units per join instead of the chain once per local.
+    const N: u32 = 2000;
+    let lifted = |locals: bool| {
+        let mut c = Case::new();
+        let x = c.d.string("x");
+        let int = c.d.type_("I");
+        let mut a = Asm::new();
+        a.i11n(O::Const4, 0, 0);
+        for _ in 0..N {
+            // if-eqz v1, +3; nop
+            a.raw(&[(1 << 8) | 0x38, 3]).i10x(O::Nop);
+        }
+        a.i10x(O::ReturnVoid);
+        let mut item = code(2, 1, &a);
+        if locals {
+            let mut debug = Dbg::new(&[None]);
+            for i in 0..N {
+                debug.start(1 + 3 * i, 0, x, Some(int));
+            }
+            item.debug = Some(debug.finish());
+        }
+        let m = c.static_method("f", "V", &["I"], item);
+        lift_counted(c, m)
+    };
+    let (_, without) = lifted(false);
+    let (ir, with) = lifted(true);
+    let zero = defined_at(&ir, 0);
+    let bound: Vec<_> = binds(&ir).into_iter().filter(|b| b.0 == 0).collect();
+    assert_eq!(bound.len(), N as usize);
+    assert!(
+        bound
+            .iter()
+            .all(|&(_, start, v, at)| v == zero && at == start)
+    );
+    let units = u64::from(3 * N + 2);
+    let locals = ir.meta.locals.len() as u64;
+    let cost = with - without;
+    assert!(
+        cost < 16 * (units + locals),
+        "{cost} units of fuel for {units} code units and {locals} locals"
+    );
+}
+
+#[test]
+fn the_walks_to_start_values_stop_at_their_step_bound() {
+    // R registers written at the top, a chain of N joins that reads none of them, and a
+    // local on each at the end: each walks the chain for its own register. Under a small
+    // bound the walks run out and leave the later starts unbound, never an error, and
+    // the same way every time.
+    const R: u16 = 200;
+    const N: u32 = 50;
+    let build = || {
+        let mut c = Case::new();
+        let x = c.d.string("x");
+        let int = c.d.type_("I");
+        let mut a = Asm::new();
+        for r in 0..R {
+            a.i21s(O::Const16, r, r as i16);
+        }
+        for _ in 0..N {
+            // if-eqz vR (the parameter), +3; nop
+            a.raw(&[(R << 8) | 0x38, 3]).i10x(O::Nop);
+        }
+        let end = a.pos();
+        a.i10x(O::ReturnVoid);
+        let mut debug = Dbg::new(&[None]);
+        for r in 0..R {
+            debug.start(end, r, x, Some(int));
+        }
+        let mut item = code(R + 1, 1, &a);
+        item.debug = Some(debug.finish());
+        let m = c.static_method("f", "V", &["I"], item);
+        (c, m)
+    };
+    let started = |ir: &MethodIr| {
+        ir.local_bindings
+            .iter()
+            .filter(|b| ir.local(b.local).unwrap().reg < R)
+            .count()
+    };
+    let (c, m) = build();
+    let full = lift_quiet(c, m, crate::lower::SSA_BUDGET).unwrap();
+    assert_eq!(started(&full), usize::from(R));
+    let (c, m) = build();
+    let capped = lift_quiet(c, m, 2_000).unwrap();
+    let n = started(&capped);
+    assert!(
+        n > 0 && n < usize::from(R),
+        "{n} of {R} starts bound under the bound"
+    );
+    let (c, m) = build();
+    assert_eq!(lift_quiet(c, m, 2_000).unwrap(), capped);
+}
+
+#[test]
+fn debug_info_is_charged_as_it_is_decoded() {
+    // The bytes of the debug info are charged as the line table is decoded, before its
+    // entries are kept, and again before the local variables decode them.
+    let lifted = |debug: Option<Vec<u8>>, fuel: &mut Fuel| {
+        let mut c = Case::new();
+        let mut a = Asm::new();
+        a.i11n(O::Const4, 0, 1).i10x(O::ReturnVoid);
+        let mut item = code(1, 0, &a);
+        item.debug = debug;
+        let m = c.static_method("f", "V", &[], item);
+        lift_fueled(c, m, fuel)
+    };
+    let mut fuel = Fuel::unlimited();
+    lifted(None, &mut fuel).unwrap();
+    let base = u64::MAX - fuel.remaining();
+    // line_start 1, no parameter names, 1000 positions at address 0.
+    let mut positions = vec![1, 0];
+    positions.extend(std::iter::repeat_n(0x0e, 1000));
+    let mut fuel = Fuel::unlimited();
+    let ir = lifted(Some(positions.clone()), &mut fuel).unwrap();
+    assert_eq!(ir.meta.lines.len(), 1000);
+    // The item's bytes (with the end opcode the builder adds), twice.
+    let bytes = positions.len() as u64 + 1;
+    assert_eq!(u64::MAX - fuel.remaining(), base + 2 * bytes);
+    // Then an event that does not decode: a register past 65535. Such debug info leaves
+    // both tables empty, but what was decoded before the failure was charged on the
+    // way, so a budget that covers the method without debug info runs out in the line
+    // table rather than after it.
+    let mut broken = positions;
+    broken.push(0x03);
+    encode_uleb128(70_000, &mut broken);
+    broken.extend([1, 1]);
+    let mut fuel = Fuel::unlimited();
+    let ir = lifted(Some(broken.clone()), &mut fuel).unwrap();
+    assert!(ir.meta.lines.is_empty() && ir.meta.locals.is_empty());
+    assert!(u64::MAX - fuel.remaining() >= base + 1000);
+    let mut fuel = Fuel::new(base + 100);
+    assert_eq!(lifted(Some(broken), &mut fuel), Err(Error::Budget));
+    assert!(fuel.is_exhausted());
 }

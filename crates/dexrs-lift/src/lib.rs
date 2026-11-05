@@ -49,6 +49,42 @@
 //! Dalvik expects a reference; `Int32`, `Wide` or `Ref` otherwise. A phi has the join of
 //! its operands' hints.
 //!
+//! # Local bindings
+//!
+//! The debug info's local variables ([`MethodMeta::locals`]) are tied to the values they
+//! hold by the rule of `docs/IR.md` §6, decided once construction has pruned the dead
+//! phis and given every phi its hint. A local range `(reg, start, end)` whose debug info
+//! declares a type is bound to the value `reg` holds at `start` (written by the
+//! instruction that ends there or earlier in its block, or brought by the block's phi
+//! or by every path into it), and to every value written to exactly `reg` (the whole
+//! pair for a wide local) by an instruction ending inside the range, or merged by a phi
+//! for `reg` at a block start inside it; each binding needs a value of the local's
+//! width whose hint does not contradict its type (a class contradicts a reference type
+//! when it is provably no subtype of it). The first other write to `reg` or to a
+//! register overlapping it ends the range's bindings, and
+//! [`MethodIr::locals_ended`](dexrs_ir::MethodIr::locals_ended) counts the ranges ended
+//! that way; a copy of a pruned phi, a primitive Java widens to the local's kind without
+//! a conversion and a reference a `check-cast` in place replaces next bind nothing and
+//! end nothing. Binding adds nothing to the IR but
+//! [`MethodIr::local_bindings`](dexrs_ir::MethodIr::local_bindings), and its cost is
+//! linear in the writes, phis and ranges whatever the debug info holds: ranges of one
+//! register that overlap (debug info whose address wrapped) are bound once.
+//!
+//! # Fuel
+//!
+//! [`lift`] and [`lift_method`] charge their work to a [`Fuel`] budget as they go: one
+//! unit per code unit, try range, handler entry, reachable instruction, edge and block
+//! of the control-flow graph, per byte of debug info decoded (as the line table decodes
+//! it, before each entry is kept, and again before the local variables decode it) and
+//! per instruction lowered, one per step of SSA construction (each state walked, phi
+//! created and phi operand examined), and one per local range, change of a register and
+//! state or edge walked while binding locals. The count depends only on the input, so a
+//! budget stops the same method at the same place every time. A lift whose fuel runs out
+//! fails with [`Error::Budget`]. Independent of the fuel, a method that needs more than
+//! 2^25 steps of SSA construction is [`Error::Malformed`], and the walks that find the
+//! values at local range starts stop after 2^25 steps of their own and leave the
+//! remaining starts unbound, so that an unlimited budget still bounds hostile input.
+//!
 //! # Errors
 //!
 //! Malformed bytecode is an [`Error`] naming the offending instruction's code unit, never
@@ -61,6 +97,7 @@
 //!
 //! ```no_run
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! use dexrs_ir::Fuel;
 //! use dexrs_model::{Program, Role};
 //!
 //! let bytes = std::fs::read("classes.dex")?;
@@ -69,7 +106,8 @@
 //! program.finish()?;
 //! for class in program.classes() {
 //!     for method in class.methods.iter().filter(|m| m.code.is_some()) {
-//!         let ir = dexrs_lift::lift_method(&program, method.id)?;
+//!         let mut fuel = Fuel::new(1_000_000);
+//!         let ir = dexrs_lift::lift_method(&program, method.id, &mut fuel)?;
 //!         print!("{}", dexrs_ir::print(&ir, program.symbols()));
 //!     }
 //! }
@@ -89,6 +127,7 @@
     )
 )]
 
+mod bind;
 mod cfg;
 mod error;
 mod lower;
@@ -101,7 +140,7 @@ mod tests;
 
 use dexrs_format::Code;
 use dexrs_insn::CodeUnit;
-use dexrs_ir::{MethodIr, MethodMeta};
+use dexrs_ir::{Fuel, MethodIr, MethodMeta};
 use dexrs_model::{ClassDef, DexId, MethodDef, MethodId, Program};
 
 pub use error::{Error, Result};
@@ -118,14 +157,19 @@ use crate::lower::{Category, Ctx, category};
 /// [`MethodDef::encoded`]. A `method` whose per-file index does not name it in entry
 /// `dex` is [`Error::NotDefined`]. See the [crate documentation](crate) for what the IR
 /// holds and which input is rejected.
+///
+/// The work is charged to `fuel` as it is done (see [Fuel](crate#fuel)); when it runs
+/// out the lift stops with [`Error::Budget`] and `fuel` is empty. On success `fuel` keeps
+/// what is left, for the stages that follow.
 pub fn lift(
     program: &Program<'_>,
     dex: DexId,
     class: &ClassDef,
     method: &MethodDef,
     code: &Code<'_>,
+    fuel: &mut Fuel,
 ) -> Result<MethodIr> {
-    lift_with(program, dex, class, method, code, lower::SSA_BUDGET)
+    lift_with(program, dex, class, method, code, fuel, lower::SSA_BUDGET)
 }
 
 /// [`lift`] with `ssa_budget` steps of SSA construction instead of
@@ -136,6 +180,7 @@ pub(crate) fn lift_with(
     class: &ClassDef,
     method: &MethodDef,
     code: &Code<'_>,
+    fuel: &mut Fuel,
     ssa_budget: u64,
 ) -> Result<MethodIr> {
     if class.dex != dex {
@@ -187,8 +232,17 @@ pub(crate) fn lift_with(
         });
     }
 
+    // Decoding and splitting visit every code unit and handler entry about once.
+    fuel.consume(u64::from(units).saturating_add(u64::from(code.tries_size()).saturating_mul(2)))?;
     let (tries, regions) = cfg::read_tries(code, map, symbols, units)?;
+    let handlers: usize = regions.iter().map(|r| r.handlers.len()).sum();
+    fuel.consume(handlers as u64)?;
     let graph = cfg::build(code.insns, units, &regions)?;
+    fuel.consume(
+        (graph.insns.len() as u64)
+            .saturating_add(graph.succs.len() as u64)
+            .saturating_add(graph.blocks.len() as u64),
+    )?;
     let mut meta = MethodMeta {
         registers: code.registers_size,
         ins: code.ins_size,
@@ -199,11 +253,16 @@ pub(crate) fn lift_with(
         locals: Vec::new(),
     };
     if code.debug_info_off.is_some() {
-        meta.lines = meta::lines(file, code).unwrap_or_default();
+        // The line table is charged as it is decoded. The local variables decode the
+        // same bytes again, inside dexrs-format, so they are charged before.
+        let (lines, bytes) = meta::lines(file, code, fuel)?;
+        meta.lines = lines;
+        fuel.consume(bytes)?;
         meta.locals = meta::locals(file, map, &method.encoded(), code).unwrap_or_default();
     }
 
     let ctx = Ctx {
+        program,
         symbols,
         map,
         dex: file,
@@ -217,7 +276,7 @@ pub(crate) fn lift_with(
         throwable: program.throwable_type(),
         ssa_budget,
     };
-    let ir = lower::lower(&ctx, &graph, method.id, meta, this, &proto.params)?;
+    let ir = lower::lower(&ctx, &graph, method.id, meta, this, &proto.params, fuel)?;
     if cfg!(debug_assertions) {
         dexrs_ir::verify(&ir).map_err(Error::Verify)?;
     }
@@ -225,11 +284,12 @@ pub(crate) fn lift_with(
 }
 
 /// Lifts method `method` of `program`: the winning definition of its class, read through
-/// [`Program::method_def`], so `program` must be finished.
+/// [`Program::method_def`], so `program` must be finished. The work is charged to `fuel`
+/// as [`lift`] charges it.
 ///
 /// Fails with [`Error::NotDefined`] when no class of the program defines the method and
 /// with [`Error::NoCode`] when it is abstract or native; otherwise as [`lift`] does.
-pub fn lift_method(program: &Program<'_>, method: MethodId) -> Result<MethodIr> {
+pub fn lift_method(program: &Program<'_>, method: MethodId, fuel: &mut Fuel) -> Result<MethodIr> {
     let not_defined = Error::NotDefined { method };
     let (class, index) = program.method_def(method).ok_or(not_defined.clone())?;
     let def = class.methods.get(index).ok_or(not_defined.clone())?;
@@ -238,5 +298,5 @@ pub fn lift_method(program: &Program<'_>, method: MethodId) -> Result<MethodIr> 
     let code = dex
         .code(off)
         .map_err(|source| Error::Format { at: None, source })?;
-    lift(program, class.dex, class, def, &code)
+    lift(program, class.dex, class, def, &code, fuel)
 }

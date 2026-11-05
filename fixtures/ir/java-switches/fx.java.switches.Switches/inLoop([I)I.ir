@@ -50,6 +50,16 @@ line @0013 244
 line @0014 254
 line @0016 241
 line @0019 256
-local r3 @0007..@0016 "x" I
-local r0 @0001..@0024 "acc" I
-local r4 @0000..@0024 "xs" [I
+local l0 r3 @0007..@0016 "x" I
+local l1 r0 @0001..@0024 "acc" I
+local l2 r4 @0000..@0024 "xs" [I
+bind l0 "x" v5 @0007
+bind l1 "acc" v1 @0001
+bind l1 "acc" v6 @0003
+bind l1 "acc" v8 @000c
+bind l1 "acc" v10 @000f
+bind l1 "acc" v12 @0012
+bind l1 "acc" v13 @0014
+bind l1 "acc" v15 @0016
+bind l1 "acc" v18 @0016
+bind l2 "xs" v0 @0000

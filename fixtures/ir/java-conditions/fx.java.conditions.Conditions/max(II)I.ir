@@ -11,5 +11,7 @@ B3 @0005  preds: B1(jump) B2(fallthrough):
   v2 = phi [B1: v0, B2: v1]   @0005  ; I
   return v2               @0005
 line @0000 128
-local r1 @0000..@0006 "a" I
-local r2 @0000..@0006 "b" I
+local l0 r1 @0000..@0006 "a" I
+local l1 r2 @0000..@0006 "b" I
+bind l0 "a" v0 @0000
+bind l1 "b" v1 @0000

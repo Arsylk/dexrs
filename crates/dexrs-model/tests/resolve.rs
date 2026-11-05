@@ -144,7 +144,7 @@ fn dispatch_sets_follow_the_overrides() {
         let overridden: Vec<String> = p
             .overridden_by(rect_area)
             .into_iter()
-            .map(|t| p.symbols().method_descriptor(t))
+            .map(|t| p.symbols().method_descriptor(t.method().unwrap()))
             .collect();
         assert_eq!(
             overridden,
@@ -208,7 +208,7 @@ fn interface_static_private_and_default_methods() {
         let mut overridden: Vec<String> = p
             .overridden_by(square_name)
             .into_iter()
-            .map(|t| p.symbols().method_descriptor(t))
+            .map(|t| p.symbols().method_descriptor(t.method().unwrap()))
             .collect();
         overridden.sort();
         assert_eq!(

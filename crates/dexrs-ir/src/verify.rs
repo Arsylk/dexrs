@@ -7,7 +7,7 @@ use dexrs_model::{FieldId, FieldSym, MethodId, MethodSym, ProtoId, StringId, Typ
 
 use crate::block::{Block, EdgeKind, Pred, Succ, Terminator, derive_succs};
 use crate::dom::{DomTree, Graph};
-use crate::ids::{ArrayDataId, BlockId, InstId, SwitchId, ValueId};
+use crate::ids::{ArrayDataId, BlockId, InstId, LocalRangeId, SwitchId, ValueId};
 use crate::method::MethodIr;
 use crate::names::SymbolNames;
 use crate::op::{BinOp, ElemKind, Inst, InvokeKind, InvokeTarget, NumKind, Op, Operands};
@@ -17,8 +17,8 @@ use crate::work;
 /// The rule of `docs/IR.md` §4 that a [`VerifyError`] breaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Invariant {
-    /// Not one of the seven: an id, table or slice names something that does not exist,
-    /// or an operation has no Dalvik form. Checked first, since the seven assume it.
+    /// Not one of the eight: an id, table or slice names something that does not exist,
+    /// or an operation has no Dalvik form. Checked first, since the eight assume it.
     Structure,
     /// 1: every referenced value is defined exactly once and its `def` points back.
     Definitions,
@@ -40,6 +40,9 @@ pub enum Invariant {
     /// except that a block that covers no code shares the start of the block it falls
     /// through to.
     Positions,
+    /// 8: every local binding names a live value whose width matches its local's declared
+    /// type, at a code unit inside the local's range, and the bindings are in order.
+    Bindings,
 }
 
 impl Invariant {
@@ -55,6 +58,7 @@ impl Invariant {
             Self::NoMoves => Some(5),
             Self::Widths => Some(6),
             Self::Positions => Some(7),
+            Self::Bindings => Some(8),
         }
     }
 
@@ -70,6 +74,7 @@ impl Invariant {
             Self::NoMoves => "no moves",
             Self::Widths => "widths",
             Self::Positions => "positions",
+            Self::Bindings => "bindings",
         }
     }
 }
@@ -588,6 +593,70 @@ pub enum VerifyError {
         /// The shared start.
         start: CodeUnit,
     },
+
+    // ---- 8: local bindings ----
+    /// A local binding names a local variable range `meta.locals` does not hold.
+    BindingUnknownLocal {
+        /// The binding's index in `local_bindings`.
+        binding: usize,
+        /// The missing local.
+        local: LocalRangeId,
+        /// The number of local ranges.
+        locals: usize,
+    },
+    /// A local binding names a value that does not exist.
+    BindingUnknownValue {
+        /// The binding's index in `local_bindings`.
+        binding: usize,
+        /// The missing value.
+        value: ValueId,
+    },
+    /// A local binding names a local whose debug info declares no type, so no width.
+    BindingUntyped {
+        /// The binding's index in `local_bindings`.
+        binding: usize,
+        /// The local.
+        local: LocalRangeId,
+    },
+    /// A local binding's position lies outside its local's range.
+    BindingOutsideRange {
+        /// The binding's index in `local_bindings`.
+        binding: usize,
+        /// The local.
+        local: LocalRangeId,
+        /// The binding's position.
+        at: CodeUnit,
+        /// The first code unit of the range.
+        start: CodeUnit,
+        /// The first code unit after it.
+        end: CodeUnit,
+    },
+    /// The local bindings are not in strictly ascending order of local, position and
+    /// value.
+    BindingsUnsorted {
+        /// The index in `local_bindings` of the first binding not above the one before it.
+        binding: usize,
+    },
+    /// A bound value's width is not the width of its local's declared type.
+    BindingWidthMismatch {
+        /// The binding's index in `local_bindings`.
+        binding: usize,
+        /// The local.
+        local: LocalRangeId,
+        /// The value.
+        value: ValueId,
+        /// The width of the local's type.
+        expected: RegWidth,
+        /// The value's width.
+        found: RegWidth,
+    },
+    /// `locals_ended` counts more local ranges than `meta.locals` holds.
+    TooManyLocalsEnded {
+        /// `locals_ended`.
+        count: u32,
+        /// The number of local ranges.
+        locals: usize,
+    },
 }
 
 impl VerifyError {
@@ -610,7 +679,9 @@ impl VerifyError {
             | Self::ArrayDataOutOfRange { .. }
             | Self::IntegralOnlyOp { .. }
             | Self::InvokeTargetMismatch { .. }
-            | Self::UnknownSymbol { .. } => Invariant::Structure,
+            | Self::UnknownSymbol { .. }
+            | Self::BindingUnknownLocal { .. }
+            | Self::BindingUnknownValue { .. } => Invariant::Structure,
             Self::DefMismatch { .. }
             | Self::DefinedElsewhere { .. }
             | Self::ParamMismatch { .. } => Invariant::Definitions,
@@ -648,6 +719,11 @@ impl VerifyError {
             | Self::MissingTermPosition { .. }
             | Self::BlockStartOutOfCode { .. }
             | Self::DuplicateStart { .. } => Invariant::Positions,
+            Self::BindingUntyped { .. }
+            | Self::BindingOutsideRange { .. }
+            | Self::BindingsUnsorted { .. }
+            | Self::BindingWidthMismatch { .. }
+            | Self::TooManyLocalsEnded { .. } => Invariant::Bindings,
         }
     }
 
@@ -709,7 +785,14 @@ impl VerifyError {
             | Self::UnknownHint { .. }
             | Self::HintWithoutWidth { .. }
             | Self::ParamCount { .. }
-            | Self::InsMismatch { .. } => None,
+            | Self::InsMismatch { .. }
+            | Self::BindingUnknownLocal { .. }
+            | Self::BindingUnknownValue { .. }
+            | Self::BindingUntyped { .. }
+            | Self::BindingOutsideRange { .. }
+            | Self::BindingsUnsorted { .. }
+            | Self::BindingWidthMismatch { .. }
+            | Self::TooManyLocalsEnded { .. } => None,
         }
     }
 
@@ -763,7 +846,9 @@ impl VerifyError {
             | Self::UnknownHint { value }
             | Self::HintWithoutWidth { value, .. }
             | Self::WidthMismatch { value, .. }
-            | Self::ResultOfVoid { value, .. } => Some(value),
+            | Self::ResultOfVoid { value, .. }
+            | Self::BindingUnknownValue { value, .. }
+            | Self::BindingWidthMismatch { value, .. } => Some(value),
             Self::ReturnMismatch { value, .. } => value,
             _ => None,
         }
@@ -1198,6 +1283,58 @@ impl fmt::Display for VerifyError {
                      and falls through to another block with that start may share it"
                 )
             }
+            Self::BindingUnknownLocal {
+                binding,
+                local,
+                locals,
+            } => write!(
+                f,
+                "local binding {binding} names {local}, but the method has {locals} local \
+                 variable ranges"
+            ),
+            Self::BindingUnknownValue { binding, value } => {
+                write!(
+                    f,
+                    "local binding {binding} names {value}, which does not exist"
+                )
+            }
+            Self::BindingUntyped { binding, local } => write!(
+                f,
+                "local binding {binding} names {local}, whose debug info declares no type"
+            ),
+            Self::BindingOutsideRange {
+                binding,
+                local,
+                at,
+                start,
+                end,
+            } => write!(
+                f,
+                "local binding {binding} binds {local} at {at}, outside its range {start}..{end}"
+            ),
+            Self::BindingsUnsorted { binding } => write!(
+                f,
+                "local binding {binding} is not above the one before it in the order of local, \
+                 position and value"
+            ),
+            Self::BindingWidthMismatch {
+                binding,
+                local,
+                value,
+                expected,
+                found,
+            } => write!(
+                f,
+                "local binding {binding} binds {value}, a {} value, to {local}, whose type takes \
+                 a {}",
+                found.name(),
+                expected.name()
+            ),
+            Self::TooManyLocalsEnded { count, locals } => write!(
+                f,
+                "locals_ended counts {count} ranges, but the method has {locals} local variable \
+                 ranges"
+            ),
         }
     }
 }
@@ -1208,8 +1345,15 @@ impl std::error::Error for VerifyError {}
 ///
 /// The checks run in this order, each assuming the ones before it: structure (every id,
 /// table and slice names something that exists, every operation has a Dalvik form),
-/// definitions (1), edges (4), phis and handlers (3), positions (7), widths (6) and
-/// dominance (2). Rule 5 holds by construction.
+/// definitions (1), edges (4), phis and handlers (3), positions (7), widths (6),
+/// dominance (2) and local bindings (8). Rule 5 holds by construction.
+///
+/// Rule 8: every local binding names a local range of `meta.locals` that declares a
+/// type and a value of the method (every value of a method is live: rule 1 holds), at a
+/// code unit inside the range, and the bindings strictly ascend by local, position and
+/// value. Whether the value's width is the width of the local's type needs the symbol
+/// table, so [`verify_with`](crate::verify_with) checks it. `locals_ended` does not
+/// exceed the number of local ranges.
 ///
 /// Dominance (rule 2) follows `docs/IR.md` §2: a catch edge from a block carries the
 /// state at the block's entry. It is checked on a graph that splits each block in two,
@@ -1259,8 +1403,9 @@ pub fn verify(ir: &MethodIr) -> Result<(), VerifyError> {
 /// `Exact` hints by their descriptor, invoke arguments and results against the target's
 /// prototype (receiver first, except for static invokes; a call site's prototype is not
 /// in the table, so `invoke-custom` is not checked), returns and `params` against the
-/// method's prototype, and the parameters' registers against `meta.ins`. An id the
-/// table does not hold is [`VerifyError::UnknownSymbol`].
+/// method's prototype, the parameters' registers against `meta.ins`, and each bound
+/// value against the declared type of its local. An id the table does not hold is
+/// [`VerifyError::UnknownSymbol`].
 pub fn verify_with<S: SymbolNames + ?Sized>(ir: &MethodIr, names: &S) -> Result<(), VerifyError> {
     Checker::new(ir, Some(names)).run()
 }
@@ -1322,7 +1467,8 @@ impl<'a, S: SymbolNames + ?Sized> Checker<'a, S> {
         self.phis_and_handlers()?;
         self.positions()?;
         self.widths()?;
-        self.dominance()
+        self.dominance()?;
+        self.bindings()
     }
 
     fn has_value(&self, v: ValueId) -> bool {
@@ -2257,6 +2403,74 @@ impl<'a, S: SymbolNames + ?Sized> Checker<'a, S> {
     }
 
     // ---- 2: dominance ----
+
+    // ---- 8: local bindings ----
+
+    fn bindings(&self) -> Check {
+        let ir = self.ir;
+        let locals = &ir.meta.locals;
+        if usize::try_from(ir.locals_ended).map_or(true, |n| n > locals.len()) {
+            return Err(VerifyError::TooManyLocalsEnded {
+                count: ir.locals_ended,
+                locals: locals.len(),
+            });
+        }
+        let mut previous = None;
+        for (binding, b) in ir.local_bindings.iter().enumerate() {
+            work::tick(1);
+            let range = locals
+                .get(b.local.index())
+                .ok_or(VerifyError::BindingUnknownLocal {
+                    binding,
+                    local: b.local,
+                    locals: locals.len(),
+                })?;
+            if !self.has_value(b.value) {
+                return Err(VerifyError::BindingUnknownValue {
+                    binding,
+                    value: b.value,
+                });
+            }
+            if previous.is_some_and(|p| p >= b.key()) {
+                return Err(VerifyError::BindingsUnsorted { binding });
+            }
+            previous = Some(b.key());
+            let ty = range.ty.ok_or(VerifyError::BindingUntyped {
+                binding,
+                local: b.local,
+            })?;
+            if b.at < range.start || b.at >= range.end {
+                return Err(VerifyError::BindingOutsideRange {
+                    binding,
+                    local: b.local,
+                    at: b.at,
+                    start: range.start,
+                    end: range.end,
+                });
+            }
+            if self.names.is_none() {
+                continue;
+            }
+            let Some(expected) = self.width_of_type(ty)? else {
+                return Err(VerifyError::BindingUntyped {
+                    binding,
+                    local: b.local,
+                });
+            };
+            if let Some(found) = self.width(b.value) {
+                if found != expected {
+                    return Err(VerifyError::BindingWidthMismatch {
+                        binding,
+                        local: b.local,
+                        value: b.value,
+                        expected,
+                        found,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
 
     fn dominance(&self) -> Check {
         let ir = self.ir;

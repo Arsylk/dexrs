@@ -28,18 +28,24 @@
 //!   instance method under `invoke-static`, resolves to
 //!   [`Resolution::Unresolved`].
 //!
-//! A lookup stops at the first type that no entry defines, since that type
-//! may declare the member: the result is
-//! [`ExternalKind::Unknown`]. That includes `java.lang.Object` when no
-//! entry defines it, so a member not found below it is never claimed
+//! Lookups walk the defined classes and the framework classes of a joined
+//! class set alike. A lookup stops at the first type that neither an entry
+//! nor the set defines, since that type may declare the member: the result
+//! is [`ExternalKind::Unknown`]. That includes `java.lang.Object` when
+//! nothing defines it, so a member not found below it is never claimed
 //! missing. A cyclic hierarchy is treated the same way where its chain is
-//! cut.
+//! cut. A class set lists the members of the platform's public API, and the
+//! platform may have others: a lookup that finds nothing after searching a
+//! framework class is [`ExternalKind::Unknown`] too, never
+//! [`Resolution::Unresolved`].
 
+use dexrs_format::AccessFlags;
 use dexrs_insn::Opcode;
 
-use crate::hierarchy::{ChainEnd, Stack, Visited};
+use crate::framework::method_access;
+use crate::hierarchy::{ChainEnd, Node, STUB, Stack, Visited};
 use crate::ids::{ClassId, FieldId, MethodId, ProtoId, StringId, TypeId};
-use crate::program::{ClassDef, MethodDef, Program, Role};
+use crate::program::{Program, Role};
 
 /// How a method is invoked. Shared with the IR, which takes it from here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -106,11 +112,15 @@ impl std::fmt::Display for InvokeKind {
 /// Where a member that the program's primary code does not define lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ExternalKind {
-    /// In a class of an entry added with [`Role::Framework`].
+    /// In a class of an entry added with [`Role::Framework`], or in a
+    /// framework class of the joined class set.
     Framework,
     /// In a class of an entry added with [`Role::Library`].
     Library,
-    /// Beyond a type that no entry defines (or a cycle), which may declare it.
+    /// Beyond a type that neither an entry nor the class set defines (or a
+    /// cycle), which may declare it; or not found in the framework classes
+    /// the lookup searched, which list the public API and may lack a member
+    /// the platform has.
     Unknown,
 }
 
@@ -118,7 +128,8 @@ pub enum ExternalKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Resolution {
     /// Declared by the reference's own class, a class of a primary entry.
-    /// `def` indexes its [`ClassDef::methods`] or [`ClassDef::fields`].
+    /// `def` indexes its [`ClassDef::methods`](crate::ClassDef::methods) or
+    /// [`ClassDef::fields`](crate::ClassDef::fields).
     Defined {
         /// The class.
         class: ClassId,
@@ -136,126 +147,199 @@ pub enum Resolution {
         def: usize,
     },
     /// Declared outside the primary code, or possibly beyond what the
-    /// loaded entries define. [`Program::resolve_method_def`] and
-    /// [`Program::resolve_field_def`] give a framework or library
-    /// definition.
+    /// loaded entries and the class set define.
+    /// [`Program::resolve_method_def`] and [`Program::resolve_field_def`]
+    /// give a framework or library definition of a DEX entry, and
+    /// [`Program::resolve_method_decl`] and [`Program::resolve_field_decl`]
+    /// the declaration found in the class set too.
     External {
         /// Where.
         kind: ExternalKind,
     },
     /// The reference's class and every supertype that could declare the
-    /// member are defined and none does, or the member found cannot be
-    /// invoked with the given kind.
+    /// member are defined by DEX entries and none does, or the member found
+    /// cannot be invoked with the given kind.
     Unresolved,
 }
 
-/// The outcome of a lookup, before it is classified by role.
+/// A method that another one overrides, see [`Program::overridden_by`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Overridden {
+    /// A method the program has an id for: declared by a defined class, or
+    /// by a framework class and referenced by the program.
+    Method(MethodId),
+    /// A method of a framework class that the program never references, so
+    /// that it has no [`MethodId`].
+    Framework {
+        /// The framework class that declares it.
+        ty: TypeId,
+        /// Its name.
+        name: Box<str>,
+        /// Its method descriptor, such as `(I)V`.
+        descriptor: Box<str>,
+    },
+}
+
+impl Overridden {
+    /// The method id, when the program has one.
+    #[must_use]
+    pub fn method(&self) -> Option<MethodId> {
+        match self {
+            Overridden::Method(m) => Some(*m),
+            Overridden::Framework { .. } => None,
+        }
+    }
+}
+
+/// The outcome of a lookup, before it is classified by role. `def` indexes
+/// the node's [`ClassDef::methods`](crate::ClassDef::methods) (or fields) for
+/// a defined class, the class set's method (or field) table for a framework
+/// class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Lookup {
-    Found { class: ClassId, def: usize },
+pub(crate) enum Lookup {
+    Found { node: Node, def: usize },
     External,
     NotFound,
 }
 
 /// Whether a method can be inherited from an interface or override another:
 /// an instance method that is neither private nor a constructor.
-fn is_overridable(m: &MethodDef) -> bool {
-    !(m.access.is_static() || m.access.is_private() || m.access.is_constructor())
+fn is_overridable(access: AccessFlags) -> bool {
+    !(access.is_static() || access.is_private() || access.is_constructor())
 }
 
 /// ART's notion of a direct method: static, private or a constructor.
-fn is_direct(m: &MethodDef) -> bool {
-    !is_overridable(m)
+fn is_direct(access: AccessFlags) -> bool {
+    !is_overridable(access)
 }
 
 impl Program<'_> {
-    /// The position of method (`name`, `proto`) in the methods of class
-    /// `class` of type `ty`, if it declares it.
+    /// The position of method (`name`, `proto`) among the methods of node
+    /// `node` of type `ty`, if it declares it.
     fn declared_method(
         &self,
-        class: ClassId,
+        node: Node,
         ty: TypeId,
         name: StringId,
         proto: ProtoId,
     ) -> Option<usize> {
-        let m = self.symbols.find_method(ty, name, proto)?;
-        match self.method_slots.get(m.index())?.get()? {
-            (c, i) if c == class => Some(i),
-            _ => None,
+        let nodes = self.nodes();
+        match nodes.class_id(node) {
+            Some(class) => {
+                let m = self.symbols.find_method(ty, name, proto)?;
+                match self.method_slots.get(m.index())?.get()? {
+                    (c, i) if c == class => Some(i),
+                    _ => None,
+                }
+            }
+            None => self
+                .fw_method(nodes.fw_index(node)?, name, proto)
+                .map(|m| m as usize),
         }
     }
 
-    /// The position of field (`name`, `fty`) in the fields of class `class`.
-    fn declared_field(
+    /// The position of field (`name`, `fty`) among the fields of `node`.
+    fn declared_field(&self, node: Node, ty: TypeId, name: StringId, fty: TypeId) -> Option<usize> {
+        let nodes = self.nodes();
+        match nodes.class_id(node) {
+            Some(class) => {
+                let f = self.symbols.find_field(ty, name, fty)?;
+                match self.field_slots.get(f.index())?.get()? {
+                    (c, i) if c == class => Some(i),
+                    _ => None,
+                }
+            }
+            None => self
+                .fw_field(nodes.fw_index(node)?, name, fty)
+                .map(|f| f as usize),
+        }
+    }
+
+    /// The access flags of method `def` of `node`.
+    pub(crate) fn method_access_at(&self, node: Node, def: usize) -> Option<AccessFlags> {
+        let nodes = self.nodes();
+        match nodes.def(node) {
+            Some(cd) => cd.methods.get(def).map(|m| m.access),
+            None if nodes.fw(node).is_some() => self
+                .set_method(u32::try_from(def).ok()?)
+                .map(|m| method_access(&m)),
+            None => None,
+        }
+    }
+
+    /// The id of method `def` of `node`, which is method (`name`, `proto`):
+    /// for a framework class, the id the program interned for it, if any.
+    pub(crate) fn method_id_at(
         &self,
-        class: ClassId,
-        ty: TypeId,
+        node: Node,
+        def: usize,
         name: StringId,
-        fty: TypeId,
-    ) -> Option<usize> {
-        let f = self.symbols.find_field(ty, name, fty)?;
-        match self.field_slots.get(f.index())?.get()? {
-            (c, i) if c == class => Some(i),
-            _ => None,
+        proto: ProtoId,
+    ) -> Option<MethodId> {
+        let nodes = self.nodes();
+        match nodes.def(node) {
+            Some(cd) => cd.methods.get(def).map(|m| m.id),
+            None => self.symbols.find_method(nodes.fw(node)?.ty, name, proto),
         }
     }
 
-    fn method_at(&self, class: ClassId, def: usize) -> Option<&MethodDef> {
-        self.classes.get(class)?.methods.get(def)
-    }
-
-    /// The position of an inheritable method (`name`, `proto`) that interface
-    /// `class` of type `ty` declares: not static, not private.
+    /// The position of an inheritable method (`name`, `proto`) that
+    /// interface `node` of type `ty` declares: not static, not private.
     fn interface_method(
         &self,
-        class: ClassId,
+        node: Node,
         ty: TypeId,
         name: StringId,
         proto: ProtoId,
     ) -> Option<usize> {
-        let cd = self.classes.get(class)?;
-        if !cd.is_interface() {
+        if !self.nodes().is_interface(node) {
             return None;
         }
-        let i = self.declared_method(class, ty, name, proto)?;
-        cd.methods.get(i).filter(|m| is_overridable(m)).map(|_| i)
+        let i = self.declared_method(node, ty, name, proto)?;
+        self.method_access_at(node, i)
+            .filter(|&a| is_overridable(a))
+            .map(|_| i)
     }
 
-    /// The interface list of class `c` the first time a walk that keeps
+    /// The interface list of `node` the first time a walk that keeps
     /// `lists` meets it, empty afterwards: a list shared by many classes
     /// is walked once.
-    fn fresh_interfaces(&self, c: ClassId, lists: &mut Visited) -> &[TypeId] {
-        match self.hierarchy.interfaces(c) {
+    fn fresh_interfaces(&self, node: Node, lists: &mut Visited) -> &[TypeId] {
+        match self.hierarchy.interfaces(node) {
             Some((l, list)) if lists.insert(l) => list,
             _ => &[],
         }
     }
 
-    /// Adds class `from` and every supertype of it to `visited` and
-    /// `lists`. False when one of them is a type no entry defines (other
-    /// than `java.lang.Object` as a superclass), whose interfaces are
-    /// unknown.
-    fn mark_supertypes(&self, from: ClassId, visited: &mut Visited, lists: &mut Visited) -> bool {
+    /// Whether `node` is a framework class or has one among its supertypes:
+    /// then a member it does not list may yet exist.
+    fn is_stub(&self, node: Option<Node>) -> bool {
+        node.is_some_and(|n| self.hierarchy.flags(n) & STUB != 0)
+    }
+
+    /// Adds `from` and every supertype of it to `visited` and `lists`. False
+    /// when one of them is a type nothing defines (other than
+    /// `java.lang.Object` as a superclass), whose interfaces are unknown.
+    fn mark_supertypes(&self, from: Node, visited: &mut Visited, lists: &mut Visited) -> bool {
+        let nodes = self.nodes();
         let mut known = true;
         visited.insert(from.0);
         let mut stack = Stack::new(from);
         stack.push(from);
         while let Some(c) = stack.pop() {
-            let Some(def) = self.classes.get(c) else {
-                continue;
-            };
+            let superclass = nodes.superclass(c);
             for &t in self
                 .fresh_interfaces(c, lists)
                 .iter()
-                .chain(def.superclass.iter())
+                .chain(superclass.iter())
             {
-                match self.classes.id_of(t) {
+                match nodes.of(t) {
                     Some(next) => {
                         if visited.insert(next.0) {
                             stack.push(next);
                         }
                     }
-                    None if t == self.object && def.superclass == Some(t) => {}
+                    None if t == self.object && superclass == Some(t) => {}
                     None => known = false,
                 }
             }
@@ -263,20 +347,20 @@ impl Program<'_> {
         known
     }
 
-    /// The superinterface methods (`name`, `proto`) of class `start` (and of
-    /// its superclasses when `with_superclasses`), reduced to the maximally
-    /// specific one. With `stop`, the superclass walk ends below class
-    /// `stop`, and the interfaces that `stop` or its supertypes implement
-    /// are left out: what ART copies into the classes from `start` up to
-    /// `stop`.
+    /// The superinterface methods (`name`, `proto`) of `start` (and of its
+    /// superclasses when `with_superclasses`), reduced to the maximally
+    /// specific one. With `stop`, the superclass walk ends below `stop`, and
+    /// the interfaces that `stop` or its supertypes implement are left out:
+    /// what ART copies into the classes from `start` up to `stop`.
     fn superinterface_lookup(
         &self,
-        start: ClassId,
+        start: Node,
         with_superclasses: bool,
         name: StringId,
         proto: ProtoId,
-        stop: Option<ClassId>,
+        stop: Option<Node>,
     ) -> Lookup {
+        let nodes = self.nodes();
         let mut visited = Visited::new();
         let mut lists = Visited::new();
         visited.insert(start.0);
@@ -287,20 +371,18 @@ impl Program<'_> {
         }
         let mut stack = Stack::new(start);
         stack.push(start);
-        let mut candidates: Vec<(ClassId, usize)> = Vec::new();
+        let mut candidates: Vec<(Node, usize)> = Vec::new();
         while let Some(c) = stack.pop() {
-            let Some(def) = self.classes.get(c) else {
-                continue;
-            };
-            let walk_super = with_superclasses && !def.is_interface();
+            let superclass = nodes.superclass(c);
+            let walk_super = with_superclasses && !nodes.is_interface(c);
             let supers = self
                 .fresh_interfaces(c, &mut lists)
                 .iter()
                 .rev()
-                .chain(def.superclass.iter().filter(|_| walk_super));
+                .chain(superclass.iter().filter(|_| walk_super));
             for &t in supers {
-                let Some(next) = self.classes.id_of(t) else {
-                    if t == self.object && def.superclass == Some(t) {
+                let Some(next) = nodes.of(t) else {
+                    if t == self.object && superclass == Some(t) {
                         // Object holds no interfaces; a missing Object does not hide any.
                         continue;
                     }
@@ -323,24 +405,23 @@ impl Program<'_> {
     /// interface extends, else the first of those. One walk up from all
     /// candidates finds the interfaces that some candidate extends, so the
     /// cost is linear in the hierarchy above them, however many there are.
-    fn most_specific(&self, candidates: &[(ClassId, usize)]) -> Lookup {
+    fn most_specific(&self, candidates: &[(Node, usize)]) -> Lookup {
+        let nodes = self.nodes();
         let mut above = Visited::new();
         if candidates.len() > 1 {
             let mut lists = Visited::new();
-            let mut stack = Stack::new(ClassId(0));
+            let mut stack = Stack::new(Node(0));
             for &(c, _) in candidates {
                 stack.push(c);
             }
             while let Some(c) = stack.pop() {
-                let Some(def) = self.classes.get(c) else {
-                    continue;
-                };
+                let superclass = nodes.superclass(c);
                 for &t in self
                     .fresh_interfaces(c, &mut lists)
                     .iter()
-                    .chain(def.superclass.iter())
+                    .chain(superclass.iter())
                 {
-                    if let Some(next) = self.classes.id_of(t) {
+                    if let Some(next) = nodes.of(t) {
                         if above.insert(next.0) {
                             stack.push(next);
                         }
@@ -354,15 +435,15 @@ impl Program<'_> {
             .filter(|&(c, _)| !above.contains(c.0));
         let first = maximal.clone().next();
         let mut concrete = maximal.by_ref().filter(|&(c, i)| {
-            self.method_at(c, i)
-                .is_some_and(|m| !m.access.is_abstract())
+            self.method_access_at(c, i)
+                .is_some_and(|a| !a.is_abstract())
         });
         let pick = match (concrete.next(), concrete.next()) {
             (Some(only), None) => Some(only),
             _ => first,
         };
         match pick {
-            Some((class, def)) => Lookup::Found { class, def },
+            Some((node, def)) => Lookup::Found { node, def },
             None => Lookup::NotFound,
         }
     }
@@ -374,28 +455,29 @@ impl Program<'_> {
     /// (a default or miranda method) wins over it, and only without one is
     /// the private method the answer.
     fn class_method_lookup(&self, start: TypeId, name: StringId, proto: ProtoId) -> Lookup {
-        let Some(first) = self.classes.id_of(start) else {
+        let nodes = self.nodes();
+        let Some(first) = nodes.of(start) else {
             return Lookup::External;
         };
         if let Some(def) = self.declared_method(first, start, name, proto) {
-            return Lookup::Found { class: first, def };
+            return Lookup::Found { node: first, def };
         }
         let mut chain = self.superclass_chain(start);
         for t in &mut chain {
-            let Some(class) = self.classes.id_of(t) else {
+            let Some(node) = nodes.of(t) else {
                 return Lookup::External;
             };
-            let Some(def) = self.declared_method(class, t, name, proto) else {
+            let Some(def) = self.declared_method(node, t, name, proto) else {
                 continue;
             };
             let private = self
-                .method_at(class, def)
-                .is_some_and(|m| m.access.is_private());
+                .method_access_at(node, def)
+                .is_some_and(AccessFlags::is_private);
             if !private {
-                return Lookup::Found { class, def };
+                return Lookup::Found { node, def };
             }
-            return match self.superinterface_lookup(first, true, name, proto, Some(class)) {
-                Lookup::NotFound => Lookup::Found { class, def },
+            return match self.superinterface_lookup(first, true, name, proto, Some(node)) {
+                Lookup::NotFound => Lookup::Found { node, def },
                 copied => copied,
             };
         }
@@ -409,35 +491,35 @@ impl Program<'_> {
     /// order: declared, superinterfaces, then `java.lang.Object`.
     fn interface_method_lookup(
         &self,
-        iface: ClassId,
+        iface: Node,
         ty: TypeId,
         name: StringId,
         proto: ProtoId,
     ) -> Lookup {
         if let Some(def) = self.declared_method(iface, ty, name, proto) {
-            return Lookup::Found { class: iface, def };
+            return Lookup::Found { node: iface, def };
         }
         match self.superinterface_lookup(iface, false, name, proto, None) {
             Lookup::NotFound => {}
             other => return other,
         }
-        let Some(object) = self.classes.id_of(self.object) else {
+        let Some(object) = self.nodes().of(self.object) else {
             return Lookup::External;
         };
         match self.declared_method(object, self.object, name, proto) {
             Some(def)
                 if self
-                    .method_at(object, def)
-                    .is_some_and(|m| m.access.is_public() && !m.access.is_static()) =>
+                    .method_access_at(object, def)
+                    .is_some_and(|a| a.is_public() && !a.is_static()) =>
             {
-                Lookup::Found { class: object, def }
+                Lookup::Found { node: object, def }
             }
             _ => Lookup::NotFound,
         }
     }
 
     /// The lookup of method reference `m`, with the kind checks applied.
-    fn method_lookup(&self, m: MethodId, kind: InvokeKind) -> Lookup {
+    pub(crate) fn method_lookup(&self, m: MethodId, kind: InvokeKind) -> Lookup {
         let Some(sym) = self.symbols.get_method(m) else {
             return Lookup::NotFound;
         };
@@ -445,74 +527,92 @@ impl Program<'_> {
             return Lookup::External;
         }
         let s = &self.symbols;
+        let nodes = self.nodes();
         let start = sym.class;
-        let found = if s.is_array(start) {
+        let object = nodes.of(self.object);
+        let (found, stub) = if s.is_array(start) {
             // ART counts an array type as a class, which invoke-interface
             // cannot name; its methods are java.lang.Object's.
             if kind == InvokeKind::Interface {
                 return Lookup::NotFound;
             }
-            self.class_method_lookup(self.object, sym.name, sym.proto)
+            let found = self.class_method_lookup(self.object, sym.name, sym.proto);
+            (found, self.is_stub(object))
         } else if !s.is_class(start) {
             return Lookup::NotFound;
         } else {
-            match self.classes.of_type(start) {
-                None => return Lookup::External,
-                Some(def) => {
-                    // ART's CheckInvokeClassMismatch, before any lookup:
-                    // invoke-interface names an interface, invoke-virtual a
-                    // class. (Before version 037 invoke-direct names a class
-                    // too; a reference does not say which file it is from.)
-                    let mismatch = match kind {
-                        InvokeKind::Interface => !def.is_interface(),
-                        InvokeKind::Virtual | InvokeKind::Polymorphic => def.is_interface(),
-                        _ => false,
-                    };
-                    if mismatch {
-                        return Lookup::NotFound;
-                    }
-                    if def.is_interface() {
-                        self.interface_method_lookup(def.id, start, sym.name, sym.proto)
-                    } else {
-                        self.class_method_lookup(start, sym.name, sym.proto)
-                    }
-                }
+            let Some(node) = nodes.of(start) else {
+                return Lookup::External;
+            };
+            let is_interface = nodes.is_interface(node);
+            // ART's CheckInvokeClassMismatch, before any lookup:
+            // invoke-interface names an interface, invoke-virtual a class.
+            // (Before version 037 invoke-direct names a class too; a
+            // reference does not say which file it is from.)
+            let mismatch = match kind {
+                InvokeKind::Interface => !is_interface,
+                InvokeKind::Virtual | InvokeKind::Polymorphic => is_interface,
+                _ => false,
+            };
+            if mismatch {
+                return Lookup::NotFound;
+            }
+            if is_interface {
+                let found = self.interface_method_lookup(node, start, sym.name, sym.proto);
+                (found, self.is_stub(Some(node)) || self.is_stub(object))
+            } else {
+                let found = self.class_method_lookup(start, sym.name, sym.proto);
+                (found, self.is_stub(Some(node)))
             }
         };
         match found {
-            Lookup::Found { class, def } if !self.invokable(kind, class, def) => Lookup::NotFound,
+            Lookup::Found { node, def } if !self.invokable(kind, node, def) => Lookup::NotFound,
+            // A framework class may lack a member the platform has.
+            Lookup::NotFound if stub => Lookup::External,
             other => other,
         }
     }
 
-    /// Whether method `def` of `class`, found for a reference whose class
+    /// Whether method `def` of `node`, found for a reference whose class
     /// passed the class check of `kind`, can be invoked with `kind` (ART's
     /// `CheckIncompatibleClassChange`).
-    fn invokable(&self, kind: InvokeKind, class: ClassId, def: usize) -> bool {
-        let (Some(cd), Some(md)) = (self.classes.get(class), self.method_at(class, def)) else {
+    fn invokable(&self, kind: InvokeKind, node: Node, def: usize) -> bool {
+        let nodes = self.nodes();
+        let Some(access) = self.method_access_at(node, def) else {
             return false;
         };
-        let is_static = md.access.is_static();
+        let is_static = access.is_static();
         match kind {
             InvokeKind::Static => is_static,
-            InvokeKind::Direct => is_direct(md) && !is_static,
+            InvokeKind::Direct => is_direct(access) && !is_static,
             // The reference names a class, so an interface method found for
             // it is the copy ART makes in the class (a default or miranda
             // method), which is virtual.
-            InvokeKind::Virtual | InvokeKind::Polymorphic => !is_direct(md),
-            InvokeKind::Super => !is_static && !md.access.is_constructor(),
-            InvokeKind::Interface => !is_direct(md) && (cd.is_interface() || cd.ty == self.object),
+            InvokeKind::Virtual | InvokeKind::Polymorphic => !is_direct(access),
+            InvokeKind::Super => !is_static && !access.is_constructor(),
+            InvokeKind::Interface => {
+                !is_direct(access)
+                    && (nodes.is_interface(node) || nodes.ty(node) == Some(self.object))
+            }
             InvokeKind::Custom => true,
         }
     }
 
     /// Classifies a found member by the role of its entry.
     fn classify(&self, declared: TypeId, lookup: Lookup) -> Resolution {
+        let nodes = self.nodes();
         match lookup {
-            Lookup::Found { class, def } => {
-                let Some(cd) = self.classes.get(class) else {
-                    return Resolution::Unresolved;
+            Lookup::Found { node, def } => {
+                let Some(cd) = nodes.def(node) else {
+                    return if nodes.fw(node).is_some() {
+                        Resolution::External {
+                            kind: ExternalKind::Framework,
+                        }
+                    } else {
+                        Resolution::Unresolved
+                    };
                 };
+                let class = cd.id;
                 match self.role(cd.dex) {
                     Role::Primary if self.classes.id_of(declared) == Some(class) => {
                         Resolution::Defined { class, def }
@@ -549,35 +649,38 @@ impl Program<'_> {
         }
     }
 
-    /// The definition [`resolve_method`](Self::resolve_method) found, in an
-    /// entry of any role: the class and the method's position in its
-    /// [`ClassDef::methods`].
+    /// The definition [`resolve_method`](Self::resolve_method) found in a
+    /// DEX entry of any role: the class and the method's position in its
+    /// [`ClassDef::methods`](crate::ClassDef::methods). `None` for a method
+    /// found in a framework class of the class set, which
+    /// [`resolve_method_decl`](Self::resolve_method_decl) describes.
     #[must_use]
     pub fn resolve_method_def(&self, m: MethodId, kind: InvokeKind) -> Option<(ClassId, usize)> {
         match self.method_lookup(m, kind) {
-            Lookup::Found { class, def } => Some((class, def)),
+            Lookup::Found { node, def } => Some((self.nodes().class_id(node)?, def)),
             _ => None,
         }
     }
 
-    /// The fields (`name`, `fty`) of the interfaces of class `class`, depth
-    /// first in declaration order.
-    fn interface_field_lookup(&self, class: ClassId, name: StringId, fty: TypeId) -> Lookup {
+    /// The fields (`name`, `fty`) of the interfaces of `node`, depth first
+    /// in declaration order.
+    fn interface_field_lookup(&self, node: Node, name: StringId, fty: TypeId) -> Lookup {
+        let nodes = self.nodes();
         let mut visited = Visited::new();
         let mut lists = Visited::new();
         let mut stack = Stack::new(self.object);
-        for &t in self.fresh_interfaces(class, &mut lists).iter().rev() {
+        for &t in self.fresh_interfaces(node, &mut lists).iter().rev() {
             stack.push(t);
         }
         while let Some(t) = stack.pop() {
-            let Some(c) = self.classes.id_of(t) else {
+            let Some(c) = nodes.of(t) else {
                 return Lookup::External;
             };
             if !visited.insert(c.0) {
                 continue;
             }
             if let Some(def) = self.declared_field(c, t, name, fty) {
-                return Lookup::Found { class: c, def };
+                return Lookup::Found { node: c, def };
             }
             for &t in self.fresh_interfaces(c, &mut lists).iter().rev() {
                 stack.push(t);
@@ -586,7 +689,7 @@ impl Program<'_> {
         Lookup::NotFound
     }
 
-    fn field_lookup(&self, f: FieldId) -> Lookup {
+    pub(crate) fn field_lookup(&self, f: FieldId) -> Lookup {
         let Some(sym) = self.symbols.get_field(f) else {
             return Lookup::NotFound;
         };
@@ -596,14 +699,15 @@ impl Program<'_> {
         if !self.symbols.is_class(sym.class) {
             return Lookup::NotFound;
         }
+        let nodes = self.nodes();
         let at_class = |t: TypeId| -> Lookup {
-            let Some(class) = self.classes.id_of(t) else {
+            let Some(node) = nodes.of(t) else {
                 return Lookup::External;
             };
-            if let Some(def) = self.declared_field(class, t, sym.name, sym.ty) {
-                return Lookup::Found { class, def };
+            if let Some(def) = self.declared_field(node, t, sym.name, sym.ty) {
+                return Lookup::Found { node, def };
             }
-            self.interface_field_lookup(class, sym.name, sym.ty)
+            self.interface_field_lookup(node, sym.name, sym.ty)
         };
         match at_class(sym.class) {
             Lookup::NotFound => {}
@@ -616,7 +720,7 @@ impl Program<'_> {
                 other => return other,
             }
         }
-        if chain.end() == Some(ChainEnd::Root) {
+        if chain.end() == Some(ChainEnd::Root) && !self.is_stub(nodes.of(sym.class)) {
             Lookup::NotFound
         } else {
             Lookup::External
@@ -633,45 +737,64 @@ impl Program<'_> {
         }
     }
 
-    /// The definition [`resolve_field`](Self::resolve_field) found, in an
+    /// The definition [`resolve_field`](Self::resolve_field) found in a DEX
     /// entry of any role: the class and the field's position in its
-    /// [`ClassDef::fields`].
+    /// [`ClassDef::fields`](crate::ClassDef::fields). `None` for a field
+    /// found in a framework class of the class set, which
+    /// [`resolve_field_decl`](Self::resolve_field_decl) describes.
     #[must_use]
     pub fn resolve_field_def(&self, f: FieldId) -> Option<(ClassId, usize)> {
         match self.field_lookup(f) {
-            Lookup::Found { class, def } => Some((class, def)),
+            Lookup::Found { node, def } => Some((self.nodes().class_id(node)?, def)),
             _ => None,
         }
     }
 
-    /// The methods that override method `m` in the defined subtypes of its
-    /// class, nearest first: instance methods with the same name and
-    /// prototype, honouring package-private access (an overrider in another
-    /// package overrides a package-private method only through a public or
-    /// protected overrider in between). Nothing overrides a static or
-    /// private method or a constructor. When `m`'s class does not declare
-    /// it, its access is unknown and it is taken to be overridable from
-    /// anywhere; when the class is an interface, or no entry defines it, the
-    /// implementers of the class are searched as well as its subclasses.
+    /// The node that declares method `m`, with its access flags: the
+    /// winning definition of a defined class, or a framework class whose
+    /// set lists the method.
+    fn declaration(&self, m: MethodId) -> Option<(Node, AccessFlags)> {
+        if let Some((cd, i)) = self.method_def(m) {
+            return Some((Node(cd.id.0), cd.methods.get(i)?.access));
+        }
+        let sym = self.symbols.get_method(m)?;
+        let fw = self.fw.of(sym.class)?;
+        let node = Node(self.nodes().defined() + fw);
+        let def = self.fw_method(fw, sym.name, sym.proto)?;
+        Some((node, self.set_method_access(def)))
+    }
+
+    /// The methods that override method `m` in the subtypes of its class,
+    /// defined classes and framework classes alike, nearest first: instance
+    /// methods with the same name and prototype, honouring package-private
+    /// access (an overrider in another package overrides a package-private
+    /// method only through a public or protected overrider in between).
+    /// Nothing overrides a static or private method or a constructor. When
+    /// `m`'s class does not declare it, its access is unknown and it is
+    /// taken to be overridable from anywhere; when the class is an
+    /// interface, or nothing defines it, the implementers of the class are
+    /// searched as well as its subclasses. From a class, the walk passes
+    /// over interfaces (which name `java.lang.Object` as their superclass):
+    /// an interface method does not override a class method (JLS 8.4.8.1,
+    /// 9.4.1.1), and the classes that implement one are reached through
+    /// their superclasses. So the relation is the inverse of
+    /// [`overridden_by`](Self::overridden_by) on declared methods. An
+    /// overrider in a framework class is listed only when the program has an
+    /// id for it.
     #[must_use]
     pub fn overrides_of(&self, m: MethodId) -> Vec<MethodId> {
         let Some(sym) = self.symbols.get_method(m) else {
             return Vec::new();
         };
-        let declaration = self
-            .method_def(m)
-            .and_then(|(cd, i)| cd.methods.get(i).map(|md| (cd, *md)));
+        let nodes = self.nodes();
         // An undefined class may be an interface: its implementers count too.
-        let is_interface = self
-            .classes
-            .of_type(sym.class)
-            .is_none_or(ClassDef::is_interface);
-        let open = match declaration {
-            Some((cd, md)) => {
-                if !is_overridable(&md) {
+        let is_interface = nodes.of(sym.class).is_none_or(|n| nodes.is_interface(n));
+        let open = match self.declaration(m) {
+            Some((node, access)) => {
+                if !is_overridable(access) {
                     return Vec::new();
                 }
-                md.access.is_public() || md.access.is_protected() || cd.is_interface()
+                access.is_public() || access.is_protected() || nodes.is_interface(node)
             }
             None => true,
         };
@@ -680,81 +803,103 @@ impl Program<'_> {
         let mut visited = Visited::new();
         // On a cyclic hierarchy the walk comes back to m's own class, which
         // does not override m.
-        if let Some(own) = self.classes.id_of(sym.class) {
+        if let Some(own) = nodes.of(sym.class) {
             visited.insert(own.0);
         }
         let mut queue = std::collections::VecDeque::new();
         queue.push_back((sym.class, open));
         while let Some((ty, open)) = queue.pop_front() {
-            let children = self
-                .subclasses(ty)
-                .iter()
-                .chain(self.implementers(ty).iter().filter(|_| is_interface));
-            for &c in children {
+            for c in self.children(ty, is_interface) {
+                if !is_interface && nodes.is_interface(c) {
+                    continue;
+                }
                 if !visited.insert(c.0) {
                     continue;
                 }
-                let Some(cd) = self.classes.get(c) else {
+                let Some(cty) = nodes.ty(c) else {
                     continue;
                 };
                 let mut child_open = open;
                 let overrider = self
-                    .declared_method(c, cd.ty, sym.name, sym.proto)
-                    .and_then(|i| cd.methods.get(i))
-                    .filter(|md| {
-                        is_overridable(md) && (open || self.symbols.package(cd.ty) == package)
+                    .declared_method(c, cty, sym.name, sym.proto)
+                    .and_then(|i| Some((i, self.method_access_at(c, i)?)))
+                    .filter(|&(_, a)| {
+                        is_overridable(a) && (open || self.symbols.package(cty) == package)
                     });
-                if let Some(md) = overrider {
-                    out.push(md.id);
-                    child_open |= md.access.is_public() || md.access.is_protected();
+                if let Some((i, access)) = overrider {
+                    out.extend(self.method_id_at(c, i, sym.name, sym.proto));
+                    child_open |= access.is_public() || access.is_protected();
                 }
-                queue.push_back((cd.ty, child_open));
+                queue.push_back((cty, child_open));
             }
         }
         out
     }
 
+    /// What [`overridden_by`](Self::overridden_by) reports for method `def`
+    /// of `node` of type `ty`, which is method (`name`, `proto`).
+    fn overridden(
+        &self,
+        node: Node,
+        ty: TypeId,
+        def: usize,
+        name: StringId,
+        proto: ProtoId,
+    ) -> Option<Overridden> {
+        if let Some(id) = self.method_id_at(node, def, name, proto) {
+            return Some(Overridden::Method(id));
+        }
+        let m = self.set_method(u32::try_from(def).ok()?)?;
+        Some(Overridden::Framework {
+            ty,
+            name: m.name().into(),
+            descriptor: m.descriptor().into(),
+        })
+    }
+
     /// The methods that method `m` overrides, nearest first: up its class's
     /// superclass chain, then the interface methods it implements from every
-    /// superinterface. Stops at the first supertype that no entry defines.
-    /// Empty when `m` is not a method some defined class declares, or is
-    /// static, private or a constructor.
+    /// superinterface, through framework classes as through defined ones; a
+    /// framework method the program has no id for is
+    /// [`Overridden::Framework`]. Stops at the first supertype that neither
+    /// an entry nor the framework set defines. Empty when `m` is not a
+    /// method some defined class declares, or is static, private or a
+    /// constructor.
     #[must_use]
-    pub fn overridden_by(&self, m: MethodId) -> Vec<MethodId> {
+    pub fn overridden_by(&self, m: MethodId) -> Vec<Overridden> {
         let Some((cd, i)) = self.method_def(m) else {
             return Vec::new();
         };
         let Some(md) = cd.methods.get(i) else {
             return Vec::new();
         };
-        if !is_overridable(md) {
+        if !is_overridable(md.access) {
             return Vec::new();
         }
         let Some(sym) = self.symbols.get_method(m) else {
             return Vec::new();
         };
+        let (name, proto) = (sym.name, sym.proto);
+        let nodes = self.nodes();
         let mut out = Vec::new();
         let mut reach = vec![self.symbols.package(cd.ty)];
         if !cd.is_interface() {
             for t in self.superclass_chain(cd.ty) {
-                let Some(c) = self.classes.id_of(t) else {
+                let Some(c) = nodes.of(t) else {
                     break;
                 };
-                let Some(found) = self
-                    .declared_method(c, t, sym.name, sym.proto)
-                    .and_then(|i| self.method_at(c, i))
+                let Some((def, access)) = self
+                    .declared_method(c, t, name, proto)
+                    .and_then(|i| Some((i, self.method_access_at(c, i)?)))
                 else {
                     continue;
                 };
-                if !is_overridable(found) {
+                if !is_overridable(access) {
                     continue;
                 }
                 let package = self.symbols.package(t);
-                if found.access.is_public()
-                    || found.access.is_protected()
-                    || reach.contains(&package)
-                {
-                    out.push(found.id);
+                if access.is_public() || access.is_protected() || reach.contains(&package) {
+                    out.extend(self.overridden(c, t, def, name, proto));
                     if !reach.contains(&package) {
                         reach.push(package);
                     }
@@ -762,27 +907,23 @@ impl Program<'_> {
             }
         }
         // Interface methods, from the class and every superclass.
+        let start = Node(cd.id.0);
         let mut visited = Visited::new();
-        visited.insert(cd.id.0);
-        let mut stack = vec![cd.id];
+        visited.insert(start.0);
+        let mut stack = vec![start];
         let mut lists = Visited::new();
         while let Some(c) = stack.pop() {
-            let Some(def) = self.classes.get(c) else {
-                continue;
-            };
+            let superclass = nodes.superclass(c);
             let listed = self.fresh_interfaces(c, &mut lists);
-            for &t in listed.iter().rev().chain(def.superclass.iter()) {
-                let Some(next) = self.classes.id_of(t) else {
+            for &t in listed.iter().rev().chain(superclass.iter()) {
+                let Some(next) = nodes.of(t) else {
                     continue;
                 };
                 if !visited.insert(next.0) {
                     continue;
                 }
-                if let Some(found) = self
-                    .interface_method(next, t, sym.name, sym.proto)
-                    .and_then(|i| self.method_at(next, i))
-                {
-                    out.push(found.id);
+                if let Some(def) = self.interface_method(next, t, name, proto) {
+                    out.extend(self.overridden(next, t, def, name, proto));
                 }
                 stack.push(next);
             }
@@ -790,31 +931,32 @@ impl Program<'_> {
         out
     }
 
-    /// The method that a call dispatched on an instance of class `class`
-    /// selects (JVMS 5.4.6): the nearest declaration in its superclass
-    /// chain, else the maximally specific default method.
-    fn select(&self, class: ClassId, name: StringId, proto: ProtoId) -> Lookup {
-        let Some(ty) = self.classes.get(class).map(|d| d.ty) else {
+    /// The method that a call dispatched on an instance of `node` selects
+    /// (JVMS 5.4.6): the nearest declaration in its superclass chain, else
+    /// the maximally specific default method.
+    fn select(&self, node: Node, name: StringId, proto: ProtoId) -> Lookup {
+        let nodes = self.nodes();
+        let Some(ty) = nodes.ty(node) else {
             return Lookup::NotFound;
         };
-        let pick = |c: ClassId, t: TypeId| -> Option<Lookup> {
+        let pick = |c: Node, t: TypeId| -> Option<Lookup> {
             let i = self.declared_method(c, t, name, proto)?;
-            let md = self.method_at(c, i)?;
-            if !is_overridable(md) {
+            let access = self.method_access_at(c, i)?;
+            if !is_overridable(access) {
                 return None;
             }
-            Some(if md.access.is_abstract() {
+            Some(if access.is_abstract() {
                 Lookup::NotFound
             } else {
-                Lookup::Found { class: c, def: i }
+                Lookup::Found { node: c, def: i }
             })
         };
-        if let Some(found) = pick(class, ty) {
+        if let Some(found) = pick(node, ty) {
             return found;
         }
         let mut chain = self.superclass_chain(ty);
         for t in &mut chain {
-            let Some(c) = self.classes.id_of(t) else {
+            let Some(c) = nodes.of(t) else {
                 return Lookup::External;
             };
             if let Some(found) = pick(c, t) {
@@ -824,14 +966,16 @@ impl Program<'_> {
         if chain.end() != Some(ChainEnd::Root) {
             return Lookup::External;
         }
-        match self.superinterface_lookup(class, true, name, proto, None) {
-            Lookup::Found { class: c, def }
+        match self.superinterface_lookup(node, true, name, proto, None) {
+            Lookup::Found { node: c, def }
                 if self
-                    .method_at(c, def)
-                    .is_some_and(|m| m.access.is_abstract()) =>
+                    .method_access_at(c, def)
+                    .is_some_and(AccessFlags::is_abstract) =>
             {
                 Lookup::NotFound
             }
+            // A framework class may lack a member the platform has.
+            Lookup::NotFound if self.is_stub(Some(node)) => Lookup::External,
             other => other,
         }
     }
@@ -839,64 +983,72 @@ impl Program<'_> {
     /// The methods a call of `m` with `kind` can reach, by class hierarchy
     /// analysis: for `invoke-static`, `invoke-direct`, `invoke-super` and
     /// `invoke-custom` the resolved method alone; for dispatched calls the
-    /// method selected for every concrete defined subtype of the
-    /// reference's class.
+    /// method selected for every concrete subtype of the reference's class,
+    /// defined or framework.
     ///
     /// `m` itself stands for targets that lie outside the loaded entries. It
     /// is included when the reference's class or a selection reaches a type
-    /// that no entry defines, and when the reference's class is an
-    /// interface, because classes made at run time (lambdas created through
+    /// that nothing defines, when a selection reaches a framework method the
+    /// program has no id for, when the reference's class is an interface,
+    /// because classes made at run time (lambdas created through
     /// `invoke-custom`, `java.lang.reflect.Proxy` instances) can implement
-    /// any interface. Sorted by id, without duplicates; empty when the
-    /// reference does not resolve.
+    /// any interface, and when a possible receiver is a framework class or
+    /// interface that is not final, because a class set lists the public API
+    /// only and the platform may hold subtypes it does not list (the
+    /// implementations of an abstract class such as
+    /// `android.content.pm.PackageManager` are hidden). Sorted by id, without
+    /// duplicates; empty when the reference does not resolve, or when no
+    /// class can receive the call, inside the loaded entries or outside
+    /// them: an abstract method of an application class that no defined
+    /// class implements, which only dead code calls.
     #[must_use]
     pub fn possible_targets(&self, m: MethodId, kind: InvokeKind) -> Vec<MethodId> {
         let Some(sym) = self.symbols.get_method(m) else {
             return Vec::new();
         };
+        let (name, proto) = (sym.name, sym.proto);
         let lookup = self.method_lookup(m, kind);
         let resolved = match lookup {
-            Lookup::Found { class, def } => self.method_at(class, def).map(|md| md.id),
+            Lookup::Found { node, def } => self.method_id_at(node, def, name, proto),
             Lookup::External => None,
             Lookup::NotFound => return Vec::new(),
         };
         if !kind.is_dispatched() || self.symbols.is_array(sym.class) {
             return vec![resolved.unwrap_or(m)];
         }
-        let mut external = resolved.is_none()
-            || self
-                .classes
-                .of_type(sym.class)
-                .is_none_or(ClassDef::is_interface);
+        let nodes = self.nodes();
+        let mut external =
+            resolved.is_none() || nodes.of(sym.class).is_none_or(|n| nodes.is_interface(n));
         let mut out = Vec::new();
         let mut visited = Visited::new();
-        let mut receivers: Vec<ClassId> = Vec::new();
-        if let Some(c) = self.class_id(sym.class) {
+        let mut receivers: Vec<Node> = Vec::new();
+        if let Some(c) = nodes.of(sym.class) {
             visited.insert(c.0);
             receivers.push(c);
         }
         let mut stack = vec![sym.class];
         while let Some(ty) = stack.pop() {
-            for &c in self.subclasses(ty).iter().chain(self.implementers(ty)) {
+            for c in self.children(ty, true) {
                 if visited.insert(c.0) {
                     receivers.push(c);
-                    if let Some(cd) = self.classes.get(c) {
-                        stack.push(cd.ty);
+                    if let Some(t) = nodes.ty(c) {
+                        stack.push(t);
                     }
                 }
             }
         }
         for c in receivers {
-            let Some(cd) = self.classes.get(c) else {
-                continue;
-            };
-            if cd.is_abstract() || cd.is_interface() {
+            if nodes.fw(c).is_some() && !nodes.access(c).is_final() {
+                external = true;
+            }
+            if nodes.is_abstract(c) || nodes.is_interface(c) {
                 continue;
             }
-            match self.select(c, sym.name, sym.proto) {
-                Lookup::Found { class, def } => {
-                    out.extend(self.method_at(class, def).map(|md| md.id));
-                }
+            match self.select(c, name, proto) {
+                Lookup::Found { node, def } => match self.method_id_at(node, def, name, proto) {
+                    Some(id) => out.push(id),
+                    None => external = true,
+                },
                 Lookup::External => external = true,
                 Lookup::NotFound => {}
             }
@@ -979,6 +1131,11 @@ mod tests {
             found: c,
             def,
         }
+    }
+
+    /// The ids of what `overridden_by` reports, every one a method with an id.
+    fn ids(found: &[Overridden]) -> Vec<MethodId> {
+        found.iter().map(|o| o.method().unwrap()).collect()
     }
 
     const UNKNOWN: Resolution = Resolution::External {
@@ -1257,19 +1414,19 @@ mod tests {
         );
         assert_eq!(p.overrides_of(in_p), [in_p2]);
         assert_eq!(p.overrides_of(in_q), none);
-        assert_eq!(p.overridden_by(in_p2), [in_p]);
-        assert_eq!(p.overridden_by(in_q), none);
+        assert_eq!(ids(&p.overridden_by(in_p2)), [in_p]);
+        assert_eq!(ids(&p.overridden_by(in_q)), none);
         assert_eq!(p.overrides_of(lookup("Lp/A;->hidden()V")), none);
-        assert_eq!(p.overridden_by(lookup("Lp/C;->hidden()V")), none);
+        assert_eq!(ids(&p.overridden_by(lookup("Lp/C;->hidden()V"))), none);
         let (top, mid, low) = (
             lookup("Lr/E;->n()V"),
             lookup("Ls/F;->n()V"),
             lookup("Lt/G;->n()V"),
         );
         assert_eq!(p.overrides_of(top), [mid, low]);
-        assert_eq!(p.overridden_by(low), [mid, top]);
+        assert_eq!(ids(&p.overridden_by(low)), [mid, top]);
         assert_eq!(p.overrides_of(lookup("Lr/E;->s()V")), none);
-        assert_eq!(p.overridden_by(lookup("Ls/F;->s()V")), none);
+        assert_eq!(ids(&p.overridden_by(lookup("Ls/F;->s()V"))), none);
     }
 
     #[test]
@@ -1280,7 +1437,7 @@ mod tests {
         let i2 = p.symbols.lookup_method_desc("LI2;->m()V").unwrap();
         let i3 = p.symbols.lookup_method_desc("LI3;->m()V").unwrap();
         assert_eq!(p.overrides_of(i1), [i2, i3]);
-        assert_eq!(p.overridden_by(i2), [i1]);
+        assert_eq!(ids(&p.overridden_by(i2)), [i1]);
         let mut targets = vec![i1, i2];
         targets.sort_unstable();
         assert_eq!(p.possible_targets(i1, Interface), targets);
@@ -1289,7 +1446,7 @@ mod tests {
             .symbols
             .lookup_method_desc("Ljava/lang/Runnable;->run()V")
             .unwrap();
-        assert_eq!(p.overridden_by(task_run), [run]);
+        assert_eq!(ids(&p.overridden_by(task_run)), [run]);
         assert_eq!(p.overrides_of(run), [task_run]);
     }
 

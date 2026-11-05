@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use crate::ids::{BlockId, InstId, SwitchId, ValueId};
+use crate::ids::{BlockId, InstId, LocalRangeId, SwitchId, ValueId};
 use crate::op::Operands;
 use crate::value::Def;
 use crate::verify::VerifyError;
@@ -47,6 +47,13 @@ pub enum Error {
         call: &'static str,
         /// The value.
         value: ValueId,
+    },
+    /// A call named a local variable range the method's debug info does not have.
+    UnknownLocal {
+        /// The builder method that was called.
+        call: &'static str,
+        /// The local.
+        local: LocalRangeId,
     },
     /// A switch terminator named a table the builder does not hold.
     UnknownSwitch {
@@ -137,6 +144,9 @@ impl fmt::Display for Error {
             Self::UnknownBlock { call, block } => write!(f, "{call}: there is no block {block}"),
             Self::UnknownInst { call, inst } => write!(f, "{call}: there is no instruction {inst}"),
             Self::UnknownValue { call, value } => write!(f, "{call}: there is no value {value}"),
+            Self::UnknownLocal { call, local } => {
+                write!(f, "{call}: there is no local variable range {local}")
+            }
             Self::UnknownSwitch { block, table } => {
                 write!(
                     f,

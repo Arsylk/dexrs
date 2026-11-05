@@ -1,0 +1,778 @@
+Processing 'fixtures/dex/java-switches.r8.dex'...
+Opened 'fixtures/dex/java-switches.r8.dex', DEX version '038'
+DEX file header:
+magic               : 'dex\n038\0'
+checksum            : a1f792fc
+signature           : f746...2ac2
+file_size           : 4844
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 94
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 21
+type_ids_off        : 488 (0x0001e8)
+proto_ids_size      : 20
+proto_ids_off       : 572 (0x00023c)
+field_ids_size      : 5
+field_ids_off       : 812 (0x00032c)
+method_ids_size     : 35
+method_ids_off      : 852 (0x000354)
+class_defs_size     : 2
+class_defs_off      : 1132 (0x00046c)
+data_size           : 3648
+data_off            : 1196 (0x0004ac)
+
+Class #0            -
+  Class descriptor  : 'Lfx/java/switches/Switches$Color;'
+  Access flags      : 0x4011 (PUBLIC FINAL ENUM)
+  Superclass        : 'Ljava/lang/Enum;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/java/switches/Switches$Color;)
+      name          : '$VALUES'
+      type          : '[Lfx/java/switches/Switches$Color;'
+      access        : 0x101a (PRIVATE STATIC FINAL SYNTHETIC)
+    #1              : (in Lfx/java/switches/Switches$Color;)
+      name          : 'ALPHA'
+      type          : 'Lfx/java/switches/Switches$Color;'
+      access        : 0x4019 (PUBLIC STATIC FINAL ENUM)
+    #2              : (in Lfx/java/switches/Switches$Color;)
+      name          : 'BLUE'
+      type          : 'Lfx/java/switches/Switches$Color;'
+      access        : 0x4019 (PUBLIC STATIC FINAL ENUM)
+    #3              : (in Lfx/java/switches/Switches$Color;)
+      name          : 'GREEN'
+      type          : 'Lfx/java/switches/Switches$Color;'
+      access        : 0x4019 (PUBLIC STATIC FINAL ENUM)
+    #4              : (in Lfx/java/switches/Switches$Color;)
+      name          : 'RED'
+      type          : 'Lfx/java/switches/Switches$Color;'
+      access        : 0x4019 (PUBLIC STATIC FINAL ENUM)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/switches/Switches$Color;)
+      name          : '$values'
+      type          : '()[Lfx/java/switches/Switches$Color;'
+      access        : 0x100a (PRIVATE STATIC SYNTHETIC)
+      code          -
+      registers     : 4
+      ins           : 0
+      outs          : 4
+      insns size    : 13 16-bit code units
+0004d0:                                        |[0004d0] fx.java.switches.Switches$Color.$values:()[Lfx/java/switches/Switches$Color;
+0004e0: 6200 0400                              |0000: sget-object v0, Lfx/java/switches/Switches$Color;.RED:Lfx/java/switches/Switches$Color; // field@0004
+0004e4: 6201 0300                              |0002: sget-object v1, Lfx/java/switches/Switches$Color;.GREEN:Lfx/java/switches/Switches$Color; // field@0003
+0004e8: 6202 0200                              |0004: sget-object v2, Lfx/java/switches/Switches$Color;.BLUE:Lfx/java/switches/Switches$Color; // field@0002
+0004ec: 6203 0100                              |0006: sget-object v3, Lfx/java/switches/Switches$Color;.ALPHA:Lfx/java/switches/Switches$Color; // field@0001
+0004f0: 2440 1400 1032                         |0008: filled-new-array {v0, v1, v2, v3}, [Lfx/java/switches/Switches$Color; // type@0014
+0004f6: 0c00                                   |000b: move-result-object v0
+0004f8: 1100                                   |000c: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=6
+      locals        :
+
+    #1              : (in Lfx/java/switches/Switches$Color;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 3
+      ins           : 0
+      outs          : 3
+      insns size    : 47 16-bit code units
+000520:                                        |[000520] fx.java.switches.Switches$Color.<clinit>:()V
+000530: 2200 0800                              |0000: new-instance v0, Lfx/java/switches/Switches$Color; // type@0008
+000534: 1a01 2900                              |0002: const-string v1, "RED" // string@0029
+000538: 1202                                   |0004: const/4 v2, #int 0 // #0
+00053a: 7030 0200 1002                         |0005: invoke-direct {v0, v1, v2}, Lfx/java/switches/Switches$Color;.<init>:(Ljava/lang/String;I)V // method@0002
+000540: 6900 0400                              |0008: sput-object v0, Lfx/java/switches/Switches$Color;.RED:Lfx/java/switches/Switches$Color; // field@0004
+000544: 2200 0800                              |000a: new-instance v0, Lfx/java/switches/Switches$Color; // type@0008
+000548: 1a01 1000                              |000c: const-string v1, "GREEN" // string@0010
+00054c: 1212                                   |000e: const/4 v2, #int 1 // #1
+00054e: 7030 0200 1002                         |000f: invoke-direct {v0, v1, v2}, Lfx/java/switches/Switches$Color;.<init>:(Ljava/lang/String;I)V // method@0002
+000554: 6900 0300                              |0012: sput-object v0, Lfx/java/switches/Switches$Color;.GREEN:Lfx/java/switches/Switches$Color; // field@0003
+000558: 2200 0800                              |0014: new-instance v0, Lfx/java/switches/Switches$Color; // type@0008
+00055c: 1a01 0d00                              |0016: const-string v1, "BLUE" // string@000d
+000560: 1222                                   |0018: const/4 v2, #int 2 // #2
+000562: 7030 0200 1002                         |0019: invoke-direct {v0, v1, v2}, Lfx/java/switches/Switches$Color;.<init>:(Ljava/lang/String;I)V // method@0002
+000568: 6900 0200                              |001c: sput-object v0, Lfx/java/switches/Switches$Color;.BLUE:Lfx/java/switches/Switches$Color; // field@0002
+00056c: 2200 0800                              |001e: new-instance v0, Lfx/java/switches/Switches$Color; // type@0008
+000570: 1a01 0900                              |0020: const-string v1, "ALPHA" // string@0009
+000574: 1232                                   |0022: const/4 v2, #int 3 // #3
+000576: 7030 0200 1002                         |0023: invoke-direct {v0, v1, v2}, Lfx/java/switches/Switches$Color;.<init>:(Ljava/lang/String;I)V // method@0002
+00057c: 6900 0100                              |0026: sput-object v0, Lfx/java/switches/Switches$Color;.ALPHA:Lfx/java/switches/Switches$Color; // field@0001
+000580: 7100 0000 0000                         |0028: invoke-static {}, Lfx/java/switches/Switches$Color;.$values:()[Lfx/java/switches/Switches$Color; // method@0000
+000586: 0c00                                   |002b: move-result-object v0
+000588: 6900 0000                              |002c: sput-object v0, Lfx/java/switches/Switches$Color;.$VALUES:[Lfx/java/switches/Switches$Color; // field@0000
+00058c: 0e00                                   |002e: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=7
+        0x0028 line=6
+      locals        :
+
+    #2              : (in Lfx/java/switches/Switches$Color;)
+      name          : '<init>'
+      type          : '(Ljava/lang/String;I)V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 3
+      insns size    : 4 16-bit code units
+000590:                                        |[000590] fx.java.switches.Switches$Color.<init>:(Ljava/lang/String;I)V
+0005a0: 7030 1700 1002                         |0000: invoke-direct {v0, v1, v2}, Ljava/lang/Enum;.<init>:(Ljava/lang/String;I)V // method@0017
+0005a6: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=6
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/switches/Switches$Color;
+        0x0000 - 0x0004 reg=1 (null) Ljava/lang/String;
+        0x0000 - 0x0004 reg=2 (null) I
+
+    #3              : (in Lfx/java/switches/Switches$Color;)
+      name          : 'valueOf'
+      type          : '(Ljava/lang/String;)Lfx/java/switches/Switches$Color;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 9 16-bit code units
+0004ac:                                        |[0004ac] fx.java.switches.Switches$Color.valueOf:(Ljava/lang/String;)Lfx/java/switches/Switches$Color;
+0004bc: 1c00 0800                              |0000: const-class v0, Lfx/java/switches/Switches$Color; // type@0008
+0004c0: 7120 1900 1000                         |0002: invoke-static {v0, v1}, Ljava/lang/Enum;.valueOf:(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/Enum; // method@0019
+0004c6: 0c01                                   |0005: move-result-object v1
+0004c8: 1f01 0800                              |0006: check-cast v1, Lfx/java/switches/Switches$Color; // type@0008
+0004cc: 1101                                   |0008: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=6
+      locals        :
+        0x0000 - 0x0009 reg=1 (null) Ljava/lang/String;
+
+    #4              : (in Lfx/java/switches/Switches$Color;)
+      name          : 'values'
+      type          : '()[Lfx/java/switches/Switches$Color;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 9 16-bit code units
+0004fc:                                        |[0004fc] fx.java.switches.Switches$Color.values:()[Lfx/java/switches/Switches$Color;
+00050c: 6200 0000                              |0000: sget-object v0, Lfx/java/switches/Switches$Color;.$VALUES:[Lfx/java/switches/Switches$Color; // field@0000
+000510: 6e10 2200 0000                         |0002: invoke-virtual {v0}, [Lfx/java/switches/Switches$Color;.clone:()Ljava/lang/Object; // method@0022
+000516: 0c00                                   |0005: move-result-object v0
+000518: 1f00 1400                              |0006: check-cast v0, [Lfx/java/switches/Switches$Color; // type@0014
+00051c: 1100                                   |0008: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=6
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 43 (SourceFile)
+
+Class #1            -
+  Class descriptor  : 'Lfx/java/switches/Switches;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/switches/Switches;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000ac4:                                        |[000ac4] fx.java.switches.Switches.<init>:()V
+000ad4: 7010 1b00 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@001b
+000ada: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=4
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/switches/Switches;
+
+    #1              : (in Lfx/java/switches/Switches;)
+      name          : 'defaultOnly'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0005a8:                                        |[0005a8] fx.java.switches.Switches.defaultOnly:(I)I
+0005b8: e000 0001                              |0000: shl-int/lit8 v0, v0, #int 1 // #01
+0005bc: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/java/switches/Switches;)
+      name          : 'enumExpression'
+      type          : '(Lfx/java/switches/Switches$Color;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 1
+      insns size    : 26 16-bit code units
+0005c0:                                        |[0005c0] fx.java.switches.Switches.enumExpression:(Lfx/java/switches/Switches$Color;)I
+0005d0: 6e10 1800 0200                         |0000: invoke-virtual {v2}, Ljava/lang/Enum;.ordinal:()I // method@0018
+0005d6: 0a02                                   |0003: move-result v2
+0005d8: 1210                                   |0004: const/4 v0, #int 1 // #1
+0005da: 3802 1400                              |0005: if-eqz v2, 0019 // +0014
+0005de: 1221                                   |0007: const/4 v1, #int 2 // #2
+0005e0: 3202 1000                              |0008: if-eq v2, v0, 0018 // +0010
+0005e4: 1230                                   |000a: const/4 v0, #int 3 // #3
+0005e6: 3212 0c00                              |000b: if-eq v2, v1, 0017 // +000c
+0005ea: 3302 0400                              |000d: if-ne v2, v0, 0011 // +0004
+0005ee: 1242                                   |000f: const/4 v2, #int 4 // #4
+0005f0: 0f02                                   |0010: return v2
+0005f2: 2202 0c00                              |0011: new-instance v2, Ljava/lang/IncompatibleClassChangeError; // type@000c
+0005f6: 7010 1a00 0200                         |0013: invoke-direct {v2}, Ljava/lang/IncompatibleClassChangeError;.<init>:()V // method@001a
+0005fc: 2702                                   |0016: throw v2
+0005fe: 0f00                                   |0017: return v0
+000600: 0f01                                   |0018: return v1
+000602: 0f00                                   |0019: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=273
+      locals        :
+        0x0000 - 0x001a reg=2 (null) Lfx/java/switches/Switches$Color;
+
+    #3              : (in Lfx/java/switches/Switches;)
+      name          : 'expression'
+      type          : '(I)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 30 16-bit code units
+000a78:                                        |[000a78] fx.java.switches.Switches.expression:(I)Ljava/lang/String;
+000a88: 1210                                   |0000: const/4 v0, #int 1 // #1
+000a8a: 3202 1a00                              |0001: if-eq v2, v0, 001b // +001a
+000a8e: 1220                                   |0003: const/4 v0, #int 2 // #2
+000a90: 3202 1400                              |0004: if-eq v2, v0, 0018 // +0014
+000a94: 1230                                   |0006: const/4 v0, #int 3 // #3
+000a96: 3202 1100                              |0007: if-eq v2, v0, 0018 // +0011
+000a9a: 2200 0f00                              |0009: new-instance v0, Ljava/lang/StringBuilder; // type@000f
+000a9e: 1a01 4200                              |000b: const-string v1, "many" // string@0042
+000aa2: 7020 1f00 1000                         |000d: invoke-direct {v0, v1}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@001f
+000aa8: 6e20 2000 2000                         |0010: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0020
+000aae: 6e10 2100 0000                         |0013: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0021
+000ab4: 0c02                                   |0016: move-result-object v2
+000ab6: 1102                                   |0017: return-object v2
+000ab8: 1a02 3e00                              |0018: const-string v2, "few" // string@003e
+000abc: 1102                                   |001a: return-object v2
+000abe: 1a02 4a00                              |001b: const-string v2, "one" // string@004a
+000ac2: 1102                                   |001d: return-object v2
+      catches       : (none)
+      positions     :
+        0x0009 line=266
+        0x0018 line=263
+        0x001b line=262
+      locals        :
+        0x0000 - 0x001e reg=2 (null) I
+
+    #4              : (in Lfx/java/switches/Switches;)
+      name          : 'fallthrough'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 0
+      insns size    : 24 16-bit code units
+000604:                                        |[000604] fx.java.switches.Switches.fallthrough:(I)I
+000614: 1220                                   |0000: const/4 v0, #int 2 // #2
+000616: 1211                                   |0001: const/4 v1, #int 1 // #1
+000618: 3212 1400                              |0002: if-eq v2, v1, 0016 // +0014
+00061c: 1201                                   |0004: const/4 v1, #int 0 // #0
+00061e: 3202 1100                              |0005: if-eq v2, v0, 0016 // +0011
+000622: 1230                                   |0007: const/4 v0, #int 3 // #3
+000624: 3202 0a00                              |0008: if-eq v2, v0, 0012 // +000a
+000628: 1240                                   |000a: const/4 v0, #int 4 // #4
+00062a: 3202 0800                              |000b: if-eq v2, v0, 0013 // +0008
+00062e: 1250                                   |000d: const/4 v0, #int 5 // #5
+000630: 3202 0500                              |000e: if-eq v2, v0, 0013 // +0005
+000634: 12f2                                   |0010: const/4 v2, #int -1 // #ff
+000636: 0f02                                   |0011: return v2
+000638: 0101                                   |0012: move v1, v0
+00063a: d801 012d                              |0013: add-int/lit8 v1, v1, #int 45 // #2d
+00063e: 0f01                                   |0015: return v1
+000640: b001                                   |0016: add-int/2addr v1, v0
+000642: 0f01                                   |0017: return v1
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #5              : (in Lfx/java/switches/Switches;)
+      name          : 'inLoop'
+      type          : '([I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 7
+      ins           : 1
+      outs          : 0
+      insns size    : 28 16-bit code units
+000644:                                        |[000644] fx.java.switches.Switches.inLoop:([I)I
+000654: 2160                                   |0000: array-length v0, v6
+000656: 1201                                   |0001: const/4 v1, #int 0 // #0
+000658: 0112                                   |0002: move v2, v1
+00065a: 3501 1800                              |0003: if-ge v1, v0, 001b // +0018
+00065e: 4403 0601                              |0005: aget v3, v6, v1
+000662: 3803 1100                              |0007: if-eqz v3, 0018 // +0011
+000666: 1214                                   |0009: const/4 v4, #int 1 // #1
+000668: 3243 0b00                              |000a: if-eq v3, v4, 0015 // +000b
+00066c: 1225                                   |000c: const/4 v5, #int 2 // #2
+00066e: 3253 0500                              |000d: if-eq v3, v5, 0012 // +0005
+000672: d802 02ff                              |000f: add-int/lit8 v2, v2, #int -1 // #ff
+000676: 2806                                   |0011: goto 0017 // +0006
+000678: d802 0202                              |0012: add-int/lit8 v2, v2, #int 2 // #02
+00067c: 2803                                   |0014: goto 0017 // +0003
+00067e: d802 0201                              |0015: add-int/lit8 v2, v2, #int 1 // #01
+000682: b842                                   |0017: shl-int/2addr v2, v4
+000684: d801 0101                              |0018: add-int/lit8 v1, v1, #int 1 // #01
+000688: 28e9                                   |001a: goto 0003 // -0017
+00068a: 0f02                                   |001b: return v2
+      catches       : (none)
+      positions     :
+        0x0000 line=241
+      locals        :
+        0x0000 - 0x001c reg=6 (null) [I
+
+    #6              : (in Lfx/java/switches/Switches;)
+      name          : 'nested'
+      type          : '(II)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 0
+      insns size    : 22 16-bit code units
+00068c:                                        |[00068c] fx.java.switches.Switches.nested:(II)I
+00069c: 1210                                   |0000: const/4 v0, #int 1 // #1
+00069e: 3801 0c00                              |0001: if-eqz v1, 000d // +000c
+0006a2: 3201 0400                              |0003: if-eq v1, v0, 0007 // +0004
+0006a6: 1201                                   |0005: const/4 v1, #int 0 // #0
+0006a8: 0f01                                   |0006: return v1
+0006aa: 3802 0400                              |0007: if-eqz v2, 000b // +0004
+0006ae: 1251                                   |0009: const/4 v1, #int 5 // #5
+0006b0: 0f01                                   |000a: return v1
+0006b2: 1241                                   |000b: const/4 v1, #int 4 // #4
+0006b4: 0f01                                   |000c: return v1
+0006b6: 3802 0800                              |000d: if-eqz v2, 0015 // +0008
+0006ba: 3202 0400                              |000f: if-eq v2, v0, 0013 // +0004
+0006be: 1231                                   |0011: const/4 v1, #int 3 // #3
+0006c0: 0f01                                   |0012: return v1
+0006c2: 1221                                   |0013: const/4 v1, #int 2 // #2
+0006c4: 0f01                                   |0014: return v1
+0006c6: 0f00                                   |0015: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #7              : (in Lfx/java/switches/Switches;)
+      name          : 'onChar'
+      type          : '(C)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 36 16-bit code units
+0006c8:                                        |[0006c8] fx.java.switches.Switches.onChar:(C)I
+0006d8: 1300 0a00                              |0000: const/16 v0, #int 10 // #a
+0006dc: 3201 2000                              |0002: if-eq v1, v0, 0022 // +0020
+0006e0: 1300 2000                              |0004: const/16 v0, #int 32 // #20
+0006e4: 3201 1a00                              |0006: if-eq v1, v0, 0020 // +001a
+0006e8: 1300 6100                              |0008: const/16 v0, #int 97 // #61
+0006ec: 3201 1400                              |000a: if-eq v1, v0, 001e // +0014
+0006f0: 1300 6500                              |000c: const/16 v0, #int 101 // #65
+0006f4: 3201 1000                              |000e: if-eq v1, v0, 001e // +0010
+0006f8: 1300 6900                              |0010: const/16 v0, #int 105 // #69
+0006fc: 3201 0c00                              |0012: if-eq v1, v0, 001e // +000c
+000700: 1300 6f00                              |0014: const/16 v0, #int 111 // #6f
+000704: 3201 0800                              |0016: if-eq v1, v0, 001e // +0008
+000708: 1300 7500                              |0018: const/16 v0, #int 117 // #75
+00070c: 3201 0400                              |001a: if-eq v1, v0, 001e // +0004
+000710: 1201                                   |001c: const/4 v1, #int 0 // #0
+000712: 0f01                                   |001d: return v1
+000714: 1211                                   |001e: const/4 v1, #int 1 // #1
+000716: 0f01                                   |001f: return v1
+000718: 1221                                   |0020: const/4 v1, #int 2 // #2
+00071a: 0f01                                   |0021: return v1
+00071c: 1231                                   |0022: const/4 v1, #int 3 // #3
+00071e: 0f01                                   |0023: return v1
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #8              : (in Lfx/java/switches/Switches;)
+      name          : 'onEnum'
+      type          : '(Lfx/java/switches/Switches$Color;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 24 16-bit code units
+000720:                                        |[000720] fx.java.switches.Switches.onEnum:(Lfx/java/switches/Switches$Color;)I
+000730: 6e10 1800 0100                         |0000: invoke-virtual {v1}, Ljava/lang/Enum;.ordinal:()I // method@0018
+000736: 0a01                                   |0003: move-result v1
+000738: 3801 1100                              |0004: if-eqz v1, 0015 // +0011
+00073c: 1210                                   |0006: const/4 v0, #int 1 // #1
+00073e: 3201 0a00                              |0007: if-eq v1, v0, 0011 // +000a
+000742: 1220                                   |0009: const/4 v0, #int 2 // #2
+000744: 3201 0400                              |000a: if-eq v1, v0, 000e // +0004
+000748: 1201                                   |000c: const/4 v1, #int 0 // #0
+00074a: 0f01                                   |000d: return v1
+00074c: 1301 ff00                              |000e: const/16 v1, #int 255 // #ff
+000750: 0f01                                   |0010: return v1
+000752: 1401 00ff 0000                         |0011: const v1, #float 9.14768e-41 // #0000ff00
+000758: 0f01                                   |0014: return v1
+00075a: 1501 ff00                              |0015: const/high16 v1, #int 16711680 // #ff
+00075e: 0f01                                   |0017: return v1
+      catches       : (none)
+      positions     :
+        0x0000 line=106
+      locals        :
+        0x0000 - 0x0018 reg=1 (null) Lfx/java/switches/Switches$Color;
+
+    #9              : (in Lfx/java/switches/Switches;)
+      name          : 'onNarrow'
+      type          : '(BS)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 2
+      outs          : 0
+      insns size    : 26 16-bit code units
+000760:                                        |[000760] fx.java.switches.Switches.onNarrow:(BS)I
+000770: 12f0                                   |0000: const/4 v0, #int -1 // #ff
+000772: 1211                                   |0001: const/4 v1, #int 1 // #1
+000774: 3202 0700                              |0002: if-eq v2, v0, 0009 // +0007
+000778: 3212 0400                              |0004: if-eq v2, v1, 0008 // +0004
+00077c: 1201                                   |0006: const/4 v1, #int 0 // #0
+00077e: 2802                                   |0007: goto 0009 // +0002
+000780: 1221                                   |0008: const/4 v1, #int 2 // #2
+000782: 1302 0001                              |0009: const/16 v2, #int 256 // #100
+000786: 3223 0c00                              |000b: if-eq v3, v2, 0017 // +000c
+00078a: 1302 0002                              |000d: const/16 v2, #int 512 // #200
+00078e: 3223 0500                              |000f: if-eq v3, v2, 0014 // +0005
+000792: d801 011e                              |0011: add-int/lit8 v1, v1, #int 30 // #1e
+000796: 0f01                                   |0013: return v1
+000798: d801 0114                              |0014: add-int/lit8 v1, v1, #int 20 // #14
+00079c: 0f01                                   |0016: return v1
+00079e: d801 010a                              |0017: add-int/lit8 v1, v1, #int 10 // #0a
+0007a2: 0f01                                   |0019: return v1
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #10              : (in Lfx/java/switches/Switches;)
+      name          : 'onString'
+      type          : '(Ljava/lang/String;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 9
+      ins           : 1
+      outs          : 2
+      insns size    : 128 16-bit code units
+0007a4:                                        |[0007a4] fx.java.switches.Switches.onString:(Ljava/lang/String;)I
+0007b4: 6e10 1c00 0800                         |0000: invoke-virtual {v8}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@001c
+0007ba: 6e10 1e00 0800                         |0003: invoke-virtual {v8}, Ljava/lang/String;.hashCode:()I // method@001e
+0007c0: 0a00                                   |0006: move-result v0
+0007c2: 1251                                   |0007: const/4 v1, #int 5 // #5
+0007c4: 1242                                   |0008: const/4 v2, #int 4 // #4
+0007c6: 1233                                   |0009: const/4 v3, #int 3 // #3
+0007c8: 1224                                   |000a: const/4 v4, #int 2 // #2
+0007ca: 1215                                   |000b: const/4 v5, #int 1 // #1
+0007cc: 1206                                   |000c: const/4 v6, #int 0 // #0
+0007ce: 12f7                                   |000d: const/4 v7, #int -1 // #ff
+0007d0: 2c00 4c00 0000                         |000e: sparse-switch v0, 0000005a // +0000004c
+0007d6: 283b                                   |0011: goto 004c // +003b
+0007d8: 1a00 5300                              |0012: const-string v0, "three" // string@0053
+0007dc: 6e20 1d00 0800                         |0014: invoke-virtual {v8, v0}, Ljava/lang/String;.equals:(Ljava/lang/Object;)Z // method@001d
+0007e2: 0a08                                   |0017: move-result v8
+0007e4: 3808 3400                              |0018: if-eqz v8, 004c // +0034
+0007e8: 0118                                   |001a: move v8, v1
+0007ea: 2834                                   |001b: goto 004f // +0034
+0007ec: 1a00 5500                              |001c: const-string v0, "two" // string@0055
+0007f0: 6e20 1d00 0800                         |001e: invoke-virtual {v8, v0}, Ljava/lang/String;.equals:(Ljava/lang/Object;)Z // method@001d
+0007f6: 0a08                                   |0021: move-result v8
+0007f8: 3808 2a00                              |0022: if-eqz v8, 004c // +002a
+0007fc: 0128                                   |0024: move v8, v2
+0007fe: 282a                                   |0025: goto 004f // +002a
+000800: 1a00 4a00                              |0026: const-string v0, "one" // string@004a
+000804: 6e20 1d00 0800                         |0028: invoke-virtual {v8, v0}, Ljava/lang/String;.equals:(Ljava/lang/Object;)Z // method@001d
+00080a: 0a08                                   |002b: move-result v8
+00080c: 3808 2000                              |002c: if-eqz v8, 004c // +0020
+000810: 0138                                   |002e: move v8, v3
+000812: 2820                                   |002f: goto 004f // +0020
+000814: 1a00 0c00                              |0030: const-string v0, "BB" // string@000c
+000818: 6e20 1d00 0800                         |0032: invoke-virtual {v8, v0}, Ljava/lang/String;.equals:(Ljava/lang/Object;)Z // method@001d
+00081e: 0a00                                   |0035: move-result v0
+000820: 3900 0c00                              |0036: if-nez v0, 0042 // +000c
+000824: 1a00 0a00                              |0038: const-string v0, "Aa" // string@000a
+000828: 6e20 1d00 0800                         |003a: invoke-virtual {v8, v0}, Ljava/lang/String;.equals:(Ljava/lang/Object;)Z // method@001d
+00082e: 0a08                                   |003d: move-result v8
+000830: 3808 0e00                              |003e: if-eqz v8, 004c // +000e
+000834: 0148                                   |0040: move v8, v4
+000836: 280e                                   |0041: goto 004f // +000e
+000838: 0158                                   |0042: move v8, v5
+00083a: 280c                                   |0043: goto 004f // +000c
+00083c: 1a00 0000                              |0044: const-string v0, "" // string@0000
+000840: 6e20 1d00 0800                         |0046: invoke-virtual {v8, v0}, Ljava/lang/String;.equals:(Ljava/lang/Object;)Z // method@001d
+000846: 0a08                                   |0049: move-result v8
+000848: 3908 0400                              |004a: if-nez v8, 004e // +0004
+00084c: 0178                                   |004c: move v8, v7
+00084e: 2802                                   |004d: goto 004f // +0002
+000850: 0168                                   |004e: move v8, v6
+000852: 2b08 2100 0000                         |004f: packed-switch v8, 00000070 // +00000021
+000858: 0f07                                   |0052: return v7
+00085a: 0f01                                   |0053: return v1
+00085c: 0f04                                   |0054: return v4
+00085e: 0f05                                   |0055: return v5
+000860: 0f03                                   |0056: return v3
+000862: 0f02                                   |0057: return v2
+000864: 0f06                                   |0058: return v6
+000866: 0000                                   |0059: nop // spacer
+000868: 0002 0500 0000 0000 4008 0000 66ae ... |005a: sparse-switch-data (22 units)
+000894: 0001 0600 0000 0000 0900 0000 0800 ... |0070: packed-switch-data (16 units)
+      catches       : (none)
+      positions     :
+        0x0000 line=86
+      locals        :
+        0x0000 - 0x0080 reg=8 (null) Ljava/lang/String;
+
+    #11              : (in Lfx/java/switches/Switches;)
+      name          : 'packed'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 31 16-bit code units
+0008b4:                                        |[0008b4] fx.java.switches.Switches.packed:(I)I
+0008c4: 3801 1c00                              |0000: if-eqz v1, 001c // +001c
+0008c8: 1210                                   |0002: const/4 v0, #int 1 // #1
+0008ca: 3201 1600                              |0003: if-eq v1, v0, 0019 // +0016
+0008ce: 1220                                   |0005: const/4 v0, #int 2 // #2
+0008d0: 3201 1000                              |0006: if-eq v1, v0, 0016 // +0010
+0008d4: 1230                                   |0008: const/4 v0, #int 3 // #3
+0008d6: 3201 0a00                              |0009: if-eq v1, v0, 0013 // +000a
+0008da: 1240                                   |000b: const/4 v0, #int 4 // #4
+0008dc: 3201 0400                              |000c: if-eq v1, v0, 0010 // +0004
+0008e0: 12f1                                   |000e: const/4 v1, #int -1 // #ff
+0008e2: 0f01                                   |000f: return v1
+0008e4: 1301 0e00                              |0010: const/16 v1, #int 14 // #e
+0008e8: 0f01                                   |0012: return v1
+0008ea: 1301 0d00                              |0013: const/16 v1, #int 13 // #d
+0008ee: 0f01                                   |0015: return v1
+0008f0: 1301 0c00                              |0016: const/16 v1, #int 12 // #c
+0008f4: 0f01                                   |0018: return v1
+0008f6: 1301 0b00                              |0019: const/16 v1, #int 11 // #b
+0008fa: 0f01                                   |001b: return v1
+0008fc: 1301 0a00                              |001c: const/16 v1, #int 10 // #a
+000900: 0f01                                   |001e: return v1
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #12              : (in Lfx/java/switches/Switches;)
+      name          : 'packedNegative'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 0
+      insns size    : 29 16-bit code units
+000904:                                        |[000904] fx.java.switches.Switches.packedNegative:(I)I
+000914: 12d0                                   |0000: const/4 v0, #int -3 // #fd
+000916: 1211                                   |0001: const/4 v1, #int 1 // #1
+000918: 3203 1a00                              |0002: if-eq v3, v0, 001c // +001a
+00091c: 12e0                                   |0004: const/4 v0, #int -2 // #fe
+00091e: 1222                                   |0005: const/4 v2, #int 2 // #2
+000920: 3203 1500                              |0006: if-eq v3, v0, 001b // +0015
+000924: 12f0                                   |0008: const/4 v0, #int -1 // #ff
+000926: 3203 1000                              |0009: if-eq v3, v0, 0019 // +0010
+00092a: 3803 0c00                              |000b: if-eqz v3, 0017 // +000c
+00092e: 3213 0800                              |000d: if-eq v3, v1, 0015 // +0008
+000932: 3223 0400                              |000f: if-eq v3, v2, 0013 // +0004
+000936: 1203                                   |0011: const/4 v3, #int 0 // #0
+000938: 0f03                                   |0012: return v3
+00093a: 1263                                   |0013: const/4 v3, #int 6 // #6
+00093c: 0f03                                   |0014: return v3
+00093e: 1253                                   |0015: const/4 v3, #int 5 // #5
+000940: 0f03                                   |0016: return v3
+000942: 1243                                   |0017: const/4 v3, #int 4 // #4
+000944: 0f03                                   |0018: return v3
+000946: 1233                                   |0019: const/4 v3, #int 3 // #3
+000948: 0f03                                   |001a: return v3
+00094a: 0f02                                   |001b: return v2
+00094c: 0f01                                   |001c: return v1
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #13              : (in Lfx/java/switches/Switches;)
+      name          : 'packedWithHoles'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 26 16-bit code units
+000950:                                        |[000950] fx.java.switches.Switches.packedWithHoles:(I)I
+000960: 1300 0a00                              |0000: const/16 v0, #int 10 // #a
+000964: 3201 1600                              |0002: if-eq v1, v0, 0018 // +0016
+000968: 1300 1000                              |0004: const/16 v0, #int 16 // #10
+00096c: 3201 1000                              |0006: if-eq v1, v0, 0016 // +0010
+000970: 1300 0c00                              |0008: const/16 v0, #int 12 // #c
+000974: 3201 0a00                              |000a: if-eq v1, v0, 0014 // +000a
+000978: 1300 0d00                              |000c: const/16 v0, #int 13 // #d
+00097c: 3201 0400                              |000e: if-eq v1, v0, 0012 // +0004
+000980: 1201                                   |0010: const/4 v1, #int 0 // #0
+000982: 0f01                                   |0011: return v1
+000984: 1231                                   |0012: const/4 v1, #int 3 // #3
+000986: 0f01                                   |0013: return v1
+000988: 1221                                   |0014: const/4 v1, #int 2 // #2
+00098a: 0f01                                   |0015: return v1
+00098c: 1241                                   |0016: const/4 v1, #int 4 // #4
+00098e: 0f01                                   |0017: return v1
+000990: 1211                                   |0018: const/4 v1, #int 1 // #1
+000992: 0f01                                   |0019: return v1
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #14              : (in Lfx/java/switches/Switches;)
+      name          : 'shared'
+      type          : '(II)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 0
+      insns size    : 19 16-bit code units
+000994:                                        |[000994] fx.java.switches.Switches.shared:(II)I
+0009a4: 1210                                   |0000: const/4 v0, #int 1 // #1
+0009a6: 3201 0e00                              |0001: if-eq v1, v0, 000f // +000e
+0009aa: 1220                                   |0003: const/4 v0, #int 2 // #2
+0009ac: 3201 0800                              |0004: if-eq v1, v0, 000c // +0008
+0009b0: 1230                                   |0006: const/4 v0, #int 3 // #3
+0009b2: 3301 0a00                              |0007: if-ne v1, v0, 0011 // +000a
+0009b6: d802 02fd                              |0009: add-int/lit8 v2, v2, #int -3 // #fd
+0009ba: 2806                                   |000b: goto 0011 // +0006
+0009bc: e002 0201                              |000c: shl-int/lit8 v2, v2, #int 1 // #01
+0009c0: 2803                                   |000e: goto 0011 // +0003
+0009c2: d802 0201                              |000f: add-int/lit8 v2, v2, #int 1 // #01
+0009c6: b222                                   |0011: mul-int/2addr v2, v2
+0009c8: 0f02                                   |0012: return v2
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #15              : (in Lfx/java/switches/Switches;)
+      name          : 'singleCase'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 7 16-bit code units
+0009cc:                                        |[0009cc] fx.java.switches.Switches.singleCase:(I)I
+0009dc: 1270                                   |0000: const/4 v0, #int 7 // #7
+0009de: 3201 0400                              |0001: if-eq v1, v0, 0005 // +0004
+0009e2: 1201                                   |0003: const/4 v1, #int 0 // #0
+0009e4: 0f01                                   |0004: return v1
+0009e6: 1211                                   |0005: const/4 v1, #int 1 // #1
+0009e8: 0f01                                   |0006: return v1
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #16              : (in Lfx/java/switches/Switches;)
+      name          : 'sparse'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 0
+      insns size    : 38 16-bit code units
+0009ec:                                        |[0009ec] fx.java.switches.Switches.sparse:(I)I
+0009fc: 1300 18fc                              |0000: const/16 v0, #int -1000 // #fc18
+000a00: 1211                                   |0002: const/4 v1, #int 1 // #1
+000a02: 3202 2200                              |0003: if-eq v2, v0, 0025 // +0022
+000a06: 3212 1e00                              |0005: if-eq v2, v1, 0023 // +001e
+000a0a: 1300 6400                              |0007: const/16 v0, #int 100 // #64
+000a0e: 3202 1800                              |0009: if-eq v2, v0, 0021 // +0018
+000a12: 1300 e803                              |000b: const/16 v0, #int 1000 // #3e8
+000a16: 3202 1200                              |000d: if-eq v2, v0, 001f // +0012
+000a1a: 1400 a086 0100                         |000f: const v0, #float 1.4013e-40 // #000186a0
+000a20: 3202 0b00                              |0012: if-eq v2, v0, 001d // +000b
+000a24: 1400 ffff ff7f                         |0014: const v0, #float nan // #7fffffff
+000a2a: 3202 0400                              |0017: if-eq v2, v0, 001b // +0004
+000a2e: 1202                                   |0019: const/4 v2, #int 0 // #0
+000a30: 0f02                                   |001a: return v2
+000a32: 1262                                   |001b: const/4 v2, #int 6 // #6
+000a34: 0f02                                   |001c: return v2
+000a36: 1252                                   |001d: const/4 v2, #int 5 // #5
+000a38: 0f02                                   |001e: return v2
+000a3a: 1242                                   |001f: const/4 v2, #int 4 // #4
+000a3c: 0f02                                   |0020: return v2
+000a3e: 1232                                   |0021: const/4 v2, #int 3 // #3
+000a40: 0f02                                   |0022: return v2
+000a42: 1222                                   |0023: const/4 v2, #int 2 // #2
+000a44: 0f02                                   |0024: return v2
+000a46: 0f01                                   |0025: return v1
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #17              : (in Lfx/java/switches/Switches;)
+      name          : 'twoCases'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 15 16-bit code units
+000a48:                                        |[000a48] fx.java.switches.Switches.twoCases:(I)I
+000a58: 1250                                   |0000: const/4 v0, #int 5 // #5
+000a5a: 3201 0b00                              |0001: if-eq v1, v0, 000c // +000b
+000a5e: 1300 f401                              |0003: const/16 v0, #int 500 // #1f4
+000a62: 3201 0400                              |0005: if-eq v1, v0, 0009 // +0004
+000a66: 1201                                   |0007: const/4 v1, #int 0 // #0
+000a68: 0f01                                   |0008: return v1
+000a6a: 1301 8813                              |0009: const/16 v1, #int 5000 // #1388
+000a6e: 0f01                                   |000b: return v1
+000a70: 1301 3200                              |000c: const/16 v1, #int 50 // #32
+000a74: 0f01                                   |000e: return v1
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 43 (SourceFile)
+

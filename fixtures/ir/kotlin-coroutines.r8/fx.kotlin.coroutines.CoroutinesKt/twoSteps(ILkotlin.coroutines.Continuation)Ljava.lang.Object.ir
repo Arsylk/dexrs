@@ -104,5 +104,9 @@ line @0051 23
 line @0061 24
 line @0076 25
 line @0093 26
-local r7 @0000..@0098 <anonymous> I
-local r8 @0000..@0098 <anonymous> Lkotlin/coroutines/Continuation;
+local l0 r7 @0000..@0098 <anonymous> I
+local l1 r8 @0000..@0098 <anonymous> Lkotlin/coroutines/Continuation;
+bind l0 <anonymous> v0 @0000
+bind l0 <anonymous> v16 @002d
+bind l1 <anonymous> v1 @0000
+locals ended early: 2

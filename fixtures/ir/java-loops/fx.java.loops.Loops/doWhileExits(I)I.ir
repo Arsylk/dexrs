@@ -38,6 +38,14 @@ line @000d 193
 line @000e 195
 line @000f 196
 line @0011 197
-local r0 @0001..@0012 "i" I
-local r1 @0002..@0012 "acc" I
-local r3 @0000..@0012 "n" I
+local l0 r0 @0001..@0012 "i" I
+local l1 r1 @0002..@0012 "acc" I
+local l2 r3 @0000..@0012 "n" I
+bind l0 "i" v1 @0001
+bind l0 "i" v3 @0002
+bind l0 "i" v5 @0004
+bind l1 "acc" v9 @0002
+bind l1 "acc" v10 @000f
+bind l1 "acc" v11 @000f
+bind l1 "acc" v12 @0011
+bind l2 "n" v0 @0000

@@ -175,6 +175,35 @@ fn fixtures_match_the_refmodel_references() {
 }
 
 #[test]
+fn a_framework_set_changes_nothing_the_reference_model_compares() {
+    // Framework classes are no definitions and have no code: the class
+    // lines, the subclass and implementer sets and every count stay.
+    let set = common::small_platform();
+    let mut failures = Vec::new();
+    let mut compared = 0;
+    for fixture in require_fixtures() {
+        let Some(path) = find_ref(&fixture.name, ".refmodel.txt") else {
+            continue;
+        };
+        let expected = String::from_utf8(read_ref(&path)).unwrap();
+        let artifact = common::open(&fixture.path);
+        let entries = common::entries(&artifact);
+        let program = common::build_with(&entries, &set);
+        let (n, shown, _) = compare(&fixture.name, &expected, &program, 5);
+        if n > 0 {
+            failures.push(format!(
+                "{}: {n} differences\n  {}",
+                fixture.name,
+                shown.join("\n  ")
+            ));
+        }
+        compared += 1;
+    }
+    println!("{compared} fixtures compared with a framework set joined");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn the_comparison_notices_a_difference() {
     let fixture = require_fixtures()
         .into_iter()

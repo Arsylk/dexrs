@@ -134,7 +134,7 @@ pub(crate) fn id(p: &Program<'_>, desc: &str) -> ClassId {
 }
 
 /// A program of one entry per element of `entries`, in order, not finished.
-pub(crate) fn program(entries: &[(Role, &[Class])]) -> Program<'static> {
+pub(crate) fn program<'a>(entries: &[(Role, &[Class])]) -> Program<'a> {
     let mut p = Program::new();
     for (n, (role, classes)) in entries.iter().enumerate() {
         let dex = DexId(n as u16);

@@ -226,6 +226,9 @@ dependencies = [
 name = "dexrs-testkit"
 version = "0.1.0"
 dependencies = [
+ "dexrs-container",
+ "dexrs-format",
+ "dexrs-insn",
  "miniz_oxide",
 ]
 

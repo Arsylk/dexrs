@@ -1,0 +1,690 @@
+//! Local variable naming (`docs/DECOMPILE.md` §7, "Names").
+//!
+//! One pass per piece of code (a method body, a field initialiser, an enum constant's
+//! arguments) assigns every local a name before printing:
+//!
+//! 1. A pre-walk numbers the references in source order, finds the last reference of each
+//!    local, decides which `for` initialisers print before their loop (their variables are
+//!    used after it, or the initialiser cannot be written in the header), and collects the
+//!    static fields of the current class the code names (they print by simple name, so no
+//!    local may take their names).
+//! 2. A scoped walk names each local where it is declared, avoiding the names live in
+//!    enclosing scopes; a name freed when its scope ends may be reused by a sibling. A
+//!    local declared more than once (in disjoint sibling scopes, as duplicated code does)
+//!    keeps one name, which stays taken for the rest of the code once given.
+
+use std::collections::{HashMap, HashSet};
+
+use dexrs_model::{FieldId, Prim, Symbols, TypeId};
+
+use crate::alias::{AliasTable, RESTRICTED_IDENTIFIERS, is_java_identifier};
+use crate::expr::{Expr, ExprKind, LambdaBody, LocalId};
+use crate::stmt::{LocalDecl, LocalRole, Stmt};
+use crate::ty::JType;
+
+/// The names of one piece of code's locals and the layout decisions taken with them.
+#[derive(Debug, Default)]
+pub(crate) struct LocalNames {
+    /// The name of each local, by `LocalId`.
+    pub names: Vec<Box<str>>,
+    /// The `for` statements (by address) whose initialiser prints before the loop.
+    pub hoisted: HashSet<usize>,
+    /// The expression statements (by address) that print as a fresh declaration, with the
+    /// fresh variable's name.
+    pub unused: HashMap<usize, Box<str>>,
+}
+
+impl LocalNames {
+    /// The name of `id`.
+    pub(crate) fn name(&self, id: LocalId) -> &str {
+        self.names.get(id.index()).map_or("local$unknown", |n| n)
+    }
+}
+
+/// The address of a statement, the identity the printer and the namer share.
+pub(crate) fn addr(s: &Stmt) -> usize {
+    std::ptr::from_ref(s) as usize
+}
+
+/// What the namer needs from outside the code.
+pub(crate) struct NameInputs<'a> {
+    pub symbols: &'a Symbols,
+    pub aliases: &'a AliasTable,
+    /// Names no local may take: the simple names and root packages of the types the unit
+    /// prints, its classes and type parameters.
+    pub avoid: &'a HashSet<Box<str>>,
+    /// The class whose code this is; its static fields print by simple name.
+    pub class: Option<TypeId>,
+    /// The names the lexically enclosing code gives its locals (for captures).
+    pub enclosing: Option<&'a LocalNames>,
+    /// The nesting levels the printer will follow in this code; deeper parts print as a
+    /// marker and are not walked.
+    pub limit: usize,
+}
+
+/// Names the locals of a piece of code: `params` (in order), then everything `stmts` and
+/// `exprs` declare.
+pub(crate) fn name_locals(
+    inputs: &NameInputs<'_>,
+    locals: &[LocalDecl],
+    params: &[LocalId],
+    stmts: &[Stmt],
+    exprs: &[&Expr],
+) -> LocalNames {
+    let mut pre = PreWalk {
+        symbols: inputs.symbols,
+        locals,
+        class: inputs.class,
+        seq: 0,
+        last_use: vec![0; locals.len()],
+        decls: vec![0; locals.len()],
+        fors: Vec::new(),
+        statics: HashSet::new(),
+        depth: 0,
+        limit: inputs.limit,
+    };
+    for s in stmts {
+        pre.stmt(s);
+    }
+    for e in exprs {
+        pre.expr(e);
+    }
+    // The unit-wide names are borrowed, not copied: copying them for every piece of code
+    // made printing quadratic in the size of the unit.
+    let statics: HashSet<Box<str>> = pre
+        .statics
+        .iter()
+        .map(|f| inputs.aliases.field_name(inputs.symbols, *f).into())
+        .collect();
+    let mut hoisted = HashSet::new();
+    for (a, init_locals, end, inline) in &pre.fors {
+        let used_after = init_locals
+            .iter()
+            .any(|l| pre.last_use.get(l.index()).is_some_and(|u| u > end));
+        if used_after || !inline {
+            hoisted.insert(*a);
+        }
+    }
+    let mut n = Namer {
+        inputs,
+        locals,
+        statics,
+        multi: pre.decls.iter().map(|d| *d > 1).collect(),
+        names: vec![None; locals.len()],
+        live: HashSet::new(),
+        scopes: vec![Vec::new()],
+        counters: HashMap::new(),
+        hoisted,
+        unused: HashMap::new(),
+        depth: 0,
+        limit: inputs.limit,
+    };
+    for p in params {
+        n.declare(*p, false);
+    }
+    for (i, d) in locals.iter().enumerate() {
+        if let Some(id) = LocalId::from_index(i) {
+            match d.role {
+                LocalRole::Param => n.declare(id, false),
+                LocalRole::Captured(outer) => n.capture(id, outer),
+                LocalRole::Var => {}
+            }
+        }
+    }
+    for s in stmts {
+        n.stmt(s);
+    }
+    for e in exprs {
+        n.expr(e);
+    }
+    // Locals never declared nor used still get names, unique in the whole code.
+    for i in 0..locals.len() {
+        if let Some(id) = LocalId::from_index(i) {
+            n.name_unscoped(id);
+        }
+    }
+    LocalNames {
+        names: n
+            .names
+            .into_iter()
+            .map(|x| x.unwrap_or_else(|| "local$unknown".into()))
+            .collect(),
+        hoisted: n.hoisted,
+        unused: n.unused,
+    }
+}
+
+/// Whether a `for` initialiser can be written in the loop header: one declaration, several
+/// declarations of one type and finality, or expression statements only.
+pub(crate) fn init_is_inline(init: &[Stmt], locals: &[LocalDecl]) -> bool {
+    let decls: Vec<&LocalDecl> = init
+        .iter()
+        .filter_map(|s| match s {
+            Stmt::Declare { local, .. } => locals.get(local.index()),
+            _ => None,
+        })
+        .collect();
+    if decls.len() == init.len() {
+        return match decls.split_first() {
+            None => true,
+            Some((first, rest)) => rest
+                .iter()
+                .all(|d| d.ty == first.ty && d.is_final == first.is_final),
+        };
+    }
+    init.iter()
+        .all(|s| matches!(s, Stmt::Expr(e) if e.is_statement_expression()))
+}
+
+struct PreWalk<'a> {
+    symbols: &'a Symbols,
+    locals: &'a [LocalDecl],
+    class: Option<TypeId>,
+    seq: u32,
+    last_use: Vec<u32>,
+    /// How many times each local is declared (saturating).
+    decls: Vec<u8>,
+    /// `for` statements: address, locals the initialiser declares, the sequence number at
+    /// the end of the loop, and whether the initialiser can stay in the header.
+    fors: Vec<(usize, Vec<LocalId>, u32, bool)>,
+    statics: HashSet<FieldId>,
+    depth: usize,
+    limit: usize,
+}
+
+impl PreWalk<'_> {
+    fn tick(&mut self) {
+        self.seq = self.seq.saturating_add(1);
+    }
+
+    fn declared(&mut self, l: LocalId) {
+        if let Some(d) = self.decls.get_mut(l.index()) {
+            *d = d.saturating_add(1);
+        }
+    }
+
+    fn stmt(&mut self, s: &Stmt) {
+        if self.depth > self.limit {
+            return;
+        }
+        self.depth += 1;
+        self.tick();
+        s.for_each_expr(|e| self.expr(e));
+        if let Stmt::Labeled { stmt, .. } = s {
+            self.stmt(stmt);
+        } else if let Stmt::For { init, body, .. } = s {
+            // The header's expressions were visited above; the initialiser and body in
+            // source order here (updates run after the body but print before it, which
+            // does not matter for "used after the loop").
+            for x in init {
+                self.stmt(x);
+            }
+            for x in body {
+                self.stmt(x);
+            }
+            let declared = init
+                .iter()
+                .filter_map(|x| match x {
+                    Stmt::Declare { local, .. } => Some(*local),
+                    _ => None,
+                })
+                .collect();
+            self.tick();
+            let inline = init_is_inline(init, self.locals);
+            self.fors.push((addr(s), declared, self.seq, inline));
+        } else {
+            for list in s.child_lists() {
+                for x in list {
+                    self.stmt(x);
+                }
+            }
+        }
+        match s {
+            Stmt::Try {
+                resources, catches, ..
+            } => {
+                for r in resources {
+                    self.use_local(r.local);
+                    if r.init.is_some() {
+                        self.declared(r.local);
+                    }
+                }
+                for c in catches {
+                    self.declared(c.param);
+                }
+            }
+            Stmt::Declare { local, .. } => {
+                self.use_local(*local);
+                self.declared(*local);
+            }
+            Stmt::ForEach { var, .. } => self.declared(*var),
+            _ => {}
+        }
+        self.depth -= 1;
+    }
+
+    fn use_local(&mut self, l: LocalId) {
+        self.tick();
+        if let Some(u) = self.last_use.get_mut(l.index()) {
+            *u = self.seq;
+        }
+    }
+
+    fn expr(&mut self, e: &Expr) {
+        if self.depth > self.limit {
+            return;
+        }
+        self.depth += 1;
+        match &e.kind {
+            ExprKind::Local(l) => self.use_local(*l),
+            ExprKind::Lambda {
+                params,
+                body: LambdaBody::Expr(_),
+                ..
+            } => {
+                for p in params {
+                    self.declared(*p);
+                }
+            }
+            ExprKind::Field { obj: None, field } => {
+                let class = self.symbols.get_field(*field).map(|f| f.class);
+                if class.is_some() && class == self.class {
+                    self.statics.insert(*field);
+                }
+            }
+            ExprKind::Lambda {
+                params,
+                body: LambdaBody::Block(stmts),
+                ..
+            } => {
+                for p in params {
+                    self.declared(*p);
+                }
+                for s in stmts {
+                    self.stmt(s);
+                }
+            }
+            _ => {}
+        }
+        e.for_each_child(|c| self.expr(c));
+        self.depth -= 1;
+    }
+}
+
+struct Namer<'a> {
+    inputs: &'a NameInputs<'a>,
+    locals: &'a [LocalDecl],
+    /// The names of the static fields of the class this code names by simple name.
+    statics: HashSet<Box<str>>,
+    /// The locals declared more than once.
+    multi: Vec<bool>,
+    names: Vec<Option<Box<str>>>,
+    live: HashSet<Box<str>>,
+    scopes: Vec<Vec<Box<str>>>,
+    counters: HashMap<Box<str>, u32>,
+    hoisted: HashSet<usize>,
+    unused: HashMap<usize, Box<str>>,
+    depth: usize,
+    limit: usize,
+}
+
+impl Namer<'_> {
+    fn push(&mut self) {
+        self.scopes.push(Vec::new());
+    }
+
+    fn pop(&mut self) {
+        if let Some(names) = self.scopes.pop() {
+            for n in names {
+                self.live.remove(&n);
+            }
+        }
+    }
+
+    fn taken(&self, c: &str) -> bool {
+        self.live.contains(c)
+            || self.inputs.avoid.contains(c)
+            || self.statics.contains(c)
+            || !is_java_identifier(c)
+            || RESTRICTED_IDENTIFIERS.contains(&c)
+    }
+
+    /// A fresh name from `base`, made live in the current scope.
+    fn fresh(&mut self, base: &str) -> Box<str> {
+        let name: Box<str> = if self.taken(base) {
+            let mut k = self.counters.get(base).copied().unwrap_or(2);
+            loop {
+                let c = format!("{base}{k}");
+                k = k.saturating_add(1);
+                if !self.taken(&c) || k == u32::MAX {
+                    self.counters.insert(base.into(), k);
+                    break c.into();
+                }
+            }
+        } else {
+            base.into()
+        };
+        self.live.insert(name.clone());
+        if let Some(s) = self.scopes.last_mut() {
+            s.push(name.clone());
+        }
+        name
+    }
+
+    fn declare(&mut self, id: LocalId, catch_param: bool) {
+        // A local declared again (in a sibling scope) keeps its name, which stayed live.
+        if self.names.get(id.index()).is_none_or(Option::is_some) {
+            return;
+        }
+        let base = self.base(id, catch_param);
+        let name = self.fresh(&base);
+        if self.multi.get(id.index()).copied().unwrap_or(false) {
+            // Never freed: no other local may take the name before a later declaration.
+            if let Some(s) = self.scopes.last_mut() {
+                s.pop();
+            }
+        }
+        if let Some(slot) = self.names.get_mut(id.index()) {
+            *slot = Some(name);
+        }
+    }
+
+    fn capture(&mut self, id: LocalId, outer: LocalId) {
+        let name: Option<Box<str>> = self
+            .inputs
+            .enclosing
+            .and_then(|e| e.names.get(outer.index()))
+            .cloned();
+        match name {
+            Some(n) => {
+                self.live.insert(n.clone());
+                if let Some(s) = self.scopes.first_mut() {
+                    s.push(n.clone());
+                }
+                if let Some(slot) = self.names.get_mut(id.index()) {
+                    *slot = Some(n);
+                }
+            }
+            None => self.declare(id, false),
+        }
+    }
+
+    /// Names a local outside every nested scope (an undeclared one), keeping it live.
+    fn name_unscoped(&mut self, id: LocalId) {
+        if self.names.get(id.index()).is_none_or(Option::is_some) {
+            return;
+        }
+        let saved = std::mem::replace(&mut self.scopes, vec![Vec::new()]);
+        self.declare(id, false);
+        let mut first = std::mem::replace(&mut self.scopes, saved);
+        if let (Some(dst), Some(src)) = (self.scopes.first_mut(), first.first_mut()) {
+            dst.append(src);
+        }
+    }
+
+    fn base(&self, id: LocalId, catch_param: bool) -> String {
+        let Some(decl) = self.locals.get(id.index()) else {
+            return "obj".into();
+        };
+        if let Some(h) = decl.name_hint {
+            if let Some(s) = self.inputs.symbols.get_string(h) {
+                if is_java_identifier(s) && !RESTRICTED_IDENTIFIERS.contains(&s) {
+                    return s.into();
+                }
+            }
+        }
+        if catch_param {
+            return "e".into();
+        }
+        type_base(&decl.ty, self.inputs.symbols, self.inputs.aliases)
+    }
+
+    fn block(&mut self, stmts: &[Stmt]) {
+        self.push();
+        for s in stmts {
+            self.stmt(s);
+        }
+        self.pop();
+    }
+
+    fn stmt(&mut self, s: &Stmt) {
+        if self.depth > self.limit {
+            return;
+        }
+        self.depth += 1;
+        self.stmt_inner(s);
+        self.depth -= 1;
+    }
+
+    fn stmt_inner(&mut self, s: &Stmt) {
+        match s {
+            Stmt::Expr(e) => {
+                self.expr(e);
+                if !e.is_statement_expression() {
+                    let name = self.fresh("unused");
+                    self.unused.insert(addr(s), name);
+                }
+            }
+            Stmt::Declare { local, init } => {
+                if let Some(e) = init {
+                    self.expr(e);
+                }
+                self.declare(*local, false);
+            }
+            Stmt::If { cond, then, else_ } => {
+                self.expr(cond);
+                self.block(then);
+                self.block(else_);
+            }
+            Stmt::While { cond, body, .. } => {
+                self.expr(cond);
+                self.block(body);
+            }
+            Stmt::DoWhile { body, cond, .. } => {
+                self.block(body);
+                self.expr(cond);
+            }
+            Stmt::For {
+                init,
+                cond,
+                update,
+                body,
+                ..
+            } => {
+                let hoist = self.hoisted.contains(&addr(s));
+                if !hoist {
+                    self.push();
+                }
+                for x in init {
+                    self.stmt(x);
+                }
+                if let Some(c) = cond {
+                    self.expr(c);
+                }
+                for u in update {
+                    self.expr(u);
+                }
+                self.block(body);
+                if !hoist {
+                    self.pop();
+                }
+            }
+            Stmt::ForEach {
+                var, iter, body, ..
+            } => {
+                self.expr(iter);
+                self.push();
+                self.declare(*var, false);
+                self.block(body);
+                self.pop();
+            }
+            Stmt::Switch { subject, cases } => {
+                self.expr(subject);
+                for c in cases {
+                    self.block(&c.body);
+                }
+            }
+            Stmt::Try {
+                resources,
+                body,
+                catches,
+                finally,
+            } => {
+                self.push();
+                for r in resources {
+                    if let Some(e) = &r.init {
+                        self.expr(e);
+                        self.declare(r.local, false);
+                    }
+                }
+                self.block(body);
+                self.pop();
+                for c in catches {
+                    self.push();
+                    self.declare(c.param, true);
+                    self.block(&c.body);
+                    self.pop();
+                }
+                if let Some(f) = finally {
+                    self.block(f);
+                }
+            }
+            Stmt::Synchronized { lock, body } => {
+                self.expr(lock);
+                self.block(body);
+            }
+            Stmt::CtorCall { outer, args, .. } => {
+                if let Some(o) = outer {
+                    self.expr(o);
+                }
+                for a in args {
+                    self.expr(a);
+                }
+            }
+            Stmt::Return(Some(e)) | Stmt::Throw(e) | Stmt::Monitor { obj: e, .. } => {
+                self.expr(e);
+            }
+            Stmt::Labeled { stmt, .. } => self.stmt(stmt),
+            Stmt::Nested(stmts) => self.block(stmts),
+            Stmt::Return(None)
+            | Stmt::LocalClass(_)
+            | Stmt::Break(_)
+            | Stmt::Continue(_)
+            | Stmt::Comment(_) => {}
+        }
+    }
+
+    fn expr(&mut self, e: &Expr) {
+        if self.depth > self.limit {
+            return;
+        }
+        self.depth += 1;
+        match &e.kind {
+            ExprKind::Lambda { params, body, .. } => {
+                self.push();
+                for p in params {
+                    self.declare(*p, false);
+                }
+                match body {
+                    LambdaBody::Expr(b) => self.expr(b),
+                    LambdaBody::Block(stmts) => self.block(stmts),
+                }
+                self.pop();
+            }
+            ExprKind::Local(l) => self.name_unscoped(*l),
+            _ => e.for_each_child(|c| self.expr(c)),
+        }
+        self.depth -= 1;
+    }
+}
+
+/// The name a local of type `ty` gets when the code gives none.
+pub(crate) fn type_base(ty: &JType, symbols: &Symbols, aliases: &AliasTable) -> String {
+    match ty {
+        JType::Prim(p) => match p {
+            Prim::Boolean => "z",
+            Prim::Byte => "b",
+            Prim::Short => "s",
+            Prim::Char => "c",
+            Prim::Int | Prim::Void => "i",
+            Prim::Long => "j",
+            Prim::Float => "f",
+            Prim::Double => "d",
+        }
+        .into(),
+        JType::Array(_) => "arr".into(),
+        JType::TypeVar { name, .. } => {
+            let lower = lower_first(name);
+            if is_java_identifier(&lower) {
+                lower
+            } else {
+                "obj".into()
+            }
+        }
+        JType::Class { ty, .. } => {
+            let name = aliases.class_name(symbols, *ty);
+            let simple = name.simple.rsplit('$').next().unwrap_or("");
+            let special = match (name.package.as_ref(), simple) {
+                ("java.lang", "String") => Some("str"),
+                ("java.lang", "Object") => Some("obj"),
+                ("java.lang", "Class") => Some("cls"),
+                ("java.lang", "StringBuilder") => Some("sb"),
+                ("java.lang", "Integer") => Some("num"),
+                ("java.lang", "Boolean") => Some("bool"),
+                ("java.lang", "Character") => Some("ch"),
+                ("java.lang", "Throwable") => Some("th"),
+                ("java.lang", "Exception") => Some("e"),
+                ("java.util", "List") => Some("list"),
+                ("java.util", "Map") => Some("map"),
+                ("java.util", "Set") => Some("set"),
+                ("java.util", "Iterator") => Some("it"),
+                _ => None,
+            };
+            if let Some(s) = special {
+                return s.into();
+            }
+            let lower = lower_first(simple);
+            if is_java_identifier(&lower) {
+                lower
+            } else {
+                "obj".into()
+            }
+        }
+        JType::Wildcard(_) | JType::Null | JType::Intersection(_) => "obj".into(),
+    }
+}
+
+/// `s` with its first character in lower case, or all of a leading run of upper-case
+/// letters for an acronym (`URL` → `url`, `URLConnection` → `urlConnection`).
+fn lower_first(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let upper_run = chars.iter().take_while(|c| c.is_uppercase()).count();
+    let keep = if upper_run > 1 && upper_run < chars.len() {
+        upper_run - 1
+    } else {
+        upper_run.max(1)
+    };
+    let mut out = String::with_capacity(s.len());
+    for (i, c) in chars.iter().enumerate() {
+        if i < keep {
+            out.extend(c.to_lowercase());
+        } else {
+            out.push(*c);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lower_first_handles_acronyms() {
+        assert_eq!(lower_first("ArrayList"), "arrayList");
+        assert_eq!(lower_first("URL"), "url");
+        assert_eq!(lower_first("URLConnection"), "urlConnection");
+        assert_eq!(lower_first("a"), "a");
+        assert_eq!(lower_first(""), "");
+    }
+}

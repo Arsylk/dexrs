@@ -1,0 +1,64 @@
+method Lfx/java/debuginfo/DebugInfo;->compute(IJLjava/lang/String;)I  regs=7 ins=5 outs=2 units=52
+B0 @0000:
+  v0 = param 0            ; this : Lfx/java/debuginfo/DebugInfo;
+  v1 = param 1            ; I
+  v2 = param 2            ; J
+  v3 = param 3            ; Ljava/lang/String;
+  v4 = const i32 1        @0000  ; int32
+  v5 = binary add.int v1, v4   @0000  ; int32
+  v6 = const i32 2        @0002  ; int32
+  v7 = binary mul.int v5, v6   @0002  ; int32
+  v8 = binary add.int v5, v7   @0004  ; int32
+  v9 = new-instance Ljava/lang/StringBuilder;   @0005  ; Ljava/lang/StringBuilder;
+  invoke.direct Ljava/lang/StringBuilder;-><init>()V {v9}   @0007
+  invoke.virtual Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder; {v9, v3}   @000a
+  invoke.virtual Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder; {v9, v8}   @000d
+  v10 = invoke.virtual Ljava/lang/StringBuilder;->toString()Ljava/lang/String; {v9}   @0010  ; Ljava/lang/String;
+  v11 = invoke.virtual Ljava/lang/String;->length()I {v10}   @0014  ; I
+  v12 = binary add.int v8, v11   @0018  ; int32
+  v13 = const i32 0        @0019  ; int32
+  goto B1
+B1 @001a  preds: B0(fallthrough) B2(jump):
+  v14 = phi [B0: v13, B2: v20]   @001a  ; int32
+  v17 = phi [B0: v2, B2: v18]   @001a  ; wide
+  if ge v14, v12 -> B3 else B2   @001a
+B2 @001c  preds: B1(iffalse):
+  v15 = unary int-to-long v14   @001c  ; prim J
+  v16 = binary mul.long v15, v15   @001d  ; wide
+  v18 = binary add.long v17, v16   @001e  ; wide
+  v19 = const i32 1        @001f  ; int32
+  v20 = binary add.int v14, v19   @001f  ; int32
+  goto B1                 @0021
+B3 @0022  preds: B1(iftrue):
+  v21 = const i64 10       @0022  ; wide
+  v22 = compare cmp.long v17, v21   @0024  ; prim I
+  if lez v22 -> B5 else B4   @0026
+B4 @0028  preds: B3(iffalse):
+  v23 = unary long-to-double v17   @0028  ; prim D
+  v24 = const i64 4611686018427387904   @0029  ; wide
+  v25 = binary div.double v23, v24   @002b  ; wide
+  v26 = unary double-to-int v25   @002c  ; prim I
+  return v26              @002d
+B5 @002e  preds: B3(iftrue):
+  v27 = unary long-to-float v17   @002e  ; prim F
+  v28 = const i32 1082130432   @002f  ; int32
+  v29 = binary div.float v27, v28   @0031  ; int32
+  v30 = unary float-to-int v29   @0032  ; prim I
+  return v30              @0033
+line @0005 26
+line @0014 27
+local l0 r2 @0000..@0034 this Lfx/java/debuginfo/DebugInfo;
+local l1 r3 @0000..@0034 <anonymous> I
+local l2 r4 @0000..@0034 <anonymous> J
+local l3 r6 @0000..@0034 <anonymous> Ljava/lang/String;
+bind l0 this v0 @0000
+bind l1 <anonymous> v1 @0000
+bind l1 <anonymous> v5 @0002
+bind l1 <anonymous> v8 @0005
+bind l1 <anonymous> v12 @0019
+bind l2 <anonymous> v2 @0000
+bind l2 <anonymous> v17 @001a
+bind l2 <anonymous> v18 @001f
+bind l2 <anonymous> v24 @002b
+bind l3 <anonymous> v3 @0000
+locals ended early: 2

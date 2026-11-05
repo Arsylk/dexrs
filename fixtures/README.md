@@ -8,7 +8,8 @@ dumper `tools/refdump`. Built files and references are committed so that the
 tests run without the toolchain; rerun the script after changing a source set.
 
 ```
-fixtures/src/java/<set>/      -> fixtures/dex/java-<set>.dex, java-<set>.release.dex
+fixtures/src/java/<set>/      -> fixtures/dex/java-<set>.dex, java-<set>.release.dex,
+                                 java-<set>.r8.dex
 fixtures/src/kotlin/<set>/    -> fixtures/dex/kotlin-<set>.dex, kotlin-<set>.r8.dex
 fixtures/src/smali/<set>/     -> fixtures/dex/smali-<set>.dex
 fixtures/external/<name>.dex  -> fixtures/dex/external-<name>.dex
@@ -19,10 +20,11 @@ fixtures/ref/<name>.refdump.txt      tools/refdump listing of the whole fixture 
                                      (gzipped for the external set)
 ```
 
-Corpus size: 75 DEX files and 1 APK (3.8 MB) with 77 reference pairs
-(12.5 MB) and 76 refdump listings (2.0 MB), 18.3 MB of content (22 MB on disk)
-in all. The references of the external set are gzip-compressed
-(`gzip -n -9`, so they are reproducible) because they are about 70 MB plain;
+Corpus size: 99 DEX files and 1 APK (4.2 MB) with 101 reference pairs
+(16.0 MB), 100 refdump listings (2.3 MB), 100 refmodel listings (0.5 MB) and
+100 Kotlin metadata files (0.6 MB), 23.6 MB of content (27 MB on disk) in all.
+The references of the external set are gzip-compressed (`gzip -n -9`, so they
+are reproducible) because they are about 70 MB plain;
 `EXTERNAL_REF_GZIP=0 scripts/build-fixtures.sh` writes them plain. All other
 references are plain text.
 
@@ -60,20 +62,36 @@ Java (`fixtures/build/java-<set>/` is scratch space, ignored by git):
 ```
 javac -g -parameters --release 17 -encoding UTF-8 -Xlint:none [javac.flags] \
       -d classes @sources.txt
-d8 --debug   --min-api 26 --lib $ANDROID_JAR [d8.flags] --output debug   classes/**/*.class
-d8 --release --min-api 26 --lib $ANDROID_JAR [d8.flags] --output release classes/**/*.class
+d8 [jvm.flags] --debug   --min-api 26 --lib $ANDROID_JAR [d8.flags] --output debug   classes/**/*.class
+d8 [jvm.flags] --release --min-api 26 --lib $ANDROID_JAR [d8.flags] --output release classes/**/*.class
+java [jvm.flags] -cp r8-9.5.28.jar com.android.tools.r8.R8 --release --min-api 26 --no-minification \
+     --lib $ANDROID_JAR --pg-conf fixtures/src/java/r8-default.cfg [d8.flags] \
+     --output r8 classes/**/*.class
 cp debug/classes.dex   fixtures/dex/java-<set>.dex
 cp release/classes.dex fixtures/dex/java-<set>.release.dex
+cp r8/classes.dex      fixtures/dex/java-<set>.r8.dex
 ```
+
+The R8 variant is the one `docs/DECOMPILE.md` §13.1 specifies: the set's
+`d8.flags` go to R8 as well, and `fixtures/src/java/r8-default.cfg` holds
+exactly `-keep class ** { *; }`, `-dontobfuscate` and `-keepattributes *`, so
+that R8 optimises method bodies while every class and member keeps its name
+and attributes. `sources.txt` lists the set's `.java` files except those under
+`harness/`, the directory where a set may keep drivers of the execution oracle
+(`docs/DECOMPILE.md` §13.3), which are compiled against the set's classes at
+test time and are not part of the fixture. The options of `jvm.flags` reach
+d8 through the `-J` prefix of the SDK's d8 launcher (`-Dname=value` is passed
+as `-JDname=value`, ahead of every other argument) and the java that runs R8
+as they are.
 
 Kotlin:
 
 ```
 kotlinc -jvm-target 17 -nowarn -no-stdlib -classpath kotlin-stdlib-2.4.21.jar [kotlinc.flags] \
         -d classes fixtures/src/kotlin/<set>/**/*.kt
-d8 --debug --min-api 26 --lib $ANDROID_JAR --classpath kotlin-stdlib-2.4.21.jar \
-   --output debug classes/**/*.class
-java -cp r8-9.5.28.jar com.android.tools.r8.R8 --release --min-api 26 --no-minification \
+d8 [jvm.flags] --debug --min-api 26 --lib $ANDROID_JAR --classpath kotlin-stdlib-2.4.21.jar \
+   [d8.flags] --output debug classes/**/*.class
+java [jvm.flags] -cp r8-9.5.28.jar com.android.tools.r8.R8 --release --min-api 26 --no-minification \
      --lib $ANDROID_JAR --classpath kotlin-stdlib-2.4.21.jar \
      --pg-conf fixtures/src/kotlin/r8-default.cfg --output r8 classes/**/*.class
 cp debug/classes.dex fixtures/dex/kotlin-<set>.dex
@@ -116,8 +134,9 @@ Per-set override files, all optional, in `fixtures/src/<lang>/<set>/`:
 | `api`           | API level for `d8`/R8 `--min-api` or smali `--api` (default 26)     |
 | `javac.flags`   | extra javac arguments, one per line                                 |
 | `kotlinc.flags` | extra kotlinc arguments, one per line                               |
-| `d8.flags`      | extra d8 arguments, one per line, applied to both variants          |
-| `proguard.cfg`  | R8 configuration replacing `fixtures/src/kotlin/r8-default.cfg`     |
+| `d8.flags`      | extra d8 arguments, one per line: Java sets pass them to both d8 variants and to R8, Kotlin sets to the d8 variant |
+| `jvm.flags`     | options of the JVM that runs d8 and R8, one per line, for every variant |
+| `proguard.cfg`  | R8 configuration replacing `fixtures/src/<lang>/r8-default.cfg`     |
 
 `ONLY="java/arith smali external" scripts/build-fixtures.sh` rebuilds only the
 named sets in place. A full run wipes `fixtures/dex`, `fixtures/ref` and
@@ -133,7 +152,7 @@ turn compares with what `dexrs-container` loads). Two full runs produce
 identical trees: no absolute path, timestamp or other machine-specific detail
 reaches the output (dexdump is always given the repository-relative path).
 
-## Java sets (javac + d8, debug and release variant each)
+## Java sets (javac, then d8 debug, d8 release and R8)
 
 | set            | exercises                                                                                     |
 |----------------|-----------------------------------------------------------------------------------------------|
@@ -155,10 +174,16 @@ reaches the output (dexdump is always given the repository-relative path).
 | interfaces     | interface constants (static values on an interface), abstract, default, static, private and private static interface methods; `Iface.super.m()`; diamond default resolution; abstract class overriding a default; a functional interface with a default combinator; marker, generic and nested interfaces |
 | strings        | MUTF-8 two-byte, three-byte and surrogate-pair sequences, lone surrogates, embedded NUL, control characters, `￿`, the empty string, a 2 KB literal; string concatenation of every primitive (StringBuilder chains after desugaring); every `StringBuilder.append` overload; a string switch with colliding hash codes and non-ASCII cases; code-point iteration; formatting and conversions |
 | statics        | compile-time constants of every type (`static_values` of every primitive kind, strings including NUL and empty, `NaN`, infinity, `￿`); a reference field left null ahead of initialised fields so the encoded array spells out `VALUE_NULL`; values that need `<clinit>` (class literal, arrays, objects, `nanoTime`, enum); a static block; interface constants; instance initializer block and constructor chaining; non-final statics of every type written and read |
+| java17         | the Java 17 constructs the other sets lack, each reachable from static methods with primitive or `String` parameters that the execution oracle can call. Records below API 34, which d8 and R8 desugar into subclasses of the synthetic `com.android.tools.r8.RecordTag` (d8 adds `$record$equals` and `$record$getFieldsAsObjects` methods and `D8$$SyntheticClass` helpers such as `Records$Mixed$0`, R8 inlines them): components of every primitive kind and a reference, a static field, compact, explicit and non-canonical constructors, an overridden accessor, a generic record, an array component, an empty record implementing an interface, a local record. Sealed hierarchies: a sealed interface with `permits`, a sealed abstract class and a top-level sealed interface whose permitted subclasses javac infers, with final, `non-sealed` and record subtypes (at API 26 d8 and R8 write no `dalvik.annotation.PermittedSubclasses`, so they reach the DEX without their lists of permitted subclasses). Pattern-matching `instanceof` in if chains, conjunctions, negated tests whose binding outlives the if, conditional expressions, loop conditions and an `equals`. Switch expressions with `yield` in old-style and arrow arms, several labels per arm, string, char and enum subjects, an exhaustive enum switch without `default`, throwing arms, nesting, a switch as an argument, and `yield` after a loop and from a try and its catch. Text blocks with incidental indentation, `\s`, a line continuation, quotes, non-ASCII text and a surrogate pair. `assert` with messages of several types (each selects another `AssertionError` constructor), in a loop, in a constructor and a nested class; d8 and R8 remove assertion code by default, so `d8.flags` keeps it with `--force-passthrough-assertions` |
+| records34      | API 34 (`api`) and `-Dcom.android.tools.r8.emitRecordAnnotationsInDex=true` (`jvm.flags`): d8 9.2.4 and R8 9.5.28 desugar records at every API level by default (below 35 into `RecordTag` subclasses, from 35 into `java.lang.Record` subclasses with generated `equals`, `hashCode` and `toString` and no annotation), and this property of both keeps them as records. Two records with a `java.lang.Record` superclass and a `dalvik.annotation.Record` annotation (`componentNames`, `componentTypes`, `componentSignatures` with a `VALUE_NULL` element for the non-generic component, `componentAnnotations`, `componentAnnotationVisibilities`), whose `equals`, `hashCode` and `toString` are `invoke-custom` call sites of `java.lang.runtime.ObjectMethods.bootstrap` with `instance-get` method handles; a compact constructor, a generic record with a bounded type variable, a runtime-visible annotation on a component, and a sealed interface carrying `dalvik.annotation.PermittedSubclasses`, which d8 and R8 write from API 34 |
 
 The release variants (`d8 --release`) drop local-variable debug info and let d8
 optimise, so the same source appears with and without `.local` entries and with
-different register allocation.
+different register allocation. The R8 variants keep every class and member
+under its own name but inline, fold constants, remove dead code and merge or
+drop synthetic classes, so `java-<set>.r8.dex` may hold fewer classes than the
+d8 builds (R8's desugared records, for example, have no `$record$` helper
+methods and no helper classes).
 
 ## Kotlin sets (kotlinc + d8 debug, and R8 release)
 

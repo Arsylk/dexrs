@@ -26,21 +26,31 @@
 #
 # Inputs and outputs:
 #   fixtures/src/java/<set>/**/*.java    javac -g -parameters --release 17, then
-#                                        d8 --debug   -> fixtures/dex/java-<set>.dex
+#     (except harness/**)                d8 --debug   -> fixtures/dex/java-<set>.dex
 #                                        d8 --release -> fixtures/dex/java-<set>.release.dex
+#                                        R8 --release -> fixtures/dex/java-<set>.r8.dex
+#                                        (keep-everything config: fixtures/src/java/r8-default.cfg)
 #   fixtures/src/kotlin/<set>/**/*.kt    kotlinc -jvm-target 17, then
 #                                        d8 --debug   -> fixtures/dex/kotlin-<set>.dex
 #                                        R8 --release -> fixtures/dex/kotlin-<set>.r8.dex
 #                                        (keep-everything config: fixtures/src/kotlin/r8-default.cfg)
 #   fixtures/src/smali/<set>/**/*.smali  smali assemble -> fixtures/dex/smali-<set>.dex
 #   fixtures/external/*.dex, *.apk       copied as fixtures/dex/external-<name>
+# The harness/ directory of a Java set holds drivers of the execution oracle
+# (docs/DECOMPILE.md section 13.3), which are compiled against the set's classes
+# at test time and are not part of the fixture.
 #
 # Optional per-set files in fixtures/src/<lang>/<set>/:
 #   api            API level: d8/R8 --min-api or smali --api (default: $MIN_API)
 #   javac.flags    extra javac arguments, one per line
 #   kotlinc.flags  extra kotlinc arguments, one per line
-#   d8.flags       extra d8 arguments, one per line (both variants)
-#   proguard.cfg   R8 configuration used instead of fixtures/src/kotlin/r8-default.cfg
+#   d8.flags       extra d8 arguments, one per line (Java: both d8 variants and
+#                  R8, as docs/DECOMPILE.md section 13.1 builds them; Kotlin:
+#                  the d8 variant)
+#   jvm.flags      options of the JVM that runs d8 and R8, one per line (every
+#                  variant; passed to d8 through the -J prefix of the SDK's d8
+#                  launcher, so a D8 replacement must accept that too)
+#   proguard.cfg   R8 configuration used instead of fixtures/src/<lang>/r8-default.cfg
 #
 # References, for every produced DEX and every DEX entry of a produced APK
 # (the entries dexrs-container loads, see apk_dex_entries; named
@@ -209,8 +219,35 @@ set_flags() { # <src-dir> <file-name>
     grep -vE '^\s*(#|$)' "$1/$2" || true
 }
 
+# Sets JVM_FLAGS to the jvm.flags of a set, for the java that runs R8, and
+# D8_JVM_FLAGS to the same options as the SDK's d8 launcher takes them: with a
+# -J prefix in place of the leading -, ahead of every other argument.
+set_jvm_flags() { # <src-dir>
+    local flag
+    D8_JVM_FLAGS=()
+    mapfile -t JVM_FLAGS < <(set_flags "$1" jvm.flags)
+    for flag in "${JVM_FLAGS[@]}"; do
+        [[ $flag == -?* ]] || die "$1/jvm.flags: $flag is not a JVM option"
+        D8_JVM_FLAGS+=("-J${flag#-}")
+    done
+}
+
+# The R8 configuration of a set: its proguard.cfg, or the default of its
+# language.
+r8_config() { # <src-dir> <lang>
+    local pg="$1/proguard.cfg"
+    [ -f "$pg" ] || pg="fixtures/src/$2/r8-default.cfg"
+    [ -f "$pg" ] || die "missing $pg"
+    printf '%s' "$pg"
+}
+
 sources() { # <src-dir> <extension>
     find "$1" -type f -name "*.$2" | LC_ALL=C sort
+}
+
+# The sources of a Java set, without its harness/ directory.
+java_sources() { # <src-dir>
+    find "$1" -path "$1/harness" -prune -o -type f -name '*.java' -print | LC_ALL=C sort
 }
 
 # ---------------------------------------------------------------------------
@@ -240,30 +277,39 @@ build_java() { # <set>
     local set=$1
     local name="java-$set" src="fixtures/src/java/$set"
     local work="$BUILD/$name" cls="$BUILD/$name/classes"
-    local api javac_flags d8_flags
+    local api javac_flags d8_flags pg variant
     api=$(set_api "$src")
     mapfile -t javac_flags < <(set_flags "$src" javac.flags)
     mapfile -t d8_flags < <(set_flags "$src" d8.flags)
+    set_jvm_flags "$src"
+    pg=$(r8_config "$src" java)
     log "== java/$set (api $api)"
     rm -rf "$work"
-    mkdir -p "$cls" "$work/debug" "$work/release"
-    sources "$src" java > "$work/sources.txt"
+    mkdir -p "$cls" "$work/debug" "$work/release" "$work/r8"
+    java_sources "$src" > "$work/sources.txt"
     [ -s "$work/sources.txt" ] || die "no .java files in $src"
     "$JAVAC" -g -parameters --release 17 -encoding UTF-8 -Xlint:none "${javac_flags[@]}" \
         -d "$cls" @"$work/sources.txt"
     mapfile -t classes < <(sources "$cls" class)
-    "$D8" --debug --min-api "$api" --lib "$PLATFORM_LIB" "${d8_flags[@]}" \
+    "$D8" "${D8_JVM_FLAGS[@]}" --debug --min-api "$api" --lib "$PLATFORM_LIB" "${d8_flags[@]}" \
         --output "$work/debug" "${classes[@]}"
-    "$D8" --release --min-api "$api" --lib "$PLATFORM_LIB" "${d8_flags[@]}" \
+    "$D8" "${D8_JVM_FLAGS[@]}" --release --min-api "$api" --lib "$PLATFORM_LIB" "${d8_flags[@]}" \
         --output "$work/release" "${classes[@]}"
+    "$JAVA" "${JVM_FLAGS[@]}" -cp "$R8_JAR" com.android.tools.r8.R8 --release --min-api "$api" \
+        --no-minification --lib "$PLATFORM_LIB" --pg-conf "$pg" "${d8_flags[@]}" \
+        --output "$work/r8" "${classes[@]}"
     [ -f "$work/debug/classes.dex" ] && [ -f "$work/release/classes.dex" ] \
-        || die "d8 produced no classes.dex for $name"
-    [ ! -f "$work/debug/classes2.dex" ] || die "$name spilled into several DEX files; shrink it"
+        && [ -f "$work/r8/classes.dex" ] || die "d8/R8 produced no classes.dex for $name"
+    for variant in debug release r8; do
+        [ ! -f "$work/$variant/classes2.dex" ] || die "$name spilled into several DEX files; shrink it"
+    done
     cp "$work/debug/classes.dex" "$OUT/$name.dex"
     cp "$work/release/classes.dex" "$OUT/$name.release.dex"
-    BUILT+=("$OUT/$name.dex" "$OUT/$name.release.dex")
+    cp "$work/r8/classes.dex" "$OUT/$name.r8.dex"
+    BUILT+=("$OUT/$name.dex" "$OUT/$name.release.dex" "$OUT/$name.r8.dex")
     record_refs "$name" "$OUT/$name.dex" 0
     record_refs "$name.release" "$OUT/$name.release.dex" 0
+    record_refs "$name.r8" "$OUT/$name.r8.dex" 0
 }
 
 build_kotlin() { # <set>
@@ -274,9 +320,8 @@ build_kotlin() { # <set>
     api=$(set_api "$src")
     mapfile -t kotlinc_flags < <(set_flags "$src" kotlinc.flags)
     mapfile -t d8_flags < <(set_flags "$src" d8.flags)
-    pg="$src/proguard.cfg"
-    [ -f "$pg" ] || pg=fixtures/src/kotlin/r8-default.cfg
-    [ -f "$pg" ] || die "missing $pg"
+    set_jvm_flags "$src"
+    pg=$(r8_config "$src" kotlin)
     log "== kotlin/$set (api $api)"
     rm -rf "$work"
     mkdir -p "$cls" "$work/debug" "$work/r8"
@@ -285,10 +330,10 @@ build_kotlin() { # <set>
     "$KOTLINC" -jvm-target 17 -nowarn -no-stdlib -classpath "$KOTLIN_STDLIB" "${kotlinc_flags[@]}" \
         -d "$cls" "${kt_sources[@]}"
     mapfile -t classes < <(sources "$cls" class)
-    "$D8" --debug --min-api "$api" --lib "$PLATFORM_LIB" --classpath "$KOTLIN_STDLIB" \
-        "${d8_flags[@]}" --output "$work/debug" "${classes[@]}"
-    "$JAVA" -cp "$R8_JAR" com.android.tools.r8.R8 --release --min-api "$api" --no-minification \
-        --lib "$PLATFORM_LIB" --classpath "$KOTLIN_STDLIB" --pg-conf "$pg" \
+    "$D8" "${D8_JVM_FLAGS[@]}" --debug --min-api "$api" --lib "$PLATFORM_LIB" \
+        --classpath "$KOTLIN_STDLIB" "${d8_flags[@]}" --output "$work/debug" "${classes[@]}"
+    "$JAVA" "${JVM_FLAGS[@]}" -cp "$R8_JAR" com.android.tools.r8.R8 --release --min-api "$api" \
+        --no-minification --lib "$PLATFORM_LIB" --classpath "$KOTLIN_STDLIB" --pg-conf "$pg" \
         --output "$work/r8" "${classes[@]}"
     [ -f "$work/debug/classes.dex" ] && [ -f "$work/r8/classes.dex" ] \
         || die "d8/R8 produced no classes.dex for $name"
@@ -628,7 +673,8 @@ verify() {
     for d in fixtures/src/java/*/; do
         [ -d "$d" ] || continue
         name="java-$(basename "$d")"
-        [ -f "$OUT/$name.dex" ] && [ -f "$OUT/$name.release.dex" ] || { log "missing output for $d"; ok=0; }
+        [ -f "$OUT/$name.dex" ] && [ -f "$OUT/$name.release.dex" ] && [ -f "$OUT/$name.r8.dex" ] \
+            || { log "missing output for $d"; ok=0; }
     done
     for d in fixtures/src/kotlin/*/; do
         [ -d "$d" ] || continue

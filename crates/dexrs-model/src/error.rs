@@ -52,6 +52,40 @@ pub enum Error {
         /// container for a logical file of a version 041 container).
         limit: u64,
     },
+    /// Bytes given to [`ClassSet::from_bytes`](crate::classset::ClassSet::from_bytes)
+    /// are not a class set of a version this crate reads, or an offset,
+    /// count, index or string in them is out of bounds or malformed.
+    ClassSet {
+        /// The byte offset in the class set where the problem was found.
+        at: u64,
+        /// What is wrong.
+        what: &'static str,
+    },
+    /// A record given to
+    /// [`ClassSetBuilder::add`](crate::classset::ClassSetBuilder::add) is not
+    /// well formed, or the set being built outgrew the format's 32-bit
+    /// indices.
+    ClassRecord {
+        /// The descriptor of the class the record describes.
+        class: Box<str>,
+        /// What is wrong.
+        what: &'static str,
+    },
+    /// [`Program::set_framework`](crate::Program::set_framework) was called
+    /// after [`Program::finish`](crate::Program::finish).
+    FrameworkAfterFinish,
+    /// A call site or method handle cannot be translated into program ids:
+    /// its entry is not one of the program's, its index or an index it holds
+    /// lies past its table, or it is a method handle of a kind the format
+    /// does not define.
+    BadItem {
+        /// The entry.
+        dex: DexId,
+        /// What could not be translated.
+        what: &'static str,
+        /// The offending index or value.
+        index: u32,
+    },
 }
 
 impl fmt::Display for Error {
@@ -71,6 +105,12 @@ impl fmt::Display for Error {
                 "{dex} ({name}): its items overlap or are shared so that its {what} would pass \
                  its size of {limit} bytes"
             ),
+            Error::ClassSet { at, what } => write!(f, "class set at byte {at}: {what}"),
+            Error::ClassRecord { class, what } => write!(f, "class set record {class}: {what}"),
+            Error::FrameworkAfterFinish => {
+                f.write_str("the program is finished; a framework class set must be set before")
+            }
+            Error::BadItem { dex, what, index } => write!(f, "{dex}: {what} {index}"),
         }
     }
 }

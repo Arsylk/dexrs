@@ -1,0 +1,34 @@
+.class public final synthetic Lfx/java/inner/Inner$5;
+.super Ljava/lang/Object;
+.source "SourceFile"
+
+# interfaces
+.implements Ljava/lang/Runnable;
+
+
+# instance fields
+.field public final synthetic f$0:Lfx/java/inner/Inner;
+
+
+# direct methods
+.method public synthetic constructor <init>(Lfx/java/inner/Inner;)V
+    .registers 2
+
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+
+    iput-object p1, p0, Lfx/java/inner/Inner$5;->f$0:Lfx/java/inner/Inner;
+
+    return-void
+.end method
+
+
+# virtual methods
+.method public final run()V
+    .registers 1
+
+    iget-object p0, p0, Lfx/java/inner/Inner$5;->f$0:Lfx/java/inner/Inner;
+
+    invoke-static {p0}, Lfx/java/inner/Inner;->$r8$lambda$vKIie_JCH1WxaS8chPS3sgwihXA(Lfx/java/inner/Inner;)V
+
+    return-void
+.end method

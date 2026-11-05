@@ -1,0 +1,756 @@
+Processing 'fixtures/dex/java-records34.r8.dex'...
+Opened 'fixtures/dex/java-records34.r8.dex', DEX version '039'
+DEX file header:
+magic               : 'dex\n039\0'
+checksum            : c0ad82ae
+signature           : ec0a...176a
+file_size           : 6032
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 112
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 31
+type_ids_off        : 560 (0x000230)
+proto_ids_size      : 31
+proto_ids_off       : 684 (0x0002ac)
+field_ids_size      : 6
+field_ids_off       : 1056 (0x000420)
+method_ids_size     : 37
+method_ids_off      : 1104 (0x000450)
+class_defs_size     : 5
+class_defs_off      : 1400 (0x000578)
+data_size           : 4400
+data_off            : 1632 (0x000660)
+
+Class #0            -
+  Class descriptor  : 'Lfx/java/records34/Records34$Entry;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Record;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/records34/Records34$Entry;)
+      name          : 'key'
+      type          : 'Ljava/lang/Comparable;'
+      access        : 0x0012 (PRIVATE FINAL)
+    #1              : (in Lfx/java/records34/Records34$Entry;)
+      name          : 'value'
+      type          : 'Ljava/lang/Object;'
+      access        : 0x0012 (PRIVATE FINAL)
+    #2              : (in Lfx/java/records34/Records34$Entry;)
+      name          : 'weight'
+      type          : 'D'
+      access        : 0x0012 (PRIVATE FINAL)
+  Direct methods    -
+    #0              : (in Lfx/java/records34/Records34$Entry;)
+      name          : '<init>'
+      type          : '(Ljava/lang/Comparable;Ljava/lang/Object;D)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 5
+      ins           : 5
+      outs          : 1
+      insns size    : 10 16-bit code units
+000748:                                        |[000748] fx.java.records34.Records34$Entry.<init>:(Ljava/lang/Comparable;Ljava/lang/Object;D)V
+000758: 7010 1f00 0000                         |0000: invoke-direct {v0}, Ljava/lang/Record;.<init>:()V // method@001f
+00075e: 5b01 0000                              |0003: iput-object v1, v0, Lfx/java/records34/Records34$Entry;.key:Ljava/lang/Comparable; // field@0000
+000762: 5b02 0100                              |0005: iput-object v2, v0, Lfx/java/records34/Records34$Entry;.value:Ljava/lang/Object; // field@0001
+000766: 5a03 0200                              |0007: iput-wide v3, v0, Lfx/java/records34/Records34$Entry;.weight:D // field@0002
+00076a: 0e00                                   |0009: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=57
+      locals        :
+        0x0000 - 0x000a reg=0 this Lfx/java/records34/Records34$Entry;
+        0x0000 - 0x000a reg=1 (null) Ljava/lang/Comparable;
+        0x0000 - 0x000a reg=2 (null) Ljava/lang/Object;
+        0x0000 - 0x000a reg=3 (null) D
+
+    #1              : (in Lfx/java/records34/Records34$Entry;)
+      name          : 'of'
+      type          : '(Ljava/lang/Comparable;Ljava/lang/Object;)Lfx/java/records34/Records34$Entry;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 5
+      ins           : 2
+      outs          : 5
+      insns size    : 8 16-bit code units
+0006c0:                                        |[0006c0] fx.java.records34.Records34$Entry.of:(Ljava/lang/Comparable;Ljava/lang/Object;)Lfx/java/records34/Records34$Entry;
+0006d0: 2200 0900                              |0000: new-instance v0, Lfx/java/records34/Records34$Entry; // type@0009
+0006d4: 1901 f03f                              |0002: const-wide/high16 v1, #long 4607182418800017408 // #3ff0
+0006d8: 7052 0000 3014                         |0004: invoke-direct {v0, v3, v4, v1, v2}, Lfx/java/records34/Records34$Entry;.<init>:(Ljava/lang/Comparable;Ljava/lang/Object;D)V // method@0000
+0006de: 1100                                   |0007: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=59
+      locals        :
+        0x0000 - 0x0008 reg=3 (null) Ljava/lang/Comparable;
+        0x0000 - 0x0008 reg=4 (null) Ljava/lang/Object;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/records34/Records34$Entry;)
+      name          : 'before'
+      type          : '(Lfx/java/records34/Records34$Entry;)Z'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 14 16-bit code units
+000660:                                        |[000660] fx.java.records34.Records34$Entry.before:(Lfx/java/records34/Records34$Entry;)Z
+000670: 5400 0000                              |0000: iget-object v0, v0, Lfx/java/records34/Records34$Entry;.key:Ljava/lang/Comparable; // field@0000
+000674: 5411 0000                              |0002: iget-object v1, v1, Lfx/java/records34/Records34$Entry;.key:Ljava/lang/Comparable; // field@0000
+000678: 7220 1b00 1000                         |0004: invoke-interface {v0, v1}, Ljava/lang/Comparable;.compareTo:(Ljava/lang/Object;)I // method@001b
+00067e: 0a00                                   |0007: move-result v0
+000680: 3b00 0400                              |0008: if-gez v0, 000c // +0004
+000684: 1210                                   |000a: const/4 v0, #int 1 // #1
+000686: 0f00                                   |000b: return v0
+000688: 1200                                   |000c: const/4 v0, #int 0 // #0
+00068a: 0f00                                   |000d: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=63
+      locals        :
+        0x0000 - 0x000e reg=0 this Lfx/java/records34/Records34$Entry;
+        0x0000 - 0x000e reg=1 (null) Lfx/java/records34/Records34$Entry;
+
+    #1              : (in Lfx/java/records34/Records34$Entry;)
+      name          : 'equals'
+      type          : '(Ljava/lang/Object;)Z'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 5 16-bit code units
+00068c:                                        |[00068c] fx.java.records34.Records34$Entry.equals:(Ljava/lang/Object;)Z
+00069c: fc20 0000 1000                         |0000: invoke-custom {v0, v1}, call_site@0000
+0006a2: 0a00                                   |0003: move-result v0
+0006a4: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=57
+      locals        :
+        0x0000 - 0x0005 reg=0 this Lfx/java/records34/Records34$Entry;
+        0x0000 - 0x0005 reg=1 (null) Ljava/lang/Object;
+
+    #2              : (in Lfx/java/records34/Records34$Entry;)
+      name          : 'hashCode'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+0006e0:                                        |[0006e0] fx.java.records34.Records34$Entry.hashCode:()I
+0006f0: fc10 0100 0000                         |0000: invoke-custom {v0}, call_site@0001
+0006f6: 0a00                                   |0003: move-result v0
+0006f8: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=57
+      locals        :
+        0x0000 - 0x0005 reg=0 this Lfx/java/records34/Records34$Entry;
+
+    #3              : (in Lfx/java/records34/Records34$Entry;)
+      name          : 'key'
+      type          : '()Ljava/lang/Comparable;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0006fc:                                        |[0006fc] fx.java.records34.Records34$Entry.key:()Ljava/lang/Comparable;
+00070c: 5400 0000                              |0000: iget-object v0, v0, Lfx/java/records34/Records34$Entry;.key:Ljava/lang/Comparable; // field@0000
+000710: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=57
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/java/records34/Records34$Entry;
+
+    #4              : (in Lfx/java/records34/Records34$Entry;)
+      name          : 'toString'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+00072c:                                        |[00072c] fx.java.records34.Records34$Entry.toString:()Ljava/lang/String;
+00073c: fc10 0200 0000                         |0000: invoke-custom {v0}, call_site@0002
+000742: 0c00                                   |0003: move-result-object v0
+000744: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=57
+      locals        :
+        0x0000 - 0x0005 reg=0 this Lfx/java/records34/Records34$Entry;
+
+    #5              : (in Lfx/java/records34/Records34$Entry;)
+      name          : 'value'
+      type          : '()Ljava/lang/Object;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+000714:                                        |[000714] fx.java.records34.Records34$Entry.value:()Ljava/lang/Object;
+000724: 5400 0100                              |0000: iget-object v0, v0, Lfx/java/records34/Records34$Entry;.value:Ljava/lang/Object; // field@0001
+000728: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=57
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/java/records34/Records34$Entry;
+
+    #6              : (in Lfx/java/records34/Records34$Entry;)
+      name          : 'weight'
+      type          : '()D'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0006a8:                                        |[0006a8] fx.java.records34.Records34$Entry.weight:()D
+0006b8: 5320 0200                              |0000: iget-wide v0, v2, Lfx/java/records34/Records34$Entry;.weight:D // field@0002
+0006bc: 1000                                   |0002: return-wide v0
+      catches       : (none)
+      positions     :
+        0x0000 line=57
+      locals        :
+        0x0000 - 0x0003 reg=2 this Lfx/java/records34/Records34$Entry;
+
+  source_file_idx   : 52 (SourceFile)
+
+Class #1            -
+  Class descriptor  : 'Lfx/java/records34/Records34$Span;'
+  Access flags      : 0x0601 (PUBLIC INTERFACE ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lfx/java/records34/Records34$Span;)
+      name          : 'isEmpty'
+      type          : '()Z'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 10 16-bit code units
+000890:                                        |[000890] fx.java.records34.Records34$Span.isEmpty:()Z
+0008a0: 7210 1300 0000                         |0000: invoke-interface {v0}, Lfx/java/records34/Records34$Span;.length:()I // method@0013
+0008a6: 0a00                                   |0003: move-result v0
+0008a8: 3900 0400                              |0004: if-nez v0, 0008 // +0004
+0008ac: 1210                                   |0006: const/4 v0, #int 1 // #1
+0008ae: 0f00                                   |0007: return v0
+0008b0: 1200                                   |0008: const/4 v0, #int 0 // #0
+0008b2: 0f00                                   |0009: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=31
+      locals        :
+        0x0000 - 0x000a reg=0 this Lfx/java/records34/Records34$Span;
+
+    #1              : (in Lfx/java/records34/Records34$Span;)
+      name          : 'length'
+      type          : '()I'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+  source_file_idx   : 52 (SourceFile)
+
+Class #2            -
+  Class descriptor  : 'Lfx/java/records34/Records34$Interval;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Record;'
+  Interfaces        -
+    #0              : 'Lfx/java/records34/Records34$Span;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/records34/Records34$Interval;)
+      name          : 'end'
+      type          : 'I'
+      access        : 0x0012 (PRIVATE FINAL)
+    #1              : (in Lfx/java/records34/Records34$Interval;)
+      name          : 'start'
+      type          : 'I'
+      access        : 0x0012 (PRIVATE FINAL)
+  Direct methods    -
+    #0              : (in Lfx/java/records34/Records34$Interval;)
+      name          : '<init>'
+      type          : '(II)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 5
+      ins           : 3
+      outs          : 2
+      insns size    : 38 16-bit code units
+000834:                                        |[000834] fx.java.records34.Records34$Interval.<init>:(II)V
+000844: 7010 1f00 0200                         |0000: invoke-direct {v2}, Ljava/lang/Record;.<init>:()V // method@001f
+00084a: 3434 0700                              |0003: if-lt v4, v3, 000a // +0007
+00084e: 5923 0400                              |0005: iput v3, v2, Lfx/java/records34/Records34$Interval;.start:I // field@0004
+000852: 5924 0300                              |0007: iput v4, v2, Lfx/java/records34/Records34$Interval;.end:I // field@0003
+000856: 0e00                                   |0009: return-void
+000858: 2202 1000                              |000a: new-instance v2, Ljava/lang/IllegalArgumentException; // type@0010
+00085c: 2200 1500                              |000c: new-instance v0, Ljava/lang/StringBuilder; // type@0015
+000860: 1a01 5500                              |000e: const-string v1, "end < start: " // string@0055
+000864: 7020 2000 1000                         |0010: invoke-direct {v0, v1}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0020
+00086a: 6e20 2100 4000                         |0013: invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0021
+000870: 1a04 0000                              |0016: const-string v4, " < " // string@0000
+000874: 6e20 2200 4000                         |0018: invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0022
+00087a: 6e20 2100 3000                         |001b: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0021
+000880: 6e10 2300 0000                         |001e: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0023
+000886: 0c03                                   |0021: move-result-object v3
+000888: 7020 1c00 3200                         |0022: invoke-direct {v2, v3}, Ljava/lang/IllegalArgumentException;.<init>:(Ljava/lang/String;)V // method@001c
+00088e: 2702                                   |0025: throw v2
+      catches       : (none)
+      positions     :
+        0x0000 line=37
+        0x000a line=39
+      locals        :
+        0x0000 - 0x0026 reg=2 this Lfx/java/records34/Records34$Interval;
+        0x0000 - 0x0026 reg=3 (null) I
+        0x0000 - 0x0026 reg=4 (null) I
+
+  Virtual methods   -
+    #0              : (in Lfx/java/records34/Records34$Interval;)
+      name          : 'end'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0007b0:                                        |[0007b0] fx.java.records34.Records34$Interval.end:()I
+0007c0: 5200 0300                              |0000: iget v0, v0, Lfx/java/records34/Records34$Interval;.end:I // field@0003
+0007c4: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=36
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/java/records34/Records34$Interval;
+
+    #1              : (in Lfx/java/records34/Records34$Interval;)
+      name          : 'equals'
+      type          : '(Ljava/lang/Object;)Z'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 5 16-bit code units
+00076c:                                        |[00076c] fx.java.records34.Records34$Interval.equals:(Ljava/lang/Object;)Z
+00077c: fc20 0300 1000                         |0000: invoke-custom {v0, v1}, call_site@0003
+000782: 0a00                                   |0003: move-result v0
+000784: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=36
+      locals        :
+        0x0000 - 0x0005 reg=0 this Lfx/java/records34/Records34$Interval;
+        0x0000 - 0x0005 reg=1 (null) Ljava/lang/Object;
+
+    #2              : (in Lfx/java/records34/Records34$Interval;)
+      name          : 'hashCode'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+0007c8:                                        |[0007c8] fx.java.records34.Records34$Interval.hashCode:()I
+0007d8: fc10 0400 0000                         |0000: invoke-custom {v0}, call_site@0004
+0007de: 0a00                                   |0003: move-result v0
+0007e0: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=36
+      locals        :
+        0x0000 - 0x0005 reg=0 this Lfx/java/records34/Records34$Interval;
+
+    #3              : (in Lfx/java/records34/Records34$Interval;)
+      name          : 'length'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 6 16-bit code units
+0007e4:                                        |[0007e4] fx.java.records34.Records34$Interval.length:()I
+0007f4: 5210 0300                              |0000: iget v0, v1, Lfx/java/records34/Records34$Interval;.end:I // field@0003
+0007f8: 5211 0400                              |0002: iget v1, v1, Lfx/java/records34/Records34$Interval;.start:I // field@0004
+0007fc: b110                                   |0004: sub-int/2addr v0, v1
+0007fe: 0f00                                   |0005: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=45
+      locals        :
+        0x0000 - 0x0006 reg=1 this Lfx/java/records34/Records34$Interval;
+
+    #4              : (in Lfx/java/records34/Records34$Interval;)
+      name          : 'shift'
+      type          : '(I)Lfx/java/records34/Records34$Interval;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 4
+      ins           : 2
+      outs          : 3
+      insns size    : 12 16-bit code units
+000788:                                        |[000788] fx.java.records34.Records34$Interval.shift:(I)Lfx/java/records34/Records34$Interval;
+000798: 2200 0a00                              |0000: new-instance v0, Lfx/java/records34/Records34$Interval; // type@000a
+00079c: 5221 0400                              |0002: iget v1, v2, Lfx/java/records34/Records34$Interval;.start:I // field@0004
+0007a0: b031                                   |0004: add-int/2addr v1, v3
+0007a2: 5222 0300                              |0005: iget v2, v2, Lfx/java/records34/Records34$Interval;.end:I // field@0003
+0007a6: b032                                   |0007: add-int/2addr v2, v3
+0007a8: 7030 0900 1002                         |0008: invoke-direct {v0, v1, v2}, Lfx/java/records34/Records34$Interval;.<init>:(II)V // method@0009
+0007ae: 1100                                   |000b: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=49
+      locals        :
+        0x0000 - 0x000c reg=2 this Lfx/java/records34/Records34$Interval;
+        0x0000 - 0x000c reg=3 (null) I
+
+    #5              : (in Lfx/java/records34/Records34$Interval;)
+      name          : 'start'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+000800:                                        |[000800] fx.java.records34.Records34$Interval.start:()I
+000810: 5200 0400                              |0000: iget v0, v0, Lfx/java/records34/Records34$Interval;.start:I // field@0004
+000814: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=36
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/java/records34/Records34$Interval;
+
+    #6              : (in Lfx/java/records34/Records34$Interval;)
+      name          : 'toString'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+000818:                                        |[000818] fx.java.records34.Records34$Interval.toString:()Ljava/lang/String;
+000828: fc10 0500 0000                         |0000: invoke-custom {v0}, call_site@0005
+00082e: 0c00                                   |0003: move-result-object v0
+000830: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=36
+      locals        :
+        0x0000 - 0x0005 reg=0 this Lfx/java/records34/Records34$Interval;
+
+  source_file_idx   : 52 (SourceFile)
+
+Class #3            -
+  Class descriptor  : 'Lfx/java/records34/Records34$Label;'
+  Access flags      : 0x2601 (PUBLIC INTERFACE ABSTRACT ANNOTATION)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/annotation/Annotation;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lfx/java/records34/Records34$Label;)
+      name          : 'value'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+  source_file_idx   : 52 (SourceFile)
+
+Class #4            -
+  Class descriptor  : 'Lfx/java/records34/Records34;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/records34/Records34;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000a00:                                        |[000a00] fx.java.records34.Records34.<init>:()V
+000a10: 7010 1e00 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@001e
+000a16: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=14
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/records34/Records34;
+
+    #1              : (in Lfx/java/records34/Records34;)
+      name          : 'entryEquals'
+      type          : '(Ljava/lang/String;D)Z'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 6
+      ins           : 3
+      outs          : 5
+      insns size    : 17 16-bit code units
+0008b4:                                        |[0008b4] fx.java.records34.Records34.entryEquals:(Ljava/lang/String;D)Z
+0008c4: 2200 0900                              |0000: new-instance v0, Lfx/java/records34/Records34$Entry; // type@0009
+0008c8: 1a01 6b00                              |0002: const-string v1, "v" // string@006b
+0008cc: 7055 0000 3041                         |0004: invoke-direct {v0, v3, v1, v4, v5}, Lfx/java/records34/Records34$Entry;.<init>:(Ljava/lang/Comparable;Ljava/lang/Object;D)V // method@0000
+0008d2: 2202 0900                              |0007: new-instance v2, Lfx/java/records34/Records34$Entry; // type@0009
+0008d6: 7055 0000 3241                         |0009: invoke-direct {v2, v3, v1, v4, v5}, Lfx/java/records34/Records34$Entry;.<init>:(Ljava/lang/Comparable;Ljava/lang/Object;D)V // method@0000
+0008dc: 6e20 0200 2000                         |000c: invoke-virtual {v0, v2}, Lfx/java/records34/Records34$Entry;.equals:(Ljava/lang/Object;)Z // method@0002
+0008e2: 0a03                                   |000f: move-result v3
+0008e4: 0f03                                   |0010: return v3
+      catches       : (none)
+      positions     :
+        0x0000 line=91
+      locals        :
+        0x0000 - 0x0011 reg=3 (null) Ljava/lang/String;
+        0x0000 - 0x0011 reg=4 (null) D
+
+    #2              : (in Lfx/java/records34/Records34;)
+      name          : 'entryOrder'
+      type          : '(Ljava/lang/String;Ljava/lang/String;)Z'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 2
+      insns size    : 23 16-bit code units
+0008e8:                                        |[0008e8] fx.java.records34.Records34.entryOrder:(Ljava/lang/String;Ljava/lang/String;)Z
+0008f8: 1210                                   |0000: const/4 v0, #int 1 // #1
+0008fa: 7110 1d00 0000                         |0001: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@001d
+000900: 0c00                                   |0004: move-result-object v0
+000902: 7120 0500 0100                         |0005: invoke-static {v1, v0}, Lfx/java/records34/Records34$Entry;.of:(Ljava/lang/Comparable;Ljava/lang/Object;)Lfx/java/records34/Records34$Entry; // method@0005
+000908: 0c01                                   |0008: move-result-object v1
+00090a: 1220                                   |0009: const/4 v0, #int 2 // #2
+00090c: 7110 1d00 0000                         |000a: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@001d
+000912: 0c00                                   |000d: move-result-object v0
+000914: 7120 0500 0200                         |000e: invoke-static {v2, v0}, Lfx/java/records34/Records34$Entry;.of:(Ljava/lang/Comparable;Ljava/lang/Object;)Lfx/java/records34/Records34$Entry; // method@0005
+00091a: 0c02                                   |0011: move-result-object v2
+00091c: 6e20 0100 2100                         |0012: invoke-virtual {v1, v2}, Lfx/java/records34/Records34$Entry;.before:(Lfx/java/records34/Records34$Entry;)Z // method@0001
+000922: 0a01                                   |0015: move-result v1
+000924: 0f01                                   |0016: return v1
+      catches       : (none)
+      positions     :
+        0x0001 line=87
+      locals        :
+        0x0000 - 0x0017 reg=1 (null) Ljava/lang/String;
+        0x0000 - 0x0017 reg=2 (null) Ljava/lang/String;
+
+    #3              : (in Lfx/java/records34/Records34;)
+      name          : 'entryText'
+      type          : '(Ljava/lang/String;I)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 13 16-bit code units
+0009a8:                                        |[0009a8] fx.java.records34.Records34.entryText:(Ljava/lang/String;I)Ljava/lang/String;
+0009b8: 7110 1d00 0100                         |0000: invoke-static {v1}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@001d
+0009be: 0c01                                   |0003: move-result-object v1
+0009c0: 7120 0500 1000                         |0004: invoke-static {v0, v1}, Lfx/java/records34/Records34$Entry;.of:(Ljava/lang/Comparable;Ljava/lang/Object;)Lfx/java/records34/Records34$Entry; // method@0005
+0009c6: 0c00                                   |0007: move-result-object v0
+0009c8: 6e10 0600 0000                         |0008: invoke-virtual {v0}, Lfx/java/records34/Records34$Entry;.toString:()Ljava/lang/String; // method@0006
+0009ce: 0c00                                   |000b: move-result-object v0
+0009d0: 1100                                   |000c: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=83
+      locals        :
+        0x0000 - 0x000d reg=0 (null) Ljava/lang/String;
+        0x0000 - 0x000d reg=1 (null) I
+
+    #4              : (in Lfx/java/records34/Records34;)
+      name          : 'intervalEquals'
+      type          : '(IIII)Z'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 5
+      ins           : 4
+      outs          : 3
+      insns size    : 30 16-bit code units
+000928:                                        |[000928] fx.java.records34.Records34.intervalEquals:(IIII)Z
+000938: 2200 0a00                              |0000: new-instance v0, Lfx/java/records34/Records34$Interval; // type@000a
+00093c: 7030 0900 1002                         |0002: invoke-direct {v0, v1, v2}, Lfx/java/records34/Records34$Interval;.<init>:(II)V // method@0009
+000942: 2201 0a00                              |0005: new-instance v1, Lfx/java/records34/Records34$Interval; // type@000a
+000946: 7030 0900 3104                         |0007: invoke-direct {v1, v3, v4}, Lfx/java/records34/Records34$Interval;.<init>:(II)V // method@0009
+00094c: 6e20 0b00 1000                         |000a: invoke-virtual {v0, v1}, Lfx/java/records34/Records34$Interval;.equals:(Ljava/lang/Object;)Z // method@000b
+000952: 0a02                                   |000d: move-result v2
+000954: 3802 0e00                              |000e: if-eqz v2, 001c // +000e
+000958: 6e10 0c00 0000                         |0010: invoke-virtual {v0}, Lfx/java/records34/Records34$Interval;.hashCode:()I // method@000c
+00095e: 0a02                                   |0013: move-result v2
+000960: 6e10 0c00 0100                         |0014: invoke-virtual {v1}, Lfx/java/records34/Records34$Interval;.hashCode:()I // method@000c
+000966: 0a01                                   |0017: move-result v1
+000968: 3312 0400                              |0018: if-ne v2, v1, 001c // +0004
+00096c: 1211                                   |001a: const/4 v1, #int 1 // #1
+00096e: 0f01                                   |001b: return v1
+000970: 1201                                   |001c: const/4 v1, #int 0 // #0
+000972: 0f01                                   |001d: return v1
+      catches       : (none)
+      positions     :
+        0x0000 line=77
+        0x0005 line=78
+        0x000a line=79
+      locals        :
+        0x0000 - 0x001e reg=1 (null) I
+        0x0000 - 0x001e reg=2 (null) I
+        0x0000 - 0x001e reg=3 (null) I
+        0x0000 - 0x001e reg=4 (null) I
+
+    #5              : (in Lfx/java/records34/Records34;)
+      name          : 'intervalLength'
+      type          : '(II)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 3
+      insns size    : 18 16-bit code units
+000974:                                        |[000974] fx.java.records34.Records34.intervalLength:(II)I
+000984: 2200 0a00                              |0000: new-instance v0, Lfx/java/records34/Records34$Interval; // type@000a
+000988: 7030 0900 1002                         |0002: invoke-direct {v0, v1, v2}, Lfx/java/records34/Records34$Interval;.<init>:(II)V // method@0009
+00098e: 7210 1200 0000                         |0005: invoke-interface {v0}, Lfx/java/records34/Records34$Span;.isEmpty:()Z // method@0012
+000994: 0a01                                   |0008: move-result v1
+000996: 3801 0400                              |0009: if-eqz v1, 000d // +0004
+00099a: 12f1                                   |000b: const/4 v1, #int -1 // #ff
+00099c: 0f01                                   |000c: return v1
+00099e: 7210 1300 0000                         |000d: invoke-interface {v0}, Lfx/java/records34/Records34$Span;.length:()I // method@0013
+0009a4: 0a01                                   |0010: move-result v1
+0009a6: 0f01                                   |0011: return v1
+      catches       : (none)
+      positions     :
+        0x0000 line=68
+        0x0005 line=69
+      locals        :
+        0x0000 - 0x0012 reg=1 (null) I
+        0x0000 - 0x0012 reg=2 (null) I
+
+    #6              : (in Lfx/java/records34/Records34;)
+      name          : 'intervalText'
+      type          : '(III)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 3
+      outs          : 3
+      insns size    : 14 16-bit code units
+0009d4:                                        |[0009d4] fx.java.records34.Records34.intervalText:(III)Ljava/lang/String;
+0009e4: 2200 0a00                              |0000: new-instance v0, Lfx/java/records34/Records34$Interval; // type@000a
+0009e8: 7030 0900 1002                         |0002: invoke-direct {v0, v1, v2}, Lfx/java/records34/Records34$Interval;.<init>:(II)V // method@0009
+0009ee: 6e20 0e00 3000                         |0005: invoke-virtual {v0, v3}, Lfx/java/records34/Records34$Interval;.shift:(I)Lfx/java/records34/Records34$Interval; // method@000e
+0009f4: 0c01                                   |0008: move-result-object v1
+0009f6: 6e10 1000 0100                         |0009: invoke-virtual {v1}, Lfx/java/records34/Records34$Interval;.toString:()Ljava/lang/String; // method@0010
+0009fc: 0c01                                   |000c: move-result-object v1
+0009fe: 1101                                   |000d: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=73
+      locals        :
+        0x0000 - 0x000e reg=1 (null) I
+        0x0000 - 0x000e reg=2 (null) I
+        0x0000 - 0x000e reg=3 (null) I
+
+  Virtual methods   -
+  source_file_idx   : 52 (SourceFile)
+
+Method handle #0:
+  type        : get-instance
+  target      : Lfx/java/records34/Records34$Entry; key
+  target_type : (Lfx/java/records34/Records34$Entry;java/lang/Comparable;
+Method handle #1:
+  type        : get-instance
+  target      : Lfx/java/records34/Records34$Entry; value
+  target_type : (Lfx/java/records34/Records34$Entry;java/lang/Object;
+Method handle #2:
+  type        : get-instance
+  target      : Lfx/java/records34/Records34$Entry; weight
+  target_type : (Lfx/java/records34/Records34$Entry;
+Method handle #3:
+  type        : get-instance
+  target      : Lfx/java/records34/Records34$Interval; end
+  target_type : (Lfx/java/records34/Records34$Interval;
+Method handle #4:
+  type        : get-instance
+  target      : Lfx/java/records34/Records34$Interval; start
+  target_type : (Lfx/java/records34/Records34$Interval;
+Method handle #5:
+  type        : invoke-static
+  target      : Ljava/lang/runtime/ObjectMethods; bootstrap
+  target_type : (Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/TypeDescriptor;Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/invoke/MethodHandle;)Ljava/lang/Object;
+Call site #0: // offset 5218
+  link_argument[0] : 5 (MethodHandle)
+  link_argument[1] : equals (String)
+  link_argument[2] : (Lfx/java/records34/Records34$Entry;Ljava/lang/Object;)Z (MethodType)
+  link_argument[3] : Lfx/java/records34/Records34$Entry; (Class)
+  link_argument[4] : key;value;weight (String)
+  link_argument[5] : 0 (MethodHandle)
+  link_argument[6] : 1 (MethodHandle)
+  link_argument[7] : 2 (MethodHandle)
+Call site #1: // offset 5235
+  link_argument[0] : 5 (MethodHandle)
+  link_argument[1] : hashCode (String)
+  link_argument[2] : (Lfx/java/records34/Records34$Entry;)I (MethodType)
+  link_argument[3] : Lfx/java/records34/Records34$Entry; (Class)
+  link_argument[4] : key;value;weight (String)
+  link_argument[5] : 0 (MethodHandle)
+  link_argument[6] : 1 (MethodHandle)
+  link_argument[7] : 2 (MethodHandle)
+Call site #2: // offset 5252
+  link_argument[0] : 5 (MethodHandle)
+  link_argument[1] : toString (String)
+  link_argument[2] : (Lfx/java/records34/Records34$Entry;)Ljava/lang/String; (MethodType)
+  link_argument[3] : Lfx/java/records34/Records34$Entry; (Class)
+  link_argument[4] : key;value;weight (String)
+  link_argument[5] : 0 (MethodHandle)
+  link_argument[6] : 1 (MethodHandle)
+  link_argument[7] : 2 (MethodHandle)
+Call site #3: // offset 5269
+  link_argument[0] : 5 (MethodHandle)
+  link_argument[1] : equals (String)
+  link_argument[2] : (Lfx/java/records34/Records34$Interval;Ljava/lang/Object;)Z (MethodType)
+  link_argument[3] : Lfx/java/records34/Records34$Interval; (Class)
+  link_argument[4] : start;end (String)
+  link_argument[5] : 4 (MethodHandle)
+  link_argument[6] : 3 (MethodHandle)
+Call site #4: // offset 5284
+  link_argument[0] : 5 (MethodHandle)
+  link_argument[1] : hashCode (String)
+  link_argument[2] : (Lfx/java/records34/Records34$Interval;)I (MethodType)
+  link_argument[3] : Lfx/java/records34/Records34$Interval; (Class)
+  link_argument[4] : start;end (String)
+  link_argument[5] : 4 (MethodHandle)
+  link_argument[6] : 3 (MethodHandle)
+Call site #5: // offset 5299
+  link_argument[0] : 5 (MethodHandle)
+  link_argument[1] : toString (String)
+  link_argument[2] : (Lfx/java/records34/Records34$Interval;)Ljava/lang/String; (MethodType)
+  link_argument[3] : Lfx/java/records34/Records34$Interval; (Class)
+  link_argument[4] : start;end (String)
+  link_argument[5] : 4 (MethodHandle)
+  link_argument[6] : 3 (MethodHandle)

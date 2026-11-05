@@ -8,7 +8,9 @@
     reason = "each test crate uses a different part of the helpers"
 )]
 
+pub mod classfile;
 pub mod dexgen;
+pub mod smali;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -387,4 +389,140 @@ pub fn diff_listings(expected: &str, actual: &str, limit: usize) -> (usize, Vec<
         shown.push("the lines are the same but their order differs".to_owned());
     }
     (count, shown)
+}
+
+/// A small platform class set: `Object`, `String`, `Enum`, `Record`,
+/// `Runnable`, `Throwable`, `Exception`, the collection interfaces and
+/// `ArrayList`, enough for the fixtures' supertypes to reach the set.
+pub fn small_platform() -> dexrs_model::ClassSet {
+    use dexrs_model::classset::{ClassRecord, ClassSetBuilder, MethodRecord};
+    let class = |desc: &str,
+                 access: u32,
+                 sup: Option<&str>,
+                 ifaces: &[&str],
+                 methods: &[(&str, &str, u32)]| {
+        ClassRecord {
+            descriptor: desc.into(),
+            access,
+            superclass: sup.map(Into::into),
+            interfaces: ifaces.iter().map(|&s| s.into()).collect(),
+            methods: methods
+                .iter()
+                .map(|&(name, descriptor, access)| MethodRecord {
+                    name: name.into(),
+                    descriptor: descriptor.into(),
+                    access,
+                    ..MethodRecord::default()
+                })
+                .collect(),
+            ..ClassRecord::default()
+        }
+    };
+    let o = Some("Ljava/lang/Object;");
+    let mut b = ClassSetBuilder::new();
+    b.set_label("small platform");
+    for record in [
+        class(
+            "Ljava/lang/Object;",
+            0x21,
+            None,
+            &[],
+            &[
+                ("<init>", "()V", 0x1),
+                ("toString", "()Ljava/lang/String;", 0x1),
+                ("hashCode", "()I", 0x101),
+                ("equals", "(Ljava/lang/Object;)Z", 0x1),
+            ],
+        ),
+        class(
+            "Ljava/lang/String;",
+            0x31,
+            o,
+            &["Ljava/lang/CharSequence;"],
+            &[("length", "()I", 0x1)],
+        ),
+        class(
+            "Ljava/lang/CharSequence;",
+            0x601,
+            o,
+            &[],
+            &[("length", "()I", 0x401)],
+        ),
+        class(
+            "Ljava/lang/Enum;",
+            0x421,
+            o,
+            &["Ljava/lang/Comparable;"],
+            &[("ordinal", "()I", 0x11)],
+        ),
+        class("Ljava/lang/Comparable;", 0x601, o, &[], &[]),
+        class("Ljava/lang/Record;", 0x421, o, &[], &[]),
+        class(
+            "Ljava/lang/Runnable;",
+            0x601,
+            o,
+            &[],
+            &[("run", "()V", 0x401)],
+        ),
+        class(
+            "Ljava/lang/Throwable;",
+            0x21,
+            o,
+            &[],
+            &[("getMessage", "()Ljava/lang/String;", 0x1)],
+        ),
+        class(
+            "Ljava/lang/Exception;",
+            0x21,
+            Some("Ljava/lang/Throwable;"),
+            &[],
+            &[],
+        ),
+        class(
+            "Ljava/lang/RuntimeException;",
+            0x21,
+            Some("Ljava/lang/Exception;"),
+            &[],
+            &[],
+        ),
+        class("Ljava/lang/Iterable;", 0x601, o, &[], &[]),
+        class(
+            "Ljava/util/Collection;",
+            0x601,
+            o,
+            &["Ljava/lang/Iterable;"],
+            &[("size", "()I", 0x401)],
+        ),
+        class(
+            "Ljava/util/List;",
+            0x601,
+            o,
+            &["Ljava/util/Collection;"],
+            &[("get", "(I)Ljava/lang/Object;", 0x401)],
+        ),
+        class(
+            "Ljava/util/ArrayList;",
+            0x21,
+            o,
+            &["Ljava/util/List;"],
+            &[
+                ("<init>", "()V", 0x1),
+                ("get", "(I)Ljava/lang/Object;", 0x1),
+            ],
+        ),
+        class("Ljava/lang/annotation/Annotation;", 0x601, o, &[], &[]),
+    ] {
+        b.add(record).unwrap();
+    }
+    dexrs_model::ClassSet::from_bytes(b.build().unwrap()).unwrap()
+}
+
+/// A program of every entry, as primary code, joined to `set`, finished
+/// and indexed.
+pub fn build_with<'a>(entries: &'a [DexEntry<'_>], set: &'a dexrs_model::ClassSet) -> Program<'a> {
+    let mut program = load(entries);
+    program.set_framework(set).unwrap();
+    program.finish().unwrap();
+    program.build_xrefs();
+    program
 }

@@ -40,4 +40,6 @@ B9 @0020  preds: B1(iftrue):
 line @0003 119
 line @0008 120
 line @000e 121
-local r6 @0000..@0022 <anonymous> [[I
+local l0 r6 @0000..@0022 <anonymous> [[I
+bind l0 <anonymous> v0 @0000
+locals ended early: 1

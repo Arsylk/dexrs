@@ -41,7 +41,15 @@ line @0010 164
 line @0011 165
 line @0012 161
 line @0015 169
-local r3 @0007..@0012 "s" Ljava/lang/String;
-local r4 @0011..@0012 "e" Ljava/lang/NumberFormatException;
-local r0 @0001..@0016 "acc" I
-local r5 @0000..@0016 "xs" [Ljava/lang/String;
+local l0 r3 @0007..@0012 "s" Ljava/lang/String;
+local l1 r4 @0011..@0012 "e" Ljava/lang/NumberFormatException;
+local l2 r0 @0001..@0016 "acc" I
+local l3 r5 @0000..@0016 "xs" [Ljava/lang/String;
+bind l0 "s" v5 @0007
+bind l1 "e" v7 @0011
+bind l2 "acc" v1 @0001
+bind l2 "acc" v8 @0003
+bind l2 "acc" v9 @000c
+bind l2 "acc" v11 @000f
+bind l2 "acc" v14 @0012
+bind l3 "xs" v0 @0000

@@ -11,7 +11,9 @@
 //! alignment `nop`s included. [`write_dex`] writes every class of a file
 //! into a directory tree named as baksmali names it, [`ClassFiles`] picks
 //! those names, and [`Printer::write_class_file`] streams one class to its
-//! file. See `docs/ARCHITECTURE.md` §4.4.
+//! file. [`Printer::write_method`] writes the block of one method as it
+//! stands in its class, for the decompiler's bytecode tier. See
+//! `docs/ARCHITECTURE.md` §4.4.
 //!
 //! The text is baksmali's to the character, including its comments
 //! (synthetic accessor comments, float and double values next to literals,
@@ -115,7 +117,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::io;
 
-use dexrs_format::{ClassDefIdx, Dex, TypeIdx};
+use dexrs_format::{ClassDefIdx, Dex, MethodIdx, TypeIdx};
 
 pub use error::{Error, Result};
 pub use tree::{ClassFiles, DirSummary, write_dex};
@@ -247,6 +249,29 @@ impl<'d, 'a> Printer<'d, 'a> {
     pub fn write_class(&mut self, idx: ClassDefIdx, out: &mut dyn fmt::Write) -> Result<()> {
         let mut out = Out::new(out);
         self.write_class_to(idx, &mut out)
+    }
+
+    /// Writes the block of method `method` of class `idx` to `out`, from `.method` to
+    /// `.end method`, exactly as [`write_class`](Self::write_class) writes it inside the
+    /// class: the first definition of `method` in the class data (direct methods first,
+    /// as the class data lists them), with its annotations, parameter names and hidden-API
+    /// flags taken as baksmali takes them while it walks the class. When baksmali comments
+    /// that definition out, as a duplicate of an earlier method with the same name and
+    /// prototype, the block is commented out the same way; the comment lines baksmali
+    /// writes before a block are not part of it.
+    ///
+    /// Fails with [`Error::Malformed`] at the class data (or the class definition, when the
+    /// class has no class data) when the class data does not list `method`, and like
+    /// [`write_class`](Self::write_class) when the method, or the class data up to it,
+    /// cannot be read.
+    pub fn write_method(
+        &mut self,
+        idx: ClassDefIdx,
+        method: MethodIdx,
+        out: &mut dyn fmt::Write,
+    ) -> Result<()> {
+        let mut out = Out::new(out);
+        self.write_method_of(idx, method, &mut out)
     }
 
     /// Writes class `idx` to an I/O sink. The text is written in many small

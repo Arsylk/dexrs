@@ -7,11 +7,20 @@ B0 @0000:
   v4 = invoke.custom call_site@8 in dex#0 {v3, v0, v1, v2}   @0005  ; Ljava/util/function/Supplier;
   return v4               @0009
 line @0000 71
-local r6 @0000..@0005 "c" D
-local r8 @0000..@0005 "d" Ljava/lang/String;
-local r3 @0000..@0005 "a" I
-local r4 @0000..@0005 "b" J
-local r3 @0005..@000a "d" Ljava/lang/String;
-local r4 @0005..@000a "a" I
-local r5 @0005..@000a "b" J
-local r7 @0005..@000a "c" D
+local l0 r6 @0000..@0005 "c" D
+local l1 r8 @0000..@0005 "d" Ljava/lang/String;
+local l2 r3 @0000..@0005 "a" I
+local l3 r4 @0000..@0005 "b" J
+local l4 r3 @0005..@000a "d" Ljava/lang/String;
+local l5 r4 @0005..@000a "a" I
+local l6 r5 @0005..@000a "b" J
+local l7 r7 @0005..@000a "c" D
+bind l0 "c" v2 @0000
+bind l1 "d" v3 @0000
+bind l2 "a" v0 @0000
+bind l3 "b" v1 @0000
+bind l4 "d" v3 @0005
+bind l5 "a" v0 @0005
+bind l6 "b" v1 @0005
+bind l7 "c" v2 @0005
+locals ended early: 4

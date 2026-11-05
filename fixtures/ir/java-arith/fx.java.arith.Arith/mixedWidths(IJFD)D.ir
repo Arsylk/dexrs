@@ -23,10 +23,17 @@ line @0000 232
 line @0002 233
 line @0004 234
 line @0006 235
-local r0 @0002..@0010 "ab" J
-local r2 @0004..@0010 "ac" F
-local r3 @0006..@0010 "bd" D
-local r11 @0000..@0010 "a" I
-local r12 @0000..@0010 "b" J
-local r14 @0000..@0010 "c" F
-local r15 @0000..@0010 "d" D
+local l0 r0 @0002..@0010 "ab" J
+local l1 r2 @0004..@0010 "ac" F
+local l2 r3 @0006..@0010 "bd" D
+local l3 r11 @0000..@0010 "a" I
+local l4 r12 @0000..@0010 "b" J
+local l5 r14 @0000..@0010 "c" F
+local l6 r15 @0000..@0010 "d" D
+bind l0 "ab" v5 @0002
+bind l1 "ac" v7 @0004
+bind l2 "bd" v9 @0006
+bind l3 "a" v0 @0000
+bind l4 "b" v1 @0000
+bind l5 "c" v2 @0000
+bind l6 "d" v3 @0000

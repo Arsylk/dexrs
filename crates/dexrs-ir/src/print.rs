@@ -34,7 +34,9 @@
 //! - Hints print as `unknown`, `int32`, `wide`, `ref`, `null`, `prim <descriptor>` or the
 //!   descriptor of an `Exact` type.
 //! - After the blocks come the array payloads, the try ranges, the line table and the
-//!   local variables of `meta`, one line each.
+//!   local variables of `meta`, one line each, each local headed by its id (`l0`, `l1`,
+//!   ...); then one `bind` line per local binding, `bind l<k> <name> v<n> @<at>`, and,
+//!   when a write ended local ranges early, `locals ended early: <count>`.
 //!
 //! An id the symbol table does not hold prints as `<type#5>`, `<method#3>` and so on, and
 //! an id the method does not hold prints as itself, so any method prints, verified or not.
@@ -47,7 +49,7 @@ use core::fmt::Write as _;
 use dexrs_model::{FieldId, MethodId, ProtoId, StringId, TypeId};
 
 use crate::block::{Block, EdgeKind, Terminator};
-use crate::ids::{BlockId, ValueId};
+use crate::ids::{BlockId, LocalRangeId, ValueId};
 use crate::meta::VarName;
 use crate::method::MethodIr;
 use crate::names::SymbolNames;
@@ -646,13 +648,16 @@ impl<S: SymbolNames + ?Sized> Printer<'_, S> {
         for l in &ir.meta.lines {
             let _ = writeln!(out, "line @{} {}", l.at, l.line);
         }
-        for l in &ir.meta.locals {
-            let _ = write!(out, "local r{} @{}..@{} ", l.reg, l.start, l.end);
-            match l.name {
-                VarName::This => out.push_str("this"),
-                VarName::Anonymous => out.push_str("<anonymous>"),
-                VarName::Named(s) => self.quoted(out, s),
-            }
+        for (k, l) in ir.meta.locals.iter().enumerate() {
+            let _ = write!(
+                out,
+                "local {} r{} @{}..@{} ",
+                LocalRangeId(k as u32),
+                l.reg,
+                l.start,
+                l.end
+            );
+            self.var_name(out, l.name);
             out.push(' ');
             match l.ty {
                 Some(t) => self.ty(out, t),
@@ -663,6 +668,25 @@ impl<S: SymbolNames + ?Sized> Printer<'_, S> {
                 self.quoted(out, sig);
             }
             out.push('\n');
+        }
+        for b in &ir.local_bindings {
+            let _ = write!(out, "bind {} ", b.local);
+            match ir.local(b.local) {
+                Some(l) => self.var_name(out, l.name),
+                None => out.push('?'),
+            }
+            let _ = writeln!(out, " {} @{}", b.value, b.at);
+        }
+        if ir.locals_ended > 0 {
+            let _ = writeln!(out, "locals ended early: {}", ir.locals_ended);
+        }
+    }
+
+    fn var_name(&self, out: &mut String, name: VarName) {
+        match name {
+            VarName::This => out.push_str("this"),
+            VarName::Anonymous => out.push_str("<anonymous>"),
+            VarName::Named(s) => self.quoted(out, s),
         }
     }
 }

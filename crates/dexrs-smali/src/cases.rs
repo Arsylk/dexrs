@@ -1308,3 +1308,107 @@ fn accessor_lookups_cost_the_same_however_many_methods_the_class_has() {
     assert_eq!(counter.matching, A);
     assert!(took < SCALE_BOUND, "{A} accessor lookups took {took:?}");
 }
+
+/// The `.method` ... `.end method` blocks of a class text, commented out or not.
+fn method_blocks(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current: Option<String> = None;
+    for line in text.split_inclusive('\n') {
+        let bare = line.trim_end_matches('\n');
+        if current.is_none() && (bare.starts_with(".method ") || bare.starts_with("# .method ")) {
+            current = Some(String::new());
+        }
+        if let Some(block) = current.as_mut() {
+            block.push_str(line);
+            if bare == ".end method" || bare == "# .end method" {
+                out.extend(current.take());
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn write_method_prints_the_block_the_class_holds() {
+    // Hidden-API flags, one per member, distinct, so that a method that took a
+    // field's flags or its neighbour's would show it; annotations on two methods; a
+    // direct method listed twice (commented out the second time) and a virtual method
+    // with the name and prototype of a direct one.
+    let mut b = Builder::with_version(*b"039");
+    let class = b.type_("Lfx/Each;");
+    let object = b.type_("Ljava/lang/Object;");
+    let ann = b.type_("Lfx/Mark;");
+    let f1 = b.field("Lfx/Each;", "a", "I");
+    let f2 = b.field("Lfx/Each;", "b", "J");
+    let m1 = b.method("Lfx/Each;", "c", "V", &[]);
+    let m2 = b.method("Lfx/Each;", "d", "I", &["I"]);
+    let m3 = b.method("Lfx/Each;", "e", "V", &[]);
+    let mark = Ann {
+        visibility: 1,
+        type_: ann,
+        elements: Vec::new(),
+    };
+    let method = |m, access, annotations| Method {
+        method: m,
+        access,
+        code: Some(code(1, 0, &[0x000e])),
+        annotations,
+        ..Method::default()
+    };
+    let native = Method {
+        method: m2,
+        access: PRIVATE | STATIC | NATIVE,
+        ..Method::default()
+    };
+    b.class(Class {
+        class,
+        access: PUBLIC,
+        superclass: Some(object),
+        static_fields: vec![
+            Field {
+                field: f1,
+                access: PUBLIC | STATIC,
+                annotations: Vec::new(),
+            },
+            Field {
+                field: f2,
+                access: PUBLIC | STATIC,
+                annotations: Vec::new(),
+            },
+        ],
+        direct_methods: vec![
+            method(m1, STATIC, vec![mark.clone()]),
+            native.clone(),
+            native,
+        ],
+        virtual_methods: vec![method(m3, PUBLIC, vec![mark])],
+        // blacklist, greylist, whitelist, greylist-max-o, blacklist and greylist-max-p
+        // with test-api: one per member, in class-data order.
+        hiddenapi: Some(vec![2, 1, 0, 3, 2, 4 | 16]),
+        ..Class::default()
+    });
+    let bytes = b.build();
+    let dex = Dex::open(&bytes).unwrap();
+    let mut printer = Printer::new(&dex, Options::default());
+    let whole = printer.class_text(ClassDefIdx(0)).unwrap();
+    let blocks = method_blocks(&whole);
+    assert_eq!(blocks.len(), 4, "{whole}");
+    assert!(
+        blocks[2].starts_with("# .method"),
+        "the repeat is commented out\n{whole}"
+    );
+    // The first definition of each method is the block at its first entry.
+    for (method, block) in [(m1, 0), (m2, 1), (m3, 3)] {
+        let mut text = String::new();
+        printer
+            .write_method(ClassDefIdx(0), dexrs_format::MethodIdx(method), &mut text)
+            .unwrap();
+        assert_eq!(text, blocks[block], "method {method}\n{whole}");
+    }
+    assert!(
+        blocks[0].starts_with(".method static whitelist c()V"),
+        "{whole}"
+    );
+    assert!(blocks[1].contains(" greylist-max-o "), "{whole}");
+    assert!(blocks[3].contains(" greylist-max-p test-api "), "{whole}");
+}

@@ -85,6 +85,11 @@ fn apk_every_method_lifts_and_verifies() {
             total.time,
             total.time.as_secs_f64() * 1e6 / total.methods.max(1) as f64
         );
+        println!("  {}", total.locals);
+        println!(
+            "  fuel: {} units in all, at most {} for one method ({})",
+            total.fuel, total.max_fuel.0, total.max_fuel.1
+        );
         let failed: usize = total.errors.values().map(|e| e.0).sum();
         println!("  lift errors: {failed}");
         print!("{}", total.error_summary());
@@ -134,7 +139,7 @@ fn remeasure(program: &dexrs_model::Program<'_>, name: &str) -> Duration {
     (0..3)
         .map(|_| {
             let t = Instant::now();
-            let _ = dexrs_lift::lift_method(program, id);
+            let _ = dexrs_lift::lift_method(program, id, &mut dexrs_ir::Fuel::unlimited());
             t.elapsed()
         })
         .min()

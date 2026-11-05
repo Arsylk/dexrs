@@ -1,0 +1,781 @@
+Processing 'fixtures/dex/java-invokedynamic.r8.dex'...
+Opened 'fixtures/dex/java-invokedynamic.r8.dex', DEX version '038'
+DEX file header:
+magic               : 'dex\n038\0'
+checksum            : bb49aee4
+signature           : ccb6...14b1
+file_size           : 6012
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 121
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 31
+type_ids_off        : 596 (0x000254)
+proto_ids_size      : 39
+proto_ids_off       : 720 (0x0002d0)
+field_ids_size      : 1
+field_ids_off       : 1188 (0x0004a4)
+method_ids_size     : 47
+method_ids_off      : 1196 (0x0004ac)
+class_defs_size     : 2
+class_defs_off      : 1572 (0x000624)
+data_size           : 4216
+data_off            : 1796 (0x000704)
+
+Class #0            -
+  Class descriptor  : 'Lfx/java/invokedynamic/InvokeDynamic$Mapper;'
+  Access flags      : 0x0601 (PUBLIC INTERFACE ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lfx/java/invokedynamic/InvokeDynamic$Mapper;)
+      name          : 'map'
+      type          : '(Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+  source_file_idx   : 59 (SourceFile)
+
+Class #1            -
+  Class descriptor  : 'Lfx/java/invokedynamic/InvokeDynamic;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/invokedynamic/InvokeDynamic;)
+      name          : 'base'
+      type          : 'I'
+      access        : 0x0000 ()
+  Direct methods    -
+    #0              : (in Lfx/java/invokedynamic/InvokeDynamic;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 7 16-bit code units
+000b1c:                                        |[000b1c] fx.java.invokedynamic.InvokeDynamic.<init>:()V
+000b2c: 7010 1c00 0100                         |0000: invoke-direct {v1}, Ljava/lang/Object;.<init>:()V // method@001c
+000b32: 1230                                   |0003: const/4 v0, #int 3 // #3
+000b34: 5910 0000                              |0004: iput v0, v1, Lfx/java/invokedynamic/InvokeDynamic;.base:I // field@0000
+000b38: 0e00                                   |0006: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=17
+        0x0004 line=19
+      locals        :
+        0x0000 - 0x0007 reg=1 this Lfx/java/invokedynamic/InvokeDynamic;
+
+    #1              : (in Lfx/java/invokedynamic/InvokeDynamic;)
+      name          : 'arrayConstructor'
+      type          : '()Ljava/util/function/Function;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 5 16-bit code units
+0009f8:                                        |[0009f8] fx.java.invokedynamic.InvokeDynamic.arrayConstructor:()Ljava/util/function/Function;
+000a08: fc00 0000 0000                         |0000: invoke-custom {}, call_site@0000
+000a0e: 0c00                                   |0003: move-result-object v0
+000a10: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=61
+      locals        :
+
+    #2              : (in Lfx/java/invokedynamic/InvokeDynamic;)
+      name          : 'block'
+      type          : '()Ljava/util/function/IntUnaryOperator;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 5 16-bit code units
+000a68:                                        |[000a68] fx.java.invokedynamic.InvokeDynamic.block:()Ljava/util/function/IntUnaryOperator;
+000a78: fc00 0100 0000                         |0000: invoke-custom {}, call_site@0001
+000a7e: 0c00                                   |0003: move-result-object v0
+000a80: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=81
+      locals        :
+
+    #3              : (in Lfx/java/invokedynamic/InvokeDynamic;)
+      name          : 'capturing'
+      type          : '(I)Ljava/util/function/IntUnaryOperator;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+000a84:                                        |[000a84] fx.java.invokedynamic.InvokeDynamic.capturing:(I)Ljava/util/function/IntUnaryOperator;
+000a94: fc10 0300 0000                         |0000: invoke-custom {v0}, call_site@0003
+000a9a: 0c00                                   |0003: move-result-object v0
+000a9c: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=31
+      locals        :
+        0x0000 - 0x0005 reg=0 (null) I
+
+    #4              : (in Lfx/java/invokedynamic/InvokeDynamic;)
+      name          : 'compose'
+      type          : '(Ljava/util/function/IntUnaryOperator;Ljava/util/function/IntUnaryOperator;)Ljava/util/function/IntUnaryOperator;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 5 16-bit code units
+000aa0:                                        |[000aa0] fx.java.invokedynamic.InvokeDynamic.compose:(Ljava/util/function/IntUnaryOperator;Ljava/util/function/IntUnaryOperator;)Ljava/util/function/IntUnaryOperator;
+000ab0: fc20 0400 0100                         |0000: invoke-custom {v1, v0}, call_site@0004
+000ab6: 0c00                                   |0003: move-result-object v0
+000ab8: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=76
+      locals        :
+        0x0000 - 0x0005 reg=0 (null) Ljava/util/function/IntUnaryOperator;
+        0x0000 - 0x0005 reg=1 (null) Ljava/util/function/IntUnaryOperator;
+
+    #5              : (in Lfx/java/invokedynamic/InvokeDynamic;)
+      name          : 'constructor'
+      type          : '()Ljava/util/function/Supplier;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 5 16-bit code units
+000abc:                                        |[000abc] fx.java.invokedynamic.InvokeDynamic.constructor:()Ljava/util/function/Supplier;
+000acc: fc00 0500 0000                         |0000: invoke-custom {}, call_site@0005
+000ad2: 0c00                                   |0003: move-result-object v0
+000ad4: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=56
+      locals        :
+
+    #6              : (in Lfx/java/invokedynamic/InvokeDynamic;)
+      name          : 'generic'
+      type          : '()Lfx/java/invokedynamic/InvokeDynamic$Mapper;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 5 16-bit code units
+000704:                                        |[000704] fx.java.invokedynamic.InvokeDynamic.generic:()Lfx/java/invokedynamic/InvokeDynamic$Mapper;
+000714: fc00 0600 0000                         |0000: invoke-custom {}, call_site@0006
+00071a: 0c00                                   |0003: move-result-object v0
+00071c: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=96
+      locals        :
+
+    #7              : (in Lfx/java/invokedynamic/InvokeDynamic;)
+      name          : 'lambda$arrayConstructor$0'
+      type          : '(Ljava/lang/Integer;)[J'
+      access        : 0x100a (PRIVATE STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 7 16-bit code units
+000afc:                                        |[000afc] fx.java.invokedynamic.InvokeDynamic.lambda$arrayConstructor$0:(Ljava/lang/Integer;)[J
+000b0c: 6e10 1900 0000                         |0000: invoke-virtual {v0}, Ljava/lang/Integer;.intValue:()I // method@0019
+000b12: 0a00                                   |0003: move-result v0
+000b14: 2300 1d00                              |0004: new-array v0, v0, [J // type@001d
+000b18: 1100                                   |0006: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=61
+      locals        :
+        0x0000 - 0x0007 reg=0 (null) Ljava/lang/Integer;
+
+    #8              : (in Lfx/java/invokedynamic/InvokeDynamic;)
+      name          : 'lambda$block$0'
+      type          : '(I)I'
+      access        : 0x100a (PRIVATE STATIC SYNTHETIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 7 16-bit code units
+000738:                                        |[000738] fx.java.invokedynamic.InvokeDynamic.lambda$block$0:(I)I
+000748: b211                                   |0000: mul-int/2addr v1, v1
+00074a: 1300 6400                              |0001: const/16 v0, #int 100 // #64
+00074e: 3701 0300                              |0003: if-le v1, v0, 0006 // +0003
+000752: 0f00                                   |0005: return v0
+000754: 0f01                                   |0006: return v1
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #9              : (in Lfx/java/invokedynamic/InvokeDynamic;)
+      name          : 'lambda$capturing$0'
+      type          : '(II)I'
+      access        : 0x100a (PRIVATE STATIC SYNTHETIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 0
+      insns size    : 2 16-bit code units
+000758:                                        |[000758] fx.java.invokedynamic.InvokeDynamic.lambda$capturing$0:(II)I
+000768: b001                                   |0000: add-int/2addr v1, v0
+00076a: 0f01                                   |0001: return v1
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #10              : (in Lfx/java/invokedynamic/InvokeDynamic;)
+      name          : 'lambda$compose$0'
+      type          : '(Ljava/util/function/IntUnaryOperator;Ljava/util/function/IntUnaryOperator;I)I'
+      access        : 0x100a (PRIVATE STATIC SYNTHETIC)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 2
+      insns size    : 9 16-bit code units
+00076c:                                        |[00076c] fx.java.invokedynamic.InvokeDynamic.lambda$compose$0:(Ljava/util/function/IntUnaryOperator;Ljava/util/function/IntUnaryOperator;I)I
+00077c: 7220 2d00 2100                         |0000: invoke-interface {v1, v2}, Ljava/util/function/IntUnaryOperator;.applyAsInt:(I)I // method@002d
+000782: 0a01                                   |0003: move-result v1
+000784: 7220 2d00 1000                         |0004: invoke-interface {v0, v1}, Ljava/util/function/IntUnaryOperator;.applyAsInt:(I)I // method@002d
+00078a: 0a00                                   |0007: move-result v0
+00078c: 0f00                                   |0008: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=76
+      locals        :
+        0x0000 - 0x0009 reg=0 (null) Ljava/util/function/IntUnaryOperator;
+        0x0000 - 0x0009 reg=1 (null) Ljava/util/function/IntUnaryOperator;
+        0x0000 - 0x0009 reg=2 (null) I
+
+    #11              : (in Lfx/java/invokedynamic/InvokeDynamic;)
+      name          : 'lambda$generic$0'
+      type          : '(Ljava/lang/String;)Ljava/lang/Integer;'
+      access        : 0x100a (PRIVATE STATIC SYNTHETIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 16 16-bit code units
+000954:                                        |[000954] fx.java.invokedynamic.InvokeDynamic.lambda$generic$0:(Ljava/lang/String;)Ljava/lang/Integer;
+000964: 6e10 1e00 0200                         |0000: invoke-virtual {v2}, Ljava/lang/String;.isEmpty:()Z // method@001e
+00096a: 0a00                                   |0003: move-result v0
+00096c: 1201                                   |0004: const/4 v1, #int 0 // #0
+00096e: 3900 0600                              |0005: if-nez v0, 000b // +0006
+000972: 6e20 1d00 1200                         |0007: invoke-virtual {v2, v1}, Ljava/lang/String;.charAt:(I)C // method@001d
+000978: 0a01                                   |000a: move-result v1
+00097a: 7110 1b00 0100                         |000b: invoke-static {v1}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@001b
+000980: 0c02                                   |000e: move-result-object v2
+000982: 1102                                   |000f: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=96
+      locals        :
+        0x0000 - 0x0010 reg=2 (null) Ljava/lang/String;
+
+    #12              : (in Lfx/java/invokedynamic/InvokeDynamic;)
+      name          : 'lambda$multiCapture$0'
+      type          : '(Ljava/lang/String;IJD)Ljava/lang/String;'
+      access        : 0x100a (PRIVATE STATIC SYNTHETIC)
+      code          -
+      registers     : 7
+      ins           : 6
+      outs          : 3
+      insns size    : 22 16-bit code units
+000984:                                        |[000984] fx.java.invokedynamic.InvokeDynamic.lambda$multiCapture$0:(Ljava/lang/String;IJD)Ljava/lang/String;
+000994: 2200 0e00                              |0000: new-instance v0, Ljava/lang/StringBuilder; // type@000e
+000998: 7010 2000 0000                         |0002: invoke-direct {v0}, Ljava/lang/StringBuilder;.<init>:()V // method@0020
+00099e: 6e20 2400 1000                         |0005: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0024
+0009a4: 6e20 2200 2000                         |0008: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0022
+0009aa: 6e30 2300 3004                         |000b: invoke-virtual {v0, v3, v4}, Ljava/lang/StringBuilder;.append:(J)Ljava/lang/StringBuilder; // method@0023
+0009b0: 6e30 2100 5006                         |000e: invoke-virtual {v0, v5, v6}, Ljava/lang/StringBuilder;.append:(D)Ljava/lang/StringBuilder; // method@0021
+0009b6: 6e10 2500 0000                         |0011: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0025
+0009bc: 0c01                                   |0014: move-result-object v1
+0009be: 1101                                   |0015: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=71
+      locals        :
+        0x0000 - 0x0016 reg=1 (null) Ljava/lang/String;
+        0x0000 - 0x0016 reg=2 (null) I
+        0x0000 - 0x0016 reg=3 (null) J
+        0x0000 - 0x0016 reg=5 (null) D
+
+    #13              : (in Lfx/java/invokedynamic/InvokeDynamic;)
+      name          : 'lambda$nonCapturing$0'
+      type          : '(II)I'
+      access        : 0x100a (PRIVATE STATIC SYNTHETIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 7 16-bit code units
+000790:                                        |[000790] fx.java.invokedynamic.InvokeDynamic.lambda$nonCapturing$0:(II)I
+0007a0: b201                                   |0000: mul-int/2addr v1, v0
+0007a2: 7110 1600 0000                         |0001: invoke-static {v0}, Lfx/java/invokedynamic/InvokeDynamic;.twice:(I)I // method@0016
+0007a8: 0a00                                   |0004: move-result v0
+0007aa: b010                                   |0005: add-int/2addr v0, v1
+0007ac: 0f00                                   |0006: return v0
+      catches       : (none)
+      positions     :
+        0x0001 line=36
+      locals        :
+        0x0000 - 0x0007 reg=0 (null) I
+        0x0000 - 0x0007 reg=1 (null) I
+
+    #14              : (in Lfx/java/invokedynamic/InvokeDynamic;)
+      name          : 'lambda$serializable$bd0e88d2$1'
+      type          : '(Ljava/lang/String;Ljava/lang/String;)I'
+      access        : 0x100a (PRIVATE STATIC SYNTHETIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 10 16-bit code units
+0007b0:                                        |[0007b0] fx.java.invokedynamic.InvokeDynamic.lambda$serializable$bd0e88d2$1:(Ljava/lang/String;Ljava/lang/String;)I
+0007c0: 6e10 1f00 0000                         |0000: invoke-virtual {v0}, Ljava/lang/String;.length:()I // method@001f
+0007c6: 0a00                                   |0003: move-result v0
+0007c8: 6e10 1f00 0100                         |0004: invoke-virtual {v1}, Ljava/lang/String;.length:()I // method@001f
+0007ce: 0a01                                   |0007: move-result v1
+0007d0: b110                                   |0008: sub-int/2addr v0, v1
+0007d2: 0f00                                   |0009: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=66
+      locals        :
+        0x0000 - 0x000a reg=0 (null) Ljava/lang/String;
+        0x0000 - 0x000a reg=1 (null) Ljava/lang/String;
+
+    #15              : (in Lfx/java/invokedynamic/InvokeDynamic;)
+      name          : 'multiCapture'
+      type          : '(IJDLjava/lang/String;)Ljava/util/function/Supplier;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 8
+      ins           : 6
+      outs          : 6
+      insns size    : 10 16-bit code units
+000ad8:                                        |[000ad8] fx.java.invokedynamic.InvokeDynamic.multiCapture:(IJDLjava/lang/String;)Ljava/util/function/Supplier;
+000ae8: 0430                                   |0000: move-wide v0, v3
+000aea: 0123                                   |0001: move v3, v2
+000aec: 0772                                   |0002: move-object v2, v7
+000aee: 0456                                   |0003: move-wide v6, v5
+000af0: 0404                                   |0004: move-wide v4, v0
+000af2: fd06 0700 0200                         |0005: invoke-custom/range {v2, v3, v4, v5, v6, v7}, call_site@0007
+000af8: 0c02                                   |0008: move-result-object v2
+000afa: 1102                                   |0009: return-object v2
+      catches       : (none)
+      positions     :
+        0x0005 line=71
+      locals        :
+        0x0000 - 0x000a reg=2 (null) I
+        0x0000 - 0x000a reg=3 (null) J
+        0x0000 - 0x000a reg=5 (null) D
+        0x0000 - 0x000a reg=7 (null) Ljava/lang/String;
+
+    #16              : (in Lfx/java/invokedynamic/InvokeDynamic;)
+      name          : 'nonCapturing'
+      type          : '()Ljava/util/function/IntBinaryOperator;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 5 16-bit code units
+000a30:                                        |[000a30] fx.java.invokedynamic.InvokeDynamic.nonCapturing:()Ljava/util/function/IntBinaryOperator;
+000a40: fc00 0800 0000                         |0000: invoke-custom {}, call_site@0008
+000a46: 0c00                                   |0003: move-result-object v0
+000a48: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=36
+      locals        :
+
+    #17              : (in Lfx/java/invokedynamic/InvokeDynamic;)
+      name          : 'serializable'
+      type          : '()Ljava/util/Comparator;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 5 16-bit code units
+0009c0:                                        |[0009c0] fx.java.invokedynamic.InvokeDynamic.serializable:()Ljava/util/Comparator;
+0009d0: fc00 0900 0000                         |0000: invoke-custom {}, call_site@0009
+0009d6: 0c00                                   |0003: move-result-object v0
+0009d8: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=66
+      locals        :
+
+    #18              : (in Lfx/java/invokedynamic/InvokeDynamic;)
+      name          : 'staticRef'
+      type          : '()Ljava/util/function/BiFunction;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 5 16-bit code units
+0009dc:                                        |[0009dc] fx.java.invokedynamic.InvokeDynamic.staticRef:()Ljava/util/function/BiFunction;
+0009ec: fc00 0a00 0000                         |0000: invoke-custom {}, call_site@000a
+0009f2: 0c00                                   |0003: move-result-object v0
+0009f4: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=51
+      locals        :
+
+    #19              : (in Lfx/java/invokedynamic/InvokeDynamic;)
+      name          : 'twice'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0007d4:                                        |[0007d4] fx.java.invokedynamic.InvokeDynamic.twice:(I)I
+0007e4: e000 0001                              |0000: shl-int/lit8 v0, v0, #int 1 // #01
+0007e8: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #20              : (in Lfx/java/invokedynamic/InvokeDynamic;)
+      name          : 'unbound'
+      type          : '()Ljava/util/function/Function;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 5 16-bit code units
+000a14:                                        |[000a14] fx.java.invokedynamic.InvokeDynamic.unbound:()Ljava/util/function/Function;
+000a24: fc00 0b00 0000                         |0000: invoke-custom {}, call_site@000b
+000a2a: 0c00                                   |0003: move-result-object v0
+000a2c: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=46
+      locals        :
+
+    #21              : (in Lfx/java/invokedynamic/InvokeDynamic;)
+      name          : 'useAll'
+      type          : '(Lfx/java/invokedynamic/InvokeDynamic;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 9
+      ins           : 1
+      outs          : 6
+      insns size    : 172 16-bit code units
+0007ec:                                        |[0007ec] fx.java.invokedynamic.InvokeDynamic.useAll:(Lfx/java/invokedynamic/InvokeDynamic;)I
+0007fc: 1210                                   |0000: const/4 v0, #int 1 // #1
+0007fe: 7110 0500 0000                         |0001: invoke-static {v0}, Lfx/java/invokedynamic/InvokeDynamic;.capturing:(I)Ljava/util/function/IntUnaryOperator; // method@0005
+000804: 0c01                                   |0004: move-result-object v1
+000806: 1222                                   |0005: const/4 v2, #int 2 // #2
+000808: 7220 2d00 2100                         |0006: invoke-interface {v1, v2}, Ljava/util/function/IntUnaryOperator;.applyAsInt:(I)I // method@002d
+00080e: 0a01                                   |0009: move-result v1
+000810: 7100 1300 0000                         |000a: invoke-static {}, Lfx/java/invokedynamic/InvokeDynamic;.nonCapturing:()Ljava/util/function/IntBinaryOperator; // method@0013
+000816: 0c03                                   |000d: move-result-object v3
+000818: 1234                                   |000e: const/4 v4, #int 3 // #3
+00081a: 1245                                   |000f: const/4 v5, #int 4 // #4
+00081c: 7230 2b00 4305                         |0010: invoke-interface {v3, v4, v5}, Ljava/util/function/IntBinaryOperator;.applyAsInt:(II)I // method@002b
+000822: 0a03                                   |0013: move-result v3
+000824: b013                                   |0014: add-int/2addr v3, v1
+000826: 6e10 0400 0800                         |0015: invoke-virtual {v8}, Lfx/java/invokedynamic/InvokeDynamic;.bound:()Ljava/util/function/IntSupplier; // method@0004
+00082c: 0c08                                   |0018: move-result-object v8
+00082e: 7210 2c00 0800                         |0019: invoke-interface {v8}, Ljava/util/function/IntSupplier;.getAsInt:()I // method@002c
+000834: 0a08                                   |001c: move-result v8
+000836: b038                                   |001d: add-int/2addr v8, v3
+000838: 7100 1700 0000                         |001e: invoke-static {}, Lfx/java/invokedynamic/InvokeDynamic;.unbound:()Ljava/util/function/Function; // method@0017
+00083e: 0c01                                   |0021: move-result-object v1
+000840: 1a03 5500                              |0022: const-string v3, "five" // string@0055
+000844: 7220 2a00 3100                         |0024: invoke-interface {v1, v3}, Ljava/util/function/Function;.apply:(Ljava/lang/Object;)Ljava/lang/Object; // method@002a
+00084a: 0c01                                   |0027: move-result-object v1
+00084c: 1f01 0b00                              |0028: check-cast v1, Ljava/lang/Integer; // type@000b
+000850: 6e10 1900 0100                         |002a: invoke-virtual {v1}, Ljava/lang/Integer;.intValue:()I // method@0019
+000856: 0a01                                   |002d: move-result v1
+000858: b081                                   |002e: add-int/2addr v1, v8
+00085a: 7100 1500 0000                         |002f: invoke-static {}, Lfx/java/invokedynamic/InvokeDynamic;.staticRef:()Ljava/util/function/BiFunction; // method@0015
+000860: 0c08                                   |0032: move-result-object v8
+000862: 1263                                   |0033: const/4 v3, #int 6 // #6
+000864: 7110 1b00 0300                         |0034: invoke-static {v3}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@001b
+00086a: 0c03                                   |0037: move-result-object v3
+00086c: 1274                                   |0038: const/4 v4, #int 7 // #7
+00086e: 7110 1b00 0400                         |0039: invoke-static {v4}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@001b
+000874: 0c04                                   |003c: move-result-object v4
+000876: 7230 2900 3804                         |003d: invoke-interface {v8, v3, v4}, Ljava/util/function/BiFunction;.apply:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object; // method@0029
+00087c: 0c08                                   |0040: move-result-object v8
+00087e: 1f08 0b00                              |0041: check-cast v8, Ljava/lang/Integer; // type@000b
+000882: 6e10 1900 0800                         |0043: invoke-virtual {v8}, Ljava/lang/Integer;.intValue:()I // method@0019
+000888: 0a08                                   |0046: move-result v8
+00088a: b018                                   |0047: add-int/2addr v8, v1
+00088c: 7100 0700 0000                         |0048: invoke-static {}, Lfx/java/invokedynamic/InvokeDynamic;.constructor:()Ljava/util/function/Supplier; // method@0007
+000892: 0c01                                   |004b: move-result-object v1
+000894: 7210 2e00 0100                         |004c: invoke-interface {v1}, Ljava/util/function/Supplier;.get:()Ljava/lang/Object; // method@002e
+00089a: 0c01                                   |004f: move-result-object v1
+00089c: 1f01 0a00                              |0050: check-cast v1, Lfx/java/invokedynamic/InvokeDynamic; // type@000a
+0008a0: 5211 0000                              |0052: iget v1, v1, Lfx/java/invokedynamic/InvokeDynamic;.base:I // field@0000
+0008a4: b018                                   |0054: add-int/2addr v8, v1
+0008a6: 7100 0200 0000                         |0055: invoke-static {}, Lfx/java/invokedynamic/InvokeDynamic;.arrayConstructor:()Ljava/util/function/Function; // method@0002
+0008ac: 0c01                                   |0058: move-result-object v1
+0008ae: 7110 1b00 0200                         |0059: invoke-static {v2}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@001b
+0008b4: 0c02                                   |005c: move-result-object v2
+0008b6: 7220 2a00 2100                         |005d: invoke-interface {v1, v2}, Ljava/util/function/Function;.apply:(Ljava/lang/Object;)Ljava/lang/Object; // method@002a
+0008bc: 0c01                                   |0060: move-result-object v1
+0008be: 1f01 1d00                              |0061: check-cast v1, [J // type@001d
+0008c2: 2111                                   |0063: array-length v1, v1
+0008c4: b018                                   |0064: add-int/2addr v8, v1
+0008c6: 7100 1400 0000                         |0065: invoke-static {}, Lfx/java/invokedynamic/InvokeDynamic;.serializable:()Ljava/util/Comparator; // method@0014
+0008cc: 0c01                                   |0068: move-result-object v1
+0008ce: 1a02 4100                              |0069: const-string v2, "a" // string@0041
+0008d2: 1a03 4a00                              |006b: const-string v3, "bb" // string@004a
+0008d6: 7230 2800 2103                         |006d: invoke-interface {v1, v2, v3}, Ljava/util/Comparator;.compare:(Ljava/lang/Object;Ljava/lang/Object;)I // method@0028
+0008dc: 0a01                                   |0070: move-result v1
+0008de: b081                                   |0071: add-int/2addr v1, v8
+0008e0: 1905 0840                              |0072: const-wide/high16 v5, #long 4613937818241073152 // #4008
+0008e4: 1a07 0400                              |0074: const-string v7, "4" // string@0004
+0008e8: 1212                                   |0076: const/4 v2, #int 1 // #1
+0008ea: 1603 0200                              |0077: const-wide/16 v3, #int 2 // #2
+0008ee: 7706 1200 0200                         |0079: invoke-static/range {v2, v3, v4, v5, v6, v7}, Lfx/java/invokedynamic/InvokeDynamic;.multiCapture:(IJDLjava/lang/String;)Ljava/util/function/Supplier; // method@0012
+0008f4: 0c08                                   |007c: move-result-object v8
+0008f6: 7210 2e00 0800                         |007d: invoke-interface {v8}, Ljava/util/function/Supplier;.get:()Ljava/lang/Object; // method@002e
+0008fc: 0c08                                   |0080: move-result-object v8
+0008fe: 1f08 0d00                              |0081: check-cast v8, Ljava/lang/String; // type@000d
+000902: 6e10 1f00 0800                         |0083: invoke-virtual {v8}, Ljava/lang/String;.length:()I // method@001f
+000908: 0a08                                   |0086: move-result v8
+00090a: b018                                   |0087: add-int/2addr v8, v1
+00090c: 7110 0500 0000                         |0088: invoke-static {v0}, Lfx/java/invokedynamic/InvokeDynamic;.capturing:(I)Ljava/util/function/IntUnaryOperator; // method@0005
+000912: 0c00                                   |008b: move-result-object v0
+000914: 7100 0300 0000                         |008c: invoke-static {}, Lfx/java/invokedynamic/InvokeDynamic;.block:()Ljava/util/function/IntUnaryOperator; // method@0003
+00091a: 0c01                                   |008f: move-result-object v1
+00091c: 7120 0600 1000                         |0090: invoke-static {v0, v1}, Lfx/java/invokedynamic/InvokeDynamic;.compose:(Ljava/util/function/IntUnaryOperator;Ljava/util/function/IntUnaryOperator;)Ljava/util/function/IntUnaryOperator; // method@0006
+000922: 0c00                                   |0093: move-result-object v0
+000924: 1251                                   |0094: const/4 v1, #int 5 // #5
+000926: 7220 2d00 1000                         |0095: invoke-interface {v0, v1}, Ljava/util/function/IntUnaryOperator;.applyAsInt:(I)I // method@002d
+00092c: 0a00                                   |0098: move-result v0
+00092e: b080                                   |0099: add-int/2addr v0, v8
+000930: 7100 0800 0000                         |009a: invoke-static {}, Lfx/java/invokedynamic/InvokeDynamic;.generic:()Lfx/java/invokedynamic/InvokeDynamic$Mapper; // method@0008
+000936: 0c08                                   |009d: move-result-object v8
+000938: 1a01 7700                              |009e: const-string v1, "x" // string@0077
+00093c: 7220 0000 1800                         |00a0: invoke-interface {v8, v1}, Lfx/java/invokedynamic/InvokeDynamic$Mapper;.map:(Ljava/lang/Object;)Ljava/lang/Object; // method@0000
+000942: 0c08                                   |00a3: move-result-object v8
+000944: 1f08 0b00                              |00a4: check-cast v8, Ljava/lang/Integer; // type@000b
+000948: 6e10 1900 0800                         |00a6: invoke-virtual {v8}, Ljava/lang/Integer;.intValue:()I // method@0019
+00094e: 0a08                                   |00a9: move-result v8
+000950: b008                                   |00aa: add-int/2addr v8, v0
+000952: 0f08                                   |00ab: return v8
+      catches       : (none)
+      positions     :
+        0x0001 line=101
+        0x000a line=102
+        0x0015 line=103
+        0x001e line=104
+        0x002f line=105
+        0x0048 line=106
+        0x0055 line=107
+        0x0065 line=108
+        0x0074 line=109
+        0x0088 line=110
+        0x009a line=111
+      locals        :
+        0x0000 - 0x00ac reg=8 (null) Lfx/java/invokedynamic/InvokeDynamic;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/invokedynamic/InvokeDynamic;)
+      name          : 'bound'
+      type          : '()Ljava/util/function/IntSupplier;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+000a4c:                                        |[000a4c] fx.java.invokedynamic.InvokeDynamic.bound:()Ljava/util/function/IntSupplier;
+000a5c: fc10 0200 0000                         |0000: invoke-custom {v0}, call_site@0002
+000a62: 0c00                                   |0003: move-result-object v0
+000a64: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=41
+      locals        :
+        0x0000 - 0x0005 reg=0 this Lfx/java/invokedynamic/InvokeDynamic;
+
+    #1              : (in Lfx/java/invokedynamic/InvokeDynamic;)
+      name          : 'get'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+000720:                                        |[000720] fx.java.invokedynamic.InvokeDynamic.get:()I
+000730: 5200 0000                              |0000: iget v0, v0, Lfx/java/invokedynamic/InvokeDynamic;.base:I // field@0000
+000734: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=22
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/java/invokedynamic/InvokeDynamic;
+
+  source_file_idx   : 59 (SourceFile)
+
+Method handle #0:
+  type        : invoke-static
+  target      : Lfx/java/invokedynamic/InvokeDynamic; lambda$arrayConstructor$0
+  target_type : (Ljava/lang/Integer;)[J
+Method handle #1:
+  type        : invoke-static
+  target      : Lfx/java/invokedynamic/InvokeDynamic; lambda$block$0
+  target_type : (I)I
+Method handle #2:
+  type        : invoke-static
+  target      : Lfx/java/invokedynamic/InvokeDynamic; lambda$capturing$0
+  target_type : (II)I
+Method handle #3:
+  type        : invoke-static
+  target      : Lfx/java/invokedynamic/InvokeDynamic; lambda$compose$0
+  target_type : (Ljava/util/function/IntUnaryOperator;Ljava/util/function/IntUnaryOperator;I)I
+Method handle #4:
+  type        : invoke-static
+  target      : Lfx/java/invokedynamic/InvokeDynamic; lambda$generic$0
+  target_type : (Ljava/lang/String;)Ljava/lang/Integer;
+Method handle #5:
+  type        : invoke-static
+  target      : Lfx/java/invokedynamic/InvokeDynamic; lambda$multiCapture$0
+  target_type : (Ljava/lang/String;IJD)Ljava/lang/String;
+Method handle #6:
+  type        : invoke-static
+  target      : Lfx/java/invokedynamic/InvokeDynamic; lambda$nonCapturing$0
+  target_type : (II)I
+Method handle #7:
+  type        : invoke-static
+  target      : Lfx/java/invokedynamic/InvokeDynamic; lambda$serializable$bd0e88d2$1
+  target_type : (Ljava/lang/String;Ljava/lang/String;)I
+Method handle #8:
+  type        : invoke-static
+  target      : Ljava/lang/Integer; sum
+  target_type : (II)I
+Method handle #9:
+  type        : invoke-static
+  target      : Ljava/lang/invoke/LambdaMetafactory; altMetafactory
+  target_type : (Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;
+Method handle #10:
+  type        : invoke-static
+  target      : Ljava/lang/invoke/LambdaMetafactory; metafactory
+  target_type : (Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+Method handle #11:
+  type        : invoke-instance
+  target      : Lfx/java/invokedynamic/InvokeDynamic; get
+  target_type : (Lfx/java/invokedynamic/InvokeDynamic;)I
+Method handle #12:
+  type        : invoke-instance
+  target      : Ljava/lang/String; length
+  target_type : (Ljava/lang/String;)I
+Method handle #13:
+  type        : invoke-constructor
+  target      : Lfx/java/invokedynamic/InvokeDynamic; <init>
+  target_type : (Lfx/java/invokedynamic/InvokeDynamic;)V
+Call site #0: // offset 5362
+  link_argument[0] : 10 (MethodHandle)
+  link_argument[1] : apply (String)
+  link_argument[2] : ()Ljava/util/function/Function; (MethodType)
+  link_argument[3] : (Ljava/lang/Object;)Ljava/lang/Object; (MethodType)
+  link_argument[4] : 0 (MethodHandle)
+  link_argument[5] : (Ljava/lang/Integer;)[J (MethodType)
+Call site #1: // offset 5375
+  link_argument[0] : 10 (MethodHandle)
+  link_argument[1] : applyAsInt (String)
+  link_argument[2] : ()Ljava/util/function/IntUnaryOperator; (MethodType)
+  link_argument[3] : (I)I (MethodType)
+  link_argument[4] : 1 (MethodHandle)
+  link_argument[5] : (I)I (MethodType)
+Call site #2: // offset 5388
+  link_argument[0] : 10 (MethodHandle)
+  link_argument[1] : getAsInt (String)
+  link_argument[2] : (Lfx/java/invokedynamic/InvokeDynamic;)Ljava/util/function/IntSupplier; (MethodType)
+  link_argument[3] : ()I (MethodType)
+  link_argument[4] : 11 (MethodHandle)
+  link_argument[5] : ()I (MethodType)
+Call site #3: // offset 5401
+  link_argument[0] : 10 (MethodHandle)
+  link_argument[1] : applyAsInt (String)
+  link_argument[2] : (I)Ljava/util/function/IntUnaryOperator; (MethodType)
+  link_argument[3] : (I)I (MethodType)
+  link_argument[4] : 2 (MethodHandle)
+  link_argument[5] : (I)I (MethodType)
+Call site #4: // offset 5414
+  link_argument[0] : 10 (MethodHandle)
+  link_argument[1] : applyAsInt (String)
+  link_argument[2] : (Ljava/util/function/IntUnaryOperator;Ljava/util/function/IntUnaryOperator;)Ljava/util/function/IntUnaryOperator; (MethodType)
+  link_argument[3] : (I)I (MethodType)
+  link_argument[4] : 3 (MethodHandle)
+  link_argument[5] : (I)I (MethodType)
+Call site #5: // offset 5427
+  link_argument[0] : 10 (MethodHandle)
+  link_argument[1] : get (String)
+  link_argument[2] : ()Ljava/util/function/Supplier; (MethodType)
+  link_argument[3] : ()Ljava/lang/Object; (MethodType)
+  link_argument[4] : 13 (MethodHandle)
+  link_argument[5] : ()Lfx/java/invokedynamic/InvokeDynamic; (MethodType)
+Call site #6: // offset 5440
+  link_argument[0] : 10 (MethodHandle)
+  link_argument[1] : map (String)
+  link_argument[2] : ()Lfx/java/invokedynamic/InvokeDynamic$Mapper; (MethodType)
+  link_argument[3] : (Ljava/lang/Object;)Ljava/lang/Object; (MethodType)
+  link_argument[4] : 4 (MethodHandle)
+  link_argument[5] : (Ljava/lang/String;)Ljava/lang/Integer; (MethodType)
+Call site #7: // offset 5453
+  link_argument[0] : 10 (MethodHandle)
+  link_argument[1] : get (String)
+  link_argument[2] : (Ljava/lang/String;IJD)Ljava/util/function/Supplier; (MethodType)
+  link_argument[3] : ()Ljava/lang/Object; (MethodType)
+  link_argument[4] : 5 (MethodHandle)
+  link_argument[5] : ()Ljava/lang/String; (MethodType)
+Call site #8: // offset 5466
+  link_argument[0] : 10 (MethodHandle)
+  link_argument[1] : applyAsInt (String)
+  link_argument[2] : ()Ljava/util/function/IntBinaryOperator; (MethodType)
+  link_argument[3] : (II)I (MethodType)
+  link_argument[4] : 6 (MethodHandle)
+  link_argument[5] : (II)I (MethodType)
+Call site #9: // offset 5479
+  link_argument[0] : 9 (MethodHandle)
+  link_argument[1] : compare (String)
+  link_argument[2] : ()Ljava/util/Comparator; (MethodType)
+  link_argument[3] : (Ljava/lang/Object;Ljava/lang/Object;)I (MethodType)
+  link_argument[4] : 7 (MethodHandle)
+  link_argument[5] : (Ljava/lang/String;Ljava/lang/String;)I (MethodType)
+  link_argument[6] : 5 (int)
+  link_argument[7] : 0 (int)
+Call site #10: // offset 5496
+  link_argument[0] : 10 (MethodHandle)
+  link_argument[1] : apply (String)
+  link_argument[2] : ()Ljava/util/function/BiFunction; (MethodType)
+  link_argument[3] : (Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object; (MethodType)
+  link_argument[4] : 8 (MethodHandle)
+  link_argument[5] : (Ljava/lang/Integer;Ljava/lang/Integer;)Ljava/lang/Integer; (MethodType)
+Call site #11: // offset 5509
+  link_argument[0] : 10 (MethodHandle)
+  link_argument[1] : apply (String)
+  link_argument[2] : ()Ljava/util/function/Function; (MethodType)
+  link_argument[3] : (Ljava/lang/Object;)Ljava/lang/Object; (MethodType)
+  link_argument[4] : 12 (MethodHandle)
+  link_argument[5] : (Ljava/lang/String;)Ljava/lang/Integer; (MethodType)

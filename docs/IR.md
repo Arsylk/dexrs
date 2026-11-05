@@ -19,11 +19,18 @@ pub struct MethodIr {
     pub array_data: Vec<ArrayData>,        // ArrayDataId indexes this
     pub params: Vec<ValueId>,              // incoming values in declaration order (this first)
     pub meta: MethodMeta,                  // registers, ins, outs, code units, debug tables, try ranges
+    pub local_bindings: Vec<LocalBinding>, // the values the debug locals hold (§6)
+    pub locals_ended: u32,                 // local ranges a write ended early (§6)
 }
+
+pub struct LocalBinding { pub local: LocalRangeId, pub value: ValueId, pub at: CodeUnit }
 ```
 
 Ids are `u32` newtypes: `BlockId`, `InstId`, `ValueId`, `SwitchId`,
-`ArrayDataId`. There are no pointers and no `Rc`. Everything a pass needs to
+`ArrayDataId`, and `LocalRangeId`, which indexes `meta.locals` (the debug
+info's local variable ranges). `CallSiteId` and `MethodHandleId` are
+`dexrs_model::ids` types that `dexrs-ir` re-exports, as it does
+`InvokeKind`. There are no pointers and no `Rc`. Everything a pass needs to
 look up is an index into one of the vectors above or into a side table. An IR instruction is an `Inst`; the decoder's `dexrs_insn::Insn` is a different
 thing (one Dalvik instruction) and the two names are kept apart on purpose.
 
@@ -227,11 +234,16 @@ lifting (instruction count bounds `insts` and `values`, block splits bound
    that cover code (an instruction other than a phi or `Exception`, or a
    terminator position) every `start` is unique. Synthetic entry and handler
    blocks share the start of the block they lead to.
+8. Every local binding names a range of `meta.locals` that declares a type
+   and a live value (every value of a method is live, by rule 1) whose width
+   matches that type, at a code unit inside the range (`start <= at <
+   end`); the bindings strictly ascend by `(local, at, value)`, and
+   `locals_ended` does not exceed the number of ranges.
 
 `verify` checks the invariants that need no symbols. `verify_with(&ir,
 &symbols)` adds the width checks that need prototypes and field types:
-invoke arguments and results, returned values, parameters, and values
-hinted `Exact`. The first error wins and names the block, instruction,
+invoke arguments and results, returned values, parameters, values hinted
+`Exact`, and bound values against their local's declared type. The first error wins and names the block, instruction,
 value and invariant.
 
 `verify` is run by the lifter's tests on every method of every fixture and
@@ -258,6 +270,110 @@ B3 @0010  preds: B1(catch Ljava/lang/Exception;) B2(catch Ljava/lang/Exception;)
   ...
 ```
 
+After the blocks come the array payloads, the try ranges, the line table,
+the local variables (one line each, headed by their `LocalRangeId`), one
+line per binding and, when a write ended ranges early, their count:
+
+```
+local l0 r1 @0002..@0008 "i" I
+local l1 r0 @0001..@0009 "s" I
+bind l0 "i" v3 @0002
+bind l0 "i" v7 @0007
+bind l1 "s" v1 @0001
+locals ended early: 1
+```
+
 Golden files live under `fixtures/ir/<fixture>/<class>/<method>.ir` for a
 curated subset of methods; the lifter's tests regenerate them with
 `UPDATE_GOLDEN=1` and otherwise diff.
+
+## 6. Local bindings
+
+The debug info's local variables are `meta.locals`: `(reg, start, end)`
+ranges with a name, a declared type and a generic signature, as ART's
+debugger computes them. `local_bindings` ties each range to the SSA values
+its register holds. The lifter records every instruction's write to a
+register while it builds SSA and decides the bindings after phi pruning,
+when phi hints and `Null` hints are final. It binds each range whose debug
+info declares a type:
+
+- to the value current in `reg` at `start` (what `read_variable` returns
+  there: what the instruction that ends at `start`, or an earlier one of
+  its block, wrote, or else the phi at the block's start or the one value
+  every path into the block brings), with `at = start`, when that value
+  has the local's width and its hint does not contradict the declared
+  type;
+- to every value that an instruction at `p` of `n` code units writes to
+  exactly `reg` (the whole pair for a wide local) with `start < p + n <
+  end` (`at = p + n`), and every phi placed for `reg` at a block start `b`
+  with `start < b < end` (`at = b`), under the same width and hint
+  condition. A value written by the instruction that ends a range belongs to
+  the range that opens there.
+
+A hint contradicts the declared type when it is `Prim` or `Exact` of
+another primitive kind (exactly: `char` contradicts `int`) or of a class
+that is provably not a subtype of the declared one (`Program::is_subtype`
+answers `No`: so a proper supertype contradicts, `java.lang.Object` most
+often, and a class whose relation the program cannot tell does not), `Wide`
+for a reference, `Int32` for a reference unless the value is a `Const` 0 (§1
+gives a null `Null` only at a direct reference use), or `Ref` for a
+primitive. In code order, the first other write to `reg`, or to a register
+overlapping it, and the first other phi for them ends the binding for the
+rest of the range; `locals_ended` counts the ranges ended this way, for the
+method report. Three kinds of change bind nothing and end nothing, and are
+not counted:
+
+- a write of a value that does not survive pruning (a copy of a phi nothing
+  uses), whichever registers it writes: no statement assigns it;
+- a value whose primitive kind Java widens to the declared one without a
+  conversion instruction (JLS §5.1.2: `byte`, `short` or `char` into `int`,
+  `byte` into `short`), as `int c = s.charAt(i)` writes it: Java assigns it
+  to the local, but its kind is not the local's;
+- a reference that contradicts a reference local when the next change of
+  the local's registers is a `check-cast` of that very value written to
+  `reg` (`x = (T) expr` evaluates `expr` into `x`'s register and casts it in
+  place): the cast is the assignment, and is judged in its turn.
+
+The same values at a range's start bind nothing either. A range with no
+declared type, or one of `void`, is not bound. Ranges of one register never
+overlap in debug info whose address only grows; a `DBG_ADVANCE_PC` that
+wraps the address (ART's address is a `uint32_t`) can make them overlap, and
+then of the ranges of a register that overlap one bound before, in order of
+start and then of position in `meta.locals`, none is bound or counted. So
+every change is examined for the ranges of at most three registers, and
+binding stays linear in the changes and ranges whatever the debug info
+holds. Bindings are remapped through compaction and pruning and sorted by
+`(local, at, value)`.
+
+Binding reads what construction left and creates nothing: when no read
+computed the state of `reg` at a block start, the lifter walks back to the
+writes and computed states that reach it, through catch edges as entry
+states, and binds the one value they agree on; when they disagree no phi
+exists to bind, and the range gets no binding at its start. A walk resolves
+every state it enters, by strongly connected component (each state of a
+cycle holds what the whole cycle brings), and the lifter remembers the
+result per register, so no state is walked twice for one register. The
+walks of one method take at most 2^25 steps in all, independent of the fuel;
+once they are spent, a start that needs a new walk gets no binding.
+
+## 7. Fuel
+
+`Fuel` is a deterministic work budget counted in work units, not time:
+`Fuel::new(units)`, `consume(units) -> Result<(), FuelExhausted>` (a failed
+charge empties it), `remaining()`, `is_exhausted()` and
+`Fuel::unlimited()`. Every stage of a method (lift, infer, structure, the
+idioms) takes `&mut Fuel`; `lift` and `lift_method` charge one unit per code
+unit, try range, handler entry, reachable instruction, edge and block, per
+byte of the debug info item (charged as the line table decodes it, before
+each entry is kept, and again before the local variables decode it), per
+instruction lowered, per step of SSA construction (each state walked, phi
+created and phi operand examined), and per local range, register change and
+state or edge walked while binding, and fail with reason `budget` when it
+runs out. The same input with the same budget stops at the same place on any
+machine. Independently, SSA construction stops at 2^25 steps with a
+malformed-input error, and the walks of binding stop at 2^25 steps of their
+own, leaving the remaining range starts unbound (§6), so an unlimited budget
+still bounds hostile input. A run of debug opcodes that emit nothing
+(`DBG_ADVANCE_PC`, `DBG_ADVANCE_LINE`) is decoded in one step of
+`dexrs-format`'s event iterator and charged when it ends; it is linear in
+its bytes and keeps nothing.

@@ -6,12 +6,14 @@ use std::fmt;
 use std::sync::Arc;
 
 use dexrs_format::{
-    AccessFlags, ClassDefIdx, ClassDefItem, Dex, EncodedMethod, FieldIdx, MethodIdx, Offset,
-    ProtoIdx, StringIdx, TableKind, TypeIdx,
+    AccessFlags, CallSiteIdx, ClassDefIdx, ClassDefItem, Dex, EncodedMethod, FieldIdx, MethodIdx,
+    Offset, ProtoIdx, StringIdx, TableKind, TypeIdx,
 };
 use dexrs_insn::{CodeUnit, RefKind};
 
+use crate::classset::ClassSet;
 use crate::error::{Error, Result};
+use crate::framework::FwTable;
 use crate::hierarchy::Hierarchy;
 use crate::ids::{ClassId, DexId, FieldId, MethodId, ProtoId, StringId, TypeId};
 use crate::symbols::{Symbols, bad_id};
@@ -401,6 +403,22 @@ pub enum Anomaly {
         /// The number of sites the definition would have added.
         sites: u64,
     },
+    /// The method handles of some call sites of an entry were not decoded
+    /// for the reverse-reference index, so the `invoke-custom` instructions
+    /// of those call sites are not filed under the methods and fields their
+    /// handles name ([`Program::handle_refs_to_method`]). The index decodes
+    /// each distinct `call_site_item` once and all of an entry's items
+    /// together at most one value per byte of the entry; only items that
+    /// start inside one another pass that. The call sites are still indexed
+    /// themselves ([`Program::xrefs_to_call_site`]).
+    CallSiteTargetsTruncated {
+        /// The entry.
+        dex: DexId,
+        /// The first call site, in id order, left out.
+        call_site: CallSiteIdx,
+        /// The number of call sites left out, that one included.
+        call_sites: u64,
+    },
 }
 
 /// Where a member's winning definition is: a class and a position in its
@@ -512,6 +530,10 @@ pub struct Program<'a> {
     pub(crate) method_slots: Box<[Slot]>,
     pub(crate) field_slots: Box<[Slot]>,
     pub(crate) xrefs: Option<XrefIndex>,
+    /// The framework class set, if one was joined.
+    pub(crate) framework: Option<&'a ClassSet>,
+    /// The classes of the set that no entry defines, from `finish`.
+    pub(crate) fw: FwTable,
 }
 
 impl fmt::Debug for Program<'_> {
@@ -524,6 +546,9 @@ impl fmt::Debug for Program<'_> {
             .field("anomalies", &self.anomalies.len())
             .field("finished", &self.finished)
             .field("xrefs", &self.xrefs.as_ref().map(XrefIndex::stats))
+            .field("framework", &self.framework.map(ClassSet::label))
+            .field("framework_classes", &self.fw.len())
+            .field("framework_values", &self.fw.values)
             .finish_non_exhaustive()
     }
 }
@@ -966,7 +991,25 @@ impl<'a> Program<'a> {
             method_slots: Box::default(),
             field_slots: Box::default(),
             xrefs: None,
+            framework: None,
+            fw: FwTable::default(),
         }
+    }
+
+    /// Joins the framework class set `set` to the program, for
+    /// [`finish`](Self::finish) to add to the hierarchy: every class of the
+    /// set whose descriptor no DEX entry defines, whatever the entry's role,
+    /// becomes a framework class with a [`TypeId`] and a place in every
+    /// hierarchy walk (`docs/MODEL.md` §4). The set must outlive the
+    /// program. Calling it again before `finish` replaces the set.
+    ///
+    /// Fails with [`Error::FrameworkAfterFinish`] after `finish`.
+    pub fn set_framework(&mut self, set: &'a ClassSet) -> Result<()> {
+        if self.finished {
+            return Err(Error::FrameworkAfterFinish);
+        }
+        self.framework = Some(set);
+        Ok(())
     }
 
     /// Adds a DEX entry with role `role` under the label `name` and returns
@@ -1109,14 +1152,19 @@ impl<'a> Program<'a> {
         Ok(())
     }
 
-    /// Completes the program: the class hierarchy with its reverse edges,
-    /// cycle detection and the member lookup tables that resolution uses.
-    /// No entry can be added afterwards. Calling it again does nothing.
+    /// Completes the program: the framework classes of the set given to
+    /// [`set_framework`](Self::set_framework), the class hierarchy with its
+    /// reverse edges, cycle detection and the member lookup tables that
+    /// resolution uses. No entry can be added afterwards. Calling it again
+    /// does nothing.
     ///
     /// Fails only when a table of the model outgrows its 32-bit ids.
     pub fn finish(&mut self) -> Result<()> {
         if self.finished {
             return Ok(());
+        }
+        if let Some(set) = self.framework {
+            self.fw = FwTable::join(&mut self.symbols, &self.classes, set)?;
         }
         let n_types = self.symbols.type_count();
         if self.classes.by_type.len() < n_types {
@@ -1166,7 +1214,7 @@ impl<'a> Program<'a> {
         // the entry, which only lists shared by very many classes pass.
         let caps: Vec<u64> = self.files.iter().map(|d| d.bytes().len() as u64).collect();
         let (hierarchy, anomalies) =
-            Hierarchy::build(&self.symbols, &self.classes, self.object, &caps);
+            Hierarchy::build(&self.symbols, self.nodes(), self.object, &caps);
         self.hierarchy = hierarchy;
         self.anomalies.extend(anomalies);
         self.finished = true;
@@ -1372,6 +1420,7 @@ impl<'a> Program<'a> {
             + self.hierarchy.heap_bytes()
             + (self.method_slots.len() + self.field_slots.len()) * std::mem::size_of::<Slot>()
             + self.xrefs.as_ref().map_or(0, XrefIndex::heap_bytes)
+            + self.fw.heap_bytes()
     }
 }
 

@@ -1,0 +1,640 @@
+.class public Lfx/java/invokedynamic/InvokeDynamic;
+.super Ljava/lang/Object;
+.source "SourceFile"
+
+
+# annotations
+.annotation system Ldalvik/annotation/MemberClasses;
+    value = {
+        Lfx/java/invokedynamic/InvokeDynamic$Mapper;
+    }
+.end annotation
+
+
+# instance fields
+.field base:I
+
+
+# direct methods
+.method public constructor <init>()V
+    .registers 2
+
+    .line 17
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+
+    const/4 v0, 0x3
+
+    .line 19
+    iput v0, p0, Lfx/java/invokedynamic/InvokeDynamic;->base:I
+
+    return-void
+.end method
+
+.method public static arrayConstructor()Ljava/util/function/Function;
+    .registers 1
+    .annotation system Ldalvik/annotation/Signature;
+        value = {
+            "()",
+            "Ljava/util/function/Function<",
+            "Ljava/lang/Integer;",
+            "[J>;"
+        }
+    .end annotation
+
+    .line 61
+    invoke-custom {}, call_site_0("apply", ()Ljava/util/function/Function;, (Ljava/lang/Object;)Ljava/lang/Object;, invoke-static@Lfx/java/invokedynamic/InvokeDynamic;->lambda$arrayConstructor$0(Ljava/lang/Integer;)[J, (Ljava/lang/Integer;)[J)@Ljava/lang/invoke/LambdaMetafactory;->metafactory(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+
+    move-result-object v0
+
+    return-object v0
+.end method
+
+.method public static block()Ljava/util/function/IntUnaryOperator;
+    .registers 1
+
+    .line 81
+    invoke-custom {}, call_site_1("applyAsInt", ()Ljava/util/function/IntUnaryOperator;, (I)I, invoke-static@Lfx/java/invokedynamic/InvokeDynamic;->lambda$block$0(I)I, (I)I)@Ljava/lang/invoke/LambdaMetafactory;->metafactory(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+
+    move-result-object v0
+
+    return-object v0
+.end method
+
+.method public static capturing(I)Ljava/util/function/IntUnaryOperator;
+    .registers 1
+    .annotation system Ldalvik/annotation/MethodParameters;
+        accessFlags = {
+            0x0
+        }
+        names = {
+            "k"
+        }
+    .end annotation
+
+    .line 31
+    invoke-custom {p0}, call_site_3("applyAsInt", (I)Ljava/util/function/IntUnaryOperator;, (I)I, invoke-static@Lfx/java/invokedynamic/InvokeDynamic;->lambda$capturing$0(II)I, (I)I)@Ljava/lang/invoke/LambdaMetafactory;->metafactory(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+
+    move-result-object p0
+
+    return-object p0
+.end method
+
+.method public static compose(Ljava/util/function/IntUnaryOperator;Ljava/util/function/IntUnaryOperator;)Ljava/util/function/IntUnaryOperator;
+    .registers 2
+    .annotation system Ldalvik/annotation/MethodParameters;
+        accessFlags = {
+            0x0,
+            0x0
+        }
+        names = {
+            "f",
+            "g"
+        }
+    .end annotation
+
+    .line 76
+    invoke-custom {p1, p0}, call_site_4("applyAsInt", (Ljava/util/function/IntUnaryOperator;Ljava/util/function/IntUnaryOperator;)Ljava/util/function/IntUnaryOperator;, (I)I, invoke-static@Lfx/java/invokedynamic/InvokeDynamic;->lambda$compose$0(Ljava/util/function/IntUnaryOperator;Ljava/util/function/IntUnaryOperator;I)I, (I)I)@Ljava/lang/invoke/LambdaMetafactory;->metafactory(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+
+    move-result-object p0
+
+    return-object p0
+.end method
+
+.method public static constructor()Ljava/util/function/Supplier;
+    .registers 1
+    .annotation system Ldalvik/annotation/Signature;
+        value = {
+            "()",
+            "Ljava/util/function/Supplier<",
+            "Lfx/java/invokedynamic/InvokeDynamic;",
+            ">;"
+        }
+    .end annotation
+
+    .line 56
+    invoke-custom {}, call_site_5("get", ()Ljava/util/function/Supplier;, ()Ljava/lang/Object;, invoke-constructor@Lfx/java/invokedynamic/InvokeDynamic;-><init>()V, ()Lfx/java/invokedynamic/InvokeDynamic;)@Ljava/lang/invoke/LambdaMetafactory;->metafactory(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+
+    move-result-object v0
+
+    return-object v0
+.end method
+
+.method public static generic()Lfx/java/invokedynamic/InvokeDynamic$Mapper;
+    .registers 1
+    .annotation system Ldalvik/annotation/Signature;
+        value = {
+            "()",
+            "Lfx/java/invokedynamic/InvokeDynamic$Mapper<",
+            "Ljava/lang/String;",
+            "Ljava/lang/Integer;",
+            ">;"
+        }
+    .end annotation
+
+    .line 96
+    invoke-custom {}, call_site_6("map", ()Lfx/java/invokedynamic/InvokeDynamic$Mapper;, (Ljava/lang/Object;)Ljava/lang/Object;, invoke-static@Lfx/java/invokedynamic/InvokeDynamic;->lambda$generic$0(Ljava/lang/String;)Ljava/lang/Integer;, (Ljava/lang/String;)Ljava/lang/Integer;)@Ljava/lang/invoke/LambdaMetafactory;->metafactory(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+
+    move-result-object v0
+
+    return-object v0
+.end method
+
+.method private static synthetic lambda$arrayConstructor$0(Ljava/lang/Integer;)[J
+    .registers 1
+
+    .line 61
+    invoke-virtual {p0}, Ljava/lang/Integer;->intValue()I
+
+    move-result p0
+
+    new-array p0, p0, [J
+
+    return-object p0
+.end method
+
+.method private static synthetic lambda$block$0(I)I
+    .registers 2
+
+    mul-int/2addr p0, p0
+
+    const/16 v0, 0x64
+
+    if-le p0, v0, :cond_0
+
+    return v0
+
+    :cond_0
+    return p0
+.end method
+
+.method private static synthetic lambda$capturing$0(II)I
+    .registers 2
+
+    add-int/2addr p1, p0
+
+    return p1
+.end method
+
+.method private static synthetic lambda$compose$0(Ljava/util/function/IntUnaryOperator;Ljava/util/function/IntUnaryOperator;I)I
+    .registers 3
+
+    .line 76
+    invoke-interface {p1, p2}, Ljava/util/function/IntUnaryOperator;->applyAsInt(I)I
+
+    move-result p1
+
+    invoke-interface {p0, p1}, Ljava/util/function/IntUnaryOperator;->applyAsInt(I)I
+
+    move-result p0
+
+    return p0
+.end method
+
+.method private static synthetic lambda$generic$0(Ljava/lang/String;)Ljava/lang/Integer;
+    .registers 3
+
+    .line 96
+    invoke-virtual {p0}, Ljava/lang/String;->isEmpty()Z
+
+    move-result v0
+
+    const/4 v1, 0x0
+
+    if-nez v0, :cond_0
+
+    invoke-virtual {p0, v1}, Ljava/lang/String;->charAt(I)C
+
+    move-result v1
+
+    :cond_0
+    invoke-static {v1}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+
+    move-result-object p0
+
+    return-object p0
+.end method
+
+.method private static synthetic lambda$multiCapture$0(Ljava/lang/String;IJD)Ljava/lang/String;
+    .registers 7
+
+    .line 71
+    new-instance v0, Ljava/lang/StringBuilder;
+
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+
+    invoke-virtual {v0, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v0, p1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v0, p2, p3}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v0, p4, p5}, Ljava/lang/StringBuilder;->append(D)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+
+    move-result-object p0
+
+    return-object p0
+.end method
+
+.method private static synthetic lambda$nonCapturing$0(II)I
+    .registers 2
+
+    mul-int/2addr p1, p0
+
+    .line 36
+    invoke-static {p0}, Lfx/java/invokedynamic/InvokeDynamic;->twice(I)I
+
+    move-result p0
+
+    add-int/2addr p0, p1
+
+    return p0
+.end method
+
+.method private static synthetic lambda$serializable$bd0e88d2$1(Ljava/lang/String;Ljava/lang/String;)I
+    .registers 2
+
+    .line 66
+    invoke-virtual {p0}, Ljava/lang/String;->length()I
+
+    move-result p0
+
+    invoke-virtual {p1}, Ljava/lang/String;->length()I
+
+    move-result p1
+
+    sub-int/2addr p0, p1
+
+    return p0
+.end method
+
+.method public static multiCapture(IJDLjava/lang/String;)Ljava/util/function/Supplier;
+    .registers 8
+    .annotation system Ldalvik/annotation/MethodParameters;
+        accessFlags = {
+            0x0,
+            0x0,
+            0x0,
+            0x0
+        }
+        names = {
+            "a",
+            "b",
+            "c",
+            "d"
+        }
+    .end annotation
+
+    .annotation system Ldalvik/annotation/Signature;
+        value = {
+            "(IJD",
+            "Ljava/lang/String;",
+            ")",
+            "Ljava/util/function/Supplier<",
+            "Ljava/lang/String;",
+            ">;"
+        }
+    .end annotation
+
+    move-wide v0, p1
+
+    move p1, p0
+
+    move-object p0, p5
+
+    move-wide p4, p3
+
+    move-wide p2, v0
+
+    .line 71
+    invoke-custom/range {p0 .. p5}, call_site_7("get", (Ljava/lang/String;IJD)Ljava/util/function/Supplier;, ()Ljava/lang/Object;, invoke-static@Lfx/java/invokedynamic/InvokeDynamic;->lambda$multiCapture$0(Ljava/lang/String;IJD)Ljava/lang/String;, ()Ljava/lang/String;)@Ljava/lang/invoke/LambdaMetafactory;->metafactory(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+
+    move-result-object p0
+
+    return-object p0
+.end method
+
+.method public static nonCapturing()Ljava/util/function/IntBinaryOperator;
+    .registers 1
+
+    .line 36
+    invoke-custom {}, call_site_8("applyAsInt", ()Ljava/util/function/IntBinaryOperator;, (II)I, invoke-static@Lfx/java/invokedynamic/InvokeDynamic;->lambda$nonCapturing$0(II)I, (II)I)@Ljava/lang/invoke/LambdaMetafactory;->metafactory(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+
+    move-result-object v0
+
+    return-object v0
+.end method
+
+.method public static serializable()Ljava/util/Comparator;
+    .registers 1
+    .annotation system Ldalvik/annotation/Signature;
+        value = {
+            "()",
+            "Ljava/util/Comparator<",
+            "Ljava/lang/String;",
+            ">;"
+        }
+    .end annotation
+
+    .line 66
+    invoke-custom {}, call_site_9("compare", ()Ljava/util/Comparator;, (Ljava/lang/Object;Ljava/lang/Object;)I, invoke-static@Lfx/java/invokedynamic/InvokeDynamic;->lambda$serializable$bd0e88d2$1(Ljava/lang/String;Ljava/lang/String;)I, (Ljava/lang/String;Ljava/lang/String;)I, 0x5, 0x0)@Ljava/lang/invoke/LambdaMetafactory;->altMetafactory(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;
+
+    move-result-object v0
+
+    return-object v0
+.end method
+
+.method public static staticRef()Ljava/util/function/BiFunction;
+    .registers 1
+    .annotation system Ldalvik/annotation/Signature;
+        value = {
+            "()",
+            "Ljava/util/function/BiFunction<",
+            "Ljava/lang/Integer;",
+            "Ljava/lang/Integer;",
+            "Ljava/lang/Integer;",
+            ">;"
+        }
+    .end annotation
+
+    .line 51
+    invoke-custom {}, call_site_10("apply", ()Ljava/util/function/BiFunction;, (Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;, invoke-static@Ljava/lang/Integer;->sum(II)I, (Ljava/lang/Integer;Ljava/lang/Integer;)Ljava/lang/Integer;)@Ljava/lang/invoke/LambdaMetafactory;->metafactory(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+
+    move-result-object v0
+
+    return-object v0
+.end method
+
+.method public static twice(I)I
+    .registers 1
+    .annotation system Ldalvik/annotation/MethodParameters;
+        accessFlags = {
+            0x0
+        }
+        names = {
+            "x"
+        }
+    .end annotation
+
+    shl-int/lit8 p0, p0, 0x1
+
+    return p0
+.end method
+
+.method public static unbound()Ljava/util/function/Function;
+    .registers 1
+    .annotation system Ldalvik/annotation/Signature;
+        value = {
+            "()",
+            "Ljava/util/function/Function<",
+            "Ljava/lang/String;",
+            "Ljava/lang/Integer;",
+            ">;"
+        }
+    .end annotation
+
+    .line 46
+    invoke-custom {}, call_site_11("apply", ()Ljava/util/function/Function;, (Ljava/lang/Object;)Ljava/lang/Object;, invoke-instance@Ljava/lang/String;->length()I, (Ljava/lang/String;)Ljava/lang/Integer;)@Ljava/lang/invoke/LambdaMetafactory;->metafactory(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+
+    move-result-object v0
+
+    return-object v0
+.end method
+
+.method public static useAll(Lfx/java/invokedynamic/InvokeDynamic;)I
+    .registers 9
+    .annotation system Ldalvik/annotation/MethodParameters;
+        accessFlags = {
+            0x0
+        }
+        names = {
+            "self"
+        }
+    .end annotation
+
+    const/4 v0, 0x1
+
+    .line 101
+    invoke-static {v0}, Lfx/java/invokedynamic/InvokeDynamic;->capturing(I)Ljava/util/function/IntUnaryOperator;
+
+    move-result-object v1
+
+    const/4 v2, 0x2
+
+    invoke-interface {v1, v2}, Ljava/util/function/IntUnaryOperator;->applyAsInt(I)I
+
+    move-result v1
+
+    .line 102
+    invoke-static {}, Lfx/java/invokedynamic/InvokeDynamic;->nonCapturing()Ljava/util/function/IntBinaryOperator;
+
+    move-result-object v3
+
+    const/4 v4, 0x3
+
+    const/4 v5, 0x4
+
+    invoke-interface {v3, v4, v5}, Ljava/util/function/IntBinaryOperator;->applyAsInt(II)I
+
+    move-result v3
+
+    add-int/2addr v3, v1
+
+    .line 103
+    invoke-virtual {p0}, Lfx/java/invokedynamic/InvokeDynamic;->bound()Ljava/util/function/IntSupplier;
+
+    move-result-object p0
+
+    invoke-interface {p0}, Ljava/util/function/IntSupplier;->getAsInt()I
+
+    move-result p0
+
+    add-int/2addr p0, v3
+
+    .line 104
+    invoke-static {}, Lfx/java/invokedynamic/InvokeDynamic;->unbound()Ljava/util/function/Function;
+
+    move-result-object v1
+
+    const-string v3, "five"
+
+    invoke-interface {v1, v3}, Ljava/util/function/Function;->apply(Ljava/lang/Object;)Ljava/lang/Object;
+
+    move-result-object v1
+
+    check-cast v1, Ljava/lang/Integer;
+
+    invoke-virtual {v1}, Ljava/lang/Integer;->intValue()I
+
+    move-result v1
+
+    add-int/2addr v1, p0
+
+    .line 105
+    invoke-static {}, Lfx/java/invokedynamic/InvokeDynamic;->staticRef()Ljava/util/function/BiFunction;
+
+    move-result-object p0
+
+    const/4 v3, 0x6
+
+    invoke-static {v3}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+
+    move-result-object v3
+
+    const/4 v4, 0x7
+
+    invoke-static {v4}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+
+    move-result-object v4
+
+    invoke-interface {p0, v3, v4}, Ljava/util/function/BiFunction;->apply(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+
+    move-result-object p0
+
+    check-cast p0, Ljava/lang/Integer;
+
+    invoke-virtual {p0}, Ljava/lang/Integer;->intValue()I
+
+    move-result p0
+
+    add-int/2addr p0, v1
+
+    .line 106
+    invoke-static {}, Lfx/java/invokedynamic/InvokeDynamic;->constructor()Ljava/util/function/Supplier;
+
+    move-result-object v1
+
+    invoke-interface {v1}, Ljava/util/function/Supplier;->get()Ljava/lang/Object;
+
+    move-result-object v1
+
+    check-cast v1, Lfx/java/invokedynamic/InvokeDynamic;
+
+    iget v1, v1, Lfx/java/invokedynamic/InvokeDynamic;->base:I
+
+    add-int/2addr p0, v1
+
+    .line 107
+    invoke-static {}, Lfx/java/invokedynamic/InvokeDynamic;->arrayConstructor()Ljava/util/function/Function;
+
+    move-result-object v1
+
+    invoke-static {v2}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+
+    move-result-object v2
+
+    invoke-interface {v1, v2}, Ljava/util/function/Function;->apply(Ljava/lang/Object;)Ljava/lang/Object;
+
+    move-result-object v1
+
+    check-cast v1, [J
+
+    array-length v1, v1
+
+    add-int/2addr p0, v1
+
+    .line 108
+    invoke-static {}, Lfx/java/invokedynamic/InvokeDynamic;->serializable()Ljava/util/Comparator;
+
+    move-result-object v1
+
+    const-string v2, "a"
+
+    const-string v3, "bb"
+
+    invoke-interface {v1, v2, v3}, Ljava/util/Comparator;->compare(Ljava/lang/Object;Ljava/lang/Object;)I
+
+    move-result v1
+
+    add-int/2addr v1, p0
+
+    const-wide/high16 v5, 0x4008000000000000L    # 3.0
+
+    .line 109
+    const-string v7, "4"
+
+    const/4 v2, 0x1
+
+    const-wide/16 v3, 0x2
+
+    invoke-static/range {v2 .. v7}, Lfx/java/invokedynamic/InvokeDynamic;->multiCapture(IJDLjava/lang/String;)Ljava/util/function/Supplier;
+
+    move-result-object p0
+
+    invoke-interface {p0}, Ljava/util/function/Supplier;->get()Ljava/lang/Object;
+
+    move-result-object p0
+
+    check-cast p0, Ljava/lang/String;
+
+    invoke-virtual {p0}, Ljava/lang/String;->length()I
+
+    move-result p0
+
+    add-int/2addr p0, v1
+
+    .line 110
+    invoke-static {v0}, Lfx/java/invokedynamic/InvokeDynamic;->capturing(I)Ljava/util/function/IntUnaryOperator;
+
+    move-result-object v0
+
+    invoke-static {}, Lfx/java/invokedynamic/InvokeDynamic;->block()Ljava/util/function/IntUnaryOperator;
+
+    move-result-object v1
+
+    invoke-static {v0, v1}, Lfx/java/invokedynamic/InvokeDynamic;->compose(Ljava/util/function/IntUnaryOperator;Ljava/util/function/IntUnaryOperator;)Ljava/util/function/IntUnaryOperator;
+
+    move-result-object v0
+
+    const/4 v1, 0x5
+
+    invoke-interface {v0, v1}, Ljava/util/function/IntUnaryOperator;->applyAsInt(I)I
+
+    move-result v0
+
+    add-int/2addr v0, p0
+
+    .line 111
+    invoke-static {}, Lfx/java/invokedynamic/InvokeDynamic;->generic()Lfx/java/invokedynamic/InvokeDynamic$Mapper;
+
+    move-result-object p0
+
+    const-string v1, "x"
+
+    invoke-interface {p0, v1}, Lfx/java/invokedynamic/InvokeDynamic$Mapper;->map(Ljava/lang/Object;)Ljava/lang/Object;
+
+    move-result-object p0
+
+    check-cast p0, Ljava/lang/Integer;
+
+    invoke-virtual {p0}, Ljava/lang/Integer;->intValue()I
+
+    move-result p0
+
+    add-int/2addr p0, v0
+
+    return p0
+.end method
+
+
+# virtual methods
+.method public bound()Ljava/util/function/IntSupplier;
+    .registers 1
+
+    .line 41
+    invoke-custom {p0}, call_site_2("getAsInt", (Lfx/java/invokedynamic/InvokeDynamic;)Ljava/util/function/IntSupplier;, ()I, invoke-instance@Lfx/java/invokedynamic/InvokeDynamic;->get()I, ()I)@Ljava/lang/invoke/LambdaMetafactory;->metafactory(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+
+    move-result-object p0
+
+    return-object p0
+.end method
+
+.method public get()I
+    .registers 1
+
+    .line 22
+    iget p0, p0, Lfx/java/invokedynamic/InvokeDynamic;->base:I
+
+    return p0
+.end method

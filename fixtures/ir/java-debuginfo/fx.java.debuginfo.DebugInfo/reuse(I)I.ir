@@ -1,0 +1,35 @@
+method Lfx/java/debuginfo/DebugInfo;->reuse(I)I  regs=3 ins=1 outs=2 units=29
+B0 @0000:
+  v0 = param 0            ; I
+  v1 = const i32 1        @0001  ; int32
+  v2 = binary add.int v0, v1   @0001  ; int32
+  v3 = new-instance Ljava/lang/StringBuilder;   @0003  ; Ljava/lang/StringBuilder;
+  invoke.direct Ljava/lang/StringBuilder;-><init>()V {v3}   @0005
+  v4 = const string "s"   @0008  ; Ljava/lang/String;
+  v5 = invoke.virtual Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder; {v3, v4}   @000a  ; Ljava/lang/StringBuilder;
+  v6 = invoke.virtual Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder; {v5, v2}   @000e  ; Ljava/lang/StringBuilder;
+  v7 = invoke.virtual Ljava/lang/StringBuilder;->toString()Ljava/lang/String; {v6}   @0012  ; Ljava/lang/String;
+  v8 = invoke.virtual Ljava/lang/String;->length()I {v7}   @0016  ; I
+  v9 = unary int-to-long v8   @001a  ; prim J
+  v10 = unary long-to-int v9   @001b  ; prim I
+  return v10              @001c
+line @0000 46
+line @0001 47
+line @0003 50
+line @0016 51
+line @001a 54
+line @001b 55
+line @001c 57
+local l0 r2 @0000..@0003 "n" I
+local l1 r0 @0001..@0003 "x" I
+local l2 r0 @0003..@001a "n" I
+local l3 r2 @0016..@001a "x" Ljava/lang/String;
+local l4 r0 @001b..@001c "x" J
+local l5 r2 @001a..@001d "n" I
+bind l0 "n" v0 @0000
+bind l1 "x" v0 @0001
+bind l2 "n" v2 @0003
+bind l3 "x" v7 @0016
+bind l4 "x" v9 @001b
+bind l5 "n" v8 @001a
+bind l5 "n" v10 @001c

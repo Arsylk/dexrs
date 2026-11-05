@@ -20,6 +20,9 @@ B6 @000a  preds: B4(jump) B5(fallthrough):
   v5 = invoke.static Ljava/lang/Math;->max(JJ)J {v3, v4}   @000a  ; J
   return v5               @000e
 line @0000 143
-local r4 @0000..@000f "f" Z
-local r5 @0000..@000f "a" J
-local r7 @0000..@000f "b" J
+local l0 r4 @0000..@000f "f" Z
+local l1 r5 @0000..@000f "a" J
+local l2 r7 @0000..@000f "b" J
+bind l0 "f" v0 @0000
+bind l1 "a" v1 @0000
+bind l2 "b" v2 @0000

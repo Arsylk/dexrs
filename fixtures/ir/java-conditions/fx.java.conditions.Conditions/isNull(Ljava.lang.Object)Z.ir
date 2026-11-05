@@ -12,4 +12,5 @@ B3 @0005  preds: B1(jump) B2(fallthrough):
   v3 = phi [B1: v1, B2: v2]   @0005  ; int32
   return v3               @0005
 line @0000 100
-local r1 @0000..@0006 "o" Ljava/lang/Object;
+local l0 r1 @0000..@0006 "o" Ljava/lang/Object;
+bind l0 "o" v0 @0000

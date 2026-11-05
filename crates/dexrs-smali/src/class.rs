@@ -22,7 +22,7 @@ use dexrs_insn::RefKind;
 
 use crate::Printer;
 use crate::code::{Op, sweep};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::method::{MethodContext, write_hidden};
 use crate::out::Out;
 use crate::text::{write_quoted, write_simple_name, write_type};
@@ -146,8 +146,52 @@ impl<'a> Printer<'_, 'a> {
         };
         let mut hidden = Hidden(dex.hiddenapi_flags(idx)?);
         self.write_fields(out, &def, &data, dir.as_ref(), &mut hidden)?;
-        self.write_methods(out, &def, &data, dir.as_ref(), &mut hidden)?;
+        self.write_methods(out, &def, &data, dir.as_ref(), &mut hidden, None)?;
         Ok(())
+    }
+
+    /// Writes the block of method `method` of class `idx`: what
+    /// [`write_class_to`](Self::write_class_to) writes for the first definition of the
+    /// method in the class data, from `.method` to `.end method`, commented out as there
+    /// when baksmali comments it out as a duplicate.
+    pub(crate) fn write_method_of(
+        &mut self,
+        idx: ClassDefIdx,
+        method: MethodIdx,
+        out: &mut Out<'_>,
+    ) -> Result<()> {
+        let dex = self.dex;
+        let def = dex.class_def(idx)?;
+        let not_listed = || Error::Malformed {
+            at: def.class_data_off.unwrap_or_else(|| {
+                // The class_def_item itself: 32 bytes per entry.
+                idx.0
+                    .checked_mul(32)
+                    .and_then(|rel| dex.header().class_defs_off.checked_add(rel))
+                    .unwrap_or(dex.header().class_defs_off)
+            }),
+            what: "the class data does not list the method",
+        };
+        let Some(data) = dex.class_data(&def)? else {
+            return Err(not_listed());
+        };
+        let dir = dex.annotations_directory(&def)?;
+        // The fields come first in the order of the hidden-API flags.
+        let mut hidden = Hidden(dex.hiddenapi_flags(idx)?);
+        if hidden.0.is_some() {
+            let fields = u64::from(data.static_fields_size())
+                .saturating_add(u64::from(data.instance_fields_size()));
+            for _ in 0..fields {
+                if hidden.next()?.is_none() {
+                    break;
+                }
+            }
+        }
+        if self.write_methods(out, &def, &data, dir.as_ref(), &mut hidden, Some(method))? {
+            Ok(())
+        } else {
+            Err(not_listed())
+        }
     }
 
     /// Collects the fields of this class that a `<clinit>` writes with an
@@ -326,6 +370,10 @@ impl<'a> Printer<'_, 'a> {
         Ok(())
     }
 
+    /// Writes the direct and then the virtual methods under their headings; with `only`,
+    /// walks them the same way but writes nothing but the block of the first definition
+    /// of that method, and stops there. Returns whether it wrote a method block of
+    /// `only`.
     fn write_methods(
         &mut self,
         out: &mut Out<'_>,
@@ -333,7 +381,8 @@ impl<'a> Printer<'_, 'a> {
         data: &ClassData<'a>,
         dir: Option<&dexrs_format::AnnotationsDirectory<'a>>,
         hidden: &mut Hidden<'a>,
-    ) -> Result<()> {
+        only: Option<MethodIdx>,
+    ) -> Result<bool> {
         self.class_scratch.directs.clear();
         self.class_scratch.virtuals.clear();
         for virtual_ in [false, true] {
@@ -354,14 +403,17 @@ impl<'a> Printer<'_, 'a> {
             );
             for (i, method) in methods.enumerate() {
                 let method: EncodedMethod = method?;
-                if i == 0 {
-                    out.write_str(if virtual_ {
-                        "\n\n# virtual methods"
-                    } else {
-                        "\n\n# direct methods"
-                    })?;
+                let wanted = only.is_none_or(|m| m == method.method_idx);
+                if only.is_none() {
+                    if i == 0 {
+                        out.write_str(if virtual_ {
+                            "\n\n# virtual methods"
+                        } else {
+                            "\n\n# direct methods"
+                        })?;
+                    }
+                    out.write_char('\n')?;
                 }
-                out.write_char('\n')?;
                 let id = self.dex.method(method.method_idx)?;
                 let key = (id.name.0, id.proto.0);
                 let set = if virtual_ {
@@ -377,23 +429,33 @@ impl<'a> Printer<'_, 'a> {
                     annotations: annotations.seek(method.method_idx)?,
                     parameters: parameters.seek(method.method_idx)?,
                 };
-                if duplicate {
-                    out.write_str("# duplicate method ignored\n")?;
-                    out.begin_comment();
-                } else if virtual_ && self.class_scratch.directs.contains(&key) {
-                    out.write_str(
-                        "# There is both a direct and virtual method with this signature.\n\
-                         # You will need to rename one of these methods, including all \
-                         references.\n",
-                    )?;
+                if !wanted {
+                    continue;
                 }
-                let written = self.write_method(out, &ctx);
+                if only.is_none() {
+                    if duplicate {
+                        out.write_str("# duplicate method ignored\n")?;
+                    } else if virtual_ && self.class_scratch.directs.contains(&key) {
+                        out.write_str(
+                            "# There is both a direct and virtual method with this signature.\n\
+                             # You will need to rename one of these methods, including all \
+                             references.\n",
+                        )?;
+                    }
+                }
+                if duplicate {
+                    out.begin_comment();
+                }
+                let written = self.write_method_block(out, &ctx);
                 if duplicate {
                     out.end_comment();
                 }
                 written?;
+                if only.is_some() {
+                    return Ok(true);
+                }
             }
         }
-        Ok(())
+        Ok(false)
     }
 }

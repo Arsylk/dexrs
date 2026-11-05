@@ -36,6 +36,9 @@ line @0008 170
 line @000a 172
 line @0015 175
 line @0017 173
-local r1 @0000..@0019 "a" Z
-local r2 @0000..@0019 "b" Z
-local r3 @0000..@0019 "c" Z
+local l0 r1 @0000..@0019 "a" Z
+local l1 r2 @0000..@0019 "b" Z
+local l2 r3 @0000..@0019 "c" Z
+bind l0 "a" v0 @0000
+bind l1 "b" v1 @0000
+bind l2 "c" v2 @0000

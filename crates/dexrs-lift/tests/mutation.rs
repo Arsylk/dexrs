@@ -66,7 +66,14 @@ fn try_one(program: &Program<'_>, item: &Item<'_>, bytes: &[u8]) -> Option<Strin
         return None;
     };
     let result = catch_unwind(AssertUnwindSafe(|| {
-        dexrs_lift::lift(program, item.class.dex, item.class, item.method, &code)
+        dexrs_lift::lift(
+            program,
+            item.class.dex,
+            item.class,
+            item.method,
+            &code,
+            &mut dexrs_ir::Fuel::unlimited(),
+        )
     }));
     match result {
         Err(_) => Some("panicked".to_owned()),

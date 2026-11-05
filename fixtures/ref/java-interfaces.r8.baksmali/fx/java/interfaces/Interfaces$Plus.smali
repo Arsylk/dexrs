@@ -1,0 +1,49 @@
+.class public Lfx/java/interfaces/Interfaces$Plus;
+.super Ljava/lang/Object;
+.source "SourceFile"
+
+# interfaces
+.implements Lfx/java/interfaces/Interfaces$IntOp;
+.implements Lfx/java/interfaces/Interfaces$Marker;
+
+
+# annotations
+.annotation system Ldalvik/annotation/EnclosingClass;
+    value = Lfx/java/interfaces/Interfaces;
+.end annotation
+
+.annotation system Ldalvik/annotation/InnerClass;
+    accessFlags = 0x9
+    name = "Plus"
+.end annotation
+
+
+# direct methods
+.method public constructor <init>()V
+    .registers 1
+
+    .line 137
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+
+    return-void
+.end method
+
+
+# virtual methods
+.method public apply(II)I
+    .registers 3
+    .annotation system Ldalvik/annotation/MethodParameters;
+        accessFlags = {
+            0x0,
+            0x0
+        }
+        names = {
+            "a",
+            "b"
+        }
+    .end annotation
+
+    add-int/2addr p1, p2
+
+    return p1
+.end method

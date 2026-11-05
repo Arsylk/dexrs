@@ -1,0 +1,298 @@
+//! The javac oracle of the printer: every hand-built unit compiles with
+//! `javac --release 17 -encoding UTF-8 -Xlint:none`, also with every type qualified, and
+//! the source map attributes javac's diagnostics on a deliberately broken unit to the
+//! right members and expressions, with positions in UTF-16 code units past non-ASCII text.
+//!
+//! The compiler runs through `tests/support/DiagDump.java` (the `javax.tools` API, which
+//! reports exact positions). Without `java` on `PATH` the tests print why and pass.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::many_single_char_names,
+    clippy::print_stdout,
+    reason = "tests assert on units they built themselves"
+)]
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use common::{Mb, PUB, STATIC, World, field};
+use dexrs_ast::{
+    BodyErrorKind, Case, JType, JavaOutput, MemberKey, MethodKind, SpanId, Stmt, UnitAst, verify,
+};
+
+const DIAG_DUMP: &str = include_str!("support/DiagDump.java");
+
+#[derive(Debug)]
+struct Diag {
+    kind: String,
+    code: String,
+    start: i64,
+    pos: i64,
+    message: String,
+}
+
+fn java_available() -> bool {
+    Command::new("java")
+        .arg("-version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("dexrs-ast-javac-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Writes the printed units under `dir/src` and compiles them; returns success and the
+/// diagnostics.
+fn compile(dir: &Path, outputs: &[JavaOutput]) -> (bool, Vec<Diag>) {
+    let tool = dir.join("DiagDump.java");
+    std::fs::write(&tool, DIAG_DUMP).unwrap();
+    let src = dir.join("src");
+    let classes = dir.join("classes");
+    std::fs::create_dir_all(&classes).unwrap();
+    let mut files = Vec::new();
+    for o in outputs {
+        let path = src.join(&o.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &o.text).unwrap();
+        std::fs::write(path.with_extension("java.map"), o.source_map.to_text()).unwrap();
+        files.push(path);
+    }
+    let out = Command::new("java")
+        .arg(&tool)
+        .arg(&classes)
+        .args(&files)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let mut diags = Vec::new();
+    let mut ok = false;
+    for line in stdout.lines() {
+        if line == "OK" {
+            ok = true;
+            continue;
+        }
+        let f: Vec<&str> = line.splitn(7, '\t').collect();
+        if f.len() == 7 {
+            diags.push(Diag {
+                kind: f[0].to_owned(),
+                code: f[1].to_owned(),
+                start: f[3].parse().unwrap(),
+                pos: f[4].parse().unwrap(),
+                message: f[6].to_owned(),
+            });
+        }
+    }
+    assert!(
+        out.status.success(),
+        "DiagDump failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (ok, diags)
+}
+
+fn print_all(w: &World, units: &[(&str, UnitAst)]) -> Vec<JavaOutput> {
+    units.iter().map(|(_, u)| w.print(u)).collect()
+}
+
+fn assert_clean(name: &str, ok: bool, diags: &[Diag], outputs: &[JavaOutput]) {
+    let errors: Vec<&Diag> = diags.iter().filter(|d| d.kind == "ERROR").collect();
+    if !ok || !errors.is_empty() {
+        for o in outputs {
+            println!("--- {}\n{}", o.path, o.text);
+        }
+        panic!("{name}: javac reported errors: {errors:#?}");
+    }
+}
+
+#[test]
+fn javac_compiles_every_unit() {
+    if !java_available() {
+        println!("skipping: no `java` on PATH to run javac");
+        return;
+    }
+    let mut w = World::new();
+    let units = common::units::all(&mut w);
+    let outputs = print_all(&w, &units);
+    let dir = scratch("units");
+    let (ok, diags) = compile(&dir, &outputs);
+    assert_clean("units", ok, &diags, &outputs);
+    println!(
+        "javac compiled {} units ({} diagnostics, none an error)",
+        outputs.len(),
+        diags.len()
+    );
+}
+
+#[test]
+fn javac_compiles_every_unit_fully_qualified() {
+    if !java_available() {
+        println!("skipping: no `java` on PATH to run javac");
+        return;
+    }
+    let mut w = World::new();
+    let units = common::units::all(&mut w);
+    for (_, u) in &units {
+        w.opts.qualify_all.insert(u.top);
+    }
+    let outputs = print_all(&w, &units);
+    for o in &outputs {
+        assert!(!o.text.contains("\nimport "), "{} has imports", o.path);
+    }
+    let dir = scratch("qualified");
+    let (ok, diags) = compile(&dir, &outputs);
+    assert_clean("qualified units", ok, &diags, &outputs);
+}
+
+/// The text of `text` from UTF-16 offset `start`, `len` code units long.
+fn utf16_slice(text: &str, start: usize, len: usize) -> String {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    String::from_utf16_lossy(&units[start..(start + len).min(units.len())])
+}
+
+#[test]
+fn source_map_matches_javac_positions() {
+    if !java_available() {
+        println!("skipping: no `java` on PATH to run javac");
+        return;
+    }
+    let mut w = World::new();
+    let broken = common::units::broken(&mut w);
+    let out = w.print(&broken.unit);
+    let dir = scratch("broken");
+    let (ok, diags) = compile(&dir, std::slice::from_ref(&out));
+    assert!(!ok, "the broken unit compiled");
+    let errors: Vec<&Diag> = diags.iter().filter(|d| d.kind == "ERROR").collect();
+    assert!(!errors.is_empty());
+    let map = &out.source_map;
+    let mut hit: Vec<bool> = vec![false; broken.expect.len()];
+    for d in &errors {
+        let pos = u32::try_from(d.pos).unwrap();
+        let member = map.attribute(pos);
+        let expr = map
+            .innermost(pos, |id| matches!(id, SpanId::Expr(_)))
+            .map(|s| (s.id, s.start, s.end));
+        println!(
+            "{} at {} (start {}): {:?}, innermost expression {:?}: {}",
+            d.code, d.pos, d.start, member, expr, d.message
+        );
+        let found = broken.expect.iter().position(|(m, prov)| {
+            Some(*m) == member
+                && match prov {
+                    Some(p) => expr.is_some_and(|(id, _, _)| id == SpanId::Expr(*p)),
+                    None => true,
+                }
+        });
+        let Some(k) = found else {
+            println!("{}", out.text);
+            panic!(
+                "diagnostic {d:?} attributed to {member:?} / {expr:?}, not to an expected place"
+            );
+        };
+        hit[k] = true;
+    }
+    assert!(
+        hit.iter().all(|h| *h),
+        "not every broken place was reported: {:?} {:?}",
+        broken.expect,
+        hit
+    );
+    // UTF-16 offsets: the expression `"😀".noSuch()` starts exactly where its span says, after
+    // the non-ASCII literal before it on the same line.
+    let p = broken.expect[1].1.unwrap();
+    let span = map.spans_of(SpanId::Expr(p)).next().unwrap();
+    assert_eq!(
+        utf16_slice(&out.text, span.start as usize, 11),
+        "\"😀\".noSuch",
+        "span {span:?}"
+    );
+    // The hidden lambda method maps to the method that absorbed it.
+    assert!(
+        map.absorbed
+            .iter()
+            .any(|(h, by)| matches!((h, by), (MemberKey::Method(_), MemberKey::Method(_))))
+    );
+}
+
+#[test]
+fn what_verify_rejects_javac_rejects() {
+    // A static initialiser that returns and a switch group without a label: verify rejects
+    // both bodies, and javac rejects their printed form, the error in that method. (Two
+    // units: javac stops at the switch's syntax error before it checks returns.)
+    if !java_available() {
+        println!("skipping: no `java` on PATH to run javac");
+        return;
+    }
+    let mut w = World::new();
+    let cls = "Lcom/example/Returns;";
+    let mut c = w.class(cls, PUB);
+    let flag = w.f(cls, "flag", "Z");
+    c.members.push(field(flag, STATIC, JType::BOOLEAN, None));
+    let clinit = w.m(cls, "<clinit>", "()V");
+    let mut mb = Mb::new(clinit, MethodKind::StaticInit, STATIC, JType::VOID);
+    let read = w.sfield(cls, "flag", "Z");
+    mb.push(Stmt::If {
+        cond: read,
+        then: vec![Stmt::Return(None)],
+        else_: vec![],
+    });
+    let clinit_body = mb.m.body.clone();
+    c.members.push(mb.done());
+    let returns = UnitAst {
+        top: c.id,
+        classes: vec![c],
+    };
+    let cls = "Lcom/example/Unlabeled;";
+    let mut c = w.class(cls, PUB);
+    let sw = w.m(cls, "s", "(I)V");
+    let mut mb = Mb::new(sw, MethodKind::Static, STATIC, JType::VOID);
+    let i = mb.param(&mut w, JType::INT, "i");
+    mb.push(Stmt::Switch {
+        subject: common::local(i, &JType::INT),
+        cases: vec![Case {
+            labels: vec![],
+            is_default: false,
+            body: vec![Stmt::Return(None)],
+        }],
+    });
+    let switch_body = mb.m.body.clone();
+    c.members.push(mb.done());
+    let unlabeled = UnitAst {
+        top: c.id,
+        classes: vec![c],
+    };
+    assert_eq!(
+        verify(&clinit_body, MethodKind::StaticInit).map_err(|e| e.kind),
+        Err(BodyErrorKind::ReturnInStaticInitializer)
+    );
+    assert_eq!(
+        verify(&switch_body, MethodKind::Static).map_err(|e| e.kind),
+        Err(BodyErrorKind::UnlabeledCase)
+    );
+    for (name, u, method) in [("returns", returns, clinit), ("unlabeled", unlabeled, sw)] {
+        let out = w.print(&u);
+        let dir = scratch(name);
+        let (ok, diags) = compile(&dir, std::slice::from_ref(&out));
+        assert!(!ok, "{}", out.text);
+        let errors: Vec<&Diag> = diags.iter().filter(|d| d.kind == "ERROR").collect();
+        assert!(!errors.is_empty());
+        for d in errors {
+            let member = out.source_map.attribute(u32::try_from(d.pos).unwrap());
+            assert_eq!(
+                member,
+                Some(MemberKey::Method(method)),
+                "{d:?}\n{}",
+                out.text
+            );
+        }
+    }
+}

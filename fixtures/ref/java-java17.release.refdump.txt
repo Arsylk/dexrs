@@ -1,0 +1,2229 @@
+dex java-java17.release.dex
+class 0 Lcom/android/tools/r8/RecordTag;
+method 0 Lcom/android/tools/r8/RecordTag;-><init>()V 17756 1 1 1 4 0
+0 70 3 1 0 253
+3 0e 1
+class 1 Lfx/java/java17/Asserts$Counter;
+method 1 Lfx/java/java17/Asserts$Counter;-><clinit>()V 6792 1 0 1 11 0
+0 1c 2 0 14
+2 6e 3 1 0 233
+5 0a 1 0
+6 df 2 0 0 1
+8 6a 2 0 0
+10 0e 1
+method 2 Lfx/java/java17/Asserts$Counter;-><init>(I)V 6832 4 2 2 33 0
+0 70 3 1 2 253
+3 63 2 0 0
+5 39 2 0 25
+7 3a 2 3 3
+9 28 1 21
+10 22 2 2 45
+12 22 2 0 65
+14 1a 2 1 357
+16 70 3 2 0 1 266
+19 6e 3 2 0 3 268
+22 6e 3 1 0 271
+25 0c 1 3
+26 70 3 2 2 3 227
+29 27 1 2
+30 59 2 3 2 1
+32 0e 1
+method 3 Lfx/java/java17/Asserts$Counter;->next()I 6724 3 1 1 25 0
+0 63 2 0 0
+2 39 2 0 16
+4 52 2 0 2 1
+6 14 3 1 2147483647
+9 35 2 0 1 3
+11 28 1 7
+12 22 2 2 45
+14 70 3 1 2 223
+17 27 1 2
+18 52 2 0 2 1
+20 d8 2 0 0 1
+22 59 2 0 2 1
+24 0f 1 0
+class 2 Lfx/java/java17/Asserts;
+method 4 Lfx/java/java17/Asserts;-><clinit>()V 7412 1 0 1 11 0
+0 1c 2 0 14
+2 6e 3 1 0 233
+5 0a 1 0
+6 df 2 0 0 1
+8 6a 2 0 2
+10 0e 1
+method 5 Lfx/java/java17/Asserts;-><init>()V 7452 1 1 1 4 0
+0 70 3 1 0 253
+3 0e 1
+method 6 Lfx/java/java17/Asserts;->checkedDivide(II)I 6916 3 2 2 21 0
+0 63 2 0 2
+2 39 2 0 13
+4 38 2 2 3
+6 28 1 9
+7 22 2 1 45
+9 1a 2 2 244
+11 70 3 2 1 2 227
+14 27 1 1
+15 39 2 2 4
+17 12 1 1 0
+18 0f 1 1
+19 b3 1 1 2
+20 0f 1 1
+method 7 Lfx/java/java17/Asserts;->count(II)I 6976 5 2 2 18 0
+0 22 2 0 13
+2 70 3 2 0 3 2
+5 12 1 1 0
+6 dd 2 2 4 15
+8 35 2 1 2 9
+10 6e 3 1 0 3
+13 0a 1 3
+14 d8 2 1 1 1
+16 28 1 -10
+17 0f 1 3
+method 8 Lfx/java/java17/Asserts;->inLoop(I)J 7156 6 1 2 41 0
+0 16 2 0 0
+2 12 1 2 0
+3 dd 2 3 5 31
+5 35 2 2 3 35
+7 63 2 3 2
+9 39 2 3 25
+11 3a 2 2 3
+13 28 1 21
+14 22 2 5 45
+16 22 2 0 65
+18 1a 2 1 312
+20 70 3 2 0 1 266
+23 6e 3 2 0 2 268
+26 6e 3 1 0 271
+29 0c 1 0
+30 70 3 2 5 0 227
+33 27 1 5
+34 81 1 3 2
+35 bd 1 3 3
+36 bb 1 0 3
+37 d8 2 2 2 1
+39 28 1 -36
+40 10 1 0
+method 9 Lfx/java/java17/Asserts;->intMessage(I)Ljava/lang/String; 7080 3 1 2 30 0
+0 63 2 0 2
+2 39 2 0 13
+4 13 2 0 42
+6 32 2 2 0 3
+8 28 1 7
+9 22 2 0 45
+11 70 3 2 0 2 225
+14 27 1 0
+15 22 2 0 65
+17 1a 2 1 319
+19 70 3 2 0 1 266
+22 6e 3 2 0 2 268
+25 6e 3 1 0 271
+28 0c 1 2
+29 11 1 2
+method 10 Lfx/java/java17/Asserts;->otherMessages(JCLjava/lang/String;)J 7256 7 4 3 70 0
+0 63 2 0 2
+2 39 2 0 15
+4 16 2 1 0
+6 31 2 1 3 1
+8 3a 2 1 3
+10 28 1 7
+11 22 2 5 45
+13 70 3 3 5 3 4 226
+16 27 1 5
+17 39 2 0 13
+19 13 2 1 113
+21 32 2 5 1 3
+23 28 1 7
+24 22 2 3 45
+26 70 3 2 3 5 224
+29 27 1 3
+30 39 2 0 27
+32 38 2 6 25
+34 6e 3 1 6 259
+37 0a 1 0
+38 39 2 0 3
+40 28 1 17
+41 22 2 3 45
+43 22 2 4 65
+45 1a 2 5 246
+47 70 3 2 4 5 266
+50 6e 3 2 4 6 270
+53 70 3 2 3 4 227
+56 27 1 3
+57 81 1 0 5
+58 bb 1 3 0
+59 39 2 6 4
+61 12 1 5 0
+62 28 1 5
+63 6e 3 1 6 260
+66 0a 1 5
+67 81 1 5 5
+68 bb 1 3 5
+69 10 1 3
+method 11 Lfx/java/java17/Asserts;->positive(I)I 7028 2 1 1 18 0
+0 63 2 0 2
+2 39 2 0 11
+4 3d 2 1 3
+6 28 1 7
+7 22 2 1 45
+9 70 3 1 1 223
+12 27 1 1
+13 71 3 1 1 250
+16 0a 1 1
+17 0f 1 1
+class 3 Lfx/java/java17/Expr$Add$0;
+method 12 Lfx/java/java17/Expr$Add$0;->m(D)I 7584 2 2 2 5 0
+0 71 3 2 0 1 235
+3 0a 1 0
+4 0f 1 0
+method 13 Lfx/java/java17/Expr$Add$0;->m(I)I 7612 1 1 0 1 0
+0 0f 1 0
+method 14 Lfx/java/java17/Expr$Add$0;->m(II)I 7632 2 2 0 4 0
+0 da 2 0 0 31
+2 b0 1 0 1
+3 0f 1 0
+method 15 Lfx/java/java17/Expr$Add$0;->m(Ljava/lang/Object;)I 7656 1 1 1 5 0
+0 71 3 1 0 276
+3 0a 1 0
+4 0f 1 0
+method 16 Lfx/java/java17/Expr$Add$0;->m(Ljava/lang/Object;Ljava/lang/Object;)I 7684 2 2 1 12 0
+0 71 3 1 0 276
+3 0a 1 0
+4 da 2 0 0 31
+6 71 3 1 1 276
+9 0a 1 1
+10 b0 1 0 1
+11 0f 1 0
+method 17 Lfx/java/java17/Expr$Add$0;->m(ZIIIIJFDLjava/lang/Object;)I 7476 11 11 2 45 0
+0 71 3 1 0 228
+3 0a 1 0
+4 da 2 0 0 31
+6 b0 1 0 1
+7 da 2 0 0 31
+9 b0 1 0 2
+10 da 2 0 0 31
+12 b0 1 0 3
+13 da 2 0 0 31
+15 b0 1 0 4
+16 da 2 0 0 31
+18 71 3 2 5 6 248
+21 0a 1 1
+22 b0 1 0 1
+23 da 2 0 0 31
+25 71 3 1 7 239
+28 0a 1 1
+29 b0 1 0 1
+30 da 2 0 0 31
+32 71 3 2 8 9 235
+35 0a 1 1
+36 b0 1 0 1
+37 da 2 0 0 31
+39 71 3 1 10 276
+42 0a 1 1
+43 b0 1 0 1
+44 0f 1 0
+method 18 Lfx/java/java17/Expr$Add$0;->m([Ljava/lang/Object;Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/String; 7724 5 3 2 74 0
+0 6e 3 1 4 260
+3 0a 1 0
+4 12 1 1 0
+5 39 2 0 5
+7 23 2 4 1 76
+9 28 1 7
+10 1a 2 0 25
+12 6e 3 2 4 0 261
+15 0c 1 4
+16 22 2 0 65
+18 70 3 1 0 265
+21 6e 3 1 3 234
+24 0c 1 3
+25 6e 3 2 0 3 270
+28 1a 2 3 205
+30 6e 3 2 0 3 270
+33 21 1 3 4
+34 35 2 1 3 30
+36 46 2 3 4 1
+38 6e 3 2 0 3 270
+41 1a 2 3 29
+43 6e 3 2 0 3 270
+46 46 2 3 2 1
+48 6e 3 2 0 3 269
+51 21 1 3 4
+52 d8 2 3 3 -1
+54 32 2 1 3 7
+56 1a 2 3 21
+58 6e 3 2 0 3 270
+61 d8 2 1 1 1
+63 28 1 -30
+64 1a 2 2 210
+66 6e 3 2 0 2 270
+69 6e 3 1 0 271
+72 0c 1 2
+73 11 1 2
+class 4 Lfx/java/java17/Expr;
+method 49 Lfx/java/java17/Expr;->eval(Lfx/java/java17/Expr;)I 9056 4 1 2 99 0
+0 20 2 0 3 17
+2 38 2 0 9
+4 1f 2 3 17
+6 6e 3 1 3 33
+9 0a 1 3
+10 0f 1 3
+11 20 2 0 3 19
+13 38 2 0 14
+15 1f 2 3 19
+17 6e 3 1 3 47
+20 0c 1 3
+21 71 3 1 3 49
+24 0a 1 3
+25 7b 1 3 3
+26 0f 1 3
+27 20 2 0 3 16
+29 38 2 0 22
+31 1f 2 3 16
+33 6e 3 1 3 24
+36 0c 1 0
+37 71 3 1 0 49
+40 0a 1 0
+41 6e 3 1 3 25
+44 0c 1 3
+45 71 3 1 3 49
+48 0a 1 3
+49 b0 1 0 3
+50 0f 1 0
+51 20 2 0 3 18
+53 38 2 0 22
+55 1f 2 3 18
+57 6e 3 1 3 39
+60 0c 1 0
+61 71 3 1 0 49
+64 0a 1 0
+65 6e 3 1 3 40
+68 0c 1 3
+69 71 3 1 3 49
+72 0a 1 3
+73 b2 1 0 3
+74 0f 1 0
+75 22 2 0 54
+77 71 3 1 3 264
+80 0c 1 3
+81 22 2 1 65
+83 1a 2 2 372
+85 70 3 2 1 2 266
+88 6e 3 2 1 3 270
+91 6e 3 1 1 271
+94 0c 1 3
+95 70 3 2 0 3 241
+98 27 1 0
+method 50 Lfx/java/java17/Expr;->evalSample(III)I 9272 3 3 3 9 0
+0 71 3 3 0 1 2 51
+3 0c 1 0
+4 71 3 1 0 49
+7 0a 1 0
+8 0f 1 0
+method 51 Lfx/java/java17/Expr;->sample(III)Lfx/java/java17/Expr; 8976 7 3 3 31 0
+0 22 2 0 16
+2 22 2 1 17
+4 70 3 2 1 4 29
+7 22 2 4 18
+9 22 2 2 17
+11 70 3 2 2 5 29
+14 22 2 5 19
+16 22 2 3 17
+18 70 3 2 3 6 29
+21 70 3 2 5 3 44
+24 70 3 3 4 2 5 36
+27 70 3 3 0 1 4 21
+30 11 1 0
+method 52 Lfx/java/java17/Expr;->show(Lfx/java/java17/Expr;)Ljava/lang/String; 9308 4 1 2 140 0
+0 20 2 0 3 17
+2 38 2 0 13
+4 1f 2 3 17
+6 6e 3 1 3 33
+9 0a 1 3
+10 71 3 1 3 246
+13 0c 1 3
+14 11 1 3
+15 20 2 0 3 19
+17 38 2 0 27
+19 1f 2 3 19
+21 6e 3 1 3 47
+24 0c 1 3
+25 71 3 1 3 52
+28 0c 1 3
+29 22 2 0 65
+31 1a 2 1 22
+33 70 3 2 0 1 266
+36 6e 3 2 0 3 270
+39 6e 3 1 0 271
+42 0c 1 3
+43 11 1 3
+44 20 2 0 3 16
+46 38 2 0 48
+48 1f 2 3 16
+50 6e 3 1 3 24
+53 0c 1 0
+54 71 3 1 0 52
+57 0c 1 0
+58 6e 3 1 3 25
+61 0c 1 3
+62 71 3 1 3 52
+65 0c 1 3
+66 22 2 1 65
+68 1a 2 2 14
+70 70 3 2 1 2 266
+73 6e 3 2 1 0 270
+76 1a 2 0 4
+78 6e 3 2 1 0 270
+81 6e 3 2 1 3 270
+84 1a 2 3 20
+86 6e 3 2 1 3 270
+89 6e 3 1 1 271
+92 0c 1 3
+93 11 1 3
+94 20 2 0 3 18
+96 38 2 0 41
+98 1f 2 3 18
+100 6e 3 1 3 39
+103 0c 1 0
+104 71 3 1 0 52
+107 0c 1 0
+108 6e 3 1 3 40
+111 0c 1 3
+112 71 3 1 3 52
+115 0c 1 3
+116 22 2 1 65
+118 70 3 1 1 265
+121 6e 3 2 1 0 270
+124 1a 2 0 3
+126 6e 3 2 1 0 270
+129 6e 3 2 1 3 270
+132 6e 3 1 1 271
+135 0c 1 3
+136 11 1 3
+137 1a 2 3 32
+139 11 1 3
+method 53 Lfx/java/java17/Expr;->showSample(III)Ljava/lang/String; 9604 4 3 3 33 0
+0 71 3 3 1 2 3 51
+3 0c 1 0
+4 71 3 1 0 52
+7 0c 1 0
+8 71 3 3 1 2 3 50
+11 0a 1 1
+12 22 2 2 65
+14 70 3 1 2 265
+17 6e 3 2 2 0 270
+20 1a 2 3 5
+22 6e 3 2 2 3 270
+25 6e 3 2 2 1 268
+28 6e 3 1 2 271
+31 0c 1 1
+32 11 1 1
+class 5 Lfx/java/java17/Expr$Add;
+method 19 Lfx/java/java17/Expr$Add;->$record$equals(Ljava/lang/Object;)Z 7888 4 2 2 30 0
+0 20 2 0 3 16
+2 38 2 0 26
+4 1f 2 3 16
+6 54 2 0 2 3
+8 54 2 1 3 3
+10 71 3 2 0 1 275
+13 0a 1 0
+14 38 2 0 14
+16 54 2 2 2 4
+18 54 2 3 3 4
+20 71 3 2 2 3 275
+23 0a 1 2
+24 38 2 2 4
+26 12 1 2 1
+27 0f 1 2
+28 12 1 2 0
+29 0f 1 2
+method 20 Lfx/java/java17/Expr$Add;->$record$getFieldsAsObjects()[Ljava/lang/Object; 8076 2 1 2 9 0
+0 54 2 0 1 3
+2 54 2 1 1 4
+4 24 3 2 0 1 75
+7 0c 1 1
+8 11 1 1
+method 21 Lfx/java/java17/Expr$Add;-><init>(Lfx/java/java17/Expr;Lfx/java/java17/Expr;)V 8156 3 3 1 8 0
+0 70 3 1 0 0
+3 5b 2 1 0 3
+5 5b 2 2 0 4
+7 0e 1
+method 22 Lfx/java/java17/Expr$Add;->equals(Ljava/lang/Object;)Z 7964 2 2 2 5 0
+0 70 3 2 0 1 19
+3 0a 1 0
+4 0f 1 0
+method 23 Lfx/java/java17/Expr$Add;->hashCode()I 8040 2 1 2 9 0
+0 54 2 0 1 3
+2 54 2 1 1 4
+4 71 3 2 0 1 16
+7 0a 1 1
+8 0f 1 1
+method 24 Lfx/java/java17/Expr$Add;->left()Lfx/java/java17/Expr; 7992 1 1 0 3 0
+0 54 2 0 0 3
+2 11 1 0
+method 25 Lfx/java/java17/Expr$Add;->right()Lfx/java/java17/Expr; 8016 1 1 0 3 0
+0 54 2 0 0 4
+2 11 1 0
+method 26 Lfx/java/java17/Expr$Add;->toString()Ljava/lang/String; 8112 3 1 3 13 0
+0 70 3 1 2 20
+3 0c 1 2
+4 1c 2 0 16
+6 1a 2 1 285
+8 71 3 3 2 0 1 18
+11 0c 1 2
+12 11 1 2
+class 6 Lfx/java/java17/Expr$Const;
+method 27 Lfx/java/java17/Expr$Const;->$record$equals(Ljava/lang/Object;)Z 8188 3 2 0 16 0
+0 20 2 0 2 17
+2 38 2 0 12
+4 1f 2 2 17
+6 52 2 1 1 5
+8 52 2 2 2 5
+10 33 2 1 2 4
+12 12 1 1 1
+13 0f 1 1
+14 12 1 1 0
+15 0f 1 1
+method 28 Lfx/java/java17/Expr$Const;->$record$getFieldsAsObjects()[Ljava/lang/Object; 8320 1 1 1 11 0
+0 52 2 0 0 5
+2 71 3 1 0 247
+5 0c 1 0
+6 24 3 1 0 75
+9 0c 1 0
+10 11 1 0
+method 29 Lfx/java/java17/Expr$Const;-><init>(I)V 8404 2 2 1 6 0
+0 70 3 1 0 0
+3 59 2 1 0 5
+5 0e 1
+method 30 Lfx/java/java17/Expr$Const;->equals(Ljava/lang/Object;)Z 8236 2 2 2 5 0
+0 70 3 2 0 1 27
+3 0a 1 0
+4 0f 1 0
+method 31 Lfx/java/java17/Expr$Const;->hashCode()I 8264 1 1 1 7 0
+0 52 2 0 0 5
+2 71 3 1 0 13
+5 0a 1 0
+6 0f 1 0
+method 32 Lfx/java/java17/Expr$Const;->toString()Ljava/lang/String; 8360 3 1 3 13 0
+0 70 3 1 2 28
+3 0c 1 2
+4 1c 2 0 17
+6 1a 2 1 374
+8 71 3 3 2 0 1 18
+11 0c 1 2
+12 11 1 2
+method 33 Lfx/java/java17/Expr$Const;->value()I 8296 1 1 0 3 0
+0 52 2 0 0 5
+2 0f 1 0
+class 7 Lfx/java/java17/Expr$Mul;
+method 34 Lfx/java/java17/Expr$Mul;->$record$equals(Ljava/lang/Object;)Z 8432 4 2 2 30 0
+0 20 2 0 3 18
+2 38 2 0 26
+4 1f 2 3 18
+6 54 2 0 2 6
+8 54 2 1 3 6
+10 71 3 2 0 1 275
+13 0a 1 0
+14 38 2 0 14
+16 54 2 2 2 7
+18 54 2 3 3 7
+20 71 3 2 2 3 275
+23 0a 1 2
+24 38 2 2 4
+26 12 1 2 1
+27 0f 1 2
+28 12 1 2 0
+29 0f 1 2
+method 35 Lfx/java/java17/Expr$Mul;->$record$getFieldsAsObjects()[Ljava/lang/Object; 8620 2 1 2 9 0
+0 54 2 0 1 6
+2 54 2 1 1 7
+4 24 3 2 0 1 75
+7 0c 1 1
+8 11 1 1
+method 36 Lfx/java/java17/Expr$Mul;-><init>(Lfx/java/java17/Expr;Lfx/java/java17/Expr;)V 8700 3 3 1 8 0
+0 70 3 1 0 0
+3 5b 2 1 0 6
+5 5b 2 2 0 7
+7 0e 1
+method 37 Lfx/java/java17/Expr$Mul;->equals(Ljava/lang/Object;)Z 8508 2 2 2 5 0
+0 70 3 2 0 1 34
+3 0a 1 0
+4 0f 1 0
+method 38 Lfx/java/java17/Expr$Mul;->hashCode()I 8584 2 1 2 9 0
+0 54 2 0 1 6
+2 54 2 1 1 7
+4 71 3 2 0 1 16
+7 0a 1 1
+8 0f 1 1
+method 39 Lfx/java/java17/Expr$Mul;->left()Lfx/java/java17/Expr; 8536 1 1 0 3 0
+0 54 2 0 0 6
+2 11 1 0
+method 40 Lfx/java/java17/Expr$Mul;->right()Lfx/java/java17/Expr; 8560 1 1 0 3 0
+0 54 2 0 0 7
+2 11 1 0
+method 41 Lfx/java/java17/Expr$Mul;->toString()Ljava/lang/String; 8656 3 1 3 13 0
+0 70 3 1 2 35
+3 0c 1 2
+4 1c 2 0 18
+6 1a 2 1 285
+8 71 3 3 2 0 1 18
+11 0c 1 2
+12 11 1 2
+class 8 Lfx/java/java17/Expr$Neg;
+method 42 Lfx/java/java17/Expr$Neg;->$record$equals(Ljava/lang/Object;)Z 8732 3 2 2 20 0
+0 20 2 0 2 19
+2 38 2 0 16
+4 1f 2 2 19
+6 54 2 1 1 8
+8 54 2 2 2 8
+10 71 3 2 1 2 275
+13 0a 1 1
+14 38 2 1 4
+16 12 1 1 1
+17 0f 1 1
+18 12 1 1 0
+19 0f 1 1
+method 43 Lfx/java/java17/Expr$Neg;->$record$getFieldsAsObjects()[Ljava/lang/Object; 8872 1 1 1 7 0
+0 54 2 0 0 8
+2 24 3 1 0 75
+5 0c 1 0
+6 11 1 0
+method 44 Lfx/java/java17/Expr$Neg;-><init>(Lfx/java/java17/Expr;)V 8948 2 2 1 6 0
+0 70 3 1 0 0
+3 5b 2 1 0 8
+5 0e 1
+method 45 Lfx/java/java17/Expr$Neg;->equals(Ljava/lang/Object;)Z 8788 2 2 2 5 0
+0 70 3 2 0 1 42
+3 0a 1 0
+4 0f 1 0
+method 46 Lfx/java/java17/Expr$Neg;->hashCode()I 8840 1 1 1 7 0
+0 54 2 0 0 8
+2 71 3 1 0 15
+5 0a 1 0
+6 0f 1 0
+method 47 Lfx/java/java17/Expr$Neg;->operand()Lfx/java/java17/Expr; 8816 1 1 0 3 0
+0 54 2 0 0 8
+2 11 1 0
+method 48 Lfx/java/java17/Expr$Neg;->toString()Ljava/lang/String; 8904 3 1 3 13 0
+0 70 3 1 2 43
+3 0c 1 2
+4 1c 2 0 19
+6 1a 2 1 321
+8 71 3 3 2 0 1 18
+11 0c 1 2
+12 11 1 2
+class 9 Lfx/java/java17/Patterns$Money;
+method 54 Lfx/java/java17/Patterns$Money;-><init>(J)V 9772 3 3 1 6 0
+0 70 3 1 0 253
+3 5a 2 1 0 9
+5 0e 1
+method 55 Lfx/java/java17/Patterns$Money;->equals(Ljava/lang/Object;)Z 9688 4 2 0 18 0
+0 20 2 0 3 21
+2 38 2 0 14
+4 1f 2 3 21
+6 53 2 0 3 9
+8 53 2 2 2 9
+10 31 2 2 0 2
+12 39 2 2 4
+14 12 1 2 1
+15 0f 1 2
+16 12 1 2 0
+17 0f 1 2
+method 56 Lfx/java/java17/Patterns$Money;->hashCode()I 9740 3 1 2 7 0
+0 53 2 0 2 9
+2 71 3 2 0 1 248
+5 0a 1 2
+6 0f 1 2
+class 10 Lfx/java/java17/Patterns$Node;
+method 57 Lfx/java/java17/Patterns$Node;-><init>(Ljava/lang/Object;I)V 9800 3 3 1 8 0
+0 70 3 1 0 253
+3 5b 2 1 0 10
+5 59 2 2 0 11
+7 0e 1
+class 11 Lfx/java/java17/Patterns;
+method 58 Lfx/java/java17/Patterns;-><init>()V 10612 1 1 1 4 0
+0 70 3 1 0 253
+3 0e 1
+method 59 Lfx/java/java17/Patterns;->chain(I)I 9916 4 1 3 21 0
+0 1a 2 0 248
+2 12 1 1 0
+3 dd 2 2 3 7
+5 35 2 1 2 11
+7 22 2 2 22
+9 70 3 3 2 0 1 57
+12 d8 2 1 1 1
+14 07 1 0 2
+15 28 1 -12
+16 71 3 1 0 62
+19 0a 1 3
+20 0f 1 3
+method 60 Lfx/java/java17/Patterns;->charsOf(Ljava/lang/Object;)Ljava/lang/String; 10504 3 1 2 28 0
+0 20 2 0 2 48
+2 38 2 0 23
+4 1f 2 2 48
+6 72 3 1 2 231
+9 0a 1 2
+10 22 2 0 65
+12 1a 2 1 230
+14 70 3 2 0 1 266
+17 6e 3 2 0 2 268
+20 6e 3 1 0 271
+23 0c 1 2
+24 11 1 2
+25 1a 2 2 323
+27 11 1 2
+method 61 Lfx/java/java17/Patterns;->charsOfKind(ILjava/lang/String;)Ljava/lang/String; 10576 2 2 2 9 0
+0 71 3 2 0 1 70
+3 0c 1 0
+4 71 3 1 0 60
+7 0c 1 0
+8 11 1 0
+method 62 Lfx/java/java17/Patterns;->depth(Ljava/lang/Object;)I 9976 4 1 0 20 0
+0 12 1 0 0
+1 01 1 1 0
+2 20 2 2 3 22
+4 38 2 2 12
+6 1f 2 3 22
+8 d8 2 0 0 1
+10 52 2 2 3 11
+12 b0 1 1 2
+13 54 2 3 3 10
+15 28 1 -13
+16 d2 2 0 0 1000
+18 b0 1 0 1
+19 0f 1 0
+method 63 Lfx/java/java17/Patterns;->firstChar(Ljava/lang/Object;)I 10032 3 1 2 20 0
+0 20 2 0 2 64
+2 12 1 1 0
+3 38 2 0 16
+5 1f 2 2 64
+7 6e 3 1 2 259
+10 0a 1 0
+11 38 2 0 3
+13 28 1 6
+14 6e 3 2 2 1 255
+17 0a 1 2
+18 0f 1 2
+19 0f 1 1
+method 64 Lfx/java/java17/Patterns;->firstCharOf(Ljava/lang/String;)I 10088 1 1 1 5 0
+0 71 3 1 0 63
+3 0a 1 0
+4 0f 1 0
+method 65 Lfx/java/java17/Patterns;->intValue(Ljava/lang/Object;)I 10116 2 1 1 13 0
+0 20 2 0 1 60
+2 38 2 0 9
+4 1f 2 1 60
+6 6e 3 1 1 252
+9 0a 1 1
+10 0f 1 1
+11 12 1 1 0
+12 0f 1 1
+method 66 Lfx/java/java17/Patterns;->intValueOfKind(I)I 10160 2 1 2 11 0
+0 1a 2 0 307
+2 71 3 2 1 0 70
+5 0c 1 1
+6 71 3 1 1 65
+9 0a 1 1
+10 0f 1 1
+method 67 Lfx/java/java17/Patterns;->lengthOf(Ljava/lang/Object;)I 10200 3 1 1 50 0
+0 20 2 0 2 64
+2 38 2 0 9
+4 1f 2 2 64
+6 6e 3 1 2 260
+9 0a 1 2
+10 0f 1 2
+11 20 2 0 2 73
+13 38 2 0 6
+15 1f 2 2 73
+17 21 1 2 2
+18 0f 1 2
+19 20 2 0 2 57
+21 38 2 0 16
+23 07 1 0 2
+24 1f 2 0 57
+26 6e 3 1 0 244
+29 0a 1 1
+30 3d 2 1 7
+32 6e 3 1 0 244
+35 0a 1 2
+36 0f 1 2
+37 20 2 0 2 67
+39 38 2 0 9
+41 1f 2 2 67
+43 72 3 1 2 274
+46 0a 1 2
+47 0f 1 2
+48 12 1 2 -1
+49 0f 1 2
+method 68 Lfx/java/java17/Patterns;->lengthOfKind(ILjava/lang/String;)I 10316 2 2 2 9 0
+0 71 3 2 0 1 70
+3 0c 1 0
+4 71 3 1 0 67
+7 0a 1 0
+8 0f 1 0
+method 69 Lfx/java/java17/Patterns;->moneyEquals(JJ)Z 9832 6 4 3 33 0
+0 22 2 0 21
+2 70 3 3 0 2 3 54
+5 22 2 1 21
+7 70 3 3 1 4 5 54
+10 6e 3 2 0 1 55
+13 0a 1 4
+14 38 2 4 17
+16 22 2 4 21
+18 70 3 3 4 2 3 54
+21 1a 2 2 378
+23 6e 3 2 4 2 55
+26 0a 1 2
+27 39 2 2 4
+29 12 1 2 1
+30 0f 1 2
+31 12 1 2 0
+32 0f 1 2
+method 70 Lfx/java/java17/Patterns;->sample(ILjava/lang/String;)Ljava/lang/Object; 10352 3 2 3 67 0
+0 38 2 1 66
+2 12 1 0 1
+3 32 2 1 0 56
+5 12 1 0 2
+6 32 2 1 0 44
+8 12 1 0 3
+9 32 2 1 0 31
+11 12 1 0 4
+12 32 2 1 0 14
+14 12 1 2 5
+15 32 2 1 2 4
+17 12 1 1 0
+18 11 1 1
+19 19 2 1 4612811918334230528
+21 71 3 2 1 2 236
+24 0c 1 1
+25 11 1 1
+26 22 2 1 66
+28 70 3 1 1 272
+31 72 3 2 1 2 273
+34 1a 2 2 378
+36 72 3 2 1 2 273
+39 11 1 1
+40 22 2 1 65
+42 39 2 2 4
+44 1a 2 2 343
+46 70 3 2 1 2 266
+49 11 1 1
+50 d8 2 2 1 1
+52 d8 2 0 1 2
+54 24 3 3 1 2 0 73
+57 0c 1 1
+58 11 1 1
+59 da 2 1 1 7
+61 71 3 1 1 247
+64 0c 1 1
+65 11 1 1
+66 11 1 2
+class 12 Lfx/java/java17/Records$1MinMax;
+method 71 Lfx/java/java17/Records$1MinMax;->$record$equals(Ljava/lang/Object;)Z 10636 4 2 0 22 0
+0 20 2 0 3 24
+2 38 2 0 18
+4 1f 2 3 24
+6 52 2 0 2 13
+8 52 2 1 3 13
+10 33 2 0 1 10
+12 52 2 2 2 12
+14 52 2 3 3 12
+16 33 2 2 3 4
+18 12 1 2 1
+19 0f 1 2
+20 12 1 2 0
+21 0f 1 2
+method 72 Lfx/java/java17/Records$1MinMax;->$record$getFieldsAsObjects()[Ljava/lang/Object; 10836 2 1 2 17 0
+0 52 2 0 1 13
+2 71 3 1 0 247
+5 0c 1 0
+6 52 2 1 1 12
+8 71 3 1 1 247
+11 0c 1 1
+12 24 3 2 0 1 75
+15 0c 1 1
+16 11 1 1
+method 73 Lfx/java/java17/Records$1MinMax;-><init>(II)V 10932 3 3 1 8 0
+0 70 3 1 0 0
+3 59 2 1 0 13
+5 59 2 2 0 12
+7 0e 1
+method 74 Lfx/java/java17/Records$1MinMax;->equals(Ljava/lang/Object;)Z 10696 2 2 2 5 0
+0 70 3 2 0 1 71
+3 0a 1 0
+4 0f 1 0
+method 75 Lfx/java/java17/Records$1MinMax;->hashCode()I 10724 2 1 2 9 0
+0 52 2 0 1 13
+2 52 2 1 1 12
+4 71 3 2 0 1 14
+7 0a 1 1
+8 0f 1 1
+method 76 Lfx/java/java17/Records$1MinMax;->max()I 10760 1 1 0 3 0
+0 52 2 0 0 12
+2 0f 1 0
+method 77 Lfx/java/java17/Records$1MinMax;->min()I 10784 1 1 0 3 0
+0 52 2 0 0 13
+2 0f 1 0
+method 78 Lfx/java/java17/Records$1MinMax;->spread()I 10808 2 1 0 6 0
+0 52 2 0 1 12
+2 52 2 1 1 13
+4 b1 1 0 1
+5 0f 1 0
+method 79 Lfx/java/java17/Records$1MinMax;->toString()Ljava/lang/String; 10888 3 1 3 13 0
+0 70 3 1 2 72
+3 0c 1 2
+4 1c 2 0 24
+6 1a 2 1 303
+8 71 3 3 2 0 1 18
+11 0c 1 2
+12 11 1 2
+class 13 Lfx/java/java17/Records$Bag;
+method 80 Lfx/java/java17/Records$Bag;->$record$equals(Ljava/lang/Object;)Z 10964 3 2 2 20 0
+0 20 2 0 2 25
+2 38 2 0 16
+4 1f 2 2 25
+6 54 2 1 1 14
+8 54 2 2 2 14
+10 71 3 2 1 2 275
+13 0a 1 1
+14 38 2 1 4
+16 12 1 1 1
+17 0f 1 1
+18 12 1 1 0
+19 0f 1 1
+method 81 Lfx/java/java17/Records$Bag;->$record$getFieldsAsObjects()[Ljava/lang/Object; 11148 1 1 1 7 0
+0 54 2 0 0 14
+2 24 3 1 0 75
+5 0c 1 0
+6 11 1 0
+method 82 Lfx/java/java17/Records$Bag;-><init>([I)V 11224 2 2 1 6 0
+0 70 3 1 0 0
+3 5b 2 1 0 14
+5 0e 1
+method 83 Lfx/java/java17/Records$Bag;->equals(Ljava/lang/Object;)Z 11020 2 2 2 5 0
+0 70 3 2 0 1 80
+3 0a 1 0
+4 0f 1 0
+method 84 Lfx/java/java17/Records$Bag;->hashCode()I 11048 1 1 1 7 0
+0 54 2 0 0 14
+2 71 3 1 0 15
+5 0a 1 0
+6 0f 1 0
+method 85 Lfx/java/java17/Records$Bag;->items()[I 11124 1 1 0 3 0
+0 54 2 0 0 14
+2 11 1 0
+method 86 Lfx/java/java17/Records$Bag;->toString()Ljava/lang/String; 11180 3 1 3 13 0
+0 70 3 1 2 81
+3 0c 1 2
+4 1c 2 0 25
+6 1a 2 1 274
+8 71 3 3 2 0 1 18
+11 0c 1 2
+12 11 1 2
+method 87 Lfx/java/java17/Records$Bag;->total()I 11080 5 1 0 14 0
+0 54 2 4 4 14
+2 21 1 0 4
+3 12 1 1 0
+4 01 1 2 1
+5 35 2 1 0 8
+7 44 2 3 4 1
+9 b0 1 2 3
+10 d8 2 1 1 1
+12 28 1 -7
+13 0f 1 2
+class 14 Lfx/java/java17/Records$Sized;
+method 151 Lfx/java/java17/Records$Sized;->isEmpty()Z 13748 1 1 1 10 0
+0 72 3 1 0 152
+3 0a 1 0
+4 39 2 0 4
+6 12 1 0 1
+7 0f 1 0
+8 12 1 0 0
+9 0f 1 0
+class 15 Lfx/java/java17/Records$Empty;
+method 88 Lfx/java/java17/Records$Empty;->$record$equals(Ljava/lang/Object;)Z 11252 2 2 0 10 0
+0 20 2 0 1 26
+2 38 2 0 6
+4 1f 2 1 26
+6 12 1 0 1
+7 0f 1 0
+8 12 1 0 0
+9 0f 1 0
+method 89 Lfx/java/java17/Records$Empty;->$record$getFieldsAsObjects()[Ljava/lang/Object; 11356 1 1 0 4 0
+0 12 1 0 0
+1 23 2 0 0 75
+3 11 1 0
+method 90 Lfx/java/java17/Records$Empty;-><init>()V 11424 1 1 1 4 0
+0 70 3 1 0 0
+3 0e 1
+method 91 Lfx/java/java17/Records$Empty;->equals(Ljava/lang/Object;)Z 11288 2 2 2 5 0
+0 70 3 2 0 1 88
+3 0a 1 0
+4 0f 1 0
+method 92 Lfx/java/java17/Records$Empty;->hashCode()I 11316 1 1 0 2 0
+0 12 1 0 0
+1 0f 1 0
+method 94 Lfx/java/java17/Records$Empty;->size()I 11336 1 1 0 2 0
+0 12 1 0 0
+1 0f 1 0
+method 95 Lfx/java/java17/Records$Empty;->toString()Ljava/lang/String; 11380 3 1 3 13 0
+0 70 3 1 2 89
+3 0c 1 2
+4 1c 2 0 26
+6 1a 2 1 0
+8 71 3 3 2 0 1 18
+11 0c 1 2
+12 11 1 2
+class 16 Lfx/java/java17/Records$Mixed;
+method 96 Lfx/java/java17/Records$Mixed;->$record$equals(Ljava/lang/Object;)Z 11448 6 2 2 74 0
+0 20 2 0 5 27
+2 38 2 0 70
+4 1f 2 5 27
+6 55 2 0 4 23
+8 55 2 1 5 23
+10 33 2 0 1 62
+12 56 2 0 4 15
+14 56 2 1 5 15
+16 33 2 0 1 56
+18 58 2 0 4 21
+20 58 2 1 5 21
+22 33 2 0 1 50
+24 57 2 0 4 16
+26 57 2 1 5 16
+28 33 2 0 1 44
+30 52 2 0 4 19
+32 52 2 1 5 19
+34 33 2 0 1 38
+36 53 2 0 4 20
+38 53 2 2 5 20
+40 31 2 0 0 2
+42 39 2 0 30
+44 52 2 0 4 18
+46 52 2 1 5 18
+48 2d 2 0 0 1
+50 39 2 0 22
+52 53 2 0 4 17
+54 53 2 2 5 17
+56 2f 2 0 0 2
+58 39 2 0 14
+60 54 2 4 4 22
+62 54 2 5 5 22
+64 71 3 2 4 5 275
+67 0a 1 4
+68 38 2 4 4
+70 12 1 4 1
+71 0f 1 4
+72 12 1 4 0
+73 0f 1 4
+method 97 Lfx/java/java17/Records$Mixed;->$record$getFieldsAsObjects()[Ljava/lang/Object; 11848 11 1 9 55 0
+0 55 2 0 10 23
+2 71 3 1 0 229
+5 0c 1 1
+6 56 2 0 10 15
+8 71 3 1 0 230
+11 0c 1 2
+12 58 2 0 10 21
+14 71 3 1 0 254
+17 0c 1 3
+18 57 2 0 10 16
+20 71 3 1 0 232
+23 0c 1 4
+24 52 2 0 10 19
+26 71 3 1 0 247
+29 0c 1 5
+30 53 2 6 10 20
+32 71 3 2 6 7 249
+35 0c 1 6
+36 52 2 0 10 18
+38 71 3 1 0 240
+41 0c 1 7
+42 53 2 8 10 17
+44 71 3 2 8 9 236
+47 0c 1 8
+48 54 2 9 10 22
+50 25 3 9 1 75
+53 0c 1 10
+54 11 1 10
+method 98 Lfx/java/java17/Records$Mixed;-><init>(ZBSCIJFDLjava/lang/String;)V 12092 12 12 1 22 0
+0 70 3 1 0 0
+3 5c 2 1 0 23
+5 5d 2 2 0 15
+7 5f 2 3 0 21
+9 5e 2 4 0 16
+11 59 2 5 0 19
+13 5a 2 6 0 20
+15 59 2 8 0 18
+17 5a 2 9 0 17
+19 5b 2 11 0 22
+21 0e 1
+method 99 Lfx/java/java17/Records$Mixed;->b()B 11664 1 1 0 3 0
+0 56 2 0 0 15
+2 0f 1 0
+method 100 Lfx/java/java17/Records$Mixed;->c()C 11688 1 1 0 3 0
+0 57 2 0 0 16
+2 0f 1 0
+method 101 Lfx/java/java17/Records$Mixed;->d()D 11712 3 1 0 3 0
+0 53 2 0 2 17
+2 10 1 0
+method 102 Lfx/java/java17/Records$Mixed;->equals(Ljava/lang/Object;)Z 11612 2 2 2 5 0
+0 70 3 2 0 1 96
+3 0a 1 0
+4 0f 1 0
+method 103 Lfx/java/java17/Records$Mixed;->f()F 11736 1 1 0 3 0
+0 52 2 0 0 18
+2 0f 1 0
+method 104 Lfx/java/java17/Records$Mixed;->hashCode()I 11760 12 1 11 23 0
+0 55 2 0 11 23
+2 56 2 1 11 15
+4 58 2 2 11 21
+6 57 2 3 11 16
+8 52 2 4 11 19
+10 53 2 5 11 20
+12 52 2 7 11 18
+14 53 2 8 11 17
+16 54 2 10 11 22
+18 77 3 11 0 17
+21 0a 1 11
+22 0f 1 11
+method 105 Lfx/java/java17/Records$Mixed;->i()I 11824 1 1 0 3 0
+0 52 2 0 0 19
+2 0f 1 0
+method 106 Lfx/java/java17/Records$Mixed;->j()J 12044 3 1 0 3 0
+0 53 2 0 2 20
+2 10 1 0
+method 107 Lfx/java/java17/Records$Mixed;->s()S 12068 1 1 0 3 0
+0 58 2 0 0 21
+2 0f 1 0
+method 108 Lfx/java/java17/Records$Mixed;->str()Ljava/lang/String; 11976 1 1 0 3 0
+0 54 2 0 0 22
+2 11 1 0
+method 109 Lfx/java/java17/Records$Mixed;->toString()Ljava/lang/String; 12000 3 1 3 13 0
+0 70 3 1 2 97
+3 0c 1 2
+4 1c 2 0 27
+6 1a 2 1 383
+8 71 3 3 2 0 1 18
+11 0c 1 2
+12 11 1 2
+method 110 Lfx/java/java17/Records$Mixed;->z()Z 11640 1 1 0 3 0
+0 55 2 0 0 23
+2 0f 1 0
+class 17 Lfx/java/java17/Records$Name;
+method 111 Lfx/java/java17/Records$Name;->$record$equals(Ljava/lang/Object;)Z 12152 4 2 2 30 0
+0 20 2 0 3 28
+2 38 2 0 26
+4 1f 2 3 28
+6 54 2 0 2 24
+8 54 2 1 3 24
+10 71 3 2 0 1 275
+13 0a 1 0
+14 38 2 0 14
+16 54 2 2 2 25
+18 54 2 3 3 25
+20 71 3 2 2 3 275
+23 0a 1 2
+24 38 2 2 4
+26 12 1 2 1
+27 0f 1 2
+28 12 1 2 0
+29 0f 1 2
+method 112 Lfx/java/java17/Records$Name;->$record$getFieldsAsObjects()[Ljava/lang/Object; 12292 2 1 2 9 0
+0 54 2 0 1 24
+2 54 2 1 1 25
+4 24 3 2 0 1 75
+7 0c 1 1
+8 11 1 1
+method 113 Lfx/java/java17/Records$Name;-><init>(Ljava/lang/String;Ljava/lang/String;)V 12432 4 3 1 25 0
+0 70 3 1 1 0
+3 1a 2 0 0
+5 39 2 2 4
+7 07 1 2 0
+8 28 1 5
+9 6e 3 1 2 263
+12 0c 1 2
+13 5b 2 2 1 24
+15 39 2 3 3
+17 28 1 5
+18 6e 3 1 3 263
+21 0c 1 0
+22 5b 2 0 1 25
+24 0e 1
+method 114 Lfx/java/java17/Records$Name;->equals(Ljava/lang/Object;)Z 12228 2 2 2 5 0
+0 70 3 2 0 1 111
+3 0a 1 0
+4 0f 1 0
+method 115 Lfx/java/java17/Records$Name;->first()Ljava/lang/String; 12328 1 1 0 3 0
+0 54 2 0 0 24
+2 11 1 0
+method 116 Lfx/java/java17/Records$Name;->hashCode()I 12256 2 1 2 9 0
+0 54 2 0 1 24
+2 54 2 1 1 25
+4 71 3 2 0 1 16
+7 0a 1 1
+8 0f 1 1
+method 117 Lfx/java/java17/Records$Name;->last()Ljava/lang/String; 12352 2 1 2 9 0
+0 54 2 1 1 25
+2 62 2 0 46
+4 6e 3 2 1 0 262
+7 0c 1 1
+8 11 1 1
+method 118 Lfx/java/java17/Records$Name;->toString()Ljava/lang/String; 12388 3 1 3 13 0
+0 70 3 1 2 112
+3 0c 1 2
+4 1c 2 0 28
+6 1a 2 1 258
+8 71 3 3 2 0 1 18
+11 0c 1 2
+12 11 1 2
+class 18 Lfx/java/java17/Records$Pair;
+method 119 Lfx/java/java17/Records$Pair;->$record$equals(Ljava/lang/Object;)Z 12500 4 2 2 30 0
+0 20 2 0 3 29
+2 38 2 0 26
+4 1f 2 3 29
+6 54 2 0 2 26
+8 54 2 1 3 26
+10 71 3 2 0 1 275
+13 0a 1 0
+14 38 2 0 14
+16 54 2 2 2 27
+18 54 2 3 3 27
+20 71 3 2 2 3 275
+23 0a 1 2
+24 38 2 2 4
+26 12 1 2 1
+27 0f 1 2
+28 12 1 2 0
+29 0f 1 2
+method 120 Lfx/java/java17/Records$Pair;->$record$getFieldsAsObjects()[Ljava/lang/Object; 12724 2 1 2 9 0
+0 54 2 0 1 26
+2 54 2 1 1 27
+4 24 3 2 0 1 75
+7 0c 1 1
+8 11 1 1
+method 121 Lfx/java/java17/Records$Pair;-><init>(Ljava/lang/Object;Ljava/lang/Object;)V 12804 3 3 1 8 0
+0 70 3 1 0 0
+3 5b 2 1 0 26
+5 5b 2 2 0 27
+7 0e 1
+method 122 Lfx/java/java17/Records$Pair;->equals(Ljava/lang/Object;)Z 12576 2 2 2 5 0
+0 70 3 2 0 1 119
+3 0a 1 0
+4 0f 1 0
+method 123 Lfx/java/java17/Records$Pair;->first()Ljava/lang/Object; 12676 1 1 0 3 0
+0 54 2 0 0 26
+2 11 1 0
+method 124 Lfx/java/java17/Records$Pair;->hashCode()I 12640 2 1 2 9 0
+0 54 2 0 1 26
+2 54 2 1 1 27
+4 71 3 2 0 1 16
+7 0a 1 1
+8 0f 1 1
+method 125 Lfx/java/java17/Records$Pair;->second()Ljava/lang/Object; 12700 1 1 0 3 0
+0 54 2 0 0 27
+2 11 1 0
+method 126 Lfx/java/java17/Records$Pair;->swap()Lfx/java/java17/Records$Pair; 12604 3 1 3 10 0
+0 22 2 0 29
+2 54 2 1 2 27
+4 54 2 2 2 26
+6 70 3 3 0 1 2 121
+9 11 1 0
+method 127 Lfx/java/java17/Records$Pair;->toString()Ljava/lang/String; 12760 3 1 3 13 0
+0 70 3 1 2 120
+3 0c 1 2
+4 1c 2 0 29
+6 1a 2 1 259
+8 71 3 3 2 0 1 18
+11 0c 1 2
+12 11 1 2
+class 19 Lfx/java/java17/Records$Point;
+method 128 Lfx/java/java17/Records$Point;->$record$equals(Ljava/lang/Object;)Z 12836 4 2 0 22 0
+0 20 2 0 3 30
+2 38 2 0 18
+4 1f 2 3 30
+6 52 2 0 2 29
+8 52 2 1 3 29
+10 33 2 0 1 10
+12 52 2 2 2 30
+14 52 2 3 3 30
+16 33 2 2 3 4
+18 12 1 2 1
+19 0f 1 2
+20 12 1 2 0
+21 0f 1 2
+method 129 Lfx/java/java17/Records$Point;->$record$getFieldsAsObjects()[Ljava/lang/Object; 13132 2 1 2 17 0
+0 52 2 0 1 29
+2 71 3 1 0 247
+5 0c 1 0
+6 52 2 1 1 30
+8 71 3 1 1 247
+11 0c 1 1
+12 24 3 2 0 1 75
+15 0c 1 1
+16 11 1 1
+method 130 Lfx/java/java17/Records$Point;-><clinit>()V 13228 2 0 3 9 0
+0 22 2 0 30
+2 12 1 1 0
+3 70 3 3 0 1 1 132
+6 69 2 0 28
+8 0e 1
+method 131 Lfx/java/java17/Records$Point;-><init>(I)V 13264 2 2 3 4 0
+0 70 3 3 0 1 1 132
+3 0e 1
+method 132 Lfx/java/java17/Records$Point;-><init>(II)V 13288 3 3 1 8 0
+0 70 3 1 0 0
+3 59 2 1 0 29
+5 59 2 2 0 30
+7 0e 1
+method 136 Lfx/java/java17/Records$Point;->of(II)Lfx/java/java17/Records$Point; 12924 3 2 3 6 0
+0 22 2 0 30
+2 70 3 3 0 1 2 132
+5 11 1 0
+method 133 Lfx/java/java17/Records$Point;->equals(Ljava/lang/Object;)Z 12896 2 2 2 5 0
+0 70 3 2 0 1 128
+3 0a 1 0
+4 0f 1 0
+method 134 Lfx/java/java17/Records$Point;->hashCode()I 13004 2 1 2 9 0
+0 52 2 0 1 29
+2 52 2 1 1 30
+4 71 3 2 0 1 14
+7 0a 1 1
+8 0f 1 1
+method 135 Lfx/java/java17/Records$Point;->manhattan()I 13040 2 1 1 14 0
+0 52 2 0 1 29
+2 71 3 1 0 250
+5 0a 1 0
+6 52 2 1 1 30
+8 71 3 1 1 250
+11 0a 1 1
+12 b0 1 0 1
+13 0f 1 0
+method 137 Lfx/java/java17/Records$Point;->plus(Lfx/java/java17/Records$Point;)Lfx/java/java17/Records$Point; 12952 5 2 3 18 0
+0 22 2 0 30
+2 52 2 1 3 29
+4 52 2 2 4 29
+6 b0 1 1 2
+7 52 2 3 3 30
+9 6e 3 1 4 140
+12 0a 1 4
+13 b0 1 3 4
+14 70 3 3 0 1 3 132
+17 11 1 0
+method 138 Lfx/java/java17/Records$Point;->toString()Ljava/lang/String; 13184 3 1 3 13 0
+0 70 3 1 2 129
+3 0c 1 2
+4 1c 2 0 30
+6 1a 2 1 379
+8 71 3 3 2 0 1 18
+11 0c 1 2
+12 11 1 2
+method 139 Lfx/java/java17/Records$Point;->x()I 13084 1 1 0 3 0
+0 52 2 0 0 29
+2 0f 1 0
+method 140 Lfx/java/java17/Records$Point;->y()I 13108 1 1 0 3 0
+0 52 2 0 0 30
+2 0f 1 0
+class 20 Lfx/java/java17/Records$Range;
+method 141 Lfx/java/java17/Records$Range;->$record$equals(Ljava/lang/Object;)Z 13320 4 2 0 22 0
+0 20 2 0 3 31
+2 38 2 0 18
+4 1f 2 3 31
+6 52 2 0 2 32
+8 52 2 1 3 32
+10 33 2 0 1 10
+12 52 2 2 2 31
+14 52 2 3 3 31
+16 33 2 2 3 4
+18 12 1 2 1
+19 0f 1 2
+20 12 1 2 0
+21 0f 1 2
+method 142 Lfx/java/java17/Records$Range;->$record$getFieldsAsObjects()[Ljava/lang/Object; 13560 2 1 2 17 0
+0 52 2 0 1 32
+2 71 3 1 0 247
+5 0c 1 0
+6 52 2 1 1 31
+8 71 3 1 1 247
+11 0c 1 1
+12 24 3 2 0 1 75
+15 0c 1 1
+16 11 1 1
+method 143 Lfx/java/java17/Records$Range;-><init>(II)V 13656 5 3 2 38 0
+0 70 3 1 2 0
+3 36 2 3 4 7
+5 59 2 3 2 32
+7 59 2 4 2 31
+9 0e 1
+10 22 2 2 54
+12 22 2 0 65
+14 1a 2 1 293
+16 70 3 2 0 1 266
+19 6e 3 2 0 3 268
+22 1a 2 3 6
+24 6e 3 2 0 3 270
+27 6e 3 2 0 4 268
+30 6e 3 1 0 271
+33 0c 1 3
+34 70 3 2 2 3 241
+37 27 1 2
+method 144 Lfx/java/java17/Records$Range;->contains(I)Z 13380 3 2 0 12 0
+0 52 2 0 1 32
+2 34 2 2 0 8
+4 52 2 1 1 31
+6 35 2 2 1 4
+8 12 1 1 1
+9 0f 1 1
+10 12 1 1 0
+11 0f 1 1
+method 145 Lfx/java/java17/Records$Range;->equals(Ljava/lang/Object;)Z 13420 2 2 2 5 0
+0 70 3 2 0 1 141
+3 0a 1 0
+4 0f 1 0
+method 146 Lfx/java/java17/Records$Range;->hashCode()I 13448 2 1 2 9 0
+0 52 2 0 1 32
+2 52 2 1 1 31
+4 71 3 2 0 1 14
+7 0a 1 1
+8 0f 1 1
+method 147 Lfx/java/java17/Records$Range;->hi()I 13484 1 1 0 3 0
+0 52 2 0 0 31
+2 0f 1 0
+method 148 Lfx/java/java17/Records$Range;->length()I 13508 2 1 0 6 0
+0 52 2 0 1 31
+2 52 2 1 1 32
+4 b1 1 0 1
+5 0f 1 0
+method 149 Lfx/java/java17/Records$Range;->lo()I 13536 1 1 0 3 0
+0 52 2 0 0 32
+2 0f 1 0
+method 150 Lfx/java/java17/Records$Range;->toString()Ljava/lang/String; 13612 3 1 3 13 0
+0 70 3 1 2 142
+3 0c 1 2
+4 1c 2 0 31
+6 1a 2 1 294
+8 71 3 3 2 0 1 18
+11 0c 1 2
+12 11 1 2
+class 21 Lfx/java/java17/Records;
+method 153 Lfx/java/java17/Records;-><init>()V 14892 1 1 1 4 0
+0 70 3 1 0 253
+3 0e 1
+method 154 Lfx/java/java17/Records;->bagEquals(I)Z 13784 4 1 3 55 0
+0 d8 2 0 3 1
+2 d8 2 1 3 2
+4 24 3 3 3 0 1 73
+7 0c 1 0
+8 22 2 1 25
+10 70 3 2 1 0 82
+13 22 2 2 25
+15 70 3 2 2 0 82
+18 6e 3 2 1 2 83
+21 0a 1 2
+22 38 2 2 31
+24 22 2 2 25
+26 6e 3 1 0 277
+29 0c 1 0
+30 1f 2 0 73
+32 70 3 2 2 0 82
+35 6e 3 2 1 2 83
+38 0a 1 0
+39 39 2 0 14
+41 6e 3 1 1 87
+44 0a 1 0
+45 da 2 3 3 3
+47 d8 2 3 3 3
+49 33 2 0 3 4
+51 12 1 3 1
+52 0f 1 3
+53 12 1 3 0
+54 0f 1 3
+method 155 Lfx/java/java17/Records;->emptyRecord()Z 13912 2 0 2 38 0
+0 22 2 0 26
+2 70 3 1 0 90
+5 6e 3 1 0 93
+8 0a 1 1
+9 38 2 1 27
+11 22 2 1 26
+13 70 3 1 1 90
+16 6e 3 2 0 1 91
+19 0a 1 1
+20 38 2 1 16
+22 6e 3 1 0 95
+25 0c 1 0
+26 1a 2 1 49
+28 6e 3 2 0 1 256
+31 0a 1 0
+32 38 2 0 4
+34 12 1 0 1
+35 0f 1 0
+36 12 1 0 0
+37 0f 1 0
+method 156 Lfx/java/java17/Records;->localRecord(II)Ljava/lang/String; 14460 3 2 3 40 0
+0 22 2 0 24
+2 35 2 1 2 6
+4 70 3 3 0 1 2 73
+7 28 1 4
+8 70 3 3 0 2 1 73
+11 71 3 1 0 264
+14 0c 1 1
+15 6e 3 1 0 78
+18 0a 1 2
+19 22 2 0 65
+21 70 3 1 0 265
+24 6e 3 2 0 1 270
+27 1a 2 1 29
+29 6e 3 2 0 1 270
+32 6e 3 2 0 2 268
+35 6e 3 1 0 271
+38 0c 1 1
+39 11 1 1
+method 157 Lfx/java/java17/Records;->mixedEquals(ID)Z 14004 19 3 12 81 0
+0 02 2 5 16
+2 22 2 0 27
+4 12 1 12 1
+5 12 1 13 0
+6 3d 2 5 4
+8 01 1 1 12
+9 28 1 2
+10 01 1 1 13
+11 8d 1 2 5
+12 8f 1 3 5
+13 8e 1 4 5
+14 81 1 6 5
+15 16 2 8 3
+17 bd 1 6 8
+18 05 2 9 17
+20 8c 1 8 9
+21 22 2 11 65
+23 1a 2 14 340
+25 70 3 2 11 14 266
+28 6e 3 2 11 5 268
+31 6e 3 1 11 271
+34 0c 1 11
+35 76 3 12 0 98
+38 07 1 15 0
+39 22 2 0 27
+41 3d 2 5 4
+43 01 1 1 12
+44 28 1 2
+45 01 1 1 13
+46 22 2 9 65
+48 70 3 2 9 14 266
+51 6e 3 2 9 5 268
+54 6e 3 1 9 271
+57 0c 1 11
+58 05 2 9 17
+60 76 3 12 0 98
+63 6e 3 2 15 0 102
+66 0a 1 1
+67 38 2 1 13
+69 6e 3 1 15 104
+72 0a 1 1
+73 6e 3 1 0 104
+76 0a 1 0
+77 33 2 1 0 3
+79 0f 1 12
+80 0f 1 13
+method 158 Lfx/java/java17/Records;->mixedText(I)Ljava/lang/String; 14556 13 1 12 23 0
+0 22 2 0 27
+2 19 2 9 -9223372036854775808
+4 12 1 11 0
+5 12 1 1 1
+6 12 1 2 1
+7 12 1 3 2
+8 13 2 4 99
+10 16 2 6 4
+12 15 2 8 1085276160
+14 01 1 5 12
+15 76 3 12 0 98
+18 6e 3 1 0 109
+21 0c 1 12
+22 11 1 12
+method 159 Lfx/java/java17/Records;->nameText(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String; 14620 4 2 3 44 0
+0 22 2 0 28
+2 70 3 3 0 2 3 113
+5 6e 3 1 0 115
+8 0c 1 2
+9 6e 3 1 0 117
+12 0c 1 3
+13 71 3 1 0 264
+16 0c 1 0
+17 22 2 1 65
+19 70 3 1 1 265
+22 6e 3 2 1 2 270
+25 1a 2 2 23
+27 6e 3 2 1 2 270
+30 6e 3 2 1 3 270
+33 6e 3 2 1 2 270
+36 6e 3 2 1 0 270
+39 6e 3 1 1 271
+42 0c 1 2
+43 11 1 2
+method 160 Lfx/java/java17/Records;->pairSwap(Ljava/lang/String;I)Ljava/lang/String; 14724 4 2 3 58 0
+0 22 2 0 29
+2 71 3 1 3 247
+5 0c 1 3
+6 70 3 3 0 2 3 121
+9 6e 3 1 0 126
+12 0c 1 2
+13 6e 3 1 2 123
+16 0c 1 3
+17 71 3 1 3 264
+20 0c 1 3
+21 6e 3 1 2 125
+24 0c 1 0
+25 1f 2 0 64
+27 71 3 1 2 264
+30 0c 1 2
+31 22 2 1 65
+33 70 3 1 1 265
+36 6e 3 2 1 3 270
+39 1a 2 3 24
+41 6e 3 2 1 3 270
+44 6e 3 2 1 0 270
+47 6e 3 2 1 3 270
+50 6e 3 2 1 2 270
+53 6e 3 1 1 271
+56 0c 1 2
+57 11 1 2
+method 161 Lfx/java/java17/Records;->pointChain(I)I 14268 4 1 3 27 0
+0 22 2 0 30
+2 70 3 2 0 3 131
+5 62 2 3 28
+7 6e 3 2 0 3 137
+10 0c 1 3
+11 22 2 0 30
+13 12 1 1 1
+14 12 1 2 2
+15 70 3 3 0 1 2 132
+18 6e 3 2 3 0 137
+21 0c 1 3
+22 6e 3 1 3 135
+25 0a 1 3
+26 0f 1 3
+method 162 Lfx/java/java17/Records;->pointEquals(IIII)Z 14184 5 4 3 15 0
+0 22 2 0 30
+2 70 3 3 0 1 2 132
+5 22 2 1 30
+7 70 3 3 1 3 4 132
+10 6e 3 2 0 1 133
+13 0a 1 1
+14 0f 1 1
+method 163 Lfx/java/java17/Records;->pointHash(II)I 14340 2 2 2 9 0
+0 71 3 2 0 1 136
+3 0c 1 0
+4 6e 3 1 0 134
+7 0a 1 0
+8 0f 1 0
+method 164 Lfx/java/java17/Records;->pointSum(II)I 14376 3 2 3 15 0
+0 22 2 0 30
+2 70 3 3 0 1 2 132
+5 6e 3 1 0 139
+8 0a 1 1
+9 6e 3 1 0 140
+12 0a 1 2
+13 b0 1 1 2
+14 0f 1 1
+method 165 Lfx/java/java17/Records;->pointText(II)Ljava/lang/String; 14856 3 2 3 10 0
+0 22 2 0 30
+2 70 3 3 0 1 2 132
+5 6e 3 1 0 138
+8 0c 1 1
+9 11 1 1
+method 166 Lfx/java/java17/Records;->rangeContains(III)Z 14232 4 3 3 10 0
+0 22 2 0 31
+2 70 3 3 0 1 2 143
+5 6e 3 2 0 3 144
+8 0a 1 1
+9 0f 1 1
+method 167 Lfx/java/java17/Records;->rangeLength(II)I 14424 3 2 3 10 0
+0 22 2 0 31
+2 70 3 3 0 1 2 143
+5 6e 3 1 0 148
+8 0a 1 1
+9 0f 1 1
+class 22 Lfx/java/java17/Shapes$Shape;
+method 186 Lfx/java/java17/Shapes$Shape;->label()Ljava/lang/String; 15416 1 1 0 3 0
+0 1a 2 0 345
+2 11 1 0
+class 23 Lfx/java/java17/Shapes$Circle;
+method 168 Lfx/java/java17/Shapes$Circle;->$record$equals(Ljava/lang/Object;)Z 14916 4 2 0 18 0
+0 20 2 0 3 34
+2 38 2 0 14
+4 1f 2 3 34
+6 53 2 0 2 33
+8 53 2 2 3 33
+10 2f 2 2 0 2
+12 39 2 2 4
+14 12 1 2 1
+15 0f 1 2
+16 12 1 2 0
+17 0f 1 2
+method 169 Lfx/java/java17/Shapes$Circle;->$record$getFieldsAsObjects()[Ljava/lang/Object; 15084 3 1 2 11 0
+0 53 2 0 2 33
+2 71 3 2 0 1 236
+5 0c 1 2
+6 24 3 1 2 75
+9 0c 1 2
+10 11 1 2
+method 170 Lfx/java/java17/Shapes$Circle;-><init>(D)V 15192 3 3 1 6 0
+0 70 3 1 0 0
+3 5a 2 1 0 33
+5 0e 1
+method 171 Lfx/java/java17/Shapes$Circle;->area()D 14996 5 1 0 7 0
+0 53 2 0 4 33
+2 19 2 2 4613937818241073152
+4 cd 1 2 0
+5 cd 1 2 0
+6 10 1 2
+method 172 Lfx/java/java17/Shapes$Circle;->equals(Ljava/lang/Object;)Z 14968 2 2 2 5 0
+0 70 3 2 0 1 168
+3 0a 1 0
+4 0f 1 0
+method 173 Lfx/java/java17/Shapes$Circle;->hashCode()I 15052 3 1 2 7 0
+0 53 2 0 2 33
+2 71 3 2 0 1 12
+5 0a 1 2
+6 0f 1 2
+method 174 Lfx/java/java17/Shapes$Circle;->label()Ljava/lang/String; 15124 1 1 0 3 0
+0 1a 2 0 234
+2 11 1 0
+method 175 Lfx/java/java17/Shapes$Circle;->r()D 15028 3 1 0 3 0
+0 53 2 0 2 33
+2 10 1 0
+method 176 Lfx/java/java17/Shapes$Circle;->toString()Ljava/lang/String; 15148 3 1 3 13 0
+0 70 3 1 2 169
+3 0c 1 2
+4 1c 2 0 34
+6 1a 2 1 336
+8 71 3 3 2 0 1 18
+11 0c 1 2
+12 11 1 2
+class 24 Lfx/java/java17/Shapes$Poly;
+method 180 Lfx/java/java17/Shapes$Poly;-><init>(I)V 15324 2 2 1 6 0
+0 70 3 1 0 253
+3 59 2 1 0 36
+5 0e 1
+method 182 Lfx/java/java17/Shapes$Poly;->sides()I 15300 1 1 0 3 0
+0 52 2 0 0 36
+2 0f 1 0
+class 25 Lfx/java/java17/Shapes$Quad;
+method 183 Lfx/java/java17/Shapes$Quad;-><init>(DD)V 15380 6 5 2 9 0
+0 12 1 0 4
+1 70 3 2 1 0 180
+4 5a 2 2 1 38
+6 5a 2 4 1 37
+8 0e 1
+method 184 Lfx/java/java17/Shapes$Quad;->area()D 15352 5 1 0 6 0
+0 53 2 0 4 38
+2 53 2 2 4 37
+4 cd 1 0 2
+5 10 1 0
+class 26 Lfx/java/java17/Shapes$Kite;
+method 177 Lfx/java/java17/Shapes$Kite;-><init>(DD)V 15276 5 5 5 4 0
+0 70 3 5 0 1 2 3 4 183
+3 0e 1
+method 178 Lfx/java/java17/Shapes$Kite;->area()D 15220 5 1 1 8 0
+0 6f 3 1 4 184
+3 0b 1 0
+4 19 2 2 4611686018427387904
+6 ce 1 0 2
+7 10 1 0
+method 179 Lfx/java/java17/Shapes$Kite;->label()Ljava/lang/String; 15252 1 1 0 3 0
+0 1a 2 0 279
+2 11 1 0
+class 27 Lfx/java/java17/Shapes$Square;
+method 187 Lfx/java/java17/Shapes$Square;-><init>(D)V 15488 3 3 1 6 0
+0 70 3 1 0 253
+3 5a 2 1 0 39
+5 0e 1
+method 188 Lfx/java/java17/Shapes$Square;->area()D 15440 3 1 0 4 0
+0 53 2 0 2 39
+2 cd 1 0 0
+3 10 1 0
+method 189 Lfx/java/java17/Shapes$Square;->side()D 15464 3 1 0 3 0
+0 53 2 0 2 39
+2 10 1 0
+class 28 Lfx/java/java17/Shapes$Triangle;
+method 190 Lfx/java/java17/Shapes$Triangle;-><init>(DD)V 15552 6 5 2 9 0
+0 12 1 0 3
+1 70 3 2 1 0 180
+4 5a 2 2 1 40
+6 5a 2 4 1 41
+8 0e 1
+method 191 Lfx/java/java17/Shapes$Triangle;->area()D 15516 5 1 0 9 0
+0 53 2 0 4 40
+2 53 2 2 4 41
+4 cd 1 0 2
+5 19 2 2 4611686018427387904
+7 ce 1 0 2
+8 10 1 0
+class 29 Lfx/java/java17/Shapes;
+method 192 Lfx/java/java17/Shapes;-><init>()V 16128 1 1 1 4 0
+0 70 3 1 0 253
+3 0e 1
+method 193 Lfx/java/java17/Shapes;->area(IDD)D 15588 5 5 5 9 0
+0 71 3 5 0 1 2 3 4 196
+3 0c 1 0
+4 72 3 1 0 185
+7 0b 1 0
+8 10 1 0
+method 194 Lfx/java/java17/Shapes;->describe(Lfx/java/java17/Shapes$Shape;)Ljava/lang/String; 15784 6 1 3 142 0
+0 20 2 0 5 34
+2 38 2 0 23
+4 1f 2 5 34
+6 6e 3 1 5 175
+9 0b 1 0
+10 22 2 5 65
+12 1a 2 2 235
+14 70 3 2 5 2 266
+17 6e 3 3 5 0 1 267
+20 6e 3 1 5 271
+23 0c 1 5
+24 11 1 5
+25 20 2 0 5 39
+27 38 2 0 23
+29 1f 2 5 39
+31 6e 3 1 5 189
+34 0b 1 0
+35 22 2 5 65
+37 1a 2 2 355
+39 70 3 2 5 2 266
+42 6e 3 3 5 0 1 267
+45 6e 3 1 5 271
+48 0c 1 5
+49 11 1 5
+50 20 2 0 5 35
+52 38 2 0 31
+54 1f 2 5 35
+56 53 2 0 5 35
+58 53 2 2 5 34
+60 22 2 5 65
+62 1a 2 4 280
+64 70 3 2 5 4 266
+67 6e 3 3 5 0 1 267
+70 1a 2 0 378
+72 6e 3 2 5 0 270
+75 6e 3 3 5 2 3 267
+78 6e 3 1 5 271
+81 0c 1 5
+82 11 1 5
+83 20 2 0 5 36
+85 38 2 0 31
+87 07 1 1 5
+88 1f 2 1 36
+90 6e 3 1 1 182
+93 0a 1 2
+94 12 1 3 3
+95 33 2 2 3 21
+97 6e 3 1 1 181
+100 0c 1 5
+101 22 2 0 65
+103 1a 2 1 367
+105 70 3 2 0 1 266
+108 6e 3 2 0 5 270
+111 6e 3 1 0 271
+114 0c 1 5
+115 11 1 5
+116 38 2 0 23
+118 1f 2 5 36
+120 6e 3 1 5 182
+123 0a 1 5
+124 22 2 0 65
+126 1a 2 1 334
+128 70 3 2 0 1 266
+131 6e 3 2 0 5 268
+134 6e 3 1 0 271
+137 0c 1 5
+138 11 1 5
+139 1a 2 5 315
+141 11 1 5
+method 195 Lfx/java/java17/Shapes;->describeKind(II)Ljava/lang/String; 16084 6 2 5 13 0
+0 83 1 0 5
+1 d8 2 5 5 1
+3 83 1 2 5
+4 71 3 5 4 0 1 2 3 196
+7 0c 1 4
+8 71 3 1 4 194
+11 0c 1 4
+12 11 1 4
+method 196 Lfx/java/java17/Shapes;->make(IDD)Lfx/java/java17/Shapes$Shape; 15624 6 5 5 41 0
+0 38 2 1 35
+2 12 1 0 1
+3 32 2 1 0 26
+5 12 1 0 2
+6 32 2 1 0 17
+8 12 1 0 3
+9 32 2 1 0 8
+11 22 2 1 35
+13 70 3 5 1 2 3 4 5 177
+16 11 1 1
+17 22 2 1 37
+19 70 3 5 1 2 3 4 5 183
+22 11 1 1
+23 22 2 1 40
+25 70 3 5 1 2 3 4 5 190
+28 11 1 1
+29 22 2 1 39
+31 70 3 3 1 2 3 187
+34 11 1 1
+35 22 2 1 34
+37 70 3 3 1 2 3 170
+40 11 1 1
+method 197 Lfx/java/java17/Shapes;->sides(I)I 15724 5 1 5 21 0
+0 19 2 0 4607182418800017408
+2 19 2 2 4611686018427387904
+4 71 3 5 4 0 1 2 3 196
+7 0c 1 4
+8 20 2 0 4 36
+10 38 2 0 9
+12 1f 2 4 36
+14 6e 3 1 4 182
+17 0a 1 4
+18 0f 1 4
+19 12 1 4 0
+20 0f 1 4
+class 30 Lfx/java/java17/SwitchExpressions$Level;
+method 198 Lfx/java/java17/SwitchExpressions$Level;->$values()[Lfx/java/java17/SwitchExpressions$Level; 16188 3 0 3 11 0
+0 62 2 0 44
+2 62 2 1 45
+4 62 2 2 43
+6 24 3 3 0 1 2 74
+9 0c 1 0
+10 11 1 0
+method 199 Lfx/java/java17/SwitchExpressions$Level;-><clinit>()V 16264 3 0 3 37 0
+0 22 2 0 42
+2 1a 2 1 86
+4 12 1 2 0
+5 70 3 3 0 1 2 200
+8 69 2 0 44
+10 22 2 0 42
+12 1a 2 1 156
+14 12 1 2 1
+15 70 3 3 0 1 2 200
+18 69 2 0 45
+20 22 2 0 42
+22 1a 2 1 52
+24 12 1 2 2
+25 70 3 3 0 1 2 200
+28 69 2 0 43
+30 71 3 0 198
+33 0c 1 0
+34 69 2 0 42
+36 0e 1
+method 200 Lfx/java/java17/SwitchExpressions$Level;-><init>(Ljava/lang/String;I)V 16356 3 3 3 4 0
+0 70 3 3 0 1 2 237
+3 0e 1
+method 202 Lfx/java/java17/SwitchExpressions$Level;->valueOf(Ljava/lang/String;)Lfx/java/java17/SwitchExpressions$Level; 16152 2 1 2 9 0
+0 1c 2 0 42
+2 71 3 2 0 1 238
+5 0c 1 1
+6 1f 2 1 42
+8 11 1 1
+method 203 Lfx/java/java17/SwitchExpressions$Level;->values()[Lfx/java/java17/SwitchExpressions$Level; 16228 1 0 1 9 0
+0 62 2 0 42
+2 6e 3 1 0 278
+5 0c 1 0
+6 1f 2 0 74
+8 11 1 0
+class 31 Lfx/java/java17/SwitchExpressions;
+method 204 Lfx/java/java17/SwitchExpressions;-><init>()V 17464 1 1 1 4 0
+0 70 3 1 0 253
+3 0e 1
+method 205 Lfx/java/java17/SwitchExpressions;->arrowBlock(I)Ljava/lang/String; 17224 3 1 2 72 0
+0 2b 3 2 54
+3 3b 2 2 23
+5 1a 2 1 311
+7 28 1 21
+8 12 1 0 5
+9 1a 2 1 301
+11 33 2 2 0 17
+13 62 2 2 46
+15 6e 3 2 1 2 262
+18 0c 1 1
+19 28 1 9
+20 1a 2 1 351
+22 28 1 6
+23 1a 2 1 384
+25 28 1 3
+26 1a 2 1 282
+28 6e 3 1 1 260
+31 0a 1 2
+32 22 2 0 65
+34 70 3 1 0 265
+37 6e 3 2 0 1 270
+40 1a 2 1 23
+42 6e 3 2 0 1 270
+45 6e 3 2 0 2 268
+48 6e 3 1 0 271
+51 0c 1 2
+52 11 1 2
+53 00 1
+54 0100 18 7 0 23 20 20 20 8 8 8
+method 206 Lfx/java/java17/SwitchExpressions;->asArgument(I)J 17384 5 1 4 31 0
+0 dc 2 0 4 3
+2 38 2 0 11
+4 12 1 1 1
+5 32 2 0 1 5
+7 16 2 0 -3
+9 28 1 6
+10 16 2 0 30
+12 28 1 3
+13 16 2 0 3
+15 16 2 2 5
+17 71 3 4 0 1 2 3 251
+20 0b 1 0
+21 12 1 2 7
+22 32 2 4 2 5
+24 16 2 2 0
+26 28 1 3
+27 16 2 2 1
+29 bb 1 0 2
+30 10 1 0
+method 207 Lfx/java/java17/SwitchExpressions;->booleanResult(I)Z 16380 4 1 0 15 0
+0 dd 2 0 3 1
+2 12 1 1 0
+3 12 1 2 1
+4 38 2 0 4
+6 01 1 0 1
+7 28 1 2
+8 01 1 0 2
+9 3b 2 3 3
+11 01 1 1 2
+12 97 2 3 0 1
+14 0f 1 3
+method 208 Lfx/java/java17/SwitchExpressions;->charYield(C)I 16428 4 1 2 58 0
+0 13 2 0 10
+2 32 2 3 0 54
+4 13 2 0 32
+6 32 2 3 0 50
+8 13 2 0 97
+10 32 2 3 0 44
+12 13 2 0 101
+14 32 2 3 0 40
+16 13 2 0 105
+18 32 2 3 0 36
+20 13 2 0 111
+22 32 2 3 0 32
+24 13 2 0 117
+26 32 2 3 0 28
+28 13 2 0 121
+30 33 2 3 0 4
+32 12 1 3 2
+33 0f 1 3
+34 22 2 0 54
+36 22 2 1 65
+38 1a 2 2 316
+40 70 3 2 1 2 266
+43 6e 3 2 1 3 268
+46 6e 3 1 1 271
+49 0c 1 3
+50 70 3 2 0 3 241
+53 27 1 0
+54 12 1 3 1
+55 0f 1 3
+56 12 1 3 0
+57 0f 1 3
+method 209 Lfx/java/java17/SwitchExpressions;->enumByName(Ljava/lang/String;)I 16560 1 1 1 9 0
+0 71 3 1 0 202
+3 0c 1 0
+4 71 3 1 0 210
+7 0a 1 0
+8 0f 1 0
+method 210 Lfx/java/java17/SwitchExpressions;->enumYield(Lfx/java/java17/SwitchExpressions$Level;)I 16596 2 1 1 25 0
+0 6e 3 1 1 201
+3 0a 1 1
+4 12 1 0 1
+5 38 2 1 19
+7 32 2 1 0 14
+9 12 1 0 2
+10 33 2 1 0 5
+12 13 2 1 100
+14 0f 1 1
+15 22 2 1 56
+17 70 3 1 1 243
+20 27 1 1
+21 13 2 1 20
+23 0f 1 1
+24 0f 1 0
+method 211 Lfx/java/java17/SwitchExpressions;->loopArm(II)I 16664 4 2 0 29 0
+0 38 2 2 18
+2 12 1 0 1
+3 32 2 2 0 3
+5 0f 1 3
+6 dd 2 2 3 7
+8 3d 2 2 9
+10 dc 2 3 2 5
+12 38 2 3 5
+14 d8 2 2 2 -1
+16 28 1 -8
+17 0f 1 2
+18 12 1 2 0
+19 01 1 0 2
+20 dd 2 1 3 15
+22 35 2 2 1 6
+24 b0 1 0 2
+25 d8 2 2 2 1
+27 28 1 -7
+28 0f 1 0
+method 212 Lfx/java/java17/SwitchExpressions;->nested(II)I 16740 3 2 0 32 0
+0 12 1 0 1
+1 38 2 1 22
+3 32 2 1 0 4
+5 12 1 1 -1
+6 0f 1 1
+7 dd 2 2 2 3
+9 38 2 2 10
+11 32 2 2 0 5
+13 13 2 2 12
+15 28 1 6
+16 13 2 2 11
+18 28 1 3
+19 13 2 2 10
+21 b0 1 2 1
+22 0f 1 2
+23 38 2 2 7
+25 32 2 2 0 4
+27 12 1 1 2
+28 0f 1 1
+29 0f 1 0
+30 12 1 1 0
+31 0f 1 1
+method 213 Lfx/java/java17/SwitchExpressions;->stringYield(Ljava/lang/String;)I 16820 5 1 2 100 0
+0 6e 3 1 4 258
+3 6e 3 1 4 258
+6 0a 1 0
+7 12 1 1 2
+8 12 1 2 1
+9 12 1 3 -1
+10 2c 3 0 64
+13 01 1 0 3
+14 28 1 43
+15 1a 2 0 370
+17 6e 3 2 4 0 256
+20 0a 1 0
+21 39 2 0 3
+23 28 1 -10
+24 12 1 0 3
+25 28 1 32
+26 1a 2 0 320
+28 6e 3 2 4 0 256
+31 0a 1 0
+32 39 2 0 3
+34 28 1 -21
+35 01 1 0 1
+36 28 1 21
+37 1a 2 0 38
+39 6e 3 2 4 0 256
+42 0a 1 0
+43 39 2 0 13
+45 1a 2 0 33
+47 6e 3 2 4 0 256
+50 0a 1 0
+51 39 2 0 3
+53 28 1 -40
+54 01 1 0 2
+55 28 1 2
+56 12 1 0 0
+57 2b 3 0 31
+60 6e 3 1 4 260
+63 0a 1 4
+64 b2 1 4 3
+65 0f 1 4
+66 0f 1 1
+67 0f 1 2
+68 6e 3 1 4 258
+71 0a 1 4
+72 0f 1 4
+73 00 1
+74 0200 14 3 2112 110182 115276 27 16 5
+88 0100 12 4 0 11 11 10 9
+method 214 Lfx/java/java17/SwitchExpressions;->tryArm(ILjava/lang/String;)I 17036 4 2 2 41 1
+0 38 2 2 34
+2 12 1 0 1
+3 33 2 2 0 11
+5 39 2 3 4
+7 12 1 2 0
+8 0f 1 2
+9 6e 3 1 3 260
+12 0a 1 2
+13 0f 1 2
+14 22 2 3 55
+16 22 2 0 65
+18 1a 2 1 278
+20 70 3 2 0 1 266
+23 6e 3 2 0 2 268
+26 6e 3 1 0 271
+29 0c 1 2
+30 70 3 2 3 2 242
+33 27 1 3
+34 71 3 1 3 245
+37 0a 1 2
+38 0f 1 2
+39 12 1 2 -1
+40 0f 1 2
+method 215 Lfx/java/java17/SwitchExpressions;->yieldColon(I)I 17148 3 1 0 29 0
+0 12 1 0 1
+1 32 2 2 0 25
+3 12 1 1 2
+4 32 2 2 1 18
+6 12 1 1 3
+7 32 2 2 1 15
+9 12 1 0 4
+10 32 2 2 0 4
+12 7b 1 2 2
+13 0f 1 2
+14 37 2 2 1 5
+16 13 2 2 40
+18 0f 1 2
+19 13 2 2 -40
+21 0f 1 2
+22 da 2 2 2 7
+24 b0 1 2 0
+25 0f 1 2
+26 13 2 2 10
+28 0f 1 2
+class 32 Lfx/java/java17/TextBlocks;
+method 216 Lfx/java/java17/TextBlocks;-><init>()V 17732 1 1 1 4 0
+0 70 3 1 0 253
+3 0e 1
+method 217 Lfx/java/java17/TextBlocks;->escapes()Ljava/lang/String; 17572 1 0 0 3 0
+0 1a 2 0 362
+2 11 1 0
+method 218 Lfx/java/java17/TextBlocks;->json(Ljava/lang/String;I)Ljava/lang/String; 17596 2 2 2 15 0
+0 71 3 1 1 247
+3 0c 1 1
+4 24 3 2 0 1 75
+7 0c 1 0
+8 1a 2 1 385
+10 71 3 2 1 0 257
+13 0c 1 0
+14 11 1 0
+method 219 Lfx/java/java17/TextBlocks;->lineCount(I)I 17508 4 1 2 23 0
+0 71 3 0 220
+3 0c 1 0
+4 1a 2 1 1
+6 6e 3 2 0 1 261
+9 0c 1 0
+10 21 1 0 0
+11 71 3 0 217
+14 0c 1 2
+15 6e 3 2 2 1 261
+18 0c 1 1
+19 21 1 1 1
+20 b0 1 0 1
+21 b0 1 0 3
+22 0f 1 0
+method 220 Lfx/java/java17/TextBlocks;->poem()Ljava/lang/String; 17644 1 0 0 3 0
+0 1a 2 0 173
+2 11 1 0
+method 221 Lfx/java/java17/TextBlocks;->sameAsLiteral()Z 17488 1 0 0 2 0
+0 12 1 0 1
+1 0f 1 0
+method 222 Lfx/java/java17/TextBlocks;->sql(Ljava/lang/String;I)Ljava/lang/String; 17668 4 2 2 23 0
+0 22 2 0 65
+2 1a 2 1 175
+4 70 3 2 0 1 266
+7 6e 3 2 0 2 270
+10 1a 2 2 2
+12 6e 3 2 0 2 270
+15 6e 3 2 0 3 268
+18 6e 3 1 0 271
+21 0c 1 2
+22 11 1 2

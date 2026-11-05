@@ -1,0 +1,418 @@
+//! Statements, method bodies and their local tables.
+
+use dexrs_ir::ValueId;
+use dexrs_model::{ClassId, FieldId, MethodId, StringId};
+
+use crate::expr::{Expr, LocalId};
+use crate::literal::Literal;
+use crate::ty::JType;
+
+/// A statement label, unique within a method. The printer names it `label<n>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LabelId(pub u32);
+
+impl std::fmt::Display for LabelId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "label{}", self.0)
+    }
+}
+
+/// A method body: its statements and the method's local table.
+///
+/// The table holds every local of the method, its parameters, the parameters and locals
+/// of the lambdas inlined into it, and the variables it captures from an enclosing
+/// method; [`LocalId`] indexes it. Nested statement lists (`if` arms, loop bodies, case
+/// groups, ...) are plain `Vec<Stmt>` sharing this table.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Body {
+    /// The statements.
+    pub stmts: Vec<Stmt>,
+    /// The local table.
+    pub locals: Vec<LocalDecl>,
+}
+
+impl Body {
+    /// An empty body with an empty local table.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            stmts: Vec::new(),
+            locals: Vec::new(),
+        }
+    }
+
+    /// The declaration of `id`, `None` outside the table.
+    #[must_use]
+    pub fn local(&self, id: LocalId) -> Option<&LocalDecl> {
+        self.locals.get(id.index())
+    }
+
+    /// The declaration of `id` mutably.
+    pub fn local_mut(&mut self, id: LocalId) -> Option<&mut LocalDecl> {
+        self.locals.get_mut(id.index())
+    }
+
+    /// Appends `decl` to the table and returns its id (`None` past `u32::MAX` entries).
+    pub fn add_local(&mut self, decl: LocalDecl) -> Option<LocalId> {
+        let id = LocalId::from_index(self.locals.len())?;
+        self.locals.push(decl);
+        Some(id)
+    }
+}
+
+/// One entry of a local table.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct LocalDecl {
+    /// The name the source used (debug info, `MethodParameters`), if known; the printer
+    /// derives one from the type otherwise.
+    pub name_hint: Option<StringId>,
+    /// The declared type.
+    pub ty: JType,
+    /// The SSA values the variable holds.
+    pub values: Vec<ValueId>,
+    /// Whether it prints `final`.
+    pub is_final: bool,
+    /// Whether it is a variable of this code, a parameter, or a capture.
+    pub role: LocalRole,
+}
+
+impl LocalDecl {
+    /// A variable of this code, declared by a statement, of type `ty`.
+    #[must_use]
+    pub const fn var(ty: JType) -> Self {
+        Self {
+            name_hint: None,
+            ty,
+            values: Vec::new(),
+            is_final: false,
+            role: LocalRole::Var,
+        }
+    }
+
+    /// A parameter of the method, of type `ty`.
+    #[must_use]
+    pub const fn param(ty: JType) -> Self {
+        Self {
+            name_hint: None,
+            ty,
+            values: Vec::new(),
+            is_final: false,
+            role: LocalRole::Param,
+        }
+    }
+
+    /// The same declaration with a name hint.
+    #[must_use]
+    pub const fn named(mut self, name: StringId) -> Self {
+        self.name_hint = Some(name);
+        self
+    }
+}
+
+/// How a local comes into scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LocalRole {
+    /// A variable declared by a statement of this code: [`Stmt::Declare`], a `for`
+    /// initialiser, a for-each variable, a catch parameter, a resource or a lambda
+    /// parameter.
+    Var,
+    /// A parameter of the method, in scope everywhere in its body and listed in
+    /// [`MethodAst::params`](crate::MethodAst::params).
+    Param,
+    /// A local of the lexically enclosing method, captured by a local or anonymous class
+    /// whose method this table belongs to: it is in scope everywhere, is never declared
+    /// here, and prints with the name the enclosing method gives the entry it names (an
+    /// index into the enclosing method's table).
+    Captured(LocalId),
+}
+
+/// A statement (`docs/STRUCTURE.md` §3).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Stmt {
+    /// An expression statement. An expression that Java does not accept as a statement
+    /// (anything but an assignment, increment, call or instance creation) prints as the
+    /// declaration of a fresh variable initialised with it, which keeps its evaluation.
+    Expr(Expr),
+    /// The declaration of a local of this code, with an optional initialiser.
+    Declare {
+        /// The local.
+        local: LocalId,
+        /// The initialiser.
+        init: Option<Expr>,
+    },
+    /// `if (cond) { then } else { else_ }`; an empty `else_` prints no `else`.
+    If {
+        /// The condition.
+        cond: Expr,
+        /// The statements when true.
+        then: Vec<Stmt>,
+        /// The statements when false.
+        else_: Vec<Stmt>,
+    },
+    /// `while (cond) { body }`.
+    While {
+        /// The condition.
+        cond: Expr,
+        /// The body.
+        body: Vec<Stmt>,
+        /// The loop's label, for labeled `break` and `continue`.
+        label: Option<LabelId>,
+    },
+    /// `do { body } while (cond);`.
+    DoWhile {
+        /// The body.
+        body: Vec<Stmt>,
+        /// The condition.
+        cond: Expr,
+        /// The loop's label.
+        label: Option<LabelId>,
+    },
+    /// `for (init; cond; update) { body }`. A variable the initialiser declares and that
+    /// is used after the loop is declared before the `for` by the printer.
+    For {
+        /// The initialiser: declarations ([`Stmt::Declare`]) or expression statements.
+        init: Vec<Stmt>,
+        /// The condition, `None` for none.
+        cond: Option<Expr>,
+        /// The update expressions.
+        update: Vec<Expr>,
+        /// The body.
+        body: Vec<Stmt>,
+        /// The loop's label.
+        label: Option<LabelId>,
+    },
+    /// `for (T var : iter) { body }`.
+    ForEach {
+        /// The loop variable (declared by this statement).
+        var: LocalId,
+        /// The array or `Iterable`.
+        iter: Expr,
+        /// The body.
+        body: Vec<Stmt>,
+        /// The loop's label.
+        label: Option<LabelId>,
+    },
+    /// A `switch` statement with case groups.
+    Switch {
+        /// The value switched on.
+        subject: Expr,
+        /// The case groups, in order; a group without `break` falls through.
+        cases: Vec<Case>,
+    },
+    /// `try (resources) { body } catch (..) { .. } finally { .. }`.
+    Try {
+        /// The resources, in order.
+        resources: Vec<TryResource>,
+        /// The protected statements.
+        body: Vec<Stmt>,
+        /// The catch clauses, in handler order.
+        catches: Vec<CatchClause>,
+        /// The `finally` block.
+        finally: Option<Vec<Stmt>>,
+    },
+    /// `synchronized (lock) { body }`.
+    Synchronized {
+        /// The monitor.
+        lock: Expr,
+        /// The body.
+        body: Vec<Stmt>,
+    },
+    /// `super(..)` or `this(..)`, the explicit constructor invocation, only as the first
+    /// statement of a constructor body. An implicit one is not printed.
+    CtorCall {
+        /// `super` or `this`.
+        kind: CtorKind,
+        /// The enclosing instance of an inner superclass, written `outer.super(..)`.
+        outer: Option<Expr>,
+        /// The constructor called, when known.
+        ctor: Option<MethodId>,
+        /// The arguments.
+        args: Vec<Expr>,
+        /// Whether Java writes it implicitly (a no-argument `super()`, an enum's `Enum` call,
+        /// a record's `Record` call); then it does not print.
+        implicit: bool,
+    },
+    /// The declaration of a local class.
+    LocalClass(ClassId),
+    /// `return` with an optional value.
+    Return(Option<Expr>),
+    /// `throw e`.
+    Throw(Expr),
+    /// `break`, to the innermost loop or switch or to a label.
+    Break(Option<LabelId>),
+    /// `continue`, to the innermost loop or to a labeled loop.
+    Continue(Option<LabelId>),
+    /// `label: stmt`.
+    Labeled {
+        /// The label.
+        label: LabelId,
+        /// The statement labeled.
+        stmt: Box<Stmt>,
+    },
+    /// A block `{ .. }`.
+    Nested(Vec<Stmt>),
+    /// A comment the printers must show: fallback markers, holes, placements.
+    Comment(Box<str>),
+    /// Raw, no Java form: a `monitor-enter` (`enter`) or `monitor-exit` the structurer could
+    /// not place in a `synchronized` region.
+    Monitor {
+        /// Whether it enters (`true`) or exits the monitor.
+        enter: bool,
+        /// The object.
+        obj: Expr,
+    },
+}
+
+impl Stmt {
+    /// The statement lists nested directly in this statement, in source order (for `try`:
+    /// the body, each catch body, then `finally`).
+    pub fn child_lists(&self) -> impl Iterator<Item = &[Stmt]> {
+        let mut lists: Vec<&[Stmt]> = Vec::new();
+        match self {
+            Self::If { then, else_, .. } => {
+                lists.push(then);
+                lists.push(else_);
+            }
+            Self::While { body, .. }
+            | Self::DoWhile { body, .. }
+            | Self::ForEach { body, .. }
+            | Self::Synchronized { body, .. }
+            | Self::Nested(body) => lists.push(body),
+            Self::For { init, body, .. } => {
+                lists.push(init);
+                lists.push(body);
+            }
+            Self::Switch { cases, .. } => lists.extend(cases.iter().map(|c| c.body.as_slice())),
+            Self::Try {
+                body,
+                catches,
+                finally,
+                ..
+            } => {
+                lists.push(body);
+                lists.extend(catches.iter().map(|c| c.body.as_slice()));
+                if let Some(f) = finally {
+                    lists.push(f);
+                }
+            }
+            Self::Labeled { stmt, .. } => lists.push(std::slice::from_ref(&**stmt)),
+            Self::Expr(_)
+            | Self::Declare { .. }
+            | Self::CtorCall { .. }
+            | Self::LocalClass(_)
+            | Self::Return(_)
+            | Self::Throw(_)
+            | Self::Break(_)
+            | Self::Continue(_)
+            | Self::Comment(_)
+            | Self::Monitor { .. } => {}
+        }
+        lists.into_iter()
+    }
+
+    /// Calls `f` on each expression held directly by this statement (not by nested
+    /// statements), in source order.
+    pub fn for_each_expr(&self, mut f: impl FnMut(&Expr)) {
+        match self {
+            Self::Expr(e) | Self::Throw(e) | Self::Monitor { obj: e, .. } => f(e),
+            Self::Declare { init, .. } | Self::Return(init) => {
+                if let Some(e) = init {
+                    f(e);
+                }
+            }
+            Self::If { cond, .. } | Self::While { cond, .. } | Self::DoWhile { cond, .. } => {
+                f(cond);
+            }
+            Self::For { cond, update, .. } => {
+                if let Some(c) = cond {
+                    f(c);
+                }
+                update.iter().for_each(f);
+            }
+            Self::ForEach { iter, .. } => f(iter),
+            Self::Switch { subject, .. } => f(subject),
+            Self::Try { resources, .. } => {
+                for r in resources {
+                    if let Some(e) = &r.init {
+                        f(e);
+                    }
+                }
+            }
+            Self::Synchronized { lock, .. } => f(lock),
+            Self::CtorCall { outer, args, .. } => {
+                if let Some(o) = outer {
+                    f(o);
+                }
+                args.iter().for_each(f);
+            }
+            Self::LocalClass(_)
+            | Self::Break(_)
+            | Self::Continue(_)
+            | Self::Labeled { .. }
+            | Self::Nested(_)
+            | Self::Comment(_) => {}
+        }
+    }
+
+    /// The name of a raw statement with no Java form (`monitor-enter`, `monitor-exit`),
+    /// `None` otherwise.
+    #[must_use]
+    pub const fn raw_name(&self) -> Option<&'static str> {
+        match self {
+            Self::Monitor { enter: true, .. } => Some("monitor-enter"),
+            Self::Monitor { enter: false, .. } => Some("monitor-exit"),
+            _ => None,
+        }
+    }
+}
+
+/// One case group of a switch.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Case {
+    /// The case labels, in order.
+    pub labels: Vec<CaseLabel>,
+    /// Whether the group also carries the `default` label (printed after the others).
+    pub is_default: bool,
+    /// The statements; a group that declares a local prints as a braced block.
+    pub body: Vec<Stmt>,
+}
+
+/// One `case` label.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum CaseLabel {
+    /// A constant: an `int` (printed as a character literal when the subject is a `char`),
+    /// a `char`, or a `String`.
+    Lit(Literal),
+    /// An enum constant, printed by its simple name.
+    Enum(FieldId),
+}
+
+/// A `catch` clause.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CatchClause {
+    /// The exception types; several print as a multi-catch `A | B`.
+    pub types: Vec<JType>,
+    /// The parameter, the handler's exception value itself (declared by the clause).
+    pub param: LocalId,
+    /// The handler.
+    pub body: Vec<Stmt>,
+}
+
+/// One resource of a `try`-with-resources statement.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TryResource {
+    /// The resource variable.
+    pub local: LocalId,
+    /// Its initialiser, which declares it (`T r = init`); `None` names an existing
+    /// effectively final variable (`try (r)`).
+    pub init: Option<Expr>,
+}
+
+/// The kind of an explicit constructor invocation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CtorKind {
+    /// `super(..)`.
+    Super,
+    /// `this(..)`.
+    This,
+}

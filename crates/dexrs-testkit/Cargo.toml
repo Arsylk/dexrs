@@ -11,5 +11,12 @@ authors.workspace = true
 [dependencies]
 miniz_oxide = { workspace = true }
 
+# The javacheck self-tests read the per-method constants and signatures of the Java fixtures'
+# DEX files. Dev-dependencies only: the crates below dev-depend on this one.
+[dev-dependencies]
+dexrs-container = { workspace = true }
+dexrs-format = { workspace = true }
+dexrs-insn = { workspace = true }
+
 [lints]
 workspace = true

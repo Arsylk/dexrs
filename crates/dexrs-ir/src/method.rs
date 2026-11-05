@@ -1,10 +1,11 @@
 //! The IR of one method.
 
+use dexrs_insn::CodeUnit;
 use dexrs_model::MethodId;
 
 use crate::block::Block;
-use crate::ids::{ArrayDataId, BlockId, InstId, SwitchId, ValueId};
-use crate::meta::MethodMeta;
+use crate::ids::{ArrayDataId, BlockId, InstId, LocalRangeId, SwitchId, ValueId};
+use crate::meta::{LocalRange, MethodMeta};
 use crate::op::{ArrayData, Inst, Operands, SwitchTable};
 use crate::value::Value;
 
@@ -43,6 +44,41 @@ pub struct MethodIr {
     pub params: Vec<ValueId>,
     /// Registers, ins, outs, code length, try ranges and debug tables.
     pub meta: MethodMeta,
+    /// The values the debug info's local variables hold: for each range of
+    /// [`meta.locals`](MethodMeta::locals), the values it acquires, each with the code
+    /// unit where it acquires it (`docs/IR.md` §6). Sorted by local, then position, then
+    /// value; every value is live and has the width of its local's declared type.
+    pub local_bindings: Vec<LocalBinding>,
+    /// How many local ranges a write to their register, or to a register overlapping it,
+    /// ended before their end because the value written cannot be bound to them
+    /// (`docs/IR.md` §6). The method report shows it.
+    pub locals_ended: u32,
+}
+
+/// A value that a local variable of the debug info holds: local `local` acquires `value`
+/// at code unit `at`.
+///
+/// `at` is the start of the local's range for the value its register holds there, the
+/// end of the instruction that writes the value into the register, or the start of the
+/// block whose phi merges the value (`docs/IR.md` §6). One value may be bound to several
+/// locals (a `move` renames, so `Object k = h;` binds `h`'s value to `k` too), and one
+/// local to several values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LocalBinding {
+    /// The local variable range.
+    pub local: LocalRangeId,
+    /// The value it holds from `at` on.
+    pub value: ValueId,
+    /// Where it acquires the value.
+    pub at: CodeUnit,
+}
+
+impl LocalBinding {
+    /// The order of [`MethodIr::local_bindings`]: by local, then position, then value.
+    #[must_use]
+    pub const fn key(&self) -> (LocalRangeId, CodeUnit, ValueId) {
+        (self.local, self.at, self.value)
+    }
 }
 
 impl MethodIr {
@@ -83,6 +119,23 @@ impl MethodIr {
         ops.range()
             .and_then(|r| self.operands.get(r))
             .unwrap_or(&[])
+    }
+
+    /// Local variable range `id` of the debug info.
+    #[must_use]
+    pub fn local(&self, id: LocalRangeId) -> Option<&LocalRange> {
+        self.meta.locals.get(id.index())
+    }
+
+    /// The bindings of local `id`, in position order; empty when it has none.
+    #[must_use]
+    pub fn bindings_of(&self, id: LocalRangeId) -> &[LocalBinding] {
+        let all = self.local_bindings.as_slice();
+        let start = all.partition_point(|b| b.local < id);
+        let len = all
+            .get(start..)
+            .map_or(0, |rest| rest.partition_point(|b| b.local == id));
+        all.get(start..start + len).unwrap_or(&[])
     }
 
     /// Every block id, in order.

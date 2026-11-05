@@ -1,0 +1,7 @@
+class Lfx/java/loops/Loops; super=Ljava/lang/Object; ifaces=-
+xref method Ljava/lang/Integer;->intValue()I 1
+xref method Ljava/lang/Object;-><init>()V 1
+xref method Ljava/util/Iterator;->hasNext()Z 1
+xref method Ljava/util/Iterator;->next()Ljava/lang/Object; 1
+xref method Ljava/util/List;->iterator()Ljava/util/Iterator; 1
+xref type Ljava/lang/Integer; 1

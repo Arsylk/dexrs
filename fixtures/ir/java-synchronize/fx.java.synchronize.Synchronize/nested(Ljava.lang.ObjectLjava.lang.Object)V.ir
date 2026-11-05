@@ -83,8 +83,13 @@ line @0015 51
 line @0016 52
 line @0017 49
 line @001a 51
-local r2 @0000..@0019 "a" Ljava/lang/Object;
-local r3 @0000..@0019 "b" Ljava/lang/Object;
-local r1 @0000..@001d this Lfx/java/synchronize/Synchronize;
-local r2 @001a..@001d "a" Ljava/lang/Object;
-local r3 @001a..@001d "b" Ljava/lang/Object;
+local l0 r2 @0000..@0019 "a" Ljava/lang/Object;
+local l1 r3 @0000..@0019 "b" Ljava/lang/Object;
+local l2 r1 @0000..@001d this Lfx/java/synchronize/Synchronize;
+local l3 r2 @001a..@001d "a" Ljava/lang/Object;
+local l4 r3 @001a..@001d "b" Ljava/lang/Object;
+bind l0 "a" v1 @0000
+bind l1 "b" v2 @0000
+bind l2 this v0 @0000
+bind l3 "a" v1 @001a
+bind l4 "b" v2 @001a

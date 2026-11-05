@@ -22,10 +22,32 @@ Fixture sets:
 - `java/`: one directory per language feature (annotations, arith, arrays,
   conditions, debuginfo, enums, generics, inner, interfaces, invoke,
   invokedynamic, loops, statics, strings, switches, synchronize, trycatch,
-  types). Compiled with `javac -g -parameters --release 17 -encoding UTF-8
-  -Xlint:none` plus the set's `javac.flags`, then `d8 --debug`, again with
-  `d8 --release` into `<name>.release.dex`, and from Phase 3 with R8 into
-  `<name>.r8.dex` (`docs/DECOMPILE.md` §13.1).
+  types), plus two sets added in Phase 3 for constructs the others lack:
+  `java17` (records, sealed hierarchies, switch expressions with `yield`,
+  pattern-matching `instanceof`, text blocks and `assert`, each reachable from
+  static methods with primitive or `String` parameters) and `records34`
+  (records that stay records in the DEX). Compiled with `javac -g -parameters
+  --release 17 -encoding UTF-8 -Xlint:none` plus the set's `javac.flags`
+  (every `.java` file of the set except those under `harness/`, which holds
+  drivers of the execution oracle), then three times, each into its own file:
+  `d8 --debug` into `java-<set>.dex`, `d8 --release` into
+  `java-<set>.release.dex`, and R8 into `java-<set>.r8.dex` with exactly the
+  command of `docs/DECOMPILE.md` §13.1 (`--release --min-api <api>
+  --no-minification --lib <android.jar>`, the set's `d8.flags`, and
+  `fixtures/src/java/r8-default.cfg`: `-keep class ** { *; }`,
+  `-dontobfuscate`, `-keepattributes *`). Two per-set files shape the new
+  sets. `java17/d8.flags` passes `--force-passthrough-assertions` to all three
+  builds, because d8 and R8 delete javac's assertion code when they write DEX,
+  leaving only the `$assertionsDisabled` field. `records34/jvm.flags` (options
+  for the JVM of d8 and R8, given to the SDK's d8 launcher as `-J` arguments)
+  sets the internal property `com.android.tools.r8.emitRecordAnnotationsInDex`,
+  and `records34/api` is 34. Without the property, d8 9.2.4 and R8 9.5.28
+  desugar records at every API level: below 35 into
+  `com.android.tools.r8.RecordTag` subclasses, which is what `java17` holds at
+  API 26, and from 35 into `java.lang.Record` subclasses with generated
+  `equals`, `hashCode` and `toString` and no `dalvik.annotation.Record`. With
+  it, all three `records34` builds keep the `java.lang.Record` superclass, the
+  `dalvik.annotation.Record` annotation and the `ObjectMethods` call sites.
 - `kotlin/`: idioms the Kotlin passes must recover (properties, data classes,
   lambdas, when, safe calls, string templates, coroutines, sealed classes,
   companions, extension functions, inline classes, default arguments,
@@ -52,9 +74,16 @@ full in `fixtures/README.md`:
   against the `baksmali` references.
 - `baksmali` 3.0.10 disassembles only the first section of
   `external-container041.dex`. The `dexdump` reference covers every section.
-- Build-retention annotations and `VALUE_NULL` annotation elements exist
-  only in `smali-misc`, because d8 drops build-retention annotations and Java
-  cannot express a null annotation element.
+- Build-retention annotations exist only in `smali-misc`, because d8 drops
+  them. Java cannot express a null annotation element, so `VALUE_NULL`
+  annotation elements exist only in `smali-misc` and in the
+  `dalvik.annotation.Record` annotations of the `java-records34` builds, whose
+  `componentSignatures` hold `null` for a component without a generic
+  signature.
+- The sealed hierarchies of `java17` reach its DEX files without their lists
+  of permitted subclasses: at API 26 d8 and R8 write no
+  `dalvik.annotation.PermittedSubclasses`, which they do from API 34 (the
+  sealed interface of `records34`).
 
 ## 3. Differential and round-trip tests
 
@@ -238,3 +267,136 @@ class lines of each refmodel listing to name the classes of its refdump listing
 in order, and classes in the Kotlin metadata of every `kotlin-*` fixture. Both
 tools are deterministic: rebuilding unchanged fixtures leaves both sets of
 files byte-identical.
+
+## Phase 3 oracles
+
+The decompiler's oracles (`docs/DECOMPILE.md` §13) need a JDK. Two pieces exist
+before the decompiler: `tools/javacheck`, which runs javac and the execution
+harness, and the `dexrs-testkit` helpers the Rust drivers use to reach it.
+
+### `tools/javacheck`
+
+A few Java source files (`tools/javacheck/src/javacheck/`) over `java.base`
+and `jdk.compiler` only, built by `tools/javacheck/build.sh` with the `javac`
+on `PATH` (`--release 17 -Xlint:all -Werror`) into `tools/javacheck/build`,
+which git ignores. Every command reads one JSON document and writes one;
+`tools/javacheck/README.md` specifies them field by field:
+
+- `parse`: round 0 of §13.2, `JavacTask.parse` of a source set, the syntax
+  errors of each unit.
+- `compile`: one javac round with exactly the §13.2 options (`--release 17
+  -proc:none -encoding UTF-8 -parameters -implicit:none -Xmaxerrs 1000000
+  -Xmaxwarns 0 -XDshould-stop.ifError=FLOW`, the set's `javac.flags`, `-cp`,
+  `-d`), every diagnostic with its code, kind, source, UTF-16 start, end and
+  position, line, column (javac's, tabs expanded, and in UTF-16 units) and
+  message, and the classes written.
+- `exec`: all of §13.3. javacheck starts the child JVM with the stated
+  flags and makes three fresh loaders per subject. It enumerates the subjects,
+  matches them in R and builds their domain; the Rust side passes each
+  method's integer, char and string constants and its generic signature.
+  Tuples are the full product up to 512, else a deterministic IPOG all-pairs
+  cover, within a tuple budget per subject (2048 by default: past it every
+  domain is cut to a common prefix, base values first). Each call records the
+  result or exception, the state of arguments, receiver and statics, and
+  standard output and error, as loader-neutral projections. Components that
+  differ between O1 and O2 are left out. A timeout or `VirtualMachineError`
+  restarts the child; a recompiled-side failure is re-run with ten times the
+  deadline and four times the memory until one persists, and a subject's
+  fourth such failure abandons its remaining tuples, so a recompiled method
+  that never returns costs seconds, not hours; an optional `budget_ms` ends
+  the whole run with the rest marked `unrun`. `fallback-reached` (the
+  fallback thrown by the call, while the projection runs R's code, or through
+  a static initialiser, on every later access too), `fallback-tainted` (a set
+  the Rust side passes) and removed units are excluded. Every subject,
+  callable or not, is looked up in R. The result has the per-set counts, the
+  §13.3 coverage counts (`coverage_executed` over `coverage_callable`:
+  methods, constructors and class initialisation where the DEX has a
+  `<clinit>`), and every difference, with one diff line per differing leaf of
+  the projections.
+- `version` and `self-test` (the parts that need neither javac nor a child:
+  JSON, tuples and their pair coverage, domains, projection, sanitising,
+  signatures, diffs).
+
+### Test support in `dexrs-testkit`
+
+- `jdk()`: the `java` and `javac` on `PATH`, or under
+  `$JAVACHECK_JAVA_HOME/bin`, with the version; `Err` with the reason when
+  there is none or it is older than 17.
+- `javacheck()`: builds the tool once per test process into
+  `tools/javacheck/build/rust-<hash of the sources, the script and the JDK>`
+  (each process builds into a directory of its own and renames it into
+  place, so concurrent test binaries share one build) and returns its command
+  line (`command_line()`, `command()`), the JDK and what `javacheck version`
+  printed; `run(command, &JsonValue)` runs one command, and
+  `run_with_timeout(command, &JsonValue, Duration)` kills it after the
+  timeout so that a test fails instead of hanging. `javacheck_or_skip(test)`
+  prints `skipping <test>: <reason>` and returns `None` when there is no JDK
+  17; a JDK that fails to build the tool fails the test.
+- `compile_java_fixture(jdk, set, out)` compiles a Java set's original classes
+  with the fixture command (`javac -g -parameters --release 17 -encoding UTF-8
+  -Xlint:none` plus `javac.flags`, every `.java` file outside `harness/`);
+  `java_fixture_sets`, `java_fixture_sources`, `java_fixture_harness_sources`,
+  `java_fixture_javac_args` and `fixture_set_flags` (any per-set file, read as
+  the build script's `set_flags` reads it) give the pieces.
+- `JsonValue` reads and writes the tools' JSON, strings as UTF-16 units so
+  that lone surrogates survive; `ScratchDir` is a temporary directory removed
+  on drop (kept when `DEXRS_KEEP_SCRATCH` is set); `copy_tree` copies one.
+
+### Self-tests (`crates/dexrs-testkit/tests/javacheck.rs`)
+
+Every test skips with its reason when no JDK 17 is present.
+
+- `javacheck_self_test_passes`: 121 checks, and the exit statuses of a usage
+  and an input error.
+- `parse_reports_syntax_errors_with_utf16_positions`: a syntax error after a
+  character outside the BMP is reported at its UTF-16 offset, line and
+  column, in the right unit.
+- `compile_reports_flow_and_attribution_errors_together`: one source with an
+  attribution error (`cant.resolve.location`) and four flow errors
+  (`var.might.not.have.been.initialized`, `missing.ret.stmt`,
+  `unreachable.stmt`, `unreported.exception.need.to.catch.or.throw`) in
+  separate methods gets all five under FLOW, and no class file; a clean source
+  writes its classes; the flags follow the twelve fixed options; an option
+  javac rejects is an input error.
+- `exec_on_identical_copies_of_every_java_fixture_finds_no_difference`: the
+  original classes of all 20 Java sets, compiled with the fixture command, run
+  against a copy of themselves in one `exec` (one variant), with the
+  constants and signatures of each method read from `java-<set>.dex`. No
+  difference in any set. Measured on JDK 25 under load average 40: 744
+  subjects, 676 the domain can call (576 of 644 methods and constructors,
+  89%; the rest are abstract methods, instance methods of interfaces and
+  abstract classes, enum and abstract-class constructors, and four methods
+  with a `Number`, `Exception`, `StringBuilder` or set-class array parameter),
+  675 with an executed call; 15,694 calls, 15,656 executed, 87
+  nondeterministic (`Statics.NOW` is `System.nanoTime()`), 38
+  original-diverges (loops over `Integer.MAX_VALUE`, `Synchronize.waitNotify`
+  waiting forever), 39 restarts and 1 re-run; about 95 s of `exec` and 15 s
+  of javac. §13.3's coverage: 592 of 593 (the 576 callable methods and
+  constructors and the 17 class initialisations with a DEX `<clinit>`); no
+  subject reaches the tuple budget. Under load average 30 a later run took
+  198 s of `exec` and 42 s of javac, with 39 original-diverges and no re-run.
+  The test prints the table per set.
+- `exec_reports_a_mutated_copy_and_nothing_else`: `Arith.intBinary` changed
+  to add 1 when `a` is 7 gives exactly the 6 differences where `a` is 7 and
+  `b` is not 0, each with the diff `outcome.returned: int:x | int:y`.
+- `exec_covers_restarts_reruns_exclusions_and_every_component`: a scratch set
+  with a method missing in R, a `dex-rs:` fallback in R, a tainted method, a
+  removed unit (not called, its original class serving R's callers), a
+  `System.nanoTime()` result (nondeterministic, no difference), an original
+  that never returns for one argument (original-diverges, then a restart), a
+  recompiled method that never returns for one argument (re-run, then one
+  difference), one that never returns for any argument (one re-run, four
+  differences, three tuples abandoned, two re-runs and six restarts in the
+  whole run), a returned lambda whose body falls back in R, member classes
+  whose static initialisers fall back in R directly or through another class
+  (fallback-reached on every tuple, no difference), a `StringBuilder` result
+  differing after `@`, two `int` parameters with 50 constants each cut to
+  24 x 24 tuples by a tuple budget of 600, and differences in standard output,
+  a static field and an array argument, plus a driver, a class defined only in
+  R and the coverage counts. Every count is checked.
+- `exec_reports_unloadable_classes_missing_members_and_keeps_its_time_bounds`:
+  a class whose superclass is missing is a class error while the rest of its
+  set runs; an abstract method and a `Map`-taking method that R lacks are
+  `missing` with one difference each although the domain cannot call them;
+  `budget_ms` 1 leaves every subject `unrun` with `budget_exhausted`; and
+  `run_with_timeout` kills a run that takes longer than its timeout.

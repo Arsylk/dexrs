@@ -1,17 +1,18 @@
 //! The ids of one method's IR, and the two per-file ids the IR names.
 //!
-//! [`BlockId`], [`InstId`], [`ValueId`], [`SwitchId`], [`ArrayDataId`] and [`LoopId`]
-//! are dense `u32` indices into the vectors of one [`MethodIr`](crate::MethodIr) or of a
-//! side table computed from it; they mean nothing outside that method. `Display` and
-//! `Debug` print them as the canonical listing does: `B3`, `i7`, `v12`, `sw0`, `ad0`, `L1`.
+//! [`BlockId`], [`InstId`], [`ValueId`], [`SwitchId`], [`ArrayDataId`], [`LoopId`] and
+//! [`LocalRangeId`] are dense `u32` indices into the vectors of one
+//! [`MethodIr`](crate::MethodIr) or of a side table computed from it; they mean nothing
+//! outside that method. `Display` and `Debug` print them as the canonical listing does:
+//! `B3`, `i7`, `v12`, `sw0`, `ad0`, `L1`, `l2`.
 //!
-//! [`CallSiteId`] and [`MethodHandleId`] pair a DEX file with a per-file table index,
-//! because call sites and method handles are not interned by the program model
-//! (`docs/MODEL.md` §1).
+//! [`CallSiteId`] and [`MethodHandleId`], which pair a DEX file with a per-file table
+//! index because call sites and method handles are not interned, are the program model's
+//! (`dexrs_model::ids`, `docs/MODEL.md` §1), re-exported here because the IR names them.
 
 use core::fmt;
 
-use dexrs_model::{CallSiteIdx, DexId, MethodHandleIdx};
+pub use dexrs_model::{CallSiteId, MethodHandleId};
 
 macro_rules! define_id {
     ($(#[$doc:meta])* $name:ident, $prefix:literal) => {
@@ -82,48 +83,18 @@ define_id!(
     LoopId,
     "L"
 );
-
-/// A call site of the program: entry `index` of the `call_site_ids` table of the DEX file
-/// `dex`.
-///
-/// Call sites are not interned (`docs/MODEL.md` §1), so the file and its per-file index
-/// together name one; the pair is unique across the program. `Display` prints
-/// `call_site@3 in dex#0`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct CallSiteId {
-    /// The DEX file whose `call_site_ids` table holds the call site.
-    pub dex: DexId,
-    /// The index into that table.
-    pub index: CallSiteIdx,
-}
-
-impl fmt::Display for CallSiteId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "call_site@{} in {}", self.index, self.dex)
-    }
-}
-
-/// A method handle of the program: entry `index` of the `method_handles` table of the DEX
-/// file `dex`.
-///
-/// Method handles are not interned (`docs/MODEL.md` §1), so the file and its per-file
-/// index together name one. `Display` prints `method_handle@2 in dex#0`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct MethodHandleId {
-    /// The DEX file whose `method_handles` table holds the handle.
-    pub dex: DexId,
-    /// The index into that table.
-    pub index: MethodHandleIdx,
-}
-
-impl fmt::Display for MethodHandleId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "method_handle@{} in {}", self.index, self.dex)
-    }
-}
+define_id!(
+    /// A local variable range of the debug info: an index into
+    /// [`MethodMeta::locals`](crate::MethodMeta::locals), which
+    /// [`LocalBinding`](crate::LocalBinding)s name.
+    LocalRangeId,
+    "l"
+);
 
 #[cfg(test)]
 mod tests {
+    use dexrs_model::{CallSiteIdx, DexId, MethodHandleIdx};
+
     use super::*;
 
     #[test]
@@ -134,6 +105,7 @@ mod tests {
         assert_eq!(SwitchId(0).to_string(), "sw0");
         assert_eq!(ArrayDataId(1).to_string(), "ad1");
         assert_eq!(LoopId(2).to_string(), "L2");
+        assert_eq!(LocalRangeId(4).to_string(), "l4");
         let cs = CallSiteId {
             dex: DexId(1),
             index: CallSiteIdx(3),

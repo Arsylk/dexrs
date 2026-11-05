@@ -1,0 +1,54 @@
+.class public abstract Lfx/java/java17/Shapes$Poly;
+.super Ljava/lang/Object;
+.source "SourceFile"
+
+# interfaces
+.implements Lfx/java/java17/Shapes$Shape;
+
+
+# annotations
+.annotation system Ldalvik/annotation/EnclosingClass;
+    value = Lfx/java/java17/Shapes;
+.end annotation
+
+.annotation system Ldalvik/annotation/InnerClass;
+    accessFlags = 0x409
+    name = "Poly"
+.end annotation
+
+
+# instance fields
+.field protected final sides:I
+
+
+# direct methods
+.method public constructor <init>(I)V
+    .registers 2
+    .annotation system Ldalvik/annotation/MethodParameters;
+        accessFlags = {
+            0x0
+        }
+        names = {
+            "sides"
+        }
+    .end annotation
+
+    .line 57
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+
+    .line 58
+    iput p1, p0, Lfx/java/java17/Shapes$Poly;->sides:I
+
+    return-void
+.end method
+
+
+# virtual methods
+.method public sides()I
+    .registers 1
+
+    .line 62
+    iget p0, p0, Lfx/java/java17/Shapes$Poly;->sides:I
+
+    return p0
+.end method

@@ -35,5 +35,12 @@ line @0008 40
 line @000b 42
 line @000f 44
 line @0012 46
-local r0 @0001..@0013 "steps" I
-local r3 @0000..@0013 "n" I
+local l0 r0 @0001..@0013 "steps" I
+local l1 r3 @0000..@0013 "n" I
+bind l0 "steps" v11 @0001
+bind l0 "steps" v13 @0011
+bind l1 "n" v0 @0000
+bind l1 "n" v3 @0001
+bind l1 "n" v7 @000a
+bind l1 "n" v10 @000f
+bind l1 "n" v14 @000f

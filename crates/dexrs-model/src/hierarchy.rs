@@ -1,12 +1,18 @@
 //! The class hierarchy: superclass and interface edges, their reverse
 //! edges, superclass chains, subtyping and the least upper bound.
 //!
-//! A type that no loaded DEX entry defines is external: its supertypes are
-//! unknown, so a walk that reaches it stops there and an answer that
-//! depends on what lies beyond is [`Subtype::Unknown`] or a widened
-//! [`Lub`]. Two facts are not left unknown, because the Java platform fixes
-//! them rather than any file: `java.lang.Object` is the root of every
-//! hierarchy, with no supertypes, and an array type is a subtype of
+//! The hierarchy covers the classes the DEX entries define and, when a
+//! framework class set is joined ([`Program::set_framework`]), the classes
+//! of the set that no entry defines. Every walk runs over one node index:
+//! the defined classes first, numbered as their [`ClassId`]s, then the
+//! framework classes. Without a set the nodes are the `ClassId`s.
+//!
+//! A type that neither an entry nor the set defines is external: its
+//! supertypes are unknown, so a walk that reaches it stops there and an
+//! answer that depends on what lies beyond is [`Subtype::Unknown`] or a
+//! widened [`Lub`]. Two facts are not left unknown, because the Java
+//! platform fixes them rather than any file: `java.lang.Object` is the root
+//! of every hierarchy, with no supertypes, and an array type is a subtype of
 //! `java.lang.Object`, `java.lang.Cloneable` and `java.io.Serializable` and,
 //! for reference components, covariant in its component type.
 //!
@@ -26,6 +32,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+use dexrs_format::AccessFlags;
+
+use crate::framework::{FwClass, FwTable};
 use crate::ids::{ClassId, TypeId};
 use crate::program::{Anomaly, ClassDef, Classes, OBJECT, Program};
 use crate::symbols::Symbols;
@@ -37,14 +46,126 @@ const SERIALIZABLE: &str = "Ljava/io/Serializable;";
 
 /// The supertype graph of the class reaches a cycle.
 pub(crate) const CYCLIC: u8 = 1;
-/// The supertype graph of the class reaches a type that no entry defines,
-/// other than `java.lang.Object`.
+/// The supertype graph of the class reaches a type that neither an entry
+/// nor the framework set defines, other than `java.lang.Object`.
 pub(crate) const INCOMPLETE: u8 = 2;
+/// The class is a framework class or its supertype graph reaches one: a
+/// class of a set, which lists the members of the public API and may lack
+/// others the platform has.
+pub(crate) const STUB: u8 = 4;
 
 /// A class without interfaces in the per-class list table.
 const NO_LIST: u32 = u32::MAX;
 /// A type link of the shape tables that leads to no interned type.
 const NO_TYPE: u32 = u32::MAX;
+
+/// A class of the hierarchy: a defined class, numbered as its [`ClassId`],
+/// or a framework class, numbered after them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct Node(pub(crate) u32);
+
+impl Node {
+    /// The node as a table index.
+    #[inline]
+    pub(crate) const fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// The classes of the hierarchy, defined and framework, by node.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Nodes<'p> {
+    pub(crate) classes: &'p Classes,
+    pub(crate) fw: &'p FwTable,
+}
+
+impl<'p> Nodes<'p> {
+    /// Number of defined classes: the nodes below it are `ClassId`s.
+    #[inline]
+    pub(crate) fn defined(&self) -> u32 {
+        self.classes.winners.len() as u32
+    }
+
+    /// Number of nodes.
+    pub(crate) fn len(&self) -> usize {
+        self.classes.winners.len() + self.fw.len()
+    }
+
+    /// The node of the class `ty` names, defined or framework.
+    #[inline]
+    pub(crate) fn of(&self, ty: TypeId) -> Option<Node> {
+        if let Some(c) = self.classes.id_of(ty) {
+            return Some(Node(c.0));
+        }
+        self.fw.of(ty).map(|f| Node(self.defined() + f))
+    }
+
+    /// The class id of a defined node.
+    #[inline]
+    pub(crate) fn class_id(&self, n: Node) -> Option<ClassId> {
+        (n.0 < self.defined()).then_some(ClassId(n.0))
+    }
+
+    /// The winning definition of a defined node.
+    #[inline]
+    pub(crate) fn def(&self, n: Node) -> Option<&'p ClassDef> {
+        self.classes.get(self.class_id(n)?)
+    }
+
+    /// The framework class index of a framework node.
+    #[inline]
+    pub(crate) fn fw_index(&self, n: Node) -> Option<u32> {
+        n.0.checked_sub(self.defined())
+    }
+
+    /// The framework class of a framework node.
+    #[inline]
+    pub(crate) fn fw(&self, n: Node) -> Option<&'p FwClass> {
+        self.fw.get(self.fw_index(n)?)
+    }
+
+    /// The type of a node.
+    pub(crate) fn ty(&self, n: Node) -> Option<TypeId> {
+        match self.def(n) {
+            Some(d) => Some(d.ty),
+            None => self.fw(n).map(|f| f.ty),
+        }
+    }
+
+    /// The superclass a node's class names.
+    pub(crate) fn superclass(&self, n: Node) -> Option<TypeId> {
+        match self.def(n) {
+            Some(d) => d.superclass,
+            None => self.fw(n).and_then(|f| f.superclass),
+        }
+    }
+
+    /// The access flags of a node's class.
+    pub(crate) fn access(&self, n: Node) -> AccessFlags {
+        match self.def(n) {
+            Some(d) => d.access,
+            None => self.fw(n).map_or(AccessFlags(0), |f| f.access),
+        }
+    }
+
+    /// Whether a node's class is an interface.
+    pub(crate) fn is_interface(&self, n: Node) -> bool {
+        self.access(n).is_interface()
+    }
+
+    /// Whether a node's class is abstract (interfaces are).
+    pub(crate) fn is_abstract(&self, n: Node) -> bool {
+        self.access(n).is_abstract()
+    }
+
+    /// The interfaces a node's class lists, as its definition gives them.
+    fn listed_interfaces(&self, n: Node) -> &'p [TypeId] {
+        match self.def(n) {
+            Some(d) => &d.interfaces,
+            None => self.fw(n).map_or(&[], |f| &f.interfaces),
+        }
+    }
+}
 
 /// The answer to [`Program::is_subtype`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -77,8 +198,8 @@ pub enum ChainEnd {
     /// At a class with no superclass, or at `java.lang.Object`, whether or
     /// not an entry defines it: the chain is complete.
     Root,
-    /// At a type that no entry defines, which was the chain's last item; its
-    /// own superclasses are unknown.
+    /// At a type that neither an entry nor the framework set defines, which
+    /// was the chain's last item; its own superclasses are unknown.
     External,
     /// Where the chain would have repeated a class: the hierarchy is
     /// cyclic, and what lies beyond is treated as external.
@@ -89,7 +210,7 @@ pub enum ChainEnd {
 /// [`Program::superclass_chain`].
 #[derive(Clone, Debug)]
 pub struct SuperclassChain<'p> {
-    classes: &'p Classes,
+    nodes: Nodes<'p>,
     chain_len: &'p [u32],
     object: TypeId,
     state: ChainState,
@@ -99,10 +220,10 @@ pub struct SuperclassChain<'p> {
 enum ChainState {
     /// Yield this type next, then continue with its own superclasses.
     Start(TypeId),
-    /// The superclass of `class` comes next; `remaining` defined classes,
-    /// `class` included, are left before the chain would repeat one.
+    /// The superclass of `node` comes next; `remaining` classes, `node`
+    /// included, are left before the chain would repeat one.
     At {
-        class: ClassId,
+        node: Node,
         remaining: u32,
     },
     Done(ChainEnd),
@@ -133,34 +254,33 @@ impl Iterator for SuperclassChain<'_> {
     fn next(&mut self) -> Option<TypeId> {
         match self.state {
             ChainState::Start(ty) => {
-                self.state = match self.classes.id_of(ty) {
-                    Some(class) => ChainState::At {
-                        class,
-                        remaining: self.chain_len.get(class.index()).copied().unwrap_or(1),
+                self.state = match self.nodes.of(ty) {
+                    Some(node) => ChainState::At {
+                        node,
+                        remaining: self.chain_len.get(node.index()).copied().unwrap_or(1),
                     },
                     None => ChainState::Done(self.end_at(ty)),
                 };
                 Some(ty)
             }
-            ChainState::At { class, remaining } => {
-                let superclass = self.classes.get(class).and_then(|d| d.superclass);
-                let Some(sup) = superclass else {
+            ChainState::At { node, remaining } => {
+                let Some(sup) = self.nodes.superclass(node) else {
                     self.state = ChainState::Done(ChainEnd::Root);
                     return None;
                 };
-                match self.classes.id_of(sup) {
+                match self.nodes.of(sup) {
                     None => {
                         self.state = ChainState::Done(self.end_at(sup));
                         Some(sup)
                     }
                     Some(_) if remaining <= 1 => {
-                        // `class` is the last class before the chain repeats.
+                        // `node` is the last class before the chain repeats.
                         self.state = ChainState::Done(ChainEnd::Cycle);
                         None
                     }
                     Some(next) => {
                         self.state = ChainState::At {
-                            class: next,
+                            node: next,
                             remaining: remaining - 1,
                         };
                         Some(sup)
@@ -316,17 +436,28 @@ impl Csr {
     }
 }
 
+/// The nodes in `edges`, sorted by type, whose type is `ty`.
+fn edges_of(edges: &[(TypeId, Node)], ty: TypeId) -> &[(TypeId, Node)] {
+    let start = edges.partition_point(|&(t, _)| t < ty);
+    let end = edges.partition_point(|&(t, _)| t <= ty);
+    edges.get(start..end).unwrap_or(&[])
+}
+
 /// The hierarchy tables [`Program::finish`] builds.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Hierarchy {
     subclasses: Csr,
     implementers: Csr,
-    /// Per class: the defined classes on its superclass chain, itself
-    /// included, before the chain would repeat one.
+    /// The superclass and interface edges of the framework classes, by the
+    /// type they name, sorted.
+    fw_subclasses: Box<[(TypeId, Node)]>,
+    fw_implementers: Box<[(TypeId, Node)]>,
+    /// Per node: the classes on its superclass chain, itself included,
+    /// before the chain would repeat one.
     chain_len: Box<[u32]>,
-    /// Per class: [`CYCLIC`] and [`INCOMPLETE`].
+    /// Per node: [`CYCLIC`], [`INCOMPLETE`] and [`STUB`].
     flags: Box<[u8]>,
-    /// Per class: its interface list, or [`NO_LIST`].
+    /// Per node: its interface list, or [`NO_LIST`].
     class_list: Box<[u32]>,
     /// The distinct interface lists: list `l` is
     /// `list_data[list_offsets[l]..list_offsets[l + 1]]`, each interface
@@ -352,26 +483,29 @@ enum Edge {
 }
 
 impl Hierarchy {
-    /// Builds the tables for the winning definitions of `classes`. `caps`
-    /// holds, per entry, the most reverse interface edges its classes may
-    /// add; an entry without one has no limit.
+    /// Builds the tables for the nodes of `nodes`: the winning definitions
+    /// and the framework classes. `caps` holds, per entry, the most reverse
+    /// interface edges its classes may add; an entry without one has no
+    /// limit.
     #[allow(
         clippy::indexing_slicing,
-        reason = "every array is indexed by a ClassId below the number of classes or a node \
-                  below the number of classes plus lists, which are their lengths"
+        reason = "every array is indexed by a node below the number of nodes, or a graph \
+                  vertex below the number of nodes plus lists, which are their lengths"
     )]
     pub(crate) fn build(
         symbols: &Symbols,
-        classes: &Classes,
+        nodes: Nodes<'_>,
         object: TypeId,
         caps: &[u64],
     ) -> (Hierarchy, Vec<Anomaly>) {
-        let n = classes.winners.len();
+        let classes = nodes.classes;
+        let n_def = classes.winners.len();
+        let n = nodes.len();
         let n_types = symbols.type_count();
-        let defs: Vec<&ClassDef> = (0..n)
+        let defs: Vec<&ClassDef> = (0..n_def)
             .filter_map(|c| classes.get(ClassId(c as u32)))
             .collect();
-        debug_assert_eq!(defs.len(), n);
+        debug_assert_eq!(defs.len(), n_def);
         let mut anomalies = Vec::new();
 
         // The distinct interface lists, one per shared list of an entry,
@@ -381,13 +515,14 @@ impl Hierarchy {
         let mut list_offsets = vec![0usize];
         let mut list_data: Vec<TypeId> = Vec::new();
         let mut taken = vec![NO_LIST; n_types];
-        for (c, def) in defs.iter().enumerate() {
-            if def.interfaces.is_empty() {
+        for (c, slot) in class_list.iter_mut().enumerate() {
+            let interfaces = nodes.listed_interfaces(Node(c as u32));
+            if interfaces.is_empty() {
                 continue;
             }
             let next = (list_offsets.len() - 1) as u32;
-            let l = *by_list.entry(def.interfaces.as_ptr()).or_insert_with(|| {
-                for &t in def.interfaces.iter() {
+            let l = *by_list.entry(interfaces.as_ptr()).or_insert_with(|| {
+                for &t in interfaces {
                     if let Some(mark) = taken.get_mut(t.index()) {
                         if *mark == next {
                             continue;
@@ -399,7 +534,7 @@ impl Hierarchy {
                 list_offsets.push(list_data.len());
                 next
             });
-            class_list[c] = l;
+            *slot = l;
         }
         drop((by_list, taken));
         let n_lists = list_offsets.len() - 1;
@@ -411,14 +546,15 @@ impl Hierarchy {
             }
         };
 
-        // Reverse edges, each class once per supertype however often it
-        // lists it, and the interface edges of each entry held to its cap.
+        // Reverse edges of the defined classes, each class once per
+        // supertype however often it lists it, and the interface edges of
+        // each entry held to its cap.
         let subclasses = Csr::build(n_types, || {
             defs.iter()
                 .filter_map(|d| d.superclass.map(|s| (s.index(), d.id)))
         });
         let mut spent = vec![0u64; caps.len()];
-        let mut keep = vec![true; n];
+        let mut keep = vec![true; n_def];
         for (c, def) in defs.iter().enumerate() {
             let edges = list(class_list[c]).len() as u64;
             let d = def.dex.index();
@@ -439,16 +575,33 @@ impl Hierarchy {
             }
         }
         let implementers = Csr::build(n_types, || {
-            (0..n).filter(|&c| keep[c]).flat_map(|c| {
+            (0..n_def).filter(|&c| keep[c]).flat_map(|c| {
                 list(class_list[c])
                     .iter()
                     .map(move |t| (t.index(), ClassId(c as u32)))
             })
         });
         drop(keep);
+        // The framework classes' edges, for the walks down the hierarchy.
+        let mut fw_subclasses = Vec::new();
+        let mut fw_implementers = Vec::new();
+        for (c, &l) in class_list.iter().enumerate().skip(n_def) {
+            let node = Node(c as u32);
+            if let Some(s) = nodes.superclass(node) {
+                fw_subclasses.push((s, node));
+            }
+            fw_implementers.extend(list(l).iter().map(|&t| (t, node)));
+        }
+        fw_subclasses.sort_unstable();
+        fw_implementers.sort_unstable();
 
         // Superclass chains: a functional graph, cut where it would repeat.
-        let super_of = |c: usize| defs[c].superclass.and_then(|t| classes.id_of(t));
+        let super_of = |c: usize| {
+            nodes
+                .superclass(Node(c as u32))
+                .and_then(|t| nodes.of(t))
+                .map(Node::index)
+        };
         let mut chain_len = vec![0u32; n];
         let mut on_path = vec![u32::MAX; n];
         let mut path: Vec<usize> = Vec::new();
@@ -475,7 +628,7 @@ impl Hierarchy {
                 on_path[c] = path.len() as u32;
                 path.push(c);
                 match super_of(c) {
-                    Some(s) => c = s.index(),
+                    Some(s) => c = s,
                     None => break 0,
                 }
             };
@@ -486,16 +639,18 @@ impl Hierarchy {
             }
         }
 
-        // The supertype graph: a node per class and per distinct interface
-        // list, a class pointing at its superclass and its list, a list at
+        // The supertype graph: a vertex per node and per distinct interface
+        // list, a node pointing at its superclass and its list, a list at
         // its interfaces, so a list shared by many classes is walked once.
-        // One depth-first search marks the classes that reach a cycle or an
-        // external type.
-        let nodes = n + n_lists;
+        // One depth-first search marks the nodes that reach a cycle, an
+        // external type or a framework class.
+        let vertices = n + n_lists;
         let edge = |u: usize, slot: u32| -> Edge {
             if u < n {
                 match slot {
-                    0 => defs[u].superclass.map_or(Edge::Skip, Edge::Type),
+                    0 => nodes
+                        .superclass(Node(u as u32))
+                        .map_or(Edge::Skip, Edge::Type),
                     1 if class_list[u] != NO_LIST => Edge::List(class_list[u]),
                     1 => Edge::Skip,
                     _ => Edge::Done,
@@ -506,9 +661,12 @@ impl Hierarchy {
                     .map_or(Edge::Done, |&t| Edge::Type(t))
             }
         };
-        let mut flags = vec![0u8; nodes];
-        let mut color = vec![0u8; nodes];
-        let mut at = vec![0u32; nodes];
+        let mut flags = vec![0u8; vertices];
+        for f in flags.iter_mut().take(n).skip(n_def) {
+            *f = STUB;
+        }
+        let mut color = vec![0u8; vertices];
+        let mut at = vec![0u32; vertices];
         let mut stack: Vec<(usize, u32)> = Vec::new();
         for root in 0..n {
             if color[root] != 0 {
@@ -532,7 +690,7 @@ impl Hierarchy {
                     }
                     Edge::Skip => continue,
                     Edge::List(l) => (n + l as usize, None),
-                    Edge::Type(t) => match classes.id_of(t) {
+                    Edge::Type(t) => match nodes.of(t) {
                         None if t == object => continue,
                         None => {
                             flags[u] |= INCOMPLETE;
@@ -563,7 +721,8 @@ impl Hierarchy {
                                 .get(slot.saturating_sub(1) as usize)
                                 .copied()
                         });
-                        if let (true, Some(supertype)) = (class < n, supertype) {
+                        // Only a defined class can be named by an anomaly.
+                        if let (true, Some(supertype)) = (class < n_def, supertype) {
                             anomalies.push(Anomaly::CyclicHierarchy {
                                 class: ClassId(class as u32),
                                 supertype,
@@ -609,6 +768,8 @@ impl Hierarchy {
         let hierarchy = Hierarchy {
             subclasses,
             implementers,
+            fw_subclasses: fw_subclasses.into_boxed_slice(),
+            fw_implementers: fw_implementers.into_boxed_slice(),
             chain_len: chain_len.into_boxed_slice(),
             flags: flags.into_boxed_slice(),
             class_list: class_list.into_boxed_slice(),
@@ -623,17 +784,27 @@ impl Hierarchy {
         (hierarchy, anomalies)
     }
 
-    pub(crate) fn flags(&self, class: ClassId) -> u8 {
-        self.flags.get(class.index()).copied().unwrap_or(0)
+    pub(crate) fn flags(&self, node: Node) -> u8 {
+        self.flags.get(node.index()).copied().unwrap_or(0)
     }
 
-    /// The interface list of class `class` with its number, each interface
-    /// once; `None` when the class lists none (or before `finish`).
-    pub(crate) fn interfaces(&self, class: ClassId) -> Option<(u32, &[TypeId])> {
-        let l = *self.class_list.get(class.index())?;
+    /// The interface list of `node` with its number, each interface once;
+    /// `None` when the class lists none (or before `finish`).
+    pub(crate) fn interfaces(&self, node: Node) -> Option<(u32, &[TypeId])> {
+        let l = *self.class_list.get(node.index())?;
         let start = *self.list_offsets.get(l as usize)?;
         let end = *self.list_offsets.get(l as usize + 1)?;
         Some((l, self.list_data.get(start..end)?))
+    }
+
+    /// The framework classes whose superclass is `ty`.
+    pub(crate) fn fw_subclasses(&self, ty: TypeId) -> impl Iterator<Item = Node> + '_ {
+        edges_of(&self.fw_subclasses, ty).iter().map(|&(_, n)| n)
+    }
+
+    /// The framework classes that list `ty` among their interfaces.
+    pub(crate) fn fw_implementers(&self, ty: TypeId) -> impl Iterator<Item = Node> + '_ {
+        edges_of(&self.fw_implementers, ty).iter().map(|&(_, n)| n)
     }
 
     fn link(table: &[u32], ty: TypeId) -> Option<TypeId> {
@@ -667,6 +838,7 @@ impl Hierarchy {
         use std::mem::size_of;
         self.subclasses.heap_bytes()
             + self.implementers.heap_bytes()
+            + (self.fw_subclasses.len() + self.fw_implementers.len()) * size_of::<(TypeId, Node)>()
             + self.chain_len.len() * 4
             + self.flags.len()
             + self.class_list.len() * 4
@@ -678,9 +850,18 @@ impl Hierarchy {
 }
 
 impl Program<'_> {
+    /// The classes of the hierarchy by node.
+    #[inline]
+    pub(crate) fn nodes(&self) -> Nodes<'_> {
+        Nodes {
+            classes: &self.classes,
+            fw: &self.fw,
+        }
+    }
+
     /// The defined classes whose superclass is `ty`, in [`ClassId`] order.
     /// `ty` need not be defined: the subclasses of an external type are
-    /// known when they are.
+    /// known when they are. Framework classes are not listed.
     #[must_use]
     pub fn subclasses(&self, ty: TypeId) -> &[ClassId] {
         self.hierarchy.subclasses.get(ty.index())
@@ -690,31 +871,58 @@ impl Program<'_> {
     /// interfaces, in [`ClassId`] order. An interface extending `ty` is one
     /// of them; a class that implements `ty` only through a supertype is
     /// not. A class whose entry's interface edges passed one per byte of the
-    /// entry is left out ([`Anomaly::ImplementersTruncated`]).
+    /// entry is left out ([`Anomaly::ImplementersTruncated`]). Framework
+    /// classes are not listed.
     #[must_use]
     pub fn implementers(&self, ty: TypeId) -> &[ClassId] {
         self.hierarchy.implementers.get(ty.index())
     }
 
-    /// The superclass of `ty`: of a defined class as its definition gives
-    /// it, `java.lang.Object` for an array type, `None` otherwise.
+    /// The classes, defined and framework, whose superclass is `ty`, and
+    /// with `implementers` those that list it among their interfaces: the
+    /// nodes a walk down the hierarchy visits next.
+    pub(crate) fn children(
+        &self,
+        ty: TypeId,
+        implementers: bool,
+    ) -> impl Iterator<Item = Node> + '_ {
+        let h = &self.hierarchy;
+        let listed = if implementers {
+            self.implementers(ty)
+        } else {
+            &[]
+        };
+        self.subclasses(ty)
+            .iter()
+            .chain(listed)
+            .map(|c| Node(c.0))
+            .chain(h.fw_subclasses(ty))
+            .chain(h.fw_implementers(ty).filter(move |_| implementers))
+    }
+
+    /// The superclass of `ty`: of a defined or framework class as its
+    /// definition gives it, `java.lang.Object` for an array type, `None`
+    /// otherwise.
     #[must_use]
     pub fn superclass(&self, ty: TypeId) -> Option<TypeId> {
         if self.symbols.is_array(ty) {
             return Some(self.object);
         }
-        self.classes.of_type(ty)?.superclass
+        let nodes = self.nodes();
+        nodes.superclass(nodes.of(ty)?)
     }
 
     /// The superclasses of `ty`, nearest first, ending at a root class, at
-    /// the first type no entry defines (which is the last item), or where
-    /// the chain would repeat a class; [`SuperclassChain::end`] says which
-    /// once the chain is exhausted. The chain of an array type is
-    /// `java.lang.Object`'s; a primitive type, an external type and every
-    /// type before [`finish`](Self::finish) have an empty chain.
+    /// the first type that neither an entry nor the framework set defines
+    /// (which is the last item), or where the chain would repeat a class;
+    /// [`SuperclassChain::end`] says which once the chain is exhausted. The
+    /// chain of an array type is `java.lang.Object`'s; a primitive type, an
+    /// external type and every type before [`finish`](Self::finish) have an
+    /// empty chain.
     #[must_use]
     pub fn superclass_chain(&self, ty: TypeId) -> SuperclassChain<'_> {
         let s = &self.symbols;
+        let nodes = self.nodes();
         let state = if !self.finished {
             ChainState::Done(ChainEnd::External)
         } else if s.is_array(ty) {
@@ -722,13 +930,13 @@ impl Program<'_> {
         } else if !s.is_class(ty) {
             ChainState::Done(ChainEnd::Root)
         } else {
-            match self.classes.id_of(ty) {
-                Some(class) => ChainState::At {
-                    class,
+            match nodes.of(ty) {
+                Some(node) => ChainState::At {
+                    node,
                     remaining: self
                         .hierarchy
                         .chain_len
-                        .get(class.index())
+                        .get(node.index())
                         .copied()
                         .unwrap_or(1),
                 },
@@ -737,7 +945,7 @@ impl Program<'_> {
             }
         };
         SuperclassChain {
-            classes: &self.classes,
+            nodes,
             chain_len: &self.hierarchy.chain_len,
             object: self.object,
             state,
@@ -751,7 +959,8 @@ impl Program<'_> {
     /// says. A primitive type is a subtype only of itself.
     ///
     /// [`Subtype::Unknown`] when the answer depends on the supertypes of a
-    /// type that no entry defines, or of a cyclic hierarchy.
+    /// type that neither an entry nor the framework set defines, or of a
+    /// cyclic hierarchy.
     #[must_use]
     pub fn is_subtype(&self, sub: TypeId, sup: TypeId) -> Subtype {
         if sub == sup {
@@ -774,7 +983,8 @@ impl Program<'_> {
         if s.is_array(sup) {
             return Subtype::No;
         }
-        let Some(class) = self.classes.id_of(sub) else {
+        let nodes = self.nodes();
+        let Some(node) = nodes.of(sub) else {
             return Subtype::Unknown;
         };
         if !self.finished {
@@ -785,7 +995,7 @@ impl Program<'_> {
             return Subtype::Yes;
         }
         let complete = chain.end() == Some(ChainEnd::Root);
-        if self.classes.of_type(sup).is_some_and(|d| !d.is_interface()) {
+        if nodes.of(sup).is_some_and(|n| !nodes.is_interface(n)) {
             // A class can only be reached through superclasses.
             return if complete {
                 Subtype::No
@@ -793,44 +1003,44 @@ impl Program<'_> {
                 Subtype::Unknown
             };
         }
-        if self.implements(class, sup) {
+        if self.implements(node, sup) {
             return Subtype::Yes;
         }
-        if self.is_known(class) {
+        if self.is_known(node) {
             Subtype::No
         } else {
             Subtype::Unknown
         }
     }
 
-    /// Whether every supertype of class `class` is defined and none lies on
-    /// a cycle, so that what it is not a subtype of is known.
-    fn is_known(&self, class: ClassId) -> bool {
-        self.hierarchy.flags(class) & (CYCLIC | INCOMPLETE) == 0
+    /// Whether every supertype of `node` is defined (by an entry or the
+    /// framework set) and none lies on a cycle, so that what it is not a
+    /// subtype of is known.
+    pub(crate) fn is_known(&self, node: Node) -> bool {
+        self.hierarchy.flags(node) & (CYCLIC | INCOMPLETE) == 0
     }
 
-    /// Whether `iface` is among the interfaces of class `start`, its
-    /// superclasses and their superinterfaces. Allocates nothing for a
-    /// hierarchy of up to 16 classes.
-    fn implements(&self, start: ClassId, iface: TypeId) -> bool {
+    /// Whether `iface` is among the interfaces of `start`, its superclasses
+    /// and their superinterfaces. Allocates nothing for a hierarchy of up to
+    /// 16 classes.
+    fn implements(&self, start: Node, iface: TypeId) -> bool {
+        let nodes = self.nodes();
         let mut seen = Visited::new();
         let mut lists = Visited::new();
         seen.insert(start.0);
         let mut stack = Stack::new(start);
         stack.push(start);
         while let Some(c) = stack.pop() {
-            let Some(def) = self.classes.get(c) else {
-                continue;
-            };
             let listed = match self.hierarchy.interfaces(c) {
                 Some((l, list)) if lists.insert(l) => list,
                 _ => &[],
             };
-            for &t in listed.iter().chain(def.superclass.iter()) {
+            let superclass = nodes.superclass(c);
+            for &t in listed.iter().chain(superclass.iter()) {
                 if t == iface {
                     return true;
                 }
-                match self.classes.id_of(t) {
+                match nodes.of(t) {
                     Some(next) if seen.insert(next.0) => stack.push(next),
                     _ => {}
                 }
@@ -880,7 +1090,7 @@ impl Program<'_> {
             (None, _) => Subtype::Unknown,
             // No entry names the element of `sup`, so no class lists it as a
             // supertype: it is reachable only beyond an unknown type.
-            (Some(a), None) => match self.classes.id_of(a) {
+            (Some(a), None) => match self.nodes().of(a) {
                 Some(c) if self.is_known(c) => Subtype::No,
                 _ if a == self.object => Subtype::No,
                 _ => Subtype::Unknown,
@@ -1531,9 +1741,9 @@ mod tests {
         )
         .unwrap();
         // Entry 1 may add 50 reverse edges: two classes and a half.
-        let (h, anomalies) = Hierarchy::build(&p.symbols, &p.classes, object, &[0, 50]);
+        let (h, anomalies) = Hierarchy::build(&p.symbols, p.nodes(), object, &[0, 50]);
         assert_eq!(h.list_data.len(), 20, "one list, kept once");
-        assert!((0..20).all(|c| h.interfaces(ClassId(c)).map(|(l, _)| l) == Some(0)));
+        assert!((0..20).all(|c| h.interfaces(Node(c)).map(|(l, _)| l) == Some(0)));
         assert_eq!(
             h.implementers.get(ifaces[7].index()),
             [ClassId(0), ClassId(1)]

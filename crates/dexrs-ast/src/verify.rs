@@ -1,0 +1,1485 @@
+//! The structural check of a body (`docs/STRUCTURE.md` §3).
+//!
+//! [`verify`] checks what holds by construction in valid Java and needs no types:
+//!
+//! - every local is in the table, a variable is declared before its uses and in a scope
+//!   that encloses them, and not again while that scope lasts (a later sibling scope may
+//!   declare it again, as duplicated code does), and a parameter or capture is never
+//!   declared;
+//! - labels resolve: a labeled `break` targets an enclosing labeled statement, a labeled
+//!   `continue` an enclosing labeled loop, an unlabeled `break` lies in a loop or switch
+//!   and an unlabeled `continue` in a loop, never across a lambda body; labels do not nest
+//!   inside a statement with the same label;
+//! - a constructor body starts (after comments) with its `CtorCall`, implicit or not, and
+//!   no other `CtorCall` exists; its arguments do not use `this` or `super`;
+//! - `this`, `super`, `Outer.this` and `Outer.super` are not used in static code, and
+//!   `super` and `Outer.super` only as the receiver of a call, field access or method
+//!   reference;
+//! - a call with kind `invoke-super` has a `super` or `Outer.super` receiver, and a call
+//!   through one is `invoke-super` or `invoke-direct` (a private method), so that the
+//!   printed call dispatches as the bytecode did;
+//! - an assignment, increment or decrement targets a variable;
+//! - a constructor does not return a value and a static initialiser does not return at all
+//!   (outside lambdas; JLS §8.7, §8.8.7);
+//! - every switch case group has a case label or is the `default`, no case label repeats,
+//!   and there is at most one `default`; a `try` has a catch, a `finally` or a resource; a
+//!   `for` update is a statement expression;
+//! - no raw node (no Java form) is present;
+//! - statements and expressions nest at most [`MAX_DEPTH`](crate::MAX_DEPTH) levels, as the
+//!   printer counts them, and every type the body prints (local types included) at most
+//!   [`MAX_TYPE_DEPTH`](crate::MAX_TYPE_DEPTH).
+//!
+//! Scopes follow the printer: a `for` initialiser's variables count as declared in the
+//! enclosing block (the printer declares them before the loop when they are used after
+//! it), each case group is its own scope (the printer braces a group that declares a
+//! local), resources are in scope in the `try` body only, a catch parameter in its clause.
+
+use std::collections::HashSet;
+use std::fmt;
+
+use dexrs_ir::InvokeKind;
+
+use crate::expr::{Expr, ExprKind, JRefQualifier, LambdaBody, LocalId, Provenance};
+use crate::literal::Literal;
+use crate::stmt::{Body, CaseLabel, LabelId, LocalRole, Stmt};
+use crate::ty::JType;
+use crate::unit::MethodKind;
+use crate::{MAX_DEPTH, MAX_TYPE_DEPTH};
+
+/// A failed structural check: what is wrong and where.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BodyError {
+    /// What is wrong.
+    pub kind: BodyErrorKind,
+    /// The innermost statement where it was found, numbered from 0 in pre-order over the
+    /// whole body: a statement before the statements it contains, those in the order
+    /// [`verify`] visits them (a `for` statement's initialiser, then its body; a statement's
+    /// lambda bodies after the statements it contains). An error about a local's type that
+    /// no statement declares is reported at statement 0.
+    pub stmt: u32,
+    /// The provenance of the innermost expression involved (the expression the check
+    /// failed in, or the nearest enclosing one that has provenance), when it has one; `None`
+    /// for an error about the statement itself.
+    pub prov: Option<Provenance>,
+}
+
+/// What a [`BodyError`] found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BodyErrorKind {
+    /// A local id outside the table.
+    UnknownLocal(LocalId),
+    /// A variable used, or named as an existing resource, before any declaration.
+    UndeclaredLocal(LocalId),
+    /// A variable used after the scope of its declaration ended.
+    LocalOutOfScope(LocalId),
+    /// A variable declared twice.
+    DeclaredTwice(LocalId),
+    /// A parameter or captured local declared by a statement.
+    DeclaredParameter(LocalId),
+    /// A `break` or `continue` to a label that no enclosing statement carries.
+    UnknownLabel(LabelId),
+    /// A `continue` to a label that does not label a loop.
+    ContinueToNonLoop(LabelId),
+    /// An unlabeled `break` outside every loop and switch.
+    BreakOutsideLoop,
+    /// An unlabeled `continue` outside every loop.
+    ContinueOutsideLoop,
+    /// A label inside a statement already carrying it.
+    DuplicateLabel(LabelId),
+    /// A `CtorCall` that is not the first statement of a constructor body.
+    MisplacedCtorCall,
+    /// A constructor body without its `CtorCall`.
+    MissingCtorCall,
+    /// `this` or `super` in the arguments of a `CtorCall`.
+    ThisInCtorCall,
+    /// `this`, `super` or `Outer.this` in static code.
+    ThisInStaticContext,
+    /// `super` or `Outer.super` used as a value.
+    SuperNotReceiver,
+    /// An `invoke-super` call whose receiver is not `super` or `Outer.super`, or a call
+    /// through `super` that is neither `invoke-super` nor `invoke-direct`: the printed call
+    /// would dispatch differently.
+    InvokeSuperMismatch,
+    /// An assignment, increment or decrement whose target is not a variable.
+    NotAssignable,
+    /// `return` with a value in a constructor.
+    ReturnValueInInitializer,
+    /// `return` in a static initialiser, with or without a value (JLS §8.7).
+    ReturnInStaticInitializer,
+    /// A switch with the same case label twice.
+    DuplicateCaseLabel,
+    /// A switch with two `default` labels.
+    DuplicateDefault,
+    /// A switch case group with neither a case label nor `default`.
+    UnlabeledCase,
+    /// A `try` with no catch clause, no `finally` and no resource.
+    EmptyTry,
+    /// A node with no Java form, named as in the fallback reason.
+    RawNode(&'static str),
+    /// A `for` update that Java does not accept as a statement expression.
+    NotAStatement,
+    /// Nesting deeper than [`MAX_DEPTH`](crate::MAX_DEPTH).
+    TooDeep,
+    /// A type nested deeper than [`MAX_TYPE_DEPTH`](crate::MAX_TYPE_DEPTH).
+    TypeTooDeep,
+}
+
+impl BodyError {
+    /// The fallback reason this failure gives (`docs/DECOMPILE.md` §11): `no Java form:
+    /// <node>` for a raw node, `verify` otherwise.
+    #[must_use]
+    pub fn fallback_reason(&self) -> String {
+        match self.kind {
+            BodyErrorKind::RawNode(n) => format!("no Java form: {n}"),
+            _ => "verify".to_owned(),
+        }
+    }
+}
+
+impl fmt::Display for BodyErrorKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownLocal(l) => write!(f, "local {l} is not in the local table"),
+            Self::UndeclaredLocal(l) => write!(f, "local {l} is used before its declaration"),
+            Self::LocalOutOfScope(l) => write!(f, "local {l} is used outside its scope"),
+            Self::DeclaredTwice(l) => write!(f, "local {l} is declared twice"),
+            Self::DeclaredParameter(l) => {
+                write!(f, "local {l} is a parameter or capture but is declared")
+            }
+            Self::UnknownLabel(l) => write!(f, "no enclosing statement carries {l}"),
+            Self::ContinueToNonLoop(l) => write!(f, "continue to {l}, which is not a loop"),
+            Self::BreakOutsideLoop => f.write_str("break outside every loop and switch"),
+            Self::ContinueOutsideLoop => f.write_str("continue outside every loop"),
+            Self::DuplicateLabel(l) => write!(f, "{l} is nested inside itself"),
+            Self::MisplacedCtorCall => {
+                f.write_str("constructor call that is not the first statement of a constructor")
+            }
+            Self::MissingCtorCall => f.write_str("constructor without a constructor call"),
+            Self::ThisInCtorCall => f.write_str("this or super in constructor call arguments"),
+            Self::ThisInStaticContext => f.write_str("this or super in static code"),
+            Self::SuperNotReceiver => f.write_str("super used as a value"),
+            Self::InvokeSuperMismatch => f.write_str(
+                "invoke-super without a super receiver, or a virtual call through super",
+            ),
+            Self::NotAssignable => f.write_str("assignment to something that is not a variable"),
+            Self::ReturnValueInInitializer => f.write_str("return with a value in a constructor"),
+            Self::ReturnInStaticInitializer => f.write_str("return in a static initialiser"),
+            Self::DuplicateCaseLabel => f.write_str("duplicate case label"),
+            Self::DuplicateDefault => f.write_str("two default labels"),
+            Self::UnlabeledCase => f.write_str("switch case group without a label"),
+            Self::EmptyTry => f.write_str("try without catch, finally or resources"),
+            Self::RawNode(n) => write!(f, "no Java form: {n}"),
+            Self::NotAStatement => f.write_str("for update that is not a statement expression"),
+            Self::TooDeep => write!(f, "nesting deeper than {MAX_DEPTH}"),
+            Self::TypeTooDeep => write!(f, "type nested deeper than {MAX_TYPE_DEPTH}"),
+        }
+    }
+}
+
+impl fmt::Display for BodyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} at statement #{}", self.kind, self.stmt)?;
+        if let Some(p) = self.prov {
+            write!(f, " ({p})")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for BodyError {}
+
+/// Checks the structure of `body`, the body of a method of kind `kind`.
+pub fn verify(body: &Body, kind: MethodKind) -> Result<(), BodyError> {
+    let mut c = Checker {
+        body,
+        is_static: kind.is_static(),
+        kind,
+        state: vec![Decl::Undeclared; body.locals.len()],
+        scopes: vec![Vec::new()],
+        labels: Vec::new(),
+        loops: 0,
+        breakables: 0,
+        lambda_depth: 0,
+        in_ctor_args: false,
+        cur: 0,
+        next: 0,
+        depth: 0,
+        prov: None,
+    };
+    // Every local's type prints, in a declaration, a parameter list or a lambda.
+    for d in &body.locals {
+        c.check_ty(&d.ty)?;
+    }
+    let first = body
+        .stmts
+        .iter()
+        .position(|s| !matches!(s, Stmt::Comment(_)));
+    let first_is_ctor =
+        first.is_some_and(|i| matches!(body.stmts.get(i), Some(Stmt::CtorCall { .. })));
+    if kind == MethodKind::Constructor && !first_is_ctor {
+        return Err(BodyError {
+            kind: BodyErrorKind::MissingCtorCall,
+            stmt: 0,
+            prov: None,
+        });
+    }
+    for (i, s) in body.stmts.iter().enumerate() {
+        let allowed = kind == MethodKind::Constructor && Some(i) == first;
+        c.stmt(s, allowed)?;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Decl {
+    Undeclared,
+    Live,
+    Dead,
+}
+
+struct Checker<'a> {
+    body: &'a Body,
+    is_static: bool,
+    kind: MethodKind,
+    state: Vec<Decl>,
+    scopes: Vec<Vec<LocalId>>,
+    labels: Vec<(LabelId, bool)>,
+    loops: u32,
+    breakables: u32,
+    lambda_depth: u32,
+    in_ctor_args: bool,
+    /// The pre-order index of the innermost statement being checked.
+    cur: u32,
+    /// The pre-order index the next statement gets.
+    next: u32,
+    depth: usize,
+    /// The provenance of the innermost expression being checked that has one.
+    prov: Option<Provenance>,
+}
+
+type Check = Result<(), BodyError>;
+
+impl Checker<'_> {
+    fn fail(&self, kind: BodyErrorKind) -> BodyError {
+        BodyError {
+            kind,
+            stmt: self.cur,
+            prov: self.prov,
+        }
+    }
+
+    /// Fails when `t` nests deeper than the printer prints types.
+    fn check_ty(&self, t: &JType) -> Check {
+        if t.fits_depth(MAX_TYPE_DEPTH) {
+            Ok(())
+        } else {
+            Err(self.fail(BodyErrorKind::TypeTooDeep))
+        }
+    }
+
+    fn enter(&mut self) -> Check {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return Err(self.fail(BodyErrorKind::TooDeep));
+        }
+        Ok(())
+    }
+
+    fn leave(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+
+    fn push_scope(&mut self) {
+        self.scopes.push(Vec::new());
+    }
+
+    fn pop_scope(&mut self) {
+        if let Some(locals) = self.scopes.pop() {
+            for l in locals {
+                if let Some(s) = self.state.get_mut(l.index()) {
+                    *s = Decl::Dead;
+                }
+            }
+        }
+    }
+
+    fn declare(&mut self, l: LocalId) -> Check {
+        let Some(decl) = self.body.local(l) else {
+            return Err(self.fail(BodyErrorKind::UnknownLocal(l)));
+        };
+        if decl.role != LocalRole::Var {
+            return Err(self.fail(BodyErrorKind::DeclaredParameter(l)));
+        }
+        // A declaration whose scope ended may be repeated: copies of a duplicated region
+        // declare their locals again, in sibling scopes. The printer keeps one name for
+        // such a local, which no other local takes.
+        match self.state.get_mut(l.index()) {
+            Some(s @ (Decl::Undeclared | Decl::Dead)) => *s = Decl::Live,
+            _ => return Err(self.fail(BodyErrorKind::DeclaredTwice(l))),
+        }
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.push(l);
+        }
+        Ok(())
+    }
+
+    fn use_local(&self, l: LocalId) -> Check {
+        let Some(decl) = self.body.local(l) else {
+            return Err(self.fail(BodyErrorKind::UnknownLocal(l)));
+        };
+        if decl.role != LocalRole::Var {
+            return Ok(());
+        }
+        match self.state.get(l.index()) {
+            Some(Decl::Live) => Ok(()),
+            Some(Decl::Dead) => Err(self.fail(BodyErrorKind::LocalOutOfScope(l))),
+            _ => Err(self.fail(BodyErrorKind::UndeclaredLocal(l))),
+        }
+    }
+
+    fn block(&mut self, stmts: &[Stmt]) -> Check {
+        self.push_scope();
+        for s in stmts {
+            self.stmt(s, false)?;
+        }
+        self.pop_scope();
+        Ok(())
+    }
+
+    fn push_label(&mut self, label: Option<LabelId>, is_loop: bool) -> Check {
+        if let Some(l) = label {
+            if self.labels.iter().any(|(x, _)| *x == l) {
+                return Err(self.fail(BodyErrorKind::DuplicateLabel(l)));
+            }
+            self.labels.push((l, is_loop));
+        }
+        Ok(())
+    }
+
+    fn pop_label(&mut self, label: Option<LabelId>) {
+        if label.is_some() {
+            self.labels.pop();
+        }
+    }
+
+    fn loop_body(&mut self, label: Option<LabelId>, body: &[Stmt]) -> Check {
+        self.push_label(label, true)?;
+        self.loops += 1;
+        self.breakables += 1;
+        self.block(body)?;
+        self.loops -= 1;
+        self.breakables -= 1;
+        self.pop_label(label);
+        Ok(())
+    }
+
+    fn stmt(&mut self, s: &Stmt, ctor_allowed: bool) -> Check {
+        // Numbered on entry (pre-order); errors of the statement itself, found after its
+        // children, still carry its own number.
+        let outer = (self.cur, self.prov);
+        self.cur = self.next;
+        self.next = self.next.saturating_add(1);
+        self.prov = None;
+        self.enter()?;
+        self.stmt_inner(s, ctor_allowed)?;
+        self.leave();
+        (self.cur, self.prov) = outer;
+        Ok(())
+    }
+
+    fn stmt_inner(&mut self, s: &Stmt, ctor_allowed: bool) -> Check {
+        if let Some(raw) = s.raw_name() {
+            return Err(self.fail(BodyErrorKind::RawNode(raw)));
+        }
+        match s {
+            Stmt::Expr(e) | Stmt::Throw(e) => self.expr(e),
+            Stmt::Declare { local, init } => {
+                if let Some(e) = init {
+                    self.expr(e)?;
+                }
+                self.declare(*local)
+            }
+            Stmt::If { cond, then, else_ } => {
+                self.expr(cond)?;
+                self.block(then)?;
+                self.block(else_)
+            }
+            Stmt::While { cond, body, label } => {
+                self.expr(cond)?;
+                self.loop_body(*label, body)
+            }
+            Stmt::DoWhile { body, cond, label } => {
+                self.loop_body(*label, body)?;
+                self.expr(cond)
+            }
+            Stmt::For {
+                init,
+                cond,
+                update,
+                body,
+                label,
+            } => {
+                for s in init {
+                    self.stmt(s, false)?;
+                }
+                if let Some(c) = cond {
+                    self.expr(c)?;
+                }
+                self.loop_body(*label, body)?;
+                for u in update {
+                    if !u.is_statement_expression() {
+                        return Err(self.fail(BodyErrorKind::NotAStatement));
+                    }
+                    self.expr(u)?;
+                }
+                Ok(())
+            }
+            Stmt::ForEach {
+                var,
+                iter,
+                body,
+                label,
+            } => {
+                self.expr(iter)?;
+                self.push_scope();
+                self.declare(*var)?;
+                self.loop_body(*label, body)?;
+                self.pop_scope();
+                Ok(())
+            }
+            Stmt::Switch { subject, cases } => {
+                self.expr(subject)?;
+                self.check_labels(cases)?;
+                self.breakables += 1;
+                for case in cases {
+                    self.block(&case.body)?;
+                }
+                self.breakables -= 1;
+                Ok(())
+            }
+            Stmt::Try {
+                resources,
+                body,
+                catches,
+                finally,
+            } => {
+                if resources.is_empty() && catches.is_empty() && finally.is_none() {
+                    return Err(self.fail(BodyErrorKind::EmptyTry));
+                }
+                self.push_scope();
+                for r in resources {
+                    match &r.init {
+                        Some(e) => {
+                            self.expr(e)?;
+                            self.declare(r.local)?;
+                        }
+                        None => self.use_local(r.local)?,
+                    }
+                }
+                self.block(body)?;
+                self.pop_scope();
+                for c in catches {
+                    for t in &c.types {
+                        self.check_ty(t)?;
+                    }
+                    self.push_scope();
+                    self.declare(c.param)?;
+                    self.block(&c.body)?;
+                    self.pop_scope();
+                }
+                if let Some(f) = finally {
+                    self.block(f)?;
+                }
+                Ok(())
+            }
+            Stmt::Synchronized { lock, body } => {
+                self.expr(lock)?;
+                self.block(body)
+            }
+            Stmt::CtorCall { outer, args, .. } => {
+                if !ctor_allowed || self.lambda_depth > 0 {
+                    return Err(self.fail(BodyErrorKind::MisplacedCtorCall));
+                }
+                self.in_ctor_args = true;
+                if let Some(o) = outer {
+                    self.expr(o)?;
+                }
+                for a in args {
+                    self.expr(a)?;
+                }
+                self.in_ctor_args = false;
+                Ok(())
+            }
+            Stmt::Return(e) => {
+                if self.lambda_depth == 0 {
+                    if self.kind == MethodKind::StaticInit {
+                        return Err(self.fail(BodyErrorKind::ReturnInStaticInitializer));
+                    }
+                    if self.kind == MethodKind::Constructor && e.is_some() {
+                        return Err(self.fail(BodyErrorKind::ReturnValueInInitializer));
+                    }
+                }
+                if let Some(e) = e {
+                    self.expr(e)?;
+                }
+                Ok(())
+            }
+            Stmt::Break(None) => {
+                if self.breakables == 0 {
+                    return Err(self.fail(BodyErrorKind::BreakOutsideLoop));
+                }
+                Ok(())
+            }
+            Stmt::Continue(None) => {
+                if self.loops == 0 {
+                    return Err(self.fail(BodyErrorKind::ContinueOutsideLoop));
+                }
+                Ok(())
+            }
+            Stmt::Break(Some(l)) => {
+                if !self.labels.iter().any(|(x, _)| x == l) {
+                    return Err(self.fail(BodyErrorKind::UnknownLabel(*l)));
+                }
+                Ok(())
+            }
+            Stmt::Continue(Some(l)) => match self.labels.iter().rev().find(|(x, _)| x == l) {
+                None => Err(self.fail(BodyErrorKind::UnknownLabel(*l))),
+                Some((_, false)) => Err(self.fail(BodyErrorKind::ContinueToNonLoop(*l))),
+                Some(_) => Ok(()),
+            },
+            Stmt::Labeled { label, stmt } => {
+                let is_loop = matches!(
+                    **stmt,
+                    Stmt::While { .. }
+                        | Stmt::DoWhile { .. }
+                        | Stmt::For { .. }
+                        | Stmt::ForEach { .. }
+                );
+                self.push_label(Some(*label), is_loop)?;
+                self.stmt(stmt, false)?;
+                self.pop_label(Some(*label));
+                Ok(())
+            }
+            Stmt::Nested(stmts) => self.block(stmts),
+            Stmt::LocalClass(_) | Stmt::Comment(_) | Stmt::Monitor { .. } => Ok(()),
+        }
+    }
+
+    fn check_labels(&self, cases: &[crate::stmt::Case]) -> Check {
+        let mut seen: HashSet<&CaseLabel> = HashSet::new();
+        let mut ints: HashSet<i64> = HashSet::new();
+        let mut defaults = 0u32;
+        for case in cases {
+            if case.is_default {
+                defaults += 1;
+                if defaults > 1 {
+                    return Err(self.fail(BodyErrorKind::DuplicateDefault));
+                }
+            } else if case.labels.is_empty() {
+                // It would print as statements right after `switch (x) {`.
+                return Err(self.fail(BodyErrorKind::UnlabeledCase));
+            }
+            for l in &case.labels {
+                // Integral labels collide by value whatever their spelling (`'a'` and 97).
+                let fresh = match l {
+                    CaseLabel::Lit(lit) => match integral_value(lit) {
+                        Some(v) => ints.insert(v),
+                        None => seen.insert(l),
+                    },
+                    CaseLabel::Enum(_) => seen.insert(l),
+                };
+                if !fresh {
+                    return Err(self.fail(BodyErrorKind::DuplicateCaseLabel));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks the receiver of a call or field access, where `super` may stand.
+    fn receiver(&mut self, e: &Expr) -> Check {
+        if is_super(e) {
+            let outer = self.prov;
+            if e.prov.is_some() {
+                self.prov = e.prov;
+            }
+            self.enter()?;
+            self.check_ty(&e.ty)?;
+            self.this_like(e)?;
+            self.leave();
+            self.prov = outer;
+            Ok(())
+        } else {
+            self.expr(e)
+        }
+    }
+
+    fn this_like(&self, e: &Expr) -> Check {
+        if self.is_static {
+            return Err(self.fail(BodyErrorKind::ThisInStaticContext));
+        }
+        if self.in_ctor_args && !matches!(e.kind, ExprKind::OuterThis(_) | ExprKind::OuterSuper(_))
+        {
+            return Err(self.fail(BodyErrorKind::ThisInCtorCall));
+        }
+        Ok(())
+    }
+
+    fn expr(&mut self, e: &Expr) -> Check {
+        // The provenance in effect is the innermost expression's that has one; it is
+        // restored when the expression checks out, so an error elsewhere never reports an
+        // unrelated sibling's.
+        let outer = self.prov;
+        if e.prov.is_some() {
+            self.prov = e.prov;
+        }
+        self.enter()?;
+        self.check_ty(&e.ty)?;
+        self.expr_inner(e)?;
+        self.leave();
+        self.prov = outer;
+        Ok(())
+    }
+
+    fn expr_inner(&mut self, e: &Expr) -> Check {
+        if let Some(raw) = e.kind.raw_name() {
+            return Err(self.fail(BodyErrorKind::RawNode(raw)));
+        }
+        match &e.kind {
+            ExprKind::Lit(_) => Ok(()),
+            ExprKind::ClassLit(t) => self.check_ty(t),
+            ExprKind::Local(l) => self.use_local(*l),
+            ExprKind::This | ExprKind::OuterThis(_) => self.this_like(e),
+            ExprKind::Super | ExprKind::OuterSuper(_) => {
+                Err(self.fail(BodyErrorKind::SuperNotReceiver))
+            }
+            ExprKind::Field { obj, .. } => match obj {
+                Some(o) => self.receiver(o),
+                None => Ok(()),
+            },
+            ExprKind::Call {
+                recv,
+                args,
+                kind,
+                type_args,
+                ..
+            } => {
+                let through_super = recv.as_deref().is_some_and(is_super);
+                let matches = match kind {
+                    InvokeKind::Super => through_super,
+                    InvokeKind::Direct => true,
+                    _ => !through_super,
+                };
+                if !matches {
+                    return Err(self.fail(BodyErrorKind::InvokeSuperMismatch));
+                }
+                for t in type_args {
+                    self.check_ty(t)?;
+                }
+                if let Some(r) = recv {
+                    self.receiver(r)?;
+                }
+                args.iter().try_for_each(|a| self.expr(a))
+            }
+            ExprKind::Unary { op, e: operand } => {
+                if op.is_increment() && !operand.is_variable() {
+                    return Err(self.fail(BodyErrorKind::NotAssignable));
+                }
+                self.expr(operand)
+            }
+            ExprKind::Assign { target, value, .. } => {
+                if !target.is_variable() {
+                    return Err(self.fail(BodyErrorKind::NotAssignable));
+                }
+                self.expr(target)?;
+                self.expr(value)
+            }
+            ExprKind::Lambda { params, body, .. } => {
+                self.push_scope();
+                for p in params {
+                    self.declare(*p)?;
+                }
+                let saved = (
+                    std::mem::take(&mut self.labels),
+                    self.loops,
+                    self.breakables,
+                    self.in_ctor_args,
+                );
+                self.loops = 0;
+                self.breakables = 0;
+                self.lambda_depth += 1;
+                let r = match body {
+                    LambdaBody::Expr(b) => self.expr(b),
+                    LambdaBody::Block(stmts) => self.block(stmts),
+                };
+                self.lambda_depth -= 1;
+                (self.labels, self.loops, self.breakables, self.in_ctor_args) = saved;
+                r?;
+                self.pop_scope();
+                Ok(())
+            }
+            ExprKind::MethodRef {
+                qualifier,
+                type_args,
+                ..
+            } => {
+                for t in type_args {
+                    self.check_ty(t)?;
+                }
+                match qualifier {
+                    JRefQualifier::Expr(q) => self.expr(q),
+                    JRefQualifier::Super | JRefQualifier::IfaceSuper(_) => self.this_like(e),
+                    JRefQualifier::Type(t) => self.check_ty(t),
+                }
+            }
+            _ => {
+                match &e.kind {
+                    ExprKind::New { ty, .. }
+                    | ExprKind::NewArray { ty, .. }
+                    | ExprKind::Cast { ty, .. }
+                    | ExprKind::InstanceOf { ty, .. } => self.check_ty(ty)?,
+                    _ => {}
+                }
+                let mut r = Ok(());
+                e.for_each_child(|c| {
+                    if r.is_ok() {
+                        r = self.expr(c);
+                    }
+                });
+                r
+            }
+        }
+    }
+}
+
+/// Whether `e` is `super` or `Outer.super`.
+const fn is_super(e: &Expr) -> bool {
+    matches!(e.kind, ExprKind::Super | ExprKind::OuterSuper(_))
+}
+
+/// The value of an integral literal, for duplicate case labels.
+fn integral_value(l: &Literal) -> Option<i64> {
+    Some(match l {
+        Literal::Byte(v) => i64::from(*v),
+        Literal::Short(v) => i64::from(*v),
+        Literal::Char(v) => i64::from(*v),
+        Literal::Int(v) => i64::from(*v),
+        Literal::Long(v) => *v,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stmt::{Case, CatchClause, LocalDecl, TryResource};
+    use crate::ty::JType;
+
+    fn int_local(body: &mut Body) -> LocalId {
+        body.add_local(LocalDecl::var(JType::INT)).unwrap()
+    }
+
+    fn read(l: LocalId) -> Expr {
+        Expr::local(l, JType::INT)
+    }
+
+    fn one() -> Expr {
+        Expr::lit(Literal::Int(1), JType::INT)
+    }
+
+    fn kind_of(body: &Body, kind: MethodKind) -> Option<BodyErrorKind> {
+        verify(body, kind).err().map(|e| e.kind)
+    }
+
+    #[test]
+    fn locals_must_be_declared_before_use() {
+        let mut b = Body::new();
+        let x = int_local(&mut b);
+        b.stmts = vec![Stmt::Return(Some(read(x)))];
+        assert_eq!(
+            kind_of(&b, MethodKind::Static),
+            Some(BodyErrorKind::UndeclaredLocal(x))
+        );
+        b.stmts.insert(
+            0,
+            Stmt::Declare {
+                local: x,
+                init: Some(one()),
+            },
+        );
+        assert_eq!(kind_of(&b, MethodKind::Static), None);
+        // Its own initialiser cannot read it.
+        b.stmts = vec![Stmt::Declare {
+            local: x,
+            init: Some(read(x)),
+        }];
+        assert_eq!(
+            kind_of(&b, MethodKind::Static),
+            Some(BodyErrorKind::UndeclaredLocal(x))
+        );
+    }
+
+    #[test]
+    fn scopes_end_with_their_block() {
+        let mut b = Body::new();
+        let x = int_local(&mut b);
+        b.stmts = vec![
+            Stmt::Nested(vec![Stmt::Declare {
+                local: x,
+                init: None,
+            }]),
+            Stmt::Expr(Expr::synth(
+                ExprKind::Assign {
+                    target: Box::new(read(x)),
+                    op: None,
+                    value: Box::new(one()),
+                },
+                JType::INT,
+            )),
+        ];
+        assert_eq!(
+            kind_of(&b, MethodKind::Static),
+            Some(BodyErrorKind::LocalOutOfScope(x))
+        );
+    }
+
+    #[test]
+    fn for_init_variables_are_visible_after_the_loop() {
+        let mut b = Body::new();
+        let i = int_local(&mut b);
+        b.stmts = vec![
+            Stmt::For {
+                init: vec![Stmt::Declare {
+                    local: i,
+                    init: Some(one()),
+                }],
+                cond: None,
+                update: vec![],
+                body: vec![Stmt::Break(None)],
+                label: None,
+            },
+            Stmt::Return(Some(read(i))),
+        ];
+        assert_eq!(kind_of(&b, MethodKind::Static), None);
+    }
+
+    #[test]
+    fn declarations_twice_and_of_parameters_fail() {
+        let mut b = Body::new();
+        let x = int_local(&mut b);
+        let p = b.add_local(LocalDecl::param(JType::INT)).unwrap();
+        b.stmts = vec![
+            Stmt::Declare {
+                local: x,
+                init: None,
+            },
+            Stmt::Declare {
+                local: x,
+                init: None,
+            },
+        ];
+        assert_eq!(
+            kind_of(&b, MethodKind::Static),
+            Some(BodyErrorKind::DeclaredTwice(x))
+        );
+        b.stmts = vec![Stmt::Declare {
+            local: p,
+            init: None,
+        }];
+        assert_eq!(
+            kind_of(&b, MethodKind::Static),
+            Some(BodyErrorKind::DeclaredParameter(p))
+        );
+        b.stmts = vec![Stmt::Return(Some(read(p)))];
+        assert_eq!(kind_of(&b, MethodKind::Static), None);
+        b.stmts = vec![Stmt::Return(Some(read(LocalId(9))))];
+        assert_eq!(
+            kind_of(&b, MethodKind::Static),
+            Some(BodyErrorKind::UnknownLocal(LocalId(9)))
+        );
+    }
+
+    #[test]
+    fn labels_resolve() {
+        let l = LabelId(0);
+        let mut b = Body::new();
+        b.stmts = vec![Stmt::Break(Some(l))];
+        assert_eq!(
+            kind_of(&b, MethodKind::Static),
+            Some(BodyErrorKind::UnknownLabel(l))
+        );
+        b.stmts = vec![Stmt::Labeled {
+            label: l,
+            stmt: Box::new(Stmt::Nested(vec![Stmt::Continue(Some(l))])),
+        }];
+        assert_eq!(
+            kind_of(&b, MethodKind::Static),
+            Some(BodyErrorKind::ContinueToNonLoop(l))
+        );
+        b.stmts = vec![Stmt::While {
+            cond: Expr::lit(Literal::Bool(true), JType::BOOLEAN),
+            body: vec![Stmt::Continue(Some(l))],
+            label: Some(l),
+        }];
+        assert_eq!(kind_of(&b, MethodKind::Static), None);
+        b.stmts = vec![Stmt::Break(None)];
+        assert_eq!(
+            kind_of(&b, MethodKind::Static),
+            Some(BodyErrorKind::BreakOutsideLoop)
+        );
+        b.stmts = vec![Stmt::Switch {
+            subject: one(),
+            cases: vec![Case {
+                labels: vec![],
+                is_default: true,
+                body: vec![Stmt::Continue(None)],
+            }],
+        }];
+        assert_eq!(
+            kind_of(&b, MethodKind::Static),
+            Some(BodyErrorKind::ContinueOutsideLoop)
+        );
+        b.stmts = vec![Stmt::Labeled {
+            label: l,
+            stmt: Box::new(Stmt::Labeled {
+                label: l,
+                stmt: Box::new(Stmt::Nested(vec![])),
+            }),
+        }];
+        assert_eq!(
+            kind_of(&b, MethodKind::Static),
+            Some(BodyErrorKind::DuplicateLabel(l))
+        );
+    }
+
+    #[test]
+    fn breaks_do_not_cross_lambdas() {
+        let mut b = Body::new();
+        let lambda = Expr::synth(
+            ExprKind::Lambda {
+                params: vec![],
+                typed_params: false,
+                body: LambdaBody::Block(vec![Stmt::Break(None)]),
+            },
+            JType::Null,
+        );
+        b.stmts = vec![Stmt::While {
+            cond: Expr::lit(Literal::Bool(true), JType::BOOLEAN),
+            body: vec![Stmt::Expr(lambda)],
+            label: None,
+        }];
+        assert_eq!(
+            kind_of(&b, MethodKind::Static),
+            Some(BodyErrorKind::BreakOutsideLoop)
+        );
+    }
+
+    #[test]
+    fn constructor_calls() {
+        let call = Stmt::CtorCall {
+            kind: crate::stmt::CtorKind::Super,
+            outer: None,
+            ctor: None,
+            args: vec![],
+            implicit: true,
+        };
+        let mut b = Body::new();
+        assert_eq!(
+            kind_of(&b, MethodKind::Constructor),
+            Some(BodyErrorKind::MissingCtorCall)
+        );
+        b.stmts = vec![Stmt::Comment("x".into()), call.clone()];
+        assert_eq!(kind_of(&b, MethodKind::Constructor), None);
+        assert_eq!(
+            kind_of(&b, MethodKind::Instance),
+            Some(BodyErrorKind::MisplacedCtorCall)
+        );
+        b.stmts = vec![call.clone(), call.clone()];
+        assert_eq!(
+            kind_of(&b, MethodKind::Constructor),
+            Some(BodyErrorKind::MisplacedCtorCall)
+        );
+        let this = Expr::synth(ExprKind::This, JType::Null);
+        b.stmts = vec![Stmt::CtorCall {
+            kind: crate::stmt::CtorKind::This,
+            outer: None,
+            ctor: None,
+            args: vec![this],
+            implicit: false,
+        }];
+        assert_eq!(
+            kind_of(&b, MethodKind::Constructor),
+            Some(BodyErrorKind::ThisInCtorCall)
+        );
+        b.stmts = vec![call, Stmt::Return(Some(one()))];
+        assert_eq!(
+            kind_of(&b, MethodKind::Constructor),
+            Some(BodyErrorKind::ReturnValueInInitializer)
+        );
+    }
+
+    #[test]
+    fn static_code_has_no_this() {
+        let mut b = Body::new();
+        b.stmts = vec![Stmt::Return(Some(Expr::synth(ExprKind::This, JType::Null)))];
+        assert_eq!(
+            kind_of(&b, MethodKind::Static),
+            Some(BodyErrorKind::ThisInStaticContext)
+        );
+        assert_eq!(kind_of(&b, MethodKind::Instance), None);
+        b.stmts = vec![Stmt::Return(Some(Expr::synth(
+            ExprKind::Super,
+            JType::Null,
+        )))];
+        assert_eq!(
+            kind_of(&b, MethodKind::Instance),
+            Some(BodyErrorKind::SuperNotReceiver)
+        );
+    }
+
+    #[test]
+    fn raw_nodes_are_named() {
+        let mut b = Body::new();
+        b.stmts = vec![Stmt::Monitor {
+            enter: true,
+            obj: Expr::lit(Literal::Null, JType::Null),
+        }];
+        let e = verify(&b, MethodKind::Static).unwrap_err();
+        assert_eq!(e.kind, BodyErrorKind::RawNode("monitor-enter"));
+        assert_eq!(e.fallback_reason(), "no Java form: monitor-enter");
+        b.stmts = vec![Stmt::Expr(Expr::synth(
+            ExprKind::MethodTypeConst(dexrs_model::ProtoId(0)),
+            JType::Null,
+        ))];
+        assert_eq!(
+            kind_of(&b, MethodKind::Static),
+            Some(BodyErrorKind::RawNode("const-method-type"))
+        );
+    }
+
+    #[test]
+    fn switch_labels_and_try_shape() {
+        let mut b = Body::new();
+        let case = |labels: Vec<CaseLabel>, is_default| Case {
+            labels,
+            is_default,
+            body: vec![],
+        };
+        b.stmts = vec![Stmt::Switch {
+            subject: one(),
+            cases: vec![
+                case(vec![CaseLabel::Lit(Literal::Int(97))], false),
+                case(vec![CaseLabel::Lit(Literal::Char(97))], false),
+            ],
+        }];
+        assert_eq!(
+            kind_of(&b, MethodKind::Static),
+            Some(BodyErrorKind::DuplicateCaseLabel)
+        );
+        b.stmts = vec![Stmt::Switch {
+            subject: one(),
+            cases: vec![case(vec![], true), case(vec![], true)],
+        }];
+        assert_eq!(
+            kind_of(&b, MethodKind::Static),
+            Some(BodyErrorKind::DuplicateDefault)
+        );
+        b.stmts = vec![Stmt::Try {
+            resources: vec![],
+            body: vec![],
+            catches: vec![],
+            finally: None,
+        }];
+        assert_eq!(
+            kind_of(&b, MethodKind::Static),
+            Some(BodyErrorKind::EmptyTry)
+        );
+    }
+
+    #[test]
+    fn catch_parameters_and_resources_are_scoped() {
+        let mut b = Body::new();
+        let e = b.add_local(LocalDecl::var(JType::Null)).unwrap();
+        let r = b.add_local(LocalDecl::var(JType::Null)).unwrap();
+        let null = Expr::lit(Literal::Null, JType::Null);
+        b.stmts = vec![Stmt::Try {
+            resources: vec![TryResource {
+                local: r,
+                init: Some(null),
+            }],
+            body: vec![Stmt::Expr(Expr::local(r, JType::Null))],
+            catches: vec![CatchClause {
+                types: vec![],
+                param: e,
+                body: vec![Stmt::Throw(Expr::local(e, JType::Null))],
+            }],
+            finally: None,
+        }];
+        assert_eq!(kind_of(&b, MethodKind::Static), None);
+        if let Some(Stmt::Try { catches, .. }) = b.stmts.first_mut() {
+            catches[0].body = vec![Stmt::Throw(Expr::local(r, JType::Null))];
+        }
+        assert_eq!(
+            kind_of(&b, MethodKind::Static),
+            Some(BodyErrorKind::LocalOutOfScope(r))
+        );
+    }
+
+    #[test]
+    fn deep_nesting_is_an_error_not_a_crash() {
+        let mut e = one();
+        for _ in 0..(MAX_DEPTH + 10) {
+            e = Expr::synth(
+                ExprKind::Unary {
+                    op: crate::expr::JUnOp::Neg,
+                    e: Box::new(e),
+                },
+                JType::INT,
+            );
+        }
+        let mut b = Body::new();
+        b.stmts = vec![Stmt::Return(Some(e))];
+        assert_eq!(
+            kind_of(&b, MethodKind::Static),
+            Some(BodyErrorKind::TooDeep)
+        );
+    }
+
+    fn call(kind: InvokeKind, recv: Option<Expr>) -> Expr {
+        Expr::synth(
+            ExprKind::Call {
+                recv: recv.map(Box::new),
+                target: dexrs_ir::InvokeTarget::Method(dexrs_model::MethodId(0)),
+                kind,
+                type_args: vec![],
+                args: vec![],
+            },
+            JType::VOID,
+        )
+    }
+
+    fn prov(at: u32) -> Provenance {
+        Provenance {
+            method: dexrs_model::MethodId(1),
+            at: dexrs_model::CodeUnit(at),
+        }
+    }
+
+    #[test]
+    fn static_initializers_never_return() {
+        let mut b = Body::new();
+        let p = b.add_local(LocalDecl::param(JType::BOOLEAN)).unwrap();
+        b.stmts = vec![Stmt::If {
+            cond: Expr::local(p, JType::BOOLEAN),
+            then: vec![Stmt::Return(None)],
+            else_: vec![],
+        }];
+        assert_eq!(
+            kind_of(&b, MethodKind::StaticInit),
+            Some(BodyErrorKind::ReturnInStaticInitializer)
+        );
+        b.stmts = vec![Stmt::Return(Some(one()))];
+        assert_eq!(
+            kind_of(&b, MethodKind::StaticInit),
+            Some(BodyErrorKind::ReturnInStaticInitializer)
+        );
+        // A lambda's own return is fine.
+        let lambda = Expr::synth(
+            ExprKind::Lambda {
+                params: vec![],
+                typed_params: false,
+                body: LambdaBody::Block(vec![Stmt::Return(None)]),
+            },
+            JType::Null,
+        );
+        b.stmts = vec![Stmt::Expr(call(InvokeKind::Static, None)), {
+            let mut c = call(InvokeKind::Static, None);
+            if let ExprKind::Call { args, .. } = &mut c.kind {
+                args.push(lambda);
+            }
+            Stmt::Expr(c)
+        }];
+        assert_eq!(kind_of(&b, MethodKind::StaticInit), None);
+        // A constructor may return, without a value.
+        let ctor = Stmt::CtorCall {
+            kind: crate::stmt::CtorKind::Super,
+            outer: None,
+            ctor: None,
+            args: vec![],
+            implicit: true,
+        };
+        b.stmts = vec![ctor.clone(), Stmt::Return(None)];
+        assert_eq!(kind_of(&b, MethodKind::Constructor), None);
+        b.stmts = vec![ctor, Stmt::Return(Some(one()))];
+        assert_eq!(
+            kind_of(&b, MethodKind::Constructor),
+            Some(BodyErrorKind::ReturnValueInInitializer)
+        );
+    }
+
+    #[test]
+    fn every_case_group_has_a_label() {
+        let mut b = Body::new();
+        b.stmts = vec![Stmt::Switch {
+            subject: one(),
+            cases: vec![Case {
+                labels: vec![],
+                is_default: false,
+                body: vec![Stmt::Return(None)],
+            }],
+        }];
+        assert_eq!(
+            kind_of(&b, MethodKind::Static),
+            Some(BodyErrorKind::UnlabeledCase)
+        );
+        b.stmts = vec![Stmt::Switch {
+            subject: one(),
+            cases: vec![],
+        }];
+        assert_eq!(kind_of(&b, MethodKind::Static), None);
+    }
+
+    #[test]
+    fn invoke_super_goes_through_super_and_only_it_does() {
+        let outer = dexrs_model::TypeId(5);
+        let sup = || Expr::synth(ExprKind::Super, JType::Null);
+        let outer_sup = || Expr::synth(ExprKind::OuterSuper(outer), JType::Null);
+        let cases = [
+            (
+                call(
+                    InvokeKind::Super,
+                    Some(Expr::synth(ExprKind::OuterThis(outer), JType::Null)),
+                ),
+                Some(BodyErrorKind::InvokeSuperMismatch),
+            ),
+            (
+                call(
+                    InvokeKind::Super,
+                    Some(Expr::synth(ExprKind::This, JType::Null)),
+                ),
+                Some(BodyErrorKind::InvokeSuperMismatch),
+            ),
+            (
+                call(InvokeKind::Virtual, Some(sup())),
+                Some(BodyErrorKind::InvokeSuperMismatch),
+            ),
+            (
+                call(InvokeKind::Interface, Some(outer_sup())),
+                Some(BodyErrorKind::InvokeSuperMismatch),
+            ),
+            (call(InvokeKind::Super, Some(sup())), None),
+            (call(InvokeKind::Super, Some(outer_sup())), None),
+            (call(InvokeKind::Direct, Some(sup())), None),
+        ];
+        for (e, want) in cases {
+            let mut b = Body::new();
+            b.stmts = vec![Stmt::Expr(e.clone())];
+            assert_eq!(kind_of(&b, MethodKind::Instance), want, "{e:?}");
+        }
+        // `Outer.super` is a receiver only, never in static code.
+        let mut b = Body::new();
+        b.stmts = vec![Stmt::Expr(call(InvokeKind::Super, Some(outer_sup())))];
+        assert_eq!(
+            kind_of(&b, MethodKind::Static),
+            Some(BodyErrorKind::ThisInStaticContext)
+        );
+        b.stmts = vec![Stmt::Return(Some(outer_sup()))];
+        assert_eq!(
+            kind_of(&b, MethodKind::Instance),
+            Some(BodyErrorKind::SuperNotReceiver)
+        );
+        // It may stand in constructor arguments, as `Outer.this` may.
+        let mut arg = call(InvokeKind::Super, Some(outer_sup()));
+        arg.ty = JType::INT;
+        b.stmts = vec![Stmt::CtorCall {
+            kind: crate::stmt::CtorKind::Super,
+            outer: None,
+            ctor: None,
+            args: vec![arg],
+            implicit: false,
+        }];
+        assert_eq!(kind_of(&b, MethodKind::Constructor), None);
+    }
+
+    #[test]
+    fn sibling_scopes_may_declare_a_local_again() {
+        let mut b = Body::new();
+        let z = b.add_local(LocalDecl::param(JType::BOOLEAN)).unwrap();
+        let v = int_local(&mut b);
+        let declare = || Stmt::Declare {
+            local: v,
+            init: Some(one()),
+        };
+        b.stmts = vec![Stmt::If {
+            cond: Expr::local(z, JType::BOOLEAN),
+            then: vec![declare(), Stmt::Return(Some(read(v)))],
+            else_: vec![declare(), Stmt::Return(Some(read(v)))],
+        }];
+        assert_eq!(kind_of(&b, MethodKind::Static), None);
+        // Not while the first declaration is in scope, in the same block or an inner one.
+        b.stmts = vec![declare(), declare()];
+        assert_eq!(
+            kind_of(&b, MethodKind::Static),
+            Some(BodyErrorKind::DeclaredTwice(v))
+        );
+        b.stmts = vec![declare(), Stmt::Nested(vec![declare()])];
+        assert_eq!(
+            kind_of(&b, MethodKind::Static),
+            Some(BodyErrorKind::DeclaredTwice(v))
+        );
+        // Between the two, it is out of scope.
+        b.stmts = vec![
+            Stmt::Nested(vec![declare()]),
+            Stmt::Return(Some(read(v))),
+            Stmt::Nested(vec![declare()]),
+        ];
+        assert_eq!(
+            kind_of(&b, MethodKind::Static),
+            Some(BodyErrorKind::LocalOutOfScope(v))
+        );
+    }
+
+    #[test]
+    fn statements_are_numbered_in_pre_order() {
+        let mut b = Body::new();
+        let x = int_local(&mut b);
+        b.stmts = vec![Stmt::If {
+            cond: Expr::lit(Literal::Bool(true), JType::BOOLEAN),
+            then: vec![Stmt::Return(None)],
+            else_: vec![Stmt::Return(Some(read(x)))],
+        }];
+        // The If is 0, the first return 1, the failing return 2.
+        assert_eq!(verify(&b, MethodKind::Static).unwrap_err().stmt, 2);
+        // An error in the If's own condition is the If's.
+        b.stmts = vec![
+            Stmt::Nested(vec![Stmt::Return(None)]),
+            Stmt::If {
+                cond: read(x),
+                then: vec![Stmt::Return(None)],
+                else_: vec![],
+            },
+        ];
+        assert_eq!(verify(&b, MethodKind::Static).unwrap_err().stmt, 2);
+        // An error a statement finds after its children is still its own: the `for`
+        // update is checked after the body.
+        b.stmts = vec![Stmt::For {
+            init: vec![],
+            cond: None,
+            update: vec![one()],
+            body: vec![Stmt::Break(None), Stmt::Break(None)],
+            label: None,
+        }];
+        let e = verify(&b, MethodKind::Static).unwrap_err();
+        assert_eq!((e.kind, e.stmt), (BodyErrorKind::NotAStatement, 0));
+    }
+
+    #[test]
+    fn provenance_is_the_innermost_involved_expression() {
+        let mut b = Body::new();
+        let x = int_local(&mut b);
+        let sum = |p| {
+            Expr::synth(
+                ExprKind::Binary {
+                    op: crate::expr::JBinOp::Add,
+                    l: Box::new(one().with_prov(Some(prov(7)))),
+                    r: Box::new(read(x)),
+                },
+                JType::INT,
+            )
+            .with_prov(p)
+        };
+        // The literal before the failing read is not involved.
+        b.stmts = vec![Stmt::Return(Some(sum(None)))];
+        assert_eq!(verify(&b, MethodKind::Static).unwrap_err().prov, None);
+        // The enclosing expression is.
+        b.stmts = vec![Stmt::Return(Some(sum(Some(prov(9)))))];
+        assert_eq!(
+            verify(&b, MethodKind::Static).unwrap_err().prov,
+            Some(prov(9))
+        );
+        // A statement's own error after an expression with provenance carries none.
+        b.stmts = vec![
+            Stmt::Declare {
+                local: x,
+                init: Some(one().with_prov(Some(prov(3)))),
+            },
+            Stmt::Declare {
+                local: x,
+                init: Some(one().with_prov(Some(prov(4)))),
+            },
+        ];
+        let e = verify(&b, MethodKind::Static).unwrap_err();
+        assert_eq!(
+            (e.kind, e.stmt, e.prov),
+            (BodyErrorKind::DeclaredTwice(x), 1, None)
+        );
+    }
+
+    #[test]
+    fn types_nest_on_their_own_budget() {
+        let list = dexrs_model::TypeId(1);
+        // `n` levels: `List<List<..<Integer>..>>`.
+        let integer = dexrs_model::TypeId(2);
+        let nested = |n: usize| {
+            let mut t = JType::class(integer);
+            for _ in 1..n {
+                t = JType::generic(list, vec![crate::ty::JTypeArg::Type(t)]);
+            }
+            t
+        };
+        assert!(nested(MAX_TYPE_DEPTH).fits_depth(MAX_TYPE_DEPTH));
+        assert!(!nested(MAX_TYPE_DEPTH + 1).fits_depth(MAX_TYPE_DEPTH));
+        let mut b = Body::new();
+        let l = b.add_local(LocalDecl::var(nested(MAX_TYPE_DEPTH))).unwrap();
+        b.stmts = vec![Stmt::Declare {
+            local: l,
+            init: None,
+        }];
+        assert_eq!(kind_of(&b, MethodKind::Static), None);
+        b.locals[0].ty = nested(MAX_TYPE_DEPTH + 1);
+        let e = verify(&b, MethodKind::Static).unwrap_err();
+        assert_eq!((e.kind, e.stmt), (BodyErrorKind::TypeTooDeep, 0));
+        // A type inside an expression.
+        let mut b = Body::new();
+        b.stmts = vec![Stmt::Return(Some(Expr::synth(
+            ExprKind::Cast {
+                ty: nested(MAX_TYPE_DEPTH + 1),
+                e: Box::new(Expr::lit(Literal::Null, JType::Null)),
+            },
+            JType::Null,
+        )))];
+        assert_eq!(
+            kind_of(&b, MethodKind::Static),
+            Some(BodyErrorKind::TypeTooDeep)
+        );
+        // Array dimensions count as one level together.
+        let mut many = JType::INT;
+        for _ in 0..255 {
+            many = many.array_of();
+        }
+        assert!(many.fits_depth(2));
+        assert!(!many.fits_depth(1));
+    }
+
+    #[test]
+    fn errors_name_the_statement_and_provenance() {
+        let mut b = Body::new();
+        let x = int_local(&mut b);
+        let prov = Provenance {
+            method: dexrs_model::MethodId(3),
+            at: dexrs_model::CodeUnit(0x12),
+        };
+        b.stmts = vec![
+            Stmt::Comment("a".into()),
+            Stmt::Return(Some(read(x).with_prov(Some(prov)))),
+        ];
+        let e = verify(&b, MethodKind::Static).unwrap_err();
+        assert_eq!(e.stmt, 1);
+        assert_eq!(e.prov, Some(prov));
+        assert_eq!(
+            e.to_string(),
+            "local l0 is used before its declaration at statement #1 (method 3 @0012)"
+        );
+    }
+}

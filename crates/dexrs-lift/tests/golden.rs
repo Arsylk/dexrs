@@ -129,6 +129,36 @@ const GOLDEN: &[(&str, &str)] = &[
         "kotlin-coroutines.r8",
         "Lfx/kotlin/coroutines/CoroutinesKt;->twoSteps(ILkotlin/coroutines/Continuation;)Ljava/lang/Object;",
     ),
+    // Debug locals and their bindings (docs/IR.md §6): ranges ended at the defining
+    // write, a local starting late, one register reused with three types, many live
+    // locals, nested scopes over loops and wide values.
+    (
+        "java-debuginfo",
+        "Lfx/java/debuginfo/DebugInfo;->earlyEnd(I)I",
+    ),
+    (
+        "java-debuginfo",
+        "Lfx/java/debuginfo/DebugInfo;->lateStart(I)I",
+    ),
+    ("java-debuginfo", "Lfx/java/debuginfo/DebugInfo;->reuse(I)I"),
+    (
+        "java-debuginfo",
+        "Lfx/java/debuginfo/DebugInfo;->manyLocals(I)J",
+    ),
+    (
+        "java-debuginfo",
+        "Lfx/java/debuginfo/DebugInfo;->compute(IJLjava/lang/String;)I",
+    ),
+    (
+        "java-debuginfo.release",
+        "Lfx/java/debuginfo/DebugInfo;->compute(IJLjava/lang/String;)I",
+    ),
+    (
+        "smali-debug",
+        "Lfx/smali/debug/Debug;->compute(ILjava/lang/String;Ljava/util/List;)I",
+    ),
+    ("smali-debug", "Lfx/smali/debug/Debug;->reuse(I)I"),
+    ("smali-debug", "Lfx/smali/debug/Debug;->params(I)I"),
     // Hand-written edge cases.
     ("smali-control", "Lfx/smali/control/Control;->gotos(I)I"),
     (
@@ -246,7 +276,7 @@ fn curated_methods_match_their_golden_listings() {
                 .symbols()
                 .lookup_method_desc(method)
                 .unwrap_or_else(|| panic!("{fixture} has no method {method}"));
-            let ir = dexrs_lift::lift_method(&program, id)
+            let ir = dexrs_lift::lift_method(&program, id, &mut dexrs_ir::Fuel::unlimited())
                 .unwrap_or_else(|e| panic!("{fixture} {method}: {e}"));
             dexrs_ir::verify(&ir).unwrap_or_else(|e| panic!("{fixture} {method}: {e}"));
             dexrs_ir::verify_with(&ir, program.symbols())

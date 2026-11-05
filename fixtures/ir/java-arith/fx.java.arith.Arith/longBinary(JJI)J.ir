@@ -37,17 +37,31 @@ line @0010 110
 line @0012 111
 line @0014 112
 line @0016 113
-local r0 @0002..@002b "add" J
-local r2 @0004..@002b "sub" J
-local r4 @0006..@002b "mul" J
-local r6 @0008..@002b "div" J
-local r8 @000a..@002b "rem" J
-local r10 @000c..@002b "and" J
-local r12 @000e..@002b "or" J
-local r14 @0010..@002b "xor" J
-local r16 @0012..@002b "shl" J
-local r18 @0014..@002b "shr" J
-local r20 @0016..@002b "ushr" J
-local r24 @0000..@002b "a" J
-local r26 @0000..@002b "b" J
-local r28 @0000..@002b "s" I
+local l0 r0 @0002..@002b "add" J
+local l1 r2 @0004..@002b "sub" J
+local l2 r4 @0006..@002b "mul" J
+local l3 r6 @0008..@002b "div" J
+local l4 r8 @000a..@002b "rem" J
+local l5 r10 @000c..@002b "and" J
+local l6 r12 @000e..@002b "or" J
+local l7 r14 @0010..@002b "xor" J
+local l8 r16 @0012..@002b "shl" J
+local l9 r18 @0014..@002b "shr" J
+local l10 r20 @0016..@002b "ushr" J
+local l11 r24 @0000..@002b "a" J
+local l12 r26 @0000..@002b "b" J
+local l13 r28 @0000..@002b "s" I
+bind l0 "add" v3 @0002
+bind l1 "sub" v4 @0004
+bind l2 "mul" v5 @0006
+bind l3 "div" v6 @0008
+bind l4 "rem" v7 @000a
+bind l5 "and" v8 @000c
+bind l6 "or" v9 @000e
+bind l7 "xor" v10 @0010
+bind l8 "shl" v11 @0012
+bind l9 "shr" v12 @0014
+bind l10 "ushr" v13 @0016
+bind l11 "a" v0 @0000
+bind l12 "b" v1 @0000
+bind l13 "s" v2 @0000

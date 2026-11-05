@@ -58,12 +58,16 @@ pub enum TypeHint {
     Wide,
     /// Some reference type.
     Ref,
-    /// A type declared by a prototype, a field, `new-instance`, `const-class`,
-    /// `check-cast` or `instance-of`. It may name a primitive type (a prototype declares
-    /// `I` or `J`), so its width is known only through the symbol table.
+    /// A type the bytecode declares for the value: a prototype's parameter or return
+    /// type, a field's type, the class of `new-instance`, the array type of `new-array`
+    /// and `filled-new-array`, the target of `check-cast`, the caught type of a handler,
+    /// and `java.lang.String`, `java.lang.Class`, `java.lang.invoke.MethodHandle` or
+    /// `java.lang.invoke.MethodType` for the constants of those classes. It may name a
+    /// primitive type (a prototype declares `I` or `J`), so its width is known only
+    /// through the symbol table.
     Exact(TypeId),
-    /// An exact primitive proven by the instruction: `array-length` gives `I`, a
-    /// conversion its result type, a compare `I`.
+    /// An exact primitive proven by the instruction: `array-length` gives `I`,
+    /// `instance-of` gives `Z`, a conversion its result type, a compare `I`.
     Prim(Prim),
     /// A `const 0` proven to flow into a reference use.
     Null,

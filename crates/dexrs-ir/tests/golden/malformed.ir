@@ -60,6 +60,11 @@ data ad0 width=0 count=0:
 try @0020..@0040: Ljava/lang/ArithmeticException; @0050, <any> @0054
 line @0000 10
 line @0020 11
-local r4 @0000..@0060 this Lp/All;
-local r5 @0002..@0040 "count" I sig "TT;"
-local r6 @0004..@0006 <anonymous> -
+local l0 r4 @0000..@0060 this Lp/All;
+local l1 r5 @0002..@0040 "count" I sig "TT;"
+local l2 r6 @0004..@0006 <anonymous> -
+bind l0 this v0 @0000
+bind l1 "count" v4 @0002
+bind l1 "count" v1 @0020
+bind l9 ? v600 @0003
+locals ended early: 1

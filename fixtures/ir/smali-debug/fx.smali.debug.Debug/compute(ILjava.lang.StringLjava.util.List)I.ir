@@ -1,0 +1,68 @@
+method Lfx/smali/debug/Debug;->compute(ILjava/lang/String;Ljava/util/List;)I  regs=8 ins=4 outs=1 units=28
+B0 @0000:
+  v0 = param 0            ; this : Lfx/smali/debug/Debug;
+  v1 = param 1            ; I
+  v2 = param 2            ; Ljava/lang/String;
+  v3 = param 3            ; Ljava/util/List;
+  v4 = const i32 0        @0000  ; int32
+  v5 = invoke.virtual Ljava/lang/String;->length()I {v2}   @0001  ; I
+  v6 = binary add.int v4, v5   @0005  ; int32
+  v7 = invoke.interface Ljava/util/List;->size()I {v3}   @0006  ; I
+  v8 = binary add.int v6, v7   @000a  ; int32
+  v9 = const i32 0        @000b  ; null
+  if eqz v9 -> B2 else B1   @000c
+B1 @000e  preds: B0(iffalse):
+  v10 = invoke.interface Ljava/util/List;->size()I {v9}   @000e  ; I
+  v11 = binary add.int v8, v10   @0012  ; int32
+  goto B2
+B2 @0013  preds: B0(iftrue) B1(fallthrough):
+  v12 = phi [B0: v8, B1: v11]   @0013  ; int32
+  v13 = binary add.int v12, v7   @0013  ; int32
+  v14 = iget.int v0, Lfx/smali/debug/Debug;->count:I   @0014  ; I
+  v15 = binary add.int v13, v14   @0016  ; int32
+  v16 = const i64 1        @0017  ; wide
+  v17 = unary long-to-int v16   @0019  ; prim I
+  v18 = binary add.int v15, v17   @001a  ; int32
+  return v18              @001b
+line @0000 20
+line @0001 21
+line @0006 22
+line @000b 25
+line @000c 26
+line @000e 27
+line @0013 40
+line @0014 15
+line @0017 300
+line @001b 301
+local l0 r1 @0005..@0006 "len" I
+local l1 r1 @000a..@000b "size" I
+local l2 r3 @0012..@0013 "n" I
+local l3 r2 @000c..@0013 "list" Ljava/util/List; sig "Ljava/util/List<Ljava/lang/Integer;>;"
+local l4 r1 @0013..@0014 "size" I
+local l5 r4 @0000..@0016 this Lfx/smali/debug/Debug;
+local l6 r4 @0016..@0017 "c" I
+local l7 r5 @0000..@0019 "first" I
+local l8 r5 @0019..@001b "wide" J
+local l9 r0 @0001..@001c "acc" I
+local l10 r6 @0000..@001c "second" Ljava/lang/String;
+local l11 r7 @0000..@001c "items" Ljava/util/List;
+bind l0 "len" v5 @0005
+bind l1 "size" v7 @000a
+bind l2 "n" v10 @0012
+bind l3 "list" v9 @000c
+bind l4 "size" v7 @0013
+bind l5 this v0 @0000
+bind l6 "c" v14 @0016
+bind l7 "first" v1 @0000
+bind l8 "wide" v16 @0019
+bind l9 "acc" v4 @0001
+bind l9 "acc" v6 @0006
+bind l9 "acc" v8 @000b
+bind l9 "acc" v11 @0013
+bind l9 "acc" v12 @0013
+bind l9 "acc" v13 @0014
+bind l9 "acc" v15 @0017
+bind l9 "acc" v18 @001b
+bind l10 "second" v2 @0000
+bind l11 "items" v3 @0000
+locals ended early: 1

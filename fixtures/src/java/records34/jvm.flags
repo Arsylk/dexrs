@@ -1,0 +1,7 @@
+# d8 9.2.4 and R8 9.5.28 desugar records at every min-api by default: into
+# com.android.tools.r8.RecordTag subclasses below 35, from 35 into
+# java.lang.Record subclasses with generated equals, hashCode and toString and
+# no dalvik.annotation.Record. This internal property of both makes them keep
+# the record: the dalvik.annotation.Record annotation and the
+# java.lang.runtime.ObjectMethods call sites.
+-Dcom.android.tools.r8.emitRecordAnnotationsInDex=true

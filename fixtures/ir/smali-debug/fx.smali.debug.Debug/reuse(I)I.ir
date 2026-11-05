@@ -1,0 +1,28 @@
+method Lfx/smali/debug/Debug;->reuse(I)I  regs=3 ins=1 outs=1 units=15
+B0 @0000:
+  v0 = param 0            ; I
+  v1 = const i32 1        @0001  ; int32
+  v2 = binary add.int v0, v1   @0001  ; int32
+  v3 = const string "s"   @0003  ; Ljava/lang/String;
+  v4 = invoke.virtual Ljava/lang/String;->length()I {v3}   @0005  ; I
+  v5 = binary add.int v2, v4   @0009  ; int32
+  v6 = const i64 2        @000a  ; wide
+  v7 = unary long-to-int v6   @000c  ; prim I
+  v8 = binary add.int v5, v7   @000d  ; int32
+  return v8               @000e
+line @0000 70
+line @0003 71
+line @000a 72
+line @000e 73
+local l0 r0 @0001..@0003 "i" I
+local l1 r0 @0005..@000a "s" Ljava/lang/String;
+local l2 r0 @000c..@000e "w" J
+local l3 r2 @0000..@000f "n" I
+bind l0 "i" v0 @0001
+bind l1 "s" v3 @0005
+bind l2 "w" v6 @000c
+bind l3 "n" v0 @0000
+bind l3 "n" v2 @0003
+bind l3 "n" v5 @000a
+bind l3 "n" v8 @000e
+locals ended early: 1

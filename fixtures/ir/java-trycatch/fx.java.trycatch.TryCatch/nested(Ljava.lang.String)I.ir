@@ -47,7 +47,11 @@ line @0008 47
 line @000e 50
 line @0010 48
 line @0018 53
-local r3 @0000..@0017 "s" Ljava/lang/String;
-local r0 @0008..@0018 "e" Ljava/lang/NumberFormatException;
-local r0 @0018..@001a "e" Ljava/lang/IllegalStateException;
-local r3 @0018..@001a "s" Ljava/lang/String;
+local l0 r3 @0000..@0017 "s" Ljava/lang/String;
+local l1 r0 @0008..@0018 "e" Ljava/lang/NumberFormatException;
+local l2 r0 @0018..@001a "e" Ljava/lang/IllegalStateException;
+local l3 r3 @0018..@001a "s" Ljava/lang/String;
+bind l0 "s" v0 @0000
+bind l1 "e" v2 @0008
+bind l2 "e" v7 @0018
+bind l3 "s" v0 @0018

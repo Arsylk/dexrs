@@ -6,6 +6,12 @@
 //! named by the `DEXRS_APKS` environment variable for the env-gated
 //! integration tests. Every crate iterates the same fixture set through this
 //! crate.
+//!
+//! For the oracles of `docs/DECOMPILE.md` §13 it also finds the JDK ([`jdk`]), builds
+//! `tools/javacheck` once per test process ([`javacheck`], [`javacheck_or_skip`]), compiles
+//! the Java fixture sets with the fixture build's command ([`compile_java_fixture`]), reads
+//! and writes the JSON the tools speak ([`JsonValue`]) and hands out scratch directories
+//! ([`ScratchDir`]).
 
 #![forbid(unsafe_code)]
 // Test support: a missing or unreadable fixture is a test failure, so panicking with a clear
@@ -19,6 +25,16 @@
 )]
 
 use std::path::{Path, PathBuf};
+
+mod javacheck;
+pub mod json;
+
+pub use javacheck::{
+    Javacheck, Jdk, MIN_JDK_FEATURE, ScratchDir, compile_java_fixture, copy_tree,
+    fixture_set_flags, fixture_src_dir, java_fixture_harness_sources, java_fixture_javac_args,
+    java_fixture_sets, java_fixture_sources, javacheck, javacheck_or_skip, jdk, jdk_feature,
+};
+pub use json::{JsonError, JsonValue, MAX_JSON_DEPTH};
 
 /// Absolute path of the workspace root (the directory holding `Cargo.toml`).
 pub fn workspace_root() -> PathBuf {

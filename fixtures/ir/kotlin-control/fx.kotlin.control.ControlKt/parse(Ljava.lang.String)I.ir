@@ -38,5 +38,7 @@ line @0019 151
 line @001a 152
 line @001b 154
 line @0020 155
-local r1 @001a..@001b "e" Ljava/lang/NumberFormatException;
-local r3 @0000..@0022 "s" Ljava/lang/String;
+local l0 r1 @001a..@001b "e" Ljava/lang/NumberFormatException;
+local l1 r3 @0000..@0022 "s" Ljava/lang/String;
+bind l0 "e" v6 @001a
+bind l1 "s" v0 @0000

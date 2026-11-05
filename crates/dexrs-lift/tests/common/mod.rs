@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use dexrs_container::{Artifact, DexEntry};
 use dexrs_insn::{CodeUnit, Flags, Opcode, decode};
 use dexrs_ir::{MethodIr, Op};
-use dexrs_model::{ClassDef, MethodDef, Program, Role};
+use dexrs_model::{ClassDef, ClassSet, MethodDef, Program, Role};
 
 /// Opens an artifact, panicking with its path on failure.
 pub fn open(path: &Path) -> Artifact {
@@ -30,7 +30,18 @@ pub fn entries(artifact: &Artifact) -> Vec<DexEntry<'_>> {
 
 /// A finished program of every entry, as primary code.
 pub fn program<'a>(entries: &'a [DexEntry<'_>]) -> Program<'a> {
+    program_with(entries, None)
+}
+
+/// [`program`] with the classes of `framework` as framework classes.
+pub fn program_with<'a>(
+    entries: &'a [DexEntry<'_>],
+    framework: Option<&'a ClassSet>,
+) -> Program<'a> {
     let mut program = Program::new();
+    if let Some(set) = framework {
+        program.set_framework(set).unwrap();
+    }
     for entry in entries {
         let dex = entry.open().unwrap_or_else(|e| panic!("{entry}: {e}"));
         program
@@ -109,6 +120,61 @@ pub fn check_positions(ir: &MethodIr, insns: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// The debug locals of lifted methods and their bindings (`docs/IR.md` §6).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Locals {
+    /// Local variable ranges.
+    pub ranges: u64,
+    /// Ranges whose debug info declares a type.
+    pub typed: u64,
+    /// Ranges with at least one binding.
+    pub bound: u64,
+    /// Ranges a write ended before their end.
+    pub ended: u64,
+    /// Bindings.
+    pub bindings: u64,
+}
+
+impl Locals {
+    /// The counts of one lifted method.
+    pub fn of(ir: &MethodIr) -> Self {
+        let mut bound = 0u64;
+        let mut last = None;
+        for b in &ir.local_bindings {
+            if last != Some(b.local) {
+                bound += 1;
+                last = Some(b.local);
+            }
+        }
+        Self {
+            ranges: ir.meta.locals.len() as u64,
+            typed: ir.meta.locals.iter().filter(|l| l.ty.is_some()).count() as u64,
+            bound,
+            ended: u64::from(ir.locals_ended),
+            bindings: ir.local_bindings.len() as u64,
+        }
+    }
+
+    /// Adds `other`'s counts.
+    pub fn add(&mut self, other: Self) {
+        self.ranges += other.ranges;
+        self.typed += other.typed;
+        self.bound += other.bound;
+        self.ended += other.ended;
+        self.bindings += other.bindings;
+    }
+}
+
+impl std::fmt::Display for Locals {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} local ranges ({} typed): {} bound, {} ended early, {} bindings",
+            self.ranges, self.typed, self.bound, self.ended, self.bindings
+        )
+    }
+}
+
 /// What lifting every method of a program gave.
 #[derive(Debug, Default)]
 pub struct Outcome {
@@ -133,6 +199,11 @@ pub struct Outcome {
     pub time: Duration,
     /// The slowest lifts, slowest first.
     pub slowest: Vec<(Duration, String, u32)>,
+    /// The debug locals of the lifted methods and their bindings.
+    pub locals: Locals,
+    /// The fuel all lifts consumed, and the most one method consumed with its name.
+    pub fuel: u64,
+    pub max_fuel: (u64, String),
 }
 
 impl Outcome {
@@ -168,6 +239,11 @@ impl Outcome {
         for (dt, name, units) in other.slowest {
             self.record_slow(dt, || name, units);
         }
+        self.locals.add(other.locals);
+        self.fuel += other.fuel;
+        if other.max_fuel.0 > self.max_fuel.0 {
+            self.max_fuel = other.max_fuel;
+        }
     }
 
     /// The lift errors as one line per kind.
@@ -200,8 +276,14 @@ pub fn lift_one(program: &Program<'_>, class: &ClassDef, method: &MethodDef, out
         }
     };
     let start = Instant::now();
-    let result = dexrs_lift::lift(program, class.dex, class, method, &code);
+    let mut fuel = dexrs_ir::Fuel::unlimited();
+    let result = dexrs_lift::lift(program, class.dex, class, method, &code, &mut fuel);
     let dt = start.elapsed();
+    let used = u64::MAX - fuel.remaining();
+    out.fuel += used;
+    if used > out.max_fuel.0 {
+        out.max_fuel = (used, name(program, method));
+    }
     out.time += dt;
     out.record_slow(dt, || name(program, method), code.insns_size());
     let ir = match result {
@@ -237,6 +319,7 @@ pub fn lift_one(program: &Program<'_>, class: &ClassDef, method: &MethodDef, out
         return;
     }
     out.lifted += 1;
+    out.locals.add(Locals::of(&ir));
     out.units += u64::from(code.insns_size());
     out.insts += ir.insts.len() as u64;
     out.blocks += ir.blocks.len() as u64;

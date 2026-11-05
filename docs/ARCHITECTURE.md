@@ -240,6 +240,14 @@ original and the round-tripped DEX with `baksmali`, diff. Output includes
 and array payloads, `.line`, `.local`, `.param`, `.restart local`, `.end
 local`, `.prologue`/`.epilogue`.
 
+`Printer::write_method(&mut self, class: ClassDefIdx, method: MethodIdx,
+out: &mut dyn fmt::Write) -> Result<()>` prints one method alone: the
+`.method` ... `.end method` block that the class's text holds for the first
+definition of `method` in the class data, byte for byte, commented out when
+baksmali comments it out as a duplicate. The decompiler's bytecode tier uses
+it (`docs/DECOMPILE.md` §11); the caller passes `MethodDef::idx`. Its oracle
+is every method block of the baksmali references of the fixtures.
+
 ### 4.5 `dexrs-model`
 
 One program across many DEX files. Interns every class, string, proto, field

@@ -81,4 +81,5 @@ line @002e 18
 line @003b 19
 line @003e 15
 line @0040 20
-local r4 @0000..@0041 "x" I
+local l0 r4 @0000..@0041 "x" I
+bind l0 "x" v0 @0000

@@ -1,0 +1,19 @@
+method Lfx/smali/debug/Debug;->params(I)I  regs=3 ins=2 outs=0 units=5
+B0 @0000:
+  v0 = param 0            ; this : Lfx/smali/debug/Debug;
+  v1 = param 1            ; I
+  v2 = binary add.int v1, v1   @0001  ; int32
+  iput.int v0, Lfx/smali/debug/Debug;->count:I, v2   @0002
+  return v2               @0004
+line @0000 80
+line @0001 81
+line @0004 82
+local l0 r2 @0000..@0001 "x" I
+local l1 r0 @0001..@0005 "copy" I
+local l2 r1 @0000..@0005 this Lfx/smali/debug/Debug;
+local l3 r2 @0001..@0005 "renamed" I
+bind l0 "x" v1 @0000
+bind l1 "copy" v1 @0001
+bind l1 "copy" v2 @0002
+bind l2 this v0 @0000
+bind l3 "renamed" v1 @0001

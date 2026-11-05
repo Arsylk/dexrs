@@ -35,5 +35,7 @@ line @0001 218
 line @0005 219
 line @000a 218
 line @000b 217
-local r0 @0001..@0017 "x" Lfx/java/trycatch/TryCatch$Res;
-local r3 @0000..@0017 "r" Lfx/java/trycatch/TryCatch$Res;
+local l0 r0 @0001..@0017 "x" Lfx/java/trycatch/TryCatch$Res;
+local l1 r3 @0000..@0017 "r" Lfx/java/trycatch/TryCatch$Res;
+bind l0 "x" v0 @0001
+bind l1 "r" v0 @0000

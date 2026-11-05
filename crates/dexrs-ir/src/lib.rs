@@ -19,6 +19,8 @@
 //!   [`verify_with`] adds the checks that need prototypes and field types.
 //! - [`print()`] renders the canonical text of §5 through a [`SymbolNames`] table, which
 //!   [`dexrs_model::Symbols`] implements; [`print_to`] appends it to a buffer.
+//! - [`LocalBinding`]s tie the debug info's local variables to the values they hold
+//!   (§6), and [`Fuel`] is the work budget every stage of a method runs under (§7).
 //!
 //! Building, the side tables and the verifier take time and space near-linear in the size
 //! of the method, whatever its shape: long try ranges, many catch types per block, deeply
@@ -73,6 +75,7 @@ mod block;
 mod builder;
 mod dom;
 mod error;
+mod fuel;
 pub mod ids;
 mod loops;
 mod meta;
@@ -88,12 +91,14 @@ pub use block::{Block, Catch, Cond, EdgeKind, Pred, Succ, Terminator, derive_suc
 pub use builder::{IrBuilder, Remap};
 pub use dom::DomTree;
 pub use error::{Error, Result};
+pub use fuel::{Fuel, FuelExhausted};
 pub use ids::{
-    ArrayDataId, BlockId, CallSiteId, InstId, LoopId, MethodHandleId, SwitchId, ValueId,
+    ArrayDataId, BlockId, CallSiteId, InstId, LocalRangeId, LoopId, MethodHandleId, SwitchId,
+    ValueId,
 };
 pub use loops::{BlockSet, CfgEdge, Loops};
 pub use meta::{LineEntry, LocalRange, MethodMeta, TryHandler, TryRange, VarName};
-pub use method::MethodIr;
+pub use method::{LocalBinding, MethodIr};
 pub use names::{NameTable, SymbolNames};
 pub use op::{
     ArrayData, BinOp, CmpOp, ConstValue, ElemKind, Inst, InvokeKind, InvokeTarget, NumKind, Op,

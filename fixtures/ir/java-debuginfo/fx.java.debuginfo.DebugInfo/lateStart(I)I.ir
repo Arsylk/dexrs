@@ -1,0 +1,22 @@
+method Lfx/java/debuginfo/DebugInfo;->lateStart(I)I  regs=2 ins=1 outs=0 units=6
+B0 @0000:
+  v0 = param 0            ; I
+  if lez v0 -> B2 else B1   @0000
+B1 @0002  preds: B0(iffalse):
+  goto B3                 @0003
+B2 @0004  preds: B0(iftrue):
+  v1 = unary neg.int v0   @0004  ; int32
+  goto B3
+B3 @0005  preds: B1(jump) B2(fallthrough):
+  v2 = phi [B1: v0, B2: v1]   @0005  ; int32
+  return v2               @0005
+line @0000 120
+line @0002 121
+line @0004 123
+line @0005 125
+local l0 r0 @0003..@0004 "late" I
+local l1 r0 @0005..@0006 "late" I
+local l2 r1 @0000..@0006 "p" I
+bind l0 "late" v0 @0003
+bind l1 "late" v2 @0005
+bind l2 "p" v0 @0000

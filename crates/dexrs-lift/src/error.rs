@@ -143,6 +143,9 @@ pub enum Error {
         /// The index.
         index: u32,
     },
+    /// The [`Fuel`](dexrs_ir::Fuel) the caller gave ran out before the method was lifted:
+    /// the reason `budget` of `docs/DECOMPILE.md` §11.
+    Budget,
     /// The instruction at `at` is malformed in another way; `what` says how.
     Malformed {
         /// The instruction.
@@ -185,6 +188,7 @@ impl Error {
             | Self::WrongDex { .. }
             | Self::EmptyCode
             | Self::BadFrame { .. }
+            | Self::Budget
             | Self::Internal { .. }
             | Self::Builder(_)
             | Self::Verify(_) => None,
@@ -221,6 +225,7 @@ impl Error {
             Self::UndefinedRegister { .. } => "undefined-register",
             Self::WidthMismatch { .. } => "width-mismatch",
             Self::BadReference { .. } => "bad-reference",
+            Self::Budget => "budget",
             Self::Malformed { .. } => "malformed",
             Self::Internal { .. } => "internal",
             Self::Builder(_) => "builder",
@@ -305,6 +310,7 @@ impl fmt::Display for Error {
             Self::BadReference { at, kind, index } => {
                 write!(f, "{at}: {kind}@{index:04x} names nothing")
             }
+            Self::Budget => f.write_str("the work budget ran out"),
             Self::Malformed { at, what } => write!(f, "{at}: {what}"),
             Self::Internal { what } => write!(f, "lifter bug: {what}"),
             Self::Builder(e) => write!(f, "lifter bug: {e}"),
@@ -322,6 +328,12 @@ impl std::error::Error for Error {
             Self::Verify(e) => Some(e),
             _ => None,
         }
+    }
+}
+
+impl From<dexrs_ir::FuelExhausted> for Error {
+    fn from(_: dexrs_ir::FuelExhausted) -> Self {
+        Self::Budget
     }
 }
 

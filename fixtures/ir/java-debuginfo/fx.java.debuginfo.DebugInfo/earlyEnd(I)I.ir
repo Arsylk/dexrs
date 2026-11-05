@@ -1,0 +1,27 @@
+method Lfx/java/debuginfo/DebugInfo;->earlyEnd(I)I  regs=3 ins=1 outs=0 units=9
+B0 @0000:
+  v0 = param 0            ; I
+  v1 = const i32 2        @0000  ; int32
+  v2 = binary mul.int v0, v1   @0000  ; int32
+  v3 = const i32 1        @0002  ; int32
+  v4 = binary add.int v2, v3   @0002  ; int32
+  v5 = const i32 3        @0004  ; int32
+  v6 = binary mul.int v4, v5   @0004  ; int32
+  v7 = const i32 -1       @0006  ; int32
+  v8 = binary add.int v6, v7   @0006  ; int32
+  return v8               @0008
+line @0000 132
+line @0002 133
+line @0004 136
+line @0006 137
+line @0008 139
+local l0 r0 @0002..@0004 "tmp" I
+local l1 r0 @0004..@0008 "result" I
+local l2 r1 @0006..@0008 "tmp2" I
+local l3 r1 @0008..@0009 "result" I
+local l4 r2 @0000..@0009 "p" I
+bind l0 "tmp" v2 @0002
+bind l1 "result" v4 @0004
+bind l2 "tmp2" v6 @0006
+bind l3 "result" v8 @0008
+bind l4 "p" v0 @0000

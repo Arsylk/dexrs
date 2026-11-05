@@ -1,0 +1,138 @@
+method Lfx/java/debuginfo/DebugInfo;->manyLocals(I)J  regs=27 ins=1 outs=3 units=147
+B0 @0000:
+  v0 = param 0            ; I
+  v1 = const i32 1        @0000  ; int32
+  v2 = binary add.int v0, v1   @0000  ; int32
+  v3 = const i32 2        @0002  ; int32
+  v4 = binary add.int v2, v3   @0002  ; int32
+  v5 = const i32 3        @0004  ; int32
+  v6 = binary add.int v4, v5   @0004  ; int32
+  v7 = unary int-to-long v6   @0006  ; prim J
+  v8 = const i64 4        @0007  ; wide
+  v9 = binary add.long v7, v8   @0009  ; wide
+  v10 = const i64 5        @000a  ; wide
+  v11 = binary add.long v10, v9   @000c  ; wide
+  v12 = unary long-to-float v11   @000d  ; prim F
+  v13 = const i32 1086324736   @000e  ; int32
+  v14 = binary add.float v12, v13   @0010  ; int32
+  v15 = unary float-to-double v14   @0011  ; prim D
+  v16 = const i64 4619567317775286272   @0012  ; wide
+  v17 = binary add.double v15, v16   @0014  ; wide
+  v18 = new-instance Ljava/lang/StringBuilder;   @0015  ; Ljava/lang/StringBuilder;
+  invoke.direct Ljava/lang/StringBuilder;-><init>()V {v18}   @0017
+  v19 = const string "h"   @001a  ; Ljava/lang/String;
+  v20 = invoke.virtual Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder; {v18, v19}   @001c  ; Ljava/lang/StringBuilder;
+  v21 = invoke.virtual Ljava/lang/StringBuilder;->append(D)Ljava/lang/StringBuilder; {v20, v17}   @0020  ; Ljava/lang/StringBuilder;
+  v22 = invoke.virtual Ljava/lang/StringBuilder;->toString()Ljava/lang/String; {v21}   @0024  ; Ljava/lang/String;
+  v23 = filled-new-array [I {v2, v4, v6}   @0029  ; [I
+  v24 = new-instance Ljava/util/ArrayList;   @002d  ; Ljava/util/ArrayList;
+  invoke.direct Ljava/util/ArrayList;-><init>()V {v24}   @002f
+  invoke.interface Ljava/util/List;->add(Ljava/lang/Object;)Z {v24, v22}   @0032
+  v25 = const i32 0        @0035  ; int32
+  v26 = const i32 0        @0036  ; int32
+  v27 = const i32 1        @0037  ; int32
+  if nez v25 -> B2 else B1   @0039
+B1 @003b  preds: B0(iffalse):
+  goto B3                 @003d
+B2 @003e  preds: B0(iftrue):
+  goto B3
+B3 @0040  preds: B1(jump) B2(fallthrough):
+  v49 = phi [B1: v27, B2: v26]   @0040  ; int32
+  v28 = invoke.virtual Ljava/lang/String;->charAt(I)C {v22, v26}   @0042  ; C
+  v29 = unary int-to-short v28   @0046  ; prim S
+  v30 = unary int-to-byte v29   @0049  ; prim B
+  v31 = binary add.int v2, v4   @004a  ; int32
+  v32 = binary add.int v31, v6   @004e  ; int32
+  v33 = unary int-to-long v32   @0052  ; prim J
+  v34 = binary add.long v33, v9   @0053  ; wide
+  v35 = binary add.long v34, v11   @0055  ; wide
+  v36 = unary float-to-long v14   @0058  ; prim J
+  v37 = binary add.long v35, v36   @0059  ; wide
+  v38 = unary double-to-long v17   @005d  ; prim J
+  v39 = binary add.long v37, v38   @005e  ; wide
+  v40 = invoke.virtual Ljava/lang/Object;->hashCode()I {v22}   @0060  ; I
+  v41 = unary int-to-long v40   @0066  ; prim J
+  v42 = binary add.long v39, v41   @0067  ; wide
+  v43 = array-length v23   @0069  ; prim I
+  v44 = unary int-to-long v43   @006c  ; prim J
+  v45 = binary add.long v42, v44   @006d  ; wide
+  v46 = invoke.interface Ljava/util/List;->size()I {v24}   @006f  ; I
+  v47 = unary int-to-long v46   @0075  ; prim J
+  v48 = binary add.long v45, v47   @0076  ; wide
+  if eqz v49 -> B5 else B4   @0078
+B4 @007a  preds: B3(iffalse):
+  goto B6                 @007c
+B5 @007d  preds: B3(iftrue):
+  v50 = const i32 0        @007d  ; int32
+  goto B6
+B6 @007e  preds: B4(jump) B5(fallthrough):
+  v51 = phi [B4: v27, B5: v50]   @007e  ; int32
+  v52 = unary int-to-long v51   @0080  ; prim J
+  v53 = binary add.long v48, v52   @0081  ; wide
+  v54 = unary int-to-long v28   @0085  ; prim J
+  v55 = binary add.long v53, v54   @0086  ; wide
+  v56 = unary int-to-long v29   @008a  ; prim J
+  v57 = binary add.long v55, v56   @008b  ; wide
+  v58 = unary int-to-long v30   @008f  ; prim J
+  v59 = binary add.long v57, v58   @0090  ; wide
+  return v59              @0092
+line @0000 62
+line @0002 63
+line @0004 64
+line @0006 65
+line @000a 66
+line @000d 67
+line @0011 68
+line @0015 69
+line @0028 70
+line @0029 71
+line @002d 72
+line @0032 73
+line @0035 74
+line @0036 75
+line @0040 76
+line @0046 77
+line @0047 78
+line @004a 79
+local l0 r0 @0002..@0042 "a" I
+local l1 r1 @0004..@0049 "b" I
+local l2 r2 @0006..@004e "c" I
+local l3 r3 @000a..@0052 "d" J
+local l4 r0 @0046..@0093 "r" C
+local l5 r1 @004a..@0093 "u" B
+local l6 r5 @000d..@0093 "e" J
+local l7 r7 @0011..@0093 "f" F
+local l8 r8 @0015..@0093 "g" D
+local l9 r10 @0028..@0093 "h" Ljava/lang/String;
+local l10 r11 @0029..@0093 "k" Ljava/lang/Object;
+local l11 r12 @002d..@0093 "m" [I
+local l12 r13 @0032..@0093 "n" Ljava/util/List; sig "Ljava/util/List<Ljava/lang/String;>;"
+local l13 r14 @0036..@0093 "p" Ljava/util/Map; sig "Ljava/util/Map<Ljava/lang/String;Ljava/lang/Integer;>;"
+local l14 r15 @0047..@0093 "t" S
+local l15 r17 @0040..@0093 "q" Z
+local l16 r18 @0042..@0093 "a" I
+local l17 r19 @0049..@0093 "b" I
+local l18 r21 @004e..@0093 "c" I
+local l19 r22 @0052..@0093 "d" J
+local l20 r26 @0000..@0093 "seed" I
+bind l0 "a" v2 @0002
+bind l1 "b" v4 @0004
+bind l2 "c" v6 @0006
+bind l3 "d" v9 @000a
+bind l4 "r" v28 @0046
+bind l5 "u" v30 @004a
+bind l6 "e" v11 @000d
+bind l7 "f" v14 @0011
+bind l8 "g" v17 @0015
+bind l9 "h" v22 @0028
+bind l10 "k" v22 @0029
+bind l11 "m" v23 @002d
+bind l12 "n" v24 @0032
+bind l13 "p" v25 @0036
+bind l14 "t" v29 @0047
+bind l15 "q" v49 @0040
+bind l16 "a" v2 @0042
+bind l17 "b" v4 @0049
+bind l18 "c" v6 @004e
+bind l19 "d" v9 @0052
+bind l20 "seed" v0 @0000

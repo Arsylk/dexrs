@@ -192,11 +192,16 @@ or `docs/ARCHITECTURE.md` §4.4 by the unit that implements it.
     condition. A value written by the instruction that ends a range belongs to
     the range that opens there.
   A hint contradicts the declared type when it is `Prim` or `Exact` of
-  another primitive kind or an unrelated class, `Wide` for a reference,
+  another primitive kind or of a class that is provably not a subtype of the
+  declared one (`Program::is_subtype` answers `No`), `Wide` for a reference,
   `Int32` for a reference unless the value is a `Const` 0 (`docs/IR.md` gives
   a null `Null` only at a direct reference use), or `Ref` for a primitive. Any other write to `reg`, or to a
-  register overlapping it, ends the binding for the rest of the range; the
-  method report counts ranges ended this way. Bindings are remapped through
+  register overlapping it, ends the binding for the rest of the range, except
+  three writes that are passed over: a copy of a pruned phi, a primitive Java
+  widens without a conversion (byte, short or char into an int local, byte
+  into a short local), and a reference the next instruction check-casts in
+  place. Overlapping ranges of one register (a wrapping `DBG_ADVANCE_PC`) are
+  bound once. The method report counts ranges ended early. Bindings are remapped through
   compaction and pruning and sorted by `(local, at)`. A new invariant:
   every binding names a live value whose width matches the local's type.
   Lifter tests cover locals over moves, phis, wide pairs and register reuse
@@ -371,8 +376,8 @@ fixpoint, before finish, and again on every body finish rebuilds (§10).
 | field initialisers | static: the leading `<clinit>` stores; instance: the shared prefix, after `super(..)`, of every constructor that calls `super(..)` | only the first store of a field becomes its initialiser; its right-hand side reads only constants, static fields, fields that already have initialisers, and calls whose arguments are such, never a parameter, a local or `this` outside a field access, and not the field itself or anything a skipped store writes; in an interface every `<clinit>` statement must become an initialiser, otherwise `<clinit>` falls back as a whole |
 | constructors | `super()` with no arguments, a default constructor | the `CtorCall` is kept and marked implicit, never removed; a default constructor is hidden only when javac regenerates it |
 | generic casts | a cast whose target is the erasure of the generic type `java_type` already gives the expression | the declared type comes from a signature; the receiver's printed type carries the type arguments |
-| records (`JAVA`) | a class with a `dalvik.annotation.Record` annotation (d8 at min-api 34 or higher) or a `com.android.tools.r8.RecordTag` superclass (d8's desugaring below 34) | components, canonical constructor and accessors have the generated shape, and the generated `equals`, `hashCode` and `toString` are hidden; the `Record` superclass call is kept and marked implicit (JLS §8.10.4); on failure the class-level fallback of §11 prints it |
-| legalise (after the fixpoint) | javac compatibility: casts that make overload resolution pick the called method (`java_type` of every argument against the overload set from the declarations view); casts on `null` arguments; a narrowing cast wherever an int-typed value reaches a byte, char or short slot, and `x != 0` wherever an int-family value reaches a boolean slot (`docs/TYPES.md` §4); a field access that name lookup from the receiver's static type would bind to another field prints as `super.f` or `((Declaring) recv).f`; a hidden static field prints qualified; a read in a field initialiser or an initializer block of a field declared after it prints qualified (`Cls.f`, `this.f`, JLS §8.3.3); a value captured by a lambda, anonymous or local class is read through a variable assigned once, and a fresh `final` copy is declared before the capture when the original is assigned elsewhere; a catch clause for a checked exception class its try body cannot throw (JLS §11.2.3) keeps its type and the try body gains a first statement `if (false) { throw (E) null; }`, which javac compiles to nothing; a checked exception an override may not declare is rethrown through a generic helper `static <X extends Throwable> RuntimeException dexrs$sneaky(Throwable t) throws X { throw (X) t; }` added to the class, which keeps the exception's class | always; it only adds what javac needs |
+| records (`JAVA`) | a class in one of d8's three record shapes: a `com.android.tools.r8.RecordTag` superclass (the default below min-api 35); a `java.lang.Record` superclass with generated `equals`, `hashCode` and `toString` and no annotation (the default from min-api 35); a `java.lang.Record` superclass with a `dalvik.annotation.Record` annotation and `ObjectMethods` call sites (only with d8's internal `emitRecordAnnotationsInDex` property) | components, canonical constructor and accessors have the generated shape, and the generated `equals`, `hashCode` and `toString` are hidden; the `Record` superclass call is kept and marked implicit (JLS §8.10.4); on failure the class-level fallback of §11 prints it |
+| legalise (after the fixpoint) | javac compatibility: casts that make overload resolution pick the called method (`java_type` of every argument against the overload set from the declarations view); casts on `null` arguments; a narrowing cast wherever an int-typed value reaches a byte, char or short slot, and `x != 0` wherever an int-family value reaches a boolean slot (`docs/TYPES.md` §4); a field access that name lookup from the receiver's static type would bind to another field prints as `super.f` or `((Declaring) recv).f`; a hidden static field prints qualified; a read in a field initialiser or an initializer block of a field declared after it prints qualified (`Cls.f`, `this.f`, JLS §8.3.3); a value captured by a lambda, anonymous or local class is read through a variable assigned once, and a fresh `final` copy is declared before the capture when the original is assigned elsewhere; a catch clause for a checked exception class its try body cannot throw (JLS §11.2.3) keeps its type and the try body gains a first statement `if (false) { throw (E) null; }`, which javac compiles to nothing; a checked exception an override may not declare is rethrown through a generic helper `static <X extends Throwable> RuntimeException dexrs$sneaky(Throwable t) throws X { throw (X) t; }` added to the class, which keeps the exception's class (a synthesised member has no id: the `UnitAst` carries its printed name, which the alias table never assigns) | always; it only adds what javac needs |
 
 `synchronized`, `finally` and the try regions are recovered by the
 structurer (`docs/STRUCTURE.md` §2, step 1), where the monitor and exception
@@ -416,7 +421,10 @@ and the structured bodies.
   the alignment of §5; `throws` per §2; `AnnotationDefault` to `default` in
   annotation types; `MethodParameters` to parameter names and `final`;
   `InnerClass`, `MemberClasses`, `EnclosingClass`, `EnclosingMethod` to
-  nesting); interfaces with default, static and private methods;
+  nesting; `PermittedSubclasses` to `sealed ... permits`, its permitted
+  classes printing `final`, `sealed` or `non-sealed` as their own
+  declarations allow; d8 writes that annotation only from min-api 34, so below
+  it a sealed hierarchy prints as an ordinary one); interfaces with default, static and private methods;
   `@interface`; `enum`; `record`; constant fields with their initial values.
 - **Members not printed.** A bridge method is hidden when it is not static
   and javac regenerates it from the printed declarations; otherwise it
@@ -483,8 +491,8 @@ drops a method one tier at a time.
   the enum is ever printed as a class, whether or not a constant was matched
   to it; when `<clinit>` cannot be read, every constant of an enum with
   abstract methods gets a body stubbing each of them. A record prints its
-  components from its `dalvik.annotation.Record` annotation, or from the
-  instance fields of a `RecordTag` class. The members the pass
+  components from its `dalvik.annotation.Record` annotation when it has one,
+  otherwise from its instance fields in declaration order. The members the pass
   could not account for drop to the bytecode tier, and the class is marked in
   the report.
 - **Oracle options.** `DecompileOptions::force_fallback: BTreeSet<MethodId>`
@@ -526,9 +534,11 @@ set's `d8.flags`, with `-keep class ** { *; }`, `-dontobfuscate`,
 `-keepattributes *`), the last added in Phase 3 so that R8 shapes meet an
 oracle. Phase 3 also adds two Java sets for constructs the corpus lacks:
 `java17` (records, sealed interfaces, switch expressions with `yield`,
-pattern-matching `instanceof`, text blocks, `assert`) and `records34` (a
-record built at min-api 34, which d8 keeps as a `dalvik.annotation.Record`
-class). Every threshold of §13.2 to §13.5 and §13.7 applies to each variant
+pattern-matching `instanceof`, text blocks, `assert`; its `d8.flags` keep the
+assertion code with `--force-passthrough-assertions`, which d8 and R8 strip by
+default), `records34` (records at min-api 34 kept as
+`dalvik.annotation.Record` classes through the set's `jvm.flags`) and
+`records35` (records at min-api 35 in d8's default shape). Every threshold of §13.2 to §13.5 and §13.7 applies to each variant
 separately; §13.6 measures the d8 `--debug` builds only. The original
 classes are compiled at test time with the fixture build's command (`javac
 -g -parameters --release 17 -encoding UTF-8 -Xlint:none` plus the set's
@@ -628,7 +638,9 @@ compares what it observes.
   constructor's domain, in which every set-class value is null. Receivers:
   those instances, and every constant for enum instance methods. Tuples: the
   full product up to 512, otherwise a deterministic all-pairs cover with every
-  value at least once in every position. A set may add drivers under
+  value at least once in every position; a subject has at most 2048 tuples,
+  and past that every domain is cut to its first L values (base values first,
+  then the method's constants), L the largest cut that fits. A set may add drivers under
   `fixtures/src/java/<set>/harness/`, compiled once against the original
   classes and loaded unchanged in every loader.
 - **Observation.** Per call: the result or the thrown exception; the
@@ -654,16 +666,23 @@ compares what it observes.
   or throws a `VirtualMachineError` is excluded (`original-diverges`). On the
   recompiled side a timeout or `VirtualMachineError` where the original
   completed is re-run once with ten times the deadline and four times the
-  memory, and counts only if it persists.
-- **Exclusions.** A call is `fallback-reached` when the recompiled run throws
-  an `UnsupportedOperationException` whose message starts with `dex-rs:`
-  anywhere in its cause chain, and `fallback-tainted` when the subject can
+  memory, and counts only if it persists; once one has persisted, later
+  recompiled-side failures of the subject count without a re-run, and its
+  fourth recompiled-side failure ends it, its remaining tuples reported as
+  abandoned.
+- **Exclusions.** A call is `fallback-reached` when the recompiled run,
+  including the harness's observation of it (functional values applied,
+  collections iterated, messages read), throws an
+  `UnsupportedOperationException` whose message starts with `dex-rs:`
+  anywhere in its cause chain, or a `NoClassDefFoundError` for a class whose
+  static initialiser fell back, and `fallback-tainted` when the subject can
   reach a forced or tier-3/4 method through the program model
   (`possible_targets`, plus an edge from every member of a class to its
   `<clinit>`). Neither counts as a difference; both are reported.
 
 **Acceptance:** no difference at all; and per variant at least 75% of the
-methods the domain can call on the original are executed on the recompiled
+subjects the domain can call on the original (methods and constructors, and
+`<clinit>` where the DEX has one) are executed on the recompiled
 side with at least one non-excluded tuple. Per set the test prints calls
 executed, nondeterministic, original-diverges, fallback-reached,
 fallback-tainted, unit-excluded, and differences.
@@ -677,13 +696,15 @@ every non-synthetic field: name, descriptor, flags, `Signature`,
 `ConstantValue`; for every non-synthetic, non-bridge method: name,
 descriptor, flags (`ACC_VARARGS` included), `Signature`, `Exceptions`,
 `MethodParameters`, `AnnotationDefault`; runtime-visible annotations and
-parameter annotations by type and element values. **Acceptance:** no
-difference on classes that compile.
+parameter annotations by type and element values; `PermittedSubclasses` only
+where the DEX carries `dalvik.annotation.PermittedSubclasses`, since below
+min-api 34 the input does not record it. **Acceptance:** no difference on
+classes that compile.
 
 ### 13.5 Reference profile
 
 The recompiled class files are dexed again with the variant's own d8 or R8
-mode and flags, and both DEX files are lifted. For every matched method the
+mode and the set's `api`, `d8.flags` and `jvm.flags`, and both DEX files are lifted. For every matched method the
 test compares the multisets of invoke targets with their kinds, field reads
 and writes, the types of `new-instance`, `new-array`, `check-cast`,
 `instance-of` and `const-class`, string constants, catch-handler types, and

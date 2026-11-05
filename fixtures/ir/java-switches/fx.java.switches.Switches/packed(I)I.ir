@@ -27,4 +27,5 @@ line @0008 20
 line @000b 18
 line @000e 16
 line @0011 14
-local r1 @0000..@0022 "x" I
+local l0 r1 @0000..@0022 "x" I
+bind l0 "x" v0 @0000

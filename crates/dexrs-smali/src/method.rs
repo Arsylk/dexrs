@@ -356,7 +356,7 @@ fn debug_info<'a>(dex: &Dex<'a>, code: &Code<'_>) -> Result<Option<dexrs_format:
 
 impl<'a> Printer<'_, 'a> {
     /// Writes one method.
-    pub(crate) fn write_method(
+    pub(crate) fn write_method_block(
         &mut self,
         out: &mut Out<'_>,
         ctx: &MethodContext<'a>,

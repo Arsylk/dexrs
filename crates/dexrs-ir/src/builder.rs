@@ -7,9 +7,9 @@ use dexrs_model::{MethodId, TypeId};
 
 use crate::block::{Block, Catch, EdgeKind, Pred, Succ, Terminator, derive_succs};
 use crate::error::{Error, Result};
-use crate::ids::{ArrayDataId, BlockId, InstId, SwitchId, ValueId};
+use crate::ids::{ArrayDataId, BlockId, InstId, LocalRangeId, SwitchId, ValueId};
 use crate::meta::MethodMeta;
-use crate::method::MethodIr;
+use crate::method::{LocalBinding, MethodIr};
 use crate::op::{ArrayData, Inst, Op, Operands, SwitchTable};
 use crate::value::{Def, TypeHint, Value};
 use crate::work;
@@ -68,11 +68,14 @@ struct Draft {
 ///    the phi's value, past and future, to the replacement; [`resolve`](Self::resolve)
 ///    gives the value a variable currently stands for. Dead phis go with
 ///    [`remove_inst`](Self::remove_inst).
-/// 5. [`finish`](Self::finish) rewrites every operand through the forwarding, drops what
+/// 5. [`bind_local`](Self::bind_local) records a value a debug local holds and
+///    [`set_locals_ended`](Self::set_locals_ended) the count of local ranges a write ended
+///    early (`docs/IR.md` §6).
+/// 6. [`finish`](Self::finish) rewrites every operand through the forwarding, drops what
 ///    was removed and renumbers the rest in creation order
 ///    ([`finish_with_remap`](Self::finish_with_remap) also returns the renumbering), and
-///    derives `succs` and `preds`. [`MethodMeta`] holds no value or instruction ids, so it
-///    is carried over unchanged.
+///    derives `succs` and `preds`. The local bindings are renumbered the same way.
+///    [`MethodMeta`] holds no value or instruction ids, so it is carried over unchanged.
 ///
 /// # Edge order
 ///
@@ -107,6 +110,8 @@ pub struct IrBuilder {
     switch_tables: Vec<SwitchTable>,
     array_data: Vec<ArrayData>,
     params: Vec<ValueId>,
+    bindings: Vec<LocalBinding>,
+    locals_ended: u32,
     error: Option<Error>,
     scratch: Vec<Succ>,
     /// The typed catches of the blocks with more than [`SCAN_LIMIT`] of them.
@@ -157,6 +162,8 @@ impl IrBuilder {
             switch_tables: Vec::new(),
             array_data: Vec::new(),
             params: Vec::new(),
+            bindings: Vec::new(),
+            locals_ended: 0,
             error: None,
             scratch: Vec::new(),
             catch_index: HashSet::new(),
@@ -616,6 +623,42 @@ impl IrBuilder {
         }
     }
 
+    // ---- local bindings ----
+
+    /// Records that debug local `local` (an index into the `locals` of the method's
+    /// [`MethodMeta`]) acquires `value` at code unit `at` (`docs/IR.md` §6).
+    ///
+    /// [`finish`](Self::finish) renumbers the value as it renumbers every operand, so a
+    /// binding of a phi replaced by [`replace_phi`](Self::replace_phi) names its
+    /// replacement; a binding whose value was removed is dropped.
+    pub fn bind_local(&mut self, local: LocalRangeId, value: ValueId, at: CodeUnit) {
+        if local.index() >= self.meta.locals.len() {
+            self.fail(Error::UnknownLocal {
+                call: "bind_local",
+                local,
+            });
+        } else if value.index() >= self.defs.len() {
+            self.fail(Error::UnknownValue {
+                call: "bind_local",
+                value,
+            });
+        } else {
+            self.bindings.push(LocalBinding { local, value, at });
+        }
+    }
+
+    /// The bindings recorded so far, in the order they were recorded.
+    #[must_use]
+    pub fn local_bindings(&self) -> &[LocalBinding] {
+        &self.bindings
+    }
+
+    /// Sets how many local ranges a write ended before their end
+    /// ([`MethodIr::locals_ended`]).
+    pub fn set_locals_ended(&mut self, count: u32) {
+        self.locals_ended = count;
+    }
+
     // ---- payloads ----
 
     /// Stores a switch table and returns its id.
@@ -797,7 +840,9 @@ impl IrBuilder {
     /// then its `Exception`, then its other instructions; a block without a terminator
     /// gets [`Terminator::Unreachable`], which [`verify`](crate::verify()) rejects. `succs`
     /// is derived with [`derive_succs`] and `preds` is its transpose in the order
-    /// [`preds`](Self::preds) gave while building.
+    /// [`preds`](Self::preds) gave while building. The local bindings name the renumbered
+    /// values, without those whose value was removed, sorted by
+    /// [`LocalBinding::key`] and without repeats.
     ///
     /// Fails with the first misuse recorded, with [`Error::NoBlocks`], with
     /// [`Error::UndefinedValue`] for a value nothing defines, and with
@@ -955,6 +1000,20 @@ impl IrBuilder {
             );
         }
 
+        let mut local_bindings: Vec<LocalBinding> = self
+            .bindings
+            .iter()
+            .filter_map(|b| {
+                map_value(b.value).map(|value| LocalBinding {
+                    local: b.local,
+                    value,
+                    at: b.at,
+                })
+            })
+            .collect();
+        local_bindings.sort_unstable_by_key(LocalBinding::key);
+        local_bindings.dedup();
+
         let ir = MethodIr {
             method: self.method,
             entry,
@@ -966,6 +1025,8 @@ impl IrBuilder {
             array_data: self.array_data,
             params,
             meta: self.meta,
+            local_bindings,
+            locals_ended: self.locals_ended,
         };
         Ok((
             ir,

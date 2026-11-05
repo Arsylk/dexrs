@@ -113,6 +113,7 @@ fn every_method_of_every_fixture_lifts_and_verifies() {
             "{:40} {:5} methods {:7} units {:7} insts {:6} blocks in {:9.3?}",
             fixture.name, out.methods, out.units, out.insts, out.blocks, out.time,
         );
+        println!("{:40} {}", "", out.locals);
         let mut failed: Vec<_> = out
             .failed
             .iter()
@@ -142,6 +143,11 @@ fn every_method_of_every_fixture_lifts_and_verifies() {
         total.insts,
         total.blocks,
         total.time
+    );
+    println!("total: {}", total.locals);
+    println!(
+        "fuel: {} units in all, at most {} for one method ({})",
+        total.fuel, total.max_fuel.0, total.max_fuel.1
     );
     for (dt, name, units) in &total.slowest {
         println!("  slow: {dt:9.3?} {units:6} units {name}");

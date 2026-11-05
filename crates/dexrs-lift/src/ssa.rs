@@ -47,7 +47,7 @@ use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 
 use dexrs_insn::CodeUnit;
-use dexrs_ir::{BlockId, InstId, IrBuilder, Op, Operands, TypeHint, ValueId};
+use dexrs_ir::{BlockId, Fuel, InstId, IrBuilder, Op, Operands, TypeHint, ValueId};
 use dexrs_model::{Prim, Symbols, TypeKind};
 
 use crate::cfg::{Cfg, Edge};
@@ -67,19 +67,19 @@ pub(crate) enum Half {
 /// What a register holds: a value, or half of one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Slot {
-    value: ValueId,
-    half: Half,
+    pub(crate) value: ValueId,
+    pub(crate) half: Half,
 }
 
 /// Where a walk starts: the state at the end of a block or at its entry.
 #[derive(Clone, Copy, Debug)]
-enum From {
+pub(crate) enum From {
     End(u32),
     Entry(u32),
 }
 
 /// The state an edge passes on.
-const fn from_edge(e: Edge) -> From {
+pub(crate) const fn from_edge(e: Edge) -> From {
     if e.kind.is_catch() {
         From::Entry(e.block)
     } else {
@@ -234,7 +234,7 @@ impl Hasher for EntryHasher {
 
 /// The SSA construction state of one method.
 #[derive(Debug)]
-pub(crate) struct Ssa {
+pub(crate) struct Ssa<'f> {
     registers: u16,
     cur_block: u32,
     /// The writes of the block being filled.
@@ -272,12 +272,14 @@ pub(crate) struct Ssa {
     copies: Vec<(ValueId, CodeUnit, u16)>,
     /// Steps left before the method counts as too large to lift.
     budget: u64,
+    /// The caller's work budget, which every step is charged to as well.
+    fuel: &'f mut Fuel,
 }
 
-impl Ssa {
+impl<'f> Ssa<'f> {
     /// The state for `cfg` with `registers` registers, allowing `budget` steps of phi
-    /// creation, state walking and operand scanning.
-    pub(crate) fn new(cfg: &Cfg, registers: u16, budget: u64) -> Self {
+    /// creation, state walking and operand scanning, each also charged to `fuel`.
+    pub(crate) fn new(cfg: &Cfg, registers: u16, budget: u64, fuel: &'f mut Fuel) -> Self {
         let n = cfg.blocks.len();
         let mut pending = vec![0u32; n];
         for (b, slot) in pending.iter_mut().enumerate() {
@@ -316,15 +318,50 @@ impl Ssa {
             seen: vec![0; n],
             copies: Vec::new(),
             budget,
+            fuel,
         }
     }
 
+    /// Spends `steps` steps of construction: of the caller's fuel and of the method's
+    /// own bound.
     fn spend(&mut self, steps: u64, at: CodeUnit) -> Result<()> {
+        self.fuel.consume(steps)?;
         self.budget = self.budget.checked_sub(steps).ok_or(Error::Malformed {
             at,
             what: "the method is too large to lift",
         })?;
         Ok(())
+    }
+
+    /// Charges `units` of other work to the caller's fuel.
+    pub(crate) fn charge(&mut self, units: u64) -> Result<()> {
+        Ok(self.fuel.consume(units)?)
+    }
+
+    /// The caller's fuel, for the work that follows construction.
+    pub(crate) fn fuel(&mut self) -> &mut Fuel {
+        self.fuel
+    }
+
+    /// The entry state of `reg` in `block` that construction computed, if any read
+    /// needed it: a phi of the block or what its predecessors pass on. The value may
+    /// since have been replaced ([`IrBuilder::resolve`]) or removed.
+    pub(crate) fn entry_slot(&self, block: u32, reg: u16) -> Option<Slot> {
+        self.entry.get(&entry_key(block, reg)).copied()
+    }
+
+    /// The last write of `block` to `reg`, if it has one.
+    pub(crate) fn end_slot(&self, block: u32, reg: u16) -> Option<Slot> {
+        self.end_def(block, reg)
+    }
+
+    /// The phis left after [`finish`](Self::finish): `(block, reg, wide, value)`, in
+    /// creation order.
+    pub(crate) fn live_phis(&self) -> impl Iterator<Item = (u32, u16, bool, ValueId)> + '_ {
+        self.phis
+            .iter()
+            .filter(|p| p.live)
+            .map(|p| (p.block, p.reg, p.wide, p.value))
     }
 
     fn check(&self, reg: u16, wide: bool, at: CodeUnit) -> Result<()> {
@@ -1066,6 +1103,13 @@ impl Ssa {
         blocks: usize,
         symbols: &Symbols,
     ) -> Result<()> {
+        // The scans below visit every instruction, terminator and phi operand a bounded
+        // number of times.
+        self.charge(
+            (b.inst_count() as u64)
+                .saturating_add(blocks as u64)
+                .saturating_add(self.phi_args.len() as u64),
+        )?;
         self.check_copies(b)?;
         let count = self.phis.len();
         let mut used = vec![false; count];

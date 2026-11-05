@@ -37,5 +37,15 @@ line @000b 123
 line @000d 125
 line @000f 126
 line @0010 136
-local r0 @0001..@0020 "y" I
-local r1 @0000..@0020 "x" I
+local l0 r0 @0001..@0020 "y" I
+local l1 r1 @0000..@0020 "x" I
+bind l0 "y" v1 @0001
+bind l0 "y" v2 @0005
+bind l0 "y" v4 @0008
+bind l0 "y" v5 @0008
+bind l0 "y" v7 @000a
+bind l0 "y" v9 @000d
+bind l0 "y" v10 @000d
+bind l0 "y" v12 @000f
+bind l0 "y" v13 @0010
+bind l1 "x" v0 @0000

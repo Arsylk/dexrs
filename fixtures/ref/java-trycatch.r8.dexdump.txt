@@ -1,0 +1,918 @@
+Processing 'fixtures/dex/java-trycatch.r8.dex'...
+Opened 'fixtures/dex/java-trycatch.r8.dex', DEX version '038'
+DEX file header:
+magic               : 'dex\n038\0'
+checksum            : 071a596b
+signature           : c5aa...530b
+file_size           : 5904
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 97
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 29
+type_ids_off        : 500 (0x0001f4)
+proto_ids_size      : 22
+proto_ids_off       : 616 (0x000268)
+field_ids_size      : 3
+field_ids_off       : 880 (0x000370)
+method_ids_size     : 45
+method_ids_off      : 904 (0x000388)
+class_defs_size     : 2
+class_defs_off      : 1264 (0x0004f0)
+data_size           : 4576
+data_off            : 1328 (0x000530)
+
+Class #0            -
+  Class descriptor  : 'Lfx/java/trycatch/TryCatch$Res;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/AutoCloseable;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/trycatch/TryCatch$Res;)
+      name          : 'failOnClose'
+      type          : 'Z'
+      access        : 0x0010 (FINAL)
+    #1              : (in Lfx/java/trycatch/TryCatch$Res;)
+      name          : 'value'
+      type          : 'I'
+      access        : 0x0010 (FINAL)
+  Direct methods    -
+    #0              : (in Lfx/java/trycatch/TryCatch$Res;)
+      name          : '<init>'
+      type          : '(IZ)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 1
+      insns size    : 8 16-bit code units
+000548:                                        |[000548] fx.java.trycatch.TryCatch$Res.<init>:(IZ)V
+000558: 7010 2100 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0021
+00055e: 5901 0100                              |0003: iput v1, v0, Lfx/java/trycatch/TryCatch$Res;.value:I // field@0001
+000562: 5c02 0000                              |0005: iput-boolean v2, v0, Lfx/java/trycatch/TryCatch$Res;.failOnClose:Z // field@0000
+000566: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=15
+        0x0003 line=16
+        0x0005 line=17
+      locals        :
+        0x0000 - 0x0008 reg=0 this Lfx/java/trycatch/TryCatch$Res;
+        0x0000 - 0x0008 reg=1 (null) I
+        0x0000 - 0x0008 reg=2 (null) Z
+
+  Virtual methods   -
+    #0              : (in Lfx/java/trycatch/TryCatch$Res;)
+      name          : 'close'
+      type          : '()V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 13 16-bit code units
+000568:                                        |[000568] fx.java.trycatch.TryCatch$Res.close:()V
+000578: 5511 0000                              |0000: iget-boolean v1, v1, Lfx/java/trycatch/TryCatch$Res;.failOnClose:Z // field@0000
+00057c: 3901 0300                              |0002: if-nez v1, 0005 // +0003
+000580: 0e00                                   |0004: return-void
+000582: 2201 0800                              |0005: new-instance v1, Ljava/io/IOException; // type@0008
+000586: 1a00 3300                              |0007: const-string v0, "close" // string@0033
+00058a: 7020 1b00 0100                         |0009: invoke-direct {v1, v0}, Ljava/io/IOException;.<init>:(Ljava/lang/String;)V // method@001b
+000590: 2701                                   |000c: throw v1
+      catches       : (none)
+      positions     :
+        0x0000 line=26
+        0x0005 line=27
+      locals        :
+        0x0000 - 0x000d reg=1 this Lfx/java/trycatch/TryCatch$Res;
+
+    #1              : (in Lfx/java/trycatch/TryCatch$Res;)
+      name          : 'value'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+000530:                                        |[000530] fx.java.trycatch.TryCatch$Res.value:()I
+000540: 5200 0100                              |0000: iget v0, v0, Lfx/java/trycatch/TryCatch$Res;.value:I // field@0001
+000544: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=21
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/java/trycatch/TryCatch$Res;
+
+  source_file_idx   : 33 (SourceFile)
+
+Class #1            -
+  Class descriptor  : 'Lfx/java/trycatch/TryCatch;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/java/trycatch/TryCatch;)
+      name          : 'counter'
+      type          : 'I'
+      access        : 0x0008 (STATIC)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/trycatch/TryCatch;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000bf4:                                        |[000bf4] fx.java.trycatch.TryCatch.<init>:()V
+000c04: 7010 2100 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0021
+000c0a: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=6
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/trycatch/TryCatch;
+
+    #1              : (in Lfx/java/trycatch/TryCatch;)
+      name          : 'alwaysThrows'
+      type          : '(Ljava/lang/String;)V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 6 16-bit code units
+000c0c:                                        |[000c0c] fx.java.trycatch.TryCatch.alwaysThrows:(Ljava/lang/String;)V
+000c1c: 2200 0e00                              |0000: new-instance v0, Ljava/lang/IllegalStateException; // type@000e
+000c20: 7020 1e00 1000                         |0002: invoke-direct {v0, v1}, Ljava/lang/IllegalStateException;.<init>:(Ljava/lang/String;)V // method@001e
+000c26: 2700                                   |0005: throw v0
+      catches       : (none)
+      positions     :
+        0x0000 line=241
+      locals        :
+        0x0000 - 0x0006 reg=1 (null) Ljava/lang/String;
+
+    #2              : (in Lfx/java/trycatch/TryCatch;)
+      name          : 'catchAll'
+      type          : '(Ljava/lang/Runnable;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 7 16-bit code units
+000594:                                        |[000594] fx.java.trycatch.TryCatch.catchAll:(Ljava/lang/Runnable;)I
+0005a4: 7210 2200 0000                         |0000: invoke-interface {v0}, Ljava/lang/Runnable;.run:()V // method@0022
+0005aa: 1200                                   |0003: const/4 v0, #int 0 // #0
+0005ac: 0f00                                   |0004: return v0
+0005ae: 1210                                   |0005: const/4 v0, #int 1 // #1
+0005b0: 0f00                                   |0006: return v0
+      catches       : 1
+        0x0000 - 0x0003
+          <any> -> 0x0005
+      positions     :
+        0x0000 line=138
+      locals        :
+        0x0000 - 0x0007 reg=0 (null) Ljava/lang/Runnable;
+
+    #3              : (in Lfx/java/trycatch/TryCatch;)
+      name          : 'checked'
+      type          : '(Lfx/java/trycatch/TryCatch$Res;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 8 16-bit code units
+0005c0:                                        |[0005c0] fx.java.trycatch.TryCatch.checked:(Lfx/java/trycatch/TryCatch$Res;)I
+0005d0: 6e10 0100 0000                         |0000: invoke-virtual {v0}, Lfx/java/trycatch/TryCatch$Res;.close:()V // method@0001
+0005d6: 6e10 0200 0000                         |0003: invoke-virtual {v0}, Lfx/java/trycatch/TryCatch$Res;.value:()I // method@0002
+0005dc: 0a00                                   |0006: move-result v0
+0005de: 0f00                                   |0007: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=235
+        0x0003 line=236
+      locals        :
+        0x0000 - 0x0008 reg=0 (null) Lfx/java/trycatch/TryCatch$Res;
+
+    #4              : (in Lfx/java/trycatch/TryCatch;)
+      name          : 'deep'
+      type          : '(Ljava/lang/Object;Ljava/lang/String;[I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 1
+      insns size    : 22 16-bit code units
+0005e0:                                        |[0005e0] fx.java.trycatch.TryCatch.deep:(Ljava/lang/Object;Ljava/lang/String;[I)I
+0005f0: 1f00 1500                              |0000: check-cast v0, Ljava/lang/String; // type@0015
+0005f4: 6e10 2500 0000                         |0002: invoke-virtual {v0}, Ljava/lang/String;.length:()I // method@0025
+0005fa: 0a00                                   |0005: move-result v0
+0005fc: 4400 0200                              |0006: aget v0, v2, v0
+000600: 7110 2000 0100                         |0008: invoke-static {v1}, Ljava/lang/Integer;.parseInt:(Ljava/lang/String;)I // method@0020
+000606: 0a01                                   |000b: move-result v1
+000608: b310                                   |000c: div-int/2addr v0, v1
+00060a: 0f00                                   |000d: return v0
+00060c: 1240                                   |000e: const/4 v0, #int 4 // #4
+00060e: 0f00                                   |000f: return v0
+000610: 1230                                   |0010: const/4 v0, #int 3 // #3
+000612: 0f00                                   |0011: return v0
+000614: 1220                                   |0012: const/4 v0, #int 2 // #2
+000616: 0f00                                   |0013: return v0
+000618: 1210                                   |0014: const/4 v0, #int 1 // #1
+00061a: 0f00                                   |0015: return v0
+      catches       : 1
+        0x0000 - 0x000d
+          Ljava/lang/ArrayIndexOutOfBoundsException; -> 0x0014
+          Ljava/lang/ClassCastException; -> 0x0012
+          Ljava/lang/NumberFormatException; -> 0x0010
+          Ljava/lang/ArithmeticException; -> 0x000e
+      positions     :
+        0x0000 line=281
+      locals        :
+        0x0000 - 0x0016 reg=0 (null) Ljava/lang/Object;
+        0x0000 - 0x0016 reg=1 (null) Ljava/lang/String;
+        0x0000 - 0x0016 reg=2 (null) [I
+
+    #5              : (in Lfx/java/trycatch/TryCatch;)
+      name          : 'finallyAfterReturnValue'
+      type          : '([I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 0
+      insns size    : 10 16-bit code units
+000630:                                        |[000630] fx.java.trycatch.TryCatch.finallyAfterReturnValue:([I)I
+000640: 1200                                   |0000: const/4 v0, #int 0 // #0
+000642: 4401 0200                              |0001: aget v1, v2, v0
+000646: 4b00 0200                              |0003: aput v0, v2, v0
+00064a: 0f01                                   |0005: return v1
+00064c: 0d01                                   |0006: move-exception v1
+00064e: 4b00 0200                              |0007: aput v0, v2, v0
+000652: 2701                                   |0009: throw v1
+      catches       : 1
+        0x0001 - 0x0003
+          <any> -> 0x0006
+      positions     :
+        0x0001 line=258
+        0x0003 line=260
+        0x0009 line=261
+      locals        :
+        0x0000 - 0x000a reg=2 (null) [I
+
+    #6              : (in Lfx/java/trycatch/TryCatch;)
+      name          : 'finallyNoException'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 5 16-bit code units
+000660:                                        |[000660] fx.java.trycatch.TryCatch.finallyNoException:(I)I
+000670: e000 0001                              |0000: shl-int/lit8 v0, v0, #int 1 // #01
+000674: d800 0001                              |0002: add-int/lit8 v0, v0, #int 1 // #01
+000678: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #7              : (in Lfx/java/trycatch/TryCatch;)
+      name          : 'finallyWithException'
+      type          : '(Ljava/lang/String;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 27 16-bit code units
+00067c:                                        |[00067c] fx.java.trycatch.TryCatch.finallyWithException:(Ljava/lang/String;)I
+00068c: 7110 2000 0100                         |0000: invoke-static {v1}, Ljava/lang/Integer;.parseInt:(Ljava/lang/String;)I // method@0020
+000692: 0a01                                   |0003: move-result v1
+000694: 6000 0200                              |0004: sget v0, Lfx/java/trycatch/TryCatch;.counter:I // field@0002
+000698: d800 0001                              |0006: add-int/lit8 v0, v0, #int 1 // #01
+00069c: 6700 0200                              |0008: sput v0, Lfx/java/trycatch/TryCatch;.counter:I // field@0002
+0006a0: 0f01                                   |000a: return v1
+0006a2: 0d01                                   |000b: move-exception v1
+0006a4: 6000 0200                              |000c: sget v0, Lfx/java/trycatch/TryCatch;.counter:I // field@0002
+0006a8: d800 0001                              |000e: add-int/lit8 v0, v0, #int 1 // #01
+0006ac: 6700 0200                              |0010: sput v0, Lfx/java/trycatch/TryCatch;.counter:I // field@0002
+0006b0: 2701                                   |0012: throw v1
+0006b2: 6001 0200                              |0013: sget v1, Lfx/java/trycatch/TryCatch;.counter:I // field@0002
+0006b6: d801 0101                              |0015: add-int/lit8 v1, v1, #int 1 // #01
+0006ba: 6701 0200                              |0017: sput v1, Lfx/java/trycatch/TryCatch;.counter:I // field@0002
+0006be: 12f1                                   |0019: const/4 v1, #int -1 // #ff
+0006c0: 0f01                                   |001a: return v1
+      catches       : 1
+        0x0000 - 0x0004
+          Ljava/lang/NumberFormatException; -> 0x0013
+          <any> -> 0x000b
+      positions     :
+        0x0000 line=71
+        0x0004 line=75
+        0x0012 line=76
+        0x0013 line=75
+      locals        :
+        0x0000 - 0x001b reg=1 (null) Ljava/lang/String;
+
+    #8              : (in Lfx/java/trycatch/TryCatch;)
+      name          : 'handlerThrows'
+      type          : '(Ljava/lang/String;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 14 16-bit code units
+0006d4:                                        |[0006d4] fx.java.trycatch.TryCatch.handlerThrows:(Ljava/lang/String;)I
+0006e4: 7110 2000 0100                         |0000: invoke-static {v1}, Ljava/lang/Integer;.parseInt:(Ljava/lang/String;)I // method@0020
+0006ea: 0a01                                   |0003: move-result v1
+0006ec: 0f01                                   |0004: return v1
+0006ee: 0d01                                   |0005: move-exception v1
+0006f0: 2200 1800                              |0006: new-instance v0, Ljava/lang/UnsupportedOperationException; // type@0018
+0006f4: 7020 2c00 1000                         |0008: invoke-direct {v0, v1}, Ljava/lang/UnsupportedOperationException;.<init>:(Ljava/lang/Throwable;)V // method@002c
+0006fa: 2700                                   |000b: throw v0
+0006fc: 12f1                                   |000c: const/4 v1, #int -1 // #ff
+0006fe: 0f01                                   |000d: return v1
+      catches       : 2
+        0x0000 - 0x0004
+          Ljava/lang/NumberFormatException; -> 0x0005
+          Ljava/lang/UnsupportedOperationException; -> 0x000c
+        0x0006 - 0x000c
+          Ljava/lang/UnsupportedOperationException; -> 0x000c
+      positions     :
+        0x0000 line=206
+        0x0006 line=208
+      locals        :
+        0x0000 - 0x000e reg=1 (null) Ljava/lang/String;
+
+    #9              : (in Lfx/java/trycatch/TryCatch;)
+      name          : 'lockedTry'
+      type          : '(Ljava/lang/Object;Ljava/lang/String;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 14 16-bit code units
+00071c:                                        |[00071c] fx.java.trycatch.TryCatch.lockedTry:(Ljava/lang/Object;Ljava/lang/String;)I
+00072c: 1d00                                   |0000: monitor-enter v0
+00072e: 7110 2000 0100                         |0001: invoke-static {v1}, Ljava/lang/Integer;.parseInt:(Ljava/lang/String;)I // method@0020
+000734: 0a01                                   |0004: move-result v1
+000736: 1e00                                   |0005: monitor-exit v0
+000738: 0f01                                   |0006: return v1
+00073a: 1e00                                   |0007: monitor-exit v0
+00073c: 1200                                   |0008: const/4 v0, #int 0 // #0
+00073e: 0f00                                   |0009: return v0
+000740: 1e00                                   |000a: monitor-exit v0
+000742: 2701                                   |000b: throw v1
+000744: 0d01                                   |000c: move-exception v1
+000746: 28fd                                   |000d: goto 000a // -0003
+      catches       : 2
+        0x0001 - 0x0005
+          Ljava/lang/NumberFormatException; -> 0x0007
+          <any> -> 0x000c
+        0x0005 - 0x000b
+          <any> -> 0x000c
+      positions     :
+        0x0000 line=266
+        0x0001 line=268
+        0x0007 line=270
+        0x000a line=272
+      locals        :
+        0x0000 - 0x000e reg=0 (null) Ljava/lang/Object;
+        0x0000 - 0x000e reg=1 (null) Ljava/lang/String;
+
+    #10              : (in Lfx/java/trycatch/TryCatch;)
+      name          : 'message'
+      type          : '(Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 16 16-bit code units
+000bb8:                                        |[000bb8] fx.java.trycatch.TryCatch.message:(Ljava/lang/String;)Ljava/lang/String;
+000bc8: 7110 2000 0000                         |0000: invoke-static {v0}, Ljava/lang/Integer;.parseInt:(Ljava/lang/String;)I // method@0020
+000bce: 1a00 4c00                              |0003: const-string v0, "ok" // string@004c
+000bd2: 1100                                   |0005: return-object v0
+000bd4: 0d00                                   |0006: move-exception v0
+000bd6: 6e10 2b00 0000                         |0007: invoke-virtual {v0}, Ljava/lang/Throwable;.getMessage:()Ljava/lang/String; // method@002b
+000bdc: 0c00                                   |000a: move-result-object v0
+000bde: 3900 0400                              |000b: if-nez v0, 000f // +0004
+000be2: 1a00 4a00                              |000d: const-string v0, "none" // string@004a
+000be6: 1100                                   |000f: return-object v0
+      catches       : 1
+        0x0000 - 0x0005
+          Ljava/lang/NumberFormatException; -> 0x0006
+      positions     :
+        0x0000 line=247
+        0x0003 line=248
+        0x0007 line=250
+        0x000d line=251
+      locals        :
+        0x0000 - 0x0010 reg=0 (null) Ljava/lang/String;
+
+    #11              : (in Lfx/java/trycatch/TryCatch;)
+      name          : 'multiCatch'
+      type          : '(Ljava/lang/String;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 22 16-bit code units
+000760:                                        |[000760] fx.java.trycatch.TryCatch.multiCatch:(Ljava/lang/String;)I
+000770: 6e10 2600 0000                         |0000: invoke-virtual {v0}, Ljava/lang/String;.trim:()Ljava/lang/String; // method@0026
+000776: 0c00                                   |0003: move-result-object v0
+000778: 7110 2000 0000                         |0004: invoke-static {v0}, Ljava/lang/Integer;.parseInt:(Ljava/lang/String;)I // method@0020
+00077e: 0a00                                   |0007: move-result v0
+000780: 0f00                                   |0008: return v0
+000782: 0d00                                   |0009: move-exception v0
+000784: 2802                                   |000a: goto 000c // +0002
+000786: 0d00                                   |000b: move-exception v0
+000788: 6e10 2b00 0000                         |000c: invoke-virtual {v0}, Ljava/lang/Throwable;.getMessage:()Ljava/lang/String; // method@002b
+00078e: 0c00                                   |000f: move-result-object v0
+000790: 3900 0400                              |0010: if-nez v0, 0014 // +0004
+000794: 12f0                                   |0012: const/4 v0, #int -1 // #ff
+000796: 2802                                   |0013: goto 0015 // +0002
+000798: 12e0                                   |0014: const/4 v0, #int -2 // #fe
+00079a: 0f00                                   |0015: return v0
+      catches       : 1
+        0x0000 - 0x0008
+          Ljava/lang/NumberFormatException; -> 0x000b
+          Ljava/lang/NullPointerException; -> 0x0009
+      positions     :
+        0x0000 line=97
+        0x000c line=99
+      locals        :
+        0x0000 - 0x0016 reg=0 (null) Ljava/lang/String;
+
+    #12              : (in Lfx/java/trycatch/TryCatch;)
+      name          : 'nested'
+      type          : '(Ljava/lang/String;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 3
+      insns size    : 24 16-bit code units
+0007ac:                                        |[0007ac] fx.java.trycatch.TryCatch.nested:(Ljava/lang/String;)I
+0007bc: 7110 2000 0200                         |0000: invoke-static {v2}, Ljava/lang/Integer;.parseInt:(Ljava/lang/String;)I // method@0020
+0007c2: 0a02                                   |0003: move-result v2
+0007c4: 0f02                                   |0004: return v2
+0007c6: 0d00                                   |0005: move-exception v0
+0007c8: 6e10 2400 0200                         |0006: invoke-virtual {v2}, Ljava/lang/String;.isEmpty:()Z // method@0024
+0007ce: 0a02                                   |0009: move-result v2
+0007d0: 3902 0400                              |000a: if-nez v2, 000e // +0004
+0007d4: 12f2                                   |000c: const/4 v2, #int -1 // #ff
+0007d6: 0f02                                   |000d: return v2
+0007d8: 2202 0e00                              |000e: new-instance v2, Ljava/lang/IllegalStateException; // type@000e
+0007dc: 1a01 3600                              |0010: const-string v1, "empty" // string@0036
+0007e0: 7030 1f00 1200                         |0012: invoke-direct {v2, v1, v0}, Ljava/lang/IllegalStateException;.<init>:(Ljava/lang/String;Ljava/lang/Throwable;)V // method@001f
+0007e6: 2702                                   |0015: throw v2
+0007e8: 12e2                                   |0016: const/4 v2, #int -2 // #fe
+0007ea: 0f02                                   |0017: return v2
+      catches       : 2
+        0x0000 - 0x0004
+          Ljava/lang/NumberFormatException; -> 0x0005
+          Ljava/lang/IllegalStateException; -> 0x0016
+        0x0006 - 0x0016
+          Ljava/lang/IllegalStateException; -> 0x0016
+      positions     :
+        0x0000 line=45
+        0x0006 line=47
+        0x000e line=48
+      locals        :
+        0x0000 - 0x0018 reg=2 (null) Ljava/lang/String;
+
+    #13              : (in Lfx/java/trycatch/TryCatch;)
+      name          : 'nestedFinally'
+      type          : '(Lfx/java/trycatch/TryCatch$Res;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 47 16-bit code units
+000808:                                        |[000808] fx.java.trycatch.TryCatch.nestedFinally:(Lfx/java/trycatch/TryCatch$Res;)I
+000818: 6e10 0200 0100                         |0000: invoke-virtual {v1}, Lfx/java/trycatch/TryCatch$Res;.value:()I // method@0002
+00081e: 0a00                                   |0003: move-result v0
+000820: 6e10 0100 0100                         |0004: invoke-virtual {v1}, Lfx/java/trycatch/TryCatch$Res;.close:()V // method@0001
+000826: 2807                                   |0007: goto 000e // +0007
+000828: 6001 0200                              |0008: sget v1, Lfx/java/trycatch/TryCatch;.counter:I // field@0002
+00082c: d801 01ff                              |000a: add-int/lit8 v1, v1, #int -1 // #ff
+000830: 6701 0200                              |000c: sput v1, Lfx/java/trycatch/TryCatch;.counter:I // field@0002
+000834: 6001 0200                              |000e: sget v1, Lfx/java/trycatch/TryCatch;.counter:I // field@0002
+000838: d801 0101                              |0010: add-int/lit8 v1, v1, #int 1 // #01
+00083c: 6701 0200                              |0012: sput v1, Lfx/java/trycatch/TryCatch;.counter:I // field@0002
+000840: 0f00                                   |0014: return v0
+000842: 0d00                                   |0015: move-exception v0
+000844: 6e10 0100 0100                         |0016: invoke-virtual {v1}, Lfx/java/trycatch/TryCatch$Res;.close:()V // method@0001
+00084a: 2807                                   |0019: goto 0020 // +0007
+00084c: 6001 0200                              |001a: sget v1, Lfx/java/trycatch/TryCatch;.counter:I // field@0002
+000850: d801 01ff                              |001c: add-int/lit8 v1, v1, #int -1 // #ff
+000854: 6701 0200                              |001e: sput v1, Lfx/java/trycatch/TryCatch;.counter:I // field@0002
+000858: 6001 0200                              |0020: sget v1, Lfx/java/trycatch/TryCatch;.counter:I // field@0002
+00085c: d801 0101                              |0022: add-int/lit8 v1, v1, #int 1 // #01
+000860: 6701 0200                              |0024: sput v1, Lfx/java/trycatch/TryCatch;.counter:I // field@0002
+000864: 2700                                   |0026: throw v0
+000866: 0d01                                   |0027: move-exception v1
+000868: 6000 0200                              |0028: sget v0, Lfx/java/trycatch/TryCatch;.counter:I // field@0002
+00086c: d800 0001                              |002a: add-int/lit8 v0, v0, #int 1 // #01
+000870: 6700 0200                              |002c: sput v0, Lfx/java/trycatch/TryCatch;.counter:I // field@0002
+000874: 2701                                   |002e: throw v1
+      catches       : 5
+        0x0000 - 0x0004
+          <any> -> 0x0015
+        0x0004 - 0x0007
+          Ljava/io/IOException; -> 0x0008
+          <any> -> 0x0027
+        0x0008 - 0x000e
+          <any> -> 0x0027
+        0x0016 - 0x0019
+          Ljava/io/IOException; -> 0x001a
+          <any> -> 0x0027
+        0x001a - 0x0020
+          <any> -> 0x0027
+      positions     :
+        0x0000 line=82
+        0x0004 line=85
+        0x0008 line=87
+        0x000e line=89
+        0x0016 line=85
+        0x001a line=87
+        0x0020 line=89
+        0x0026 line=91
+        0x0028 line=89
+        0x002e line=90
+      locals        :
+        0x0000 - 0x002f reg=1 (null) Lfx/java/trycatch/TryCatch$Res;
+
+    #14              : (in Lfx/java/trycatch/TryCatch;)
+      name          : 'oneResource'
+      type          : '(Lfx/java/trycatch/TryCatch$Res;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 20 16-bit code units
+0008b0:                                        |[0008b0] fx.java.trycatch.TryCatch.oneResource:(Lfx/java/trycatch/TryCatch$Res;)I
+0008c0: 6e10 0200 0100                         |0000: invoke-virtual {v1}, Lfx/java/trycatch/TryCatch$Res;.value:()I // method@0002
+0008c6: 0a00                                   |0003: move-result v0
+0008c8: 6e10 0100 0100                         |0004: invoke-virtual {v1}, Lfx/java/trycatch/TryCatch$Res;.close:()V // method@0001
+0008ce: 0f00                                   |0007: return v0
+0008d0: 0d00                                   |0008: move-exception v0
+0008d2: 3801 0a00                              |0009: if-eqz v1, 0013 // +000a
+0008d6: 6e10 0100 0100                         |000b: invoke-virtual {v1}, Lfx/java/trycatch/TryCatch$Res;.close:()V // method@0001
+0008dc: 2805                                   |000e: goto 0013 // +0005
+0008de: 0d01                                   |000f: move-exception v1
+0008e0: 6e20 2a00 1000                         |0010: invoke-virtual {v0, v1}, Ljava/lang/Throwable;.addSuppressed:(Ljava/lang/Throwable;)V // method@002a
+0008e6: 2700                                   |0013: throw v0
+      catches       : 2
+        0x0000 - 0x0004
+          <any> -> 0x0008
+        0x000b - 0x000e
+          <any> -> 0x000f
+      positions     :
+        0x0000 line=218
+        0x0004 line=219
+        0x000b line=217
+      locals        :
+        0x0000 - 0x0014 reg=1 (null) Lfx/java/trycatch/TryCatch$Res;
+
+    #15              : (in Lfx/java/trycatch/TryCatch;)
+      name          : 'ordered'
+      type          : '(Ljava/lang/Object;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 25 16-bit code units
+000900:                                        |[000900] fx.java.trycatch.TryCatch.ordered:(Ljava/lang/Object;)I
+000910: 0720                                   |0000: move-object v0, v2
+000912: 1f00 1500                              |0001: check-cast v0, Ljava/lang/String; // type@0015
+000916: 6e10 2500 0000                         |0003: invoke-virtual {v0}, Ljava/lang/String;.length:()I // method@0025
+00091c: 0a00                                   |0006: move-result v0
+00091e: 1f02 1500                              |0007: check-cast v2, Ljava/lang/String; // type@0015
+000922: 1301 7800                              |0009: const/16 v1, #int 120 // #78
+000926: 6e20 2300 1200                         |000b: invoke-virtual {v2, v1}, Ljava/lang/String;.indexOf:(I)I // method@0023
+00092c: 0a02                                   |000e: move-result v2
+00092e: b320                                   |000f: div-int/2addr v0, v2
+000930: 0f00                                   |0010: return v0
+000932: 1242                                   |0011: const/4 v2, #int 4 // #4
+000934: 0f02                                   |0012: return v2
+000936: 1232                                   |0013: const/4 v2, #int 3 // #3
+000938: 0f02                                   |0014: return v2
+00093a: 1222                                   |0015: const/4 v2, #int 2 // #2
+00093c: 0f02                                   |0016: return v2
+00093e: 1212                                   |0017: const/4 v2, #int 1 // #1
+000940: 0f02                                   |0018: return v2
+      catches       : 1
+        0x0000 - 0x0010
+          Ljava/lang/ArithmeticException; -> 0x0017
+          Ljava/lang/ClassCastException; -> 0x0015
+          Ljava/lang/NullPointerException; -> 0x0013
+          Ljava/lang/RuntimeException; -> 0x0011
+      positions     :
+        0x0000 line=123
+      locals        :
+        0x0000 - 0x0019 reg=2 (null) Ljava/lang/Object;
+
+    #16              : (in Lfx/java/trycatch/TryCatch;)
+      name          : 'rethrow'
+      type          : '(Ljava/lang/Runnable;)V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 12 16-bit code units
+000c28:                                        |[000c28] fx.java.trycatch.TryCatch.rethrow:(Ljava/lang/Runnable;)V
+000c38: 7210 2200 0100                         |0000: invoke-interface {v1}, Ljava/lang/Runnable;.run:()V // method@0022
+000c3e: 0e00                                   |0003: return-void
+000c40: 0d01                                   |0004: move-exception v1
+000c42: 6000 0200                              |0005: sget v0, Lfx/java/trycatch/TryCatch;.counter:I // field@0002
+000c46: d800 0001                              |0007: add-int/lit8 v0, v0, #int 1 // #01
+000c4a: 6700 0200                              |0009: sput v0, Lfx/java/trycatch/TryCatch;.counter:I // field@0002
+000c4e: 2701                                   |000b: throw v1
+      catches       : 1
+        0x0000 - 0x0003
+          Ljava/lang/RuntimeException; -> 0x0004
+      positions     :
+        0x0000 line=175
+        0x0005 line=177
+        0x000b line=178
+      locals        :
+        0x0000 - 0x000c reg=1 (null) Ljava/lang/Runnable;
+
+    #17              : (in Lfx/java/trycatch/TryCatch;)
+      name          : 'sharedHandlers'
+      type          : '(Ljava/lang/String;Ljava/lang/String;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 1
+      insns size    : 13 16-bit code units
+000958:                                        |[000958] fx.java.trycatch.TryCatch.sharedHandlers:(Ljava/lang/String;Ljava/lang/String;)I
+000968: 1200                                   |0000: const/4 v0, #int 0 // #0
+00096a: 7110 2000 0100                         |0001: invoke-static {v1}, Ljava/lang/Integer;.parseInt:(Ljava/lang/String;)I // method@0020
+000970: 0a01                                   |0004: move-result v1
+000972: 2802                                   |0005: goto 0007 // +0002
+000974: 0101                                   |0006: move v1, v0
+000976: 7110 2000 0200                         |0007: invoke-static {v2}, Ljava/lang/Integer;.parseInt:(Ljava/lang/String;)I // method@0020
+00097c: 0a00                                   |000a: move-result v0
+00097e: b001                                   |000b: add-int/2addr v1, v0
+000980: 0f01                                   |000c: return v1
+      catches       : 2
+        0x0001 - 0x0005
+          Ljava/lang/NumberFormatException; -> 0x0006
+        0x0007 - 0x000b
+          Ljava/lang/NumberFormatException; -> 0x000b
+      positions     :
+        0x0001 line=107
+        0x0007 line=113
+      locals        :
+        0x0000 - 0x000d reg=1 (null) Ljava/lang/String;
+        0x0000 - 0x000d reg=2 (null) Ljava/lang/String;
+
+    #18              : (in Lfx/java/trycatch/TryCatch;)
+      name          : 'simple'
+      type          : '(Ljava/lang/String;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 7 16-bit code units
+00099c:                                        |[00099c] fx.java.trycatch.TryCatch.simple:(Ljava/lang/String;)I
+0009ac: 7110 2000 0000                         |0000: invoke-static {v0}, Ljava/lang/Integer;.parseInt:(Ljava/lang/String;)I // method@0020
+0009b2: 0a00                                   |0003: move-result v0
+0009b4: 0f00                                   |0004: return v0
+0009b6: 12f0                                   |0005: const/4 v0, #int -1 // #ff
+0009b8: 0f00                                   |0006: return v0
+      catches       : 1
+        0x0000 - 0x0004
+          Ljava/lang/NumberFormatException; -> 0x0005
+      positions     :
+        0x0000 line=35
+      locals        :
+        0x0000 - 0x0007 reg=0 (null) Ljava/lang/String;
+
+    #19              : (in Lfx/java/trycatch/TryCatch;)
+      name          : 'throwInFinally'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 24 16-bit code units
+0009c8:                                        |[0009c8] fx.java.trycatch.TryCatch.throwInFinally:(I)I
+0009d8: 1a00 4700                              |0000: const-string v0, "negative" // string@0047
+0009dc: 1301 0a00                              |0002: const/16 v1, #int 10 // #a
+0009e0: b321                                   |0004: div-int/2addr v1, v2
+0009e2: 3a02 0300                              |0005: if-ltz v2, 0008 // +0003
+0009e6: 0f01                                   |0007: return v1
+0009e8: 2202 0d00                              |0008: new-instance v2, Ljava/lang/IllegalArgumentException; // type@000d
+0009ec: 7020 1c00 0200                         |000a: invoke-direct {v2, v0}, Ljava/lang/IllegalArgumentException;.<init>:(Ljava/lang/String;)V // method@001c
+0009f2: 2702                                   |000d: throw v2
+0009f4: 0d01                                   |000e: move-exception v1
+0009f6: 3b02 0800                              |000f: if-gez v2, 0017 // +0008
+0009fa: 2202 0d00                              |0011: new-instance v2, Ljava/lang/IllegalArgumentException; // type@000d
+0009fe: 7020 1c00 0200                         |0013: invoke-direct {v2, v0}, Ljava/lang/IllegalArgumentException;.<init>:(Ljava/lang/String;)V // method@001c
+000a04: 2702                                   |0016: throw v2
+000a06: 2701                                   |0017: throw v1
+      catches       : 1
+        0x0004 - 0x0005
+          <any> -> 0x000e
+      positions     :
+        0x0000 line=194
+        0x0008 line=197
+        0x0017 line=199
+      locals        :
+        0x0000 - 0x0018 reg=2 (null) I
+
+    #20              : (in Lfx/java/trycatch/TryCatch;)
+      name          : 'tryAroundLoop'
+      type          : '([I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 5
+      ins           : 1
+      outs          : 0
+      insns size    : 17 16-bit code units
+000a14:                                        |[000a14] fx.java.trycatch.TryCatch.tryAroundLoop:([I)I
+000a24: 1200                                   |0000: const/4 v0, #int 0 // #0
+000a26: 0101                                   |0001: move v1, v0
+000a28: 2142                                   |0002: array-length v2, v4
+000a2a: 3520 0b00                              |0003: if-ge v0, v2, 000e // +000b
+000a2e: 4402 0400                              |0005: aget v2, v4, v0
+000a32: 1303 6400                              |0007: const/16 v3, #int 100 // #64
+000a36: b323                                   |0009: div-int/2addr v3, v2
+000a38: b031                                   |000a: add-int/2addr v1, v3
+000a3a: d800 0001                              |000b: add-int/lit8 v0, v0, #int 1 // #01
+000a3e: 28f5                                   |000d: goto 0002 // -000b
+000a40: 0f01                                   |000e: return v1
+000a42: 7b14                                   |000f: neg-int v4, v1
+000a44: 0f04                                   |0010: return v4
+      catches       : 1
+        0x0002 - 0x000a
+          Ljava/lang/ArithmeticException; -> 0x000f
+      positions     :
+        0x0002 line=149
+        0x0005 line=150
+      locals        :
+        0x0000 - 0x0011 reg=4 (null) [I
+
+    #21              : (in Lfx/java/trycatch/TryCatch;)
+      name          : 'tryInsideLoop'
+      type          : '([Ljava/lang/String;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 5
+      ins           : 1
+      outs          : 1
+      insns size    : 18 16-bit code units
+000a54:                                        |[000a54] fx.java.trycatch.TryCatch.tryInsideLoop:([Ljava/lang/String;)I
+000a64: 2140                                   |0000: array-length v0, v4
+000a66: 1201                                   |0001: const/4 v1, #int 0 // #0
+000a68: 0112                                   |0002: move v2, v1
+000a6a: 3501 0e00                              |0003: if-ge v1, v0, 0011 // +000e
+000a6e: 4603 0401                              |0005: aget-object v3, v4, v1
+000a72: 7110 2000 0300                         |0007: invoke-static {v3}, Ljava/lang/Integer;.parseInt:(Ljava/lang/String;)I // method@0020
+000a78: 0a03                                   |000a: move-result v3
+000a7a: b032                                   |000b: add-int/2addr v2, v3
+000a7c: d802 0201                              |000c: add-int/lit8 v2, v2, #int 1 // #01
+000a80: d801 0101                              |000e: add-int/lit8 v1, v1, #int 1 // #01
+000a84: 28f3                                   |0010: goto 0003 // -000d
+000a86: 0f02                                   |0011: return v2
+      catches       : 1
+        0x0007 - 0x000b
+          Ljava/lang/NumberFormatException; -> 0x000e
+      positions     :
+        0x0000 line=161
+        0x0007 line=163
+      locals        :
+        0x0000 - 0x0012 reg=4 (null) [Ljava/lang/String;
+
+    #22              : (in Lfx/java/trycatch/TryCatch;)
+      name          : 'twoResources'
+      type          : '(Lfx/java/trycatch/TryCatch$Res;Lfx/java/trycatch/TryCatch$Res;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 2
+      outs          : 2
+      insns size    : 62 16-bit code units
+000a94:                                        |[000a94] fx.java.trycatch.TryCatch.twoResources:(Lfx/java/trycatch/TryCatch$Res;Lfx/java/trycatch/TryCatch$Res;)I
+000aa4: 6e10 0200 0200                         |0000: invoke-virtual {v2}, Lfx/java/trycatch/TryCatch$Res;.value:()I // method@0002
+000aaa: 0a00                                   |0003: move-result v0
+000aac: 6e10 0200 0300                         |0004: invoke-virtual {v3}, Lfx/java/trycatch/TryCatch$Res;.value:()I // method@0002
+000ab2: 0a01                                   |0007: move-result v1
+000ab4: b010                                   |0008: add-int/2addr v0, v1
+000ab6: 6e10 0100 0300                         |0009: invoke-virtual {v3}, Lfx/java/trycatch/TryCatch$Res;.close:()V // method@0001
+000abc: 6e10 0100 0200                         |000c: invoke-virtual {v2}, Lfx/java/trycatch/TryCatch$Res;.close:()V // method@0001
+000ac2: 6002 0200                              |000f: sget v2, Lfx/java/trycatch/TryCatch;.counter:I // field@0002
+000ac6: d802 0201                              |0011: add-int/lit8 v2, v2, #int 1 // #01
+000aca: 6702 0200                              |0013: sput v2, Lfx/java/trycatch/TryCatch;.counter:I // field@0002
+000ace: 0f00                                   |0015: return v0
+000ad0: 0d00                                   |0016: move-exception v0
+000ad2: 3803 0a00                              |0017: if-eqz v3, 0021 // +000a
+000ad6: 6e10 0100 0300                         |0019: invoke-virtual {v3}, Lfx/java/trycatch/TryCatch$Res;.close:()V // method@0001
+000adc: 2805                                   |001c: goto 0021 // +0005
+000ade: 0d03                                   |001d: move-exception v3
+000ae0: 6e20 2a00 3000                         |001e: invoke-virtual {v0, v3}, Ljava/lang/Throwable;.addSuppressed:(Ljava/lang/Throwable;)V // method@002a
+000ae6: 2700                                   |0021: throw v0
+000ae8: 0d03                                   |0022: move-exception v3
+000aea: 3802 0a00                              |0023: if-eqz v2, 002d // +000a
+000aee: 6e10 0100 0200                         |0025: invoke-virtual {v2}, Lfx/java/trycatch/TryCatch$Res;.close:()V // method@0001
+000af4: 2805                                   |0028: goto 002d // +0005
+000af6: 0d02                                   |0029: move-exception v2
+000af8: 6e20 2a00 2300                         |002a: invoke-virtual {v3, v2}, Ljava/lang/Throwable;.addSuppressed:(Ljava/lang/Throwable;)V // method@002a
+000afe: 2703                                   |002d: throw v3
+000b00: 0d02                                   |002e: move-exception v2
+000b02: 6003 0200                              |002f: sget v3, Lfx/java/trycatch/TryCatch;.counter:I // field@0002
+000b06: d803 0301                              |0031: add-int/lit8 v3, v3, #int 1 // #01
+000b0a: 6703 0200                              |0033: sput v3, Lfx/java/trycatch/TryCatch;.counter:I // field@0002
+000b0e: 2702                                   |0035: throw v2
+000b10: 6002 0200                              |0036: sget v2, Lfx/java/trycatch/TryCatch;.counter:I // field@0002
+000b14: d802 0201                              |0038: add-int/lit8 v2, v2, #int 1 // #01
+000b18: 6702 0200                              |003a: sput v2, Lfx/java/trycatch/TryCatch;.counter:I // field@0002
+000b1c: 12f2                                   |003c: const/4 v2, #int -1 // #ff
+000b1e: 0f02                                   |003d: return v2
+      catches       : 7
+        0x0000 - 0x0008
+          <any> -> 0x0016
+        0x0009 - 0x000c
+          <any> -> 0x0022
+        0x000c - 0x000f
+          Ljava/io/IOException; -> 0x0036
+          <any> -> 0x002e
+        0x0019 - 0x001c
+          <any> -> 0x001d
+        0x001e - 0x0022
+          <any> -> 0x0022
+        0x0025 - 0x0028
+          <any> -> 0x0029
+        0x002a - 0x002e
+          Ljava/io/IOException; -> 0x0036
+          <any> -> 0x002e
+      positions     :
+        0x0000 line=225
+        0x0009 line=226
+        0x000f line=229
+        0x0019 line=224
+        0x002f line=229
+        0x0035 line=230
+        0x0036 line=229
+      locals        :
+        0x0000 - 0x003e reg=2 (null) Lfx/java/trycatch/TryCatch$Res;
+        0x0000 - 0x003e reg=3 (null) Lfx/java/trycatch/TryCatch$Res;
+
+    #23              : (in Lfx/java/trycatch/TryCatch;)
+      name          : 'wrap'
+      type          : '(Ljava/lang/String;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 5
+      ins           : 1
+      outs          : 3
+      insns size    : 26 16-bit code units
+000b68:                                        |[000b68] fx.java.trycatch.TryCatch.wrap:(Ljava/lang/String;)I
+000b78: 7110 2000 0400                         |0000: invoke-static {v4}, Ljava/lang/Integer;.parseInt:(Ljava/lang/String;)I // method@0020
+000b7e: 0a04                                   |0003: move-result v4
+000b80: 0f04                                   |0004: return v4
+000b82: 0d00                                   |0005: move-exception v0
+000b84: 2201 0d00                              |0006: new-instance v1, Ljava/lang/IllegalArgumentException; // type@000d
+000b88: 2202 1600                              |0008: new-instance v2, Ljava/lang/StringBuilder; // type@0016
+000b8c: 1a03 2f00                              |000a: const-string v3, "bad: " // string@002f
+000b90: 7020 2700 3200                         |000c: invoke-direct {v2, v3}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0027
+000b96: 6e20 2800 4200                         |000f: invoke-virtual {v2, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0028
+000b9c: 6e10 2900 0200                         |0012: invoke-virtual {v2}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0029
+000ba2: 0c04                                   |0015: move-result-object v4
+000ba4: 7030 1d00 4100                         |0016: invoke-direct {v1, v4, v0}, Ljava/lang/IllegalArgumentException;.<init>:(Ljava/lang/String;Ljava/lang/Throwable;)V // method@001d
+000baa: 2701                                   |0019: throw v1
+      catches       : 1
+        0x0000 - 0x0004
+          Ljava/lang/NumberFormatException; -> 0x0005
+      positions     :
+        0x0000 line=185
+        0x0006 line=187
+      locals        :
+        0x0000 - 0x001a reg=4 (null) Ljava/lang/String;
+
+  Virtual methods   -
+  source_file_idx   : 33 (SourceFile)
+

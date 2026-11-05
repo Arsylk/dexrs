@@ -1,0 +1,134 @@
+dex java-annotations.r8.dex
+class 0 Lfx/java/annotations/Annotations$1;
+method 0 Lfx/java/annotations/Annotations$1;-><init>()V 2360 1 1 1 4 0
+0 70 3 1 0 49
+3 0e 1
+method 1 Lfx/java/annotations/Annotations$1;->run()V 2384 1 1 0 1 0
+0 0e 1
+class 1 Lfx/java/annotations/Annotations$BuildOnly;
+class 2 Lfx/java/annotations/Annotations$Every;
+class 3 Lfx/java/annotations/Annotations$Fn;
+class 4 Lfx/java/annotations/Annotations$Inner;
+class 5 Lfx/java/annotations/Annotations$Level;
+method 24 Lfx/java/annotations/Annotations$Level;->$values()[Lfx/java/annotations/Annotations$Level; 2440 2 0 2 9 0
+0 62 2 0 2
+2 62 2 1 1
+4 24 3 2 0 1 51
+7 0c 1 0
+8 11 1 0
+method 25 Lfx/java/annotations/Annotations$Level;-><clinit>()V 2512 3 0 3 27 0
+0 22 2 0 19
+2 1a 2 1 36
+4 12 1 2 0
+5 70 3 3 0 1 2 26
+8 69 2 0 2
+10 22 2 0 19
+12 1a 2 1 27
+14 12 1 2 1
+15 70 3 3 0 1 2 26
+18 69 2 0 1
+20 71 3 0 24
+23 0c 1 0
+24 69 2 0 0
+26 0e 1
+method 26 Lfx/java/annotations/Annotations$Level;-><init>(Ljava/lang/String;I)V 2584 3 3 3 4 0
+0 70 3 3 0 1 2 47
+3 0e 1
+method 27 Lfx/java/annotations/Annotations$Level;->valueOf(Ljava/lang/String;)Lfx/java/annotations/Annotations$Level; 2404 2 1 2 9 0
+0 1c 2 0 19
+2 71 3 2 0 1 48
+5 0c 1 1
+6 1f 2 1 19
+8 11 1 1
+method 28 Lfx/java/annotations/Annotations$Level;->values()[Lfx/java/annotations/Annotations$Level; 2476 1 0 1 9 0
+0 62 2 0 0
+2 6e 3 1 0 52
+5 0c 1 0
+6 1f 2 0 51
+8 11 1 0
+class 6 Lfx/java/annotations/Annotations$Marker;
+class 7 Lfx/java/annotations/Annotations$Meta;
+class 8 Lfx/java/annotations/Annotations$Named;
+class 9 Lfx/java/annotations/Annotations$SourceOnly;
+class 10 Lfx/java/annotations/Annotations$Subject$Local;
+class 11 Lfx/java/annotations/Annotations$Subject;
+method 31 Lfx/java/annotations/Annotations$Subject;-><init>()V 2672 1 1 1 4 0
+0 70 3 1 0 49
+3 0e 1
+method 32 Lfx/java/annotations/Annotations$Subject;->deprecated()V 2696 1 1 0 1 0
+0 0e 1
+method 33 Lfx/java/annotations/Annotations$Subject;->generic(Ljava/util/List;)Ljava/lang/Comparable; 2640 2 2 2 8 0
+0 12 1 0 0
+1 72 3 2 1 0 51
+4 0c 1 0
+5 1f 2 0 30
+7 11 1 0
+method 34 Lfx/java/annotations/Annotations$Subject;->local()V 2716 1 1 0 1 0
+0 0e 1
+method 35 Lfx/java/annotations/Annotations$Subject;->method(ILjava/lang/String;J)I 2608 5 5 1 8 0
+0 6e 3 1 2 50
+3 0a 1 0
+4 b0 1 0 1
+5 84 1 1 3
+6 b0 1 0 1
+7 0f 1 0
+method 36 Lfx/java/annotations/Annotations$Subject;->secondParam(II)V 2736 3 3 0 1 0
+0 0e 1
+method 37 Lfx/java/annotations/Annotations$Subject;->suppressed()V 2756 1 1 0 1 0
+0 0e 1
+method 38 Lfx/java/annotations/Annotations$Subject;->throwing()V 2776 1 1 0 1 0
+0 0e 1
+class 12 Lfx/java/annotations/Annotations$Tagged;
+method 39 Lfx/java/annotations/Annotations$Tagged;->$values()[Lfx/java/annotations/Annotations$Tagged; 2832 3 0 3 11 0
+0 62 2 0 7
+2 62 2 1 8
+4 62 2 2 9
+6 24 3 3 0 1 2 52
+9 0c 1 0
+10 11 1 0
+method 40 Lfx/java/annotations/Annotations$Tagged;-><clinit>()V 2908 3 0 3 37 0
+0 22 2 0 26
+2 1a 2 1 14
+4 12 1 2 0
+5 70 3 3 0 1 2 41
+8 69 2 0 7
+10 22 2 0 26
+12 1a 2 1 16
+14 12 1 2 1
+15 70 3 3 0 1 2 41
+18 69 2 0 8
+20 22 2 0 26
+22 1a 2 1 18
+24 12 1 2 2
+25 70 3 3 0 1 2 41
+28 69 2 0 9
+30 71 3 0 39
+33 0c 1 0
+34 69 2 0 6
+36 0e 1
+method 41 Lfx/java/annotations/Annotations$Tagged;-><init>(Ljava/lang/String;I)V 3000 3 3 3 4 0
+0 70 3 3 0 1 2 47
+3 0e 1
+method 42 Lfx/java/annotations/Annotations$Tagged;->valueOf(Ljava/lang/String;)Lfx/java/annotations/Annotations$Tagged; 2796 2 1 2 9 0
+0 1c 2 0 26
+2 71 3 2 0 1 48
+5 0c 1 1
+6 1f 2 1 26
+8 11 1 1
+method 43 Lfx/java/annotations/Annotations$Tagged;->values()[Lfx/java/annotations/Annotations$Tagged; 2872 1 0 1 9 0
+0 62 2 0 6
+2 6e 3 1 0 53
+5 0c 1 0
+6 1f 2 0 52
+8 11 1 0
+class 13 Lfx/java/annotations/Annotations;
+method 44 Lfx/java/annotations/Annotations;-><init>()V 3072 1 1 1 4 0
+0 70 3 1 0 49
+3 0e 1
+method 45 Lfx/java/annotations/Annotations;->anonymous()Ljava/lang/Runnable; 3044 1 0 1 6 0
+0 22 2 0 14
+2 70 3 1 0 0
+5 11 1 0
+method 46 Lfx/java/annotations/Annotations;->localVariable()I 3024 1 0 0 2 0
+0 12 1 0 1
+1 0f 1 0

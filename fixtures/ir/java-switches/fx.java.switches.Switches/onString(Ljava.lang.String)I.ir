@@ -75,4 +75,5 @@ line @0052 94
 line @0053 92
 line @0054 90
 line @0055 88
-local r8 @0000..@007c "s" Ljava/lang/String;
+local l0 r8 @0000..@007c "s" Ljava/lang/String;
+bind l0 "s" v0 @0000

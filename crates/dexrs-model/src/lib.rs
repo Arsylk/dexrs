@@ -22,7 +22,19 @@
 //!   cyclic hierarchies, which ART's verifier accepts across files.
 //! - [`Program::build_xrefs`] sweeps all code once, in parallel, into a
 //!   compressed reverse-reference index ([`Program::xrefs_to_method`] and
-//!   friends) whose queries are two array lookups.
+//!   friends) whose queries are two array lookups. The methods and fields
+//!   that method handles name are filed apart
+//!   ([`Program::handle_refs_to_method`]).
+//! - A framework class set ([`classset`], [`Program::set_framework`]) joins
+//!   the platform's declarations to the hierarchy: every walk above sees
+//!   through its classes, and a member found there resolves to
+//!   [`ExternalKind::Framework`].
+//! - The declarations view ([`Program::class_decl`],
+//!   [`Program::method_decl`], [`Program::field_decl`]) answers alike for DEX
+//!   classes, from their system annotations and static values, and for
+//!   framework classes; [`Program::call_site`] and
+//!   [`Program::method_handle`] decode call sites and method handles into
+//!   program ids.
 //! - An entry need not pass `Dex::verify` first. The model bounds its work
 //!   by the size of each entry, so items that overlap or are shared at a
 //!   scale no compiler writes cost memory and time in proportion to the
@@ -61,7 +73,11 @@
     )
 )]
 
+mod callsite;
+pub mod classset;
+mod decl;
 mod error;
+mod framework;
 mod hierarchy;
 pub mod ids;
 mod program;
@@ -72,13 +88,21 @@ mod table;
 mod testing;
 mod xrefs;
 
+pub use callsite::{CallSiteSym, HandleTarget, MethodHandleSym};
+pub use classset::ClassSet;
+pub use decl::{
+    ClassDecl, Enclosing, FieldDecl, FrameworkMethod, MAX_DECL_TEXT, MethodDecl, ParamDecl,
+    ProgramAnnotation, ProgramValue,
+};
 pub use error::{Error, Result};
 pub use hierarchy::{ChainEnd, Lub, Subtype, SuperclassChain};
-pub use ids::{ClassId, DexId, FieldId, MethodId, ProtoId, StringId, TypeId};
+pub use ids::{
+    CallSiteId, ClassId, DexId, FieldId, MethodHandleId, MethodId, ProtoId, StringId, TypeId,
+};
 pub use program::{
     Anomaly, ClassDef, CodeError, DexInfo, DexMap, FieldDef, MethodDef, Program, Role,
 };
-pub use resolve::{ExternalKind, InvokeKind, Resolution};
+pub use resolve::{ExternalKind, InvokeKind, Overridden, Resolution};
 pub use symbols::{FieldSym, MethodSym, PackageHint, ProtoSym, Symbols};
 pub use xrefs::{Callees, MAX_SITES, Site, XrefStats};
 
@@ -90,7 +114,7 @@ pub use dexrs_format::Prim;
 /// a consumer of the model does not need `dexrs-format` or `dexrs-insn` for
 /// them. They are the same types, not copies.
 pub use dexrs_format::{
-    AccessFlags, CallSiteIdx, ClassDefIdx, Dex, FieldIdx, MethodHandleIdx, MethodIdx, Offset,
-    ProtoIdx, StringIdx, TypeIdx, TypeKind,
+    AccessFlags, CallSiteIdx, ClassDefIdx, Dex, FieldIdx, MethodHandleIdx, MethodHandleKind,
+    MethodIdx, Offset, ProtoIdx, StringIdx, TypeIdx, TypeKind,
 };
 pub use dexrs_insn::{CodeUnit, Opcode, RefKind};

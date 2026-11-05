@@ -1,0 +1,848 @@
+Processing 'fixtures/dex/java-records35.release.dex'...
+Opened 'fixtures/dex/java-records35.release.dex', DEX version '039'
+DEX file header:
+magic               : 'dex\n039\0'
+checksum            : ed3f9113
+signature           : f9b0...6691
+file_size           : 4976
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 86
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 24
+type_ids_off        : 456 (0x0001c8)
+proto_ids_size      : 26
+proto_ids_off       : 552 (0x000228)
+field_ids_size      : 4
+field_ids_off       : 864 (0x000360)
+method_ids_size     : 51
+method_ids_off      : 896 (0x000380)
+class_defs_size     : 5
+class_defs_off      : 1304 (0x000518)
+data_size           : 3512
+data_off            : 1464 (0x0005b8)
+
+Class #0            -
+  Class descriptor  : 'Lfx/java/records35/Records35$Range$0;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/records35/Records35$Range$0;)
+      name          : 'm'
+      type          : '(II)I'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 0
+      insns size    : 4 16-bit code units
+0005b8:                                        |[0005b8] fx.java.records35.Records35$Range$0.m:(II)I
+0005c8: da00 001f                              |0000: mul-int/lit8 v0, v0, #int 31 // #1f
+0005cc: b010                                   |0002: add-int/2addr v0, v1
+0005ce: 0f00                                   |0003: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0004 reg=0 (null) I
+        0x0000 - 0x0004 reg=1 (null) I
+
+    #1              : (in Lfx/java/records35/Records35$Range$0;)
+      name          : 'm'
+      type          : '(JLjava/lang/Object;)I'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 2
+      insns size    : 12 16-bit code units
+0005d0:                                        |[0005d0] fx.java.records35.Records35$Range$0.m:(JLjava/lang/Object;)I
+0005e0: 7120 2400 1000                         |0000: invoke-static {v0, v1}, Ljava/lang/Long;.hashCode:(J)I // method@0024
+0005e6: 0a00                                   |0003: move-result v0
+0005e8: da00 001f                              |0004: mul-int/lit8 v0, v0, #int 31 // #1f
+0005ec: 7110 3100 0200                         |0006: invoke-static {v2}, Ljava/util/Objects;.hashCode:(Ljava/lang/Object;)I // method@0031
+0005f2: 0a01                                   |0009: move-result v1
+0005f4: b010                                   |000a: add-int/2addr v0, v1
+0005f6: 0f00                                   |000b: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x000c reg=0 (null) J
+        0x0000 - 0x000c reg=2 (null) Ljava/lang/Object;
+
+    #2              : (in Lfx/java/records35/Records35$Range$0;)
+      name          : 'm'
+      type          : '([Ljava/lang/Object;Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 5
+      ins           : 3
+      outs          : 2
+      insns size    : 74 16-bit code units
+0005f8:                                        |[0005f8] fx.java.records35.Records35$Range$0.m:([Ljava/lang/Object;Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/String;
+000608: 6e10 2800 0400                         |0000: invoke-virtual {v4}, Ljava/lang/String;.length:()I // method@0028
+00060e: 0a00                                   |0003: move-result v0
+000610: 1201                                   |0004: const/4 v1, #int 0 // #0
+000612: 3900 0500                              |0005: if-nez v0, 000a // +0005
+000616: 2314 1700                              |0007: new-array v4, v1, [Ljava/lang/String; // type@0017
+00061a: 2807                                   |0009: goto 0010 // +0007
+00061c: 1a00 0500                              |000a: const-string v0, ";" // string@0005
+000620: 6e20 2900 0400                         |000c: invoke-virtual {v4, v0}, Ljava/lang/String;.split:(Ljava/lang/String;)[Ljava/lang/String; // method@0029
+000626: 0c04                                   |000f: move-result-object v4
+000628: 2200 1200                              |0010: new-instance v0, Ljava/lang/StringBuilder; // type@0012
+00062c: 7010 2a00 0000                         |0012: invoke-direct {v0}, Ljava/lang/StringBuilder;.<init>:()V // method@002a
+000632: 6e10 2100 0300                         |0015: invoke-virtual {v3}, Ljava/lang/Class;.getSimpleName:()Ljava/lang/String; // method@0021
+000638: 0c03                                   |0018: move-result-object v3
+00063a: 6e20 2e00 3000                         |0019: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@002e
+000640: 1a03 3300                              |001c: const-string v3, "[" // string@0033
+000644: 6e20 2e00 3000                         |001e: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@002e
+00064a: 2143                                   |0021: array-length v3, v4
+00064c: 3531 1e00                              |0022: if-ge v1, v3, 0040 // +001e
+000650: 4603 0401                              |0024: aget-object v3, v4, v1
+000654: 6e20 2e00 3000                         |0026: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@002e
+00065a: 1a03 0700                              |0029: const-string v3, "=" // string@0007
+00065e: 6e20 2e00 3000                         |002b: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@002e
+000664: 4603 0201                              |002e: aget-object v3, v2, v1
+000668: 6e20 2d00 3000                         |0030: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@002d
+00066e: 2143                                   |0033: array-length v3, v4
+000670: d803 03ff                              |0034: add-int/lit8 v3, v3, #int -1 // #ff
+000674: 3231 0700                              |0036: if-eq v1, v3, 003d // +0007
+000678: 1a03 0400                              |0038: const-string v3, ", " // string@0004
+00067c: 6e20 2e00 3000                         |003a: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@002e
+000682: d801 0101                              |003d: add-int/lit8 v1, v1, #int 1 // #01
+000686: 28e2                                   |003f: goto 0021 // -001e
+000688: 1a02 3600                              |0040: const-string v2, "]" // string@0036
+00068c: 6e20 2e00 2000                         |0042: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@002e
+000692: 6e10 2f00 0000                         |0045: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@002f
+000698: 0c02                                   |0048: move-result-object v2
+00069a: 1102                                   |0049: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x004a reg=2 (null) [Ljava/lang/Object;
+        0x0000 - 0x004a reg=3 (null) Ljava/lang/Class;
+        0x0000 - 0x004a reg=4 (null) Ljava/lang/String;
+
+  Virtual methods   -
+  source_file_idx   : 8 (D8$$SyntheticClass)
+
+Class #1            -
+  Class descriptor  : 'Lfx/java/records35/Records35$Range;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Record;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/records35/Records35$Range;)
+      name          : 'end'
+      type          : 'I'
+      access        : 0x0012 (PRIVATE FINAL)
+    #1              : (in Lfx/java/records35/Records35$Range;)
+      name          : 'start'
+      type          : 'I'
+      access        : 0x0012 (PRIVATE FINAL)
+  Direct methods    -
+    #0              : (in Lfx/java/records35/Records35$Range;)
+      name          : '$record$equals'
+      type          : '(Ljava/lang/Object;)Z'
+      access        : 0x1002 (PRIVATE SYNTHETIC)
+      code          -
+      registers     : 4
+      ins           : 2
+      outs          : 0
+      insns size    : 22 16-bit code units
+00069c:                                        |[00069c] fx.java.records35.Records35$Range.$record$equals:(Ljava/lang/Object;)Z
+0006ac: 2030 0700                              |0000: instance-of v0, v3, Lfx/java/records35/Records35$Range; // type@0007
+0006b0: 3800 1200                              |0002: if-eqz v0, 0014 // +0012
+0006b4: 1f03 0700                              |0004: check-cast v3, Lfx/java/records35/Records35$Range; // type@0007
+0006b8: 5220 0100                              |0006: iget v0, v2, Lfx/java/records35/Records35$Range;.start:I // field@0001
+0006bc: 5231 0100                              |0008: iget v1, v3, Lfx/java/records35/Records35$Range;.start:I // field@0001
+0006c0: 3310 0a00                              |000a: if-ne v0, v1, 0014 // +000a
+0006c4: 5222 0000                              |000c: iget v2, v2, Lfx/java/records35/Records35$Range;.end:I // field@0000
+0006c8: 5233 0000                              |000e: iget v3, v3, Lfx/java/records35/Records35$Range;.end:I // field@0000
+0006cc: 3332 0400                              |0010: if-ne v2, v3, 0014 // +0004
+0006d0: 1212                                   |0012: const/4 v2, #int 1 // #1
+0006d2: 0f02                                   |0013: return v2
+0006d4: 1202                                   |0014: const/4 v2, #int 0 // #0
+0006d6: 0f02                                   |0015: return v2
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/java/records35/Records35$Range;)
+      name          : '$record$getFieldsAsObjects'
+      type          : '()[Ljava/lang/Object;'
+      access        : 0x1002 (PRIVATE SYNTHETIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 17 16-bit code units
+000764:                                        |[000764] fx.java.records35.Records35$Range.$record$getFieldsAsObjects:()[Ljava/lang/Object;
+000774: 5210 0100                              |0000: iget v0, v1, Lfx/java/records35/Records35$Range;.start:I // field@0001
+000778: 7110 2300 0000                         |0002: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@0023
+00077e: 0c00                                   |0005: move-result-object v0
+000780: 5211 0000                              |0006: iget v1, v1, Lfx/java/records35/Records35$Range;.end:I // field@0000
+000784: 7110 2300 0100                         |0008: invoke-static {v1}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@0023
+00078a: 0c01                                   |000b: move-result-object v1
+00078c: 2420 1600 1000                         |000c: filled-new-array {v0, v1}, [Ljava/lang/Object; // type@0016
+000792: 0c01                                   |000f: move-result-object v1
+000794: 1101                                   |0010: return-object v1
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/java/records35/Records35$Range;)
+      name          : '<init>'
+      type          : '(II)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 5
+      ins           : 3
+      outs          : 2
+      insns size    : 38 16-bit code units
+0007c4:                                        |[0007c4] fx.java.records35.Records35$Range.<init>:(II)V
+0007d4: 7010 2700 0200                         |0000: invoke-direct {v2}, Ljava/lang/Record;.<init>:()V // method@0027
+0007da: 3434 0700                              |0003: if-lt v4, v3, 000a // +0007
+0007de: 5923 0100                              |0005: iput v3, v2, Lfx/java/records35/Records35$Range;.start:I // field@0001
+0007e2: 5924 0000                              |0007: iput v4, v2, Lfx/java/records35/Records35$Range;.end:I // field@0000
+0007e6: 0e00                                   |0009: return-void
+0007e8: 2202 0c00                              |000a: new-instance v2, Ljava/lang/IllegalArgumentException; // type@000c
+0007ec: 2200 1200                              |000c: new-instance v0, Ljava/lang/StringBuilder; // type@0012
+0007f0: 1a01 3d00                              |000e: const-string v1, "end < start: " // string@003d
+0007f4: 7020 2b00 1000                         |0010: invoke-direct {v0, v1}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@002b
+0007fa: 6e20 2c00 4000                         |0013: invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@002c
+000800: 1a04 0100                              |0016: const-string v4, " < " // string@0001
+000804: 6e20 2e00 4000                         |0018: invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@002e
+00080a: 6e20 2c00 3000                         |001b: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@002c
+000810: 6e10 2f00 0000                         |001e: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@002f
+000816: 0c03                                   |0021: move-result-object v3
+000818: 7020 2200 3200                         |0022: invoke-direct {v2, v3}, Ljava/lang/IllegalArgumentException;.<init>:(Ljava/lang/String;)V // method@0022
+00081e: 2702                                   |0025: throw v2
+      catches       : (none)
+      positions     :
+        0x0000 line=17
+        0x000a line=19
+      locals        :
+        0x0000 - 0x0026 reg=2 this Lfx/java/records35/Records35$Range;
+        0x0000 - 0x0026 reg=3 (null) I
+        0x0000 - 0x0026 reg=4 (null) I
+
+  Virtual methods   -
+    #0              : (in Lfx/java/records35/Records35$Range;)
+      name          : 'end'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0006f4:                                        |[0006f4] fx.java.records35.Records35$Range.end:()I
+000704: 5200 0000                              |0000: iget v0, v0, Lfx/java/records35/Records35$Range;.end:I // field@0000
+000708: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=16
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/java/records35/Records35$Range;
+
+    #1              : (in Lfx/java/records35/Records35$Range;)
+      name          : 'equals'
+      type          : '(Ljava/lang/Object;)Z'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 5 16-bit code units
+0006d8:                                        |[0006d8] fx.java.records35.Records35$Range.equals:(Ljava/lang/Object;)Z
+0006e8: 7020 0300 1000                         |0000: invoke-direct {v0, v1}, Lfx/java/records35/Records35$Range;.$record$equals:(Ljava/lang/Object;)Z // method@0003
+0006ee: 0a00                                   |0003: move-result v0
+0006f0: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=16
+      locals        :
+        0x0000 - 0x0005 reg=0 this Lfx/java/records35/Records35$Range;
+        0x0000 - 0x0005 reg=1 (null) Ljava/lang/Object;
+
+    #2              : (in Lfx/java/records35/Records35$Range;)
+      name          : 'hashCode'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 9 16-bit code units
+00070c:                                        |[00070c] fx.java.records35.Records35$Range.hashCode:()I
+00071c: 5210 0100                              |0000: iget v0, v1, Lfx/java/records35/Records35$Range;.start:I // field@0001
+000720: 5211 0000                              |0002: iget v1, v1, Lfx/java/records35/Records35$Range;.end:I // field@0000
+000724: 7120 0000 1000                         |0004: invoke-static {v0, v1}, Lfx/java/records35/Records35$Range$0;.m:(II)I // method@0000
+00072a: 0a01                                   |0007: move-result v1
+00072c: 0f01                                   |0008: return v1
+      catches       : (none)
+      positions     :
+        0x0000 line=16
+      locals        :
+        0x0000 - 0x0009 reg=1 this Lfx/java/records35/Records35$Range;
+
+    #3              : (in Lfx/java/records35/Records35$Range;)
+      name          : 'length'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 6 16-bit code units
+000730:                                        |[000730] fx.java.records35.Records35$Range.length:()I
+000740: 5210 0000                              |0000: iget v0, v1, Lfx/java/records35/Records35$Range;.end:I // field@0000
+000744: 5211 0100                              |0002: iget v1, v1, Lfx/java/records35/Records35$Range;.start:I // field@0001
+000748: b110                                   |0004: sub-int/2addr v0, v1
+00074a: 0f00                                   |0005: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=24
+      locals        :
+        0x0000 - 0x0006 reg=1 this Lfx/java/records35/Records35$Range;
+
+    #4              : (in Lfx/java/records35/Records35$Range;)
+      name          : 'start'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+00074c:                                        |[00074c] fx.java.records35.Records35$Range.start:()I
+00075c: 5200 0100                              |0000: iget v0, v0, Lfx/java/records35/Records35$Range;.start:I // field@0001
+000760: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=16
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/java/records35/Records35$Range;
+
+    #5              : (in Lfx/java/records35/Records35$Range;)
+      name          : 'toString'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 3
+      insns size    : 13 16-bit code units
+000798:                                        |[000798] fx.java.records35.Records35$Range.toString:()Ljava/lang/String;
+0007a8: 7010 0400 0200                         |0000: invoke-direct {v2}, Lfx/java/records35/Records35$Range;.$record$getFieldsAsObjects:()[Ljava/lang/Object; // method@0004
+0007ae: 0c02                                   |0003: move-result-object v2
+0007b0: 1c00 0700                              |0004: const-class v0, Lfx/java/records35/Records35$Range; // type@0007
+0007b4: 1a01 4e00                              |0006: const-string v1, "start;end" // string@004e
+0007b8: 7130 0200 0201                         |0008: invoke-static {v2, v0, v1}, Lfx/java/records35/Records35$Range$0;.m:([Ljava/lang/Object;Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/String; // method@0002
+0007be: 0c02                                   |000b: move-result-object v2
+0007c0: 1102                                   |000c: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=16
+      locals        :
+        0x0000 - 0x000d reg=2 this Lfx/java/records35/Records35$Range;
+
+  source_file_idx   : 40 (Records35.java)
+
+Class #2            -
+  Class descriptor  : 'Lfx/java/records35/Records35$Tagged;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Record;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/records35/Records35$Tagged;)
+      name          : 'stamp'
+      type          : 'J'
+      access        : 0x0012 (PRIVATE FINAL)
+    #1              : (in Lfx/java/records35/Records35$Tagged;)
+      name          : 'tag'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0012 (PRIVATE FINAL)
+  Direct methods    -
+    #0              : (in Lfx/java/records35/Records35$Tagged;)
+      name          : '$record$equals'
+      type          : '(Ljava/lang/Object;)Z'
+      access        : 0x1002 (PRIVATE SYNTHETIC)
+      code          -
+      registers     : 6
+      ins           : 2
+      outs          : 2
+      insns size    : 28 16-bit code units
+000820:                                        |[000820] fx.java.records35.Records35$Tagged.$record$equals:(Ljava/lang/Object;)Z
+000830: 2050 0800                              |0000: instance-of v0, v5, Lfx/java/records35/Records35$Tagged; // type@0008
+000834: 3800 1800                              |0002: if-eqz v0, 001a // +0018
+000838: 1f05 0800                              |0004: check-cast v5, Lfx/java/records35/Records35$Tagged; // type@0008
+00083c: 5340 0200                              |0006: iget-wide v0, v4, Lfx/java/records35/Records35$Tagged;.stamp:J // field@0002
+000840: 5352 0200                              |0008: iget-wide v2, v5, Lfx/java/records35/Records35$Tagged;.stamp:J // field@0002
+000844: 3100 0002                              |000a: cmp-long v0, v0, v2
+000848: 3900 0e00                              |000c: if-nez v0, 001a // +000e
+00084c: 5444 0300                              |000e: iget-object v4, v4, Lfx/java/records35/Records35$Tagged;.tag:Ljava/lang/String; // field@0003
+000850: 5455 0300                              |0010: iget-object v5, v5, Lfx/java/records35/Records35$Tagged;.tag:Ljava/lang/String; // field@0003
+000854: 7120 3000 5400                         |0012: invoke-static {v4, v5}, Ljava/util/Objects;.equals:(Ljava/lang/Object;Ljava/lang/Object;)Z // method@0030
+00085a: 0a04                                   |0015: move-result v4
+00085c: 3804 0400                              |0016: if-eqz v4, 001a // +0004
+000860: 1214                                   |0018: const/4 v4, #int 1 // #1
+000862: 0f04                                   |0019: return v4
+000864: 1204                                   |001a: const/4 v4, #int 0 // #0
+000866: 0f04                                   |001b: return v4
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/java/records35/Records35$Tagged;)
+      name          : '$record$getFieldsAsObjects'
+      type          : '()[Ljava/lang/Object;'
+      access        : 0x1002 (PRIVATE SYNTHETIC)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 2
+      insns size    : 13 16-bit code units
+0008dc:                                        |[0008dc] fx.java.records35.Records35$Tagged.$record$getFieldsAsObjects:()[Ljava/lang/Object;
+0008ec: 5430 0300                              |0000: iget-object v0, v3, Lfx/java/records35/Records35$Tagged;.tag:Ljava/lang/String; // field@0003
+0008f0: 5331 0200                              |0002: iget-wide v1, v3, Lfx/java/records35/Records35$Tagged;.stamp:J // field@0002
+0008f4: 7120 2500 2100                         |0004: invoke-static {v1, v2}, Ljava/lang/Long;.valueOf:(J)Ljava/lang/Long; // method@0025
+0008fa: 0c03                                   |0007: move-result-object v3
+0008fc: 2420 1600 3000                         |0008: filled-new-array {v0, v3}, [Ljava/lang/Object; // type@0016
+000902: 0c03                                   |000b: move-result-object v3
+000904: 1103                                   |000c: return-object v3
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/java/records35/Records35$Tagged;)
+      name          : '<init>'
+      type          : '(Ljava/lang/String;J)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 4
+      ins           : 4
+      outs          : 1
+      insns size    : 8 16-bit code units
+000964:                                        |[000964] fx.java.records35.Records35$Tagged.<init>:(Ljava/lang/String;J)V
+000974: 7010 2700 0000                         |0000: invoke-direct {v0}, Ljava/lang/Record;.<init>:()V // method@0027
+00097a: 5b01 0300                              |0003: iput-object v1, v0, Lfx/java/records35/Records35$Tagged;.tag:Ljava/lang/String; // field@0003
+00097e: 5a02 0200                              |0005: iput-wide v2, v0, Lfx/java/records35/Records35$Tagged;.stamp:J // field@0002
+000982: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=29
+      locals        :
+        0x0000 - 0x0008 reg=0 this Lfx/java/records35/Records35$Tagged;
+        0x0000 - 0x0008 reg=1 (null) Ljava/lang/String;
+        0x0000 - 0x0008 reg=2 (null) J
+
+    #3              : (in Lfx/java/records35/Records35$Tagged;)
+      name          : 'of'
+      type          : '(Ljava/lang/String;)Lfx/java/records35/Records35$Tagged;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 5
+      ins           : 1
+      outs          : 4
+      insns size    : 17 16-bit code units
+000884:                                        |[000884] fx.java.records35.Records35$Tagged.of:(Ljava/lang/String;)Lfx/java/records35/Records35$Tagged;
+000894: 2200 0800                              |0000: new-instance v0, Lfx/java/records35/Records35$Tagged; // type@0008
+000898: 7110 3200 0400                         |0002: invoke-static {v4}, Ljava/util/Objects;.requireNonNull:(Ljava/lang/Object;)Ljava/lang/Object; // method@0032
+00089e: 0c01                                   |0005: move-result-object v1
+0008a0: 1f01 1100                              |0006: check-cast v1, Ljava/lang/String; // type@0011
+0008a4: 6e10 2800 0400                         |0008: invoke-virtual {v4}, Ljava/lang/String;.length:()I // method@0028
+0008aa: 0a04                                   |000b: move-result v4
+0008ac: 8142                                   |000c: int-to-long v2, v4
+0008ae: 7040 0e00 1032                         |000d: invoke-direct {v0, v1, v2, v3}, Lfx/java/records35/Records35$Tagged;.<init>:(Ljava/lang/String;J)V // method@000e
+0008b4: 1100                                   |0010: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=31
+      locals        :
+        0x0000 - 0x0011 reg=4 (null) Ljava/lang/String;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/records35/Records35$Tagged;)
+      name          : 'equals'
+      type          : '(Ljava/lang/Object;)Z'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 5 16-bit code units
+000868:                                        |[000868] fx.java.records35.Records35$Tagged.equals:(Ljava/lang/Object;)Z
+000878: 7020 0c00 1000                         |0000: invoke-direct {v0, v1}, Lfx/java/records35/Records35$Tagged;.$record$equals:(Ljava/lang/Object;)Z // method@000c
+00087e: 0a00                                   |0003: move-result v0
+000880: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=29
+      locals        :
+        0x0000 - 0x0005 reg=0 this Lfx/java/records35/Records35$Tagged;
+        0x0000 - 0x0005 reg=1 (null) Ljava/lang/Object;
+
+    #1              : (in Lfx/java/records35/Records35$Tagged;)
+      name          : 'hashCode'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 3
+      insns size    : 9 16-bit code units
+0008b8:                                        |[0008b8] fx.java.records35.Records35$Tagged.hashCode:()I
+0008c8: 5320 0200                              |0000: iget-wide v0, v2, Lfx/java/records35/Records35$Tagged;.stamp:J // field@0002
+0008cc: 5422 0300                              |0002: iget-object v2, v2, Lfx/java/records35/Records35$Tagged;.tag:Ljava/lang/String; // field@0003
+0008d0: 7130 0100 1002                         |0004: invoke-static {v0, v1, v2}, Lfx/java/records35/Records35$Range$0;.m:(JLjava/lang/Object;)I // method@0001
+0008d6: 0a02                                   |0007: move-result v2
+0008d8: 0f02                                   |0008: return v2
+      catches       : (none)
+      positions     :
+        0x0000 line=29
+      locals        :
+        0x0000 - 0x0009 reg=2 this Lfx/java/records35/Records35$Tagged;
+
+    #2              : (in Lfx/java/records35/Records35$Tagged;)
+      name          : 'stamp'
+      type          : '()J'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+00094c:                                        |[00094c] fx.java.records35.Records35$Tagged.stamp:()J
+00095c: 5320 0200                              |0000: iget-wide v0, v2, Lfx/java/records35/Records35$Tagged;.stamp:J // field@0002
+000960: 1000                                   |0002: return-wide v0
+      catches       : (none)
+      positions     :
+        0x0000 line=29
+      locals        :
+        0x0000 - 0x0003 reg=2 this Lfx/java/records35/Records35$Tagged;
+
+    #3              : (in Lfx/java/records35/Records35$Tagged;)
+      name          : 'tag'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+000908:                                        |[000908] fx.java.records35.Records35$Tagged.tag:()Ljava/lang/String;
+000918: 5400 0300                              |0000: iget-object v0, v0, Lfx/java/records35/Records35$Tagged;.tag:Ljava/lang/String; // field@0003
+00091c: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=29
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/java/records35/Records35$Tagged;
+
+    #4              : (in Lfx/java/records35/Records35$Tagged;)
+      name          : 'toString'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 3
+      insns size    : 13 16-bit code units
+000920:                                        |[000920] fx.java.records35.Records35$Tagged.toString:()Ljava/lang/String;
+000930: 7010 0d00 0200                         |0000: invoke-direct {v2}, Lfx/java/records35/Records35$Tagged;.$record$getFieldsAsObjects:()[Ljava/lang/Object; // method@000d
+000936: 0c02                                   |0003: move-result-object v2
+000938: 1c00 0800                              |0004: const-class v0, Lfx/java/records35/Records35$Tagged; // type@0008
+00093c: 1a01 5000                              |0006: const-string v1, "tag;stamp" // string@0050
+000940: 7130 0200 0201                         |0008: invoke-static {v2, v0, v1}, Lfx/java/records35/Records35$Range$0;.m:([Ljava/lang/Object;Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/String; // method@0002
+000946: 0c02                                   |000b: move-result-object v2
+000948: 1102                                   |000c: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=29
+      locals        :
+        0x0000 - 0x000d reg=2 this Lfx/java/records35/Records35$Tagged;
+
+  source_file_idx   : 40 (Records35.java)
+
+Class #3            -
+  Class descriptor  : 'Lfx/java/records35/Records35$Unit;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Record;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/records35/Records35$Unit;)
+      name          : '$record$equals'
+      type          : '(Ljava/lang/Object;)Z'
+      access        : 0x1002 (PRIVATE SYNTHETIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 0
+      insns size    : 10 16-bit code units
+000984:                                        |[000984] fx.java.records35.Records35$Unit.$record$equals:(Ljava/lang/Object;)Z
+000994: 2010 0900                              |0000: instance-of v0, v1, Lfx/java/records35/Records35$Unit; // type@0009
+000998: 3800 0600                              |0002: if-eqz v0, 0008 // +0006
+00099c: 1f01 0900                              |0004: check-cast v1, Lfx/java/records35/Records35$Unit; // type@0009
+0009a0: 1210                                   |0006: const/4 v0, #int 1 // #1
+0009a2: 0f00                                   |0007: return v0
+0009a4: 1200                                   |0008: const/4 v0, #int 0 // #0
+0009a6: 0f00                                   |0009: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/java/records35/Records35$Unit;)
+      name          : '$record$getFieldsAsObjects'
+      type          : '()[Ljava/lang/Object;'
+      access        : 0x1002 (PRIVATE SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 4 16-bit code units
+0009d8:                                        |[0009d8] fx.java.records35.Records35$Unit.$record$getFieldsAsObjects:()[Ljava/lang/Object;
+0009e8: 1200                                   |0000: const/4 v0, #int 0 // #0
+0009ea: 2300 1600                              |0001: new-array v0, v0, [Ljava/lang/Object; // type@0016
+0009ee: 1100                                   |0003: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/java/records35/Records35$Unit;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000a1c:                                        |[000a1c] fx.java.records35.Records35$Unit.<init>:()V
+000a2c: 7010 2700 0000                         |0000: invoke-direct {v0}, Ljava/lang/Record;.<init>:()V // method@0027
+000a32: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=36
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/records35/Records35$Unit;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/records35/Records35$Unit;)
+      name          : 'equals'
+      type          : '(Ljava/lang/Object;)Z'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 5 16-bit code units
+0009a8:                                        |[0009a8] fx.java.records35.Records35$Unit.equals:(Ljava/lang/Object;)Z
+0009b8: 7020 1500 1000                         |0000: invoke-direct {v0, v1}, Lfx/java/records35/Records35$Unit;.$record$equals:(Ljava/lang/Object;)Z // method@0015
+0009be: 0a00                                   |0003: move-result v0
+0009c0: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=36
+      locals        :
+        0x0000 - 0x0005 reg=0 this Lfx/java/records35/Records35$Unit;
+        0x0000 - 0x0005 reg=1 (null) Ljava/lang/Object;
+
+    #1              : (in Lfx/java/records35/Records35$Unit;)
+      name          : 'hashCode'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 2 16-bit code units
+0009c4:                                        |[0009c4] fx.java.records35.Records35$Unit.hashCode:()I
+0009d4: 1200                                   |0000: const/4 v0, #int 0 // #0
+0009d6: 0f00                                   |0001: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/java/records35/Records35$Unit;)
+      name          : 'toString'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 3
+      insns size    : 13 16-bit code units
+0009f0:                                        |[0009f0] fx.java.records35.Records35$Unit.toString:()Ljava/lang/String;
+000a00: 7010 1600 0200                         |0000: invoke-direct {v2}, Lfx/java/records35/Records35$Unit;.$record$getFieldsAsObjects:()[Ljava/lang/Object; // method@0016
+000a06: 0c02                                   |0003: move-result-object v2
+000a08: 1c00 0900                              |0004: const-class v0, Lfx/java/records35/Records35$Unit; // type@0009
+000a0c: 1a01 0000                              |0006: const-string v1, "" // string@0000
+000a10: 7130 0200 0201                         |0008: invoke-static {v2, v0, v1}, Lfx/java/records35/Records35$Range$0;.m:([Ljava/lang/Object;Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/String; // method@0002
+000a16: 0c02                                   |000b: move-result-object v2
+000a18: 1102                                   |000c: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=36
+      locals        :
+        0x0000 - 0x000d reg=2 this Lfx/java/records35/Records35$Unit;
+
+  source_file_idx   : 40 (Records35.java)
+
+Class #4            -
+  Class descriptor  : 'Lfx/java/records35/Records35;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/records35/Records35;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000b10:                                        |[000b10] fx.java.records35.Records35.<init>:()V
+000b20: 7010 2600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0026
+000b26: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=12
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/records35/Records35;
+
+    #1              : (in Lfx/java/records35/Records35;)
+      name          : 'describe'
+      type          : '(Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 9 16-bit code units
+000ac8:                                        |[000ac8] fx.java.records35.Records35.describe:(Ljava/lang/String;)Ljava/lang/String;
+000ad8: 7110 1100 0000                         |0000: invoke-static {v0}, Lfx/java/records35/Records35$Tagged;.of:(Ljava/lang/String;)Lfx/java/records35/Records35$Tagged; // method@0011
+000ade: 0c00                                   |0003: move-result-object v0
+000ae0: 6e10 1400 0000                         |0004: invoke-virtual {v0}, Lfx/java/records35/Records35$Tagged;.toString:()Ljava/lang/String; // method@0014
+000ae6: 0c00                                   |0007: move-result-object v0
+000ae8: 1100                                   |0008: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=48
+      locals        :
+        0x0000 - 0x0009 reg=0 (null) Ljava/lang/String;
+
+    #2              : (in Lfx/java/records35/Records35;)
+      name          : 'hash'
+      type          : '(Ljava/lang/String;J)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 5
+      ins           : 3
+      outs          : 4
+      insns size    : 24 16-bit code units
+000a64:                                        |[000a64] fx.java.records35.Records35.hash:(Ljava/lang/String;J)I
+000a74: 2200 0800                              |0000: new-instance v0, Lfx/java/records35/Records35$Tagged; // type@0008
+000a78: 7040 0e00 2043                         |0002: invoke-direct {v0, v2, v3, v4}, Lfx/java/records35/Records35$Tagged;.<init>:(Ljava/lang/String;J)V // method@000e
+000a7e: 6e10 1000 0000                         |0005: invoke-virtual {v0}, Lfx/java/records35/Records35$Tagged;.hashCode:()I // method@0010
+000a84: 0a00                                   |0008: move-result v0
+000a86: 2201 0800                              |0009: new-instance v1, Lfx/java/records35/Records35$Tagged; // type@0008
+000a8a: 7040 0e00 2143                         |000b: invoke-direct {v1, v2, v3, v4}, Lfx/java/records35/Records35$Tagged;.<init>:(Ljava/lang/String;J)V // method@000e
+000a90: 6e10 1000 0100                         |000e: invoke-virtual {v1}, Lfx/java/records35/Records35$Tagged;.hashCode:()I // method@0010
+000a96: 0a02                                   |0011: move-result v2
+000a98: 3320 0400                              |0012: if-ne v0, v2, 0016 // +0004
+000a9c: 1212                                   |0014: const/4 v2, #int 1 // #1
+000a9e: 0f02                                   |0015: return v2
+000aa0: 1202                                   |0016: const/4 v2, #int 0 // #0
+000aa2: 0f02                                   |0017: return v2
+      catches       : (none)
+      positions     :
+        0x0000 line=52
+      locals        :
+        0x0000 - 0x0018 reg=2 (null) Ljava/lang/String;
+        0x0000 - 0x0018 reg=3 (null) J
+
+    #3              : (in Lfx/java/records35/Records35;)
+      name          : 'rangeLength'
+      type          : '(II)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 3
+      insns size    : 10 16-bit code units
+000aa4:                                        |[000aa4] fx.java.records35.Records35.rangeLength:(II)I
+000ab4: 2200 0700                              |0000: new-instance v0, Lfx/java/records35/Records35$Range; // type@0007
+000ab8: 7030 0500 1002                         |0002: invoke-direct {v0, v1, v2}, Lfx/java/records35/Records35$Range;.<init>:(II)V // method@0005
+000abe: 6e10 0900 0000                         |0005: invoke-virtual {v0}, Lfx/java/records35/Records35$Range;.length:()I // method@0009
+000ac4: 0a01                                   |0008: move-result v1
+000ac6: 0f01                                   |0009: return v1
+      catches       : (none)
+      positions     :
+        0x0000 line=40
+      locals        :
+        0x0000 - 0x000a reg=1 (null) I
+        0x0000 - 0x000a reg=2 (null) I
+
+    #4              : (in Lfx/java/records35/Records35;)
+      name          : 'rangesEqual'
+      type          : '(II)Z'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 2
+      outs          : 3
+      insns size    : 15 16-bit code units
+000a34:                                        |[000a34] fx.java.records35.Records35.rangesEqual:(II)Z
+000a44: 2200 0700                              |0000: new-instance v0, Lfx/java/records35/Records35$Range; // type@0007
+000a48: 7030 0500 2003                         |0002: invoke-direct {v0, v2, v3}, Lfx/java/records35/Records35$Range;.<init>:(II)V // method@0005
+000a4e: 2201 0700                              |0005: new-instance v1, Lfx/java/records35/Records35$Range; // type@0007
+000a52: 7030 0500 2103                         |0007: invoke-direct {v1, v2, v3}, Lfx/java/records35/Records35$Range;.<init>:(II)V // method@0005
+000a58: 6e20 0700 1000                         |000a: invoke-virtual {v0, v1}, Lfx/java/records35/Records35$Range;.equals:(Ljava/lang/Object;)Z // method@0007
+000a5e: 0a02                                   |000d: move-result v2
+000a60: 0f02                                   |000e: return v2
+      catches       : (none)
+      positions     :
+        0x0000 line=44
+      locals        :
+        0x0000 - 0x000f reg=2 (null) I
+        0x0000 - 0x000f reg=3 (null) I
+
+    #5              : (in Lfx/java/records35/Records35;)
+      name          : 'unit'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 10 16-bit code units
+000aec:                                        |[000aec] fx.java.records35.Records35.unit:()Ljava/lang/String;
+000afc: 2200 0900                              |0000: new-instance v0, Lfx/java/records35/Records35$Unit; // type@0009
+000b00: 7010 1700 0000                         |0002: invoke-direct {v0}, Lfx/java/records35/Records35$Unit;.<init>:()V // method@0017
+000b06: 6e10 1a00 0000                         |0005: invoke-virtual {v0}, Lfx/java/records35/Records35$Unit;.toString:()Ljava/lang/String; // method@001a
+000b0c: 0c00                                   |0008: move-result-object v0
+000b0e: 1100                                   |0009: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=56
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 40 (Records35.java)
+

@@ -1,0 +1,263 @@
+dex java-records35.release.dex
+class 0 Lfx/java/records35/Records35$Range$0;
+method 0 Lfx/java/records35/Records35$Range$0;->m(II)I 1464 2 2 0 4 0
+0 da 2 0 0 31
+2 b0 1 0 1
+3 0f 1 0
+method 1 Lfx/java/records35/Records35$Range$0;->m(JLjava/lang/Object;)I 1488 3 3 2 12 0
+0 71 3 2 0 1 36
+3 0a 1 0
+4 da 2 0 0 31
+6 71 3 1 2 49
+9 0a 1 1
+10 b0 1 0 1
+11 0f 1 0
+method 2 Lfx/java/records35/Records35$Range$0;->m([Ljava/lang/Object;Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/String; 1528 5 3 2 74 0
+0 6e 3 1 4 40
+3 0a 1 0
+4 12 1 1 0
+5 39 2 0 5
+7 23 2 4 1 23
+9 28 1 7
+10 1a 2 0 5
+12 6e 3 2 4 0 41
+15 0c 1 4
+16 22 2 0 18
+18 70 3 1 0 42
+21 6e 3 1 3 33
+24 0c 1 3
+25 6e 3 2 0 3 46
+28 1a 2 3 51
+30 6e 3 2 0 3 46
+33 21 1 3 4
+34 35 2 1 3 30
+36 46 2 3 4 1
+38 6e 3 2 0 3 46
+41 1a 2 3 7
+43 6e 3 2 0 3 46
+46 46 2 3 2 1
+48 6e 3 2 0 3 45
+51 21 1 3 4
+52 d8 2 3 3 -1
+54 32 2 1 3 7
+56 1a 2 3 4
+58 6e 3 2 0 3 46
+61 d8 2 1 1 1
+63 28 1 -30
+64 1a 2 2 54
+66 6e 3 2 0 2 46
+69 6e 3 1 0 47
+72 0c 1 2
+73 11 1 2
+class 1 Lfx/java/records35/Records35$Range;
+method 3 Lfx/java/records35/Records35$Range;->$record$equals(Ljava/lang/Object;)Z 1692 4 2 0 22 0
+0 20 2 0 3 7
+2 38 2 0 18
+4 1f 2 3 7
+6 52 2 0 2 1
+8 52 2 1 3 1
+10 33 2 0 1 10
+12 52 2 2 2 0
+14 52 2 3 3 0
+16 33 2 2 3 4
+18 12 1 2 1
+19 0f 1 2
+20 12 1 2 0
+21 0f 1 2
+method 4 Lfx/java/records35/Records35$Range;->$record$getFieldsAsObjects()[Ljava/lang/Object; 1892 2 1 2 17 0
+0 52 2 0 1 1
+2 71 3 1 0 35
+5 0c 1 0
+6 52 2 1 1 0
+8 71 3 1 1 35
+11 0c 1 1
+12 24 3 2 0 1 22
+15 0c 1 1
+16 11 1 1
+method 5 Lfx/java/records35/Records35$Range;-><init>(II)V 1988 5 3 2 38 0
+0 70 3 1 2 39
+3 34 2 4 3 7
+5 59 2 3 2 1
+7 59 2 4 2 0
+9 0e 1
+10 22 2 2 12
+12 22 2 0 18
+14 1a 2 1 61
+16 70 3 2 0 1 43
+19 6e 3 2 0 4 44
+22 1a 2 4 1
+24 6e 3 2 0 4 46
+27 6e 3 2 0 3 44
+30 6e 3 1 0 47
+33 0c 1 3
+34 70 3 2 2 3 34
+37 27 1 2
+method 6 Lfx/java/records35/Records35$Range;->end()I 1780 1 1 0 3 0
+0 52 2 0 0 0
+2 0f 1 0
+method 7 Lfx/java/records35/Records35$Range;->equals(Ljava/lang/Object;)Z 1752 2 2 2 5 0
+0 70 3 2 0 1 3
+3 0a 1 0
+4 0f 1 0
+method 8 Lfx/java/records35/Records35$Range;->hashCode()I 1804 2 1 2 9 0
+0 52 2 0 1 1
+2 52 2 1 1 0
+4 71 3 2 0 1 0
+7 0a 1 1
+8 0f 1 1
+method 9 Lfx/java/records35/Records35$Range;->length()I 1840 2 1 0 6 0
+0 52 2 0 1 0
+2 52 2 1 1 1
+4 b1 1 0 1
+5 0f 1 0
+method 10 Lfx/java/records35/Records35$Range;->start()I 1868 1 1 0 3 0
+0 52 2 0 0 1
+2 0f 1 0
+method 11 Lfx/java/records35/Records35$Range;->toString()Ljava/lang/String; 1944 3 1 3 13 0
+0 70 3 1 2 4
+3 0c 1 2
+4 1c 2 0 7
+6 1a 2 1 78
+8 71 3 3 2 0 1 2
+11 0c 1 2
+12 11 1 2
+class 2 Lfx/java/records35/Records35$Tagged;
+method 12 Lfx/java/records35/Records35$Tagged;->$record$equals(Ljava/lang/Object;)Z 2080 6 2 2 28 0
+0 20 2 0 5 8
+2 38 2 0 24
+4 1f 2 5 8
+6 53 2 0 4 2
+8 53 2 2 5 2
+10 31 2 0 0 2
+12 39 2 0 14
+14 54 2 4 4 3
+16 54 2 5 5 3
+18 71 3 2 4 5 48
+21 0a 1 4
+22 38 2 4 4
+24 12 1 4 1
+25 0f 1 4
+26 12 1 4 0
+27 0f 1 4
+method 13 Lfx/java/records35/Records35$Tagged;->$record$getFieldsAsObjects()[Ljava/lang/Object; 2268 4 1 2 13 0
+0 54 2 0 3 3
+2 53 2 1 3 2
+4 71 3 2 1 2 37
+7 0c 1 3
+8 24 3 2 0 3 22
+11 0c 1 3
+12 11 1 3
+method 14 Lfx/java/records35/Records35$Tagged;-><init>(Ljava/lang/String;J)V 2404 4 4 1 8 0
+0 70 3 1 0 39
+3 5b 2 1 0 3
+5 5a 2 2 0 2
+7 0e 1
+method 17 Lfx/java/records35/Records35$Tagged;->of(Ljava/lang/String;)Lfx/java/records35/Records35$Tagged; 2180 5 1 4 17 0
+0 22 2 0 8
+2 71 3 1 4 50
+5 0c 1 1
+6 1f 2 1 17
+8 6e 3 1 4 40
+11 0a 1 4
+12 81 1 2 4
+13 70 3 4 0 1 2 3 14
+16 11 1 0
+method 15 Lfx/java/records35/Records35$Tagged;->equals(Ljava/lang/Object;)Z 2152 2 2 2 5 0
+0 70 3 2 0 1 12
+3 0a 1 0
+4 0f 1 0
+method 16 Lfx/java/records35/Records35$Tagged;->hashCode()I 2232 3 1 3 9 0
+0 53 2 0 2 2
+2 54 2 2 2 3
+4 71 3 3 0 1 2 1
+7 0a 1 2
+8 0f 1 2
+method 18 Lfx/java/records35/Records35$Tagged;->stamp()J 2380 3 1 0 3 0
+0 53 2 0 2 2
+2 10 1 0
+method 19 Lfx/java/records35/Records35$Tagged;->tag()Ljava/lang/String; 2312 1 1 0 3 0
+0 54 2 0 0 3
+2 11 1 0
+method 20 Lfx/java/records35/Records35$Tagged;->toString()Ljava/lang/String; 2336 3 1 3 13 0
+0 70 3 1 2 13
+3 0c 1 2
+4 1c 2 0 8
+6 1a 2 1 80
+8 71 3 3 2 0 1 2
+11 0c 1 2
+12 11 1 2
+class 3 Lfx/java/records35/Records35$Unit;
+method 21 Lfx/java/records35/Records35$Unit;->$record$equals(Ljava/lang/Object;)Z 2436 2 2 0 10 0
+0 20 2 0 1 9
+2 38 2 0 6
+4 1f 2 1 9
+6 12 1 0 1
+7 0f 1 0
+8 12 1 0 0
+9 0f 1 0
+method 22 Lfx/java/records35/Records35$Unit;->$record$getFieldsAsObjects()[Ljava/lang/Object; 2520 1 1 0 4 0
+0 12 1 0 0
+1 23 2 0 0 22
+3 11 1 0
+method 23 Lfx/java/records35/Records35$Unit;-><init>()V 2588 1 1 1 4 0
+0 70 3 1 0 39
+3 0e 1
+method 24 Lfx/java/records35/Records35$Unit;->equals(Ljava/lang/Object;)Z 2472 2 2 2 5 0
+0 70 3 2 0 1 21
+3 0a 1 0
+4 0f 1 0
+method 25 Lfx/java/records35/Records35$Unit;->hashCode()I 2500 1 1 0 2 0
+0 12 1 0 0
+1 0f 1 0
+method 26 Lfx/java/records35/Records35$Unit;->toString()Ljava/lang/String; 2544 3 1 3 13 0
+0 70 3 1 2 22
+3 0c 1 2
+4 1c 2 0 9
+6 1a 2 1 0
+8 71 3 3 2 0 1 2
+11 0c 1 2
+12 11 1 2
+class 4 Lfx/java/records35/Records35;
+method 27 Lfx/java/records35/Records35;-><init>()V 2832 1 1 1 4 0
+0 70 3 1 0 38
+3 0e 1
+method 28 Lfx/java/records35/Records35;->describe(Ljava/lang/String;)Ljava/lang/String; 2760 1 1 1 9 0
+0 71 3 1 0 17
+3 0c 1 0
+4 6e 3 1 0 20
+7 0c 1 0
+8 11 1 0
+method 29 Lfx/java/records35/Records35;->hash(Ljava/lang/String;J)I 2660 5 3 4 24 0
+0 22 2 0 8
+2 70 3 4 0 2 3 4 14
+5 6e 3 1 0 16
+8 0a 1 0
+9 22 2 1 8
+11 70 3 4 1 2 3 4 14
+14 6e 3 1 1 16
+17 0a 1 2
+18 33 2 0 2 4
+20 12 1 2 1
+21 0f 1 2
+22 12 1 2 0
+23 0f 1 2
+method 30 Lfx/java/records35/Records35;->rangeLength(II)I 2724 3 2 3 10 0
+0 22 2 0 7
+2 70 3 3 0 1 2 5
+5 6e 3 1 0 9
+8 0a 1 1
+9 0f 1 1
+method 31 Lfx/java/records35/Records35;->rangesEqual(II)Z 2612 4 2 3 15 0
+0 22 2 0 7
+2 70 3 3 0 2 3 5
+5 22 2 1 7
+7 70 3 3 1 2 3 5
+10 6e 3 2 0 1 7
+13 0a 1 2
+14 0f 1 2
+method 32 Lfx/java/records35/Records35;->unit()Ljava/lang/String; 2796 1 0 1 10 0
+0 22 2 0 9
+2 70 3 1 0 23
+5 6e 3 1 0 26
+8 0c 1 0
+9 11 1 0

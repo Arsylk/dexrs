@@ -1,0 +1,59 @@
+.class public Lfx/java/generics/Generics$Box$Ref;
+.super Ljava/lang/Object;
+.source "SourceFile"
+
+
+# annotations
+.annotation system Ldalvik/annotation/EnclosingClass;
+    value = Lfx/java/generics/Generics$Box;
+.end annotation
+
+.annotation system Ldalvik/annotation/InnerClass;
+    accessFlags = 0x1
+    name = "Ref"
+.end annotation
+
+
+# instance fields
+.field final synthetic this$0:Lfx/java/generics/Generics$Box;
+
+
+# direct methods
+.method public constructor <init>(Lfx/java/generics/Generics$Box;)V
+    .registers 2
+    .annotation system Ldalvik/annotation/MethodParameters;
+        accessFlags = {
+            0x8010
+        }
+        names = {
+            "this$0"
+        }
+    .end annotation
+
+    .line 33
+    iput-object p1, p0, Lfx/java/generics/Generics$Box$Ref;->this$0:Lfx/java/generics/Generics$Box;
+
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+
+    return-void
+.end method
+
+
+# virtual methods
+.method public deref()Ljava/lang/Object;
+    .registers 1
+    .annotation system Ldalvik/annotation/Signature;
+        value = {
+            "()TT;"
+        }
+    .end annotation
+
+    .line 35
+    iget-object p0, p0, Lfx/java/generics/Generics$Box$Ref;->this$0:Lfx/java/generics/Generics$Box;
+
+    invoke-static {p0}, Lfx/java/generics/Generics$Box;->-$$Nest$fgetvalue(Lfx/java/generics/Generics$Box;)Ljava/lang/Object;
+
+    move-result-object p0
+
+    return-object p0
+.end method

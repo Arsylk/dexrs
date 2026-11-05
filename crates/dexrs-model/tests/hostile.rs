@@ -4,10 +4,13 @@
 //! aliasing ones, so these shapes are written on purpose. Each would cost
 //! memory or time that grows with the square of the file's size; the model
 //! must stay within a small multiple of the file instead, recording what it
-//! left out or refusing the entry.
+//! left out or refusing the entry. The shapes cover the hierarchy, the
+//! class members, the code and its index, the call sites and method handles
+//! the index files, and the system annotations the declarations view reads.
 //!
-//! The ceilings are on `heap_bytes` and on what was recorded, not on time,
-//! because the machine that runs the tests may be loaded.
+//! The ceilings are on `heap_bytes` and on what was recorded. Where time is
+//! the only symptom, a ceiling on time far above the fixed cost (seconds
+//! against minutes) leaves room for a loaded machine.
 
 #![allow(
     clippy::unwrap_used,
@@ -20,11 +23,18 @@
 
 mod common;
 
-use common::dexgen::{CONST_STRING, ClassDefRaw, DexWriter, RETURN_VOID};
+use common::dexgen::{
+    CONST_STRING, ClassDefRaw, DexWriter, INVOKE_CUSTOM, INVOKE_STATIC_HANDLE, RETURN_VOID,
+    VALUE_INT, VALUE_METHOD_HANDLE, VALUE_METHOD_TYPE, VALUE_STRING, VISIBILITY_SYSTEM,
+    value_array, value_index,
+};
 use dexrs_format::Dex;
-use dexrs_model::{Anomaly, CodeError, Error, Program, Role, Subtype};
+use dexrs_model::{
+    Anomaly, CallSiteIdx, CodeError, DexId, Error, MAX_DECL_TEXT, Program, Role, Subtype,
+};
 
 const PUBLIC: u32 = 0x1;
+const STATIC: u32 = 0x8;
 const ABSTRACT: u32 = 0x400;
 const INTERFACE: u32 = 0x200;
 
@@ -60,6 +70,7 @@ fn a_shared_interface_list_costs_once() {
             superclass: Some(object),
             interfaces_off: list,
             class_data_off: 0,
+            ..ClassDefRaw::default()
         });
     }
     for &i in &ifaces {
@@ -69,6 +80,7 @@ fn a_shared_interface_list_costs_once() {
             superclass: Some(object),
             interfaces_off: 0,
             class_data_off: 0,
+            ..ClassDefRaw::default()
         });
     }
     let bytes = w.finish();
@@ -150,6 +162,7 @@ fn shared_code(listings: usize, distinct: bool, strings: usize) -> Vec<u8> {
             superclass: Some(object),
             interfaces_off: 0,
             class_data_off: data,
+            ..ClassDefRaw::default()
         });
     }
     file.finish()
@@ -271,6 +284,7 @@ fn class_data_shared_by_many_classes_refuses_the_entry() {
             superclass: Some(object),
             interfaces_off: 0,
             class_data_off: data,
+            ..ClassDefRaw::default()
         });
     }
     let bytes = w.finish();
@@ -375,6 +389,7 @@ fn overlapping_code_items_are_not_decoded() {
         superclass: Some(object),
         interfaces_off: 0,
         class_data_off: data,
+        ..ClassDefRaw::default()
     });
     let bytes = w.finish();
     let dex = Dex::open(&bytes).unwrap();
@@ -419,4 +434,366 @@ fn overlapping_code_items_are_not_decoded() {
     assert_eq!(stats.sites, want as u64);
     assert!(stats.instructions <= 65_536);
     assert_heap_within(&p, &bytes, 16);
+}
+
+/// A class `LA;` whose static method `run()V` makes `calls` `invoke-custom`
+/// calls of call site `called`, in a file of `sites` call site ids that all
+/// share one item. The item's bootstrap handle and its extra arguments are
+/// `handles` method handles to the distinct methods `LA;->t0()V`,
+/// `LA;->t1()V` ...
+fn call_sites(handles: usize, sites: usize, calls: usize, called: u16) -> Vec<u8> {
+    let mut w = DexWriter::new();
+    let object = w.type_("Ljava/lang/Object;");
+    let la = w.type_("LA;");
+    let name = w.string("go");
+    let proto = w.proto("V", &[]);
+    for i in 0..handles {
+        let m = w.method("LA;", &format!("t{i}"), "V", &[]);
+        w.method_handle(INVOKE_STATIC_HANDLE, m as u16);
+    }
+    let mut values = vec![
+        value_index(VALUE_METHOD_HANDLE, 0),
+        value_index(VALUE_STRING, name),
+        value_index(VALUE_METHOD_TYPE, proto),
+    ];
+    values.extend((1..handles).map(|h| value_index(VALUE_METHOD_HANDLE, h as u32)));
+    let item = w.encoded_array_item(&values);
+    for _ in 0..sites {
+        w.call_site_id(item);
+    }
+    let mut insns = Vec::with_capacity(calls * 3 + 1);
+    for _ in 0..calls {
+        insns.extend([INVOKE_CUSTOM, called, 0]);
+    }
+    insns.push(RETURN_VOID);
+    let code = w.code(0, 0, 0, &insns);
+    let run = w.method("LA;", "run", "V", &[]);
+    let data = w.class_data(&[(run, PUBLIC | STATIC, code)], &[]);
+    w.class_def(ClassDefRaw {
+        class: la,
+        access: PUBLIC,
+        superclass: Some(object),
+        class_data_off: data,
+        ..ClassDefRaw::default()
+    });
+    w.finish()
+}
+
+/// `LA;->t<i>()V`.
+fn target(p: &Program<'_>, i: usize) -> dexrs_model::MethodId {
+    p.symbols()
+        .lookup_method_desc(&format!("LA;->t{i}()V"))
+        .unwrap()
+}
+
+#[test]
+fn handle_targets_of_invoke_custom_are_counted_and_stored_alike() {
+    // A call site naming 8 methods, called 100 times: every call is filed
+    // under the call site and under each method.
+    let bytes = call_sites(8, 1, 100, 0);
+    let mut p = Program::new();
+    p.add_dex("calls.dex", Dex::open(&bytes).unwrap(), Role::Primary)
+        .unwrap();
+    p.finish().unwrap();
+    p.build_xrefs();
+    let stats = p.xref_stats().unwrap().clone();
+    assert!(!stats.truncated);
+    assert_eq!((stats.sites, stats.handle_target_sites), (100, 800));
+    assert_eq!(stats.call_site_sites, 100);
+    assert_eq!(p.xrefs_to_call_site(DexId(0), CallSiteIdx(0)).len(), 100);
+    for i in 0..8 {
+        assert_eq!(p.handle_refs_to_method(target(&p, i)).len(), 100, "t{i}");
+    }
+}
+
+#[test]
+fn invoke_custom_fan_out_is_counted_without_visiting_each_target() {
+    // 65,536 calls of a call site that names 65,535 methods: 2^32 sites from
+    // a file of about 2.4 MB. Counting them one by one took seconds in a
+    // release build and the count wrapped to zero in 32 bits, which kept
+    // the definition with no sites and recorded nothing. Counted per
+    // instruction, the definition is refused with its whole count.
+    let bytes = call_sites(65_535, 1, 65_536, 0);
+    let mut p = Program::new();
+    let start = std::time::Instant::now();
+    p.add_dex("fanout.dex", Dex::open(&bytes).unwrap(), Role::Primary)
+        .unwrap();
+    p.finish().unwrap();
+    p.build_xrefs();
+    // A second or two in a debug build; visiting each target takes minutes.
+    // The ceiling leaves room for a loaded machine.
+    let took = start.elapsed();
+    assert!(took.as_secs() < 60, "{took:?}");
+    let stats = p.xref_stats().unwrap().clone();
+    assert!(stats.truncated);
+    let skipped: Vec<&Anomaly> = p
+        .anomalies()
+        .iter()
+        .filter(|a| matches!(a, Anomaly::XrefsTruncated { .. }))
+        .collect();
+    assert_eq!(
+        skipped,
+        [&Anomaly::XrefsTruncated {
+            definition: 0,
+            sites: 1 << 32
+        }]
+    );
+    assert!(p.handle_refs_to_method(target(&p, 7)).is_empty());
+    assert_heap_within(&p, &bytes, 16);
+}
+
+#[test]
+fn call_sites_sharing_one_item_cost_it_once() {
+    // 4,000 call site ids share one item naming 4,000 methods: sixteen
+    // million handle targets from a file of about 160 KB when each id keeps
+    // its own copy.
+    const N: usize = 4000;
+    let bytes = call_sites(N, N, 1, (N - 1) as u16);
+    let mut p = Program::new();
+    p.add_dex("sites.dex", Dex::open(&bytes).unwrap(), Role::Primary)
+        .unwrap();
+    p.finish().unwrap();
+    p.build_xrefs();
+    let stats = p.xref_stats().unwrap().clone();
+    assert!(!stats.truncated);
+    assert_eq!(stats.handle_target_sites, N as u64);
+    for i in [0, 1, N / 2, N - 1] {
+        let sites = p.handle_refs_to_method(target(&p, i));
+        assert_eq!(sites.len(), 1, "t{i}");
+    }
+    assert_eq!(
+        p.xrefs_to_call_site(DexId(0), CallSiteIdx(N as u32 - 1))
+            .len(),
+        1
+    );
+    assert!(
+        !p.anomalies()
+            .iter()
+            .any(|a| matches!(a, Anomaly::CallSiteTargetsTruncated { .. }))
+    );
+    assert_heap_within(&p, &bytes, 16);
+}
+
+#[test]
+fn call_site_items_inside_one_another_are_decoded_within_the_entry_size() {
+    // 3,000 call site ids, 9 bytes apart, each at an item that starts with
+    // a size of 16,358 and its three required values, and whose further
+    // values are the 9-byte blocks after it read as longs: every item
+    // decodes the rest of the run, 4.5 million values from a file of about
+    // 40 KB. The entry's items may decode one value per byte; the call
+    // sites past that are left out and recorded.
+    const N: usize = 3000;
+    let mut w = DexWriter::new();
+    w.type_("Ljava/lang/Object;");
+    let block = [0xe6, 0x7f, 0x16, 0x00, 0x17, 0x00, 0x15, 0x00, 0x1e];
+    let base = w.here();
+    for _ in 0..N {
+        w.raw(&block);
+    }
+    for k in 0..N {
+        w.call_site_id(base + 9 * k as u32);
+    }
+    let bytes = w.finish();
+    let dex = Dex::open(&bytes).unwrap();
+    // The shape is what it claims: the first item reaches the last block.
+    let first = dex.call_site(CallSiteIdx(0)).unwrap();
+    assert!(first.extra_args().count() >= N);
+    let mut p = Program::new();
+    p.add_dex("overlap.dex", dex, Role::Primary).unwrap();
+    p.finish().unwrap();
+    p.build_xrefs();
+    let left_out: Vec<(CallSiteIdx, u64)> = p
+        .anomalies()
+        .iter()
+        .filter_map(|a| match a {
+            Anomaly::CallSiteTargetsTruncated {
+                dex,
+                call_site,
+                call_sites,
+            } => {
+                assert_eq!(*dex, DexId(0));
+                Some((*call_site, *call_sites))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(left_out.len(), 1, "{left_out:?}");
+    let (first_left_out, count) = left_out[0];
+    assert!(first_left_out.0 > 0 && count > 0);
+    // Every call site after the budget ran out is left out.
+    assert_eq!(u64::from(first_left_out.0) + count, N as u64);
+    assert!(!p.xref_stats().unwrap().truncated);
+    assert_heap_within(&p, &bytes, 16);
+}
+
+/// A class `LS;` with a `Signature` annotation of `parts`, a class `LP;`
+/// with an abstract method `m()V` whose `MethodParameters` names each
+/// parameter `names[i]`, and the program of the file.
+fn annotated(parts: &[&str], names: &[&str]) -> Vec<u8> {
+    let mut w = DexWriter::new();
+    let object = w.type_("Ljava/lang/Object;");
+    let signature = w.type_("Ldalvik/annotation/Signature;");
+    let parameters = w.type_("Ldalvik/annotation/MethodParameters;");
+    let value = w.string("value");
+    let names_name = w.string("names");
+    let flags_name = w.string("accessFlags");
+    let values: Vec<Vec<u8>> = parts
+        .iter()
+        .map(|part| value_index(VALUE_STRING, w.string(part)))
+        .collect();
+    let annotation = w.annotation(
+        VISIBILITY_SYSTEM,
+        signature,
+        &[(value, value_array(&values))],
+    );
+    let class_set = w.annotation_set(&[annotation]);
+    let ls_dir = w.annotations_directory(class_set, &[]);
+    let names_values: Vec<Vec<u8>> = names
+        .iter()
+        .map(|n| value_index(VALUE_STRING, w.string(n)))
+        .collect();
+    let flags: Vec<Vec<u8>> = names.iter().map(|_| value_index(VALUE_INT, 0)).collect();
+    let annotation = w.annotation(
+        VISIBILITY_SYSTEM,
+        parameters,
+        &[
+            (flags_name, value_array(&flags)),
+            (names_name, value_array(&names_values)),
+        ],
+    );
+    let method_set = w.annotation_set(&[annotation]);
+    let m = w.method("LP;", "m", "V", &[]);
+    let lp_dir = w.annotations_directory(0, &[(m, method_set)]);
+    let lp_data = w.class_data(&[], &[(m, PUBLIC | ABSTRACT, 0)]);
+    let ls = w.type_("LS;");
+    let lp = w.type_("LP;");
+    w.class_def(ClassDefRaw {
+        class: ls,
+        access: PUBLIC,
+        superclass: Some(object),
+        annotations_off: ls_dir,
+        ..ClassDefRaw::default()
+    });
+    w.class_def(ClassDefRaw {
+        class: lp,
+        access: PUBLIC | ABSTRACT,
+        superclass: Some(object),
+        class_data_off: lp_data,
+        annotations_off: lp_dir,
+        ..ClassDefRaw::default()
+    });
+    w.finish()
+}
+
+/// Parameter names as the declarations view gives them.
+type Names = Option<Vec<Option<Box<str>>>>;
+
+/// The signature of `LS;` and the parameter names of `LP;->m()V` that the
+/// declarations view gives for the file `annotated` writes.
+fn declared(bytes: &[u8]) -> (Option<Box<str>>, Names) {
+    let mut p = Program::new();
+    p.add_dex("decl.dex", Dex::open(bytes).unwrap(), Role::Primary)
+        .unwrap();
+    p.finish().unwrap();
+    let s = p.symbols();
+    let class = p.class_decl(s.lookup_type("LS;").unwrap()).unwrap();
+    let m = s.lookup_method_desc("LP;->m()V").unwrap();
+    let params = p
+        .method_decl(m)
+        .unwrap()
+        .parameters
+        .map(|ps| ps.iter().map(|x| x.name.clone()).collect());
+    (class.signature, params)
+}
+
+#[test]
+fn declarations_copy_bounded_text_whatever_the_annotations_repeat() {
+    // Parts are joined and names copied as they are.
+    let (signature, params) = declared(&annotated(
+        &["Ljava/util/List<", "TT;", ">;"],
+        &["first", "second"],
+    ));
+    assert_eq!(signature.as_deref(), Some("Ljava/util/List<TT;>;"));
+    assert_eq!(
+        params,
+        Some(vec![Some("first".into()), Some("second".into())])
+    );
+    // A signature as long as a class file allows is kept; one byte more is
+    // malformed.
+    let longest = "a".repeat(MAX_DECL_TEXT);
+    let (signature, _) = declared(&annotated(&[&longest], &[]));
+    assert_eq!(signature.map(|s| s.len()), Some(MAX_DECL_TEXT));
+    let (signature, _) = declared(&annotated(&[&longest, "b"], &[]));
+    assert_eq!(signature, None);
+    // 4,000 parts, and 1,000 parameter names, that all name one string of
+    // 100,000 bytes: 400 MB and 100 MB of text from a file of about 130 KB.
+    // Both are left out instead of being copied.
+    let long = "x".repeat(100_000);
+    let parts = vec![long.as_str(); 4000];
+    let names = vec![long.as_str(); 1000];
+    let bytes = annotated(&parts, &names);
+    assert!(bytes.len() < 150_000);
+    let start = std::time::Instant::now();
+    let (signature, params) = declared(&bytes);
+    let took = start.elapsed();
+    assert_eq!(signature, None);
+    assert_eq!(params, None);
+    // Milliseconds; copying the text takes seconds in a debug build.
+    assert!(took.as_secs() < 30, "{took:?}");
+}
+
+#[test]
+fn every_field_of_a_large_class_is_described_in_one_pass() {
+    // A class of 20,000 static int fields, each with a static value: asked
+    // field by field, each field's value is found by decoding the ones
+    // before it, 200 million values in all; field_decls decodes them once.
+    const N: u32 = 20_000;
+    let mut w = DexWriter::new();
+    let object = w.type_("Ljava/lang/Object;");
+    let fields: Vec<u32> = (0..N)
+        .map(|i| w.field("LF;", &format!("f{i:05}"), "I"))
+        .collect();
+    // Four bytes each: an int is sign-extended from its bytes.
+    let values: Vec<Vec<u8>> = (0..N)
+        .map(|i| {
+            let mut v = vec![(3 << 5) | VALUE_INT];
+            v.extend(i.to_le_bytes());
+            v
+        })
+        .collect();
+    let statics_off = w.encoded_array_item(&values);
+    let statics: Vec<(u32, u32)> = (0..N as usize)
+        .map(|i| (if i == 0 { fields[0] } else { 1 }, PUBLIC | STATIC | 0x10))
+        .collect();
+    let data = w.class_data_with_fields(&statics, &[], &[]);
+    let class = w.type_("LF;");
+    w.class_def(ClassDefRaw {
+        class,
+        access: PUBLIC,
+        superclass: Some(object),
+        class_data_off: data,
+        static_values_off: statics_off,
+        ..ClassDefRaw::default()
+    });
+    let bytes = w.finish();
+    let mut p = Program::new();
+    p.add_dex("fields.dex", Dex::open(&bytes).unwrap(), Role::Primary)
+        .unwrap();
+    p.finish().unwrap();
+    let ty = p.symbols().lookup_type("LF;").unwrap();
+    let start = std::time::Instant::now();
+    let decls = p.field_decls(ty).unwrap();
+    // Milliseconds; field by field takes tens of seconds in a debug build.
+    let took = start.elapsed();
+    assert!(took.as_secs() < 10, "{took:?}");
+    assert_eq!(decls.len(), N as usize);
+    for (i, d) in decls.iter().enumerate() {
+        assert_eq!(d.constant, Some(dexrs_model::ProgramValue::Int(i as i32)));
+    }
+    let def = p.class(ty).unwrap();
+    for i in [0, 1, N as usize / 2, N as usize - 1] {
+        let one = p.field_decl(def.fields[i].id).unwrap();
+        assert_eq!(one, decls[i]);
+    }
+    assert!(p.method_decls(ty).unwrap().is_empty());
 }

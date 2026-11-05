@@ -20,6 +20,12 @@ line @0001 11
 line @0004 12
 line @0005 11
 line @0008 14
-local r1 @0002..@0008 "i" I
-local r0 @0001..@0009 "s" I
-local r2 @0000..@0009 "n" I
+local l0 r1 @0002..@0008 "i" I
+local l1 r0 @0001..@0009 "s" I
+local l2 r2 @0000..@0009 "n" I
+bind l0 "i" v3 @0002
+bind l0 "i" v7 @0007
+bind l1 "s" v1 @0001
+bind l1 "s" v4 @0002
+bind l1 "s" v5 @0005
+bind l2 "n" v0 @0000

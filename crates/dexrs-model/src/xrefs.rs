@@ -24,11 +24,26 @@
 //! lookups and no hashing. Within a key, sites are in load order of their
 //! class definitions, then in the order of the methods in the class data,
 //! then by code unit, whatever the number of threads.
+//!
+//! The targets of method handles are filed too, apart from the instruction
+//! operands: a `const-method-handle` instruction, and an `invoke-custom`
+//! instruction for its call site's bootstrap handle and every method handle
+//! among its extra arguments, are also filed under the method or field the
+//! handle names ([`Program::handle_refs_to_method`],
+//! [`Program::handle_refs_to_field`]). They count against [`MAX_SITES`] but
+//! not in [`XrefStats::sites`]. Each distinct `call_site_item` is decoded
+//! once, however many call sites share it, and the items of an entry
+//! together at most one value per byte of the entry
+//! ([`Anomaly::CallSiteTargetsTruncated`] past that); the sites of a code
+//! item are counted in one step per instruction, however many handle
+//! targets its call sites have, before the per-entry limit decides whether
+//! its definition is stored.
 
 use rayon::prelude::*;
 
 use dexrs_format::{
-    CallSiteIdx, Dex, FieldIdx, MethodHandleIdx, MethodIdx, Offset, ProtoIdx, StringIdx, TypeIdx,
+    CallSiteIdx, Dex, EncodedValue, FieldIdx, MethodHandleIdx, MethodHandleTarget, MethodIdx,
+    Offset, ProtoIdx, StringIdx, TypeIdx,
 };
 use dexrs_insn::{CodeUnit, Insns, Opcode, RefKind};
 
@@ -116,6 +131,11 @@ pub struct XrefStats {
     pub call_site_sites: u64,
     /// Sites of `const-method-handle`.
     pub method_handle_sites: u64,
+    /// Entries filed under the method or field a method handle names, apart
+    /// from [`sites`](Self::sites): one per `const-method-handle`
+    /// instruction and one per distinct handle target of an `invoke-custom`
+    /// instruction's call site.
+    pub handle_target_sites: u64,
     /// Distinct code items that could not be read or decoded to their end,
     /// or that overlap the one before them and were not decoded.
     pub bad_code: u64,
@@ -128,20 +148,134 @@ pub struct XrefStats {
 }
 
 /// The layout of the key space: methods, fields, types, strings,
-/// prototypes, then the call sites and method handles of each entry.
+/// prototypes, then the call sites and method handles of each entry, then
+/// the methods and the fields again for the targets of method handles.
+/// The counts of each kind are the interner's when the index was built, so
+/// an id interned later has no key.
 #[derive(Clone, Debug, Default)]
 struct Keys {
+    /// The number of methods, fields, types, strings and prototypes.
+    counts: [u32; 5],
     field: u32,
     ty: u32,
     string: u32,
     proto: u32,
     call_site: Box<[(u32, u32)]>,
     method_handle: Box<[(u32, u32)]>,
+    handle_method: u32,
+    handle_field: u32,
     end: u32,
+    /// Per entry: the handle-target key of each method handle, or `NO_KEY`.
+    handle_targets: Box<[Box<[u32]>]>,
+    /// Per entry: per call site, the range of its handle-target keys in
+    /// `site_target_list`, distinct, of its bootstrap handle and the method
+    /// handles among its extra arguments. Call sites that share a
+    /// `call_site_item` share one range.
+    site_targets: Box<[Box<[KeyRange]>]>,
+    site_target_list: Box<[Box<[u32]>]>,
+}
+
+/// A range of handle-target keys: start and end in an entry's key list.
+type KeyRange = (u32, u32);
+
+/// A method handle whose target has no key.
+const NO_KEY: u32 = u32::MAX;
+
+/// Adds the method handles among `values` (and the arrays among them) to
+/// `out`, each value decoded taking one from `budget`. Returns `false`, with
+/// `out` incomplete, when the budget runs out first.
+fn handles_in(
+    values: dexrs_format::EncodedValues<'_>,
+    out: &mut Vec<MethodHandleIdx>,
+    budget: &mut u64,
+) -> bool {
+    for v in values {
+        let Some(left) = budget.checked_sub(1) else {
+            return false;
+        };
+        *budget = left;
+        match v {
+            Ok(EncodedValue::MethodHandle(h)) => out.push(h),
+            Ok(EncodedValue::Array(a)) => {
+                if !handles_in(a.iter(), out, budget) {
+                    return false;
+                }
+            }
+            Ok(_) => {}
+            Err(_) => return true,
+        }
+    }
+    true
+}
+
+/// The handle-target keys of the call sites of one entry, see
+/// [`Keys::site_targets`]: each distinct `call_site_item` decoded once, and
+/// all of them together decoding at most one value per byte of the entry.
+/// Past that, a call site whose item was not decoded yet gets no keys and
+/// the entry gets one [`Anomaly::CallSiteTargetsTruncated`].
+fn call_site_targets(
+    d: &Dex<'_>,
+    dex: DexId,
+    targets: &[u32],
+) -> (Box<[KeyRange]>, Box<[u32]>, Option<Anomaly>) {
+    let n = d.call_site_ids().len();
+    let mut ranges = Vec::with_capacity(n as usize);
+    let mut keys: Vec<u32> = Vec::new();
+    let mut by_item: std::collections::HashMap<u32, KeyRange> = std::collections::HashMap::new();
+    let mut budget = d.bytes().len() as u64;
+    let mut handles = Vec::new();
+    let mut left_out: Option<(CallSiteIdx, u64)> = None;
+    for i in 0..n {
+        let Ok(id) = d.call_site_id(CallSiteIdx(i)) else {
+            ranges.push((0, 0));
+            continue;
+        };
+        if let Some(&range) = by_item.get(&id.call_site_off.0) {
+            ranges.push(range);
+            continue;
+        }
+        if let Some((_, count)) = &mut left_out {
+            *count += 1;
+            ranges.push((0, 0));
+            continue;
+        }
+        handles.clear();
+        let mut complete = true;
+        if let Ok(site) = d.call_site_at(id.call_site_off) {
+            handles.push(site.method_handle);
+            complete = handles_in(site.extra_args(), &mut handles, &mut budget);
+        }
+        if !complete {
+            left_out = Some((CallSiteIdx(i), 1));
+            ranges.push((0, 0));
+            continue;
+        }
+        let mut own: Vec<u32> = handles
+            .iter()
+            .filter_map(|h| targets.get(h.0 as usize).copied())
+            .filter(|&k| k != NO_KEY)
+            .collect();
+        own.sort_unstable();
+        own.dedup();
+        // At most one key per value decoded, so within the entry's size.
+        let start = u32::try_from(keys.len()).unwrap_or(u32::MAX);
+        keys.extend(own);
+        let end = u32::try_from(keys.len()).unwrap_or(u32::MAX);
+        by_item.insert(id.call_site_off.0, (start, end));
+        ranges.push((start, end));
+    }
+    let anomaly = left_out.map(
+        |(call_site, call_sites)| Anomaly::CallSiteTargetsTruncated {
+            dex,
+            call_site,
+            call_sites,
+        },
+    );
+    (ranges.into_boxed_slice(), keys.into_boxed_slice(), anomaly)
 }
 
 impl Keys {
-    fn new(p: &Program<'_>) -> Option<Keys> {
+    fn new(p: &Program<'_>) -> Option<(Keys, Vec<Anomaly>)> {
         let s = &p.symbols;
         let mut end = 0u32;
         let mut take = |n: usize| -> Option<u32> {
@@ -164,17 +298,83 @@ impl Keys {
             let n = d.method_handles().len();
             method_handle.push((take(n as usize)?, n));
         }
+        let handle_method = take(s.method_count())?;
+        let handle_field = take(s.field_count())?;
         // One more for the end offset.
         end.checked_add(1)?;
-        Some(Keys {
+        let mut handle_targets = Vec::with_capacity(p.files.len());
+        let mut site_targets = Vec::with_capacity(p.files.len());
+        let mut site_target_list = Vec::with_capacity(p.files.len());
+        let mut anomalies = Vec::new();
+        for (i, (d, map)) in p.files.iter().zip(&p.maps).enumerate() {
+            let targets: Box<[u32]> = (0..d.method_handles().len())
+                .map(
+                    |i| match d.method_handle(MethodHandleIdx(i)).map(|h| h.target()) {
+                        Ok(MethodHandleTarget::Method(m)) => {
+                            map.method(m).map_or(NO_KEY, |m| handle_method + m.0)
+                        }
+                        Ok(MethodHandleTarget::Field(f)) => {
+                            map.field(f).map_or(NO_KEY, |f| handle_field + f.0)
+                        }
+                        _ => NO_KEY,
+                    },
+                )
+                .collect();
+            let (ranges, keys, anomaly) = call_site_targets(d, DexId(i as u16), &targets);
+            anomalies.extend(anomaly);
+            handle_targets.push(targets);
+            site_targets.push(ranges);
+            site_target_list.push(keys);
+        }
+        let count = |n: usize| u32::try_from(n).ok();
+        let keys = Keys {
+            counts: [
+                count(s.method_count())?,
+                count(s.field_count())?,
+                count(s.type_count())?,
+                count(s.string_count())?,
+                count(s.proto_count())?,
+            ],
             field,
             ty,
             string,
             proto,
             call_site: call_site.into_boxed_slice(),
             method_handle: method_handle.into_boxed_slice(),
+            handle_method,
+            handle_field,
             end,
-        })
+            handle_targets: handle_targets.into_boxed_slice(),
+            site_targets: site_targets.into_boxed_slice(),
+            site_target_list: site_target_list.into_boxed_slice(),
+        };
+        Some((keys, anomalies))
+    }
+
+    /// The handle-target keys of the method handle or call site an operand
+    /// of kind `kind` with index `raw` of entry `dex` names.
+    fn handle_targets(&self, dex: DexId, kind: RefKind, raw: u32) -> &[u32] {
+        let d = dex.index();
+        match kind {
+            RefKind::MethodHandle => self
+                .handle_targets
+                .get(d)
+                .and_then(|t| t.get(raw as usize))
+                .filter(|&&k| k != NO_KEY)
+                .map_or(&[], std::slice::from_ref),
+            RefKind::CallSite => {
+                let (Some(ranges), Some(keys)) =
+                    (self.site_targets.get(d), self.site_target_list.get(d))
+                else {
+                    return &[];
+                };
+                match ranges.get(raw as usize) {
+                    Some(&(s, e)) => keys.get(s as usize..e as usize).unwrap_or(&[]),
+                    None => &[],
+                }
+            }
+            _ => &[],
+        }
     }
 
     /// The key of the symbol that an index operand of an instruction in
@@ -224,9 +424,14 @@ impl XrefIndex {
     }
 
     pub(crate) fn heap_bytes(&self) -> usize {
+        let k = &self.keys;
+        let nested = |v: &[Box<[u32]>]| v.iter().map(|x| x.len() * 4).sum::<usize>();
         self.offsets.len() * 4
             + self.sites.len() * std::mem::size_of::<Site>()
-            + (self.keys.call_site.len() + self.keys.method_handle.len()) * 8
+            + (k.call_site.len() + k.method_handle.len()) * 8
+            + nested(&k.handle_targets)
+            + k.site_targets.iter().map(|x| x.len() * 8).sum::<usize>()
+            + nested(&k.site_target_list)
     }
 }
 
@@ -241,14 +446,16 @@ struct Sweep {
 }
 
 /// Decodes the code item at `off` of `dex` and hands every site's key,
-/// position and opcode to `emit`.
+/// position and opcode to `emit`; without `emit` it only counts them, so
+/// that counting costs one step per instruction however many handle
+/// targets an `invoke-custom` call site has.
 fn sweep(
     dex: &Dex<'_>,
     map: &DexMap,
     keys: &Keys,
     dex_id: DexId,
     off: Offset,
-    mut emit: impl FnMut(u32, CodeUnit, Opcode),
+    mut emit: Option<&mut dyn FnMut(u32, CodeUnit, Opcode)>,
 ) -> Sweep {
     let mut out = Sweep::default();
     let code = match dex.code(off) {
@@ -260,8 +467,14 @@ fn sweep(
     };
     let mut record = |out: &mut Sweep, at: CodeUnit, op: Opcode, kind: RefKind, raw: u32| {
         if let Some(key) = keys.of(map, dex_id, kind, raw) {
-            out.sites += 1;
-            emit(key, at, op);
+            let targets = keys.handle_targets(dex_id, kind, raw);
+            out.sites += 1 + targets.len() as u64;
+            if let Some(emit) = emit.as_deref_mut() {
+                emit(key, at, op);
+                for &target in targets {
+                    emit(target, at, op);
+                }
+            }
         } else {
             out.bad_refs += 1;
             out.first_bad.get_or_insert((at, kind, raw));
@@ -299,7 +512,10 @@ type ItemSite = [u32; 3];
 /// and, rarely, what went wrong.
 #[derive(Debug, Default)]
 struct ItemCount {
-    sites: u32,
+    /// The sites, handle targets included: up to the instructions times
+    /// one more than the most handle targets of a call site, which can pass
+    /// 2^32.
+    sites: u64,
     insns: u32,
     trouble: Option<Box<Sweep>>,
 }
@@ -374,7 +590,7 @@ fn overlapping(p: &Program<'_>, items: &[(u16, u32)]) -> Vec<bool> {
 fn build_limited(p: &Program<'_>, limit: u64) -> (XrefIndex, Vec<Anomaly>) {
     let mut stats = XrefStats::default();
     let mark = p.anomalies.len();
-    let Some(keys) = Keys::new(p) else {
+    let Some((keys, key_anomalies)) = Keys::new(p) else {
         stats.truncated = true;
         let index = XrefIndex {
             stats,
@@ -400,7 +616,8 @@ fn build_limited(p: &Program<'_>, limit: u64) -> (XrefIndex, Vec<Anomaly>) {
     items.dedup();
     stats.code_items = items.len() as u64;
     let skip = overlapping(p, &items);
-    let sweep_item = |&(dex, off): &(u16, u32), emit: &mut dyn FnMut(u32, CodeUnit, Opcode)| {
+    let sweep_item = |&(dex, off): &(u16, u32),
+                      emit: Option<&mut dyn FnMut(u32, CodeUnit, Opcode)>| {
         let dex_id = DexId(dex);
         match (p.get_dex(dex_id), p.dex_map(dex_id)) {
             (Some(d), Some(map)) => sweep(d, map, &keys, dex_id, Offset(off), emit),
@@ -424,11 +641,11 @@ fn build_limited(p: &Program<'_>, limit: u64) -> (XrefIndex, Vec<Anomaly>) {
                     ..ItemCount::default()
                 };
             }
-            let found = sweep_item(item, &mut |_, _, _| {});
+            let found = sweep_item(item, None);
             let troubled = found.error.is_some() || found.first_bad.is_some();
             ItemCount {
+                sites: found.sites,
                 // A code item holds fewer than 2^32 code units.
-                sites: found.sites as u32,
                 insns: found.insns as u32,
                 trouble: troubled.then(|| Box::new(found)),
             }
@@ -479,12 +696,12 @@ fn build_limited(p: &Program<'_>, limit: u64) -> (XrefIndex, Vec<Anomaly>) {
     // Which definitions fit: in load order, each one whose sites keep the
     // program within `limit` and its entry within its size in bytes. One
     // that does not is left out and the next ones are tried.
-    let item_count = |l: &Listing| u64::from(counts[l.item as usize].sites);
+    let item_count = |l: &Listing| counts[l.item as usize].sites;
     let budgets: Vec<u64> = p.files.iter().map(|d| d.bytes().len() as u64).collect();
     let mut spent = vec![0u64; budgets.len()];
     let mut total = 0u64;
     let mut kept_def = vec![true; defs.len()];
-    let mut anomalies = Vec::new();
+    let mut anomalies = key_anomalies;
     let mut first = 0;
     while first < listings.len() {
         let (def, dex) = (listings[first].def, listings[first].dex.index());
@@ -593,12 +810,15 @@ fn build_limited(p: &Program<'_>, limit: u64) -> (XrefIndex, Vec<Anomaly>) {
             if times == 0 || count.sites == 0 {
                 continue;
             }
-            sweep_item(item, &mut |key, at, op| {
-                if let Some(slot) = out.get_mut(pos) {
-                    *slot = [key, at.0, u32::from(op.byte())];
-                }
-                pos += 1;
-            });
+            sweep_item(
+                item,
+                Some(&mut |key, at, op| {
+                    if let Some(slot) = out.get_mut(pos) {
+                        *slot = [key, at.0, u32::from(op.byte())];
+                    }
+                    pos += 1;
+                }),
+            );
         }
     });
     let sites_of = |i: u32| &item_sites[starts[i as usize]..starts[i as usize + 1]];
@@ -668,9 +888,16 @@ fn build_limited(p: &Program<'_>, limit: u64) -> (XrefIndex, Vec<Anomaly>) {
     drop(item_sites);
 
     let span = |from: u32, to: u32| u64::from(offsets[to as usize] - offsets[from as usize]);
-    let first_cs = keys.call_site.first().map_or(keys.end, |&(b, _)| b);
-    let first_mh = keys.method_handle.first().map_or(keys.end, |&(b, _)| b);
-    stats.sites = sites.len() as u64;
+    let first_cs = keys
+        .call_site
+        .first()
+        .map_or(keys.handle_method, |&(b, _)| b);
+    let first_mh = keys
+        .method_handle
+        .first()
+        .map_or(keys.handle_method, |&(b, _)| b);
+    stats.handle_target_sites = span(keys.handle_method, keys.end);
+    stats.sites = sites.len() as u64 - stats.handle_target_sites;
     stats.method_sites = span(0, keys.field);
     let field_sites =
         &sites[offsets[keys.field as usize] as usize..offsets[keys.ty as usize] as usize];
@@ -680,7 +907,7 @@ fn build_limited(p: &Program<'_>, limit: u64) -> (XrefIndex, Vec<Anomaly>) {
     stats.string_sites = span(keys.string, keys.proto);
     stats.proto_sites = span(keys.proto, first_cs);
     stats.call_site_sites = span(first_cs, first_mh);
-    stats.method_handle_sites = span(first_mh, keys.end);
+    stats.method_handle_sites = span(first_mh, keys.handle_method);
 
     let mut index = XrefIndex {
         keys,
@@ -762,8 +989,7 @@ impl Program<'_> {
     /// [`Site::invoke_kind`] tells the kind.
     #[must_use]
     pub fn xrefs_to_method(&self, m: MethodId) -> &[Site] {
-        let n = self.symbols.method_count();
-        self.sites(|_| (m.index() < n).then_some(m.0))
+        self.sites(|k| (m.0 < k.counts[0]).then_some(m.0))
     }
 
     /// The instructions that read or write field `f`; see
@@ -771,8 +997,7 @@ impl Program<'_> {
     /// [`field_writes`](Self::field_writes).
     #[must_use]
     pub fn xrefs_to_field(&self, f: FieldId) -> &[Site] {
-        let n = self.symbols.field_count();
-        self.sites(|k| (f.index() < n).then(|| k.field + f.0))
+        self.sites(|k| (f.0 < k.counts[1]).then(|| k.field + f.0))
     }
 
     /// The instructions that read field `f`.
@@ -792,15 +1017,13 @@ impl Program<'_> {
     /// [`implementers`](Self::implementers)).
     #[must_use]
     pub fn xrefs_to_type(&self, t: TypeId) -> &[Site] {
-        let n = self.symbols.type_count();
-        self.sites(|k| (t.index() < n).then(|| k.ty + t.0))
+        self.sites(|k| (t.0 < k.counts[2]).then(|| k.ty + t.0))
     }
 
     /// The `const-string` and `const-string/jumbo` instructions of string `s`.
     #[must_use]
     pub fn xrefs_to_string(&self, s: StringId) -> &[Site] {
-        let n = self.symbols.string_count();
-        self.sites(|k| (s.index() < n).then(|| k.string + s.0))
+        self.sites(|k| (s.0 < k.counts[3]).then(|| k.string + s.0))
     }
 
     /// The instructions whose prototype operand is `p`: `invoke-polymorphic*`
@@ -808,8 +1031,7 @@ impl Program<'_> {
     /// `const-method-type`.
     #[must_use]
     pub fn xrefs_to_proto(&self, p: ProtoId) -> &[Site] {
-        let n = self.symbols.proto_count();
-        self.sites(|k| (p.index() < n).then(|| k.proto + p.0))
+        self.sites(|k| (p.0 < k.counts[4]).then(|| k.proto + p.0))
     }
 
     /// The `invoke-custom*` instructions of call site `idx` of entry `dex`.
@@ -829,6 +1051,25 @@ impl Program<'_> {
             let &(base, len) = k.method_handle.get(dex.index())?;
             (idx.0 < len).then(|| base + idx.0)
         })
+    }
+
+    /// The instructions that name method `m` through a method handle: each
+    /// `const-method-handle` whose handle invokes `m`, and each
+    /// `invoke-custom` whose call site's bootstrap handle or a method handle
+    /// among whose extra arguments invokes `m` (once per instruction). Such
+    /// as a lambda body that `LambdaMetafactory` links. These are not in
+    /// [`xrefs_to_method`](Self::xrefs_to_method).
+    #[must_use]
+    pub fn handle_refs_to_method(&self, m: MethodId) -> &[Site] {
+        self.sites(|k| (m.0 < k.counts[0]).then(|| k.handle_method + m.0))
+    }
+
+    /// The instructions that name field `f` through a method handle, as
+    /// [`handle_refs_to_method`](Self::handle_refs_to_method) does for
+    /// methods. These are not in [`xrefs_to_field`](Self::xrefs_to_field).
+    #[must_use]
+    pub fn handle_refs_to_field(&self, f: FieldId) -> &[Site] {
+        self.sites(|k| (f.0 < k.counts[1]).then(|| k.handle_field + f.0))
     }
 
     /// The strings whose text contains `needle`, in id order, over the
