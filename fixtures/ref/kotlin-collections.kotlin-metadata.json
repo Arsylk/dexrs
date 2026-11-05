@@ -1,0 +1,361 @@
+{
+  "Lfx/kotlin/collections/CollectionsKt$chains$$inlined$sortedBy$1;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 816,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": false,
+    "function": null
+  },
+  "Lfx/kotlin/collections/CollectionsKt;": {
+    "header": {
+      "k": 2,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "FileFacade",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "functions": [
+      {
+        "name": "factories",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "kotlin/Int",
+        "signature": "factories()I",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "chains",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "people",
+            "flags": [],
+            "type": "kotlin/collections/List<fx/kotlin/collections/Person>",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/String",
+        "signature": "chains(Ljava/util/List;)Ljava/lang/String;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "destructuring",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "people",
+            "flags": [],
+            "type": "kotlin/collections/List<fx/kotlin/collections/Person>",
+            "varargElementType": null
+          },
+          {
+            "name": "m",
+            "flags": [],
+            "type": "kotlin/collections/Map<kotlin/String, kotlin/Int>",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Int",
+        "signature": "destructuring(Ljava/util/List;Ljava/util/Map;)I",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "pairs",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "kotlin/String",
+        "signature": "pairs()Ljava/lang/String;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "sequences",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "n",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Int",
+        "signature": "sequences(I)I",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "mutation",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "kotlin/Int",
+        "signature": "mutation()I",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "nulls",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "xs",
+            "flags": [],
+            "type": "kotlin/collections/List<kotlin/Int?>",
+            "varargElementType": null
+          },
+          {
+            "name": "m",
+            "flags": [],
+            "type": "kotlin/collections/Map<kotlin/String, kotlin/Int>",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Int",
+        "signature": "nulls(Ljava/util/List;Ljava/util/Map;)I",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "useAll",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "kotlin/String",
+        "signature": "useAll()Ljava/lang/String;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "main",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "kotlin/Unit",
+        "signature": "main()V",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [],
+    "typeAliases": [],
+    "moduleName": "main",
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/collections/Person;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": "fx/kotlin/collections/Person",
+    "flags": ["PUBLIC", "FINAL", "CLASS", "isData"],
+    "typeParameters": [],
+    "supertypes": ["kotlin/Any"],
+    "constructors": [
+      {
+        "flags": ["PUBLIC"],
+        "valueParameters": [
+          {
+            "name": "name",
+            "flags": [],
+            "type": "kotlin/String",
+            "varargElementType": null
+          },
+          {
+            "name": "age",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          },
+          {
+            "name": "city",
+            "flags": [],
+            "type": "kotlin/String",
+            "varargElementType": null
+          }
+        ],
+        "signature": "<init>(Ljava/lang/String;ILjava/lang/String;)V"
+      }
+    ],
+    "functions": [
+      {
+        "name": "component1",
+        "flags": ["PUBLIC", "FINAL", "SYNTHESIZED", "isOperator"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "kotlin/String",
+        "signature": "component1()Ljava/lang/String;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "component2",
+        "flags": ["PUBLIC", "FINAL", "SYNTHESIZED", "isOperator"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "kotlin/Int",
+        "signature": "component2()I",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "component3",
+        "flags": ["PUBLIC", "FINAL", "SYNTHESIZED", "isOperator"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "kotlin/String",
+        "signature": "component3()Ljava/lang/String;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "copy",
+        "flags": ["PUBLIC", "FINAL", "SYNTHESIZED"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "name",
+            "flags": ["declaresDefaultValue"],
+            "type": "kotlin/String",
+            "varargElementType": null
+          },
+          {
+            "name": "age",
+            "flags": ["declaresDefaultValue"],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          },
+          {
+            "name": "city",
+            "flags": ["declaresDefaultValue"],
+            "type": "kotlin/String",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "fx/kotlin/collections/Person",
+        "signature": "copy(Ljava/lang/String;ILjava/lang/String;)Lfx/kotlin/collections/Person;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "equals",
+        "flags": ["PUBLIC", "OPEN", "SYNTHESIZED", "isOperator"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "other",
+            "flags": [],
+            "type": "kotlin/Any?",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Boolean",
+        "signature": "equals(Ljava/lang/Object;)Z",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "hashCode",
+        "flags": ["PUBLIC", "OPEN", "SYNTHESIZED"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "kotlin/Int",
+        "signature": "hashCode()I",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "toString",
+        "flags": ["PUBLIC", "OPEN", "SYNTHESIZED"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "kotlin/String",
+        "signature": "toString()Ljava/lang/String;",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [
+      {
+        "name": "name",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "getterFlags": ["PUBLIC", "FINAL"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/String",
+        "setterParameter": null,
+        "fieldSignature": "name:Ljava/lang/String;",
+        "getterSignature": "getName()Ljava/lang/String;",
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      },
+      {
+        "name": "age",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "getterFlags": ["PUBLIC", "FINAL"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/Int",
+        "setterParameter": null,
+        "fieldSignature": "age:I",
+        "getterSignature": "getAge()I",
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      },
+      {
+        "name": "city",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "getterFlags": ["PUBLIC", "FINAL"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/String",
+        "setterParameter": null,
+        "fieldSignature": "city:Ljava/lang/String;",
+        "getterSignature": "getCity()Ljava/lang/String;",
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      }
+    ],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "main",
+    "anonymousObjectOriginName": null,
+    "localDelegatedProperties": []
+  }
+}

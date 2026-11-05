@@ -1,0 +1,43 @@
+method Lfx/java/loops/Loops;->doWhileExits(I)I  regs=4 ins=1 outs=0 units=18
+B0 @0000:
+  v0 = param 0            ; I
+  v1 = const i32 0        @0000  ; int32
+  v2 = const i32 0        @0001  ; int32
+  goto B1
+B1 @0002  preds: B0(fallthrough) B6(iftrue):
+  v3 = phi [B0: v1, B6: v5]   @0002  ; int32
+  v9 = phi [B0: v2, B6: v11]   @0002  ; int32
+  v4 = const i32 1        @0002  ; int32
+  v5 = binary add.int v3, v4   @0002  ; int32
+  v6 = const i32 3        @0004  ; int32
+  v7 = binary rem.int v5, v6   @0004  ; int32
+  if nez v7 -> B3 else B2   @0006
+B2 @0008  preds: B1(iffalse):
+  goto B6                 @0008
+B3 @0009  preds: B1(iftrue):
+  v8 = const i32 50       @0009  ; int32
+  if le v9, v8 -> B5 else B4   @000b
+B4 @000d  preds: B3(iffalse):
+  goto B7                 @000d
+B5 @000e  preds: B3(iftrue):
+  v10 = binary add.int v9, v5   @000e  ; int32
+  goto B6
+B6 @000f  preds: B2(jump) B5(fallthrough):
+  v11 = phi [B2: v9, B5: v10]   @000f  ; int32
+  if lt v5, v0 -> B1 else B7   @000f
+B7 @0011  preds: B4(jump) B6(iffalse):
+  v12 = phi [B4: v9, B6: v11]   @0011  ; int32
+  return v12              @0011
+line @0000 185
+line @0001 186
+line @0002 188
+line @0004 189
+line @0008 190
+line @0009 192
+line @000d 193
+line @000e 195
+line @000f 196
+line @0011 197
+local r0 @0001..@0012 "i" I
+local r1 @0002..@0012 "acc" I
+local r3 @0000..@0012 "n" I

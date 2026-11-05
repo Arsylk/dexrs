@@ -1,0 +1,40 @@
+method Lfx/java/trycatch/TryCatch;->finallyWithException(Ljava/lang/String;)I  regs=3 ins=1 outs=1 units=29
+B0 @0000:
+  v0 = param 0            ; Ljava/lang/String;
+  v1 = invoke.static Ljava/lang/Integer;->parseInt(Ljava/lang/String;)I {v0}   @0000  ; I
+  goto B1
+  catch Ljava/lang/NumberFormatException; -> B3
+  catch <any> -> B2
+B1 @0004  preds: B0(fallthrough):
+  v11 = sget.int Lfx/java/trycatch/TryCatch;->counter:I   @0004  ; I
+  v12 = const i32 1        @0006  ; int32
+  v13 = binary add.int v11, v12   @0006  ; int32
+  sput.int Lfx/java/trycatch/TryCatch;->counter:I, v13   @0008
+  return v1               @000a
+B2 @000b  preds: B0(catch <any>):
+  v2 = exception          @000b  ; Ljava/lang/Throwable;
+  v3 = sget.int Lfx/java/trycatch/TryCatch;->counter:I   @000c  ; I
+  v4 = const i32 1        @000e  ; int32
+  v5 = binary add.int v3, v4   @000e  ; int32
+  sput.int Lfx/java/trycatch/TryCatch;->counter:I, v5   @0010
+  throw v2                @0012
+B3 @0013  preds: B0(catch Ljava/lang/NumberFormatException;):
+  v6 = exception          @0013  ; Ljava/lang/NumberFormatException;
+  v7 = sget.int Lfx/java/trycatch/TryCatch;->counter:I   @0015  ; I
+  v8 = const i32 1        @0017  ; int32
+  v9 = binary add.int v7, v8   @0017  ; int32
+  sput.int Lfx/java/trycatch/TryCatch;->counter:I, v9   @0019
+  v10 = const i32 -1       @001b  ; int32
+  return v10              @001c
+try @0000..@0004: Ljava/lang/NumberFormatException; @0013, <any> @000b
+line @0000 71
+line @0004 75
+line @000a 71
+line @000b 75
+line @0012 76
+line @0013 72
+line @0014 73
+line @0015 75
+line @001b 73
+local r0 @0014..@001d "e" Ljava/lang/NumberFormatException;
+local r2 @0000..@001d "s" Ljava/lang/String;

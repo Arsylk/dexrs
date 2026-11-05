@@ -1,0 +1,30 @@
+method Lfx/java/switches/Switches;->packed(I)I  regs=2 ins=1 outs=0 units=34
+B0 @0000:
+  v0 = param 0            ; I
+  switch v0 sw0 [0: B6, 1: B5, 2: B4, 3: B3, 4: B2] default B1   @0000
+B1 @0003  preds: B0(default):
+  v1 = const i32 -1       @0003  ; int32
+  return v1               @0004
+B2 @0005  preds: B0(case 4):
+  v2 = const i32 14       @0005  ; int32
+  return v2               @0007
+B3 @0008  preds: B0(case 3):
+  v3 = const i32 13       @0008  ; int32
+  return v3               @000a
+B4 @000b  preds: B0(case 2):
+  v4 = const i32 12       @000b  ; int32
+  return v4               @000d
+B5 @000e  preds: B0(case 1):
+  v5 = const i32 11       @000e  ; int32
+  return v5               @0010
+B6 @0011  preds: B0(case 0):
+  v6 = const i32 10       @0011  ; int32
+  return v6               @0013
+line @0000 12
+line @0003 24
+line @0005 22
+line @0008 20
+line @000b 18
+line @000e 16
+line @0011 14
+local r1 @0000..@0022 "x" I

@@ -1,0 +1,84 @@
+method Lfx/kotlin/control/ControlKt;->classify(I)Ljava/lang/String;  regs=5 ins=1 outs=0 units=65
+B0 @0000:
+  v0 = param 0            ; I
+  if nez v0 -> B2 else B1   @0001
+B1 @0003  preds: B0(iffalse):
+  v1 = const string "zero"   @0003  ; Ljava/lang/String;
+  goto B26                @0005
+B2 @0006  preds: B0(iftrue):
+  v2 = const i32 1        @0006  ; int32
+  if eq v0, v2 -> B25 else B3   @0007
+B3 @0009  preds: B2(iffalse):
+  v3 = const i32 2        @0009  ; int32
+  if eq v0, v3 -> B25 else B4   @000a
+B4 @000c  preds: B3(iffalse):
+  v4 = const i32 3        @000c  ; int32
+  if ne v0, v4 -> B6 else B5   @000d
+B5 @000f  preds: B4(iffalse):
+  goto B25                @000f
+B6 @0010  preds: B4(iftrue):
+  v5 = const i32 4        @0010  ; int32
+  v6 = const i32 10       @0011  ; int32
+  v7 = const i32 0        @0013  ; int32
+  if gt v5, v0 -> B9 else B7   @0014
+B7 @0016  preds: B6(iffalse):
+  if ge v0, v6 -> B9 else B8   @0016
+B8 @0018  preds: B7(iffalse):
+  goto B10                @0019
+B9 @001a  preds: B6(iftrue) B7(iftrue):
+  goto B10
+B10 @001b  preds: B8(jump) B9(fallthrough):
+  v8 = phi [B8: v2, B9: v7]   @001b  ; int32
+  if eqz v8 -> B12 else B11   @001b
+B11 @001d  preds: B10(iffalse):
+  v9 = const string "several"   @001d  ; Ljava/lang/String;
+  goto B26                @001f
+B12 @0020  preds: B10(iftrue):
+  if gt v6, v0 -> B15 else B13   @0020
+B13 @0022  preds: B12(iffalse):
+  v10 = const i32 100      @0022  ; int32
+  if ge v0, v10 -> B15 else B14   @0024
+B14 @0026  preds: B13(iffalse):
+  goto B16                @0027
+B15 @0028  preds: B12(iftrue) B13(iftrue):
+  goto B16
+B16 @0029  preds: B14(jump) B15(fallthrough):
+  v11 = phi [B14: v2, B15: v7]   @0029  ; int32
+  if eqz v11 -> B18 else B17   @0029
+B17 @002b  preds: B16(iffalse):
+  v12 = const string "many"   @002b  ; Ljava/lang/String;
+  goto B26                @002d
+B18 @002e  preds: B16(iftrue):
+  if ltz v0 -> B21 else B19   @002e
+B19 @0030  preds: B18(iffalse):
+  v13 = const i32 1001     @0030  ; int32
+  if ge v0, v13 -> B21 else B20   @0032
+B20 @0034  preds: B19(iffalse):
+  goto B22                @0034
+B21 @0035  preds: B18(iftrue) B19(iftrue):
+  goto B22
+B22 @0036  preds: B20(jump) B21(fallthrough):
+  v14 = phi [B20: v2, B21: v7]   @0036  ; int32
+  if nez v14 -> B24 else B23   @0036
+B23 @0038  preds: B22(iffalse):
+  v15 = const string "out of range"   @0038  ; Ljava/lang/String;
+  goto B26                @003a
+B24 @003b  preds: B22(iftrue):
+  v16 = const string "lots"   @003b  ; Ljava/lang/String;
+  goto B26                @003d
+B25 @003e  preds: B2(iftrue) B3(iftrue) B5(jump):
+  v17 = const string "few"   @003e  ; Ljava/lang/String;
+  goto B26
+B26 @0040  preds: B1(jump) B11(jump) B17(jump) B23(jump) B24(jump) B25(fallthrough):
+  v18 = phi [B1: v1, B11: v9, B17: v12, B23: v15, B24: v16, B25: v17]   @0040  ; Ljava/lang/String;
+  return v18              @0040
+line @0000 13
+line @0001 14
+line @0006 15
+line @0010 16
+line @0020 17
+line @002e 18
+line @003b 19
+line @003e 15
+line @0040 20
+local r4 @0000..@0041 "x" I

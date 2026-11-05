@@ -1,0 +1,15 @@
+method Lfx/java/conditions/Conditions;->max(II)I  regs=3 ins=2 outs=0 units=6
+B0 @0000:
+  v0 = param 0            ; I
+  v1 = param 1            ; I
+  if le v0, v1 -> B2 else B1   @0000
+B1 @0002  preds: B0(iffalse):
+  goto B3                 @0003
+B2 @0004  preds: B0(iftrue):
+  goto B3
+B3 @0005  preds: B1(jump) B2(fallthrough):
+  v2 = phi [B1: v0, B2: v1]   @0005  ; I
+  return v2               @0005
+line @0000 128
+local r1 @0000..@0006 "a" I
+local r2 @0000..@0006 "b" I

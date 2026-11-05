@@ -1,0 +1,45 @@
+method Lfx/smali/trycatch/TryCatch;->handlerInTry(I)I  regs=3 ins=1 outs=1 units=23
+B0 @0000:
+  v0 = param 0            ; I
+  v1 = const i32 0        @0000  ; int32
+  goto B1
+B1 @0001  preds: B0(fallthrough):
+  v2 = binary div.int v1, v0   @0001  ; int32
+  goto B2
+  catch Ljava/lang/ArithmeticException; -> B3
+  catch Ljava/lang/RuntimeException; -> B6
+B2 @0003  preds: B1(fallthrough):
+  return v2               @0003
+B3 @0004  preds: B1(catch Ljava/lang/ArithmeticException;):
+  v3 = exception          @0004  ; Ljava/lang/ArithmeticException;
+  v4 = const i32 1        @0005  ; int32
+  goto B4
+B4 @0006  preds: B3(fallthrough):
+  v5 = binary div.int v4, v0   @0006  ; int32
+  goto B5
+  catch Ljava/lang/RuntimeException; -> B6
+B5 @0008  preds: B4(fallthrough):
+  return v5               @0008
+B6 @0009  preds: B1(catch Ljava/lang/RuntimeException;) B4(catch Ljava/lang/RuntimeException;):
+  v6 = exception          @0009  ; Ljava/lang/RuntimeException;
+  goto B7
+B7 @000a  preds: B6(fallthrough):
+  v7 = const i32 2        @000a  ; int32
+  goto B8
+B8 @000b  preds: B7(fallthrough):
+  v8 = invoke.virtual Ljava/lang/Throwable;->getMessage()Ljava/lang/String; {v6}   @000b  ; Ljava/lang/String;
+  goto B9
+  catch Ljava/lang/NullPointerException; -> B11
+B9 @000f  preds: B8(fallthrough):
+  v9 = invoke.virtual Ljava/lang/String;->length()I {v8}   @000f  ; I
+  goto B10
+  catch Ljava/lang/NullPointerException; -> B11
+B10 @0013  preds: B9(fallthrough):
+  return v9               @0013
+B11 @0014  preds: B8(catch Ljava/lang/NullPointerException;) B9(catch Ljava/lang/NullPointerException;):
+  v10 = exception          @0014  ; Ljava/lang/NullPointerException;
+  v11 = const i32 3        @0015  ; int32
+  return v11              @0016
+try @0001..@0003: Ljava/lang/ArithmeticException; @0004, Ljava/lang/RuntimeException; @0009
+try @0003..@0008: Ljava/lang/RuntimeException; @0009
+try @000a..@0013: Ljava/lang/NullPointerException; @0014

@@ -1,0 +1,55 @@
+method Lfx/java/switches/Switches;->inLoop([I)I  regs=5 ins=1 outs=0 units=36
+B0 @0000:
+  v0 = param 0            ; [I
+  v1 = const i32 0        @0000  ; int32
+  v2 = array-length v0    @0001  ; prim I
+  v3 = const i32 0        @0002  ; int32
+  goto B1
+B1 @0003  preds: B0(fallthrough) B8(jump):
+  v4 = phi [B0: v3, B8: v17]   @0003  ; int32
+  v6 = phi [B0: v1, B8: v18]   @0003  ; int32
+  if ge v4, v2 -> B9 else B2   @0003
+B2 @0005  preds: B1(iffalse):
+  v5 = aget.int v0, v4    @0005  ; int32
+  switch v5 sw0 [0: B6, 1: B5, 2: B4] default B3   @0007
+B3 @000a  preds: B2(default):
+  v7 = const i32 -1       @000a  ; int32
+  v8 = binary add.int v6, v7   @000a  ; int32
+  goto B7                 @000c
+B4 @000d  preds: B2(case 2):
+  v9 = const i32 2        @000d  ; int32
+  v10 = binary add.int v6, v9   @000d  ; int32
+  goto B7                 @000f
+B5 @0010  preds: B2(case 1):
+  v11 = const i32 1        @0010  ; int32
+  v12 = binary add.int v6, v11   @0010  ; int32
+  goto B7                 @0012
+B6 @0013  preds: B2(case 0):
+  goto B8                 @0013
+B7 @0014  preds: B3(jump) B4(jump) B5(jump):
+  v13 = phi [B3: v8, B4: v10, B5: v12]   @0014  ; int32
+  v14 = const i32 2        @0014  ; int32
+  v15 = binary mul.int v13, v14   @0014  ; int32
+  goto B8
+B8 @0016  preds: B6(jump) B7(fallthrough):
+  v18 = phi [B6: v6, B7: v15]   @0016  ; int32
+  v16 = const i32 1        @0016  ; int32
+  v17 = binary add.int v4, v16   @0016  ; int32
+  goto B1                 @0018
+B9 @0019  preds: B1(iftrue):
+  return v6               @0019
+line @0000 240
+line @0001 241
+line @0007 242
+line @000a 252
+line @000d 249
+line @000f 250
+line @0010 246
+line @0012 247
+line @0013 244
+line @0014 254
+line @0016 241
+line @0019 256
+local r3 @0007..@0016 "x" I
+local r0 @0001..@0024 "acc" I
+local r4 @0000..@0024 "xs" [I

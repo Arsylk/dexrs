@@ -1,0 +1,13 @@
+method Lfx/smali/control/Control;->unreachable(I)I  regs=2 ins=1 outs=1 units=19
+B0 @0000:
+  v0 = param 0            ; I
+  if eqz v0 -> B2 else B1   @0000
+B1 @0002  preds: B0(iffalse):
+  v1 = const i32 1        @0002  ; int32
+  return v1               @0003
+B2 @0007  preds: B0(iftrue):
+  goto B3                 @0007
+B3 @000b  preds: B2(jump):
+  v2 = new-instance Ljava/lang/IllegalStateException;   @000b  ; Ljava/lang/IllegalStateException;
+  invoke.direct Ljava/lang/IllegalStateException;-><init>()V {v2}   @000d
+  throw v2                @0010

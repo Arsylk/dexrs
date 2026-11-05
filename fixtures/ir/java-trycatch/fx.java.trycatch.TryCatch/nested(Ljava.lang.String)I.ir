@@ -1,0 +1,53 @@
+method Lfx/java/trycatch/TryCatch;->nested(Ljava/lang/String;)I  regs=4 ins=1 outs=3 units=26
+B0 @0000:
+  v0 = param 0            ; Ljava/lang/String;
+  v1 = invoke.static Ljava/lang/Integer;->parseInt(Ljava/lang/String;)I {v0}   @0000  ; I
+  goto B1
+  catch Ljava/lang/NumberFormatException; -> B3
+  catch Ljava/lang/IllegalStateException; -> B2
+B1 @0004  preds: B0(fallthrough):
+  return v1               @0004
+B2 @0005  preds: B0(catch Ljava/lang/IllegalStateException;) B4(catch Ljava/lang/IllegalStateException;) B6(catch Ljava/lang/IllegalStateException;) B7(catch Ljava/lang/IllegalStateException;) B8(catch Ljava/lang/IllegalStateException;) B9(catch Ljava/lang/IllegalStateException;):
+  v7 = exception          @0005  ; Ljava/lang/IllegalStateException;
+  goto B10                @0006
+B3 @0007  preds: B0(catch Ljava/lang/NumberFormatException;):
+  v2 = exception          @0007  ; Ljava/lang/NumberFormatException;
+  goto B4
+B4 @0008  preds: B3(fallthrough):
+  v3 = invoke.virtual Ljava/lang/String;->isEmpty()Z {v0}   @0008  ; Z
+  if nez v3 -> B6 else B5   @000c
+  catch Ljava/lang/IllegalStateException; -> B2
+B5 @000e  preds: B4(iffalse):
+  v4 = const i32 -1       @000e  ; int32
+  return v4               @000f
+B6 @0010  preds: B4(iftrue):
+  v5 = new-instance Ljava/lang/IllegalStateException;   @0010  ; Ljava/lang/IllegalStateException;
+  goto B7
+  catch Ljava/lang/IllegalStateException; -> B2
+B7 @0012  preds: B6(fallthrough):
+  v6 = const string "empty"   @0012  ; Ljava/lang/String;
+  goto B8
+  catch Ljava/lang/IllegalStateException; -> B2
+B8 @0014  preds: B7(fallthrough):
+  invoke.direct Ljava/lang/IllegalStateException;-><init>(Ljava/lang/String;Ljava/lang/Throwable;)V {v5, v6, v2}   @0014
+  goto B9
+  catch Ljava/lang/IllegalStateException; -> B2
+B9 @0017  preds: B8(fallthrough):
+  throw v5                @0017
+  catch Ljava/lang/IllegalStateException; -> B2
+B10 @0018  preds: B2(jump):
+  v8 = const i32 -2       @0018  ; int32
+  return v8               @0019
+try @0000..@0004: Ljava/lang/NumberFormatException; @0007, Ljava/lang/IllegalStateException; @0005
+try @0008..@0018: Ljava/lang/IllegalStateException; @0005
+line @0000 45
+line @0005 52
+line @0007 46
+line @0008 47
+line @000e 50
+line @0010 48
+line @0018 53
+local r3 @0000..@0017 "s" Ljava/lang/String;
+local r0 @0008..@0018 "e" Ljava/lang/NumberFormatException;
+local r0 @0018..@001a "e" Ljava/lang/IllegalStateException;
+local r3 @0018..@001a "s" Ljava/lang/String;

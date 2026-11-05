@@ -1,0 +1,50 @@
+# Crafted metadata for KmText.java probe, and the expected dump in probes.kmtext:
+# k|mv|d1 bytes in hex|d2 strings joined by ','. tests/kmtext.rs decodes each line with
+# dex-rs and compares; an error line only requires dex-rs to fail too.
+
+# Messages and string-table records that declare more bytes than their stream holds: read to the end of the stream when it falls between two fields (wire.rs).
+1|2.4.0|040A02080218004A3210011A023000|a/B,f
+1|2.4.0|040A02080218004A32100110|a/B,f
+1|2.4.0|040A02080218004A0410011A0A3000|a/B,f
+1|2.4.0|040A1008021800|a/B,x
+1|2.4.0|040A0208021800120501|a/B,x
+1|2.4.0|040A020803180088020B080112093132|a/B,p,x
+
+# The string table's length as LimitedInputStream reads it: past the end of the data, or negative (schema.rs parse_jvm_data).
+2|2.4.0|050A00|
+2|2.4.0|050A0208|
+2|2.4.0|FFFFFFFFFFFFFFFFFF01C83E00|
+2|2.4.0|FFFFFFFF0FC83E00|
+2|2.4.0|FFFFFFFFFFFFFFFFFF01|
+
+# Ten-byte varints of bool and sint64 fields, read as the runtime's fast path reads them (wire.rs read_varint64).
+1|2.4.0|040A0208021800320D30011880808080808080808000|a/B,kotlin/Any
+1|2.4.0|040A0208021800320D30011880808080808080808001|a/B,kotlin/Any
+1|2.4.0|040A0208021800320D3001188180808080808080807E|a/B,kotlin/Any
+1|2.4.0|040A0208021800320D300118FF808080808080808000|a/B,kotlin/Any
+1|2.4.0|040A02080218002A0F080010011880808080808080808000|a/B,T
+1|2.4.0|040A0208021800CA0115080012110801120D08041080808080808080808000|a/B,x
+
+# Field 18000 of Class, the serialization plugin's extension, which kotlin-metadata-jvm registers (schema.rs).
+1|2.4.0|040A020802180082E50803FFFFFF|a/B,f
+1|2.4.0|040A020802180082E5080301027F|a/B,f
+1|2.4.0|040A020802180080E50805|a/B,f
+
+# StringTableTypes.Record.string decoded as Java's new String(bytes, UTF_8) (schema.rs java_utf8).
+1|2.4.0|090A0732056132EDA0801800|
+1|2.4.0|090A0732056132EDA0411800|
+1|2.4.0|080A0632046132EDA01800|
+1|2.4.0|070A053203EDA0B01800|
+1|2.4.0|080A063204F09080411800|
+1|2.4.0|080A063204E08080411800|
+1|2.4.0|080A063204C080F4901800|
+1|2.4.0|0A0A083206F48F80803F411800|
+1|2.4.0|080A063204F09F98801800|
+1|2.4.0|070A053203ED9FBF1800|
+1|2.4.0|070A053203EDB0801800|
+1|2.4.0|060A043202E2821800|
+1|2.4.0|060A043202F0901800|
+1|2.4.0|070A053203F090801800|
+1|2.4.0|080A063204F58080801800|
+1|2.4.0|050A033201801800|
+1|2.4.0|060A043202FF411800|

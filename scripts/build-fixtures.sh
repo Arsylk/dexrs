@@ -11,7 +11,18 @@
 # otherwise the JDK is used. Go 1.27.1 or newer (the version
 # tools/refdump/go.mod names) is needed to rebuild the refdump listings; without
 # a go on PATH the script keeps the listings it finds and warns that those of
-# the rebuilt fixtures may be stale.
+# the rebuilt fixtures may be stale. The same holds for the two oracles of
+# Phase 2: Go and the dex-mcp checkout that tools/refmodel/go.mod names for the
+# refmodel listings, which the script checks by running go vet on the tool
+# offline (it compiles the tool and its tests), and one each of the
+# smali-dexlib2, guava, kotlin-metadata-jvm and kotlin-stdlib jars under
+# JADX_LIB (or KMDUMP_CP) for the Kotlin metadata files of tools/kmdump; without
+# them the outputs found are kept, with a warning, and the final verification
+# reports the ones that no longer fit their fixture as stale instead of
+# failing. While a tool rewrites its outputs the old ones are set aside, and
+# when it fails, or the run stops early, those of the fixtures in fixtures/dex
+# that are left without one are put back, with a warning that they may be
+# stale.
 #
 # Inputs and outputs:
 #   fixtures/src/java/<set>/**/*.java    javac -g -parameters --release 17, then
@@ -40,10 +51,17 @@
 # and for every produced DEX or APK as a whole:
 #   fixtures/ref/<name>.refdump.txt      tools/refdump listing, written by
 #                                        tools/refdump/regen-fixtures.sh
+#   fixtures/ref/<name>.refmodel.txt     tools/refmodel listing (classes and
+#                                        reference counts), written by
+#                                        tools/refmodel/regen-fixtures.sh
+#   fixtures/ref/<name>.kotlin-metadata.json
+#                                        tools/kmdump JSON ({} without Kotlin
+#                                        classes), written by
+#                                        tools/kmdump/regen-fixtures.sh
 # The references of the external set are stored gzip-compressed
-# (<name>.dexdump.txt.gz, <name>.baksmali/**/*.smali.gz and
-# <name>.refdump.txt.gz): plain they are about 70 MB. EXTERNAL_REF_GZIP=0
-# writes them plain.
+# (<name>.dexdump.txt.gz, <name>.baksmali/**/*.smali.gz, <name>.refdump.txt.gz,
+# <name>.refmodel.txt.gz and <name>.kotlin-metadata.json.gz): plain they are
+# about 70 MB. EXTERNAL_REF_GZIP=0 writes them plain.
 #
 # Usage:
 #   scripts/build-fixtures.sh                     rebuild everything
@@ -51,6 +69,13 @@
 #                                                 rebuild only the named sets
 #                                                 (lang or lang/set or external),
 #                                                 leaving the other outputs alone
+#   scripts/build-fixtures.sh --self-test         check the script's own oracle
+#                                                 steps (the refmodel probe, the
+#                                                 verification of the oracle
+#                                                 outputs, setting them aside
+#                                                 and putting them back) in a
+#                                                 scratch directory; needs no
+#                                                 toolchain but go for the probe
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -66,38 +91,86 @@ EXTERNAL_REF_GZIP=${EXTERNAL_REF_GZIP:-1}
 log() { printf '%s\n' "$*" >&2; }
 die() { log "error: $*"; exit 1; }
 
-for tool in "$JAVAC" "$KOTLINC" "$D8" "$DEXDUMP" "$JAVA" gzip unzip; do
-    command -v "$tool" >/dev/null 2>&1 || die "$tool not found"
-done
+MODE=build
+case ${1:-} in
+    "") ;;
+    --self-test) MODE=self-test ;;
+    *) die "unknown argument $1 (usage: [ONLY=...] scripts/build-fixtures.sh [--self-test])" ;;
+esac
+
 HAVE_GO=0
 command -v go >/dev/null 2>&1 && HAVE_GO=1
 
-if [ -z "${SMALI_CP:-}" ]; then
-    SMALI_CP=$(ls "$JADX_LIB"/smali-*.jar "$JADX_LIB"/guava-*.jar "$JADX_LIB"/antlr*.jar \
-        "$JADX_LIB"/stringtemplate*.jar "$JADX_LIB"/jcommander*.jar 2>/dev/null | paste -sd:)
-    [ -n "$SMALI_CP" ] || die "smali jars not found under $JADX_LIB (set SMALI_CP)"
-fi
-KOTLIN_STDLIB=${KOTLIN_STDLIB:-$(ls "$JADX_LIB"/kotlin-stdlib-*.jar 2>/dev/null | head -1)}
-[ -f "${KOTLIN_STDLIB:-}" ] || die "kotlin-stdlib jar not found (set KOTLIN_STDLIB)"
-R8_JAR=${R8_JAR:-$(ls "$JADX_LIB"/r8-*.jar 2>/dev/null | head -1)}
-[ -f "${R8_JAR:-}" ] || die "r8 jar not found (set R8_JAR)"
+# Sets HAVE_REFMODEL to 1 when go vets the Go module in <dir> offline, as
+# tools/refmodel/regen-fixtures.sh does before anything else. That compiles
+# the tool and its tests, so it needs the dex-mcp checkout that its go.mod
+# names, compatible with the tool, and github.com/arsylk/dexfile in the module
+# cache; merely loading the packages (go list) would pass with a checkout whose
+# API the tool no longer compiles against. REFMODEL_PROBLEM says why not.
+probe_refmodel() { # <dir>
+    local out
+    HAVE_REFMODEL=0
+    REFMODEL_PROBLEM="no go on PATH"
+    [ "$HAVE_GO" = 1 ] || return 0
+    if out=$(cd "$1" && GOWORK=off GOFLAGS=-mod=readonly GOPROXY=off go vet . 2>&1); then
+        HAVE_REFMODEL=1
+    else
+        # The first line that is not go's "# package" header.
+        out=$(printf '%s\n' "$out" | grep -v '^#' | head -1 || true)
+        REFMODEL_PROBLEM="go vet fails on $1: ${out:-no message}"
+    fi
+}
 
-# Library used by d8 and R8 to resolve platform types: the newest android.jar
-# of an installed SDK, or the JDK that owns javac.
-if [ -z "${ANDROID_JAR:-}" ]; then
-    for sdk in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" /opt/android-sdk; do
-        [ -n "$sdk" ] && [ -d "$sdk/platforms" ] || continue
-        ANDROID_JAR=$(ls "$sdk"/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -1)
-        [ -n "$ANDROID_JAR" ] && break
+# tools/kmdump is built from KMDUMP_CP, or from the jars its regen-fixtures.sh
+# takes from JADX_LIB, which must hold exactly one jar of each kind.
+one_jar() { # <pattern>  -> 0 when exactly one file under JADX_LIB matches
+    local found=("$JADX_LIB"/$1)
+    [ ${#found[@]} -eq 1 ] && [ -f "${found[0]}" ]
+}
+
+# Checks the tools a build needs and finds the jars, the platform library and
+# which oracle tools can run.
+check_toolchain() {
+    local tool sdk
+    for tool in "$JAVAC" "$KOTLINC" "$D8" "$DEXDUMP" "$JAVA" gzip unzip; do
+        command -v "$tool" >/dev/null 2>&1 || die "$tool not found"
     done
-fi
-JDK_HOME=$(dirname "$(dirname "$(readlink -f "$(command -v "$JAVAC")")")")
-PLATFORM_LIB=${ANDROID_JAR:-$JDK_HOME}
+    probe_refmodel tools/refmodel
+
+    if [ -z "${SMALI_CP:-}" ]; then
+        SMALI_CP=$(ls "$JADX_LIB"/smali-*.jar "$JADX_LIB"/guava-*.jar "$JADX_LIB"/antlr*.jar \
+            "$JADX_LIB"/stringtemplate*.jar "$JADX_LIB"/jcommander*.jar 2>/dev/null | paste -sd:)
+        [ -n "$SMALI_CP" ] || die "smali jars not found under $JADX_LIB (set SMALI_CP)"
+    fi
+    KOTLIN_STDLIB=${KOTLIN_STDLIB:-$(ls "$JADX_LIB"/kotlin-stdlib-*.jar 2>/dev/null | head -1)}
+    [ -f "${KOTLIN_STDLIB:-}" ] || die "kotlin-stdlib jar not found (set KOTLIN_STDLIB)"
+    R8_JAR=${R8_JAR:-$(ls "$JADX_LIB"/r8-*.jar 2>/dev/null | head -1)}
+    [ -f "${R8_JAR:-}" ] || die "r8 jar not found (set R8_JAR)"
+    HAVE_KMDUMP=0
+    if [ -n "${KMDUMP_CP:-}" ]; then
+        HAVE_KMDUMP=1
+    elif one_jar 'smali-dexlib2-[0-9]*.jar' && one_jar 'guava-[0-9]*.jar' \
+        && one_jar 'kotlin-metadata-jvm-[0-9]*.jar' && one_jar 'kotlin-stdlib-[0-9]*.jar'; then
+        HAVE_KMDUMP=1
+    fi
+
+    # Library used by d8 and R8 to resolve platform types: the newest android.jar
+    # of an installed SDK, or the JDK that owns javac.
+    if [ -z "${ANDROID_JAR:-}" ]; then
+        for sdk in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" /opt/android-sdk; do
+            [ -n "$sdk" ] && [ -d "$sdk/platforms" ] || continue
+            ANDROID_JAR=$(ls "$sdk"/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -1)
+            [ -n "$ANDROID_JAR" ] && break
+        done
+    fi
+    JDK_HOME=$(dirname "$(dirname "$(readlink -f "$(command -v "$JAVAC")")")")
+    PLATFORM_LIB=${ANDROID_JAR:-$JDK_HOME}
+}
 
 BUILD=fixtures/build
 OUT=fixtures/dex
 REF=fixtures/ref
-# The fixture files this run wrote, for the refdump listings.
+# The fixture files this run wrote, for the refdump listings and the oracles.
 BUILT=()
 
 # ---------------------------------------------------------------------------
@@ -345,6 +418,92 @@ record_refdump() {
     fi
 }
 
+# The oracle outputs that a tool is about to rewrite are moved here first, and
+# restore_set_aside puts back those it leaves missing.
+ASIDE=""
+
+# Moves the files of $REF with one of the given names (find -name patterns)
+# into $ASIDE.
+set_aside() { # <pattern>...
+    local pattern
+    [ -d "$REF" ] || return 0
+    [ -n "$ASIDE" ] || ASIDE=$(mktemp -d)
+    for pattern in "$@"; do
+        find "$REF" -maxdepth 1 -type f -name "$pattern" -exec mv -t "$ASIDE" {} +
+    done
+}
+
+# Puts every set-aside oracle output back whose fixture is in $OUT and has no
+# output of that kind in $REF, which happens when a tool failed or the run
+# stopped before the tool ran, warns that those may be stale, and removes
+# $ASIDE. A rewritten output is never replaced, and the outputs of fixtures
+# that no longer exist are dropped.
+restore_set_aside() {
+    local f base stem kind restored=()
+    [ -n "$ASIDE" ] && [ -d "$ASIDE" ] || return 0
+    for f in "$ASIDE"/*; do
+        [ -f "$f" ] || continue
+        base=$(basename "$f")
+        case $base in
+            *.refmodel.txt | *.refmodel.txt.gz) kind=.refmodel.txt ;;
+            *.kotlin-metadata.json | *.kotlin-metadata.json.gz) kind=.kotlin-metadata.json ;;
+            *) continue ;;
+        esac
+        stem=${base%"$kind"*}
+        if { [ -f "$OUT/$stem.dex" ] || [ -f "$OUT/$stem.apk" ]; } \
+            && [ ! -e "$REF/$stem$kind" ] && [ ! -e "$REF/$stem$kind.gz" ]; then
+            mkdir -p "$REF"
+            mv "$f" "$REF/"
+            restored+=("$base")
+        fi
+    done
+    rm -rf "$ASIDE"
+    ASIDE=""
+    [ ${#restored[@]} -eq 0 ] || log "warning: put back ${#restored[@]} oracle outputs that this run" \
+        "set aside and did not rewrite; they may be stale: ${restored[*]}"
+}
+
+# Writes the refmodel listings and the Kotlin metadata files of the fixtures
+# this run built, or, without the toolchain of a tool, warns that the ones kept
+# may be stale. The refmodel tests read the refdump listings, so this follows
+# record_refdump. A tool that fails does not stop the other one; the run fails
+# once both have had their turn, after the outputs a failed tool left missing
+# are put back.
+record_oracles() {
+    [ ${#BUILT[@]} -gt 0 ] || return 0
+    local failed=() listings=() metadata=() f stem
+    for f in "${BUILT[@]}"; do
+        stem=$(basename "$f")
+        stem=${stem%.*}
+        listings+=("$stem.refmodel.txt" "$stem.refmodel.txt.gz")
+        metadata+=("$stem.kotlin-metadata.json" "$stem.kotlin-metadata.json.gz")
+    done
+    if [ "$HAVE_REFMODEL" = 1 ]; then
+        log "== refmodel listings"
+        set_aside "${listings[@]}"
+        EXTERNAL_REF_GZIP=$EXTERNAL_REF_GZIP tools/refmodel/regen-fixtures.sh "${BUILT[@]}" \
+            || failed+=(tools/refmodel/regen-fixtures.sh)
+    else
+        log "warning: $REFMODEL_PROBLEM, so the refmodel listings of the ${#BUILT[@]} fixture" \
+            "files built here were not rewritten and may be stale; tools/refmodel needs Go 1.27.1" \
+            "or newer, the dex-mcp checkout that tools/refmodel/go.mod names and" \
+            "github.com/arsylk/dexfile v0.2.1 in the module cache; then run" \
+            "tools/refmodel/regen-fixtures.sh"
+    fi
+    if [ "$HAVE_KMDUMP" = 1 ]; then
+        log "== Kotlin metadata"
+        set_aside "${metadata[@]}"
+        EXTERNAL_REF_GZIP=$EXTERNAL_REF_GZIP JADX_LIB=$JADX_LIB JAVAC=$JAVAC JAVA=$JAVA \
+            tools/kmdump/regen-fixtures.sh "${BUILT[@]}" || failed+=(tools/kmdump/regen-fixtures.sh)
+    else
+        log "warning: the jars of tools/kmdump are not under $JADX_LIB, one of each kind (set" \
+            "JADX_LIB or KMDUMP_CP), so the Kotlin metadata files of the ${#BUILT[@]} fixture files" \
+            "built here were not rewritten and may be stale; run tools/kmdump/regen-fixtures.sh"
+    fi
+    restore_set_aside
+    [ ${#failed[@]} -eq 0 ] || die "${failed[*]} failed"
+}
+
 # ---------------------------------------------------------------------------
 # Verification: every DEX (and every DEX entry of an APK) has both references,
 # and every fixture has its refdump listing.
@@ -398,8 +557,73 @@ refdump_escape() {
     }'
 }
 
+# A reference of a fixture file, plain or gzipped; fails when there is none.
+oracle_ref() { # <fixture-stem> <suffix>
+    local file="$REF/$1$2"
+    if [ -s "$file" ]; then
+        printf '%s' "$file"
+    elif [ -s "$file.gz" ]; then
+        printf '%s' "$file.gz"
+    else
+        log "missing $file"
+        return 1
+    fi
+}
+
+# Writes a reference file to standard output, inflated when it is gzipped.
+cat_ref() { # <file>
+    if [[ $1 == *.gz ]]; then gzip -dc "$1"; else cat "$1"; fi
+}
+
+# The oracle outputs that verify reported as stale.
+STALE=0
+
+# Reports a problem with an oracle output. When the tool's toolchain is
+# missing (<have> is not 1), this run could not rewrite the output, so the
+# problem is a warning that names it as stale; otherwise it is an error and the
+# function fails.
+oracle_problem() { # <have> <message>
+    if [ "$1" = 1 ]; then
+        log "$2"
+        return 1
+    fi
+    log "warning: $2; this run could not rewrite it, so it may be stale"
+    STALE=$((STALE + 1))
+}
+
+# Checks the oracle outputs of a fixture file: its refmodel listing names the
+# classes of its refdump listing in the same order (both tools read the same
+# DEX files and escape names alike), and its Kotlin metadata file is a JSON
+# object, one with classes for every kotlin-* fixture. A missing or
+# mismatched output of a tool whose toolchain is missing is reported as stale
+# instead (see oracle_problem).
+check_oracles() { # <fixture-stem>
+    local model meta listing start
+    if model=$(oracle_ref "$1" .refmodel.txt 2>/dev/null); then
+        if listing=$(refdump_listing "$1" 2>/dev/null) \
+            && [ "$(cat_ref "$model" | LC_ALL=C awk '$1 == "class" { print $2 }')" != \
+                "$(cat_ref "$listing" | LC_ALL=C awk '$1 == "class" { print $3 }')" ]; then
+            oracle_problem "$HAVE_REFMODEL" "$model: the class lines do not name the classes of $listing" \
+                || return 1
+        fi
+    else
+        oracle_problem "$HAVE_REFMODEL" "missing $REF/$1.refmodel.txt" || return 1
+    fi
+    if meta=$(oracle_ref "$1" .kotlin-metadata.json 2>/dev/null); then
+        start=$(cat_ref "$meta" | head -c 2 || true)
+        if [ "$start" = "{}" ]; then
+            [[ $1 != kotlin-* ]] \
+                || oracle_problem "$HAVE_KMDUMP" "$meta: no Kotlin classes for a Kotlin fixture" || return 1
+        elif [ "$start" != "{" ]; then
+            oracle_problem "$HAVE_KMDUMP" "$meta: not a JSON object" || return 1
+        fi
+    else
+        oracle_problem "$HAVE_KMDUMP" "missing $REF/$1.kotlin-metadata.json" || return 1
+    fi
+}
+
 verify() {
-    local ok=1 dex_count=0 apk_count=0 ref_count=0 listing_count=0 f d entry name listing
+    local ok=1 dex_count=0 apk_count=0 ref_count=0 listing_count=0 oracle_count=0 f d entry name listing
     # Every source set and every external input must have produced its outputs.
     for d in fixtures/src/java/*/; do
         [ -d "$d" ] || continue
@@ -425,6 +649,7 @@ verify() {
         name=$(basename "$f" .dex)
         has_refs "$name" && ref_count=$((ref_count + 1)) || ok=0
         refdump_listing "$name" > /dev/null && listing_count=$((listing_count + 1)) || ok=0
+        check_oracles "$name" && oracle_count=$((oracle_count + 1)) || ok=0
     done
     for f in "$OUT"/*.apk; do
         [ -f "$f" ] || continue
@@ -445,20 +670,141 @@ verify() {
         else
             ok=0
         fi
+        check_oracles "$name" && oracle_count=$((oracle_count + 1)) || ok=0
     done
     [ "$ok" = 1 ] || die "reference output is incomplete"
-    log "built: $dex_count DEX files and $apk_count APK files in $OUT, $ref_count reference pairs and $listing_count refdump listings in $REF"
+    local stale=""
+    [ "$STALE" = 0 ] || stale=" ($STALE oracle outputs may be stale, see the warnings above)"
+    log "built: $dex_count DEX files and $apk_count APK files in $OUT, $ref_count reference pairs, $listing_count refdump listings and $oracle_count refmodel listings and Kotlin metadata files in $REF$stale"
     log "size:  $(du -sh "$OUT" | cut -f1) $OUT, $(du -sh "$REF" | cut -f1) $REF, $(du -shc "$OUT" "$REF" | tail -1 | cut -f1) total"
 }
 
 # ---------------------------------------------------------------------------
+# Self-test (--self-test): the oracle steps above, in a scratch directory.
 
+self_test() {
+    local scratch checks=0 failures=0 status stale dir
+    scratch=$(mktemp -d)
+    REF=$scratch/ref OUT=$scratch/dex
+    mkdir -p "$REF" "$OUT"
+
+    expect() { # <what> <want> <got>
+        checks=$((checks + 1))
+        if [ "$2" != "$3" ]; then
+            failures=$((failures + 1))
+            log "FAIL $1" "  got:  $3" "  want: $2"
+        fi
+    }
+
+    # The probe compiles: a module whose packages load but do not compile,
+    # as the tool does against a dex-mcp checkout whose API changed, fails it.
+    if [ "$HAVE_GO" = 1 ]; then
+        for dir in good bad; do
+            mkdir -p "$scratch/$dir"
+            printf 'module probe\n\ngo 1.22\n' > "$scratch/$dir/go.mod"
+        done
+        printf 'package main\n\nfunc main() {}\n' > "$scratch/good/main.go"
+        printf 'package main\n\nfunc main() { undefinedInTheCheckout() }\n' > "$scratch/bad/main.go"
+        status=0
+        (cd "$scratch/bad" && GOWORK=off GOFLAGS=-mod=readonly GOPROXY=off go list -deps . >/dev/null 2>&1) || status=$?
+        expect "go list loads a module that does not compile" 0 "$status"
+        probe_refmodel "$scratch/bad"
+        expect "the probe refuses a module that does not compile" 0 "$HAVE_REFMODEL"
+        case $REFMODEL_PROBLEM in
+            *undefinedInTheCheckout*) status=named ;;
+            *) status="$REFMODEL_PROBLEM" ;;
+        esac
+        expect "the probe names the compile error" named "$status"
+        probe_refmodel "$scratch/good"
+        expect "the probe accepts a module that compiles" 1 "$HAVE_REFMODEL"
+    else
+        log "build-fixtures: self-test: no go on PATH, so the refmodel probe is not checked"
+    fi
+
+    # check_oracles: a problem is an error when the tool could run and a
+    # warning about a stale output when it could not.
+    oracle_case() { # <have-refmodel> <have-kmdump> <stem>  -> "<status> <stale count>"
+        local s=0
+        HAVE_REFMODEL=$1 HAVE_KMDUMP=$2 STALE=0
+        check_oracles "$3" 2>/dev/null || s=$?
+        printf '%s %s' "$s" "$STALE"
+    }
+    cp fixtures/ref/java-inner.refdump.txt fixtures/ref/java-inner.refmodel.txt \
+        fixtures/ref/java-inner.kotlin-metadata.json "$REF/"
+    cp fixtures/ref/kotlin-basics.refdump.txt fixtures/ref/kotlin-basics.refmodel.txt \
+        fixtures/ref/kotlin-basics.kotlin-metadata.json "$REF/"
+    expect "consistent outputs" "0 0" "$(oracle_case 1 1 java-inner)"
+    expect "consistent outputs without the toolchains" "0 0" "$(oracle_case 0 0 java-inner)"
+    printf 'class 99 Lfx/java/inner/Added;\n' >> "$REF/java-inner.refdump.txt"
+    expect "a listing that misses a class the refmodel tool wrote" "1 0" "$(oracle_case 1 1 java-inner)"
+    expect "a listing that misses a class, kept without the tool" "0 1" "$(oracle_case 0 1 java-inner)"
+    rm "$REF/java-inner.refmodel.txt"
+    expect "a missing listing the refmodel tool should have written" "1 0" "$(oracle_case 1 1 java-inner)"
+    expect "a missing listing without the tool" "0 1" "$(oracle_case 0 1 java-inner)"
+    printf '{}\n' > "$REF/kotlin-basics.kotlin-metadata.json"
+    expect "an empty Kotlin metadata file kmdump wrote" "1 0" "$(oracle_case 1 1 kotlin-basics)"
+    expect "an empty Kotlin metadata file kept without kmdump" "0 1" "$(oracle_case 1 0 kotlin-basics)"
+    rm "$REF/kotlin-basics.kotlin-metadata.json"
+    expect "a missing Kotlin metadata file kmdump should have written" "1 0" "$(oracle_case 1 1 kotlin-basics)"
+    expect "a missing Kotlin metadata file without kmdump" "0 1" "$(oracle_case 1 0 kotlin-basics)"
+    printf 'not json\n' > "$REF/kotlin-basics.kotlin-metadata.json"
+    expect "a Kotlin metadata file that is not JSON" "1 0" "$(oracle_case 1 1 kotlin-basics)"
+    rm "$REF/java-inner.kotlin-metadata.json"
+    expect "two problems without either tool" "0 2" "$(oracle_case 0 0 java-inner)"
+
+    # Set-aside outputs come back only where a fixture in $OUT lacks one.
+    rm -rf "$REF" "$OUT"
+    mkdir -p "$REF" "$OUT"
+    touch "$OUT/a.dex" "$OUT/b.apk" "$OUT/d.dex"
+    for f in a.refmodel.txt b.refmodel.txt.gz c.refmodel.txt a.kotlin-metadata.json d.kotlin-metadata.json.gz \
+        a.refdump.txt; do
+        printf 'old %s\n' "$f" > "$REF/$f"
+    done
+    ASIDE=""
+    set_aside '*.refmodel.txt*' '*.kotlin-metadata.json*'
+    expect "set aside" "a.refdump.txt" "$(ls "$REF" | paste -sd' ')"
+    printf 'new\n' > "$REF/a.refmodel.txt"
+    printf 'new\n' > "$REF/d.kotlin-metadata.json"
+    restore_set_aside 2>/dev/null
+    expect "put back where missing" "a.kotlin-metadata.json a.refdump.txt a.refmodel.txt b.refmodel.txt.gz d.kotlin-metadata.json" \
+        "$(ls "$REF" | paste -sd' ')"
+    expect "a rewritten output stays" "new" "$(cat "$REF/a.refmodel.txt")"
+    expect "a rewritten output stays" "new" "$(cat "$REF/d.kotlin-metadata.json")"
+    expect "an output put back is the old one" "old b.refmodel.txt.gz" "$(cat "$REF/b.refmodel.txt.gz")"
+    expect "the set-aside directory is removed" "" "$ASIDE"
+
+    rm -rf "$scratch"
+    if [ "$failures" -gt 0 ]; then
+        log "build-fixtures: self-test: $failures of $checks checks failed"
+        exit 1
+    fi
+    log "build-fixtures: self-test: $checks checks passed"
+}
+
+# ---------------------------------------------------------------------------
+
+if [ "$MODE" = self-test ]; then
+    self_test
+    exit
+fi
+
+check_toolchain
+trap restore_set_aside EXIT
 if [ -z "$ONLY" ]; then
-    # Without a go to rebuild them with, the refdump listings survive the wipe.
+    # Without a go to rebuild them with, the refdump listings survive the
+    # wipe, and so do the refmodel listings and the Kotlin metadata files
+    # without the toolchain of their tool. With it, those are set aside and
+    # put back where the tool fails to rewrite them.
+    keep=()
+    [ "$HAVE_GO" = 1 ] || keep+=('*.refdump.txt*')
+    if [ "$HAVE_REFMODEL" = 1 ]; then set_aside '*.refmodel.txt*'; else keep+=('*.refmodel.txt*'); fi
+    if [ "$HAVE_KMDUMP" = 1 ]; then set_aside '*.kotlin-metadata.json*'; else keep+=('*.kotlin-metadata.json*'); fi
     kept=""
-    if [ "$HAVE_GO" = 0 ] && [ -d "$REF" ]; then
+    if [ ${#keep[@]} -gt 0 ] && [ -d "$REF" ]; then
         kept=$(mktemp -d)
-        find "$REF" -maxdepth 1 -type f -name '*.refdump.txt*' -exec mv -t "$kept" {} +
+        for pattern in "${keep[@]}"; do
+            find "$REF" -maxdepth 1 -type f -name "$pattern" -exec mv -t "$kept" {} +
+        done
     fi
     rm -rf "$BUILD" "$OUT" "$REF"
     if [ -n "$kept" ]; then
@@ -483,5 +829,6 @@ for d in fixtures/src/smali/*/; do
 done
 wanted external && build_external
 record_refdump
+record_oracles
 
 verify

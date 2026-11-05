@@ -1,0 +1,22 @@
+method Lcom/x/Y;->foo(I)I  regs=4 ins=2 outs=1 units=18
+B0 @0000:
+  v0 = param 0            ; this : Lcom/x/Y;
+  v1 = param 1            ; I
+  v2 = const i32 10       @0000  ; int32
+  v3 = binary add.int v1, v2   @0002  ; int32
+  if ge v3, v1 -> B2 else B1   @0004
+B1 @0006  preds: B0(iffalse):
+  v4 = const i32 1        @0006  ; int32
+  v5 = invoke.static Lcom/x/Y;->bar(I)I {v4}   @0007  ; I
+  return v5               @000a
+  catch Ljava/lang/Exception; -> B3
+B2 @000b  preds: B0(iftrue):
+  v6 = const i32 1        @000b  ; int32
+  v7 = invoke.static Lcom/x/Y;->bar(I)I {v6}   @000c  ; I
+  v8 = binary mul.int v7, v6   @000e  ; int32
+  return v8               @000f
+  catch Ljava/lang/Exception; -> B3
+B3 @0010  preds: B1(catch Ljava/lang/Exception;) B2(catch Ljava/lang/Exception;):
+  v9 = phi [B1: v4, B2: v6]   @0010  ; int32
+  v10 = exception          @0010  ; Ljava/lang/Exception;
+  return v9               @0011

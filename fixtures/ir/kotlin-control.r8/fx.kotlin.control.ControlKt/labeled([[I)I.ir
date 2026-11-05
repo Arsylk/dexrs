@@ -1,0 +1,43 @@
+method Lfx/kotlin/control/ControlKt;->labeled([[I)I  regs=7 ins=1 outs=1 units=34
+B0 @0000:
+  v0 = param 0            ; [[I
+  invoke.virtual Ljava/lang/Object;->getClass()Ljava/lang/Class; {v0}   @0000
+  v1 = array-length v0    @0003  ; prim I
+  v2 = const i32 0        @0004  ; int32
+  goto B1
+B1 @0006  preds: B0(fallthrough) B8(jump):
+  v3 = phi [B0: v2, B8: v15]   @0006  ; int32
+  if ge v3, v1 -> B9 else B2   @0006
+B2 @0008  preds: B1(iffalse):
+  v4 = aget.object v0, v3   @0008  ; ref
+  v5 = array-length v4    @000a  ; prim I
+  goto B3
+B3 @000c  preds: B2(fallthrough) B7(jump):
+  v6 = phi [B2: v2, B7: v13]   @000c  ; int32
+  if ge v6, v5 -> B8 else B4   @000c
+B4 @000e  preds: B3(iffalse):
+  v7 = aget.object v0, v3   @000e  ; ref
+  v8 = aget.int v7, v6    @0010  ; int32
+  if ltz v8 -> B8 else B5   @0012
+B5 @0014  preds: B4(iffalse):
+  if nez v8 -> B7 else B6   @0014
+B6 @0016  preds: B5(iffalse):
+  v9 = const i32 10       @0016  ; int32
+  v10 = binary mul.int v3, v9   @0016  ; int32
+  v11 = binary add.int v10, v6   @0018  ; int32
+  return v11              @0019
+B7 @001a  preds: B5(iftrue):
+  v12 = const i32 1        @001a  ; int32
+  v13 = binary add.int v6, v12   @001a  ; int32
+  goto B3                 @001c
+B8 @001d  preds: B3(iftrue) B4(iftrue):
+  v14 = const i32 1        @001d  ; int32
+  v15 = binary add.int v3, v14   @001d  ; int32
+  goto B1                 @001f
+B9 @0020  preds: B1(iftrue):
+  v16 = const i32 -1       @0020  ; int32
+  return v16              @0021
+line @0003 119
+line @0008 120
+line @000e 121
+local r6 @0000..@0022 <anonymous> [[I

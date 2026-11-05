@@ -1,0 +1,53 @@
+method Lfx/java/loops/Loops;->findPair([[II)I  regs=6 ins=2 outs=0 units=29
+B0 @0000:
+  v0 = param 0            ; [[I
+  v1 = param 1            ; I
+  v2 = const i32 0        @0000  ; int32
+  v3 = const i32 0        @0001  ; int32
+  goto B1
+B1 @0002  preds: B0(fallthrough) B7(jump):
+  v5 = phi [B0: v3, B7: v18]   @0002  ; int32
+  v4 = array-length v0    @0002  ; prim I
+  if ge v5, v4 -> B8 else B2   @0003
+B2 @0005  preds: B1(iffalse):
+  v6 = const i32 0        @0005  ; int32
+  goto B3
+B3 @0006  preds: B2(fallthrough) B6(jump):
+  v9 = phi [B2: v6, B6: v16]   @0006  ; int32
+  v7 = aget.object v0, v5   @0006  ; ref
+  v8 = array-length v7    @0008  ; prim I
+  if ge v9, v8 -> B7 else B4   @0009
+B4 @000b  preds: B3(iffalse):
+  v10 = aget.object v0, v5   @000b  ; ref
+  v11 = aget.int v10, v9   @000d  ; int32
+  if ne v11, v1 -> B6 else B5   @000f
+B5 @0011  preds: B4(iffalse):
+  v12 = const i32 100      @0011  ; int32
+  v13 = binary mul.int v5, v12   @0011  ; int32
+  v14 = binary add.int v13, v9   @0013  ; int32
+  goto B8                 @0015
+B6 @0016  preds: B4(iftrue):
+  v15 = const i32 1        @0016  ; int32
+  v16 = binary add.int v9, v15   @0016  ; int32
+  goto B3                 @0018
+B7 @0019  preds: B3(iftrue):
+  v17 = const i32 1        @0019  ; int32
+  v18 = binary add.int v5, v17   @0019  ; int32
+  goto B1                 @001b
+B8 @001c  preds: B1(iftrue) B5(jump):
+  v19 = phi [B1: v2, B5: v14]   @001c  ; int32
+  return v19              @001c
+line @0000 76
+line @0001 78
+line @0005 79
+line @000b 80
+line @0011 81
+line @0015 82
+line @0016 79
+line @0019 78
+line @001c 86
+local r2 @0006..@0019 "j" I
+local r1 @0002..@001c "i" I
+local r0 @0001..@001d "hits" I
+local r4 @0000..@001d "grid" [[I
+local r5 @0000..@001d "target" I

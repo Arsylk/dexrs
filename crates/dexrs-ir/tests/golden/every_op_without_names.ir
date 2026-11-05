@@ -1,0 +1,64 @@
+method <method#0>  regs=9 ins=5 outs=3 units=96
+B0 @0000:
+  v0 = param 0            ; <type#0>
+  v1 = param 1            ; <type#2>
+  v2 = param 2            ; <type#3>
+  v3 = param 3            ; <type#4>
+  v4 = const i32 -5       @0000  ; int32
+  v5 = const i64 1099511627776   @0001  ; wide
+  v6 = const string <string#10>   @0002  ; <type#4>
+  v7 = const class <type#6>   @0003  ; ref
+  v8 = const method-handle method_handle@1 in dex#0   @0004  ; ref
+  v9 = const method-type <proto#6>   @0005  ; ref
+  v10 = unary neg.int v1   @0006  ; prim I
+  v11 = unary int-to-long v1   @0007  ; prim J
+  v12 = binary div.long v2, v5   @0008  ; wide
+  v13 = compare cmpg.double v2, v5   @0009  ; prim I
+  v14 = instance-of v3, <type#4>   @000a  ; prim Z
+  v15 = check-cast v3, <type#5>   @000b  ; <type#5>
+  goto B1                 @001f
+B1 @0020  preds: B0(jump):
+  v16 = new-array v1, <type#6>   @0020  ; <type#6>
+  fill-array-data v16, ad0   @0021
+  v17 = array-length v16   @0022  ; prim I
+  v18 = aget.int v16, v4   @0023  ; int32
+  aput.int v16, v4, v18   @0024
+  v19 = filled-new-array <type#6> {v1, v4}   @0025  ; <type#6>
+  filled-new-array <type#6> {v1}   @0026
+  v20 = new-instance <type#0>   @0027  ; <type#0>
+  v21 = iget.wide v0, <field#0>   @0028  ; wide
+  iput.object v0, <field#1>, v3   @0029
+  v22 = sget.boolean <field#2>   @002a  ; prim Z
+  sput.short <field#3>, v4   @002b
+  monitor-enter v0        @002c
+  invoke.virtual <method#1> {v0, v21}   @002d
+  invoke.super <method#1> {v0, v21}   @002e
+  invoke.direct <method#4> {v20}   @002f
+  invoke.interface <method#3> {v20}   @0030
+  v23 = invoke.static <method#2> {}   @0031  ; <type#2>
+  v24 = invoke.polymorphic <method#5>, <proto#5> {v8, v1}   @0032  ; ref
+  v25 = invoke.custom call_site@2 in dex#0 {v1}   @0033  ; ref
+  monitor-exit v0         @0034
+  switch v23 sw0 [1: B2, 4: B3] default B4   @003d
+  catch <type#7> -> B5
+  catch <any> -> B6
+B2 @0044  preds: B1(case 1):
+  if ltz v23 -> B4 else B3   @0044
+B3 @0048  preds: B1(case 4) B2(iffalse):
+  if ne v23, v4 -> B4 else B4   @0048
+B4 @004c  preds: B1(default) B2(iftrue) B3(iftrue) B3(iffalse) B6(fallthrough):
+  v26 = phi [B1: v4, B2: v4, B3: v1, B3: v1, B6: v1]   @004c  ; int32
+  return                  @004c
+B5 @0050  preds: B1(catch <type#7>):
+  v27 = exception          @0050  ; <type#7>
+  throw v27               @0051
+B6 @0054  preds: B1(catch <any>):
+  v28 = exception          @0054  ; <type#8>
+  goto B4
+data ad0 width=2 count=2: 0x0001 0xfffe
+try @0020..@0040: <type#7> @0050, <any> @0054
+line @0000 10
+line @0020 11
+local r4 @0000..@0060 this <type#0>
+local r5 @0002..@0040 <string#25> <type#2> sig <string#26>
+local r6 @0004..@0006 <anonymous> -

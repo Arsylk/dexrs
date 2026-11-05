@@ -1,0 +1,36 @@
+method Lfx/java/synchronize/Synchronize;->block()V  regs=3 ins=1 outs=0 units=14
+B0 @0000:
+  v0 = param 0            ; this : Lfx/java/synchronize/Synchronize;
+  v1 = iget.object v0, Lfx/java/synchronize/Synchronize;->lock:Ljava/lang/Object;   @0000  ; Ljava/lang/Object;
+  monitor-enter v1        @0002
+  goto B1
+B1 @0003  preds: B0(fallthrough):
+  v2 = iget.int v0, Lfx/java/synchronize/Synchronize;->count:I   @0003  ; I
+  v3 = const i32 1        @0005  ; int32
+  v4 = binary add.int v2, v3   @0005  ; int32
+  goto B2
+  catch <any> -> B4
+B2 @0007  preds: B1(fallthrough):
+  iput.int v0, Lfx/java/synchronize/Synchronize;->count:I, v4   @0007
+  goto B3
+  catch <any> -> B4
+B3 @0009  preds: B2(fallthrough):
+  monitor-exit v1         @0009
+  return                  @000a
+  catch <any> -> B4
+B4 @000b  preds: B1(catch <any>) B2(catch <any>) B3(catch <any>) B5(catch <any>):
+  v5 = exception          @000b  ; Ljava/lang/Throwable;
+  goto B5
+B5 @000c  preds: B4(fallthrough):
+  monitor-exit v1         @000c
+  goto B6
+  catch <any> -> B4
+B6 @000d  preds: B5(fallthrough):
+  throw v5                @000d
+try @0003..@000d: <any> @000b
+line @0000 12
+line @0003 13
+line @0009 14
+line @000a 15
+line @000b 14
+local r2 @0000..@000e this Lfx/java/synchronize/Synchronize;

@@ -1,0 +1,112 @@
+class "Lfx/kotlin/strings/Item;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 260a0218020a0210000a000a02100e0a000a0210060a02080a0a02100b0a0208020a0210080a000886081800320230014217120610021a023003120610041a023005a20604080610074a09100c1a02300348c6034a09100d1a02300548c6034a1d100e1a0230003208080210021a0230033208080210041a02300548c6014a14100f1a023010320810111a041801300148d683044a0a10121a02301348d681044a0a10141a02300348d68104521110021a023003a206080a001a0408081009521110041a023005a206080a001a04080a100b
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/strings/Item" flags 1030
+    supertype (0 class "kotlin/Any")
+    constructor flags 6 signature "<init>""(Ljava/lang/String;D)V"
+      valueParameter "name" flags 0 type (0 class "kotlin/String")
+      valueParameter "price" flags 0 type (0 class "kotlin/Double")
+    function "component1" flags 454 signature "component1""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    function "component2" flags 454 signature "component2""()D"
+      returnType (0 class "kotlin/Double")
+    function "copy" flags 198 signature "copy""(Ljava/lang/String;D)Lfx/kotlin/strings/Item;"
+      valueParameter "name" flags 2 type (0 class "kotlin/String")
+      valueParameter "price" flags 2 type (0 class "kotlin/Double")
+      returnType (0 class "fx/kotlin/strings/Item")
+    function "equals" flags 66006 signature "equals""(Ljava/lang/Object;)Z"
+      valueParameter "other" flags 0 type (1 class "kotlin/Any")
+      returnType (0 class "kotlin/Boolean")
+    function "hashCode" flags 65750 signature "hashCode""()I"
+      returnType (0 class "kotlin/Int")
+    function "toString" flags 65750 signature "toString""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    property "name" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/String")
+      fieldSignature "name":"Ljava/lang/String;"
+      getterSignature "getName""()Ljava/lang/String;"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "price" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Double")
+      fieldSignature "price":"D"
+      getterSignature "getPrice""()D"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/strings/StringsKt;"
+  k 2 mv 2.4.0 xi 48 xs - pn -
+  d1 580a000a02100e0a000a0218020a000a0210080a0208020a0210050a000a02100a0a000a02100c0a0208020a0210090a000a0210070a000a0210060a000a02100b0a0208040a0210200a0208020a0210000a02080b0a0210021a1610001a023001320610021a023003320610041a0230051a4610061a023001320610071a023008320610091a02300a3206100b1a02300c3206100d1a0230053206100e1a02300f320610101a023011320610121a023013320610141a0230151a0e10161a023001320610171a0230011a1410181a023001320c10191a08120412023005301a1a20101b1a0230013206101c1a023001320610071a0230053208100b1a041801301d1a1610221a0230053206101c1a023001320610071a0230011a0e10231a023001320610091a0230011a0e10241a023005320610091a0230011a1610251a023001320610261a023005320610121a0230131a0610271a0230011a0610281a023029220e101e1a023001588654a206020a002211101f1a023001a206080a001a0408201021
+  version 2.4.0 flags 48
+  FileFacade
+    function "templates" flags 6 signature "templates""(Lfx/kotlin/strings/Item;I)Ljava/lang/String;"
+      valueParameter "item" flags 0 type (0 class "fx/kotlin/strings/Item")
+      valueParameter "qty" flags 0 type (0 class "kotlin/Int")
+      returnType (0 class "kotlin/String")
+    function "allTypes" flags 6 signature "allTypes""(BSCIJFDZ)Ljava/lang/String;"
+      valueParameter "b" flags 0 type (0 class "kotlin/Byte")
+      valueParameter "s" flags 0 type (0 class "kotlin/Short")
+      valueParameter "c" flags 0 type (0 class "kotlin/Char")
+      valueParameter "i" flags 0 type (0 class "kotlin/Int")
+      valueParameter "l" flags 0 type (0 class "kotlin/Long")
+      valueParameter "f" flags 0 type (0 class "kotlin/Float")
+      valueParameter "d" flags 0 type (0 class "kotlin/Double")
+      valueParameter "z" flags 0 type (0 class "kotlin/Boolean")
+      returnType (0 class "kotlin/String")
+    function "raw" flags 6 signature "raw""(Ljava/lang/String;)Ljava/lang/String;"
+      valueParameter "name" flags 0 type (0 class "kotlin/String")
+      returnType (0 class "kotlin/String")
+    function "build" flags 6 signature "build""(Ljava/util/List;)Ljava/lang/String;"
+      valueParameter "xs" flags 0 type (0 class "kotlin/collections/List" <INVARIANT (0 class "kotlin/Int")>)
+      returnType (0 class "kotlin/String")
+    function "concat" flags 6 signature "concat""(Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String;"
+      valueParameter "a" flags 0 type (0 class "kotlin/String")
+      valueParameter "b" flags 0 type (0 class "kotlin/Int")
+      valueParameter "c" flags 0 type (1 class "kotlin/Any")
+      returnType (0 class "kotlin/String")
+    function "ops" flags 6 signature "ops""(Ljava/lang/String;Ljava/lang/String;)I"
+      valueParameter "a" flags 0 type (0 class "kotlin/String")
+      valueParameter "b" flags 0 type (0 class "kotlin/String")
+      returnType (0 class "kotlin/Int")
+    function "kind" flags 6 signature "kind""(Ljava/lang/String;)Ljava/lang/String;"
+      valueParameter "s" flags 0 type (0 class "kotlin/String")
+      returnType (0 class "kotlin/String")
+    function "letters" flags 6 signature "letters""(Ljava/lang/String;)I"
+      valueParameter "s" flags 0 type (0 class "kotlin/String")
+      returnType (0 class "kotlin/Int")
+    function "formats" flags 6 signature "formats""(ID)Ljava/lang/String;"
+      valueParameter "x" flags 0 type (0 class "kotlin/Int")
+      valueParameter "d" flags 0 type (0 class "kotlin/Double")
+      returnType (0 class "kotlin/String")
+    function "useAll" flags 6 signature "useAll""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    function "main" flags 6 signature "main""()V"
+      returnType (0 class "kotlin/Unit")
+    property "UNICODE" flags 10758
+      getter flags 6
+      returnType (0 class "kotlin/String")
+      fieldSignature "UNICODE":"Ljava/lang/String;"
+      getterSignature -
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "LONG" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/String")
+      fieldSignature "LONG":"Ljava/lang/String;"
+      getterSignature "getLONG""()Ljava/lang/String;"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"

@@ -1,0 +1,1391 @@
+{
+  "Lfx/kotlin/generics/Box$Peek;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": "fx/kotlin/generics/Box.Peek",
+    "flags": ["PUBLIC", "FINAL", "CLASS", "isInner"],
+    "typeParameters": [],
+    "supertypes": ["kotlin/Any"],
+    "constructors": [
+      {
+        "flags": ["PUBLIC"],
+        "valueParameters": [],
+        "signature": "<init>(Lfx/kotlin/generics/Box;)V"
+      }
+    ],
+    "functions": [
+      {
+        "name": "get",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "T#0",
+        "signature": "get()Ljava/lang/Comparable;",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "main",
+    "anonymousObjectOriginName": null,
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/generics/Box;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": "fx/kotlin/generics/Box",
+    "flags": ["PUBLIC", "FINAL", "CLASS"],
+    "typeParameters": [
+      {
+        "id": 0,
+        "name": "T",
+        "variance": "INVARIANT",
+        "flags": [],
+        "upperBounds": ["kotlin/Comparable<T>"]
+      }
+    ],
+    "supertypes": ["kotlin/Any"],
+    "constructors": [
+      {
+        "flags": ["PUBLIC"],
+        "valueParameters": [
+          {
+            "name": "value",
+            "flags": [],
+            "type": "T",
+            "varargElementType": null
+          }
+        ],
+        "signature": "<init>(Ljava/lang/Comparable;)V"
+      }
+    ],
+    "functions": [
+      {
+        "name": "isBigger",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "other",
+            "flags": [],
+            "type": "fx/kotlin/generics/Box<T>",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Boolean",
+        "signature": "isBigger(Lfx/kotlin/generics/Box;)Z",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "map",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [
+          {
+            "id": 1,
+            "name": "R",
+            "variance": "INVARIANT",
+            "flags": [],
+            "upperBounds": ["kotlin/Comparable<R>"]
+          }
+        ],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "f",
+            "flags": [],
+            "type": "kotlin/Function1<T, R>",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "fx/kotlin/generics/Box<R>",
+        "signature": "map(Lkotlin/jvm/functions/Function1;)Lfx/kotlin/generics/Box;",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [
+      {
+        "name": "value",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "isVar"],
+        "getterFlags": ["PUBLIC", "FINAL"],
+        "setterFlags": ["PUBLIC", "FINAL"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "T",
+        "setterParameter": null,
+        "fieldSignature": "value:Ljava/lang/Comparable;",
+        "getterSignature": "getValue()Ljava/lang/Comparable;",
+        "setterSignature": "setValue(Ljava/lang/Comparable;)V",
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      }
+    ],
+    "typeAliases": [],
+    "nestedClasses": ["Peek"],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "main",
+    "anonymousObjectOriginName": null,
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/generics/Collector;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": "fx/kotlin/generics/Collector",
+    "flags": ["PUBLIC", "FINAL", "CLASS"],
+    "typeParameters": [
+      {
+        "id": 0,
+        "name": "T",
+        "variance": "IN",
+        "flags": [],
+        "upperBounds": ["kotlin/Any"]
+      }
+    ],
+    "supertypes": ["fx/kotlin/generics/Sink<T>"],
+    "constructors": [
+      {
+        "flags": ["PUBLIC"],
+        "valueParameters": [],
+        "signature": "<init>()V"
+      }
+    ],
+    "functions": [
+      {
+        "name": "accept",
+        "flags": ["PUBLIC", "OPEN", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "value",
+            "flags": [],
+            "type": "T",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Unit",
+        "signature": "accept(Ljava/lang/Object;)V",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [
+      {
+        "name": "seen",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "getterFlags": ["PUBLIC", "FINAL"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "java/util/ArrayList<kotlin/Any> /* = kotlin/collections/ArrayList^<kotlin/Any> */",
+        "setterParameter": null,
+        "fieldSignature": "seen:Ljava/util/ArrayList;",
+        "getterSignature": "getSeen()Ljava/util/ArrayList;",
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      }
+    ],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "main",
+    "anonymousObjectOriginName": null,
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/generics/Converter;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": "fx/kotlin/generics/Converter",
+    "flags": ["PUBLIC", "ABSTRACT", "INTERFACE", "hasMethodBodiesInInterface", "isCompiledInCompatibilityMode"],
+    "typeParameters": [
+      {
+        "id": 0,
+        "name": "A",
+        "variance": "INVARIANT",
+        "flags": [],
+        "upperBounds": []
+      },
+      {
+        "id": 1,
+        "name": "B",
+        "variance": "INVARIANT",
+        "flags": [],
+        "upperBounds": []
+      }
+    ],
+    "supertypes": ["kotlin/Any"],
+    "constructors": [],
+    "functions": [
+      {
+        "name": "convert",
+        "flags": ["PUBLIC", "ABSTRACT", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "a",
+            "flags": [],
+            "type": "A",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "B",
+        "signature": "convert(Ljava/lang/Object;)Ljava/lang/Object;",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "main",
+    "anonymousObjectOriginName": null,
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/generics/GenericsKt$useAll$pipeline$1;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": ".fx/kotlin/generics/GenericsKt$useAll$pipeline$1",
+    "flags": ["LOCAL", "FINAL", "CLASS"],
+    "typeParameters": [],
+    "supertypes": ["fx/kotlin/generics/Converter<kotlin/String, kotlin/Int>"],
+    "constructors": [],
+    "functions": [
+      {
+        "name": "convert",
+        "flags": ["PUBLIC", "OPEN", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "a",
+            "flags": [],
+            "type": "kotlin/String",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Int",
+        "signature": "convert(Ljava/lang/String;)Ljava/lang/Integer;",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "main",
+    "anonymousObjectOriginName": null,
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/generics/GenericsKt;": {
+    "header": {
+      "k": 2,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "FileFacade",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "functions": [
+      {
+        "name": "longest",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [
+          {
+            "id": 0,
+            "name": "T",
+            "variance": "INVARIANT",
+            "flags": [],
+            "upperBounds": ["kotlin/CharSequence", "kotlin/Comparable<T>"]
+          }
+        ],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "xs",
+            "flags": [],
+            "type": "kotlin/collections/List<T>",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "T?",
+        "signature": "longest(Ljava/util/List;)Ljava/lang/CharSequence;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "sizeOfAny",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "xs",
+            "flags": [],
+            "type": "kotlin/collections/List<*>",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Int",
+        "signature": "sizeOfAny(Ljava/util/List;)I",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "firstOrNull",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "src",
+            "flags": [],
+            "type": "fx/kotlin/generics/Source<*>",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Any?",
+        "signature": "firstOrNull(Lfx/kotlin/generics/Source;)Ljava/lang/Object;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "describe",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "m",
+            "flags": [],
+            "type": "kotlin/collections/Map<*, *>",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/String",
+        "signature": "describe(Ljava/util/Map;)Ljava/lang/String;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "copyInto",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "from",
+            "flags": [],
+            "type": "kotlin/collections/MutableList<out kotlin/Number>",
+            "varargElementType": null
+          },
+          {
+            "name": "to",
+            "flags": [],
+            "type": "kotlin/collections/MutableList<in kotlin/Number>",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Unit",
+        "signature": "copyInto(Ljava/util/List;Ljava/util/List;)V",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "fill",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "sink",
+            "flags": [],
+            "type": "fx/kotlin/generics/Sink<kotlin/String>",
+            "varargElementType": null
+          },
+          {
+            "name": "n",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Unit",
+        "signature": "fill(Lfx/kotlin/generics/Sink;I)V",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "identity",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [
+          {
+            "id": 0,
+            "name": "T",
+            "variance": "INVARIANT",
+            "flags": [],
+            "upperBounds": []
+          }
+        ],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "x",
+            "flags": [],
+            "type": "T",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "T",
+        "signature": "identity(Ljava/lang/Object;)Ljava/lang/Object;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "notNull",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [
+          {
+            "id": 0,
+            "name": "T",
+            "variance": "INVARIANT",
+            "flags": [],
+            "upperBounds": ["kotlin/Any"]
+          }
+        ],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "x",
+            "flags": [],
+            "type": "T?",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "T",
+        "signature": "notNull(Ljava/lang/Object;)Ljava/lang/Object;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "penultimate",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [
+          {
+            "id": 0,
+            "name": "T",
+            "variance": "INVARIANT",
+            "flags": [],
+            "upperBounds": []
+          }
+        ],
+        "receiverParameterType": "kotlin/collections/List<T>",
+        "valueParameters": [],
+        "returnType": "T?",
+        "signature": "penultimate(Ljava/util/List;)Ljava/lang/Object;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "maxKey",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [
+          {
+            "id": 0,
+            "name": "K",
+            "variance": "INVARIANT",
+            "flags": [],
+            "upperBounds": []
+          },
+          {
+            "id": 1,
+            "name": "V",
+            "variance": "INVARIANT",
+            "flags": [],
+            "upperBounds": ["kotlin/Comparable<V>"]
+          }
+        ],
+        "receiverParameterType": "kotlin/collections/Map<K, V>",
+        "valueParameters": [],
+        "returnType": "K?",
+        "signature": "maxKey(Ljava/util/Map;)Ljava/lang/Object;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "pairArray",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "isInline"],
+        "typeParameters": [
+          {
+            "id": 0,
+            "name": "T",
+            "variance": "INVARIANT",
+            "flags": ["isReified"],
+            "upperBounds": []
+          }
+        ],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "a",
+            "flags": [],
+            "type": "T",
+            "varargElementType": null
+          },
+          {
+            "name": "b",
+            "flags": [],
+            "type": "T",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Array<T>",
+        "signature": "pairArray(Ljava/lang/Object;Ljava/lang/Object;)[Ljava/lang/Object;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "swap",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [
+          {
+            "id": 0,
+            "name": "T",
+            "variance": "INVARIANT",
+            "flags": [],
+            "upperBounds": []
+          }
+        ],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "arr",
+            "flags": [],
+            "type": "kotlin/Array<T>",
+            "varargElementType": null
+          },
+          {
+            "name": "i",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          },
+          {
+            "name": "j",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Unit",
+        "signature": "swap([Ljava/lang/Object;II)V",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "useAll",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "kotlin/String",
+        "signature": "useAll()Ljava/lang/String;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "main",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "kotlin/Unit",
+        "signature": "main()V",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [],
+    "typeAliases": [],
+    "moduleName": "main",
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/generics/IntToString;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": "fx/kotlin/generics/IntToString",
+    "flags": ["PUBLIC", "FINAL", "CLASS"],
+    "typeParameters": [],
+    "supertypes": ["fx/kotlin/generics/Converter<kotlin/Int, kotlin/String>"],
+    "constructors": [
+      {
+        "flags": ["PUBLIC"],
+        "valueParameters": [],
+        "signature": "<init>()V"
+      }
+    ],
+    "functions": [
+      {
+        "name": "convert",
+        "flags": ["PUBLIC", "OPEN", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "a",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/String",
+        "signature": "convert(I)Ljava/lang/String;",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "main",
+    "anonymousObjectOriginName": null,
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/generics/ListSource;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": "fx/kotlin/generics/ListSource",
+    "flags": ["PUBLIC", "FINAL", "CLASS"],
+    "typeParameters": [
+      {
+        "id": 0,
+        "name": "T",
+        "variance": "OUT",
+        "flags": [],
+        "upperBounds": []
+      }
+    ],
+    "supertypes": ["fx/kotlin/generics/Source<T>"],
+    "constructors": [
+      {
+        "flags": ["PUBLIC"],
+        "valueParameters": [
+          {
+            "name": "items",
+            "flags": [],
+            "type": "kotlin/collections/List<T>",
+            "varargElementType": null
+          }
+        ],
+        "signature": "<init>(Ljava/util/List;)V"
+      }
+    ],
+    "functions": [
+      {
+        "name": "next",
+        "flags": ["PUBLIC", "OPEN", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "T",
+        "signature": "next()Ljava/lang/Object;",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [
+      {
+        "name": "items",
+        "flags": ["PRIVATE", "FINAL", "DECLARATION"],
+        "getterFlags": ["PRIVATE", "FINAL"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/collections/List<T>",
+        "setterParameter": null,
+        "fieldSignature": "items:Ljava/util/List;",
+        "getterSignature": null,
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      },
+      {
+        "name": "i",
+        "flags": ["PRIVATE", "FINAL", "DECLARATION", "isVar"],
+        "getterFlags": ["PRIVATE", "FINAL"],
+        "setterFlags": ["PRIVATE", "FINAL"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/Int",
+        "setterParameter": null,
+        "fieldSignature": "i:I",
+        "getterSignature": null,
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      }
+    ],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "main",
+    "anonymousObjectOriginName": null,
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/generics/Maybe$None;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": "fx/kotlin/generics/Maybe.None",
+    "flags": ["PUBLIC", "FINAL", "OBJECT"],
+    "typeParameters": [],
+    "supertypes": ["fx/kotlin/generics/Maybe<kotlin/Nothing>"],
+    "constructors": [
+      {
+        "flags": ["PRIVATE"],
+        "valueParameters": [],
+        "signature": "<init>()V"
+      }
+    ],
+    "functions": [],
+    "properties": [],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "main",
+    "anonymousObjectOriginName": null,
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/generics/Maybe$Some;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": "fx/kotlin/generics/Maybe.Some",
+    "flags": ["PUBLIC", "FINAL", "CLASS", "isData"],
+    "typeParameters": [
+      {
+        "id": 1,
+        "name": "T",
+        "variance": "INVARIANT",
+        "flags": [],
+        "upperBounds": []
+      }
+    ],
+    "supertypes": ["fx/kotlin/generics/Maybe<T>"],
+    "constructors": [
+      {
+        "flags": ["PUBLIC"],
+        "valueParameters": [
+          {
+            "name": "v",
+            "flags": [],
+            "type": "T",
+            "varargElementType": null
+          }
+        ],
+        "signature": "<init>(Ljava/lang/Object;)V"
+      }
+    ],
+    "functions": [
+      {
+        "name": "component1",
+        "flags": ["PUBLIC", "FINAL", "SYNTHESIZED", "isOperator"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "T",
+        "signature": "component1()Ljava/lang/Object;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "copy",
+        "flags": ["PUBLIC", "FINAL", "SYNTHESIZED"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "v",
+            "flags": ["declaresDefaultValue"],
+            "type": "T",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "fx/kotlin/generics/Maybe.Some<T>",
+        "signature": "copy(Ljava/lang/Object;)Lfx/kotlin/generics/Maybe$Some;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "equals",
+        "flags": ["PUBLIC", "OPEN", "SYNTHESIZED", "isOperator"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "other",
+            "flags": [],
+            "type": "kotlin/Any?",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Boolean",
+        "signature": "equals(Ljava/lang/Object;)Z",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "hashCode",
+        "flags": ["PUBLIC", "OPEN", "SYNTHESIZED"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "kotlin/Int",
+        "signature": "hashCode()I",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "toString",
+        "flags": ["PUBLIC", "OPEN", "SYNTHESIZED"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "kotlin/String",
+        "signature": "toString()Ljava/lang/String;",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [
+      {
+        "name": "v",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "getterFlags": ["PUBLIC", "FINAL"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "T",
+        "setterParameter": null,
+        "fieldSignature": "v:Ljava/lang/Object;",
+        "getterSignature": "getV()Ljava/lang/Object;",
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      }
+    ],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "main",
+    "anonymousObjectOriginName": null,
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/generics/Maybe;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": "fx/kotlin/generics/Maybe",
+    "flags": ["PUBLIC", "SEALED", "CLASS"],
+    "typeParameters": [
+      {
+        "id": 0,
+        "name": "T",
+        "variance": "OUT",
+        "flags": [],
+        "upperBounds": []
+      }
+    ],
+    "supertypes": ["kotlin/Any"],
+    "constructors": [
+      {
+        "flags": ["PROTECTED"],
+        "valueParameters": [],
+        "signature": "<init>()V"
+      }
+    ],
+    "functions": [
+      {
+        "name": "orElse",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "default",
+            "flags": [],
+            "type": "T",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "T",
+        "signature": "orElse(Ljava/lang/Object;)Ljava/lang/Object;",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [],
+    "typeAliases": [],
+    "nestedClasses": ["None", "Some"],
+    "companionObject": null,
+    "sealedSubclasses": ["fx/kotlin/generics/Maybe.None", "fx/kotlin/generics/Maybe.Some"],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "main",
+    "anonymousObjectOriginName": null,
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/generics/Node;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": "fx/kotlin/generics/Node",
+    "flags": ["PUBLIC", "ABSTRACT", "CLASS"],
+    "typeParameters": [
+      {
+        "id": 0,
+        "name": "N",
+        "variance": "INVARIANT",
+        "flags": [],
+        "upperBounds": ["fx/kotlin/generics/Node<N>"]
+      }
+    ],
+    "supertypes": ["kotlin/Any"],
+    "constructors": [
+      {
+        "flags": ["PUBLIC"],
+        "valueParameters": [],
+        "signature": "<init>()V"
+      }
+    ],
+    "functions": [
+      {
+        "name": "self",
+        "flags": ["PUBLIC", "ABSTRACT", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "N",
+        "signature": "self()Lfx/kotlin/generics/Node;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "add",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "child",
+            "flags": [],
+            "type": "N",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "N",
+        "signature": "add(Lfx/kotlin/generics/Node;)Lfx/kotlin/generics/Node;",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [
+      {
+        "name": "children",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "getterFlags": ["PUBLIC", "FINAL"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "java/util/ArrayList<N> /* = kotlin/collections/ArrayList^<N> */",
+        "setterParameter": null,
+        "fieldSignature": "children:Ljava/util/ArrayList;",
+        "getterSignature": "getChildren()Ljava/util/ArrayList;",
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      }
+    ],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "main",
+    "anonymousObjectOriginName": null,
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/generics/Pipeline;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": "fx/kotlin/generics/Pipeline",
+    "flags": ["PUBLIC", "FINAL", "CLASS"],
+    "typeParameters": [
+      {
+        "id": 0,
+        "name": "A",
+        "variance": "INVARIANT",
+        "flags": [],
+        "upperBounds": []
+      },
+      {
+        "id": 1,
+        "name": "B",
+        "variance": "INVARIANT",
+        "flags": [],
+        "upperBounds": []
+      },
+      {
+        "id": 2,
+        "name": "C",
+        "variance": "INVARIANT",
+        "flags": [],
+        "upperBounds": []
+      }
+    ],
+    "supertypes": ["fx/kotlin/generics/Converter<A, C>"],
+    "constructors": [
+      {
+        "flags": ["PUBLIC"],
+        "valueParameters": [
+          {
+            "name": "first",
+            "flags": [],
+            "type": "fx/kotlin/generics/Converter<A, B>",
+            "varargElementType": null
+          },
+          {
+            "name": "second",
+            "flags": [],
+            "type": "fx/kotlin/generics/Converter<B, C>",
+            "varargElementType": null
+          }
+        ],
+        "signature": "<init>(Lfx/kotlin/generics/Converter;Lfx/kotlin/generics/Converter;)V"
+      }
+    ],
+    "functions": [
+      {
+        "name": "convert",
+        "flags": ["PUBLIC", "OPEN", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "a",
+            "flags": [],
+            "type": "A",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "C",
+        "signature": "convert(Ljava/lang/Object;)Ljava/lang/Object;",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [
+      {
+        "name": "first",
+        "flags": ["PRIVATE", "FINAL", "DECLARATION"],
+        "getterFlags": ["PRIVATE", "FINAL"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "fx/kotlin/generics/Converter<A, B>",
+        "setterParameter": null,
+        "fieldSignature": "first:Lfx/kotlin/generics/Converter;",
+        "getterSignature": null,
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      },
+      {
+        "name": "second",
+        "flags": ["PRIVATE", "FINAL", "DECLARATION"],
+        "getterFlags": ["PRIVATE", "FINAL"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "fx/kotlin/generics/Converter<B, C>",
+        "setterParameter": null,
+        "fieldSignature": "second:Lfx/kotlin/generics/Converter;",
+        "getterSignature": null,
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      }
+    ],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "main",
+    "anonymousObjectOriginName": null,
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/generics/Sink;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": "fx/kotlin/generics/Sink",
+    "flags": ["PUBLIC", "ABSTRACT", "INTERFACE", "hasMethodBodiesInInterface", "isCompiledInCompatibilityMode"],
+    "typeParameters": [
+      {
+        "id": 0,
+        "name": "T",
+        "variance": "IN",
+        "flags": [],
+        "upperBounds": []
+      }
+    ],
+    "supertypes": ["kotlin/Any"],
+    "constructors": [],
+    "functions": [
+      {
+        "name": "accept",
+        "flags": ["PUBLIC", "ABSTRACT", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "value",
+            "flags": [],
+            "type": "T",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Unit",
+        "signature": "accept(Ljava/lang/Object;)V",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "main",
+    "anonymousObjectOriginName": null,
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/generics/Source;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": "fx/kotlin/generics/Source",
+    "flags": ["PUBLIC", "ABSTRACT", "INTERFACE", "hasMethodBodiesInInterface", "isCompiledInCompatibilityMode"],
+    "typeParameters": [
+      {
+        "id": 0,
+        "name": "T",
+        "variance": "OUT",
+        "flags": [],
+        "upperBounds": []
+      }
+    ],
+    "supertypes": ["kotlin/Any"],
+    "constructors": [],
+    "functions": [
+      {
+        "name": "next",
+        "flags": ["PUBLIC", "ABSTRACT", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "T",
+        "signature": "next()Ljava/lang/Object;",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "main",
+    "anonymousObjectOriginName": null,
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/generics/Tree;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": "fx/kotlin/generics/Tree",
+    "flags": ["PUBLIC", "FINAL", "CLASS"],
+    "typeParameters": [],
+    "supertypes": ["fx/kotlin/generics/Node<fx/kotlin/generics/Tree>"],
+    "constructors": [
+      {
+        "flags": ["PUBLIC"],
+        "valueParameters": [],
+        "signature": "<init>()V"
+      }
+    ],
+    "functions": [
+      {
+        "name": "self",
+        "flags": ["PUBLIC", "OPEN", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "fx/kotlin/generics/Tree",
+        "signature": "self()Lfx/kotlin/generics/Tree;",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "main",
+    "anonymousObjectOriginName": null,
+    "localDelegatedProperties": []
+  }
+}

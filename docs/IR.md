@@ -114,8 +114,8 @@ Unknown                  // nothing known yet (should not survive lifting)
 Int32                    // one of int, float, boolean, byte, char, short; also null when used as a reference
 Wide                     // long or double
 Ref                      // some reference type
-Exact(TypeId)            // declared by a proto, field, new-instance, const-class, check-cast, instance-of result
-Prim(Prim)               // exact primitive proven by the instruction (array-length -> I, conversions, compares)
+Exact(TypeId)            // declared by a proto, field, new-instance, new-array, const-class, check-cast
+Prim(Prim)               // exact primitive proven by the instruction (array-length -> I, instance-of -> Z, conversions, compares)
 Null                     // const 0 proven to flow into a reference use
 ```
 
@@ -171,7 +171,8 @@ Decisions the lifter takes where the rules above are silent:
   invoke results, `new-instance`, `new-array`, `filled-new-array`,
   `check-cast` and a caught exception of one type; `const-string`,
   `const-class`, `const-method-handle` and `const-method-type` give
-  `Exact(java.lang.String / Class / invoke.MethodHandle / invoke.MethodType)`;
+  `Exact(java.lang.String / Class / invoke.MethodHandle / invoke.MethodType)`
+  (`Ref` when the program does not intern that class);
   `Prim` for the conversions, `cmp*`, `array-length` and `instance-of`;
   `Int32`, `Wide` or `Ref` for arithmetic and `aget*`; `Null` for a `const 0`
   used directly where a reference is required. Phi hints are a monotone join
@@ -246,13 +247,13 @@ method Lcom/x/Y;->foo(I)I  regs=4 ins=2 outs=1 units=18
 B0 @0000:
   v0 = param 0            ; this : Lcom/x/Y;
   v1 = param 1            ; I
-  v2 = const i32 10       @0000
-  v3 = binary add.int v1, v2   @0002
+  v2 = const i32 10       @0000  ; int32
+  v3 = binary add.int v1, v2   @0002  ; prim I
   if ge v3, v1 -> B2 else B1   @0004
 B1 @0006  preds: B0(iffalse):
   ...
 B3 @0010  preds: B1(catch Ljava/lang/Exception;) B2(catch Ljava/lang/Exception;):
-  v9 = phi [B1: v4, B2: v6]
+  v9 = phi [B1: v4, B2: v6]   @0010  ; int32
   v10 = exception          ; Ljava/lang/Exception;
   ...
 ```

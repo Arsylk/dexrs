@@ -8,6 +8,7 @@
 
 use std::path::PathBuf;
 
+use crate::commands::disasm::DisasmOptions;
 use crate::commands::dump::{DumpOptions, Section};
 use crate::commands::info::InfoOptions;
 use crate::{Error, Result};
@@ -19,6 +20,7 @@ usage: dexrs <command> [options] <file>
 commands:
   info <file>    summary of a DEX file, DEX container or APK
   dump <file>    every table and item of a DEX file, readable
+  disasm <file>  smali text of every class, or of one with --class
   help           this text
 
 run `dexrs <command> --help` for the options of a command.";
@@ -68,6 +70,31 @@ options:
                       mismatch is still printed
   -h, --help          this text";
 
+/// The usage text of `disasm`.
+pub const DISASM_USAGE: &str = "\
+usage: dexrs disasm [options] <file>
+
+Disassembles every class of every DEX file of the artifact into smali, the
+text `baksmali d --sequential-labels` writes, which `smali` assembles back.
+The classes go to the output one after the other; with --class, exactly the
+text of that class's .smali file. With -o, every class gets its own file
+under the directory, named as baksmali names it, in a subdirectory per DEX
+file when there are several. A DEX file that cannot be opened and a class
+that cannot be disassembled are reported on a `!!` line and make the exit
+code 1; the command goes on past each of them.
+
+options:
+  --class <name>          only this class, as a descriptor (Lcom/foo/Bar;)
+                          or a dotted name (com.foo.Bar)
+  -o, --output <dir>      write one .smali file per class under <dir>
+  --address-labels        name labels by code address (:cond_1a) instead of
+                          numbering them (:cond_0)
+  --no-debug-info         leave out .line, .local, .param names and the
+                          other debug directives
+  --no-accessor-comments  leave out the comments on calls of synthetic
+                          accessors
+  -h, --help              this text";
+
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -79,6 +106,8 @@ pub enum Command {
     Info(InfoOptions),
     /// Run `dump`.
     Dump(DumpOptions),
+    /// Run `disasm`.
+    Disasm(DisasmOptions),
 }
 
 /// Parses the arguments after the program name.
@@ -96,6 +125,7 @@ where
         "-V" | "--version" | "version" => Ok(Command::Version),
         "info" => parse_info(rest),
         "dump" => parse_dump(rest),
+        "disasm" => parse_disasm(rest),
         other if other.starts_with('-') => Err(usage(format!("unknown option `{other}`"))),
         other => Err(usage(format!("unknown command `{other}`"))),
     }
@@ -225,6 +255,43 @@ fn parse_dump(args: &[String]) -> Result<Command> {
         entry,
         ignore_checksum,
     }))
+}
+
+fn parse_disasm(args: &[String]) -> Result<Command> {
+    let mut path = None;
+    let mut options = DisasmOptions::new("");
+    let mut positional_only = false;
+    let mut rest = args.iter().map(String::as_str);
+    while let Some(arg) = rest.next() {
+        if positional_only || !is_option(arg) {
+            set_path(&mut path, arg)?;
+            continue;
+        }
+        let (name, inline) = split_option(arg);
+        match name {
+            "--" => positional_only = true,
+            "-h" | "--help" => return Ok(Command::Help(DISASM_USAGE)),
+            "--class" => options.class = Some(take_value(name, inline, &mut rest)?.to_owned()),
+            "-o" | "--output" => {
+                options.out_dir = Some(PathBuf::from(take_value(name, inline, &mut rest)?));
+            }
+            "--address-labels" => {
+                no_value(name, inline)?;
+                options.sequential_labels = false;
+            }
+            "--no-debug-info" => {
+                no_value(name, inline)?;
+                options.debug_info = false;
+            }
+            "--no-accessor-comments" => {
+                no_value(name, inline)?;
+                options.accessor_comments = false;
+            }
+            _ => return Err(usage(format!("unknown option `{name}` for disasm"))),
+        }
+    }
+    options.path = path.ok_or_else(|| usage("disasm needs a file"))?;
+    Ok(Command::Disasm(options))
 }
 
 #[cfg(test)]

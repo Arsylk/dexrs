@@ -1,0 +1,32 @@
+method Lfx/java/arith/Arith;->mixedWidths(IJFD)D  regs=17 ins=6 outs=0 units=16
+B0 @0000:
+  v0 = param 0            ; I
+  v1 = param 1            ; J
+  v2 = param 2            ; F
+  v3 = param 3            ; D
+  v4 = unary int-to-long v0   @0000  ; prim J
+  v5 = binary mul.long v4, v1   @0001  ; wide
+  v6 = unary int-to-float v0   @0002  ; prim F
+  v7 = binary mul.float v6, v2   @0003  ; int32
+  v8 = unary long-to-double v1   @0004  ; prim D
+  v9 = binary mul.double v8, v3   @0005  ; wide
+  v10 = unary long-to-float v5   @0006  ; prim F
+  v11 = binary add.float v10, v7   @0007  ; int32
+  v12 = unary float-to-double v11   @0008  ; prim D
+  v13 = binary add.double v12, v9   @0009  ; wide
+  v14 = unary int-to-double v0   @000a  ; prim D
+  v15 = const i64 4613937818241073152   @000b  ; wide
+  v16 = binary div.double v14, v15   @000d  ; wide
+  v17 = binary add.double v13, v16   @000e  ; wide
+  return v17              @000f
+line @0000 232
+line @0002 233
+line @0004 234
+line @0006 235
+local r0 @0002..@0010 "ab" J
+local r2 @0004..@0010 "ac" F
+local r3 @0006..@0010 "bd" D
+local r11 @0000..@0010 "a" I
+local r12 @0000..@0010 "b" J
+local r14 @0000..@0010 "c" F
+local r15 @0000..@0010 "d" D

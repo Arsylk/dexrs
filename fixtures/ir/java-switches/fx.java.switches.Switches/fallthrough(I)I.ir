@@ -1,0 +1,41 @@
+method Lfx/java/switches/Switches;->fallthrough(I)I  regs=2 ins=1 outs=0 units=32
+B0 @0000:
+  v0 = param 0            ; I
+  v1 = const i32 0        @0000  ; int32
+  switch v0 sw0 [1: B4, 2: B5, 3: B2, 4: B3, 5: B3] default B1   @0001
+B1 @0004  preds: B0(default):
+  v2 = const i32 -1       @0004  ; int32
+  goto B6                 @0005
+B2 @0006  preds: B0(case 3):
+  v3 = const i32 3        @0006  ; int32
+  v4 = binary add.int v1, v3   @0006  ; int32
+  goto B3
+B3 @0008  preds: B0(case 4) B0(case 5) B2(fallthrough):
+  v5 = phi [B0: v1, B0: v1, B2: v4]   @0008  ; int32
+  v6 = const i32 45       @0008  ; int32
+  v7 = binary add.int v5, v6   @0008  ; int32
+  goto B6                 @000a
+B4 @000b  preds: B0(case 1):
+  v8 = const i32 1        @000b  ; int32
+  v9 = binary add.int v1, v8   @000b  ; int32
+  goto B5
+B5 @000d  preds: B0(case 2) B4(fallthrough):
+  v10 = phi [B0: v1, B4: v9]   @000d  ; int32
+  v11 = const i32 2        @000d  ; int32
+  v12 = binary add.int v10, v11   @000d  ; int32
+  goto B6
+B6 @0010  preds: B1(jump) B3(jump) B5(fallthrough):
+  v13 = phi [B1: v2, B3: v7, B5: v12]   @0010  ; int32
+  return v13              @0010
+line @0000 120
+line @0001 121
+line @0004 134
+line @0006 128
+line @0008 131
+line @000a 132
+line @000b 123
+line @000d 125
+line @000f 126
+line @0010 136
+local r0 @0001..@0020 "y" I
+local r1 @0000..@0020 "x" I

@@ -1,0 +1,92 @@
+class "Lfx/kotlin/collections/CollectionsKt$chains$$inlined$sortedBy$1;"
+  k 3 mv 2.4.0 xi 816 xs - pn -
+  version 2.4.0 flags 816
+  SyntheticClass
+class "Lfx/kotlin/collections/CollectionsKt;"
+  k 2 mv 2.4.0 xi 48 xs - pn -
+  d1 260a000a0210080a000a02100e0a000a0210200a0218020a0208020a0210240a0208080a0210021a0610001a0230011a1410021a023003320c10041a0812041202300630051a2810071a023001320c10041a081204120230063005321210081a0e12041202300312041202300130091a06100a1a0230031a0e100b1a0230013206100c1a0230011a06100d1a0230011a2a100e1a023001320e100f1a0a12061204180130013005321210081a0e12041202300312041202300130091a0610101a0230031a0610111a023012
+  version 2.4.0 flags 48
+  FileFacade
+    function "factories" flags 6 signature "factories""()I"
+      returnType (0 class "kotlin/Int")
+    function "chains" flags 6 signature "chains""(Ljava/util/List;)Ljava/lang/String;"
+      valueParameter "people" flags 0 type (0 class "kotlin/collections/List" <INVARIANT (0 class "fx/kotlin/collections/Person")>)
+      returnType (0 class "kotlin/String")
+    function "destructuring" flags 6 signature "destructuring""(Ljava/util/List;Ljava/util/Map;)I"
+      valueParameter "people" flags 0 type (0 class "kotlin/collections/List" <INVARIANT (0 class "fx/kotlin/collections/Person")>)
+      valueParameter "m" flags 0 type (0 class "kotlin/collections/Map" <INVARIANT (0 class "kotlin/String"), INVARIANT (0 class "kotlin/Int")>)
+      returnType (0 class "kotlin/Int")
+    function "pairs" flags 6 signature "pairs""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    function "sequences" flags 6 signature "sequences""(I)I"
+      valueParameter "n" flags 0 type (0 class "kotlin/Int")
+      returnType (0 class "kotlin/Int")
+    function "mutation" flags 6 signature "mutation""()I"
+      returnType (0 class "kotlin/Int")
+    function "nulls" flags 6 signature "nulls""(Ljava/util/List;Ljava/util/Map;)I"
+      valueParameter "xs" flags 0 type (0 class "kotlin/collections/List" <INVARIANT (1 class "kotlin/Int")>)
+      valueParameter "m" flags 0 type (0 class "kotlin/collections/Map" <INVARIANT (0 class "kotlin/String"), INVARIANT (0 class "kotlin/Int")>)
+      returnType (0 class "kotlin/Int")
+    function "useAll" flags 6 signature "useAll""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    function "main" flags 6 signature "main""()V"
+      returnType (0 class "kotlin/Unit")
+    moduleName "main"
+class "Lfx/kotlin/collections/Person;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 200a0218020a0210000a000a02100e0a000a0210080a02080d0a02100b0a020803088608180032023001421f120610021a023003120610041a023005120610061a023003a20604080710084a09100e1a02300348c6034a09100f1a02300548c6034a0910101a02300348c6034a2710111a0230003208080210021a0230033208080210041a0230053208080210061a02300348c6014a1410121a023013320810141a041801300148d683044a0a10151a02300548d681044a0a10161a02300348d68104521110021a023003a206080a001a040809100a521110041a023005a206080a001a04080b100c521110061a023003a206080a001a04080d100a
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/collections/Person" flags 1030
+    supertype (0 class "kotlin/Any")
+    constructor flags 6 signature "<init>""(Ljava/lang/String;ILjava/lang/String;)V"
+      valueParameter "name" flags 0 type (0 class "kotlin/String")
+      valueParameter "age" flags 0 type (0 class "kotlin/Int")
+      valueParameter "city" flags 0 type (0 class "kotlin/String")
+    function "component1" flags 454 signature "component1""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    function "component2" flags 454 signature "component2""()I"
+      returnType (0 class "kotlin/Int")
+    function "component3" flags 454 signature "component3""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    function "copy" flags 198 signature "copy""(Ljava/lang/String;ILjava/lang/String;)Lfx/kotlin/collections/Person;"
+      valueParameter "name" flags 2 type (0 class "kotlin/String")
+      valueParameter "age" flags 2 type (0 class "kotlin/Int")
+      valueParameter "city" flags 2 type (0 class "kotlin/String")
+      returnType (0 class "fx/kotlin/collections/Person")
+    function "equals" flags 66006 signature "equals""(Ljava/lang/Object;)Z"
+      valueParameter "other" flags 0 type (1 class "kotlin/Any")
+      returnType (0 class "kotlin/Boolean")
+    function "hashCode" flags 65750 signature "hashCode""()I"
+      returnType (0 class "kotlin/Int")
+    function "toString" flags 65750 signature "toString""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    property "name" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/String")
+      fieldSignature "name":"Ljava/lang/String;"
+      getterSignature "getName""()Ljava/lang/String;"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "age" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Int")
+      fieldSignature "age":"I"
+      getterSignature "getAge""()I"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "city" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/String")
+      fieldSignature "city":"Ljava/lang/String;"
+      getterSignature "getCity""()Ljava/lang/String;"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0

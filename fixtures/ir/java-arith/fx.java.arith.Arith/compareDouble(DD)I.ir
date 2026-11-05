@@ -1,0 +1,36 @@
+method Lfx/java/arith/Arith;->compareDouble(DD)I  regs=5 ins=4 outs=0 units=24
+B0 @0000:
+  v0 = param 0            ; D
+  v1 = param 1            ; D
+  v2 = compare cmpg.double v0, v1   @0000  ; prim I
+  if gez v2 -> B2 else B1   @0002
+B1 @0004  preds: B0(iffalse):
+  v3 = const i32 -1       @0004  ; int32
+  return v3               @0005
+B2 @0006  preds: B0(iftrue):
+  v4 = compare cmpl.double v0, v1   @0006  ; prim I
+  if lez v4 -> B4 else B3   @0008
+B3 @000a  preds: B2(iffalse):
+  v5 = const i32 1        @000a  ; int32
+  return v5               @000b
+B4 @000c  preds: B2(iftrue):
+  v6 = compare cmpg.double v0, v1   @000c  ; prim I
+  if gtz v6 -> B7 else B5   @000e
+B5 @0010  preds: B4(iffalse):
+  v7 = compare cmpl.double v0, v1   @0010  ; prim I
+  if ltz v7 -> B7 else B6   @0012
+B6 @0014  preds: B5(iffalse):
+  v8 = const i32 0        @0014  ; int32
+  return v8               @0015
+B7 @0016  preds: B4(iftrue) B5(iftrue):
+  v9 = const i32 2        @0016  ; int32
+  return v9               @0017
+line @0000 213
+line @0004 214
+line @0006 216
+line @000a 217
+line @000c 219
+line @0014 220
+line @0016 222
+local r1 @0000..@0018 "a" D
+local r3 @0000..@0018 "b" D

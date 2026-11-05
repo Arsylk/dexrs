@@ -1,0 +1,11 @@
+method Lfx/smali/control/Control;->emptyIf(II)I  regs=2 ins=2 outs=0 units=6
+B0 @0000:
+  v0 = param 0            ; I
+  v1 = param 1            ; I
+  if eq v0, v1 -> B1 else B1   @0000
+B1 @0002  preds: B0(iftrue) B0(iffalse):
+  if ne v0, v1 -> B3 else B2   @0002
+B2 @0004  preds: B1(iffalse):
+  goto B3
+B3 @0005  preds: B1(iftrue) B2(fallthrough):
+  return v0               @0005

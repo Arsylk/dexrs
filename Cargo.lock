@@ -74,6 +74,7 @@ dependencies = [
  "dexrs-container",
  "dexrs-format",
  "dexrs-insn",
+ "dexrs-smali",
  "dexrs-testkit",
 ]
 
@@ -121,6 +122,7 @@ dependencies = [
  "dexrs-container",
  "dexrs-format",
  "dexrs-testkit",
+ "sha2",
 ]
 
 [[package]]

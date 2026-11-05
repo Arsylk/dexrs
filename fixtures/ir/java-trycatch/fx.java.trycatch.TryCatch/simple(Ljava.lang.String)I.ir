@@ -1,0 +1,18 @@
+method Lfx/java/trycatch/TryCatch;->simple(Ljava/lang/String;)I  regs=3 ins=1 outs=1 units=8
+B0 @0000:
+  v0 = param 0            ; Ljava/lang/String;
+  v1 = invoke.static Ljava/lang/Integer;->parseInt(Ljava/lang/String;)I {v0}   @0000  ; I
+  goto B1
+  catch Ljava/lang/NumberFormatException; -> B2
+B1 @0004  preds: B0(fallthrough):
+  return v1               @0004
+B2 @0005  preds: B0(catch Ljava/lang/NumberFormatException;):
+  v2 = exception          @0005  ; Ljava/lang/NumberFormatException;
+  v3 = const i32 -1       @0006  ; int32
+  return v3               @0007
+try @0000..@0004: Ljava/lang/NumberFormatException; @0005
+line @0000 35
+line @0005 36
+line @0006 37
+local r0 @0006..@0008 "e" Ljava/lang/NumberFormatException;
+local r2 @0000..@0008 "s" Ljava/lang/String;

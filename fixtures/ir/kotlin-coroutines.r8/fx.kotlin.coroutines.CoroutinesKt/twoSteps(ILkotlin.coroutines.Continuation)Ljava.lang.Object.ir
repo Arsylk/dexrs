@@ -1,0 +1,108 @@
+method Lfx/kotlin/coroutines/CoroutinesKt;->twoSteps(ILkotlin/coroutines/Continuation;)Ljava/lang/Object;  regs=9 ins=2 outs=2 units=152
+B0 @0000:
+  v0 = param 0            ; I
+  v1 = param 1            ; Lkotlin/coroutines/Continuation;
+  v2 = instance-of v1, Lfx/kotlin/coroutines/CoroutinesKt$twoSteps$1;   @0000  ; prim Z
+  if eqz v2 -> B3 else B1   @0002
+B1 @0004  preds: B0(iffalse):
+  v3 = check-cast v1, Lfx/kotlin/coroutines/CoroutinesKt$twoSteps$1;   @0005  ; Lfx/kotlin/coroutines/CoroutinesKt$twoSteps$1;
+  v4 = iget.int v3, Lfx/kotlin/coroutines/CoroutinesKt$twoSteps$1;->label:I   @0007  ; I
+  v5 = const i32 -2147483648   @0009  ; int32
+  v6 = binary and.int v4, v5   @000b  ; int32
+  if eqz v6 -> B3 else B2   @000d
+B2 @000f  preds: B1(iffalse):
+  v7 = binary sub.int v4, v5   @000f  ; int32
+  iput.int v3, Lfx/kotlin/coroutines/CoroutinesKt$twoSteps$1;->label:I, v7   @0010
+  goto B4                 @0012
+B3 @0013  preds: B0(iftrue) B1(iftrue):
+  v8 = new-instance Lfx/kotlin/coroutines/CoroutinesKt$twoSteps$1;   @0013  ; Lfx/kotlin/coroutines/CoroutinesKt$twoSteps$1;
+  invoke.direct Lfx/kotlin/coroutines/CoroutinesKt$twoSteps$1;-><init>(Lkotlin/coroutines/Continuation;)V {v8, v1}   @0015
+  goto B4
+B4 @0018  preds: B2(jump) B3(fallthrough):
+  v9 = phi [B2: v3, B3: v8]   @0018  ; Lfx/kotlin/coroutines/CoroutinesKt$twoSteps$1;
+  v10 = iget.object v9, Lfx/kotlin/coroutines/CoroutinesKt$twoSteps$1;->result:Ljava/lang/Object;   @0018  ; Ljava/lang/Object;
+  v11 = invoke.static Lkotlin/coroutines/intrinsics/IntrinsicsKt;->getCOROUTINE_SUSPENDED()Ljava/lang/Object; {}   @001a  ; Ljava/lang/Object;
+  v12 = iget.int v9, Lfx/kotlin/coroutines/CoroutinesKt$twoSteps$1;->label:I   @001e  ; I
+  v13 = const i32 3        @0020  ; int32
+  v14 = const i32 2        @0021  ; int32
+  v15 = const i32 1        @0022  ; int32
+  if eqz v12 -> B12 else B5   @0023
+B5 @0025  preds: B4(iffalse):
+  if eq v12, v15 -> B11 else B6   @0025
+B6 @0027  preds: B5(iffalse):
+  if eq v12, v14 -> B10 else B7   @0027
+B7 @0029  preds: B6(iffalse):
+  if ne v12, v13 -> B9 else B8   @0029
+B8 @002b  preds: B7(iffalse):
+  v16 = iget.int v9, Lfx/kotlin/coroutines/CoroutinesKt$twoSteps$1;->I$2:I   @002b  ; I
+  v17 = iget.int v9, Lfx/kotlin/coroutines/CoroutinesKt$twoSteps$1;->I$1:I   @002d  ; I
+  v18 = iget.int v9, Lfx/kotlin/coroutines/CoroutinesKt$twoSteps$1;->I$0:I   @002f  ; I
+  invoke.static Lkotlin/ResultKt;->throwOnFailure(Ljava/lang/Object;)V {v10}   @0031
+  goto B18                @0034
+B9 @0035  preds: B7(iftrue):
+  v19 = new-instance Ljava/lang/IllegalStateException;   @0035  ; Ljava/lang/IllegalStateException;
+  v20 = const string "call to 'resume' before 'invoke' with coroutine"   @0037  ; Ljava/lang/String;
+  invoke.direct Ljava/lang/IllegalStateException;-><init>(Ljava/lang/String;)V {v19, v20}   @0039
+  throw v19               @003c
+B10 @003d  preds: B6(iftrue):
+  v21 = iget.int v9, Lfx/kotlin/coroutines/CoroutinesKt$twoSteps$1;->I$1:I   @003d  ; I
+  v22 = iget.int v9, Lfx/kotlin/coroutines/CoroutinesKt$twoSteps$1;->I$0:I   @003f  ; I
+  invoke.static Lkotlin/ResultKt;->throwOnFailure(Ljava/lang/Object;)V {v10}   @0041
+  goto B15                @0047
+B11 @0048  preds: B5(iftrue):
+  v23 = iget.int v9, Lfx/kotlin/coroutines/CoroutinesKt$twoSteps$1;->I$0:I   @0048  ; I
+  invoke.static Lkotlin/ResultKt;->throwOnFailure(Ljava/lang/Object;)V {v10}   @004a
+  goto B13                @004d
+B12 @004e  preds: B4(iftrue):
+  invoke.static Lkotlin/ResultKt;->throwOnFailure(Ljava/lang/Object;)V {v10}   @004e
+  iput.int v9, Lfx/kotlin/coroutines/CoroutinesKt$twoSteps$1;->I$0:I, v0   @0051
+  iput.int v9, Lfx/kotlin/coroutines/CoroutinesKt$twoSteps$1;->label:I, v15   @0053
+  v24 = invoke.static Lfx/kotlin/coroutines/CoroutinesKt;->await(Lkotlin/coroutines/Continuation;)Ljava/lang/Object; {v9}   @0055  ; Ljava/lang/Object;
+  if eq v24, v11 -> B16 else B13   @0059
+B13 @005b  preds: B11(jump) B12(iffalse):
+  v25 = phi [B11: v10, B12: v24]   @005b  ; Ljava/lang/Object;
+  v28 = phi [B11: v23, B12: v0]   @005b  ; I
+  v26 = check-cast v25, Ljava/lang/Number;   @005b  ; Ljava/lang/Number;
+  v27 = invoke.virtual Ljava/lang/Number;->intValue()I {v26}   @005d  ; I
+  iput.int v9, Lfx/kotlin/coroutines/CoroutinesKt$twoSteps$1;->I$0:I, v28   @0061
+  iput.int v9, Lfx/kotlin/coroutines/CoroutinesKt$twoSteps$1;->I$1:I, v27   @0063
+  iput.int v9, Lfx/kotlin/coroutines/CoroutinesKt$twoSteps$1;->label:I, v14   @0065
+  v29 = invoke.static Lfx/kotlin/coroutines/CoroutinesKt;->immediate(ILkotlin/coroutines/Continuation;)Ljava/lang/Object; {v27, v9}   @0067  ; Ljava/lang/Object;
+  if eq v29, v11 -> B16 else B14   @006b
+B14 @006d  preds: B13(iffalse):
+  goto B15
+B15 @0070  preds: B10(jump) B14(fallthrough):
+  v30 = phi [B10: v10, B14: v29]   @0070  ; Ljava/lang/Object;
+  v33 = phi [B10: v22, B14: v28]   @0070  ; I
+  v34 = phi [B10: v21, B14: v27]   @0070  ; I
+  v31 = check-cast v30, Ljava/lang/Number;   @0070  ; Ljava/lang/Number;
+  v32 = invoke.virtual Ljava/lang/Number;->intValue()I {v31}   @0072  ; I
+  iput.int v9, Lfx/kotlin/coroutines/CoroutinesKt$twoSteps$1;->I$0:I, v33   @0076
+  iput.int v9, Lfx/kotlin/coroutines/CoroutinesKt$twoSteps$1;->I$1:I, v34   @0078
+  iput.int v9, Lfx/kotlin/coroutines/CoroutinesKt$twoSteps$1;->I$2:I, v32   @007a
+  iput.int v9, Lfx/kotlin/coroutines/CoroutinesKt$twoSteps$1;->label:I, v13   @007c
+  v35 = invoke.static Lfx/kotlin/coroutines/CoroutinesKt;->await(Lkotlin/coroutines/Continuation;)Ljava/lang/Object; {v9}   @007e  ; Ljava/lang/Object;
+  if ne v35, v11 -> B17 else B16   @0082
+B16 @0084  preds: B12(iftrue) B13(iftrue) B15(iffalse):
+  return v11              @0084
+B17 @0085  preds: B15(iftrue):
+  goto B18
+B18 @008a  preds: B8(jump) B17(fallthrough):
+  v36 = phi [B8: v10, B17: v35]   @008a  ; Ljava/lang/Object;
+  v39 = phi [B8: v18, B17: v33]   @008a  ; I
+  v40 = phi [B8: v17, B17: v34]   @008a  ; I
+  v42 = phi [B8: v16, B17: v32]   @008a  ; I
+  v37 = check-cast v36, Ljava/lang/Number;   @008a  ; Ljava/lang/Number;
+  v38 = invoke.virtual Ljava/lang/Number;->intValue()I {v37}   @008c  ; I
+  v41 = binary add.int v39, v40   @0090  ; int32
+  v43 = binary add.int v41, v42   @0091  ; int32
+  v44 = binary add.int v43, v38   @0092  ; int32
+  v45 = invoke.static Lkotlin/coroutines/jvm/internal/Boxing;->boxInt(I)Ljava/lang/Integer; {v44}   @0093  ; Ljava/lang/Integer;
+  return v45              @0097
+line @001e 22
+line @0051 23
+line @0061 24
+line @0076 25
+line @0093 26
+local r7 @0000..@0098 <anonymous> I
+local r8 @0000..@0098 <anonymous> Lkotlin/coroutines/Continuation;

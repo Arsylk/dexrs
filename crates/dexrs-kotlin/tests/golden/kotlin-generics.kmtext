@@ -1,0 +1,363 @@
+class "Lfx/kotlin/generics/Box$Peek;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 0c0a0218020a0210000a0208040886041800320230014207a20604080210034a0b10041a023800a206021005
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/generics/Box.Peek" flags 518
+    supertype (0 class "kotlin/Any")
+    constructor flags 6 signature "<init>""(Lfx/kotlin/generics/Box;)V"
+    function "get" flags 6 signature "get""()Ljava/lang/Comparable;"
+      returnType (0 param 0)
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/generics/Box;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 200a0218020a000a02100f0a0210000a0208080a02100b0a0208040a0218020a0018002a0e080010012a081204120248013002320230033a0112420f120610041a023800a20604080510064a14100b1a02300c320c100d1a0812041202380030004a30100e1a0812041202480f3000220e0801100f2a0812041202480f3002321210101a0e12041202380012041202480f3011521c10041a02380058860ea206100a02100a1a0408071008220408091006
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/generics/Box" flags 6
+    typeParameter "T" id 0 flags 0 variance INVARIANT
+      upperBound (0 class "kotlin/Comparable" <INVARIANT (0 param 0)>)
+    supertype (0 class "kotlin/Any")
+    constructor flags 6 signature "<init>""(Ljava/lang/Comparable;)V"
+      valueParameter "value" flags 0 type (0 param 0)
+    function "isBigger" flags 6 signature "isBigger""(Lfx/kotlin/generics/Box;)Z"
+      valueParameter "other" flags 0 type (0 class "fx/kotlin/generics/Box" <INVARIANT (0 param 0)>)
+      returnType (0 class "kotlin/Boolean")
+    function "map" flags 6 signature "map""(Lkotlin/jvm/functions/Function1;)Lfx/kotlin/generics/Box;"
+      typeParameter "R" id 1 flags 0 variance INVARIANT
+        upperBound (0 class "kotlin/Comparable" <INVARIANT (0 param 1)>)
+      valueParameter "f" flags 0 type (0 class "kotlin/Function1" <INVARIANT (0 param 0), INVARIANT (0 param 1)>)
+      returnType (0 class "fx/kotlin/generics/Box" <INVARIANT (0 param 1)>)
+    property "value" flags 1798
+      getter flags 6
+      setter flags 6
+      returnType (0 param 0)
+      fieldSignature "value":"Ljava/lang/Comparable;"
+      getterSignature "getValue""()Ljava/lang/Comparable;"
+      setterSignature "setValue""(Ljava/lang/Comparable;)V"
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    nested "Peek"
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/generics/Sink;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 140a0218020a000a0210000a000a0210020a020802086618002a06080010012000320230024a1510031a023004320610051a0238004826a206021006c00603
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/generics/Sink" flags 102
+    typeParameter "T" id 0 flags 0 variance IN
+    supertype (0 class "kotlin/Any")
+    function "accept" flags 38 signature "accept""(Ljava/lang/Object;)V"
+      valueParameter "value" flags 0 type (0 param 0)
+      returnType (0 class "kotlin/Unit")
+    moduleName "main"
+    jvmFlags 3
+class "Lfx/kotlin/generics/Collector;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 260a0218020a000a0210000a0218020a0208030a0218020a0218020a0208030a0210020a02080218002a0a0800100120002a023002320812041202480130034207a20604080410054a15100b1a02300c3206100d1a0238004816a20602100e522110061a1212041202300230076a081204120230026008a206080a001a040809100a
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/generics/Collector" flags 6
+    typeParameter "T" id 0 flags 0 variance IN
+      upperBound (0 class "kotlin/Any")
+    supertype (0 class "fx/kotlin/generics/Sink" <INVARIANT (0 param 0)>)
+    constructor flags 6 signature "<init>""()V"
+    function "accept" flags 22 signature "accept""(Ljava/lang/Object;)V"
+      valueParameter "value" flags 0 type (0 param 0)
+      returnType (0 class "kotlin/Unit")
+    property "seen" flags 518
+      getter flags 6
+      returnType (0 class "java/util/ArrayList" <INVARIANT (0 class "kotlin/Any")> abbreviated (0 alias "kotlin/collections/ArrayList" <INVARIANT (0 class "kotlin/Any")>))
+      fieldSignature "seen":"Ljava/util/ArrayList;"
+      getterSignature "getSeen""()Ljava/util/ArrayList;"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/generics/Converter;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 100a0218020a0208020a0210000a020803086618002a04080010012a0408011002320230034a1510041a023801320610051a0238004826a206021006c00603
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/generics/Converter" flags 102
+    typeParameter "A" id 0 flags 0 variance INVARIANT
+    typeParameter "B" id 1 flags 0 variance INVARIANT
+    supertype (0 class "kotlin/Any")
+    function "convert" flags 38 signature "convert""(Ljava/lang/Object;)Ljava/lang/Object;"
+      valueParameter "a" flags 0 type (0 param 0)
+      returnType (0 param 1)
+    moduleName "main"
+    jvmFlags 3
+class "Lfx/kotlin/generics/GenericsKt$useAll$pipeline$1;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 150a000a0218020a02100e0a0210080a0208032a0100080a1800320e12041202300212041202300330014a1510041a023003320610051a0230024816a206021006
+  version 2.4.0 flags 48
+  Class
+    name ".fx/kotlin/generics/GenericsKt$useAll$pipeline$1" flags 10
+    supertype (0 class "fx/kotlin/generics/Converter" <INVARIANT (0 class "kotlin/String"), INVARIANT (0 class "kotlin/Int")>)
+    function "convert" flags 22 signature "convert""(Ljava/lang/String;)Ljava/lang/Integer;"
+      valueParameter "a" flags 0 type (0 class "kotlin/String")
+      returnType (0 class "kotlin/Int")
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/generics/GenericsKt;"
+  k 2 mv 2.4.0 xi 48 xs - pn -
+  d1 560a0208020a02100d0a02100f0a000a0210200a0208020a0210080a000a0210000a000a0218020a000a02100e0a000a0210240a000a0210020a000a0210210a0210040a0208030a0218020a02080c0a0210110a02080a1a2f10001a04180148012212080010012a0230022a081204120248013003320c10041a081204120248013005a2060210061a1210071a023008320a10041a061202080330051a1410091a041801300a320a100b1a0612020803300c1a16100d1a02300e320e100f1a0a120208031202080330101a2610111a023012320e10131a0a12060801120230153014320e10161a0a120608001202301530141a1c10171a023012320c10181a0812041202300e30193206101a1a0230081a19101b1a0248012204080010013206101c1a024801a20602101d1a1f101e1a0248012208080010012a02300a3208101c1a0418014801a20602101d1a1d101f1a04180148012204080010012a081204120248013005a2060210201a3310211a0418014822220408001022220e080110232a0812041202482330032a0e1204120248221204120248233010a2060210241a2c10251a0812041202480130262206080010011801320610271a024801320610281a024801488608a2060210291a2f102a1a023012220408001001320c102b1a0812041202480130263206102c1a0230083206102d1a023008a20602102e1a06102f1a02300e1a0610301a023012
+  version 2.4.0 flags 48
+  FileFacade
+    function "longest" flags 6 signature "longest""(Ljava/util/List;)Ljava/lang/CharSequence;"
+      typeParameter "T" id 0 flags 0 variance INVARIANT
+        upperBound (0 class "kotlin/CharSequence")
+        upperBound (0 class "kotlin/Comparable" <INVARIANT (0 param 0)>)
+      valueParameter "xs" flags 0 type (0 class "kotlin/collections/List" <INVARIANT (0 param 0)>)
+      returnType (1 param 0)
+    function "sizeOfAny" flags 6 signature "sizeOfAny""(Ljava/util/List;)I"
+      valueParameter "xs" flags 0 type (0 class "kotlin/collections/List" <*>)
+      returnType (0 class "kotlin/Int")
+    function "firstOrNull" flags 6 signature "firstOrNull""(Lfx/kotlin/generics/Source;)Ljava/lang/Object;"
+      valueParameter "src" flags 0 type (0 class "fx/kotlin/generics/Source" <*>)
+      returnType (1 class "kotlin/Any")
+    function "describe" flags 6 signature "describe""(Ljava/util/Map;)Ljava/lang/String;"
+      valueParameter "m" flags 0 type (0 class "kotlin/collections/Map" <*, *>)
+      returnType (0 class "kotlin/String")
+    function "copyInto" flags 6 signature "copyInto""(Ljava/util/List;Ljava/util/List;)V"
+      valueParameter "from" flags 0 type (0 class "kotlin/collections/MutableList" <OUT (0 class "kotlin/Number")>)
+      valueParameter "to" flags 0 type (0 class "kotlin/collections/MutableList" <IN (0 class "kotlin/Number")>)
+      returnType (0 class "kotlin/Unit")
+    function "fill" flags 6 signature "fill""(Lfx/kotlin/generics/Sink;I)V"
+      valueParameter "sink" flags 0 type (0 class "fx/kotlin/generics/Sink" <INVARIANT (0 class "kotlin/String")>)
+      valueParameter "n" flags 0 type (0 class "kotlin/Int")
+      returnType (0 class "kotlin/Unit")
+    function "identity" flags 6 signature "identity""(Ljava/lang/Object;)Ljava/lang/Object;"
+      typeParameter "T" id 0 flags 0 variance INVARIANT
+      valueParameter "x" flags 0 type (0 param 0)
+      returnType (0 param 0)
+    function "notNull" flags 6 signature "notNull""(Ljava/lang/Object;)Ljava/lang/Object;"
+      typeParameter "T" id 0 flags 0 variance INVARIANT
+        upperBound (0 class "kotlin/Any")
+      valueParameter "x" flags 0 type (1 param 0)
+      returnType (0 param 0)
+    function "penultimate" flags 6 signature "penultimate""(Ljava/util/List;)Ljava/lang/Object;"
+      typeParameter "T" id 0 flags 0 variance INVARIANT
+      receiver (0 class "kotlin/collections/List" <INVARIANT (0 param 0)>)
+      returnType (1 param 0)
+    function "maxKey" flags 6 signature "maxKey""(Ljava/util/Map;)Ljava/lang/Object;"
+      typeParameter "K" id 0 flags 0 variance INVARIANT
+      typeParameter "V" id 1 flags 0 variance INVARIANT
+        upperBound (0 class "kotlin/Comparable" <INVARIANT (0 param 1)>)
+      receiver (0 class "kotlin/collections/Map" <INVARIANT (0 param 0), INVARIANT (0 param 1)>)
+      returnType (1 param 0)
+    function "pairArray" flags 1030 signature "pairArray""(Ljava/lang/Object;Ljava/lang/Object;)[Ljava/lang/Object;"
+      typeParameter "T" id 0 flags 1 variance INVARIANT
+      valueParameter "a" flags 0 type (0 param 0)
+      valueParameter "b" flags 0 type (0 param 0)
+      returnType (0 class "kotlin/Array" <INVARIANT (0 param 0)>)
+    function "swap" flags 6 signature "swap""([Ljava/lang/Object;II)V"
+      typeParameter "T" id 0 flags 0 variance INVARIANT
+      valueParameter "arr" flags 0 type (0 class "kotlin/Array" <INVARIANT (0 param 0)>)
+      valueParameter "i" flags 0 type (0 class "kotlin/Int")
+      valueParameter "j" flags 0 type (0 class "kotlin/Int")
+      returnType (0 class "kotlin/Unit")
+    function "useAll" flags 6 signature "useAll""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    function "main" flags 6 signature "main""()V"
+      returnType (0 class "kotlin/Unit")
+    moduleName "main"
+class "Lfx/kotlin/generics/IntToString;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 140a0218020a0218020a0210080a02100e0a0208041800320e12041202300212041202300330014207a20604080410054a1010061a023003320610071a0230024816
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/generics/IntToString" flags 6
+    supertype (0 class "fx/kotlin/generics/Converter" <INVARIANT (0 class "kotlin/Int"), INVARIANT (0 class "kotlin/String")>)
+    constructor flags 6 signature "<init>""()V"
+    function "convert" flags 22 signature "convert""(I)Ljava/lang/String;"
+      valueParameter "a" flags 0 type (0 class "kotlin/Int")
+      returnType (0 class "kotlin/String")
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/generics/Source;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 0e0a0218020a000a0210000a020802086618002a06080010012001320230024a0d10031a0238004826a206021004c00603
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/generics/Source" flags 102
+    typeParameter "T" id 0 flags 0 variance OUT
+    supertype (0 class "kotlin/Any")
+    function "next" flags 38 signature "next""()Ljava/lang/Object;"
+      returnType (0 param 0)
+    moduleName "main"
+    jvmFlags 3
+class "Lfx/kotlin/generics/ListSource;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 1c0a0218020a000a0218020a000a0210200a0208030a0210080a02080218002a06080010012001320812041202480130024215120c10031a081204120238003004a20604080510064a0d10091a0238004816a20602100a521410031a081204120238003004588204a206020a00520e10071a02300858820ea206020a00
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/generics/ListSource" flags 6
+    typeParameter "T" id 0 flags 0 variance OUT
+    supertype (0 class "fx/kotlin/generics/Source" <INVARIANT (0 param 0)>)
+    constructor flags 6 signature "<init>""(Ljava/util/List;)V"
+      valueParameter "items" flags 0 type (0 class "kotlin/collections/List" <INVARIANT (0 param 0)>)
+    function "next" flags 22 signature "next""()Ljava/lang/Object;"
+      returnType (0 param 0)
+    property "items" flags 514
+      getter flags 2
+      returnType (0 class "kotlin/collections/List" <INVARIANT (0 param 0)>)
+      fieldSignature "items":"Ljava/util/List;"
+      getterSignature -
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "i" flags 1794
+      getter flags 2
+      setter flags 2
+      returnType (0 class "kotlin/Int")
+      fieldSignature "i":"I"
+      getterSignature -
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/generics/Maybe;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 160a0218020a000a0210000a0208070a0218020a021802083618002a06080010012001320230023a02080942090804a20604080310044a1310051a023800320610061a023800a2060210078201020a0b
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/generics/Maybe" flags 54
+    typeParameter "T" id 0 flags 0 variance OUT
+    supertype (0 class "kotlin/Any")
+    constructor flags 4 signature "<init>""()V"
+    function "orElse" flags 6 signature "orElse""(Ljava/lang/Object;)Ljava/lang/Object;"
+      valueParameter "default" flags 0 type (0 param 0)
+      returnType (0 param 0)
+    nested "None"
+    nested "Some"
+    sealedSubclass "fx/kotlin/generics/Maybe.None"
+    sealedSubclass "fx/kotlin/generics/Maybe.Some"
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/generics/Maybe$None;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 100a0218020a0218020a0210010a02080208c60218003208120412023002300142090802a2060408031004
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/generics/Maybe.None" flags 326
+    supertype (0 class "fx/kotlin/generics/Maybe" <INVARIANT (0 class "kotlin/Nothing")>)
+    constructor flags 2 signature "<init>""()V"
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/generics/Maybe$Some;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 240a0218020a000a0218020a02080a0a02100b0a000a0210000a000a0210080a000a02100e08860818002a040801100132081204120248013002420f120610031a023801a20604080410054a0e10091a02380148c603a2060210074a1e100a1a0812041202380130003208080210031a02380148c601a20602100b4a14100c1a02300d3208100e1a041801300f48d683044a0a10101a02301148d681044a0a10121a02301348d68104521310031a023801a2060a0a0210081a0408061007
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/generics/Maybe.Some" flags 1030
+    typeParameter "T" id 1 flags 0 variance INVARIANT
+    supertype (0 class "fx/kotlin/generics/Maybe" <INVARIANT (0 param 1)>)
+    constructor flags 6 signature "<init>""(Ljava/lang/Object;)V"
+      valueParameter "v" flags 0 type (0 param 1)
+    function "component1" flags 454 signature "component1""()Ljava/lang/Object;"
+      returnType (0 param 1)
+    function "copy" flags 198 signature "copy""(Ljava/lang/Object;)Lfx/kotlin/generics/Maybe$Some;"
+      valueParameter "v" flags 2 type (0 param 1)
+      returnType (0 class "fx/kotlin/generics/Maybe.Some" <INVARIANT (0 param 1)>)
+    function "equals" flags 66006 signature "equals""(Ljava/lang/Object;)Z"
+      valueParameter "other" flags 0 type (1 class "kotlin/Any")
+      returnType (0 class "kotlin/Boolean")
+    function "hashCode" flags 65750 signature "hashCode""()I"
+      returnType (0 class "kotlin/Int")
+    function "toString" flags 65750 signature "toString""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    property "v" flags 518
+      getter flags 6
+      returnType (0 param 1)
+      fieldSignature "v":"Ljava/lang/Object;"
+      getterSignature "getV""()Ljava/lang/Object;"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/generics/Node;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 1a0a0218020a000a0210000a0208030a0218020a0218020a020807082618002a0e080010012a081204120248013000320230024207a20604080310044a0d100a1a0238004826a20602100b4a13100c1a0238003206100d1a023800a20602100e522110051a1212041202380030066a081204120238006007a206080a001a0408081009
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/generics/Node" flags 38
+    typeParameter "N" id 0 flags 0 variance INVARIANT
+      upperBound (0 class "fx/kotlin/generics/Node" <INVARIANT (0 param 0)>)
+    supertype (0 class "kotlin/Any")
+    constructor flags 6 signature "<init>""()V"
+    function "self" flags 38 signature "self""()Lfx/kotlin/generics/Node;"
+      returnType (0 param 0)
+    function "add" flags 6 signature "add""(Lfx/kotlin/generics/Node;)Lfx/kotlin/generics/Node;"
+      valueParameter "child" flags 0 type (0 param 0)
+      returnType (0 param 0)
+    property "children" flags 518
+      getter flags 6
+      returnType (0 class "java/util/ArrayList" <INVARIANT (0 param 0)> abbreviated (0 alias "kotlin/collections/ArrayList" <INVARIANT (0 param 0)>))
+      fieldSignature "children":"Ljava/util/ArrayList;"
+      getterSignature "getChildren""()Ljava/util/ArrayList;"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/generics/Pipeline;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 100a0218020a0208030a0218020a02080718002a04080010012a04080110022a0408021003320e1204120248011204120248033004422f121210051a0e1204120238001204120238013004121210061a0e1204120238011204120238023004a20604080710084a1510091a0238023206100a1a0238004816a20602100b521a10051a0e1204120238001204120238013004588204a206020a00521a10061a0e1204120238011204120238023004588204a206020a00
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/generics/Pipeline" flags 6
+    typeParameter "A" id 0 flags 0 variance INVARIANT
+    typeParameter "B" id 1 flags 0 variance INVARIANT
+    typeParameter "C" id 2 flags 0 variance INVARIANT
+    supertype (0 class "fx/kotlin/generics/Converter" <INVARIANT (0 param 0), INVARIANT (0 param 2)>)
+    constructor flags 6 signature "<init>""(Lfx/kotlin/generics/Converter;Lfx/kotlin/generics/Converter;)V"
+      valueParameter "first" flags 0 type (0 class "fx/kotlin/generics/Converter" <INVARIANT (0 param 0), INVARIANT (0 param 1)>)
+      valueParameter "second" flags 0 type (0 class "fx/kotlin/generics/Converter" <INVARIANT (0 param 1), INVARIANT (0 param 2)>)
+    function "convert" flags 22 signature "convert""(Ljava/lang/Object;)Ljava/lang/Object;"
+      valueParameter "a" flags 0 type (0 param 0)
+      returnType (0 param 2)
+    property "first" flags 514
+      getter flags 2
+      returnType (0 class "fx/kotlin/generics/Converter" <INVARIANT (0 param 0), INVARIANT (0 param 1)>)
+      fieldSignature "first":"Lfx/kotlin/generics/Converter;"
+      getterSignature -
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "second" flags 514
+      getter flags 2
+      returnType (0 class "fx/kotlin/generics/Converter" <INVARIANT (0 param 1), INVARIANT (0 param 2)>)
+      fieldSignature "second":"Lfx/kotlin/generics/Converter;"
+      getterSignature -
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/generics/Tree;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 0c0a0218020a0218020a0208031800320812041202300030014207a20604080210034a0810041a0230004816
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/generics/Tree" flags 6
+    supertype (0 class "fx/kotlin/generics/Node" <INVARIANT (0 class "fx/kotlin/generics/Tree")>)
+    constructor flags 6 signature "<init>""()V"
+    function "self" flags 22 signature "self""()Lfx/kotlin/generics/Tree;"
+      returnType (0 class "fx/kotlin/generics/Tree")
+    moduleName "main"
+    jvmFlags 0

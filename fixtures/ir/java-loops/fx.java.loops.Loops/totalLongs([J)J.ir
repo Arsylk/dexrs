@@ -1,0 +1,27 @@
+method Lfx/java/loops/Loops;->totalLongs([J)J  regs=7 ins=1 outs=0 units=13
+B0 @0000:
+  v0 = param 0            ; [J
+  v1 = const i64 0        @0000  ; wide
+  v2 = array-length v0    @0002  ; prim I
+  v3 = const i32 0        @0003  ; int32
+  goto B1
+B1 @0004  preds: B0(fallthrough) B2(jump):
+  v4 = phi [B0: v3, B2: v9]   @0004  ; int32
+  v6 = phi [B0: v1, B2: v7]   @0004  ; wide
+  if ge v4, v2 -> B3 else B2   @0004
+B2 @0006  preds: B1(iffalse):
+  v5 = aget.wide v0, v4   @0006  ; wide
+  v7 = binary add.long v6, v5   @0008  ; wide
+  v8 = const i32 1        @0009  ; int32
+  v9 = binary add.int v4, v8   @0009  ; int32
+  goto B1                 @000b
+B3 @000c  preds: B1(iftrue):
+  return v6               @000c
+line @0000 143
+line @0002 144
+line @0008 145
+line @0009 144
+line @000c 147
+local r4 @0008..@0009 "x" J
+local r0 @0002..@000d "t" J
+local r6 @0000..@000d "xs" [J

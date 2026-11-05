@@ -1,0 +1,18 @@
+method Lfx/smali/control/Control;->gotos(I)I  regs=2 ins=1 outs=0 units=15
+B0 @0000:
+  v0 = param 0            ; I
+  goto B1                 @0000
+B1 @0001  preds: B0(jump):
+  goto B2                 @0001
+B2 @0003  preds: B1(jump):
+  goto B3                 @0003
+B3 @0006  preds: B2(jump):
+  if eqz v0 -> B5 else B4   @0006
+B4 @0008  preds: B3(iffalse):
+  v1 = const i32 1        @0008  ; int32
+  return v1               @0009
+B5 @000a  preds: B3(iftrue):
+  v2 = const i32 0        @000a  ; int32
+  goto B6                 @000b
+B6 @000e  preds: B5(jump):
+  return v2               @000e

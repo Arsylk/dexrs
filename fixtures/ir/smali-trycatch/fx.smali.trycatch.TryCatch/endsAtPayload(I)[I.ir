@@ -1,0 +1,22 @@
+method Lfx/smali/trycatch/TryCatch;->endsAtPayload(I)[I  regs=3 ins=1 outs=0 units=24
+B0 @0000:
+  v0 = param 0            ; I
+  v1 = const i32 3        @0000  ; int32
+  v2 = new-array v1, [I   @0001  ; [I
+  goto B1
+B1 @0003  preds: B0(fallthrough):
+  fill-array-data v2, ad0   @0003
+  goto B2
+  catch Ljava/lang/ArithmeticException; -> B4
+B2 @0006  preds: B1(fallthrough):
+  v3 = binary div.int v0, v0   @0006  ; int32
+  goto B3                 @0008
+  catch Ljava/lang/ArithmeticException; -> B4
+B3 @0014  preds: B2(jump):
+  return v2               @0014
+B4 @0015  preds: B1(catch Ljava/lang/ArithmeticException;) B2(catch Ljava/lang/ArithmeticException;):
+  v4 = exception          @0015  ; Ljava/lang/ArithmeticException;
+  v5 = const i32 0        @0016  ; null
+  return v5               @0017
+data ad0 width=4 count=3: 0x00000001 0x00000002 0x00000003
+try @0003..@000a: Ljava/lang/ArithmeticException; @0015

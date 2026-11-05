@@ -1,0 +1,19 @@
+method Lfx/smali/payloads/Payloads;->packedNegative(I)I  regs=2 ins=1 outs=0 units=28
+B0 @0000:
+  v0 = param 0            ; I
+  switch v0 sw0 [-3: B2, -2: B3, -1: B4, 0: B4, 1: B5] default B1   @0000
+B1 @0003  preds: B0(default):
+  v1 = const i32 0        @0003  ; int32
+  return v1               @0004
+B2 @0005  preds: B0(case -3):
+  v5 = const i32 1        @0005  ; int32
+  return v5               @0006
+B3 @0007  preds: B0(case -2):
+  v4 = const i32 2        @0007  ; int32
+  return v4               @0008
+B4 @0009  preds: B0(case -1) B0(case 0):
+  v3 = const i32 3        @0009  ; int32
+  return v3               @000a
+B5 @000b  preds: B0(case 1):
+  v2 = const i32 4        @000b  ; int32
+  return v2               @000c

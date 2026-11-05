@@ -1,0 +1,42 @@
+method Lfx/kotlin/control/ControlKt;->parse(Ljava/lang/String;)I  regs=4 ins=1 outs=2 units=34
+B0 @0000:
+  v0 = param 0            ; Ljava/lang/String;
+  v1 = const string "parsed"   @0000  ; Ljava/lang/String;
+  v2 = const string "s"   @0002  ; Ljava/lang/String;
+  invoke.static Lkotlin/jvm/internal/Intrinsics;->checkNotNullParameter(Ljava/lang/Object;Ljava/lang/String;)V {v0, v2}   @0004
+  goto B1
+B1 @0008  preds: B0(fallthrough):
+  v3 = invoke.static Ljava/lang/Integer;->parseInt(Ljava/lang/String;)I {v0}   @0008  ; I
+  goto B2
+  catch Ljava/lang/NumberFormatException; -> B4
+  catch <any> -> B3
+B2 @000c  preds: B1(fallthrough):
+  v9 = sget.object Ljava/lang/System;->out:Ljava/io/PrintStream;   @000c  ; Ljava/io/PrintStream;
+  invoke.virtual Ljava/io/PrintStream;->println(Ljava/lang/Object;)V {v9, v1}   @000e
+  goto B5                 @0011
+B3 @0012  preds: B1(catch <any>):
+  v4 = exception          @0012  ; Ljava/lang/Throwable;
+  v5 = sget.object Ljava/lang/System;->out:Ljava/io/PrintStream;   @0013  ; Ljava/io/PrintStream;
+  invoke.virtual Ljava/io/PrintStream;->println(Ljava/lang/Object;)V {v5, v1}   @0015
+  throw v4                @0018
+B4 @0019  preds: B1(catch Ljava/lang/NumberFormatException;):
+  v6 = exception          @0019  ; Ljava/lang/NumberFormatException;
+  v7 = sget.object Ljava/lang/System;->out:Ljava/io/PrintStream;   @001b  ; Ljava/io/PrintStream;
+  invoke.virtual Ljava/io/PrintStream;->println(Ljava/lang/Object;)V {v7, v1}   @001d
+  v8 = const i32 -1       @0020  ; int32
+  goto B5
+B5 @0021  preds: B2(jump) B4(fallthrough):
+  v10 = phi [B2: v3, B4: v8]   @0021  ; int32
+  return v10              @0021
+try @0008..@000c: Ljava/lang/NumberFormatException; @0019, <any> @0012
+line @0007 149
+line @0008 150
+line @000c 154
+line @0011 155
+line @0012 154
+line @0019 151
+line @001a 152
+line @001b 154
+line @0020 155
+local r1 @001a..@001b "e" Ljava/lang/NumberFormatException;
+local r3 @0000..@0022 "s" Ljava/lang/String;

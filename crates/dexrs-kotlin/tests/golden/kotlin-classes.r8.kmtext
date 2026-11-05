@@ -1,0 +1,720 @@
+class "Lfx/kotlin/classes/Named;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 160a0218020a0210000a000a02100e0a0208060a02100808661800320230014a0810081a02300348164a0810091a02300a4826521210021a02300358a604a206061a0408041005521410061a0230033856589604a206061a0408071005c00603
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/classes/Named" flags 102
+    supertype (0 class "kotlin/Any")
+    function "greet" flags 22 signature "greet""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    function "id" flags 38 signature "id""()I"
+      returnType (0 class "kotlin/Int")
+    property "name" flags 550
+      getter flags 38
+      returnType (0 class "kotlin/String")
+      fieldSignature -
+      getterSignature "getName""()Ljava/lang/String;"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "display" flags 534
+      getter flags 86
+      returnType (0 class "kotlin/String")
+      fieldSignature -
+      getterSignature "getDisplay""()Ljava/lang/String;"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 3
+class "Lfx/kotlin/classes/Animal;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 1a0a0218020a0218020a000a0210080a0208050a02100e0a0208020826180032023001420f120610021a023003a20604080410054a0810081a02300948264a08100a1a02300948164a08100b1a0230034816521110021a023003a206080a001a0408061007
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/classes/Animal" flags 38
+    supertype (0 class "fx/kotlin/classes/Named")
+    constructor flags 6 signature "<init>""(I)V"
+      valueParameter "legs" flags 0 type (0 class "kotlin/Int")
+    function "sound" flags 38 signature "sound""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    function "describe" flags 22 signature "describe""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    function "id" flags 22 signature "id""()I"
+      returnType (0 class "kotlin/Int")
+    property "legs" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Int")
+      fieldSignature "legs":"I"
+      getterSignature "getLegs""()I"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/classes/Vehicle;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 1a0a0218020a0210000a000a0210080a0208040a02100e0a0208080816180032023001420f120610021a023003a206040804100542090816a206040804100642190816120610021a023003120610071a023008a2060408041009521110021a023003a206080a001a04080a100b521a100c1a02300858860ea2060e0a001a04080d100e2204080f1010
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/classes/Vehicle" flags 22
+    supertype (0 class "kotlin/Any")
+    constructor flags 6 signature "<init>""(I)V"
+      valueParameter "wheels" flags 0 type (0 class "kotlin/Int")
+    constructor flags 22 signature "<init>""()V"
+    constructor flags 22 signature "<init>""(ILjava/lang/String;)V"
+      valueParameter "wheels" flags 0 type (0 class "kotlin/Int")
+      valueParameter "tag" flags 0 type (0 class "kotlin/String")
+    property "wheels" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Int")
+      fieldSignature "wheels":"I"
+      getterSignature "getWheels""()I"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "log" flags 1798
+      getter flags 6
+      setter flags 6
+      returnType (0 class "kotlin/String")
+      fieldSignature "log":"Ljava/lang/String;"
+      getterSignature "getLog""()Ljava/lang/String;"
+      setterSignature "setLog""(Ljava/lang/String;)V"
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/classes/Bike;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 0c0a0218020a0218020a0208021800320230014207a2060408021003
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/classes/Bike" flags 6
+    supertype (0 class "fx/kotlin/classes/Vehicle")
+    constructor flags 6 signature "<init>""()V"
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/classes/ClassesKt;"
+  k 2 mv 2.4.0 xi 48 xs - pn -
+  d1 0c0a000a02100e0a000a0210021a0610001a0230011a0610021a023003
+  version 2.4.0 flags 48
+  FileFacade
+    function "useAll" flags 6 signature "useAll""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    function "main" flags 6 signature "main""()V"
+      returnType (0 class "kotlin/Unit")
+    moduleName "main"
+class "Lfx/kotlin/classes/Dog;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 120a0218020a0218020a000a02100e0a020806180032023001420f120610021a023003a20604080410054a0810081a02300348164a0810091a0230034816521410021a023003589604a206080a001a0408061007
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/classes/Dog" flags 6
+    supertype (0 class "fx/kotlin/classes/Animal")
+    constructor flags 6 signature "<init>""(Ljava/lang/String;)V"
+      valueParameter "name" flags 0 type (0 class "kotlin/String")
+    function "sound" flags 22 signature "sound""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    function "describe" flags 22 signature "describe""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    property "name" flags 534
+      getter flags 22
+      returnType (0 class "kotlin/String")
+      fieldSignature "name":"Ljava/lang/String;"
+      getterSignature "getName""()Ljava/lang/String;"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/classes/Money;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 240a0218020a0210000a000a0210090a0208050a02100b0a0208020a0210080a000a02100e180032023001420f120610021a023003a20604080410054a1410081a0230093208100a1a0418013001489682044a0a100b1a02300c489680044a0a100d1a02300e48968004521110021a023003a206080a001a0408061007
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/classes/Money" flags 6
+    supertype (0 class "kotlin/Any")
+    constructor flags 6 signature "<init>""(J)V"
+      valueParameter "cents" flags 0 type (0 class "kotlin/Long")
+    function "equals" flags 65814 signature "equals""(Ljava/lang/Object;)Z"
+      valueParameter "other" flags 0 type (1 class "kotlin/Any")
+      returnType (0 class "kotlin/Boolean")
+    function "hashCode" flags 65558 signature "hashCode""()I"
+      returnType (0 class "kotlin/Int")
+    function "toString" flags 65558 signature "toString""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    property "cents" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Long")
+      fieldSignature "cents":"J"
+      getterSignature "getCents""()J"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/classes/Named$DefaultImpls;"
+  k 3 mv 2.4.0 xi 816 xs - pn -
+  version 2.4.0 flags 816
+  SyntheticClass
+class "Lfx/kotlin/classes/Outer$Inner;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 120a0218020a0210000a000a0210080a020805088604180032023001420f120610021a023003a20604080410054a0610081a023003521110021a023003a206080a001a0408061007
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/classes/Outer.Inner" flags 518
+    supertype (0 class "kotlin/Any")
+    constructor flags 6 signature "<init>""(Lfx/kotlin/classes/Outer;I)V"
+      valueParameter "extra" flags 0 type (0 class "kotlin/Int")
+    function "total" flags 6 signature "total""()I"
+      returnType (0 class "kotlin/Int")
+    property "extra" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Int")
+      fieldSignature "extra":"I"
+      getterSignature "getExtra""()I"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/classes/Outer$Nested;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 120a0218020a0210000a000a0210080a020805180032023001420f120610021a023003a20604080410054a0610081a023003521110021a023003a206080a001a0408061007
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/classes/Outer.Nested" flags 6
+    supertype (0 class "kotlin/Any")
+    constructor flags 6 signature "<init>""(I)V"
+      valueParameter "v" flags 0 type (0 class "kotlin/Int")
+    function "twice" flags 6 signature "twice""()I"
+      returnType (0 class "kotlin/Int")
+    property "v" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Int")
+      fieldSignature "v":"I"
+      getterSignature "getV""()I"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/classes/Outer;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 1a0a0218020a0210000a000a0210080a0208050a0218020a0208021800320230013a020a0b420f120610021a023003a20604080410054a0a10081a06300952023000521110021a023003a206080a001a0408061007
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/classes/Outer" flags 6
+    supertype (0 class "kotlin/Any")
+    constructor flags 6 signature "<init>""(I)V"
+      valueParameter "base" flags 0 type (0 class "kotlin/Int")
+    function "makeInner" flags 6 signature "makeInner""()Lfx/kotlin/classes/Outer$Inner;"
+      returnType (0 class "fx/kotlin/classes/Outer.Inner" outer (0 class "fx/kotlin/classes/Outer"))
+    property "base" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Int")
+      fieldSignature "base":"I"
+      getterSignature "getBase""()I"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    nested "Nested"
+    nested "Inner"
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/classes/Planet;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 180a0218020a0210100a000a0210060a0208090a02100e0a000886810218003208120412023000300142190802120610021a023003120610041a023003a20604080510064a08100c1a02300d48164a06100e1a023003521110021a023003a206080a001a0408071008521110041a023003a206080a001a04080910086a02080a6a02080b
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/classes/Planet" flags 32902
+    supertype (0 class "kotlin/Enum" <INVARIANT (0 class "fx/kotlin/classes/Planet")>)
+    constructor flags 2 signature "<init>""(Ljava/lang/String;IDD)V"
+      valueParameter "mass" flags 0 type (0 class "kotlin/Double")
+      valueParameter "radius" flags 0 type (0 class "kotlin/Double")
+    function "label" flags 22 signature "label""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    function "gravity" flags 6 signature "gravity""()D"
+      returnType (0 class "kotlin/Double")
+    property "mass" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Double")
+      fieldSignature "mass":"D"
+      getterSignature "getMass""()D"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "radius" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Double")
+      fieldSignature "radius":"D"
+      getterSignature "getRadius""()D"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    enumEntry "MERCURY"
+    enumEntry "EARTH"
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/classes/Planet$EARTH;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 0f0a000a0218020a000a02100e2a010008ca011800320230014a0810021a0230034816
+  version 2.4.0 flags 48
+  Class
+    name ".fx/kotlin/classes/Planet.EARTH" flags 202
+    supertype (0 class "fx/kotlin/classes/Planet")
+    function "label" flags 22 signature "label""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/classes/Point;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 1e0a0218020a0210000a000a0210080a02080c0a02100b0a0208030a02100e0886081800320230014217120610021a023003120610041a023003a20604080510064a09100c1a02300348c6034a09100d1a02300348c6034a1d100e1a0230003208080210021a0230033208080210041a02300348c6014a14100f1a023010320810111a041801300148d683044a0a10121a02300348d681044a0a10131a02301448d68104521110021a023003a206080a001a0408071008521110041a023003a206080a001a04080910085211100a1a0230033846a206061a04080b1008
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/classes/Point" flags 1030
+    supertype (0 class "kotlin/Any")
+    constructor flags 6 signature "<init>""(II)V"
+      valueParameter "x" flags 0 type (0 class "kotlin/Int")
+      valueParameter "y" flags 0 type (0 class "kotlin/Int")
+    function "component1" flags 454 signature "component1""()I"
+      returnType (0 class "kotlin/Int")
+    function "component2" flags 454 signature "component2""()I"
+      returnType (0 class "kotlin/Int")
+    function "copy" flags 198 signature "copy""(II)Lfx/kotlin/classes/Point;"
+      valueParameter "x" flags 2 type (0 class "kotlin/Int")
+      valueParameter "y" flags 2 type (0 class "kotlin/Int")
+      returnType (0 class "fx/kotlin/classes/Point")
+    function "equals" flags 66006 signature "equals""(Ljava/lang/Object;)Z"
+      valueParameter "other" flags 0 type (1 class "kotlin/Any")
+      returnType (0 class "kotlin/Boolean")
+    function "hashCode" flags 65750 signature "hashCode""()I"
+      returnType (0 class "kotlin/Int")
+    function "toString" flags 65750 signature "toString""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    property "x" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Int")
+      fieldSignature "x":"I"
+      getterSignature "getX""()I"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "y" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Int")
+      fieldSignature "y":"I"
+      getterSignature "getY""()I"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "norm" flags 518
+      getter flags 70
+      returnType (0 class "kotlin/Int")
+      fieldSignature -
+      getterSignature "getNorm""()I"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/classes/Registry;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 1e0a0218020a0210000a0208030a0210210a02100e0a000a0210080a02080508c60218003202300142090802a20604080210034a0e100c1a0230083206100d1a023006521410041a081204120230063005588204a206020a00521e10091a023008320610071a023008404258860ea206080a001a04080a100b
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/classes/Registry" flags 326
+    supertype (0 class "kotlin/Any")
+    constructor flags 2 signature "<init>""()V"
+    function "register" flags 6 signature "register""(Ljava/lang/String;)I"
+      valueParameter "name" flags 0 type (0 class "kotlin/String")
+      returnType (0 class "kotlin/Int")
+    property "items" flags 514
+      getter flags 2
+      returnType (0 class "kotlin/collections/MutableList" <INVARIANT (0 class "kotlin/String")>)
+      fieldSignature "items":"Ljava/util/List;"
+      getterSignature -
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "count" flags 1798
+      getter flags 6
+      setter flags 66
+      setterParameter "value" flags 0 type (0 class "kotlin/Int")
+      returnType (0 class "kotlin/Int")
+      fieldSignature "count":"I"
+      getterSignature "getCount""()I"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/classes/Result;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 140a0218020a0210000a0208020a0218020a02180208761800320230013a0202038201020405c00603
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/classes/Result" flags 118
+    supertype (0 class "kotlin/Any")
+    nested "Ok"
+    nested "Err"
+    sealedSubclass "fx/kotlin/classes/Result.Err"
+    sealedSubclass "fx/kotlin/classes/Result.Ok"
+    moduleName "main"
+    jvmFlags 3
+class "Lfx/kotlin/classes/Result$Err;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 240a0218020a0218020a000a02100e0a0208070a02100b0a000a0210000a000a0210080a00088608180032023001420f120610021a023003a20604080410054a0910081a02300348c6034a1310091a0230003208080210021a02300348c6014a14100a1a02300b3208100c1a041801300d48d683044a0a100e1a02300f48d681044a0a10101a02300348d68104521110021a023003a206080a001a0408061007
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/classes/Result.Err" flags 1030
+    supertype (0 class "fx/kotlin/classes/Result")
+    constructor flags 6 signature "<init>""(Ljava/lang/String;)V"
+      valueParameter "message" flags 0 type (0 class "kotlin/String")
+    function "component1" flags 454 signature "component1""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    function "copy" flags 198 signature "copy""(Ljava/lang/String;)Lfx/kotlin/classes/Result$Err;"
+      valueParameter "message" flags 2 type (0 class "kotlin/String")
+      returnType (0 class "fx/kotlin/classes/Result.Err")
+    function "equals" flags 66006 signature "equals""(Ljava/lang/Object;)Z"
+      valueParameter "other" flags 0 type (1 class "kotlin/Any")
+      returnType (0 class "kotlin/Boolean")
+    function "hashCode" flags 65750 signature "hashCode""()I"
+      returnType (0 class "kotlin/Int")
+    function "toString" flags 65750 signature "toString""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    property "message" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/String")
+      fieldSignature "message":"Ljava/lang/String;"
+      getterSignature "getMessage""()Ljava/lang/String;"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/classes/Result$Ok;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 240a0218020a0218020a000a0210080a0208070a02100b0a000a0210000a0208020a02100e088608180032023001420f120610021a023003a20604080410054a0910081a02300348c6034a1310091a0230003208080210021a02300348c6014a14100a1a02300b3208100c1a041801300d48d683044a0a100e1a02300348d681044a0a100f1a02301048d68104521110021a023003a206080a001a0408061007
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/classes/Result.Ok" flags 1030
+    supertype (0 class "fx/kotlin/classes/Result")
+    constructor flags 6 signature "<init>""(I)V"
+      valueParameter "value" flags 0 type (0 class "kotlin/Int")
+    function "component1" flags 454 signature "component1""()I"
+      returnType (0 class "kotlin/Int")
+    function "copy" flags 198 signature "copy""(I)Lfx/kotlin/classes/Result$Ok;"
+      valueParameter "value" flags 2 type (0 class "kotlin/Int")
+      returnType (0 class "fx/kotlin/classes/Result.Ok")
+    function "equals" flags 66006 signature "equals""(Ljava/lang/Object;)Z"
+      valueParameter "other" flags 0 type (1 class "kotlin/Any")
+      returnType (0 class "kotlin/Boolean")
+    function "hashCode" flags 65750 signature "hashCode""()I"
+      returnType (0 class "kotlin/Int")
+    function "toString" flags 65750 signature "toString""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    property "value" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Int")
+      fieldSignature "value":"I"
+      getterSignature "getValue""()I"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/classes/Shape;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 240a0218020a0210000a0208030a0210060a0208040a0218020a0218020a0218020a02180208361800320230013a040607080942090804a20604080210034a0610041a0230058201040a0b0c0d
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/classes/Shape" flags 54
+    supertype (0 class "kotlin/Any")
+    constructor flags 4 signature "<init>""()V"
+    function "area" flags 6 signature "area""()D"
+      returnType (0 class "kotlin/Double")
+    nested "Empty"
+    nested "Circle"
+    nested "Rect"
+    nested "Polygon"
+    sealedSubclass "fx/kotlin/classes/Shape.Circle"
+    sealedSubclass "fx/kotlin/classes/Shape.Empty"
+    sealedSubclass "fx/kotlin/classes/Shape.Polygon"
+    sealedSubclass "fx/kotlin/classes/Shape.Rect"
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/classes/Shape$Circle;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 280a0218020a0218020a000a0210060a0208070a02100b0a000a0210000a000a0210080a000a02100e088608180032023001420f120610021a023003a20604080410054a0910081a02300348c6034a1310091a0230003208080210021a02300348c6014a14100a1a02300b3208100c1a041801300d48d683044a0a100e1a02300f48d681044a0a10101a02301148d68104521110021a023003a206080a001a0408061007
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/classes/Shape.Circle" flags 1030
+    supertype (0 class "fx/kotlin/classes/Shape")
+    constructor flags 6 signature "<init>""(D)V"
+      valueParameter "r" flags 0 type (0 class "kotlin/Double")
+    function "component1" flags 454 signature "component1""()D"
+      returnType (0 class "kotlin/Double")
+    function "copy" flags 198 signature "copy""(D)Lfx/kotlin/classes/Shape$Circle;"
+      valueParameter "r" flags 2 type (0 class "kotlin/Double")
+      returnType (0 class "fx/kotlin/classes/Shape.Circle")
+    function "equals" flags 66006 signature "equals""(Ljava/lang/Object;)Z"
+      valueParameter "other" flags 0 type (1 class "kotlin/Any")
+      returnType (0 class "kotlin/Boolean")
+    function "hashCode" flags 65750 signature "hashCode""()I"
+      returnType (0 class "kotlin/Int")
+    function "toString" flags 65750 signature "toString""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    property "r" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Double")
+      fieldSignature "r":"D"
+      getterSignature "getR""()D"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/classes/Shape$Empty;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 0c0a0218020a0218020a02080208c60218003202300142090802a2060408021003
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/classes/Shape.Empty" flags 326
+    supertype (0 class "fx/kotlin/classes/Shape")
+    constructor flags 2 signature "<init>""()V"
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/classes/Shape$Polygon;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 120a0218020a0218020a000a0210080a020804180032023001420f120610021a023003a2060408041005521110021a023003a206080a001a0408061007
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/classes/Shape.Polygon" flags 6
+    supertype (0 class "fx/kotlin/classes/Shape")
+    constructor flags 6 signature "<init>""(I)V"
+      valueParameter "sides" flags 0 type (0 class "kotlin/Int")
+    property "sides" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Int")
+      fieldSignature "sides":"I"
+      getterSignature "getSides""()I"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/classes/Shape$Rect;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 280a0218020a0218020a000a0210060a02080a0a02100b0a000a0210000a000a0210080a000a02100e0886081800320230014217120610021a023003120610041a023003a20604080510064a09100a1a02300348c6034a09100b1a02300348c6034a1d100c1a0230003208080210021a0230033208080210041a02300348c6014a14100d1a02300e3208100f1a041801301048d683044a0a10111a02301248d681044a0a10131a02301448d68104521110021a023003a206080a001a0408071008521110041a023003a206080a001a0408091008
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/classes/Shape.Rect" flags 1030
+    supertype (0 class "fx/kotlin/classes/Shape")
+    constructor flags 6 signature "<init>""(DD)V"
+      valueParameter "w" flags 0 type (0 class "kotlin/Double")
+      valueParameter "h" flags 0 type (0 class "kotlin/Double")
+    function "component1" flags 454 signature "component1""()D"
+      returnType (0 class "kotlin/Double")
+    function "component2" flags 454 signature "component2""()D"
+      returnType (0 class "kotlin/Double")
+    function "copy" flags 198 signature "copy""(DD)Lfx/kotlin/classes/Shape$Rect;"
+      valueParameter "w" flags 2 type (0 class "kotlin/Double")
+      valueParameter "h" flags 2 type (0 class "kotlin/Double")
+      returnType (0 class "fx/kotlin/classes/Shape.Rect")
+    function "equals" flags 66006 signature "equals""(Ljava/lang/Object;)Z"
+      valueParameter "other" flags 0 type (1 class "kotlin/Any")
+      returnType (0 class "kotlin/Boolean")
+    function "hashCode" flags 65750 signature "hashCode""()I"
+      returnType (0 class "kotlin/Int")
+    function "toString" flags 65750 signature "toString""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    property "w" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Double")
+      fieldSignature "w":"D"
+      getterSignature "getW""()D"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "h" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Double")
+      fieldSignature "h":"D"
+      getterSignature "getH""()D"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/classes/Temperature$Companion;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 1a0a0218020a0210000a0208030a0210060a000a0218020a02080408860318003202300142090802a20604080210034a0e100a1a0230073206100b1a023005520e10041a023005588654a206020a00521110061a023007a206080a001a0408081009
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/classes/Temperature.Companion" flags 390
+    supertype (0 class "kotlin/Any")
+    constructor flags 2 signature "<init>""()V"
+    function "fromCelsius" flags 6 signature "fromCelsius""(D)Lfx/kotlin/classes/Temperature;"
+      valueParameter "c" flags 0 type (0 class "kotlin/Double")
+      returnType (0 class "fx/kotlin/classes/Temperature")
+    property "ZERO_C" flags 10758
+      getter flags 6
+      returnType (0 class "kotlin/Double")
+      fieldSignature "ZERO_C":"D"
+      getterSignature -
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "absoluteZero" flags 518
+      getter flags 6
+      returnType (0 class "fx/kotlin/classes/Temperature")
+      fieldSignature "absoluteZero":"Lfx/kotlin/classes/Temperature;"
+      getterSignature "getAbsoluteZero""()Lfx/kotlin/classes/Temperature;"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/classes/Temperature;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 120a0218020a0210000a000a0210060a02080618002009320230013a010942110802120610021a023003a20604080410054a0610081a023003521110021a023003a206080a001a0408061007
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/classes/Temperature" flags 6
+    supertype (0 class "kotlin/Any")
+    constructor flags 2 signature "<init>""(D)V"
+      valueParameter "kelvin" flags 0 type (0 class "kotlin/Double")
+    function "celsius" flags 6 signature "celsius""()D"
+      returnType (0 class "kotlin/Double")
+    property "kelvin" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Double")
+      fieldSignature "kelvin":"D"
+      getterSignature "getKelvin""()D"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    companion "Companion"
+    nested "Companion"
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/classes/Token$Factory;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 160a0218020a0210000a0208030a0218020a000a02100e08860318003202300142090802a20604080210034a0e10041a023005320610061a023007
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/classes/Token.Factory" flags 390
+    supertype (0 class "kotlin/Any")
+    constructor flags 2 signature "<init>""()V"
+    function "of" flags 6 signature "of""(Ljava/lang/String;)Lfx/kotlin/classes/Token;"
+      valueParameter "text" flags 0 type (0 class "kotlin/String")
+      returnType (0 class "fx/kotlin/classes/Token")
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/classes/Token;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 120a0218020a0210000a000a02100e0a02080518002008320230013a0108420f120610021a023003a2060408041005521110021a023003a206080a001a0408061007
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/classes/Token" flags 6
+    supertype (0 class "kotlin/Any")
+    constructor flags 6 signature "<init>""(Ljava/lang/String;)V"
+      valueParameter "text" flags 0 type (0 class "kotlin/String")
+    property "text" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/String")
+      fieldSignature "text":"Ljava/lang/String;"
+      getterSignature "getText""()Ljava/lang/String;"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    companion "Factory"
+    nested "Factory"
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/classes/User;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 200a0218020a0210000a000a02100e0a000a0210080a02080d0a02100b0a0208030886081800320230014225120610021a0230031208080210041a023005120a080210061a0418013003a20604080710084a09100e1a02300348c6034a09100f1a02300548c6034a0b10101a041801300348c6034a2910111a0230003208080210021a0230033208080210041a023005320a080210061a041801300348c6014a1410121a023013320810141a041801300148d683044a0a10151a02300548d681044a0a10161a02300348d68104521110021a023003a206080a001a040809100a521110041a023005a206080a001a04080b100c521310061a0418013003a206080a001a04080d100a
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/classes/User" flags 1030
+    supertype (0 class "kotlin/Any")
+    constructor flags 6 signature "<init>""(Ljava/lang/String;ILjava/lang/String;)V"
+      valueParameter "name" flags 0 type (0 class "kotlin/String")
+      valueParameter "age" flags 2 type (0 class "kotlin/Int")
+      valueParameter "email" flags 2 type (1 class "kotlin/String")
+    function "component1" flags 454 signature "component1""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    function "component2" flags 454 signature "component2""()I"
+      returnType (0 class "kotlin/Int")
+    function "component3" flags 454 signature "component3""()Ljava/lang/String;"
+      returnType (1 class "kotlin/String")
+    function "copy" flags 198 signature "copy""(Ljava/lang/String;ILjava/lang/String;)Lfx/kotlin/classes/User;"
+      valueParameter "name" flags 2 type (0 class "kotlin/String")
+      valueParameter "age" flags 2 type (0 class "kotlin/Int")
+      valueParameter "email" flags 2 type (1 class "kotlin/String")
+      returnType (0 class "fx/kotlin/classes/User")
+    function "equals" flags 66006 signature "equals""(Ljava/lang/Object;)Z"
+      valueParameter "other" flags 0 type (1 class "kotlin/Any")
+      returnType (0 class "kotlin/Boolean")
+    function "hashCode" flags 65750 signature "hashCode""()I"
+      returnType (0 class "kotlin/Int")
+    function "toString" flags 65750 signature "toString""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    property "name" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/String")
+      fieldSignature "name":"Ljava/lang/String;"
+      getterSignature "getName""()Ljava/lang/String;"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "age" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Int")
+      fieldSignature "age":"I"
+      getterSignature "getAge""()I"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "email" flags 518
+      getter flags 6
+      returnType (1 class "kotlin/String")
+      fieldSignature "email":"Ljava/lang/String;"
+      getterSignature "getEmail""()Ljava/lang/String;"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0

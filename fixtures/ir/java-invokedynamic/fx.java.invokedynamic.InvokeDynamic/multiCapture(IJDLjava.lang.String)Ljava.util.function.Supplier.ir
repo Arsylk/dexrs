@@ -1,0 +1,17 @@
+method Lfx/java/invokedynamic/InvokeDynamic;->multiCapture(IJDLjava/lang/String;)Ljava/util/function/Supplier;  regs=9 ins=6 outs=6 units=10
+B0 @0000:
+  v0 = param 0            ; I
+  v1 = param 1            ; J
+  v2 = param 2            ; D
+  v3 = param 3            ; Ljava/lang/String;
+  v4 = invoke.custom call_site@8 in dex#0 {v3, v0, v1, v2}   @0005  ; Ljava/util/function/Supplier;
+  return v4               @0009
+line @0000 71
+local r6 @0000..@0005 "c" D
+local r8 @0000..@0005 "d" Ljava/lang/String;
+local r3 @0000..@0005 "a" I
+local r4 @0000..@0005 "b" J
+local r3 @0005..@000a "d" Ljava/lang/String;
+local r4 @0005..@000a "a" I
+local r5 @0005..@000a "b" J
+local r7 @0005..@000a "c" D

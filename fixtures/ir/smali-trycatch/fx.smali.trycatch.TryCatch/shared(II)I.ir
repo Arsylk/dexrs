@@ -1,0 +1,33 @@
+method Lfx/smali/trycatch/TryCatch;->shared(II)I  regs=4 ins=2 outs=0 units=15
+B0 @0000:
+  v0 = param 0            ; I
+  v1 = param 1            ; I
+  v2 = const i32 0        @0000  ; int32
+  goto B1
+B1 @0001  preds: B0(fallthrough):
+  v3 = binary div.int v0, v1   @0001  ; int32
+  goto B2
+  catch Ljava/lang/ArithmeticException; -> B5
+  catch <any> -> B6
+B2 @0003  preds: B1(fallthrough):
+  v4 = const i32 1        @0003  ; int32
+  v5 = binary add.int v3, v4   @0003  ; int32
+  goto B3
+B3 @0005  preds: B2(fallthrough):
+  v6 = binary div.int v1, v0   @0005  ; int32
+  v7 = binary add.int v5, v6   @0007  ; int32
+  goto B4
+  catch Ljava/lang/ArithmeticException; -> B5
+  catch <any> -> B6
+B4 @0008  preds: B3(fallthrough):
+  return v7               @0008
+B5 @0009  preds: B1(catch Ljava/lang/ArithmeticException;) B3(catch Ljava/lang/ArithmeticException;):
+  v10 = exception          @0009  ; Ljava/lang/ArithmeticException;
+  v11 = const i32 -1       @000a  ; int32
+  return v11              @000b
+B6 @000c  preds: B1(catch <any>) B3(catch <any>):
+  v8 = exception          @000c  ; Ljava/lang/Throwable;
+  v9 = const i32 -2       @000d  ; int32
+  return v9               @000e
+try @0001..@0003: Ljava/lang/ArithmeticException; @0009, <any> @000c
+try @0005..@0008: Ljava/lang/ArithmeticException; @0009, <any> @000c

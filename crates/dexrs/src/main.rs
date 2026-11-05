@@ -49,6 +49,9 @@ fn main() -> ExitCode {
         Command::Dump(options) => {
             run(|out| dump(&options, out).and_then(|s| verdict(s.first_error())))
         }
+        Command::Disasm(options) => {
+            run(|out| dexrs::commands::disasm(&options, out).and_then(|s| verdict(s.first_error())))
+        }
     }
 }
 

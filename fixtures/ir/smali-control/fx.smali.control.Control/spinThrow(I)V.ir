@@ -1,0 +1,13 @@
+method Lfx/smali/control/Control;->spinThrow(I)V  regs=2 ins=1 outs=1 units=10
+B0 @0000:
+  v0 = param 0            ; I
+  goto B1
+B1 @0000  preds: B0(fallthrough) B1(iftrue):
+  v1 = phi [B0: v0, B1: v3]   @0000  ; int32
+  v2 = const i32 -1       @0000  ; int32
+  v3 = binary add.int v1, v2   @0000  ; int32
+  if gtz v3 -> B1 else B2   @0002
+B2 @0004  preds: B1(iffalse):
+  v4 = new-instance Ljava/lang/RuntimeException;   @0004  ; Ljava/lang/RuntimeException;
+  invoke.direct Ljava/lang/RuntimeException;-><init>()V {v4}   @0006
+  throw v4                @0009

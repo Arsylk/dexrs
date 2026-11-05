@@ -1,0 +1,39 @@
+method Lfx/java/trycatch/TryCatch;->oneResource(Lfx/java/trycatch/TryCatch$Res;)I  regs=4 ins=1 outs=2 units=23
+B0 @0000:
+  v0 = param 0            ; Lfx/java/trycatch/TryCatch$Res;
+  goto B1
+B1 @0001  preds: B0(fallthrough):
+  v1 = invoke.virtual Lfx/java/trycatch/TryCatch$Res;->value()I {v0}   @0001  ; I
+  goto B2
+  catch <any> -> B5
+B2 @0005  preds: B1(fallthrough):
+  if eqz v0 -> B4 else B3   @0005
+B3 @0007  preds: B2(iffalse):
+  invoke.virtual Lfx/java/trycatch/TryCatch$Res;->close()V {v0}   @0007
+  goto B4
+B4 @000a  preds: B2(iftrue) B3(fallthrough):
+  return v1               @000a
+B5 @000b  preds: B1(catch <any>):
+  v2 = exception          @000b  ; Ljava/lang/Throwable;
+  if eqz v0 -> B9 else B6   @000c
+B6 @000e  preds: B5(iffalse):
+  invoke.virtual Lfx/java/trycatch/TryCatch$Res;->close()V {v0}   @000e
+  goto B7
+  catch <any> -> B8
+B7 @0011  preds: B6(fallthrough):
+  goto B9                 @0011
+B8 @0012  preds: B6(catch <any>):
+  v3 = exception          @0012  ; Ljava/lang/Throwable;
+  invoke.virtual Ljava/lang/Throwable;->addSuppressed(Ljava/lang/Throwable;)V {v2, v3}   @0013
+  goto B9
+B9 @0016  preds: B5(iftrue) B7(jump) B8(fallthrough):
+  throw v2                @0016
+try @0001..@0005: <any> @000b
+try @000e..@0011: <any> @0012
+line @0000 217
+line @0001 218
+line @0005 219
+line @000a 218
+line @000b 217
+local r0 @0001..@0017 "x" Lfx/java/trycatch/TryCatch$Res;
+local r3 @0000..@0017 "r" Lfx/java/trycatch/TryCatch$Res;

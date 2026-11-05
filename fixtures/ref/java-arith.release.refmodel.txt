@@ -1,0 +1,3 @@
+class Lfx/java/arith/Arith; super=Ljava/lang/Object; ifaces=-
+xref method Ljava/lang/Object;-><init>()V 1
+xref type [Z 1

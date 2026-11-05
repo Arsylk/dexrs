@@ -1,0 +1,277 @@
+class "Lfx/kotlin/special/Greeter;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 240a0218020a0210000a000a02100e0a000a0210080a0208020a0218020a0208080a02100b180032023001422108071208080210021a0230031208080210041a0230051a020808a20604080610074a28100d1a0230033206100e1a02300332080802100f1a0230033208080210101a023011480762020808521110021a023003a206080a001a040809100a521110041a023005a206080a001a04080b100c
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/special/Greeter" flags 6
+    supertype (0 class "kotlin/Any")
+    constructor flags 7 signature "<init>""(Ljava/lang/String;I)V"
+      valueParameter "greeting" flags 2 type (0 class "kotlin/String")
+      valueParameter "times" flags 2 type (0 class "kotlin/Int")
+      annotation "kotlin/jvm/JvmOverloads"()
+    function "greet" flags 7 signature "greet""(Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/String;"
+      valueParameter "name" flags 0 type (0 class "kotlin/String")
+      valueParameter "suffix" flags 2 type (0 class "kotlin/String")
+      valueParameter "loud" flags 2 type (0 class "kotlin/Boolean")
+      returnType (0 class "kotlin/String")
+      annotation "kotlin/jvm/JvmOverloads"()
+    property "greeting" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/String")
+      fieldSignature "greeting":"Ljava/lang/String;"
+      getterSignature "getGreeting""()Ljava/lang/String;"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "times" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Int")
+      fieldSignature "times":"I"
+      getterSignature "getTimes""()I"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/special/Holder$Companion;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 260a0218020a0210000a0208030a0210080a000a0218020a0218020a0208020a0218020a02080408860318003202300142090802a20604080210034a1410091a0230073206100a1a02300548076202080b520e10041a023005588654a206020a00521510061a02300738065887049202020808a206020a00521e100c1a02300538465887047202080ba2060c1204080d10031a04080e100f
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/special/Holder.Companion" flags 390
+    supertype (0 class "kotlin/Any")
+    constructor flags 2 signature "<init>""()V"
+    function "of" flags 7 signature "of""(I)Lfx/kotlin/special/Holder;"
+      valueParameter "id" flags 0 type (0 class "kotlin/Int")
+      returnType (0 class "fx/kotlin/special/Holder")
+      annotation "kotlin/jvm/JvmStatic"()
+    property "MAX" flags 10758
+      getter flags 6
+      returnType (0 class "kotlin/Int")
+      fieldSignature "MAX":"I"
+      getterSignature -
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "EMPTY" flags 519
+      getter flags 6
+      returnType (0 class "fx/kotlin/special/Holder")
+      fieldSignature "EMPTY":"Lfx/kotlin/special/Holder;"
+      getterSignature -
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+      backingFieldAnnotation "kotlin/jvm/JvmField"()
+    property "count" flags 519
+      getter flags 70
+      returnType (0 class "kotlin/Int")
+      fieldSignature -
+      getterSignature "getCount""()I"
+      setterSignature -
+      syntheticMethodForAnnotations "getCount$annotations""()V"
+      syntheticMethodForDelegate -
+      jvmFlags 0
+      annotation "kotlin/jvm/JvmStatic"()
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/special/Holder;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 1a0a0218020a0210000a000a0210080a0208020a0218020a02080218002008320230013a0108420f120610021a023003a2060408041005521510021a02300338065887049202020806a206020a00521710071a0230033806400658870e9202020806a206020a00
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/special/Holder" flags 6
+    supertype (0 class "kotlin/Any")
+    constructor flags 6 signature "<init>""(I)V"
+      valueParameter "id" flags 0 type (0 class "kotlin/Int")
+    property "id" flags 519
+      getter flags 6
+      returnType (0 class "kotlin/Int")
+      fieldSignature "id":"I"
+      getterSignature -
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+      backingFieldAnnotation "kotlin/jvm/JvmField"()
+    property "mutable" flags 1799
+      getter flags 6
+      setter flags 6
+      returnType (0 class "kotlin/Int")
+      fieldSignature "mutable":"I"
+      getterSignature -
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+      backingFieldAnnotation "kotlin/jvm/JvmField"()
+    companion "Companion"
+    nested "Companion"
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/special/Meters;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 2e0a0218020a0210000a000a0210060a02080b0a02100e0a0208030a02100b0a0208040a0210080a0208020a021802088740180032023001420f120610021a023003a20604080410054a1810081a023000320610091a023000488602a20604080a100b4a0d100c1a023003a20604080d10054a11100e1a02300f48968004a20604081010114a1b10121a023013320810141a041801300148d68304a20604081510164a1110171a02301848d68104a206040819101a521110021a023003a206080a001a0408061007880102ca0102081b
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/special/Meters" flags 8199
+    supertype (0 class "kotlin/Any")
+    constructor flags 6 signature "constructor-impl""(D)D"
+      valueParameter "value" flags 0 type (0 class "kotlin/Double")
+    function "plus" flags 262 signature "plus-JkkyS9M""(DD)D"
+      valueParameter "o" flags 0 type (0 class "fx/kotlin/special/Meters")
+      returnType (0 class "fx/kotlin/special/Meters")
+    function "toFeet" flags 6 signature "toFeet-impl""(D)D"
+      returnType (0 class "kotlin/Double")
+    function "toString" flags 65558 signature "toString-impl""(D)Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    function "equals" flags 66006 signature "equals-impl""(DLjava/lang/Object;)Z"
+      valueParameter "other" flags 0 type (1 class "kotlin/Any")
+      returnType (0 class "kotlin/Boolean")
+    function "hashCode" flags 65750 signature "hashCode-impl""(D)I"
+      returnType (0 class "kotlin/Int")
+    property "value" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Double")
+      fieldSignature "value":"D"
+      getterSignature "getValue""()D"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    inlineClassUnderlyingPropertyName "value"
+    inlineClassUnderlyingType (0 class "kotlin/Double")
+    annotation "kotlin/jvm/JvmInline"()
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/special/Service;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 2e0a0218020a0210000a0208030a02100e0a0208050a0218020a0210080a0210020a0218020a0208050a02100b0a001800320230014207a20604080210034a0610131a0230144a0610151a023005521a10041a02300558862ea2060e0a001a0408061007220408081009522a100a1a1212041202300c12041202300d300b6a02600e58862ea2060e0a001a04080f1010220408111012
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/special/Service" flags 6
+    supertype (0 class "kotlin/Any")
+    constructor flags 6 signature "<init>""()V"
+    function "ready" flags 6 signature "ready""()Z"
+      returnType (0 class "kotlin/Boolean")
+    function "start" flags 6 signature "start""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    property "name" flags 5894
+      getter flags 6
+      setter flags 6
+      returnType (0 class "kotlin/String")
+      fieldSignature "name":"Ljava/lang/String;"
+      getterSignature "getName""()Ljava/lang/String;"
+      setterSignature "setName""(Ljava/lang/String;)V"
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "callback" flags 5894
+      getter flags 6
+      setter flags 6
+      returnType (0 class "kotlin/Function1" <INVARIANT (0 class "kotlin/Int"), INVARIANT (0 class "kotlin/Unit")> abbreviated (0 alias "fx/kotlin/special/Callback"))
+      fieldSignature "callback":"Lkotlin/jvm/functions/Function1;"
+      getterSignature "getCallback""()Lkotlin/jvm/functions/Function1;"
+      setterSignature "setCallback""(Lkotlin/jvm/functions/Function1;)V"
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/special/SpecialKt;"
+  k 2 mv 2.4.0 xi 48 xs - pn -
+  d1 620a000a0210080a000a02100e0a000a0218020a0210020a000a0210240a000a0218020a0208050a0210000a0208040a0210200a000a0218020a000a0210060a0208030a02100b0a0210010a0208070a0218020a0218020a0208020a0218020a0208021a1d10091a02300a3206100b1a02300a3206100c1a02300aa20604080d100e1a15100f1a023010320810111a041801300aa2060208121a2910131a023001320c10141a0812041202300130154807620c081712080818120408082816a2060208161a2910131a023019320c10141a0812041202301930154807620c08171208081812040808281aa20602081a1a0e101b1a0230063206101c1a02301d1a0e101c1a02301e3206101f1a0230031a0e10201a023001320610211a0230011a0e10221a0230063206101f1a0230031a0610231a0230101a3610241a023001321610251a1212041202300112041202300630056a026026321610111a1212041202300312041202300330086a0260271a0e10281a023003320610291a02302a1a06102b1a0230031a06102c1a023006220e10001a023001588654a206020a00220e10021a023003588654a206020a002a221004220e1204120230011204120230063005320e12041202300112041202300630052a221007220e1204120230031204120230033008320e1204120230031204120230033008
+  version 2.4.0 flags 48
+  FileFacade
+    function "distance" flags 6 signature "distance-QCXbPjQ""(DD)D"
+      valueParameter "a" flags 0 type (0 class "fx/kotlin/special/Meters")
+      valueParameter "b" flags 0 type (0 class "fx/kotlin/special/Meters")
+      returnType (0 class "fx/kotlin/special/Meters")
+    function "boxed" flags 6 signature "boxed-yOFYIDM""(Lfx/kotlin/special/Meters;)Ljava/lang/Object;"
+      valueParameter "m" flags 0 type (1 class "fx/kotlin/special/Meters")
+      returnType (0 class "kotlin/Any")
+    function "sum" flags 7 signature "sumInts""(Ljava/util/List;)I"
+      valueParameter "xs" flags 0 type (0 class "kotlin/collections/List" <INVARIANT (0 class "kotlin/Int")>)
+      returnType (0 class "kotlin/Int")
+      annotation "kotlin/jvm/JvmName"("name"=String("sumInts"))
+    function "sum" flags 7 signature "sumDoubles""(Ljava/util/List;)D"
+      valueParameter "xs" flags 0 type (0 class "kotlin/collections/List" <INVARIANT (0 class "kotlin/Double")>)
+      returnType (0 class "kotlin/Double")
+      annotation "kotlin/jvm/JvmName"("name"=String("sumDoubles"))
+    function "risky" flags 6 signature "risky""(Z)V"
+      valueParameter "fail" flags 0 type (0 class "kotlin/Boolean")
+      returnType (0 class "kotlin/Unit")
+    function "fail" flags 6 signature "fail""(Ljava/lang/String;)Ljava/lang/Void;"
+      valueParameter "msg" flags 0 type (0 class "kotlin/String")
+      returnType (0 class "kotlin/Nothing")
+    function "positive" flags 6 signature "positive""(I)I"
+      valueParameter "x" flags 0 type (0 class "kotlin/Int")
+      returnType (0 class "kotlin/Int")
+    function "log" flags 6 signature "log""(Ljava/lang/String;)V"
+      valueParameter "msg" flags 0 type (0 class "kotlin/String")
+      returnType (0 class "kotlin/Unit")
+    function "unitValue" flags 6 signature "unitValue""()Ljava/lang/Object;"
+      returnType (0 class "kotlin/Any")
+    function "useCallback" flags 6 signature "useCallback""(Lkotlin/jvm/functions/Function1;Ljava/util/Map;)I"
+      valueParameter "cb" flags 0 type (0 class "kotlin/Function1" <INVARIANT (0 class "kotlin/Int"), INVARIANT (0 class "kotlin/Unit")> abbreviated (0 alias "fx/kotlin/special/Callback"))
+      valueParameter "m" flags 0 type (0 class "kotlin/collections/Map" <INVARIANT (0 class "kotlin/String"), INVARIANT (0 class "kotlin/String")> abbreviated (0 alias "fx/kotlin/special/StringMap"))
+      returnType (0 class "kotlin/Int")
+    function "interop" flags 6 signature "interop""(Ljava/lang/StringBuilder;)Ljava/lang/String;"
+      valueParameter "sb" flags 0 type (0 class "java/lang/StringBuilder")
+      returnType (0 class "kotlin/String")
+    function "useAll" flags 6 signature "useAll""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    function "main" flags 6 signature "main""()V"
+      returnType (0 class "kotlin/Unit")
+    property "VERSION" flags 10758
+      getter flags 6
+      returnType (0 class "kotlin/Int")
+      fieldSignature "VERSION":"I"
+      getterSignature -
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "NAME" flags 10758
+      getter flags 6
+      returnType (0 class "kotlin/String")
+      fieldSignature "NAME":"Ljava/lang/String;"
+      getterSignature -
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    typeAlias "Callback" flags 6
+      underlyingType (0 class "kotlin/Function1" <INVARIANT (0 class "kotlin/Int"), INVARIANT (0 class "kotlin/Unit")>)
+      expandedType (0 class "kotlin/Function1" <INVARIANT (0 class "kotlin/Int"), INVARIANT (0 class "kotlin/Unit")>)
+    typeAlias "StringMap" flags 6
+      underlyingType (0 class "kotlin/collections/Map" <INVARIANT (0 class "kotlin/String"), INVARIANT (0 class "kotlin/String")>)
+      expandedType (0 class "kotlin/collections/Map" <INVARIANT (0 class "kotlin/String"), INVARIANT (0 class "kotlin/String")>)
+    moduleName "main"
+class "Lfx/kotlin/special/Util;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 200a0218020a0210000a0208030a0210080a000a0218020a000a02100e0a02180208c60218003202300142090802a20604080210034a1410041a023005320610061a023005480762020807521510081a0230093806588744920202080aa206020a00
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/special/Util" flags 326
+    supertype (0 class "kotlin/Any")
+    constructor flags 2 signature "<init>""()V"
+    function "twice" flags 7 signature "twice""(I)I"
+      valueParameter "x" flags 0 type (0 class "kotlin/Int")
+      returnType (0 class "kotlin/Int")
+      annotation "kotlin/jvm/JvmStatic"()
+    property "label" flags 8711
+      getter flags 6
+      returnType (0 class "kotlin/String")
+      fieldSignature "label":"Ljava/lang/String;"
+      getterSignature -
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+      backingFieldAnnotation "kotlin/jvm/JvmField"()
+    moduleName "main"
+    jvmFlags 0

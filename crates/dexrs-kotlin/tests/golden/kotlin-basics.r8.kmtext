@@ -1,0 +1,134 @@
+class "Lfx/kotlin/basics/Account;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 280a0218020a0210000a000a0210080a000a0210090a0208080a02100e0a0208060a02100b0a0208031800320230014217120610021a023003120610041a023005a20604080610074a0e10171a023005320610181a023005521110021a023003a206080a001a0408081009521e100b1a0230053206100a1a023005404258860ea206080a001a04080c100d5226100f1a02300e3206100a1a02300e3846404658860ea2060e0a001a0408101011220408121013521110141a0230153846a206061a0408141016
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/basics/Account" flags 6
+    supertype (0 class "kotlin/Any")
+    constructor flags 6 signature "<init>""(IJ)V"
+      valueParameter "id" flags 0 type (0 class "kotlin/Int")
+      valueParameter "initial" flags 0 type (0 class "kotlin/Long")
+    function "deposit" flags 6 signature "deposit""(J)J"
+      valueParameter "amount" flags 0 type (0 class "kotlin/Long")
+      returnType (0 class "kotlin/Long")
+    property "id" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Int")
+      fieldSignature "id":"I"
+      getterSignature "getId""()I"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "balance" flags 1798
+      getter flags 6
+      setter flags 66
+      setterParameter "value" flags 0 type (0 class "kotlin/Long")
+      returnType (0 class "kotlin/Long")
+      fieldSignature "balance":"J"
+      getterSignature "getBalance""()J"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "label" flags 1798
+      getter flags 70
+      setter flags 70
+      setterParameter "value" flags 0 type (0 class "kotlin/String")
+      returnType (0 class "kotlin/String")
+      fieldSignature "label":"Ljava/lang/String;"
+      getterSignature "getLabel""()Ljava/lang/String;"
+      setterSignature "setLabel""(Ljava/lang/String;)V"
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "isEmpty" flags 518
+      getter flags 70
+      returnType (0 class "kotlin/Boolean")
+      fieldSignature -
+      getterSignature "isEmpty""()Z"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/basics/BasicsKt;"
+  k 2 mv 2.4.0 xi 48 xs - pn -
+  d1 280a000a02100e0a0208030a0210080a02080f0a02100c0a0208060a0210000a0208050a0210020a001a16100d1a0230053206100e1a0230053206100f1a0230051a0e10101a023005320610111a0230051a1010121a023005320810131a04180130011a1710141a0418013015320810131a0418013001a2060210161a1010171a023005320810131a04180130011a1010181a023001320810191a04180130011a10101a1a023005320810191a04180130011a10101b1a023001320810111a041801301c1a10101d1a023005320810131a04180130011a21101e1a0418013005320810111a04180130053208101f1a0418013005a2060210201a0610211a0230221a0610231a023022221410001a023001588644a206080a001a0408021003221a10041a02300558860ea2060e0a001a04080610072204080810092211100a1a0230053846a206061a04080b1007220e100c1a023005588654a206020a00
+  version 2.4.0 flags 48
+  FileFacade
+    function "add" flags 6 signature "add""(II)I"
+      valueParameter "a" flags 0 type (0 class "kotlin/Int")
+      valueParameter "b" flags 0 type (0 class "kotlin/Int")
+      returnType (0 class "kotlin/Int")
+    function "clampToLimit" flags 6 signature "clampToLimit""(I)I"
+      valueParameter "x" flags 0 type (0 class "kotlin/Int")
+      returnType (0 class "kotlin/Int")
+    function "lengthOrZero" flags 6 signature "lengthOrZero""(Ljava/lang/String;)I"
+      valueParameter "s" flags 0 type (1 class "kotlin/String")
+      returnType (0 class "kotlin/Int")
+    function "firstUpper" flags 6 signature "firstUpper""(Ljava/lang/String;)Ljava/lang/Character;"
+      valueParameter "s" flags 0 type (1 class "kotlin/String")
+      returnType (1 class "kotlin/Char")
+    function "forceLength" flags 6 signature "forceLength""(Ljava/lang/String;)I"
+      valueParameter "s" flags 0 type (1 class "kotlin/String")
+      returnType (0 class "kotlin/Int")
+    function "requireName" flags 6 signature "requireName""(Ljava/lang/String;)Ljava/lang/String;"
+      valueParameter "name" flags 0 type (1 class "kotlin/String")
+      returnType (0 class "kotlin/String")
+    function "nameOrEarly" flags 6 signature "nameOrEarly""(Ljava/lang/String;)I"
+      valueParameter "name" flags 0 type (1 class "kotlin/String")
+      returnType (0 class "kotlin/Int")
+    function "describe" flags 6 signature "describe""(Ljava/lang/Object;)Ljava/lang/String;"
+      valueParameter "x" flags 0 type (1 class "kotlin/Any")
+      returnType (0 class "kotlin/String")
+    function "scopes" flags 6 signature "scopes""(Ljava/lang/String;)I"
+      valueParameter "s" flags 0 type (1 class "kotlin/String")
+      returnType (0 class "kotlin/Int")
+    function "nullableInt" flags 6 signature "nullableInt""(Ljava/lang/Integer;Ljava/lang/Integer;)Ljava/lang/Integer;"
+      valueParameter "x" flags 0 type (1 class "kotlin/Int")
+      valueParameter "y" flags 0 type (1 class "kotlin/Int")
+      returnType (1 class "kotlin/Int")
+    function "bump" flags 6 signature "bump""()V"
+      returnType (0 class "kotlin/Unit")
+    function "main" flags 6 signature "main""()V"
+      returnType (0 class "kotlin/Unit")
+    property "greeting" flags 8710
+      getter flags 6
+      returnType (0 class "kotlin/String")
+      fieldSignature "greeting":"Ljava/lang/String;"
+      getterSignature "getGreeting""()Ljava/lang/String;"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "counter" flags 1798
+      getter flags 6
+      setter flags 6
+      returnType (0 class "kotlin/Int")
+      fieldSignature "counter":"I"
+      getterSignature "getCounter""()I"
+      setterSignature "setCounter""(I)V"
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "doubled" flags 518
+      getter flags 70
+      returnType (0 class "kotlin/Int")
+      fieldSignature -
+      getterSignature "getDoubled""()I"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "LIMIT" flags 10758
+      getter flags 6
+      returnType (0 class "kotlin/Int")
+      fieldSignature "LIMIT":"I"
+      getterSignature -
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"

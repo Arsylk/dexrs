@@ -114,7 +114,7 @@ pub fn possible_targets(&self, m: MethodId, kind: InvokeKind) -> Vec<MethodId>; 
 ## 6. Reverse-reference index
 
 One parallel sweep (rayon over classes) decodes every instruction with
-`dexrs-insn` and records `Site { method: MethodId, at: CodeUnit, op: Opcode }`
+`dexrs-insn` and records `Site { method: MethodId, at: CodeUnit, op: Opcode, dex: DexId }`
 under its target: strings (`const-string`), types (`const-class`,
 `new-instance`, `check-cast`, `instance-of`, `new-array`,
 `filled-new-array`), fields with read/write distinction, methods with the

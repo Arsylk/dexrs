@@ -1,0 +1,78 @@
+method Lfx/java/switches/Switches;->onString(Ljava/lang/String;)I  regs=9 ins=1 outs=2 units=124
+B0 @0000:
+  v0 = param 0            ; Ljava/lang/String;
+  v1 = invoke.virtual Ljava/lang/String;->hashCode()I {v0}   @0000  ; I
+  v2 = const i32 5        @0004  ; int32
+  v3 = const i32 4        @0005  ; int32
+  v4 = const i32 3        @0006  ; int32
+  v5 = const i32 2        @0007  ; int32
+  v6 = const i32 1        @0008  ; int32
+  v7 = const i32 0        @0009  ; int32
+  v8 = const i32 -1       @000a  ; int32
+  switch v1 sw0 [0: B12, 2112: B8, 110182: B6, 115276: B4, 110339486: B2] default B1   @000b
+B1 @000e  preds: B0(default) B2(iftrue) B4(iftrue) B6(iftrue) B10(iftrue) B12(iftrue):
+  goto B14                @000e
+B2 @000f  preds: B0(case 110339486):
+  v9 = const string "three"   @000f  ; Ljava/lang/String;
+  v10 = invoke.virtual Ljava/lang/String;->equals(Ljava/lang/Object;)Z {v0, v9}   @0011  ; Z
+  if eqz v10 -> B1 else B3   @0015
+B3 @0017  preds: B2(iffalse):
+  goto B15                @0018
+B4 @0019  preds: B0(case 115276):
+  v11 = const string "two"   @0019  ; Ljava/lang/String;
+  v12 = invoke.virtual Ljava/lang/String;->equals(Ljava/lang/Object;)Z {v0, v11}   @001b  ; Z
+  if eqz v12 -> B1 else B5   @001f
+B5 @0021  preds: B4(iffalse):
+  goto B15                @0022
+B6 @0023  preds: B0(case 110182):
+  v13 = const string "one"   @0023  ; Ljava/lang/String;
+  v14 = invoke.virtual Ljava/lang/String;->equals(Ljava/lang/Object;)Z {v0, v13}   @0025  ; Z
+  if eqz v14 -> B1 else B7   @0029
+B7 @002b  preds: B6(iffalse):
+  goto B15                @002c
+B8 @002d  preds: B0(case 2112):
+  v15 = const string "BB"   @002d  ; Ljava/lang/String;
+  v16 = invoke.virtual Ljava/lang/String;->equals(Ljava/lang/Object;)Z {v0, v15}   @002f  ; Z
+  if eqz v16 -> B10 else B9   @0033
+B9 @0035  preds: B8(iffalse):
+  goto B15                @0036
+B10 @0037  preds: B8(iftrue):
+  v17 = const string "Aa"   @0037  ; Ljava/lang/String;
+  v18 = invoke.virtual Ljava/lang/String;->equals(Ljava/lang/Object;)Z {v0, v17}   @0039  ; Z
+  if eqz v18 -> B1 else B11   @003d
+B11 @003f  preds: B10(iffalse):
+  goto B15                @0040
+B12 @0041  preds: B0(case 0):
+  v19 = const string ""    @0041  ; Ljava/lang/String;
+  v20 = invoke.virtual Ljava/lang/String;->equals(Ljava/lang/Object;)Z {v0, v19}   @0043  ; Z
+  if eqz v20 -> B1 else B13   @0047
+B13 @0049  preds: B12(iffalse):
+  goto B15                @004a
+B14 @004b  preds: B1(jump):
+  goto B15
+B15 @004c  preds: B3(jump) B5(jump) B7(jump) B9(jump) B11(jump) B13(jump) B14(fallthrough):
+  v21 = phi [B3: v2, B5: v5, B7: v6, B9: v3, B11: v4, B13: v7, B14: v8]   @004c  ; int32
+  switch v21 sw1 [0: B22, 1: B21, 2: B20, 3: B19, 4: B18, 5: B17] default B16   @004c
+B16 @004f  preds: B15(default):
+  return v8               @004f
+B17 @0050  preds: B15(case 5):
+  return v2               @0050
+B18 @0051  preds: B15(case 4):
+  return v3               @0051
+B19 @0052  preds: B15(case 3):
+  return v4               @0052
+B20 @0053  preds: B15(case 2):
+  return v5               @0053
+B21 @0054  preds: B15(case 1):
+  return v6               @0054
+B22 @0055  preds: B15(case 0):
+  return v7               @0055
+line @0000 86
+line @004f 100
+line @0050 98
+line @0051 96
+line @0052 94
+line @0053 92
+line @0054 90
+line @0055 88
+local r8 @0000..@007c "s" Ljava/lang/String;

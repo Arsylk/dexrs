@@ -1,0 +1,190 @@
+class "Lfx/kotlin/lambdas/Holder;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 1c0a0218020a0210000a000a0210080a0208050a0218020a000a021802180032023001420f120610021a023003a20604080410054a0c10081a0812041202300330094a12100a1a0e120412023003120412023003300b521110021a023003a206080a001a0408061007
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/lambdas/Holder" flags 6
+    supertype (0 class "kotlin/Any")
+    constructor flags 6 signature "<init>""(I)V"
+      valueParameter "base" flags 0 type (0 class "kotlin/Int")
+    function "maker" flags 6 signature "maker""()Lkotlin/jvm/functions/Function0;"
+      returnType (0 class "kotlin/Function0" <INVARIANT (0 class "kotlin/Int")>)
+    function "inc" flags 6 signature "inc""()Lkotlin/jvm/functions/Function1;"
+      returnType (0 class "kotlin/Function1" <INVARIANT (0 class "kotlin/Int"), INVARIANT (0 class "kotlin/Int")>)
+    property "base" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Int")
+      fieldSignature "base":"I"
+      getterSignature "getBase""()I"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/lambdas/Transformer;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 100a0218020a0210000a000a0210080a0008e680011800320230014a1010021a023003320610041a0230034826c00603
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/lambdas/Transformer" flags 16486
+    supertype (0 class "kotlin/Any")
+    function "transform" flags 38 signature "transform""(I)I"
+      valueParameter "x" flags 0 type (0 class "kotlin/Int")
+      returnType (0 class "kotlin/Int")
+    moduleName "main"
+    jvmFlags 3
+class "Lfx/kotlin/lambdas/LambdasKt$references$unbound$1;"
+  k 3 mv 2.4.0 xi 1328 xs - pn -
+  version 2.4.0 flags 1328
+  SyntheticClass
+class "Lfx/kotlin/lambdas/LambdasKt;"
+  k 2 mv 2.4.0 xi 48 xs - pn -
+  d1 6c0a000a0218020a0210080a0208030a0218020a0208030a0218020a02100e0a0208030a0210020a02080c0a0210090a000a0210200a000a0218020a0208020a0218020a0208020a0218020a0208030a0210150a000a0218020a0208020a02100b0a0208030a0218020a0208081a2210131a023002320610141a023002321210151a0e12041202300212041202300230011a3010161a023002320610171a023002320610181a023002321810191a1412041202300212041202300212041202300230061a0c101a1a08120412023002300a1a14101b1a02301c320c101d1a08120412023002301e1a0e101f1a023020320610211a02300b1a1410221a081204120230023023320610241a0230021a1410251a023026320c10271a0812041202300f300a1a1a10281a0812041202300b301e320c101d1a0812041202300b301e1a1610291a02302a3206101d1a02302a3206102b1a02302c1a0e102d1a02302a3206101d1a02302a1a0e102e1a02302f320610141a0230021a0a10301a02300b2a02300b1a1c10311a02300b320c101d1a08120412023002301e320610321a0230331a0610341a02300b1a2610351a1a1204120230021210120e12041202300212041202300230013001320610171a0230021a1410361a023002320c101d1a08120412023002301e1a1410371a023002320c101d1a08120412023002301e1a06103a1a02300b1a06103b1a02300f221d10001a0e1204120230021204120230023001a206080a001a0408031004222310051a141204120230021204120230021204120230023006a206080a001a0408071008221710091a0812041202300b300aa206080a001a04080c100d221d100e1a0e12041202300b12041202300f3001a206080a001a0408101004221f10111a1012041202300212041202300218013001a206080a001a0408121004221d10381a0e1204120230021204120230023001a206080a001a0408391004
+  version 2.4.0 flags 48
+  FileFacade
+    function "applyTwice" flags 6 signature "applyTwice""(ILkotlin/jvm/functions/Function1;)I"
+      valueParameter "x" flags 0 type (0 class "kotlin/Int")
+      valueParameter "f" flags 0 type (0 class "kotlin/Function1" <INVARIANT (0 class "kotlin/Int"), INVARIANT (0 class "kotlin/Int")>)
+      returnType (0 class "kotlin/Int")
+    function "combine" flags 6 signature "combine""(IILkotlin/jvm/functions/Function2;)I"
+      valueParameter "a" flags 0 type (0 class "kotlin/Int")
+      valueParameter "b" flags 0 type (0 class "kotlin/Int")
+      valueParameter "op" flags 0 type (0 class "kotlin/Function2" <INVARIANT (0 class "kotlin/Int"), INVARIANT (0 class "kotlin/Int"), INVARIANT (0 class "kotlin/Int")>)
+      returnType (0 class "kotlin/Int")
+    function "counterClosure" flags 6 signature "counterClosure""()Lkotlin/jvm/functions/Function0;"
+      returnType (0 class "kotlin/Function0" <INVARIANT (0 class "kotlin/Int")>)
+    function "accumulate" flags 6 signature "accumulate""(Ljava/util/List;)J"
+      valueParameter "xs" flags 0 type (0 class "kotlin/collections/List" <INVARIANT (0 class "kotlin/Int")>)
+      returnType (0 class "kotlin/Long")
+    function "runnable" flags 6 signature "runnable""(Ljava/lang/String;)Ljava/lang/Runnable;"
+      valueParameter "name" flags 0 type (0 class "kotlin/String")
+      returnType (0 class "java/lang/Runnable")
+    function "callable" flags 6 signature "callable""(I)Ljava/util/concurrent/Callable;"
+      valueParameter "v" flags 0 type (0 class "kotlin/Int")
+      returnType (0 class "java/util/concurrent/Callable" <INVARIANT (0 class "kotlin/Int")>)
+    function "runLater" flags 6 signature "runLater""(Lkotlin/jvm/functions/Function0;)Ljava/lang/Thread;"
+      valueParameter "block" flags 0 type (0 class "kotlin/Function0" <INVARIANT (0 class "kotlin/Unit")>)
+      returnType (0 class "java/lang/Thread")
+    function "sortedByLength" flags 6 signature "sortedByLength""(Ljava/util/List;)Ljava/util/List;"
+      valueParameter "xs" flags 0 type (0 class "kotlin/collections/List" <INVARIANT (0 class "kotlin/String")>)
+      returnType (0 class "kotlin/collections/List" <INVARIANT (0 class "kotlin/String")>)
+    function "transformAll" flags 6 signature "transformAll""([ILfx/kotlin/lambdas/Transformer;)[I"
+      valueParameter "xs" flags 0 type (0 class "kotlin/IntArray")
+      valueParameter "t" flags 0 type (0 class "fx/kotlin/lambdas/Transformer")
+      returnType (0 class "kotlin/IntArray")
+    function "useTransformer" flags 6 signature "useTransformer""([I)[I"
+      valueParameter "xs" flags 0 type (0 class "kotlin/IntArray")
+      returnType (0 class "kotlin/IntArray")
+    function "isEven" flags 6 signature "isEven""(I)Z"
+      valueParameter "x" flags 0 type (0 class "kotlin/Int")
+      returnType (0 class "kotlin/Boolean")
+    function "exclaim" flags 6 signature "exclaim""(Ljava/lang/String;)Ljava/lang/String;"
+      receiver (0 class "kotlin/String")
+      returnType (0 class "kotlin/String")
+    function "references" flags 6 signature "references""(Ljava/util/List;Lfx/kotlin/lambdas/Scaler;)Ljava/lang/String;"
+      valueParameter "xs" flags 0 type (0 class "kotlin/collections/List" <INVARIANT (0 class "kotlin/Int")>)
+      valueParameter "s" flags 0 type (0 class "fx/kotlin/lambdas/Scaler")
+      returnType (0 class "kotlin/String")
+    function "withReceiver" flags 6 signature "withReceiver""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    function "curried" flags 6 signature "curried""(I)Lkotlin/jvm/functions/Function1;"
+      valueParameter "a" flags 0 type (0 class "kotlin/Int")
+      returnType (0 class "kotlin/Function1" <INVARIANT (0 class "kotlin/Int"), INVARIANT (0 class "kotlin/Function1" <INVARIANT (0 class "kotlin/Int"), INVARIANT (0 class "kotlin/Int")>)>)
+    function "firstBig" flags 6 signature "firstBig""(Ljava/util/List;)I"
+      valueParameter "xs" flags 0 type (0 class "kotlin/collections/List" <INVARIANT (0 class "kotlin/Int")>)
+      returnType (0 class "kotlin/Int")
+    function "labeled" flags 6 signature "labeled""(Ljava/util/List;)I"
+      valueParameter "xs" flags 0 type (0 class "kotlin/collections/List" <INVARIANT (0 class "kotlin/Int")>)
+      returnType (0 class "kotlin/Int")
+    function "useAll" flags 6 signature "useAll""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    function "main" flags 6 signature "main""()V"
+      returnType (0 class "kotlin/Unit")
+    property "square" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Function1" <INVARIANT (0 class "kotlin/Int"), INVARIANT (0 class "kotlin/Int")>)
+      fieldSignature "square":"Lkotlin/jvm/functions/Function1;"
+      getterSignature "getSquare""()Lkotlin/jvm/functions/Function1;"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "add" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Function2" <INVARIANT (0 class "kotlin/Int"), INVARIANT (0 class "kotlin/Int"), INVARIANT (0 class "kotlin/Int")>)
+      fieldSignature "add":"Lkotlin/jvm/functions/Function2;"
+      getterSignature "getAdd""()Lkotlin/jvm/functions/Function2;"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "noArgs" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Function0" <INVARIANT (0 class "kotlin/String")>)
+      fieldSignature "noArgs":"Lkotlin/jvm/functions/Function0;"
+      getterSignature "getNoArgs""()Lkotlin/jvm/functions/Function0;"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "unitLambda" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Function1" <INVARIANT (0 class "kotlin/String"), INVARIANT (0 class "kotlin/Unit")>)
+      fieldSignature "unitLambda":"Lkotlin/jvm/functions/Function1;"
+      getterSignature "getUnitLambda""()Lkotlin/jvm/functions/Function1;"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "nullableFn" flags 518
+      getter flags 6
+      returnType (1 class "kotlin/Function1" <INVARIANT (0 class "kotlin/Int"), INVARIANT (0 class "kotlin/Int")>)
+      fieldSignature "nullableFn":"Lkotlin/jvm/functions/Function1;"
+      getterSignature "getNullableFn""()Lkotlin/jvm/functions/Function1;"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "anon" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Function1" <INVARIANT (0 class "kotlin/Int"), INVARIANT (0 class "kotlin/Int")>)
+      fieldSignature "anon":"Lkotlin/jvm/functions/Function1;"
+      getterSignature "getAnon""()Lkotlin/jvm/functions/Function1;"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+class "Lfx/kotlin/lambdas/Scaler;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 1a0a0218020a0210000a000a0210080a0208070a02100e0a020802180032023001420f120610021a023003a20604080410054a0e10081a023003320610091a023003521110021a023003a206080a001a04080610075211100a1a02300b3846a206061a04080c100d
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/lambdas/Scaler" flags 6
+    supertype (0 class "kotlin/Any")
+    constructor flags 6 signature "<init>""(I)V"
+      valueParameter "k" flags 0 type (0 class "kotlin/Int")
+    function "scale" flags 6 signature "scale""(I)I"
+      valueParameter "x" flags 0 type (0 class "kotlin/Int")
+      returnType (0 class "kotlin/Int")
+    property "k" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Int")
+      fieldSignature "k":"I"
+      getterSignature "getK""()I"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "label" flags 518
+      getter flags 70
+      returnType (0 class "kotlin/String")
+      fieldSignature -
+      getterSignature "getLabel""()Ljava/lang/String;"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0

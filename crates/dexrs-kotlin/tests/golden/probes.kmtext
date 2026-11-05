@@ -1,0 +1,198 @@
+probe 1|2.4.0|040A02080218004A3210011A023000|a/B,f
+  version 2.4.0 flags 0
+  Class
+    name "a/B" flags 6
+    function "f" flags 6 signature "f""()La/B;"
+      returnType (0 class "a/B")
+    moduleName "main"
+    jvmFlags 0
+probe 1|2.4.0|040A02080218004A32100110|a/B,f
+  error InvalidProtocolBufferException
+probe 1|2.4.0|040A02080218004A0410011A0A3000|a/B,f
+  error InvalidProtocolBufferException
+probe 1|2.4.0|040A1008021800|a/B,x
+  version 2.4.0 flags 0
+  Class
+    name "a/B" flags 6
+    moduleName "main"
+    jvmFlags 0
+probe 1|2.4.0|040A0208021800120501|a/B,x
+  error InvalidProtocolBufferException
+probe 1|2.4.0|040A020803180088020B080112093132|a/B,p,x
+  error InvalidProtocolBufferException
+probe 2|2.4.0|050A00|
+  version 2.4.0 flags 0
+  FileFacade
+    moduleName "main"
+probe 2|2.4.0|050A0208|
+  error InvalidProtocolBufferException
+probe 2|2.4.0|FFFFFFFFFFFFFFFFFF01C83E00|
+  version 2.4.0 flags 0
+  FileFacade
+    moduleName "main"
+probe 2|2.4.0|FFFFFFFF0FC83E00|
+  version 2.4.0 flags 0
+  FileFacade
+    moduleName "main"
+probe 2|2.4.0|FFFFFFFFFFFFFFFFFF01|
+  version 2.4.0 flags 0
+  FileFacade
+    moduleName "main"
+probe 1|2.4.0|040A0208021800320D30011880808080808080808000|a/B,kotlin/Any
+  version 2.4.0 flags 0
+  Class
+    name "a/B" flags 6
+    supertype (1 class "kotlin/Any")
+    moduleName "main"
+    jvmFlags 0
+probe 1|2.4.0|040A0208021800320D30011880808080808080808001|a/B,kotlin/Any
+  version 2.4.0 flags 0
+  Class
+    name "a/B" flags 6
+    supertype (1 class "kotlin/Any")
+    moduleName "main"
+    jvmFlags 0
+probe 1|2.4.0|040A0208021800320D3001188180808080808080807E|a/B,kotlin/Any
+  version 2.4.0 flags 0
+  Class
+    name "a/B" flags 6
+    supertype (1 class "kotlin/Any")
+    moduleName "main"
+    jvmFlags 0
+probe 1|2.4.0|040A0208021800320D300118FF808080808080808000|a/B,kotlin/Any
+  version 2.4.0 flags 0
+  Class
+    name "a/B" flags 6
+    supertype (1 class "kotlin/Any")
+    moduleName "main"
+    jvmFlags 0
+probe 1|2.4.0|040A02080218002A0F080010011880808080808080808000|a/B,T
+  version 2.4.0 flags 0
+  Class
+    name "a/B" flags 6
+    typeParameter "T" id 0 flags 1 variance INVARIANT
+    moduleName "main"
+    jvmFlags 0
+probe 1|2.4.0|040A0208021800CA0115080012110801120D08041080808080808080808000|a/B,x
+  version 2.4.0 flags 0
+  Class
+    name "a/B" flags 6
+    annotation "a/B"("x"=Long(4611686018427387904))
+    moduleName "main"
+    jvmFlags 0
+probe 1|2.4.0|040A020802180082E50803FFFFFF|a/B,f
+  error InvalidProtocolBufferException
+probe 1|2.4.0|040A020802180082E5080301027F|a/B,f
+  version 2.4.0 flags 0
+  Class
+    name "a/B" flags 6
+    moduleName "main"
+    jvmFlags 0
+probe 1|2.4.0|040A020802180080E50805|a/B,f
+  version 2.4.0 flags 0
+  Class
+    name "a/B" flags 6
+    moduleName "main"
+    jvmFlags 0
+probe 1|2.4.0|090A0732056132EDA0801800|
+  version 2.4.0 flags 0
+  Class
+    name "a2\ufffd" flags 6
+    moduleName "main"
+    jvmFlags 0
+probe 1|2.4.0|090A0732056132EDA0411800|
+  version 2.4.0 flags 0
+  Class
+    name "a2\ufffdA" flags 6
+    moduleName "main"
+    jvmFlags 0
+probe 1|2.4.0|080A0632046132EDA01800|
+  version 2.4.0 flags 0
+  Class
+    name "a2\ufffd" flags 6
+    moduleName "main"
+    jvmFlags 0
+probe 1|2.4.0|070A053203EDA0B01800|
+  version 2.4.0 flags 0
+  Class
+    name "\ufffd" flags 6
+    moduleName "main"
+    jvmFlags 0
+probe 1|2.4.0|080A063204F09080411800|
+  version 2.4.0 flags 0
+  Class
+    name "\ufffdA" flags 6
+    moduleName "main"
+    jvmFlags 0
+probe 1|2.4.0|080A063204E08080411800|
+  version 2.4.0 flags 0
+  Class
+    name "\ufffd\ufffd\ufffdA" flags 6
+    moduleName "main"
+    jvmFlags 0
+probe 1|2.4.0|080A063204C080F4901800|
+  version 2.4.0 flags 0
+  Class
+    name "\ufffd\ufffd\ufffd\ufffd" flags 6
+    moduleName "main"
+    jvmFlags 0
+probe 1|2.4.0|0A0A083206F48F80803F411800|
+  version 2.4.0 flags 0
+  Class
+    name "\udbfc\udc00?A" flags 6
+    moduleName "main"
+    jvmFlags 0
+probe 1|2.4.0|080A063204F09F98801800|
+  version 2.4.0 flags 0
+  Class
+    name "\ud83d\ude00" flags 6
+    moduleName "main"
+    jvmFlags 0
+probe 1|2.4.0|070A053203ED9FBF1800|
+  version 2.4.0 flags 0
+  Class
+    name "\ud7ff" flags 6
+    moduleName "main"
+    jvmFlags 0
+probe 1|2.4.0|070A053203EDB0801800|
+  version 2.4.0 flags 0
+  Class
+    name "\ufffd" flags 6
+    moduleName "main"
+    jvmFlags 0
+probe 1|2.4.0|060A043202E2821800|
+  version 2.4.0 flags 0
+  Class
+    name "\ufffd" flags 6
+    moduleName "main"
+    jvmFlags 0
+probe 1|2.4.0|060A043202F0901800|
+  version 2.4.0 flags 0
+  Class
+    name "\ufffd" flags 6
+    moduleName "main"
+    jvmFlags 0
+probe 1|2.4.0|070A053203F090801800|
+  version 2.4.0 flags 0
+  Class
+    name "\ufffd" flags 6
+    moduleName "main"
+    jvmFlags 0
+probe 1|2.4.0|080A063204F58080801800|
+  version 2.4.0 flags 0
+  Class
+    name "\ufffd\ufffd\ufffd\ufffd" flags 6
+    moduleName "main"
+    jvmFlags 0
+probe 1|2.4.0|050A033201801800|
+  version 2.4.0 flags 0
+  Class
+    name "\ufffd" flags 6
+    moduleName "main"
+    jvmFlags 0
+probe 1|2.4.0|060A043202FF411800|
+  version 2.4.0 flags 0
+  Class
+    name "\ufffdA" flags 6
+    moduleName "main"
+    jvmFlags 0

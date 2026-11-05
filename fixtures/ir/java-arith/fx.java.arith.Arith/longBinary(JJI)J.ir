@@ -1,0 +1,53 @@
+method Lfx/java/arith/Arith;->longBinary(JJI)J  regs=29 ins=5 outs=0 units=43
+B0 @0000:
+  v0 = param 0            ; J
+  v1 = param 1            ; J
+  v2 = param 2            ; I
+  v3 = binary add.long v0, v1   @0000  ; wide
+  v4 = binary sub.long v0, v1   @0002  ; wide
+  v5 = binary mul.long v0, v1   @0004  ; wide
+  v6 = binary div.long v0, v1   @0006  ; wide
+  v7 = binary rem.long v0, v1   @0008  ; wide
+  v8 = binary and.long v0, v1   @000a  ; wide
+  v9 = binary or.long v0, v1   @000c  ; wide
+  v10 = binary xor.long v0, v1   @000e  ; wide
+  v11 = binary shl.long v0, v2   @0010  ; wide
+  v12 = binary shr.long v0, v2   @0012  ; wide
+  v13 = binary ushr.long v0, v2   @0014  ; wide
+  v14 = binary xor.long v3, v4   @0016  ; wide
+  v15 = binary xor.long v14, v5   @0018  ; wide
+  v16 = binary xor.long v15, v6   @001a  ; wide
+  v17 = binary xor.long v16, v7   @001c  ; wide
+  v18 = binary xor.long v17, v8   @001e  ; wide
+  v19 = binary xor.long v18, v9   @0020  ; wide
+  v20 = binary xor.long v19, v10   @0022  ; wide
+  v21 = binary xor.long v20, v11   @0024  ; wide
+  v22 = binary xor.long v21, v12   @0026  ; wide
+  v23 = binary xor.long v22, v13   @0028  ; wide
+  return v23              @002a
+line @0000 102
+line @0002 103
+line @0004 104
+line @0006 105
+line @0008 106
+line @000a 107
+line @000c 108
+line @000e 109
+line @0010 110
+line @0012 111
+line @0014 112
+line @0016 113
+local r0 @0002..@002b "add" J
+local r2 @0004..@002b "sub" J
+local r4 @0006..@002b "mul" J
+local r6 @0008..@002b "div" J
+local r8 @000a..@002b "rem" J
+local r10 @000c..@002b "and" J
+local r12 @000e..@002b "or" J
+local r14 @0010..@002b "xor" J
+local r16 @0012..@002b "shl" J
+local r18 @0014..@002b "shr" J
+local r20 @0016..@002b "ushr" J
+local r24 @0000..@002b "a" J
+local r26 @0000..@002b "b" J
+local r28 @0000..@002b "s" I

@@ -1,0 +1,47 @@
+method Lfx/java/trycatch/TryCatch;->sharedHandlers(Ljava/lang/String;Ljava/lang/String;)I  regs=5 ins=2 outs=1 units=19
+B0 @0000:
+  v0 = param 0            ; Ljava/lang/String;
+  v1 = param 1            ; Ljava/lang/String;
+  v2 = invoke.static Ljava/lang/Integer;->parseInt(Ljava/lang/String;)I {v0}   @0000  ; I
+  goto B1
+  catch Ljava/lang/NumberFormatException; -> B2
+B1 @0004  preds: B0(fallthrough):
+  goto B3                 @0004
+B2 @0005  preds: B0(catch Ljava/lang/NumberFormatException;):
+  v3 = exception          @0005  ; Ljava/lang/NumberFormatException;
+  v4 = const i32 0        @0006  ; int32
+  goto B3
+B3 @0008  preds: B1(jump) B2(fallthrough):
+  v8 = phi [B1: v2, B2: v4]   @0008  ; int32
+  v5 = invoke.static Ljava/lang/Integer;->parseInt(Ljava/lang/String;)I {v1}   @0008  ; I
+  goto B4
+  catch Ljava/lang/NumberFormatException; -> B5
+B4 @000c  preds: B3(fallthrough):
+  goto B6                 @000c
+B5 @000d  preds: B3(catch Ljava/lang/NumberFormatException;):
+  v6 = exception          @000d  ; Ljava/lang/NumberFormatException;
+  v7 = const i32 0        @000e  ; int32
+  goto B6
+B6 @0010  preds: B4(jump) B5(fallthrough):
+  v9 = phi [B4: v5, B5: v7]   @0010  ; int32
+  v10 = binary add.int v8, v9   @0010  ; int32
+  return v10              @0012
+try @0000..@0004: Ljava/lang/NumberFormatException; @0005
+try @0008..@000c: Ljava/lang/NumberFormatException; @000d
+line @0000 107
+line @0004 110
+line @0005 108
+line @0006 109
+line @0008 113
+line @000c 116
+line @000d 114
+line @000e 115
+line @0010 117
+local r0 @0004..@0005 "x" I
+local r0 @0006..@0008 "e" Ljava/lang/NumberFormatException;
+local r1 @000c..@000d "y" I
+local r1 @000e..@0010 "e" Ljava/lang/NumberFormatException;
+local r0 @0008..@0013 "x" I
+local r1 @0010..@0013 "y" I
+local r3 @0000..@0013 "a" Ljava/lang/String;
+local r4 @0000..@0013 "b" Ljava/lang/String;

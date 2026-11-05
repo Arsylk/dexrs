@@ -1,0 +1,41 @@
+method Lfx/java/conditions/Conditions;->mixed(ZZZ)I  regs=4 ins=3 outs=0 units=25
+B0 @0000:
+  v0 = param 0            ; Z
+  v1 = param 1            ; Z
+  v2 = param 2            ; Z
+  if eqz v0 -> B2 else B1   @0000
+B1 @0002  preds: B0(iffalse):
+  if nez v1 -> B4 else B2   @0002
+B2 @0004  preds: B0(iftrue) B1(iffalse):
+  if nez v0 -> B5 else B3   @0004
+B3 @0006  preds: B2(iffalse):
+  if eqz v2 -> B5 else B4   @0006
+B4 @0008  preds: B1(iftrue) B3(iffalse):
+  v3 = const i32 1        @0008  ; int32
+  return v3               @0009
+B5 @000a  preds: B2(iftrue) B3(iftrue):
+  if nez v0 -> B12 else B6   @000a
+B6 @000c  preds: B5(iffalse):
+  if eqz v1 -> B8 else B7   @000c
+B7 @000e  preds: B6(iffalse):
+  if eqz v2 -> B12 else B8   @000e
+B8 @0010  preds: B6(iftrue) B7(iffalse):
+  if nez v1 -> B11 else B9   @0010
+B9 @0012  preds: B8(iffalse):
+  if eqz v2 -> B11 else B10   @0012
+B10 @0014  preds: B9(iffalse):
+  goto B12                @0014
+B11 @0015  preds: B8(iftrue) B9(iftrue):
+  v4 = const i32 0        @0015  ; int32
+  return v4               @0016
+B12 @0017  preds: B5(iftrue) B7(iftrue) B10(jump):
+  v5 = const i32 2        @0017  ; int32
+  return v5               @0018
+line @0000 169
+line @0008 170
+line @000a 172
+line @0015 175
+line @0017 173
+local r1 @0000..@0019 "a" Z
+local r2 @0000..@0019 "b" Z
+local r3 @0000..@0019 "c" Z

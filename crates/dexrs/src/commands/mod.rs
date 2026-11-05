@@ -4,9 +4,11 @@
 //! returns a summary of what it found, so the binary and the tests share
 //! one implementation. Nothing here prints on its own.
 
+pub mod disasm;
 pub mod dump;
 pub mod info;
 pub(crate) mod render;
 
+pub use disasm::{DisasmOptions, DisasmSummary, disasm};
 pub use dump::{DumpOptions, DumpSummary, Section, class_descriptor, dump};
 pub use info::{CodeCounts, EntrySummary, InfoOptions, InfoSummary, TableCounts, info};

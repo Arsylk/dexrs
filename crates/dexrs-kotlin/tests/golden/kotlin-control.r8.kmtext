@@ -1,0 +1,217 @@
+class "Lfx/kotlin/control/ControlKt$WhenMappings;"
+  k 3 mv 2.4.0 xi 1328 xs - pn -
+  version 2.4.0 flags 1328
+  SyntheticClass
+class "Lfx/kotlin/control/ControlKt;"
+  k 2 mv 2.4.0 xi 48 xs - pn -
+  d1 520a000a02100e0a000a0210080a000a02100b0a000a0218020a0208030a02100c0a0208040a0218020a000a0210000a0208050a0210200a000a0210150a000a0210240a0208030a0210110a0208090a0210021a0e10001a023001320610021a0230031a0e10041a023005320610061a0230071a0e10081a023003320610091a0230011a16100a1a02300b3206100c1a0230033206100d1a0230051a0e100e1a0230033206100f1a0230101a1010111a023001320810021a04180130121a0e10131a023003320610021a0230031a0e10141a023003320610151a0230031a3010161a023003320c10171a081204120230013018320610191a02301a3212101b1a0e120412023001120412023003301c1a0e101d1a023003320610151a0230031a19101e1a023003320c101f1a0812041202301a3020a2060210211a1610221a023003320610171a02301a320610231a0230031a0e10241a023003320610021a0230031a0e10251a023003320610261a0230011a1610271a023003320e10171a0a120612041801300130181a0610281a0230011a0610291a02302a
+  version 2.4.0 flags 48
+  FileFacade
+    function "classify" flags 6 signature "classify""(I)Ljava/lang/String;"
+      valueParameter "x" flags 0 type (0 class "kotlin/Int")
+      returnType (0 class "kotlin/String")
+    function "isWeekend" flags 6 signature "isWeekend""(Lfx/kotlin/control/Day;)Z"
+      valueParameter "d" flags 0 type (0 class "fx/kotlin/control/Day")
+      returnType (0 class "kotlin/Boolean")
+    function "colour" flags 6 signature "colour""(Ljava/lang/String;)I"
+      valueParameter "name" flags 0 type (0 class "kotlin/String")
+      returnType (0 class "kotlin/Int")
+    function "grade" flags 6 signature "grade""(IZ)C"
+      valueParameter "score" flags 0 type (0 class "kotlin/Int")
+      valueParameter "bonus" flags 0 type (0 class "kotlin/Boolean")
+      returnType (0 class "kotlin/Char")
+    function "eval" flags 6 signature "eval""(Lfx/kotlin/control/Expr;)I"
+      valueParameter "e" flags 0 type (0 class "fx/kotlin/control/Expr")
+      returnType (0 class "kotlin/Int")
+    function "describe" flags 6 signature "describe""(Ljava/lang/Object;)Ljava/lang/String;"
+      valueParameter "x" flags 0 type (1 class "kotlin/Any")
+      returnType (0 class "kotlin/String")
+    function "statement" flags 6 signature "statement""(I)I"
+      valueParameter "x" flags 0 type (0 class "kotlin/Int")
+      returnType (0 class "kotlin/Int")
+    function "ranges" flags 6 signature "ranges""(I)I"
+      valueParameter "n" flags 0 type (0 class "kotlin/Int")
+      returnType (0 class "kotlin/Int")
+    function "collections" flags 6 signature "collections""(Ljava/util/List;[ILjava/util/Map;)I"
+      valueParameter "xs" flags 0 type (0 class "kotlin/collections/List" <INVARIANT (0 class "kotlin/String")>)
+      valueParameter "arr" flags 0 type (0 class "kotlin/IntArray")
+      valueParameter "m" flags 0 type (0 class "kotlin/collections/Map" <INVARIANT (0 class "kotlin/String"), INVARIANT (0 class "kotlin/Int")>)
+      returnType (0 class "kotlin/Int")
+    function "whileLoops" flags 6 signature "whileLoops""(I)I"
+      valueParameter "n" flags 0 type (0 class "kotlin/Int")
+      returnType (0 class "kotlin/Int")
+    function "labeled" flags 6 signature "labeled""([[I)I"
+      valueParameter "grid" flags 0 type (0 class "kotlin/Array" <INVARIANT (0 class "kotlin/IntArray")>)
+      returnType (0 class "kotlin/Int")
+    function "search" flags 6 signature "search""([II)I"
+      valueParameter "xs" flags 0 type (0 class "kotlin/IntArray")
+      valueParameter "target" flags 0 type (0 class "kotlin/Int")
+      returnType (0 class "kotlin/Int")
+    function "sign" flags 6 signature "sign""(I)I"
+      valueParameter "x" flags 0 type (0 class "kotlin/Int")
+      returnType (0 class "kotlin/Int")
+    function "parse" flags 6 signature "parse""(Ljava/lang/String;)I"
+      valueParameter "s" flags 0 type (0 class "kotlin/String")
+      returnType (0 class "kotlin/Int")
+    function "firstLength" flags 6 signature "firstLength""(Ljava/util/List;)I"
+      valueParameter "xs" flags 0 type (0 class "kotlin/collections/List" <INVARIANT (1 class "kotlin/String")>)
+      returnType (0 class "kotlin/Int")
+    function "useAll" flags 6 signature "useAll""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    function "main" flags 6 signature "main""()V"
+      returnType (0 class "kotlin/Unit")
+    moduleName "main"
+class "Lfx/kotlin/control/Day;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 0c0a0218020a0210100a0208090886810218003208120412023000300142090802a20604080210036a0208046a0208056a0208066a0208076a0208086a0208096a02080a
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/control/Day" flags 32902
+    supertype (0 class "kotlin/Enum" <INVARIANT (0 class "fx/kotlin/control/Day")>)
+    constructor flags 2 signature "<init>""(Ljava/lang/String;I)V"
+    enumEntry "MON"
+    enumEntry "TUE"
+    enumEntry "WED"
+    enumEntry "THU"
+    enumEntry "FRI"
+    enumEntry "SAT"
+    enumEntry "SUN"
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/control/Expr;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 1c0a0218020a0210000a0208060a0218020a0218020a0218020a02180208361800320230013a040405060742090804a206040802100382010408090a0b
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/control/Expr" flags 54
+    supertype (0 class "kotlin/Any")
+    constructor flags 4 signature "<init>""()V"
+    nested "Num"
+    nested "Add"
+    nested "Neg"
+    nested "Zero"
+    sealedSubclass "fx/kotlin/control/Expr.Add"
+    sealedSubclass "fx/kotlin/control/Expr.Neg"
+    sealedSubclass "fx/kotlin/control/Expr.Num"
+    sealedSubclass "fx/kotlin/control/Expr.Zero"
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/control/Expr$Add;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 220a0218020a0218020a02080b0a02100b0a000a0210000a000a0210080a000a02100e0886081800320230014217120610021a023001120610031a023001a20604080410054a0910091a02300148c6034a09100a1a02300148c6034a1d100b1a0230003208080210021a0230013208080210031a02300148c6014a14100c1a02300d3208100e1a041801300f48d683044a0a10101a02301148d681044a0a10121a02301348d68104521110021a023001a206080a001a0408061007521110031a023001a206080a001a0408081007
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/control/Expr.Add" flags 1030
+    supertype (0 class "fx/kotlin/control/Expr")
+    constructor flags 6 signature "<init>""(Lfx/kotlin/control/Expr;Lfx/kotlin/control/Expr;)V"
+      valueParameter "l" flags 0 type (0 class "fx/kotlin/control/Expr")
+      valueParameter "r" flags 0 type (0 class "fx/kotlin/control/Expr")
+    function "component1" flags 454 signature "component1""()Lfx/kotlin/control/Expr;"
+      returnType (0 class "fx/kotlin/control/Expr")
+    function "component2" flags 454 signature "component2""()Lfx/kotlin/control/Expr;"
+      returnType (0 class "fx/kotlin/control/Expr")
+    function "copy" flags 198 signature "copy""(Lfx/kotlin/control/Expr;Lfx/kotlin/control/Expr;)Lfx/kotlin/control/Expr$Add;"
+      valueParameter "l" flags 2 type (0 class "fx/kotlin/control/Expr")
+      valueParameter "r" flags 2 type (0 class "fx/kotlin/control/Expr")
+      returnType (0 class "fx/kotlin/control/Expr.Add")
+    function "equals" flags 66006 signature "equals""(Ljava/lang/Object;)Z"
+      valueParameter "other" flags 0 type (1 class "kotlin/Any")
+      returnType (0 class "kotlin/Boolean")
+    function "hashCode" flags 65750 signature "hashCode""()I"
+      returnType (0 class "kotlin/Int")
+    function "toString" flags 65750 signature "toString""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    property "l" flags 518
+      getter flags 6
+      returnType (0 class "fx/kotlin/control/Expr")
+      fieldSignature "l":"Lfx/kotlin/control/Expr;"
+      getterSignature "getL""()Lfx/kotlin/control/Expr;"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    property "r" flags 518
+      getter flags 6
+      returnType (0 class "fx/kotlin/control/Expr")
+      fieldSignature "r":"Lfx/kotlin/control/Expr;"
+      getterSignature "getR""()Lfx/kotlin/control/Expr;"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/control/Expr$Neg;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 220a0218020a0218020a0208080a02100b0a000a0210000a000a0210080a000a02100e088608180032023001420f120610021a023001a20604080310044a0910071a02300148c6034a1310081a0230003208080210021a02300148c6014a1410091a02300a3208100b1a041801300c48d683044a0a100d1a02300e48d681044a0a100f1a02301048d68104521110021a023001a206080a001a0408051006
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/control/Expr.Neg" flags 1030
+    supertype (0 class "fx/kotlin/control/Expr")
+    constructor flags 6 signature "<init>""(Lfx/kotlin/control/Expr;)V"
+      valueParameter "e" flags 0 type (0 class "fx/kotlin/control/Expr")
+    function "component1" flags 454 signature "component1""()Lfx/kotlin/control/Expr;"
+      returnType (0 class "fx/kotlin/control/Expr")
+    function "copy" flags 198 signature "copy""(Lfx/kotlin/control/Expr;)Lfx/kotlin/control/Expr$Neg;"
+      valueParameter "e" flags 2 type (0 class "fx/kotlin/control/Expr")
+      returnType (0 class "fx/kotlin/control/Expr.Neg")
+    function "equals" flags 66006 signature "equals""(Ljava/lang/Object;)Z"
+      valueParameter "other" flags 0 type (1 class "kotlin/Any")
+      returnType (0 class "kotlin/Boolean")
+    function "hashCode" flags 65750 signature "hashCode""()I"
+      returnType (0 class "kotlin/Int")
+    function "toString" flags 65750 signature "toString""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    property "e" flags 518
+      getter flags 6
+      returnType (0 class "fx/kotlin/control/Expr")
+      fieldSignature "e":"Lfx/kotlin/control/Expr;"
+      getterSignature "getE""()Lfx/kotlin/control/Expr;"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/control/Expr$Num;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 240a0218020a0218020a000a0210080a0208070a02100b0a000a0210000a0208020a02100e088608180032023001420f120610021a023003a20604080410054a0910081a02300348c6034a1310091a0230003208080210021a02300348c6014a14100a1a02300b3208100c1a041801300d48d683044a0a100e1a02300348d681044a0a100f1a02301048d68104521110021a023003a206080a001a0408061007
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/control/Expr.Num" flags 1030
+    supertype (0 class "fx/kotlin/control/Expr")
+    constructor flags 6 signature "<init>""(I)V"
+      valueParameter "v" flags 0 type (0 class "kotlin/Int")
+    function "component1" flags 454 signature "component1""()I"
+      returnType (0 class "kotlin/Int")
+    function "copy" flags 198 signature "copy""(I)Lfx/kotlin/control/Expr$Num;"
+      valueParameter "v" flags 2 type (0 class "kotlin/Int")
+      returnType (0 class "fx/kotlin/control/Expr.Num")
+    function "equals" flags 66006 signature "equals""(Ljava/lang/Object;)Z"
+      valueParameter "other" flags 0 type (1 class "kotlin/Any")
+      returnType (0 class "kotlin/Boolean")
+    function "hashCode" flags 65750 signature "hashCode""()I"
+      returnType (0 class "kotlin/Int")
+    function "toString" flags 65750 signature "toString""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    property "v" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Int")
+      fieldSignature "v":"I"
+      getterSignature "getV""()I"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/control/Expr$Zero;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 0c0a0218020a0218020a02080208c60218003202300142090802a2060408021003
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/control/Expr.Zero" flags 326
+    supertype (0 class "fx/kotlin/control/Expr")
+    constructor flags 2 signature "<init>""()V"
+    moduleName "main"
+    jvmFlags 0

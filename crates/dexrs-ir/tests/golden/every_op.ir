@@ -1,0 +1,64 @@
+method Lp/All;->run(IJLjava/lang/String;)V  regs=9 ins=5 outs=3 units=96
+B0 @0000:
+  v0 = param 0            ; this : Lp/All;
+  v1 = param 1            ; I
+  v2 = param 2            ; J
+  v3 = param 3            ; Ljava/lang/String;
+  v4 = const i32 -5       @0000  ; int32
+  v5 = const i64 1099511627776   @0001  ; wide
+  v6 = const string "hi\n\"there\"\t\\ \u001b"   @0002  ; Ljava/lang/String;
+  v7 = const class [I     @0003  ; ref
+  v8 = const method-handle method_handle@1 in dex#0   @0004  ; ref
+  v9 = const method-type (I)V   @0005  ; ref
+  v10 = unary neg.int v1   @0006  ; prim I
+  v11 = unary int-to-long v1   @0007  ; prim J
+  v12 = binary div.long v2, v5   @0008  ; wide
+  v13 = compare cmpg.double v2, v5   @0009  ; prim I
+  v14 = instance-of v3, Ljava/lang/String;   @000a  ; prim Z
+  v15 = check-cast v3, Ljava/lang/CharSequence;   @000b  ; Ljava/lang/CharSequence;
+  goto B1                 @001f
+B1 @0020  preds: B0(jump):
+  v16 = new-array v1, [I   @0020  ; [I
+  fill-array-data v16, ad0   @0021
+  v17 = array-length v16   @0022  ; prim I
+  v18 = aget.int v16, v4   @0023  ; int32
+  aput.int v16, v4, v18   @0024
+  v19 = filled-new-array [I {v1, v4}   @0025  ; [I
+  filled-new-array [I {v1}   @0026
+  v20 = new-instance Lp/All;   @0027  ; Lp/All;
+  v21 = iget.wide v0, Lp/All;->w:J   @0028  ; wide
+  iput.object v0, Lp/All;->s:Ljava/lang/String;, v3   @0029
+  v22 = sget.boolean Lp/All;->flag:Z   @002a  ; prim Z
+  sput.short Lp/All;->sh:S, v4   @002b
+  monitor-enter v0        @002c
+  invoke.virtual Lp/All;->f(J)V {v0, v21}   @002d
+  invoke.super Lp/All;->f(J)V {v0, v21}   @002e
+  invoke.direct Ljava/lang/Object;-><init>()V {v20}   @002f
+  invoke.interface Ljava/lang/Runnable;->run()V {v20}   @0030
+  v23 = invoke.static Lp/All;->g()I {}   @0031  ; I
+  v24 = invoke.polymorphic Ljava/lang/invoke/MethodHandle;->invoke([Ljava/lang/Object;)Ljava/lang/Object;, (I)Ljava/lang/Object; {v8, v1}   @0032  ; ref
+  v25 = invoke.custom call_site@2 in dex#0 {v1}   @0033  ; ref
+  monitor-exit v0         @0034
+  switch v23 sw0 [1: B2, 4: B3] default B4   @003d
+  catch Ljava/lang/ArithmeticException; -> B5
+  catch <any> -> B6
+B2 @0044  preds: B1(case 1):
+  if ltz v23 -> B4 else B3   @0044
+B3 @0048  preds: B1(case 4) B2(iffalse):
+  if ne v23, v4 -> B4 else B4   @0048
+B4 @004c  preds: B1(default) B2(iftrue) B3(iftrue) B3(iffalse) B6(fallthrough):
+  v26 = phi [B1: v4, B2: v4, B3: v1, B3: v1, B6: v1]   @004c  ; int32
+  return                  @004c
+B5 @0050  preds: B1(catch Ljava/lang/ArithmeticException;):
+  v27 = exception          @0050  ; Ljava/lang/ArithmeticException;
+  throw v27               @0051
+B6 @0054  preds: B1(catch <any>):
+  v28 = exception          @0054  ; Ljava/lang/Throwable;
+  goto B4
+data ad0 width=2 count=2: 0x0001 0xfffe
+try @0020..@0040: Ljava/lang/ArithmeticException; @0050, <any> @0054
+line @0000 10
+line @0020 11
+local r4 @0000..@0060 this Lp/All;
+local r5 @0002..@0040 "count" I sig "TT;"
+local r6 @0004..@0006 <anonymous> -

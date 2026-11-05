@@ -1,0 +1,25 @@
+method Lfx/java/loops/Loops;->sumTo(I)I  regs=3 ins=1 outs=0 units=9
+B0 @0000:
+  v0 = param 0            ; I
+  v1 = const i32 0        @0000  ; int32
+  v2 = const i32 1        @0001  ; int32
+  goto B1
+B1 @0002  preds: B0(fallthrough) B2(jump):
+  v3 = phi [B0: v2, B2: v7]   @0002  ; int32
+  v4 = phi [B0: v1, B2: v5]   @0002  ; int32
+  if gt v3, v0 -> B3 else B2   @0002
+B2 @0004  preds: B1(iffalse):
+  v5 = binary add.int v4, v3   @0004  ; int32
+  v6 = const i32 1        @0005  ; int32
+  v7 = binary add.int v3, v6   @0005  ; int32
+  goto B1                 @0007
+B3 @0008  preds: B1(iftrue):
+  return v4               @0008
+line @0000 10
+line @0001 11
+line @0004 12
+line @0005 11
+line @0008 14
+local r1 @0002..@0008 "i" I
+local r0 @0001..@0009 "s" I
+local r2 @0000..@0009 "n" I

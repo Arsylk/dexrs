@@ -1,0 +1,204 @@
+class "Lfx/kotlin/coroutines/CoroutinesKt$applySuspend$1;"
+  k 3 mv 2.4.0 xi 560 xs - pn -
+  version 2.4.0 flags 560
+  SyntheticClass
+class "Lfx/kotlin/coroutines/CoroutinesKt$countdown$1;"
+  k 3 mv 2.4.0 xi 1328 xs - pn -
+  d1 0e0a000a0210020a0218020a02100810001a0230012a081204120230033002480a
+  version 2.4.0 flags 1328
+  SyntheticClass lambda
+    function "<anonymous>" flags 10 signature "<anonymous>""(Lkotlin/sequences/SequenceScope;)V"
+      receiver (0 class "kotlin/sequences/SequenceScope" <INVARIANT (0 class "kotlin/Int")>)
+      returnType (0 class "kotlin/Unit")
+class "Lfx/kotlin/coroutines/CoroutinesKt$drive$1;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 1f0a000a0218020a000a0218020a0208030a0210020a000a0218020a002a0100080a1800320812041202380030014a1d10061a023007320c10081a08120412023800300948968004a20602100a521510021a02300358968408a206080a001a0408041005
+  version 2.4.0 flags 48
+  Class
+    name ".fx/kotlin/coroutines/CoroutinesKt$drive$1" flags 10
+    supertype (0 class "kotlin/coroutines/Continuation" <INVARIANT (0 param 0)>)
+    function "resumeWith" flags 65558 signature "resumeWith""(Ljava/lang/Object;)V"
+      valueParameter "result" flags 0 type (0 class "kotlin/Result" <INVARIANT (0 param 0)>)
+      returnType (0 class "kotlin/Unit")
+    property "context" flags 131606
+      getter flags 22
+      returnType (0 class "kotlin/coroutines/CoroutineContext")
+      fieldSignature "context":"Lkotlin/coroutines/CoroutineContext;"
+      getterSignature "getContext""()Lkotlin/coroutines/CoroutineContext;"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0
+class "Lfx/kotlin/coroutines/CoroutinesKt$evensThenOdds$1;"
+  k 3 mv 2.4.0 xi 1328 xs - pn -
+  d1 0e0a000a0210020a0218020a02100810001a0230012a081204120230033002480a
+  version 2.4.0 flags 1328
+  SyntheticClass lambda
+    function "<anonymous>" flags 10 signature "<anonymous>""(Lkotlin/sequences/SequenceScope;)V"
+      receiver (0 class "kotlin/sequences/SequenceScope" <INVARIANT (0 class "kotlin/Int")>)
+      returnType (0 class "kotlin/Unit")
+class "Lfx/kotlin/coroutines/CoroutinesKt$fibonacci$1;"
+  k 3 mv 2.4.0 xi 1328 xs - pn -
+  d1 0e0a000a0210020a0218020a02100810001a0230012a081204120230033002480a
+  version 2.4.0 flags 1328
+  SyntheticClass lambda
+    function "<anonymous>" flags 10 signature "<anonymous>""(Lkotlin/sequences/SequenceScope;)V"
+      receiver (0 class "kotlin/sequences/SequenceScope" <INVARIANT (0 class "kotlin/Int")>)
+      returnType (0 class "kotlin/Unit")
+class "Lfx/kotlin/coroutines/CoroutinesKt$guarded$1;"
+  k 3 mv 2.4.0 xi 560 xs - pn -
+  version 2.4.0 flags 560
+  SyntheticClass
+class "Lfx/kotlin/coroutines/CoroutinesKt$loop$1;"
+  k 3 mv 2.4.0 xi 560 xs - pn -
+  version 2.4.0 flags 560
+  SyntheticClass
+class "Lfx/kotlin/coroutines/CoroutinesKt$twoSteps$1;"
+  k 3 mv 2.4.0 xi 560 xs - pn -
+  version 2.4.0 flags 560
+  SyntheticClass
+class "Lfx/kotlin/coroutines/CoroutinesKt$useAll$a$1;"
+  k 3 mv 2.4.0 xi 1328 xs - pn -
+  d1 060a000a02100810001a023001480a
+  version 2.4.0 flags 1328
+  SyntheticClass lambda
+    function "<anonymous>" flags 10 signature "<anonymous>""()I"
+      returnType (0 class "kotlin/Int")
+class "Lfx/kotlin/coroutines/CoroutinesKt$useAll$b$1;"
+  k 3 mv 2.4.0 xi 1328 xs - pn -
+  d1 060a000a02100810001a023001480a
+  version 2.4.0 flags 1328
+  SyntheticClass lambda
+    function "<anonymous>" flags 10 signature "<anonymous>""()I"
+      returnType (0 class "kotlin/Int")
+class "Lfx/kotlin/coroutines/CoroutinesKt$useAll$c$1;"
+  k 3 mv 2.4.0 xi 1328 xs - pn -
+  d1 060a000a02100810001a023001480a
+  version 2.4.0 flags 1328
+  SyntheticClass lambda
+    function "<anonymous>" flags 10 signature "<anonymous>""()I"
+      returnType (0 class "kotlin/Int")
+class "Lfx/kotlin/coroutines/CoroutinesKt$useAll$c$2;"
+  k 3 mv 2.4.0 xi 1328 xs - pn -
+  d1 060a000a02100810001a023001480a
+  version 2.4.0 flags 1328
+  SyntheticClass lambda
+    function "<anonymous>" flags 10 signature "<anonymous>""()I"
+      returnType (0 class "kotlin/Int")
+class "Lfx/kotlin/coroutines/CoroutinesKt$useAll$d$1;"
+  k 3 mv 2.4.0 xi 1328 xs - pn -
+  d1 060a000a02100810001a023001480a
+  version 2.4.0 flags 1328
+  SyntheticClass lambda
+    function "<anonymous>" flags 10 signature "<anonymous>""()I"
+      returnType (0 class "kotlin/Int")
+class "Lfx/kotlin/coroutines/CoroutinesKt$useAll$e$1;"
+  k 3 mv 2.4.0 xi 1328 xs - pn -
+  d1 060a000a02100810001a023001480a
+  version 2.4.0 flags 1328
+  SyntheticClass lambda
+    function "<anonymous>" flags 10 signature "<anonymous>""()I"
+      returnType (0 class "kotlin/Int")
+class "Lfx/kotlin/coroutines/CoroutinesKt$viaLambda$2;"
+  k 3 mv 2.4.0 xi 1328 xs - pn -
+  d1 080a000a0210080a0010001a023001320610021a023001480a
+  version 2.4.0 flags 1328
+  SyntheticClass lambda
+    function "<anonymous>" flags 10 signature "<anonymous>""(I)I"
+      valueParameter "it" flags 0 type (0 class "kotlin/Int")
+      returnType (0 class "kotlin/Int")
+class "Lfx/kotlin/coroutines/CoroutinesKt;"
+  k 2 mv 2.4.0 xi 48 xs - pn -
+  d1 440a000a0218020a0210080a02080e0a02100b0a0208030a0218020a0210000a0208040a0218020a0208020a0210280a0208040a0218020a0208020a02100e0a000a0210021a0e10071a023002488640a2060210081a1610091a0230023206100a1a023002488640a20602100b1a16100c1a0230023206100a1a023002488640a20602100b1a16100d1a0230023206100e1a023002488640a20602100b1a16100f1a023002320610101a023011488640a2060210121a3a10131a0230023206100a1a023002322210141a1e0801120412023002120a1208120412023002300112061204180130163015488640a2060210171a0e10181a023002488640a2060210081a0e10191a023002488640a2060210081a0c101a1a08120412023002301b1a14101c1a08120412023002301b3206100e1a0230021a14101d1a08120412023002301e3206101f1a0230021a2f10201a024821220408001021321c10221a180801120a1208120412024821300112061204180130163023a2060210241a0610251a0230261a0610271a023028222210001a0a1204120230021801300158860ea2060e0a001a0408031004220408051006
+  version 2.4.0 flags 48
+  FileFacade
+    function "await" flags 8198 signature "await""(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;"
+      returnType (0 class "kotlin/Int")
+    function "immediate" flags 8198 signature "immediate""(ILkotlin/coroutines/Continuation;)Ljava/lang/Object;"
+      valueParameter "x" flags 0 type (0 class "kotlin/Int")
+      returnType (0 class "kotlin/Int")
+    function "twoSteps" flags 8198 signature "twoSteps""(ILkotlin/coroutines/Continuation;)Ljava/lang/Object;"
+      valueParameter "x" flags 0 type (0 class "kotlin/Int")
+      returnType (0 class "kotlin/Int")
+    function "loop" flags 8198 signature "loop""(ILkotlin/coroutines/Continuation;)Ljava/lang/Object;"
+      valueParameter "n" flags 0 type (0 class "kotlin/Int")
+      returnType (0 class "kotlin/Int")
+    function "guarded" flags 8198 signature "guarded""(ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;"
+      valueParameter "fail" flags 0 type (0 class "kotlin/Boolean")
+      returnType (0 class "kotlin/Int")
+    function "applySuspend" flags 8198 signature "applySuspend""(ILkotlin/jvm/functions/Function2;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;"
+      valueParameter "x" flags 0 type (0 class "kotlin/Int")
+      valueParameter "f" flags 0 type (2 class "kotlin/Function2" <INVARIANT (0 class "kotlin/Int"), INVARIANT (0 class "kotlin/coroutines/Continuation" <INVARIANT (0 class "kotlin/Int")>), INVARIANT (1 class "kotlin/Any")>)
+      returnType (0 class "kotlin/Int")
+    function "viaLambda" flags 8198 signature "viaLambda""(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;"
+      returnType (0 class "kotlin/Int")
+    function "intrinsic" flags 8198 signature "intrinsic""(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;"
+      returnType (0 class "kotlin/Int")
+    function "fibonacci" flags 6 signature "fibonacci""()Lkotlin/sequences/Sequence;"
+      returnType (0 class "kotlin/sequences/Sequence" <INVARIANT (0 class "kotlin/Int")>)
+    function "evensThenOdds" flags 6 signature "evensThenOdds""(I)Lkotlin/sequences/Sequence;"
+      valueParameter "n" flags 0 type (0 class "kotlin/Int")
+      returnType (0 class "kotlin/sequences/Sequence" <INVARIANT (0 class "kotlin/Int")>)
+    function "countdown" flags 6 signature "countdown""(I)Ljava/util/Iterator;"
+      valueParameter "from" flags 0 type (0 class "kotlin/Int")
+      returnType (0 class "kotlin/collections/Iterator" <INVARIANT (0 class "kotlin/Int")>)
+    function "drive" flags 6 signature "drive""(Lkotlin/jvm/functions/Function1;)Ljava/lang/Object;"
+      typeParameter "T" id 0 flags 0 variance INVARIANT
+      valueParameter "block" flags 0 type (2 class "kotlin/Function1" <INVARIANT (0 class "kotlin/coroutines/Continuation" <INVARIANT (0 param 0)>), INVARIANT (1 class "kotlin/Any")>)
+      returnType (0 param 0)
+    function "useAll" flags 6 signature "useAll""()Ljava/lang/String;"
+      returnType (0 class "kotlin/String")
+    function "main" flags 6 signature "main""()V"
+      returnType (0 class "kotlin/Unit")
+    property "parked" flags 1798
+      getter flags 6
+      setter flags 6
+      returnType (1 class "kotlin/coroutines/Continuation" <INVARIANT (0 class "kotlin/Int")>)
+      fieldSignature "parked":"Lkotlin/coroutines/Continuation;"
+      getterSignature "getParked""()Lkotlin/coroutines/Continuation;"
+      setterSignature "setParked""(Lkotlin/coroutines/Continuation;)V"
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+class "Lfx/kotlin/coroutines/Fetcher$both$1;"
+  k 3 mv 2.4.0 xi 560 xs - pn -
+  version 2.4.0 flags 560
+  SyntheticClass
+class "Lfx/kotlin/coroutines/Fetcher$fetch$1;"
+  k 3 mv 2.4.0 xi 560 xs - pn -
+  version 2.4.0 flags 560
+  SyntheticClass
+class "Lfx/kotlin/coroutines/Fetcher$plusFetched$1;"
+  k 3 mv 2.4.0 xi 560 xs - pn -
+  version 2.4.0 flags 560
+  SyntheticClass
+class "Lfx/kotlin/coroutines/Fetcher;"
+  k 1 mv 2.4.0 xi 48 xs - pn -
+  d1 120a0218020a0210000a000a0210080a020809180032023001420f120610021a023003a20604080410054a0e10081a023003488640a2060210094a12100a1a0230032a023003488640a20602100b4a0e100c1a023003488640a206021009521110021a023003a206080a001a0408061007
+  version 2.4.0 flags 48
+  Class
+    name "fx/kotlin/coroutines/Fetcher" flags 6
+    supertype (0 class "kotlin/Any")
+    constructor flags 6 signature "<init>""(I)V"
+      valueParameter "base" flags 0 type (0 class "kotlin/Int")
+    function "fetch" flags 8198 signature "fetch""(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;"
+      returnType (0 class "kotlin/Int")
+    function "plusFetched" flags 8198 signature "plusFetched""(ILkotlin/coroutines/Continuation;)Ljava/lang/Object;"
+      receiver (0 class "kotlin/Int")
+      returnType (0 class "kotlin/Int")
+    function "both" flags 8198 signature "both""(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;"
+      returnType (0 class "kotlin/Int")
+    property "base" flags 518
+      getter flags 6
+      returnType (0 class "kotlin/Int")
+      fieldSignature "base":"I"
+      getterSignature "getBase""()I"
+      setterSignature -
+      syntheticMethodForAnnotations -
+      syntheticMethodForDelegate -
+      jvmFlags 0
+    moduleName "main"
+    jvmFlags 0

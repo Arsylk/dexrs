@@ -1,0 +1,1059 @@
+{
+  "Lfx/kotlin/delegation/Config$special$$inlined$observable$1;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": ".kotlin/properties/Delegates$observable$1",
+    "flags": ["LOCAL", "FINAL", "CLASS"],
+    "typeParameters": [],
+    "supertypes": ["kotlin/properties/ObservableProperty<T#0>"],
+    "constructors": [],
+    "functions": [
+      {
+        "name": "afterChange",
+        "flags": ["PROTECTED", "OPEN", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "property",
+            "flags": [],
+            "type": "kotlin/reflect/KProperty<*>",
+            "varargElementType": null
+          },
+          {
+            "name": "oldValue",
+            "flags": [],
+            "type": "T#0",
+            "varargElementType": null
+          },
+          {
+            "name": "newValue",
+            "flags": [],
+            "type": "T#0",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Unit",
+        "signature": "afterChange(Lkotlin/reflect/KProperty;Ljava/lang/Object;Ljava/lang/Object;)V",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "kotlin-stdlib",
+    "anonymousObjectOriginName": "kotlin/properties/Delegates$observable$1",
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/delegation/Config$special$$inlined$vetoable$1;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": ".kotlin/properties/Delegates$vetoable$1",
+    "flags": ["LOCAL", "FINAL", "CLASS"],
+    "typeParameters": [],
+    "supertypes": ["kotlin/properties/ObservableProperty<T#0>"],
+    "constructors": [],
+    "functions": [
+      {
+        "name": "beforeChange",
+        "flags": ["PROTECTED", "OPEN", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "property",
+            "flags": [],
+            "type": "kotlin/reflect/KProperty<*>",
+            "varargElementType": null
+          },
+          {
+            "name": "oldValue",
+            "flags": [],
+            "type": "T#0",
+            "varargElementType": null
+          },
+          {
+            "name": "newValue",
+            "flags": [],
+            "type": "T#0",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Boolean",
+        "signature": "beforeChange(Lkotlin/reflect/KProperty;Ljava/lang/Object;Ljava/lang/Object;)Z",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "kotlin-stdlib",
+    "anonymousObjectOriginName": "kotlin/properties/Delegates$vetoable$1",
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/delegation/Config;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": "fx/kotlin/delegation/Config",
+    "flags": ["PUBLIC", "FINAL", "CLASS"],
+    "typeParameters": [],
+    "supertypes": ["kotlin/Any"],
+    "constructors": [
+      {
+        "flags": ["PUBLIC"],
+        "valueParameters": [
+          {
+            "name": "map",
+            "flags": [],
+            "type": "kotlin/collections/Map<kotlin/String, kotlin/Any?>",
+            "varargElementType": null
+          }
+        ],
+        "signature": "<init>(Ljava/util/Map;)V"
+      }
+    ],
+    "functions": [],
+    "properties": [
+      {
+        "name": "lazyValue",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "isDelegated"],
+        "getterFlags": ["PUBLIC", "FINAL", "isNotDefault"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/String",
+        "setterParameter": null,
+        "fieldSignature": "lazyValue$delegate:Lkotlin/Lazy;",
+        "getterSignature": "getLazyValue()Ljava/lang/String;",
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      },
+      {
+        "name": "lazyUnsafe",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "isDelegated"],
+        "getterFlags": ["PUBLIC", "FINAL", "isNotDefault"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/Int",
+        "setterParameter": null,
+        "fieldSignature": "lazyUnsafe$delegate:Lkotlin/Lazy;",
+        "getterSignature": "getLazyUnsafe()I",
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      },
+      {
+        "name": "observed",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "isVar", "isDelegated"],
+        "getterFlags": ["PUBLIC", "FINAL", "isNotDefault"],
+        "setterFlags": ["PUBLIC", "FINAL", "isNotDefault"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/Int",
+        "setterParameter": {
+          "name": "<set-?>",
+          "flags": [],
+          "type": "kotlin/Int",
+          "varargElementType": null
+        },
+        "fieldSignature": "observed$delegate:Lkotlin/properties/ReadWriteProperty;",
+        "getterSignature": "getObserved()I",
+        "setterSignature": "setObserved(I)V",
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      },
+      {
+        "name": "vetoed",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "isVar", "isDelegated"],
+        "getterFlags": ["PUBLIC", "FINAL", "isNotDefault"],
+        "setterFlags": ["PUBLIC", "FINAL", "isNotDefault"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/Int",
+        "setterParameter": {
+          "name": "<set-?>",
+          "flags": [],
+          "type": "kotlin/Int",
+          "varargElementType": null
+        },
+        "fieldSignature": "vetoed$delegate:Lkotlin/properties/ReadWriteProperty;",
+        "getterSignature": "getVetoed()I",
+        "setterSignature": "setVetoed(I)V",
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      },
+      {
+        "name": "late",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "isVar", "isDelegated"],
+        "getterFlags": ["PUBLIC", "FINAL", "isNotDefault"],
+        "setterFlags": ["PUBLIC", "FINAL", "isNotDefault"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/String",
+        "setterParameter": {
+          "name": "<set-?>",
+          "flags": [],
+          "type": "kotlin/String",
+          "varargElementType": null
+        },
+        "fieldSignature": "late$delegate:Lkotlin/properties/ReadWriteProperty;",
+        "getterSignature": "getLate()Ljava/lang/String;",
+        "setterSignature": "setLate(Ljava/lang/String;)V",
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      },
+      {
+        "name": "logged",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "getterFlags": ["PUBLIC", "FINAL"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "fx/kotlin/delegation/Logged<kotlin/Double>",
+        "setterParameter": null,
+        "fieldSignature": "logged:Lfx/kotlin/delegation/Logged;",
+        "getterSignature": "getLogged()Lfx/kotlin/delegation/Logged;",
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      },
+      {
+        "name": "level",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "isVar", "isDelegated"],
+        "getterFlags": ["PUBLIC", "FINAL", "isNotDefault"],
+        "setterFlags": ["PUBLIC", "FINAL", "isNotDefault"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/Double",
+        "setterParameter": {
+          "name": "<set-?>",
+          "flags": [],
+          "type": "kotlin/Double",
+          "varargElementType": null
+        },
+        "fieldSignature": null,
+        "getterSignature": "getLevel()D",
+        "setterSignature": "setLevel(D)V",
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": "getLevel$delegate(Lfx/kotlin/delegation/Config;)Ljava/lang/Object;"
+      },
+      {
+        "name": "fixed",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "isDelegated"],
+        "getterFlags": ["PUBLIC", "FINAL", "isNotDefault"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/Int",
+        "setterParameter": null,
+        "fieldSignature": "fixed$delegate:Lkotlin/properties/ReadOnlyProperty;",
+        "getterSignature": "getFixed()I",
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      },
+      {
+        "name": "name",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "isDelegated"],
+        "getterFlags": ["PUBLIC", "FINAL", "isNotDefault"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/String",
+        "setterParameter": null,
+        "fieldSignature": "name$delegate:Ljava/util/Map;",
+        "getterSignature": "getName()Ljava/lang/String;",
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      },
+      {
+        "name": "port",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "isDelegated"],
+        "getterFlags": ["PUBLIC", "FINAL", "isNotDefault"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/Int",
+        "setterParameter": null,
+        "fieldSignature": "port$delegate:Ljava/util/Map;",
+        "getterSignature": "getPort()I",
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      },
+      {
+        "name": "history",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "isVar"],
+        "getterFlags": ["PUBLIC", "FINAL"],
+        "setterFlags": ["PUBLIC", "FINAL"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/String",
+        "setterParameter": null,
+        "fieldSignature": "history:Ljava/lang/String;",
+        "getterSignature": "getHistory()Ljava/lang/String;",
+        "setterSignature": "setHistory(Ljava/lang/String;)V",
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      }
+    ],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "main",
+    "anonymousObjectOriginName": null,
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/delegation/CountingStore;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": "fx/kotlin/delegation/CountingStore",
+    "flags": ["PUBLIC", "FINAL", "CLASS"],
+    "typeParameters": [],
+    "supertypes": ["fx/kotlin/delegation/Store"],
+    "constructors": [
+      {
+        "flags": ["PUBLIC"],
+        "valueParameters": [
+          {
+            "name": "inner",
+            "flags": [],
+            "type": "fx/kotlin/delegation/Store",
+            "varargElementType": null
+          }
+        ],
+        "signature": "<init>(Lfx/kotlin/delegation/Store;)V"
+      }
+    ],
+    "functions": [
+      {
+        "name": "put",
+        "flags": ["PUBLIC", "OPEN", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "key",
+            "flags": [],
+            "type": "kotlin/String",
+            "varargElementType": null
+          },
+          {
+            "name": "value",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Unit",
+        "signature": "put(Ljava/lang/String;I)V",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "get",
+        "flags": ["PUBLIC", "OPEN", "DELEGATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "key",
+            "flags": [],
+            "type": "kotlin/String",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Int?",
+        "signature": "get(Ljava/lang/String;)Ljava/lang/Integer;",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [
+      {
+        "name": "inner",
+        "flags": ["PRIVATE", "FINAL", "DECLARATION"],
+        "getterFlags": ["PRIVATE", "FINAL"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "fx/kotlin/delegation/Store",
+        "setterParameter": null,
+        "fieldSignature": "inner:Lfx/kotlin/delegation/Store;",
+        "getterSignature": null,
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      },
+      {
+        "name": "puts",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "isVar"],
+        "getterFlags": ["PUBLIC", "FINAL"],
+        "setterFlags": ["PRIVATE", "FINAL", "isNotDefault"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/Int",
+        "setterParameter": {
+          "name": "value",
+          "flags": [],
+          "type": "kotlin/Int",
+          "varargElementType": null
+        },
+        "fieldSignature": "puts:I",
+        "getterSignature": "getPuts()I",
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      },
+      {
+        "name": "size",
+        "flags": ["PUBLIC", "OPEN", "DELEGATION"],
+        "getterFlags": ["PUBLIC", "OPEN"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/Int",
+        "setterParameter": null,
+        "fieldSignature": null,
+        "getterSignature": "getSize()I",
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      }
+    ],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "main",
+    "anonymousObjectOriginName": null,
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/delegation/DelegationKt$localDelegate$$inlined$observable$1;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": ".kotlin/properties/Delegates$observable$1",
+    "flags": ["LOCAL", "FINAL", "CLASS"],
+    "typeParameters": [],
+    "supertypes": ["kotlin/properties/ObservableProperty<T#0>"],
+    "constructors": [],
+    "functions": [
+      {
+        "name": "afterChange",
+        "flags": ["PROTECTED", "OPEN", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "property",
+            "flags": [],
+            "type": "kotlin/reflect/KProperty<*>",
+            "varargElementType": null
+          },
+          {
+            "name": "oldValue",
+            "flags": [],
+            "type": "T#0",
+            "varargElementType": null
+          },
+          {
+            "name": "newValue",
+            "flags": [],
+            "type": "T#0",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Unit",
+        "signature": "afterChange(Lkotlin/reflect/KProperty;Ljava/lang/Object;Ljava/lang/Object;)V",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "kotlin-stdlib",
+    "anonymousObjectOriginName": "kotlin/properties/Delegates$observable$1",
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/delegation/DelegationKt;": {
+    "header": {
+      "k": 2,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "FileFacade",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "functions": [
+      {
+        "name": "constant",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [
+          {
+            "id": 0,
+            "name": "T",
+            "variance": "INVARIANT",
+            "flags": [],
+            "upperBounds": []
+          }
+        ],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "v",
+            "flags": [],
+            "type": "T",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/properties/ReadOnlyProperty<kotlin/Any?, T>",
+        "signature": "constant(Ljava/lang/Object;)Lkotlin/properties/ReadOnlyProperty;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "localDelegate",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "kotlin/Int",
+        "signature": "localDelegate()I",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "useAll",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "kotlin/String",
+        "signature": "useAll()Ljava/lang/String;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "main",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "kotlin/Unit",
+        "signature": "main()V",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [
+      {
+        "name": "topLazy",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "isDelegated"],
+        "getterFlags": ["PUBLIC", "FINAL", "isNotDefault"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/collections/List<kotlin/Int>",
+        "setterParameter": null,
+        "fieldSignature": "topLazy$delegate:Lkotlin/Lazy;",
+        "getterSignature": "getTopLazy()Ljava/util/List;",
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      }
+    ],
+    "typeAliases": [],
+    "moduleName": "main",
+    "localDelegatedProperties": [
+      {
+        "name": "lazyLocal",
+        "flags": ["LOCAL", "FINAL", "DECLARATION", "isDelegated"],
+        "getterFlags": ["LOCAL", "FINAL"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/Int",
+        "setterParameter": null,
+        "fieldSignature": null,
+        "getterSignature": null,
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      },
+      {
+        "name": "observedLocal",
+        "flags": ["LOCAL", "FINAL", "DECLARATION", "isVar", "isDelegated"],
+        "getterFlags": ["LOCAL", "FINAL"],
+        "setterFlags": ["LOCAL", "FINAL"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/Int",
+        "setterParameter": null,
+        "fieldSignature": null,
+        "getterSignature": null,
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      }
+    ]
+  },
+  "Lfx/kotlin/delegation/Logged;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": "fx/kotlin/delegation/Logged",
+    "flags": ["PUBLIC", "FINAL", "CLASS"],
+    "typeParameters": [
+      {
+        "id": 0,
+        "name": "T",
+        "variance": "INVARIANT",
+        "flags": [],
+        "upperBounds": []
+      }
+    ],
+    "supertypes": ["kotlin/properties/ReadWriteProperty<kotlin/Any?, T>"],
+    "constructors": [
+      {
+        "flags": ["PUBLIC"],
+        "valueParameters": [
+          {
+            "name": "initial",
+            "flags": [],
+            "type": "T",
+            "varargElementType": null
+          }
+        ],
+        "signature": "<init>(Ljava/lang/Object;)V"
+      }
+    ],
+    "functions": [
+      {
+        "name": "getValue",
+        "flags": ["PUBLIC", "OPEN", "DECLARATION", "isOperator"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "thisRef",
+            "flags": [],
+            "type": "kotlin/Any?",
+            "varargElementType": null
+          },
+          {
+            "name": "property",
+            "flags": [],
+            "type": "kotlin/reflect/KProperty<*>",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "T",
+        "signature": "getValue(Ljava/lang/Object;Lkotlin/reflect/KProperty;)Ljava/lang/Object;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "setValue",
+        "flags": ["PUBLIC", "OPEN", "DECLARATION", "isOperator"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "thisRef",
+            "flags": [],
+            "type": "kotlin/Any?",
+            "varargElementType": null
+          },
+          {
+            "name": "property",
+            "flags": [],
+            "type": "kotlin/reflect/KProperty<*>",
+            "varargElementType": null
+          },
+          {
+            "name": "value",
+            "flags": [],
+            "type": "T",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Unit",
+        "signature": "setValue(Ljava/lang/Object;Lkotlin/reflect/KProperty;Ljava/lang/Object;)V",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [
+      {
+        "name": "value",
+        "flags": ["PRIVATE", "FINAL", "DECLARATION", "isVar"],
+        "getterFlags": ["PRIVATE", "FINAL"],
+        "setterFlags": ["PRIVATE", "FINAL"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "T",
+        "setterParameter": null,
+        "fieldSignature": "value:Ljava/lang/Object;",
+        "getterSignature": null,
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      },
+      {
+        "name": "log",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "getterFlags": ["PUBLIC", "FINAL"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "java/lang/StringBuilder /* = kotlin/text/StringBuilder^ */",
+        "setterParameter": null,
+        "fieldSignature": "log:Ljava/lang/StringBuilder;",
+        "getterSignature": "getLog()Ljava/lang/StringBuilder;",
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      }
+    ],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "main",
+    "anonymousObjectOriginName": null,
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/delegation/MapStore;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": "fx/kotlin/delegation/MapStore",
+    "flags": ["PUBLIC", "FINAL", "CLASS"],
+    "typeParameters": [],
+    "supertypes": ["fx/kotlin/delegation/Store"],
+    "constructors": [
+      {
+        "flags": ["PUBLIC"],
+        "valueParameters": [],
+        "signature": "<init>()V"
+      }
+    ],
+    "functions": [
+      {
+        "name": "put",
+        "flags": ["PUBLIC", "OPEN", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "key",
+            "flags": [],
+            "type": "kotlin/String",
+            "varargElementType": null
+          },
+          {
+            "name": "value",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Unit",
+        "signature": "put(Ljava/lang/String;I)V",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "get",
+        "flags": ["PUBLIC", "OPEN", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "key",
+            "flags": [],
+            "type": "kotlin/String",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Int?",
+        "signature": "get(Ljava/lang/String;)Ljava/lang/Integer;",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [
+      {
+        "name": "map",
+        "flags": ["PRIVATE", "FINAL", "DECLARATION"],
+        "getterFlags": ["PRIVATE", "FINAL"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "java/util/HashMap<kotlin/String, kotlin/Int> /* = kotlin/collections/HashMap^<kotlin/String, kotlin/Int> */",
+        "setterParameter": null,
+        "fieldSignature": "map:Ljava/util/HashMap;",
+        "getterSignature": null,
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      },
+      {
+        "name": "size",
+        "flags": ["PUBLIC", "OPEN", "DECLARATION"],
+        "getterFlags": ["PUBLIC", "OPEN", "isNotDefault"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/Int",
+        "setterParameter": null,
+        "fieldSignature": null,
+        "getterSignature": "getSize()I",
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      }
+    ],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "main",
+    "anonymousObjectOriginName": null,
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/delegation/Renamed;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": "fx/kotlin/delegation/Renamed",
+    "flags": ["PUBLIC", "FINAL", "CLASS"],
+    "typeParameters": [],
+    "supertypes": ["kotlin/Any"],
+    "constructors": [
+      {
+        "flags": ["PUBLIC"],
+        "valueParameters": [],
+        "signature": "<init>()V"
+      }
+    ],
+    "functions": [],
+    "properties": [
+      {
+        "name": "newName",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "isVar"],
+        "getterFlags": ["PUBLIC", "FINAL"],
+        "setterFlags": ["PUBLIC", "FINAL"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/String",
+        "setterParameter": null,
+        "fieldSignature": "newName:Ljava/lang/String;",
+        "getterSignature": "getNewName()Ljava/lang/String;",
+        "setterSignature": "setNewName(Ljava/lang/String;)V",
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      },
+      {
+        "name": "oldName",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "isVar", "isDelegated", "hasAnnotations"],
+        "getterFlags": ["PUBLIC", "FINAL", "isNotDefault"],
+        "setterFlags": ["PUBLIC", "FINAL", "isNotDefault"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/String",
+        "setterParameter": {
+          "name": "<set-?>",
+          "flags": [],
+          "type": "kotlin/String",
+          "varargElementType": null
+        },
+        "fieldSignature": null,
+        "getterSignature": "getOldName()Ljava/lang/String;",
+        "setterSignature": "setOldName(Ljava/lang/String;)V",
+        "syntheticMethodForAnnotations": "getOldName$annotations()V",
+        "syntheticMethodForDelegate": "getOldName$delegate(Lfx/kotlin/delegation/Renamed;)Ljava/lang/Object;"
+      }
+    ],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "main",
+    "anonymousObjectOriginName": null,
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/delegation/Store;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": "fx/kotlin/delegation/Store",
+    "flags": ["PUBLIC", "ABSTRACT", "INTERFACE", "hasMethodBodiesInInterface", "isCompiledInCompatibilityMode"],
+    "typeParameters": [],
+    "supertypes": ["kotlin/Any"],
+    "constructors": [],
+    "functions": [
+      {
+        "name": "put",
+        "flags": ["PUBLIC", "ABSTRACT", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "key",
+            "flags": [],
+            "type": "kotlin/String",
+            "varargElementType": null
+          },
+          {
+            "name": "value",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Unit",
+        "signature": "put(Ljava/lang/String;I)V",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "get",
+        "flags": ["PUBLIC", "ABSTRACT", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "key",
+            "flags": [],
+            "type": "kotlin/String",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Int?",
+        "signature": "get(Ljava/lang/String;)Ljava/lang/Integer;",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [
+      {
+        "name": "size",
+        "flags": ["PUBLIC", "ABSTRACT", "DECLARATION"],
+        "getterFlags": ["PUBLIC", "ABSTRACT"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/Int",
+        "setterParameter": null,
+        "fieldSignature": null,
+        "getterSignature": "getSize()I",
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      }
+    ],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "main",
+    "anonymousObjectOriginName": null,
+    "localDelegatedProperties": []
+  }
+}

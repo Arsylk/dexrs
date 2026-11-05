@@ -1,0 +1,47 @@
+method Lfx/java/trycatch/TryCatch;->tryInsideLoop([Ljava/lang/String;)I  regs=6 ins=1 outs=1 units=22
+B0 @0000:
+  v0 = param 0            ; [Ljava/lang/String;
+  v1 = const i32 0        @0000  ; int32
+  v2 = array-length v0    @0001  ; prim I
+  v3 = const i32 0        @0002  ; int32
+  goto B1
+B1 @0003  preds: B0(fallthrough) B6(jump):
+  v4 = phi [B0: v3, B6: v13]   @0003  ; int32
+  v8 = phi [B0: v1, B6: v14]   @0003  ; int32
+  if ge v4, v2 -> B7 else B2   @0003
+B2 @0005  preds: B1(iffalse):
+  v5 = aget.object v0, v4   @0005  ; ref
+  goto B3
+B3 @0007  preds: B2(fallthrough):
+  v6 = invoke.static Ljava/lang/Integer;->parseInt(Ljava/lang/String;)I {v5}   @0007  ; I
+  goto B4
+  catch Ljava/lang/NumberFormatException; -> B5
+B4 @000b  preds: B3(fallthrough):
+  v9 = binary add.int v8, v6   @000b  ; int32
+  v10 = const i32 1        @000d  ; int32
+  v11 = binary add.int v9, v10   @000d  ; int32
+  goto B6                 @000f
+B5 @0010  preds: B3(catch Ljava/lang/NumberFormatException;):
+  v7 = exception          @0010  ; Ljava/lang/NumberFormatException;
+  goto B6
+B6 @0012  preds: B4(jump) B5(fallthrough):
+  v14 = phi [B4: v11, B5: v8]   @0012  ; int32
+  v12 = const i32 1        @0012  ; int32
+  v13 = binary add.int v4, v12   @0012  ; int32
+  goto B1                 @0014
+B7 @0015  preds: B1(iftrue):
+  return v8               @0015
+try @0007..@000b: Ljava/lang/NumberFormatException; @0010
+line @0000 160
+line @0001 161
+line @0007 163
+line @000c 166
+line @000d 167
+line @0010 164
+line @0011 165
+line @0012 161
+line @0015 169
+local r3 @0007..@0012 "s" Ljava/lang/String;
+local r4 @0011..@0012 "e" Ljava/lang/NumberFormatException;
+local r0 @0001..@0016 "acc" I
+local r5 @0000..@0016 "xs" [Ljava/lang/String;

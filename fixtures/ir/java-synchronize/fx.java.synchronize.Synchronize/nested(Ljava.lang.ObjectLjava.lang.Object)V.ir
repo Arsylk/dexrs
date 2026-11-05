@@ -1,0 +1,90 @@
+method Lfx/java/synchronize/Synchronize;->nested(Ljava/lang/Object;Ljava/lang/Object;)V  regs=4 ins=3 outs=0 units=29
+B0 @0000:
+  v0 = param 0            ; this : Lfx/java/synchronize/Synchronize;
+  v1 = param 1            ; Ljava/lang/Object;
+  v2 = param 2            ; Ljava/lang/Object;
+  monitor-enter v1        @0000
+  goto B1
+B1 @0001  preds: B0(fallthrough):
+  v3 = iget.int v0, Lfx/java/synchronize/Synchronize;->count:I   @0001  ; I
+  v4 = const i32 1        @0003  ; int32
+  v5 = binary add.int v3, v4   @0003  ; int32
+  goto B2
+  catch <any> -> B14
+B2 @0005  preds: B1(fallthrough):
+  iput.int v0, Lfx/java/synchronize/Synchronize;->count:I, v5   @0005
+  goto B3
+  catch <any> -> B14
+B3 @0007  preds: B2(fallthrough):
+  monitor-enter v2        @0007
+  goto B4
+  catch <any> -> B14
+B4 @0008  preds: B3(fallthrough):
+  v6 = iget.int v0, Lfx/java/synchronize/Synchronize;->count:I   @0008  ; I
+  v7 = const i32 1        @000a  ; int32
+  v8 = binary add.int v6, v7   @000a  ; int32
+  goto B5
+  catch <any> -> B11
+B5 @000c  preds: B4(fallthrough):
+  iput.int v0, Lfx/java/synchronize/Synchronize;->count:I, v8   @000c
+  goto B6
+  catch <any> -> B11
+B6 @000e  preds: B5(fallthrough):
+  monitor-exit v2         @000e
+  goto B7
+  catch <any> -> B11
+B7 @000f  preds: B6(fallthrough):
+  v10 = iget.int v0, Lfx/java/synchronize/Synchronize;->count:I   @000f  ; I
+  v11 = const i32 1        @0011  ; int32
+  v12 = binary add.int v10, v11   @0011  ; int32
+  goto B8
+  catch <any> -> B14
+B8 @0013  preds: B7(fallthrough):
+  iput.int v0, Lfx/java/synchronize/Synchronize;->count:I, v12   @0013
+  goto B9
+  catch <any> -> B14
+B9 @0015  preds: B8(fallthrough):
+  monitor-exit v1         @0015
+  goto B10
+  catch <any> -> B14
+B10 @0016  preds: B9(fallthrough):
+  return                  @0016
+B11 @0017  preds: B4(catch <any>) B5(catch <any>) B6(catch <any>) B12(catch <any>):
+  v9 = exception          @0017  ; Ljava/lang/Throwable;
+  goto B12
+B12 @0018  preds: B11(fallthrough):
+  monitor-exit v2         @0018
+  goto B13
+  catch <any> -> B11
+B13 @0019  preds: B12(fallthrough):
+  throw v9                @0019
+  catch <any> -> B14
+B14 @001a  preds: B1(catch <any>) B2(catch <any>) B3(catch <any>) B7(catch <any>) B8(catch <any>) B9(catch <any>) B13(catch <any>) B15(catch <any>):
+  v13 = exception          @001a  ; Ljava/lang/Throwable;
+  goto B15
+B15 @001b  preds: B14(fallthrough):
+  monitor-exit v1         @001b
+  goto B16
+  catch <any> -> B14
+B16 @001c  preds: B15(fallthrough):
+  throw v13               @001c
+try @0001..@0008: <any> @001a
+try @0008..@000f: <any> @0017
+try @000f..@0016: <any> @001a
+try @0018..@0019: <any> @0017
+try @0019..@001c: <any> @001a
+line @0000 45
+line @0001 46
+line @0007 47
+line @0008 48
+line @000e 49
+line @000f 50
+line @0015 51
+line @0016 52
+line @0017 49
+line @001a 51
+local r2 @0000..@0019 "a" Ljava/lang/Object;
+local r3 @0000..@0019 "b" Ljava/lang/Object;
+local r1 @0000..@001d this Lfx/java/synchronize/Synchronize;
+local r2 @001a..@001d "a" Ljava/lang/Object;
+local r3 @001a..@001d "b" Ljava/lang/Object;

@@ -1,0 +1,15 @@
+method Lfx/java/conditions/Conditions;->isNull(Ljava/lang/Object;)Z  regs=2 ins=1 outs=0 units=6
+B0 @0000:
+  v0 = param 0            ; Ljava/lang/Object;
+  if nez v0 -> B2 else B1   @0000
+B1 @0002  preds: B0(iffalse):
+  v1 = const i32 1        @0002  ; int32
+  goto B3                 @0003
+B2 @0004  preds: B0(iftrue):
+  v2 = const i32 0        @0004  ; int32
+  goto B3
+B3 @0005  preds: B1(jump) B2(fallthrough):
+  v3 = phi [B1: v1, B2: v2]   @0005  ; int32
+  return v3               @0005
+line @0000 100
+local r1 @0000..@0006 "o" Ljava/lang/Object;

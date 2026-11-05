@@ -1,0 +1,7 @@
+class Lfx/smali/debug/Debug; super=Ljava/lang/Object; ifaces=-
+xref field Lfx/smali/debug/Debug;->count:I 2
+xref method Ljava/lang/Object;-><init>()V 1
+xref method Ljava/lang/String;->length()I 2
+xref method Ljava/util/List;->size()I 2
+xref string "s" 1
+xref type [I 1

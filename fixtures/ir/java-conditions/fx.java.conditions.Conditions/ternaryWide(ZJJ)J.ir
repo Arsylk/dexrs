@@ -1,0 +1,25 @@
+method Lfx/java/conditions/Conditions;->ternaryWide(ZJJ)J  regs=9 ins=5 outs=4 units=15
+B0 @0000:
+  v0 = param 0            ; Z
+  v1 = param 1            ; J
+  v2 = param 2            ; J
+  if eqz v0 -> B2 else B1   @0000
+B1 @0002  preds: B0(iffalse):
+  goto B3                 @0003
+B2 @0004  preds: B0(iftrue):
+  goto B3
+B3 @0005  preds: B1(jump) B2(fallthrough):
+  v3 = phi [B1: v1, B2: v2]   @0005  ; J
+  if eqz v0 -> B5 else B4   @0005
+B4 @0007  preds: B3(iffalse):
+  goto B6                 @0008
+B5 @0009  preds: B3(iftrue):
+  goto B6
+B6 @000a  preds: B4(jump) B5(fallthrough):
+  v4 = phi [B4: v2, B5: v1]   @000a  ; J
+  v5 = invoke.static Ljava/lang/Math;->max(JJ)J {v3, v4}   @000a  ; J
+  return v5               @000e
+line @0000 143
+local r4 @0000..@000f "f" Z
+local r5 @0000..@000f "a" J
+local r7 @0000..@000f "b" J

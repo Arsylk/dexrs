@@ -1,0 +1,20 @@
+method Lfx/smali/payloads/Payloads;->interleaved(I)I  regs=3 ins=1 outs=0 units=44
+B0 @0000:
+  v0 = param 0            ; I
+  v1 = const i32 2        @0000  ; int32
+  v2 = new-array v1, [I   @0001  ; [I
+  fill-array-data v2, ad0   @0003
+  goto B1                 @0006
+B1 @0010  preds: B0(jump):
+  switch v0 sw0 [1: B4, 2: B5] default B2   @0010
+B2 @0013  preds: B1(default):
+  goto B3                 @0013
+B3 @001c  preds: B2(jump):
+  v3 = const i32 0        @001c  ; int32
+  return v3               @001d
+B4 @001e  preds: B1(case 1):
+  switch v0 sw1 [1: B5] default B5   @001e
+B5 @0021  preds: B1(case 2) B4(case 1) B4(default):
+  v4 = const i32 1        @0021  ; int32
+  return v4               @0022
+data ad0 width=4 count=2: 0x0000000a 0x0000000b

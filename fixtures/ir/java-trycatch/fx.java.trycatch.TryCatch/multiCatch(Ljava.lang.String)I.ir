@@ -1,0 +1,39 @@
+method Lfx/java/trycatch/TryCatch;->multiCatch(Ljava/lang/String;)I  regs=3 ins=1 outs=1 units=22
+B0 @0000:
+  v0 = param 0            ; Ljava/lang/String;
+  v1 = invoke.virtual Ljava/lang/String;->trim()Ljava/lang/String; {v0}   @0000  ; Ljava/lang/String;
+  goto B1
+  catch Ljava/lang/NumberFormatException; -> B4
+  catch Ljava/lang/NullPointerException; -> B3
+B1 @0004  preds: B0(fallthrough):
+  v2 = invoke.static Ljava/lang/Integer;->parseInt(Ljava/lang/String;)I {v1}   @0004  ; I
+  goto B2
+  catch Ljava/lang/NumberFormatException; -> B4
+  catch Ljava/lang/NullPointerException; -> B3
+B2 @0008  preds: B1(fallthrough):
+  return v2               @0008
+B3 @0009  preds: B0(catch Ljava/lang/NullPointerException;) B1(catch Ljava/lang/NullPointerException;):
+  v3 = exception          @0009  ; Ljava/lang/NullPointerException;
+  goto B5                 @000a
+B4 @000b  preds: B0(catch Ljava/lang/NumberFormatException;) B1(catch Ljava/lang/NumberFormatException;):
+  v4 = exception          @000b  ; Ljava/lang/NumberFormatException;
+  goto B5
+B5 @000c  preds: B3(jump) B4(fallthrough):
+  v5 = phi [B3: v3, B4: v4]   @000c  ; ref
+  v6 = invoke.virtual Ljava/lang/RuntimeException;->getMessage()Ljava/lang/String; {v5}   @000c  ; Ljava/lang/String;
+  if nez v6 -> B7 else B6   @0010
+B6 @0012  preds: B5(iffalse):
+  v7 = const i32 -1       @0012  ; int32
+  goto B8                 @0013
+B7 @0014  preds: B5(iftrue):
+  v8 = const i32 -2       @0014  ; int32
+  goto B8
+B8 @0015  preds: B6(jump) B7(fallthrough):
+  v9 = phi [B6: v7, B7: v8]   @0015  ; int32
+  return v9               @0015
+try @0000..@0008: Ljava/lang/NumberFormatException; @000b, Ljava/lang/NullPointerException; @0009
+line @0000 97
+line @0009 98
+line @000c 99
+local r0 @000c..@0016 "e" Ljava/lang/RuntimeException;
+local r2 @0000..@0016 "s" Ljava/lang/String;

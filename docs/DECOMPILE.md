@@ -164,8 +164,8 @@ Budget: loading the embedded set and joining it to the hierarchy takes under
 ## 4. Changes to the earlier layers
 
 Phase 3 extends the Phase 2 contracts of the IR and lifter, the model and
-the smali printer. They are folded into `docs/IR.md`, `docs/MODEL.md` and
-`docs/ARCHITECTURE.md` §4.4 when Phase 2 is committed.
+the smali printer. Each change is folded into `docs/IR.md`, `docs/MODEL.md`
+or `docs/ARCHITECTURE.md` §4.4 by the unit that implements it.
 
 - **IR: ids and fuel.** `CallSiteId` and `MethodHandleId` move from
   `dexrs-ir` to `dexrs_model::ids`; `dexrs-ir` re-exports them, as it does

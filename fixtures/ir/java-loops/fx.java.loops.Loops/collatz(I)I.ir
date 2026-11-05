@@ -1,0 +1,39 @@
+method Lfx/java/loops/Loops;->collatz(I)I  regs=4 ins=1 outs=0 units=19
+B0 @0000:
+  v0 = param 0            ; I
+  v1 = const i32 0        @0000  ; int32
+  goto B1
+B1 @0001  preds: B0(fallthrough) B5(jump):
+  v3 = phi [B0: v0, B5: v14]   @0001  ; int32
+  v11 = phi [B0: v1, B5: v13]   @0001  ; int32
+  v2 = const i32 1        @0001  ; int32
+  if eq v3, v2 -> B6 else B2   @0002
+B2 @0004  preds: B1(iffalse):
+  v4 = const i32 1        @0004  ; int32
+  v5 = binary and.int v3, v4   @0004  ; int32
+  if nez v5 -> B4 else B3   @0006
+B3 @0008  preds: B2(iffalse):
+  v6 = const i32 2        @0008  ; int32
+  v7 = binary div.int v3, v6   @0008  ; int32
+  goto B5                 @000a
+B4 @000b  preds: B2(iftrue):
+  v8 = const i32 3        @000b  ; int32
+  v9 = binary mul.int v3, v8   @000b  ; int32
+  v10 = binary add.int v9, v2   @000d  ; int32
+  goto B5
+B5 @000f  preds: B3(jump) B4(fallthrough):
+  v14 = phi [B3: v7, B4: v10]   @000f  ; int32
+  v12 = const i32 1        @000f  ; int32
+  v13 = binary add.int v11, v12   @000f  ; int32
+  goto B1                 @0011
+B6 @0012  preds: B1(iftrue):
+  return v11              @0012
+line @0000 37
+line @0001 38
+line @0004 39
+line @0008 40
+line @000b 42
+line @000f 44
+line @0012 46
+local r0 @0001..@0013 "steps" I
+local r3 @0000..@0013 "n" I
