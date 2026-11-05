@@ -4,7 +4,7 @@ package fx.smali.control;
 
 public class Control {
     public static int jumpIntoTry(int i) {
-        int i2 = 0;
+        int i2;
         try {
             i2 = ((i == 0 ? 0 : 1 / i) + 5) / i;
         } catch (ArithmeticException e) {

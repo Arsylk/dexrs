@@ -45,6 +45,9 @@ pub(crate) struct Shared<'h, 'c, 'a, 'p> {
     depth: usize,
     /// The nesting of the item list being filled.
     nest: usize,
+    /// The blocks whose `throw` is a `finally` handler's rethrow, with the label of the
+    /// `finally` block it ends.
+    rethrow_label: HashMap<BlockId, Label>,
 }
 
 /// Lays out the whole method.
@@ -55,6 +58,7 @@ pub(crate) fn layout(cx: &mut Cx<'_, '_>, hier: &Hier) -> Result<Vec<Item>> {
         next_label: 0,
         depth: 0,
         nest: 0,
+        rethrow_label: HashMap::new(),
     };
     run_region(&mut sh, &hier.root, &Exits::new())
 }
@@ -112,6 +116,9 @@ struct Level<'s, 'h, 'c, 'a, 'p> {
     merge: Vec<bool>,
     placed: Vec<Vec<usize>>,
     frames: Vec<Frame>,
+    /// Per switch node: the case targets `(a, b)` where the case reaching `a` falls
+    /// through into the case whose target is `b`.
+    fall: HashMap<usize, Vec<(usize, usize)>>,
 }
 
 fn run_region(sh: &mut Shared<'_, '_, '_, '_>, r: &Region, exits: &Exits) -> Result<Vec<Item>> {
@@ -149,6 +156,7 @@ fn run_region_from(
         merge: Vec::new(),
         placed: Vec::new(),
         frames: Vec::new(),
+        fall: HashMap::new(),
     };
     lv.merge_conditions()?;
     lv.analyse()?;
@@ -248,15 +256,22 @@ impl Level<'_, '_, '_, '_, '_> {
         out
     }
 
+    /// Whether edges `a` and `b` carry the same copies, leaving out those that assign a
+    /// variable its own value.
     fn same_copies(&mut self, a: IrEdge, b: IrEdge) -> Result<bool> {
-        let ca = self.sh.cx.edge_copies(a)?;
-        let cb = self.sh.cx.edge_copies(b)?;
-        self.sh.cx.charge(ca.len() as u64)?;
-        Ok(ca.len() == cb.len()
-            && ca
-                .iter()
-                .zip(&cb)
-                .all(|(x, y)| x.dst == y.dst && x.src == y.src))
+        let cx = &*self.sh.cx;
+        let real = |e: IrEdge| -> Result<Vec<(dexrs_ir::ValueId, dexrs_ir::ValueId)>> {
+            Ok(cx
+                .edge_copies(e)?
+                .into_iter()
+                .filter(|c| !cx.vars.same(c.src, c.dst))
+                .map(|c| (c.dst, c.src))
+                .collect())
+        };
+        let ca = real(a)?;
+        let cb = real(b)?;
+        self.sh.cx.charge(ca.len() as u64 + cb.len() as u64 + 1)?;
+        Ok(ca == cb)
     }
 
     /// Merges `b: if (p) c else s; c: if (q) y else s` into `if (p && q) y else s` (with
@@ -395,6 +410,9 @@ impl Level<'_, '_, '_, '_, '_> {
             return Ok(false);
         };
         let tier2 = cx.tier != dexrs_ast::Tier::Expression;
+        if cx.vars.copy_at.contains_key(&b) {
+            return Ok(false);
+        }
         let mut pending: Waiting<()> = Waiting::default();
         let mut work = 0u64;
         for (i, inst) in cx.ir.insts_of(b) {
@@ -403,6 +421,7 @@ impl Level<'_, '_, '_, '_, '_> {
                 return Ok(false);
             }
             match inst.op {
+                Op::Const { dst, .. } if cx.vars.is_const_var(dst) => return Ok(false),
                 Op::Phi { .. } | Op::Const { .. } => continue,
                 Op::Exception { .. } => return Ok(false),
                 _ => {}
@@ -430,7 +449,11 @@ impl Level<'_, '_, '_, '_, '_> {
                 any_eff |= pending.take(k).is_some_and(|e| e.effectful);
             }
             let info = cx.val(dst);
-            if info.uses != 1 || info.must_var || !cx.used_only_in(dst, b) {
+            if info.uses != 1
+                || info.must_var
+                || cx.vars.of_value(dst).is_some()
+                || !cx.used_only_in(dst, b)
+            {
                 return Ok(false);
             }
             pending.push(dst, op_effectful(cx.ir, &inst.op) || any_eff, ());
@@ -467,6 +490,7 @@ impl Level<'_, '_, '_, '_, '_> {
         self.loops()?;
         self.merges()?;
         self.placement()?;
+        self.fallthrough()?;
         Ok(())
     }
 
@@ -1044,6 +1068,104 @@ impl Level<'_, '_, '_, '_, '_> {
         Ok(())
     }
 
+    /// Case fall-through (`docs/STRUCTURE.md` §2 step 4): a switch target `b` that the
+    /// switch enters by edges without copies (once coalescing has made them trivial) and
+    /// that every other path enters from code only one other case target `a` dominates
+    /// is laid out in its own case, right after `a`'s, which falls into it instead of
+    /// breaking out to it.
+    fn fallthrough(&mut self) -> Result<()> {
+        let preds = self.all_preds();
+        for x in 0..self.nodes.len() {
+            let is_switch = self
+                .block_of(x)
+                .and_then(|b| self.sh.cx.ir.block(b))
+                .is_some_and(|blk| matches!(blk.term, Terminator::Switch { .. }));
+            if !is_switch || self.placed.get(x).is_none_or(Vec::is_empty) {
+                continue;
+            }
+            let succs = self
+                .nodes
+                .get(x)
+                .map(|n| n.succs.clone())
+                .unwrap_or_default();
+            // Whether the switch enters each target only by edges without copies.
+            let mut targets: HashMap<usize, bool> = HashMap::new();
+            for &(t, e) in &succs {
+                self.sh.cx.charge(1)?;
+                let Tgt::Node(v) = t else { continue };
+                let cx = &*self.sh.cx;
+                let trivial = cx
+                    .edge_copies(e)?
+                    .iter()
+                    .all(|c| cx.vars.same(c.src, c.dst));
+                let slot = targets.entry(v).or_insert(true);
+                *slot &= trivial;
+            }
+            let placed: std::collections::HashSet<usize> = self
+                .placed
+                .get(x)
+                .map(|p| p.iter().copied().collect())
+                .unwrap_or_default();
+            let mut pairs: Vec<(usize, usize)> = Vec::new();
+            for &b in &self.placed.get(x).cloned().unwrap_or_default() {
+                self.sh.cx.charge(1)?;
+                if targets.get(&b) != Some(&true)
+                    || self.is_header.get(b) == Some(&true)
+                    || self.idom_of(b) != x
+                {
+                    continue;
+                }
+                // Every other way in lies under one other case target: the ancestor of
+                // one such predecessor that the switch immediately dominates.
+                let others: Vec<usize> = preds
+                    .get(b)
+                    .map_or(&[][..], Vec::as_slice)
+                    .iter()
+                    .copied()
+                    .filter(|&p| p != x)
+                    .collect();
+                self.sh.cx.charge(others.len() as u64 + 1)?;
+                let Some(&first) = others.first() else {
+                    continue;
+                };
+                if others.iter().any(|&p| self.is_back(p, b)) {
+                    continue;
+                }
+                let mut a = first;
+                let mut steps = 0;
+                while a != NONE && self.idom_of(a) != x && steps <= self.nodes.len() {
+                    a = self.idom_of(a);
+                    steps += 1;
+                }
+                self.sh.cx.charge(steps as u64)?;
+                if a == NONE
+                    || a == b
+                    || !targets.contains_key(&a)
+                    || self.is_header.get(a) == Some(&true)
+                    || !others.iter().all(|&p| self.dominates(a, p))
+                {
+                    continue;
+                }
+                pairs.push((a, b));
+            }
+            // A source must be laid out in its own case: no merge left after the switch.
+            let targets_of: std::collections::HashSet<usize> = pairs.iter().map(|p| p.1).collect();
+            pairs.retain(|&(a, _)| targets_of.contains(&a) || !placed.contains(&a));
+            // One target per source.
+            let mut seen_a = std::collections::HashSet::new();
+            pairs.retain(|&(a, _)| seen_a.insert(a));
+            if pairs.is_empty() {
+                continue;
+            }
+            let gone: std::collections::HashSet<usize> = pairs.iter().map(|p| p.1).collect();
+            if let Some(p) = self.placed.get_mut(x) {
+                p.retain(|y| !gone.contains(y));
+            }
+            self.fall.insert(x, pairs);
+        }
+        Ok(())
+    }
+
     // ---- layout ----
 
     /// The list being filled nests `k` levels deeper.
@@ -1222,7 +1344,14 @@ impl Level<'_, '_, '_, '_, '_> {
                 match &hier.node(h)?.kind {
                     NodeKind::Block(b) => return self.emit_block(x, *b, node.skip, out),
                     NodeKind::Try(t) => {
-                        let exits = self.exit_jumps(x)?;
+                        let mut exits = self.exit_jumps(x)?;
+                        // An exit into a copy of the finally body absorbed whole leaves the
+                        // way the copy does.
+                        for (from, to) in &t.redirect {
+                            if let Some(j) = exits.get(to).cloned() {
+                                exits.insert(*from, j);
+                            }
+                        }
                         self.enter(1)?;
                         let body = run_region(self.sh, &t.body, &exits)?;
                         let mut clauses = Vec::new();
@@ -1234,8 +1363,16 @@ impl Level<'_, '_, '_, '_, '_> {
                                 body: items,
                             });
                         }
+                        let finally = match &t.finally {
+                            Some(f) => Some(self.finally_block(f)?),
+                            None => None,
+                        };
                         self.leave(1);
-                        out.push(Item::Try { body, clauses });
+                        out.push(Item::Try {
+                            body,
+                            clauses,
+                            finally,
+                        });
                     }
                     NodeKind::Sync(s) => {
                         let exits = self.exit_jumps(x)?;
@@ -1258,6 +1395,32 @@ impl Level<'_, '_, '_, '_, '_> {
             }
         }
         Ok(None)
+    }
+
+    /// The `finally` block: the handler's code, in a labeled block its rethrows break
+    /// out of.
+    fn finally_block(&mut self, f: &crate::hier::FinallyNode) -> Result<Vec<Item>> {
+        let label = self.label();
+        let mut exits = Exits::new();
+        for &n in &f.region.nodes {
+            let succs = self.sh.hier.node(n)?.succs.clone();
+            for e in succs {
+                if f.rethrow_blocks.contains(&self.sh.cx.edge_target(e)?) {
+                    exits.insert(e, Item::Break(label));
+                }
+            }
+        }
+        for &b in &f.throw_ends {
+            self.sh.rethrow_label.insert(b, label);
+        }
+        self.enter(1)?;
+        let body = run_region(self.sh, &f.region, &exits);
+        self.leave(1);
+        for b in &f.throw_ends {
+            self.sh.rethrow_label.remove(b);
+        }
+        let _ = f.handler;
+        Ok(vec![Item::Labeled { label, body: body? }])
     }
 
     fn emit_block(
@@ -1289,7 +1452,11 @@ impl Level<'_, '_, '_, '_, '_> {
             }
             Terminator::Switch { .. } => self.emit_switch(x, b, out)?,
             Terminator::Return(_) => out.push(Item::Return(b)),
-            Terminator::Throw(_) => out.push(Item::Throw(b)),
+            Terminator::Throw(_) => match self.sh.rethrow_label.get(&b) {
+                // A finally handler's rethrow ends the finally block.
+                Some(&l) => out.push(Item::Break(l)),
+                None => out.push(Item::Throw(b)),
+            },
             Terminator::Unreachable => {
                 return Err(Error::Malformed {
                     what: "an unreachable terminator",
@@ -1476,11 +1643,98 @@ impl Level<'_, '_, '_, '_, '_> {
             }
         }
         let label = self.label();
+        // Fall-through: the group whose target falls into another's comes right before it.
+        let target_of = |g: &(Vec<i32>, bool, usize, Vec<usize>)| match succs.get(g.2) {
+            Some(&(Tgt::Node(v), _)) => Some(v),
+            _ => None,
+        };
+        let pairs = self.fall.get(&x).cloned().unwrap_or_default();
+        let mut next: Vec<Option<usize>> = vec![None; groups.len()];
+        let mut is_target = vec![false; groups.len()];
+        let mut falls_into: Vec<Option<usize>> = vec![None; groups.len()];
+        let mut group_of: HashMap<usize, usize> = HashMap::new();
+        for (gi, g) in groups.iter().enumerate() {
+            if let Some(v) = target_of(g) {
+                group_of.entry(v).or_insert(gi);
+            }
+        }
+        self.sh
+            .cx
+            .charge(groups.len() as u64 + pairs.len() as u64)?;
+        for &(a, b) in &pairs {
+            let ga = group_of.get(&a).copied();
+            let gb = group_of.get(&b).copied();
+            if let (Some(ga), Some(gb)) = (ga, gb) {
+                if ga != gb && next.get(ga) == Some(&None) && is_target.get(gb) == Some(&false) {
+                    if let Some(x) = next.get_mut(ga) {
+                        *x = Some(gb);
+                    }
+                    if let Some(x) = is_target.get_mut(gb) {
+                        *x = true;
+                    }
+                    if let Some(x) = falls_into.get_mut(ga) {
+                        *x = Some(b);
+                    }
+                }
+            }
+        }
+        let mut order: Vec<usize> = Vec::with_capacity(groups.len());
+        let mut done = vec![false; groups.len()];
+        for g in 0..groups.len() {
+            if is_target.get(g) == Some(&true) {
+                continue;
+            }
+            let mut cur = Some(g);
+            while let Some(c) = cur {
+                if done.get(c) != Some(&false) {
+                    break;
+                }
+                if let Some(d) = done.get_mut(c) {
+                    *d = true;
+                }
+                order.push(c);
+                cur = next.get(c).copied().flatten();
+            }
+        }
+        // A chain that loops back on itself: lay its groups out plainly.
+        for g in 0..groups.len() {
+            if done.get(g) == Some(&false) {
+                order.push(g);
+                if let Some(n) = next.get_mut(g) {
+                    *n = None;
+                }
+                if let Some(f) = falls_into.get_mut(g) {
+                    *f = None;
+                }
+            }
+        }
         let mut cases = Vec::new();
-        for (mut keys, is_default, first, others) in groups {
+        let mut groups: Vec<Option<CaseGroup>> = groups.into_iter().map(Some).collect();
+        for g in order {
+            let Some((mut keys, is_default, first, others)) =
+                groups.get_mut(g).and_then(Option::take)
+            else {
+                continue;
+            };
             keys.sort_unstable();
             self.enter(1)?;
-            let body = self.branch(x, first)?;
+            let body = match falls_into.get(g).copied().flatten() {
+                Some(b) => {
+                    // Jumps to the next case's target leave this case's block, which
+                    // falls into it.
+                    let l = self.label();
+                    self.frames.push(Frame::Block(b, l));
+                    self.enter(1)?;
+                    let body = self.branch(x, first);
+                    self.leave(1);
+                    self.frames.pop();
+                    vec![Item::Labeled {
+                        label: l,
+                        body: body?,
+                    }]
+                }
+                None => self.branch(x, first)?,
+            };
             self.leave(1);
             for o in others {
                 if let Some(&(_, e)) = succs.get(o) {
@@ -1592,6 +1846,10 @@ fn ends_abruptly(items: &[Item], jumps: bool) -> bool {
         _ => false,
     }
 }
+
+/// One case group of a switch: its keys, whether it holds the default, the successor
+/// that leads its body, and the other successors it stands for.
+type CaseGroup = (Vec<i32>, bool, usize, Vec<usize>);
 
 #[derive(Debug)]
 enum Inner {

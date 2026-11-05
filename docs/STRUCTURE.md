@@ -53,12 +53,31 @@ Phase 4, Kotlin). This is the contract for both. Read `docs/IR.md`,
      `MonitorExit`s and the handler are removed. When the method is
      `ACC_DECLARED_SYNCHRONIZED` and the block covers the whole body and locks
      `this` (or the class literal in a static method), the block is dropped
-     and the modifier printed. Monitor operations that match no such region
-     become raw `Stmt::Monitor` nodes, which force a fallback tier.
+     and the modifier printed. R8 changes the shape: the monitor handler of a
+     body may not cover itself (it covers only the throwing part), and the
+     handler of a body that cannot throw is removed. A monitor handler that
+     does not cover itself still makes a `Synchronized` region (the build
+     retries without it when its region fails), and so does a `MonitorEnter
+     m` / `MonitorExit m` pair in one block with nothing between them that
+     can throw. A handler-less region over several blocks is not recognised. Monitor
+     operations that match no such region become raw `Stmt::Monitor` nodes,
+     which force a fallback tier.
    - *finally.* A catch-all handler whose body is duplicated on every exit of
      the try (matched by provenance and the shape of the instruction
      sequence) and that ends by rethrowing its exception becomes `Try {
-     finally }`; the duplicates on the normal exits are removed.
+     finally }`; the duplicates on the normal exits are removed. The match
+     is a lockstep walk: operations equal once erased (members, types,
+     constants, kinds), operands mapped value for value, terminators and
+     catch lists paired, jump-only blocks passed over, lines equal when the
+     method has debug lines (release and R8 builds match without them).
+     Every normal exit of the try body and of its other clauses must start a
+     copy; a `return` inside them must follow a copy covered as the handler
+     is; the handler's code may not assign a variable that holds a value
+     still read where a copy ran; the finally body leaves only by its
+     rethrow (or by throwing). When any condition fails, the catch-all stays
+     a catch clause with its duplicates, which is correct, only longer.
+     `try { try { B } catch .. } finally { F }` prints as `try { B } catch ..
+     finally { F }` (JLS §14.20.2).
    - *try.* Every other try range becomes a try region with its handlers as
      catch clauses, in handler order; ranges nest or are disjoint after the
      lifter's splitting. A catch clause's parameter is the handler's
@@ -87,7 +106,10 @@ Phase 4, Kotlin). This is the contract for both. Read `docs/IR.md`,
    otherwise emitted once after the conditional, the remaining control
    expressed as early `return`, `continue` or `break`.
 4. **Switches.** `Switch` terminators become `switch` statements with case
-   grouping for shared targets and fallthrough detection. A case body that
+   grouping for shared targets and fallthrough detection: a case target
+   whose other predecessors all lie under one other case, and whose switch
+   edge carries no copy (§2 step 6), follows that case and is entered by
+   fall-through. A case body that
    cannot complete normally gets no trailing `break`, and no statement
    follows a statement that cannot complete normally (JLS §14.22). String
    and enum switches are recovered later by `dexrs-idioms`, which can read
@@ -96,15 +118,23 @@ Phase 4, Kotlin). This is the contract for both. Read `docs/IR.md`,
    expressions under the effect-order rule of §1.
    - *Constructors.* `NewInstance v` and the `invoke-direct <init>` whose
      receiver is `v` form one `New` expression placed at the invoke; later
-     uses of `v` read that expression's value. A `NewInstance` whose
-     `<init>` is missing or lies on more than one path is a structuring
-     failure (`docs/DECOMPILE.md` §11): no tier can print an uninitialised
-     object. In a constructor, the `invoke-direct
+     uses of `v` read that expression's value. d8 shares one `NewInstance`
+     between the arms of `c ? new A(x) : new A(y)`: when every use of `v`
+     before its `<init>` is that `<init>`, and the `<init>`s lie on disjoint
+     paths, each becomes its own `New` at its invoke (the allocation moves
+     to the invoke, as for a single `<init>`). Any other `NewInstance`
+     whose `<init>` is missing or lies on more than one path is a
+     structuring failure (`docs/DECOMPILE.md` §11): no tier can print an
+     uninitialised object. In a constructor, the `invoke-direct
      <init>` on `this` becomes `CtorCall { Super | This, args }`. The
      structurer emits the statements that precede it in the bytecode
      (synthetic `this$0`/`val$x` stores) as they are; the inner-classes pass
-     removes them, and finish checks that every tier 1 and 2 constructor body
-     starts with its `CtorCall`, which a pass may have marked implicit
+     removes them. A `CtorCall` inside a chain of leading labeled blocks is
+     hoisted out of them, and identical argument-free `<init>` calls on
+     `this` on several paths reached from the entry through code without
+     effect (R8's horizontal class merging) become one leading `CtorCall`
+     without provenance. Finish checks that every tier 1 and 2 constructor
+     body starts with its `CtorCall`, which a pass may have marked implicit
      (`docs/DECOMPILE.md` §10).
      The stub bodies of tiers 3 and 4 make their own call
      (`docs/DECOMPILE.md` §11).
@@ -118,8 +148,10 @@ Phase 4, Kotlin). This is the contract for both. Read `docs/IR.md`,
      image (`>0` is `a > b`, `<0` is `!(a >= b)`, …). `cmp-long` maps
      directly. A float or double comparison is negated by wrapping it in
      `!(..)`, never by switching to the complementary operator. A `Compare`
-     used as a value prints `Long.compare(a, b)` for long and, for float and
-     double, a conditional expression that applies the same NaN result.
+     used as a value prints a conditional expression with the same result,
+     NaN included: `a < b ? -1 : a == b ? 0 : 1` for `cmpg` and `cmp-long`,
+     `a > b ? 1 : a == b ? 0 : -1` for `cmpl` (`Long.compare` needs a
+     method id the program may not intern).
    - *Repairs* recorded by type inference (casts, `x != 0`, `(b ? 1 : 0)`,
      split variables) are applied here.
 6. **Variables (out of SSA).**
@@ -127,7 +159,15 @@ Phase 4, Kotlin). This is the contract for both. Read `docs/IR.md`,
      variable, together with the values one debug local binds, and only when
      those live ranges do not interfere either; values captured by a lambda,
      anonymous or local class are never coalesced, so they stay effectively
-     final. A value bound by several locals belongs to the local that
+     final. Unions are made in a fixed order (values one debug name owns,
+     then each phi with its arguments; a handler's phi with all of them or
+     none) and need equal source types, compatible names and at most one
+     parameter; interference is checked over SSA liveness with the
+     exception semantics of `docs/IR.md` §2 (Budimlić et al.). Never
+     coalesced besides captured values: `this`, exception values, erasure
+     casts, objects with several `<init>`s, and values that feed a
+     constructor's `super`/`this` arguments. A constant joins a variable only
+     through a debug local that owns it. A value bound by several locals belongs to the local that
      acquires it first (`docs/TYPES.md` §3.1a); each other such local is a
      copy of the value, assigned at its binding's `at`
      (`docs/DECOMPILE.md` §4).
@@ -151,7 +191,13 @@ Phase 4, Kotlin). This is the contract for both. Read `docs/IR.md`,
      common dominator: a definition inside a try never makes a variable
      definitely assigned in that try's catch or finally, so a variable read
      there is declared before the try, with an initialiser when it is not
-     definitely assigned on entry. Names follow `docs/DECOMPILE.md` §7.
+     definitely assigned on entry. A JLS chapter 16 pass over the formed
+     body decides it: a variable some read sees not definitely assigned gets
+     its type's default as initialiser, every other one is declared `T x;`.
+     Past a fixed work bound every variable declared on its own gets an
+     initialiser, which is always correct. In a constructor no declaration
+     precedes the `CtorCall` unless the variable occurs up to it. Names
+     follow `docs/DECOMPILE.md` §7.
 
 Every step is a pure function over the IR and the type table and produces or
 refines the same `Region` tree; the tree is printable at every step for

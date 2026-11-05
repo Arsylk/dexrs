@@ -7,18 +7,16 @@ public class Payloads {
         int[] arr = new int[2];
         arr[0] = 10;
         arr[1] = 11;
-        label1: switch (i) {
+        switch (i) {
             case 1:
                 switch (i) {
                     case 1:
                     default:
-                        break label1;
                 }
             case 2:
-                break;
+                return 1;
             default:
                 return 0;
         }
-        return 1;
     }
 }

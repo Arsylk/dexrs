@@ -4,7 +4,7 @@ package fx.smali.trycatch;
 
 public class TryCatch {
     public static int shared(int i, int i2) {
-        int i3 = 0;
+        int i3;
         try {
             i3 = i / i2 + 1 + i2 / i;
         } catch (ArithmeticException e) {

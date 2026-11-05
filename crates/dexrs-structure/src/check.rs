@@ -43,6 +43,10 @@ struct Flags {
     handler_blocks: Vec<bool>,
     fused: Vec<bool>,
     ctor_insts: Vec<bool>,
+    /// Per instruction: a constant printed as its variable's assignment.
+    const_locals: Vec<bool>,
+    /// Per value: defined by such a constant.
+    const_values: Vec<bool>,
 }
 
 impl Flags {
@@ -52,11 +56,24 @@ impl Flags {
             (ir.blocks.len() + 2 * ir.insts.len()) as u64
                 + (l.handler_blocks.len() + l.fused.len() + l.ctor_insts.len()) as u64,
         )?;
+        fuel.consume(l.const_locals.len() as u64)?;
         let mut f = Self {
             handler_blocks: vec![false; ir.blocks.len()],
             fused: vec![false; ir.insts.len()],
             ctor_insts: vec![false; ir.insts.len()],
+            const_locals: vec![false; ir.insts.len()],
+            const_values: vec![false; ir.values.len()],
         };
+        for i in &l.const_locals {
+            if let Some(x) = f.const_locals.get_mut(i.index()) {
+                *x = true;
+            }
+            if let Some(d) = ir.inst(*i).and_then(|x| x.op.dst()) {
+                if let Some(x) = f.const_values.get_mut(d.index()) {
+                    *x = true;
+                }
+            }
+        }
         for b in &l.handler_blocks {
             if let Some(x) = f.handler_blocks.get_mut(b.index()) {
                 *x = true;
@@ -85,6 +102,14 @@ impl Flags {
 
     fn ctor_inst(&self, i: InstId) -> bool {
         self.ctor_insts.get(i.index()).copied().unwrap_or(false)
+    }
+
+    fn const_local(&self, i: InstId) -> bool {
+        self.const_locals.get(i.index()).copied().unwrap_or(false)
+    }
+
+    fn const_value(&self, v: ValueId) -> bool {
+        self.const_values.get(v.index()).copied().unwrap_or(false)
     }
 }
 
@@ -118,7 +143,11 @@ pub(crate) fn check(ir: &MethodIr, s: &Structured, fuel: &mut Fuel) -> Result<()
                     continue;
                 }
                 Op::Const { dst, .. } => {
-                    let want = consts.get(&dst).copied().unwrap_or(0);
+                    let want = if flags.const_local(i) {
+                        n
+                    } else {
+                        consts.get(&dst).copied().unwrap_or(0)
+                    };
                     if heads != want {
                         return Err(fail(format!(
                             "constant {i} is printed {heads} times for {want} uses"
@@ -183,6 +212,9 @@ pub(crate) fn check(ir: &MethodIr, s: &Structured, fuel: &mut Fuel) -> Result<()
             }
         }
     }
+    if l.hoisted_ctor.is_some() {
+        ctor_calls += 1;
+    }
     if u64::from(l.ctor_calls) != ctor_calls {
         return Err(fail(format!(
             "{} constructor calls emitted for {ctor_calls}",
@@ -245,10 +277,12 @@ fn const_uses(
     fuel.consume(ir.blocks.iter().map(|b| b.succs.len() as u64).sum::<u64>())?;
     let occ = |b: dexrs_ir::BlockId| u64::from(l.occurrences.get(b.index()).copied().unwrap_or(0));
     let is_const = |v: ValueId| {
-        ir.value(v)
-            .and_then(|x| x.def.inst())
-            .and_then(|i| ir.inst(i))
-            .is_some_and(|i| matches!(i.op, Op::Const { .. }))
+        !flags.const_value(v)
+            && ir
+                .value(v)
+                .and_then(|x| x.def.inst())
+                .and_then(|i| ir.inst(i))
+                .is_some_and(|i| matches!(i.op, Op::Const { .. }))
     };
     let mut n: HashMap<ValueId, u64> = HashMap::new();
     for b in ir.block_ids() {

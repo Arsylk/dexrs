@@ -4,13 +4,12 @@ package fx.java.loops;
 
 public class Loops {
     public static int findPair(int[][] grid, int target) {
-        int i = 0;
         int hits = 0;
+        int i = 0;
         label0: {
-            int j = 0;
+            int j;
             label2: while (true) {
                 if (i >= grid.length) {
-                    hits = 0;
                     break label0;
                 }
                 j = 0;

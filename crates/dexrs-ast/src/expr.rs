@@ -329,8 +329,14 @@ pub enum ExprKind {
 impl ExprKind {
     /// The name of a raw node with no Java form, used in the fallback reason
     /// `no Java form: <node>`; `None` for every node Java can express.
+    ///
+    /// An `invoke-super` whose receiver is another object than `this` (Kotlin's
+    /// `DefaultImpls` bridges call it from a static method on a parameter) has
+    /// no Java form: `super.m()` always calls on `this`. One whose receiver is
+    /// `this` or `Outer.this` instead of `super` is a malformed tree, which
+    /// `verify` reports as such.
     #[must_use]
-    pub const fn raw_name(&self) -> Option<&'static str> {
+    pub fn raw_name(&self) -> Option<&'static str> {
         match self {
             Self::CallSite { .. }
             | Self::Call {
@@ -341,6 +347,17 @@ impl ExprKind {
                 kind: InvokeKind::Custom,
                 ..
             } => Some("invoke-custom"),
+            Self::Call {
+                kind: InvokeKind::Super,
+                recv: Some(r),
+                ..
+            } if !matches!(
+                r.kind,
+                Self::Super | Self::OuterSuper(_) | Self::This | Self::OuterThis(_)
+            ) =>
+            {
+                Some("invoke-super on another object")
+            }
             Self::MethodHandleConst(_) => Some("const-method-handle"),
             Self::MethodTypeConst(_) => Some("const-method-type"),
             _ => None,

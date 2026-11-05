@@ -64,6 +64,36 @@ pub(crate) struct Region {
 pub(crate) struct TryNode {
     pub body: Region,
     pub clauses: Vec<ClauseNode>,
+    /// The `finally` block, when the last catch-all handler is one.
+    pub finally: Option<FinallyNode>,
+    /// The exits of the body and clauses into a copy of the `finally` body absorbed whole,
+    /// each with the copy's exit edge, whose jump they take.
+    pub redirect: Vec<(IrEdge, IrEdge)>,
+    /// The nodes the statement absorbed without laying them out: copies of the `finally`
+    /// body and blocks that only rethrow.
+    pub absorbed: Vec<NodeId>,
+}
+
+/// The `finally` block of a `try`: the catch-all handler's code without its rethrow.
+pub(crate) struct FinallyNode {
+    pub handler: BlockId,
+    pub region: Region,
+    /// Blocks of the handler's code that end in the rethrow: their `throw` ends the
+    /// `finally` block instead.
+    pub throw_ends: BTreeSet<BlockId>,
+    /// Blocks that hold nothing but the rethrow: the edges into them end the block.
+    pub rethrow_blocks: BTreeSet<BlockId>,
+}
+
+/// A recognised `finally`, before it is installed.
+struct FinallyPlan {
+    side: crate::finally::HandlerSide,
+    copies: Vec<crate::finally::CopyMatch>,
+    /// The live nodes wholly inside copies.
+    absorbed: BTreeSet<NodeId>,
+    /// The nodes of the blocks that only rethrow.
+    rethrow_nodes: BTreeSet<NodeId>,
+    redirect: Vec<(IrEdge, IrEdge)>,
 }
 
 pub(crate) struct ClauseNode {
@@ -312,6 +342,8 @@ struct Builder<'c, 'a, 'p> {
     evidence: HashMap<BlockId, BTreeSet<KeyId>>,
     /// The monitor facts of each lock value, computed once for all locks.
     locks: Option<HashMap<ValueId, LockFacts>>,
+    /// Whether a key's parent may come from its handlers' evidence.
+    evidence_parents: bool,
 }
 
 /// What the method does with one lock value, from one pass over its blocks.
@@ -330,8 +362,76 @@ struct LockFacts {
     nearest: HashMap<BlockId, Option<usize>>,
 }
 
-/// Builds the region tree of the method.
+/// Builds the region tree of the method. A monitor handler that does not cover itself
+/// (R8 drops the range javac and d8 put around the handler's own `monitor-exit`) is
+/// recognised too; when its region does not match after all, the tree is built again
+/// with that handler taken as an ordinary catch-all.
 pub(crate) fn build(cx: &mut Cx<'_, '_>) -> Result<Hier> {
+    let saved = cx.ledger.clone();
+    let all_relaxed: BTreeSet<BlockId> = cx
+        .ir
+        .block_ids()
+        .filter(|&b| cx.exception_value(b).is_some() && relaxed_handler(cx, b))
+        .collect();
+    let mut plain: BTreeSet<BlockId> = BTreeSet::new();
+    let mut first: Option<Error> = None;
+    // The plain build of the stage before these rules comes last, so that no method
+    // these rules would fail is lost.
+    let mut tries: Vec<(bool, bool)> = Vec::new();
+    for _ in 0..8 {
+        match build_with(cx, &plain, false) {
+            Err(Error::Monitor { handler, .. })
+                if all_relaxed.contains(&handler) && plain.insert(handler) =>
+            {
+                cx.ledger = saved.clone();
+            }
+            Err(e) if !matches!(e, Error::Budget) => {
+                first.get_or_insert(e);
+                tries = vec![(false, true), (true, false), (true, true)];
+                break;
+            }
+            r => return r,
+        }
+    }
+    if tries.is_empty() {
+        tries = vec![(true, false), (true, true)];
+    }
+    for (all, evidence) in tries {
+        cx.ledger = saved.clone();
+        let set = if all { &all_relaxed } else { &plain };
+        match build_with(cx, set, evidence) {
+            Err(e) if !matches!(e, Error::Budget) => {
+                first.get_or_insert(e);
+            }
+            r => return r,
+        }
+    }
+    cx.ledger = saved;
+    Err(first.unwrap_or(Error::Budget))
+}
+
+/// Whether handler block `h` is a monitor handler only by the relaxed rule: its
+/// `monitor-exit` is not covered by `h` itself.
+fn relaxed_handler(cx: &Cx<'_, '_>, h: BlockId) -> bool {
+    let mut cur = h;
+    for _ in 0..6 {
+        let Some(blk) = cx.ir.block(cur) else {
+            return false;
+        };
+        if blk.catches.iter().any(|c| c.handler == h) {
+            return false;
+        }
+        match blk.term {
+            Terminator::Goto(next) => cur = next,
+            _ => return true,
+        }
+    }
+    true
+}
+
+/// One build: the handlers in `plain` are ordinary catch-alls; with `evidence`, a key's
+/// parent chain may be the one its handlers' code names rather than the rest of the key.
+fn build_with(cx: &mut Cx<'_, '_>, plain: &BTreeSet<BlockId>, evidence: bool) -> Result<Hier> {
     let n = cx.ir.blocks.len();
     let mut b = Builder {
         cx,
@@ -349,9 +449,10 @@ pub(crate) fn build(cx: &mut Cx<'_, '_>) -> Result<Hier> {
         by_escape: HashMap::new(),
         evidence: HashMap::new(),
         locks: None,
+        evidence_parents: evidence,
     };
     b.init()?;
-    b.find_monitors()?;
+    b.find_monitors(plain)?;
     let plans = b.plan_keys()?;
     let order = b.order(&plans)?;
     for k in order {
@@ -443,7 +544,7 @@ impl Builder<'_, '_, '_> {
 
     /// Finds the catch-all handlers of the form `Exception e; MonitorExit m; throw e`
     /// whose `MonitorExit` the handler itself covers.
-    fn find_monitors(&mut self) -> Result<()> {
+    fn find_monitors(&mut self, plain: &BTreeSet<BlockId>) -> Result<()> {
         // The values some MonitorEnter locks.
         let locked: BTreeSet<ValueId> = self
             .cx
@@ -458,6 +559,9 @@ impl Builder<'_, '_, '_> {
         self.cx.charge(self.cx.ir.insts.len() as u64)?;
         for h in self.handlers() {
             self.cx.charge(4)?;
+            if plain.contains(&h) {
+                continue;
+            }
             if let Some(m) = self.monitor_handler(h, &locked)? {
                 let idx = self.monitors.len();
                 for &blk in &m.blocks {
@@ -523,7 +627,10 @@ impl Builder<'_, '_, '_> {
                     else {
                         return Ok(None);
                     };
-                    if *dst != v || !covered_self {
+                    // javac and d8 cover the handler's own monitor-exit by the handler;
+                    // R8 drops that range.
+                    let _ = covered_self;
+                    if *dst != v {
                         return Ok(None);
                     }
                     // The lock must be locked somewhere.
@@ -725,8 +832,21 @@ impl Builder<'_, '_, '_> {
             }
             (q.unwrap_or(ROOT), q.is_some())
         } else {
+            // The chain the own handlers' code names, when the rest of the list is that
+            // chain without the entries the own clauses shadow (Kotlin nests
+            // `catch (e: CancellationException) { throw e }` in both tries): otherwise the
+            // literal rest of the list.
             let tail = list.get(own..).unwrap_or(&[]).to_vec();
-            (self.keys.intern(&tail), true)
+            let found = if self.evidence_parents {
+                self.parent_from_evidence(list, own, &tail, evidence)?
+            } else {
+                None
+            };
+            let parent = match found {
+                Some(q) => q,
+                None => self.keys.intern(&tail),
+            };
+            (parent, true)
         };
         if parent == k {
             return Err(Error::TryNesting {
@@ -740,6 +860,40 @@ impl Builder<'_, '_, '_> {
             escapes,
             monitor,
         })
+    }
+
+    /// The evidence key every own handler of `list` (its first `own` entries) with code
+    /// names, whose entries other than those the own clauses catch are exactly `tail`;
+    /// the smallest when several qualify.
+    fn parent_from_evidence(
+        &mut self,
+        list: &[Catch],
+        own: usize,
+        tail: &[Catch],
+        evidence: &HashMap<BlockId, BTreeSet<KeyId>>,
+    ) -> Result<Option<KeyId>> {
+        let own_types: BTreeSet<Option<TypeId>> = list.iter().take(own).map(|c| c.ty).collect();
+        let mut common: Option<BTreeSet<KeyId>> = None;
+        for c in list.iter().take(own) {
+            let Some(ev) = evidence.get(&c.handler).filter(|e| !e.is_empty()) else {
+                continue;
+            };
+            let mut ok = BTreeSet::new();
+            for &q in ev {
+                let ql = self.keys.list(q);
+                self.cx.charge(ql.len() as u64 + 1)?;
+                let mut rest = ql.iter().filter(|x| !own_types.contains(&x.ty));
+                let same = tail.iter().all(|t| rest.next() == Some(t)) && rest.next().is_none();
+                if same {
+                    ok.insert(q);
+                }
+            }
+            common = Some(match common {
+                None => ok,
+                Some(prev) => prev.intersection(&ok).copied().collect(),
+            });
+        }
+        Ok(common.and_then(|c| c.into_iter().next()))
     }
 
     /// The order in which keys are collapsed: a key before its parent, and before every
@@ -974,17 +1128,37 @@ impl Builder<'_, '_, '_> {
         }
         let mut out = Vec::new();
         let mut assigned: BTreeSet<NodeId> = BTreeSet::new();
+        // The members by dominator-tree preorder of their entries (with their position in
+        // `members`): those a member's entry dominates are the run inside its interval.
+        let mut by_pre: Vec<(u32, usize)> = Vec::with_capacity(members.len());
+        for (i, &m) in members.iter().enumerate() {
+            if let Some((pre, _)) = self.cx.dom.dfs_interval(self.entry_of(m)) {
+                by_pre.push((pre, i));
+            }
+        }
+        by_pre.sort_unstable();
+        self.cx.charge(members.len() as u64 + 1)?;
         for &m in members {
             if assigned.contains(&m) {
                 continue;
             }
             let m_block = self.entry_of(m);
-            let group: Vec<NodeId> = members
-                .iter()
-                .copied()
-                .filter(|&g| {
-                    !assigned.contains(&g) && self.cx.dom.dominates(m_block, self.entry_of(g))
-                })
+            let run = match self.cx.dom.dfs_interval(m_block) {
+                Some((pre, last)) => {
+                    let lo = by_pre.partition_point(|x| x.0 < pre);
+                    let hi = by_pre.partition_point(|x| x.0 <= last);
+                    by_pre.get(lo..hi).unwrap_or(&[])
+                }
+                None => &[],
+            };
+            self.cx.charge(run.len() as u64 + 1)?;
+            // In the order of `members`, as the closure expects them.
+            let mut at: Vec<usize> = run.iter().map(|x| x.1).collect();
+            at.sort_unstable();
+            let group: Vec<NodeId> = at
+                .into_iter()
+                .filter_map(|i| members.get(i).copied())
+                .filter(|g| !assigned.contains(g))
                 .collect();
             let r = match self.closure(&group, m)? {
                 Some(r) if self.body_ok(&r, k) && r.iter().all(|n| !assigned.contains(n)) => r,
@@ -1086,12 +1260,21 @@ impl Builder<'_, '_, '_> {
         {
             preds.insert(id);
         }
-        // Retarget the predecessor sets of the exit targets.
+        // Retarget the predecessor sets of the exit targets, from whichever side is
+        // smaller: a target many small regions leave for is not rescanned by each.
         for e in &succs {
             let t = self.cx.edge_target(*e)?;
             if let Some(tn) = self.live_at(t) {
+                let size = self.preds.get(tn).map_or(0, BTreeSet::len);
+                self.cx.charge(size.min(members.len()) as u64 + 1)?;
                 if let Some(set) = self.preds.get_mut(tn) {
-                    set.retain(|p| !members.contains(p));
+                    if members.len() < set.len() {
+                        for m in members {
+                            set.remove(m);
+                        }
+                    } else {
+                        set.retain(|p| !members.contains(p));
+                    }
                     set.insert(id);
                 }
             } else if t == node.entry {
@@ -1137,7 +1320,9 @@ impl Builder<'_, '_, '_> {
         let chain: Vec<Catch> = self.keys.list(plan.parent).to_vec();
         let groups = self.clause_groups(&own);
         let escape = plan.escapes.then_some(plan.parent);
-        for (e, body) in self.regions(k, &members)? {
+        let regions = self.regions(k, &members)?;
+        let single = regions.len() == 1;
+        for (e, body) in regions {
             let body_set: BTreeSet<NodeId> = body.iter().copied().collect();
             let mut set = body_set.clone();
             let mut clauses = Vec::new();
@@ -1169,8 +1354,51 @@ impl Builder<'_, '_, '_> {
                 });
             }
             let entry_block = self.entry_of(e);
+            // A last catch-all whose body every normal exit duplicates is a `finally`.
+            let fin = match clauses.last() {
+                Some(c)
+                    if single
+                        && c.types == [None]
+                        && self.monitor_of_handler(c.handler).is_none() =>
+                {
+                    self.plan_finally(&body, &clauses)?
+                }
+                _ => None,
+            };
+            let mut finally = None;
+            let mut redirect = Vec::new();
+            let mut extra: Vec<NodeId> = Vec::new();
+            let mut fin_extra: Vec<NodeId> = Vec::new();
+            if let (Some(f), Some(last)) = (fin, clauses.last()) {
+                let handler = last.handler;
+                let mut region = last.region.clone();
+                region.nodes.retain(|n| !f.rethrow_nodes.contains(n));
+                self.apply_finally(handler, &f)?;
+                extra = f.absorbed.iter().copied().collect();
+                fin_extra = f.rethrow_nodes.iter().copied().collect();
+                set.extend(extra.iter().copied());
+                set.extend(fin_extra.iter().copied());
+                redirect = f.redirect;
+                finally = Some(FinallyNode {
+                    handler,
+                    region,
+                    throw_ends: f.side.throw_ends,
+                    rethrow_blocks: f.side.rethrow_blocks,
+                });
+                clauses.pop();
+            }
+            // Edges into an absorbed copy are inside the statement; edges out of it leave.
             let regions: Vec<Vec<NodeId>> = std::iter::once(body.clone())
                 .chain(clauses.iter().map(|c| c.region.nodes.clone()))
+                .map(|mut r| {
+                    r.extend(extra.iter().copied());
+                    r
+                })
+                .chain(finally.iter().map(|f| {
+                    let mut r = f.region.nodes.clone();
+                    r.extend(fin_extra.iter().copied());
+                    r
+                }))
                 .collect();
             let refs: Vec<&[NodeId]> = regions.iter().map(Vec::as_slice).collect();
             let node = Node {
@@ -1180,12 +1408,327 @@ impl Builder<'_, '_, '_> {
                         nodes: body,
                     },
                     clauses,
+                    finally,
+                    redirect,
+                    absorbed: extra.iter().chain(&fin_extra).copied().collect(),
                 }),
                 entry: entry_block,
                 succs: Vec::new(),
                 escape,
             };
             self.install(node, e, &set, &refs)?;
+        }
+        Ok(())
+    }
+
+    /// The edges leaving `nodes` for blocks no node of them is entered at.
+    fn region_exits(&mut self, nodes: &[NodeId]) -> Result<Vec<IrEdge>> {
+        let entries: BTreeSet<BlockId> = nodes.iter().map(|&n| self.entry_of(n)).collect();
+        let mut out = Vec::new();
+        for &n in nodes {
+            let succs = self
+                .nodes
+                .get(n)
+                .map(|x| x.succs.clone())
+                .unwrap_or_default();
+            self.cx.charge(succs.len() as u64 + 1)?;
+            for e in succs {
+                if !entries.contains(&self.cx.edge_target(e)?) {
+                    out.push(e);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether the code of `b` from instruction `from` on is the code after a `try`
+    /// statement that may run inside its last clause: instructions without an effect and a
+    /// `return` or a `goto`.
+    fn pure_continuation(&self, b: BlockId, from: usize) -> bool {
+        let ir = self.cx.ir;
+        ir.block(b).is_some_and(|blk| {
+            matches!(blk.term, Terminator::Return(_) | Terminator::Goto(_))
+                && blk.insts.iter().skip(from).all(|&i| {
+                    ir.inst(i)
+                        .is_some_and(|x| !crate::cx::op_effectful(ir, &x.op))
+                })
+        })
+    }
+
+    /// Recognises the `finally` of a `try` whose last clause is a catch-all: every normal
+    /// exit of the body and of the other clauses runs a copy of the handler's code
+    /// (`crate::finally`), the other clauses throw nothing the handler does not cover, and
+    /// the copies can be taken out of the region graph whole.
+    fn plan_finally(
+        &mut self,
+        body: &[NodeId],
+        clauses: &[ClauseNode],
+    ) -> Result<Option<FinallyPlan>> {
+        let Some((last, siblings)) = clauses.split_last() else {
+            return Ok(None);
+        };
+        let handler = last.handler;
+        let Some(ex_value) = self.cx.exception_value(handler) else {
+            return Ok(None);
+        };
+        let mut copies: Vec<crate::finally::CopyMatch> = Vec::new();
+        let mut side: Option<crate::finally::HandlerSide> = None;
+        let mut by_start: HashMap<BlockId, usize> = HashMap::new();
+        let mut redirect = Vec::new();
+        // A `return` leaves the try statement: every one inside the body must follow a
+        // copy of F, or the printed finally block would run where the bytecode does not.
+        let Some(found) = self.return_copies(body, handler, ex_value)? else {
+            return Ok(None);
+        };
+        for (m, s) in found {
+            side.get_or_insert(s);
+            copies.push(m);
+        }
+        let mut exits: Vec<IrEdge> = self.region_exits(body)?;
+        for c in siblings {
+            let start = crate::finally::code_start(self.cx.ir, c.handler);
+            let only_handler = c.region.nodes.len() == 1
+                && self.entry_of(c.region.entry) == c.handler
+                && matches!(
+                    self.nodes.get(c.region.entry).map(|n| &n.kind),
+                    Some(NodeKind::Block(_))
+                );
+            if only_handler {
+                if let Some((m, s)) =
+                    crate::finally::match_copy(self.cx, handler, ex_value, (c.handler, start))?
+                {
+                    // The copy ends inside the handler block, and what follows it there is
+                    // only a return or a jump.
+                    let after = m.end_in == Some(c.handler)
+                        && m.exits.is_empty()
+                        && m.blocks.is_empty()
+                        && self.pure_continuation(c.handler, start + m.insts.len());
+                    if !after {
+                        return Ok(None);
+                    }
+                    side.get_or_insert(s);
+                    copies.push(m);
+                    continue;
+                }
+            }
+            // A clause with code the handler does not cover would run the finally block
+            // in Java and not in the bytecode.
+            if c.region
+                .nodes
+                .iter()
+                .any(|&n| self.nodes.get(n).is_some_and(|x| x.escape.is_some()))
+            {
+                return Ok(None);
+            }
+            // So would a clause that returns without a copy of F.
+            let Some(found) = self.return_copies(&c.region.nodes, handler, ex_value)? else {
+                return Ok(None);
+            };
+            for (m, s) in found {
+                side.get_or_insert(s);
+                copies.push(m);
+            }
+            exits.extend(self.region_exits(&c.region.nodes)?);
+        }
+        // A copy is entered by exits of this statement only: code that reaches it from
+        // elsewhere runs the same instructions without the try.
+        let mut into: HashMap<BlockId, usize> = HashMap::new();
+        for &ex in &exits {
+            *into.entry(self.cx.edge_target(ex)?).or_default() += 1;
+        }
+        for (&t, &n) in &into {
+            if self.cx.block(t)?.preds.len() != n {
+                return Ok(None);
+            }
+        }
+        for ex in exits {
+            let target = self.cx.edge_target(ex)?;
+            let slot = if let Some(&known) = by_start.get(&target) {
+                known
+            } else {
+                let start = crate::finally::code_start(self.cx.ir, target);
+                let Some((found, found_side)) =
+                    crate::finally::match_copy(self.cx, handler, ex_value, (target, start))?
+                else {
+                    return Ok(None);
+                };
+                side.get_or_insert(found_side);
+                copies.push(found);
+                by_start.insert(target, copies.len() - 1);
+                copies.len() - 1
+            };
+            let Some(m) = copies.get(slot) else {
+                return Ok(None);
+            };
+            if m.blocks.contains(&target) {
+                // The copy's start is absorbed: the exit takes the copy's way out.
+                let out = match (m.exits.first(), m.end_in) {
+                    (Some(&x), _) => Some(x),
+                    (None, Some(x)) => self.edge_into(&m.blocks, x)?,
+                    _ => None,
+                };
+                let Some(out) = out else { return Ok(None) };
+                redirect.push((ex, out));
+            }
+        }
+        let Some(side) = side else { return Ok(None) };
+        // The copies' exits carry no copies of their own: they would run before the
+        // finally block.
+        for m in &copies {
+            for &x in &m.exits {
+                let cs = self.cx.edge_copies(x)?;
+                if cs.iter().any(|c| !self.cx.vars.same(c.src, c.dst)) {
+                    return Ok(None);
+                }
+            }
+        }
+        // The handler's region is the finally block and its rethrows, nothing else.
+        let mut covered: BTreeSet<BlockId> = BTreeSet::new();
+        let mut rethrow_nodes = BTreeSet::new();
+        for &n in &last.region.nodes {
+            let mut bs = Vec::new();
+            self.blocks_of(n, &mut bs);
+            self.cx.charge(bs.len() as u64 + 1)?;
+            for b in bs {
+                if side.rethrow_blocks.contains(&b) {
+                    if !matches!(self.nodes.get(n).map(|x| &x.kind), Some(NodeKind::Block(_))) {
+                        return Ok(None);
+                    }
+                    rethrow_nodes.insert(n);
+                } else if !side.blocks.contains(&b) {
+                    return Ok(None);
+                }
+                covered.insert(b);
+            }
+        }
+        if side
+            .blocks
+            .iter()
+            .chain(&side.rethrow_blocks)
+            .any(|b| !covered.contains(b))
+        {
+            return Ok(None);
+        }
+        // The live nodes of each copy's whole blocks, which must hold nothing else.
+        let mut absorbed = BTreeSet::new();
+        for m in &copies {
+            let mut seen: BTreeSet<BlockId> = BTreeSet::new();
+            for &b in &m.blocks {
+                let Some(n) = self.live_at(b) else { continue };
+                let mut bs = Vec::new();
+                self.blocks_of(n, &mut bs);
+                self.cx.charge(bs.len() as u64 + 1)?;
+                if bs.iter().any(|x| !m.blocks.contains(x)) {
+                    return Ok(None);
+                }
+                seen.extend(bs);
+                absorbed.insert(n);
+            }
+            if seen != m.blocks {
+                return Ok(None);
+            }
+        }
+        let inside: BTreeSet<NodeId> = body
+            .iter()
+            .chain(clauses.iter().flat_map(|c| c.region.nodes.iter()))
+            .copied()
+            .collect();
+        if absorbed.iter().any(|n| inside.contains(n)) {
+            return Ok(None);
+        }
+        Ok(Some(FinallyPlan {
+            side,
+            copies,
+            absorbed,
+            rethrow_nodes,
+            redirect,
+        }))
+    }
+
+    /// The copies of `F` (the body of catch-all `handler`, exception value `ex`) that the
+    /// `return` blocks of `nodes` (nested regions included) start with, each followed
+    /// only by the `return`; `None` when a `return` block does not start with one. javac
+    /// puts the copy and the `return` outside the range, so a body's `return` is usually
+    /// outside its region; R8 leaves them in a nested catch clause of the body, d8 in a
+    /// clause's handler block. The copy's coverage must be `F`'s (`crate::finally`), so a
+    /// copy the catch-all covers is none.
+    fn return_copies(
+        &mut self,
+        nodes: &[NodeId],
+        handler: BlockId,
+        ex: ValueId,
+    ) -> Result<Option<Vec<(crate::finally::CopyMatch, crate::finally::HandlerSide)>>> {
+        let ir = self.cx.ir;
+        let mut out = Vec::new();
+        let mut bs = Vec::new();
+        for &n in nodes {
+            bs.clear();
+            self.blocks_of(n, &mut bs);
+            self.cx.charge(bs.len() as u64 + 1)?;
+            for &b in &bs {
+                if !ir
+                    .block(b)
+                    .is_some_and(|x| matches!(x.term, Terminator::Return(_)))
+                {
+                    continue;
+                }
+                let start = crate::finally::code_start(ir, b);
+                let Some((m, side)) = crate::finally::match_copy(self.cx, handler, ex, (b, start))?
+                else {
+                    return Ok(None);
+                };
+                let ends_here = m.end_in == Some(b)
+                    && m.exits.is_empty()
+                    && m.blocks.is_empty()
+                    && self.pure_continuation(b, start + m.insts.len());
+                if !ends_here {
+                    return Ok(None);
+                }
+                out.push((m, side));
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// An edge from a block of `blocks` into block `x`.
+    fn edge_into(&mut self, blocks: &BTreeSet<BlockId>, x: BlockId) -> Result<Option<IrEdge>> {
+        for &b in blocks {
+            for e in self.cx.normal_edges(b)? {
+                self.cx.charge(1)?;
+                if self.cx.edge_target(e)? == x {
+                    return Ok(Some(e));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Records a recognised `finally` in the ledger: the handler's exception value and the
+    /// copies are removed, the copies' whole blocks and the rethrow blocks absorbed.
+    fn apply_finally(&mut self, h: BlockId, f: &FinallyPlan) -> Result<()> {
+        let ir = self.cx.ir;
+        for (i, inst) in ir.insts_of(h) {
+            if inst.op.is_exception() {
+                self.cx.remove(i, Removal::FinallyHandler);
+            }
+        }
+        for m in &f.copies {
+            self.cx
+                .charge(m.insts.len() as u64 + m.blocks.len() as u64)?;
+            for &i in &m.insts {
+                self.cx.remove(i, Removal::FinallyCopy);
+            }
+            for &b in &m.blocks {
+                for &i in &self.cx.block(b)?.insts {
+                    if !self.cx.ir.inst(i).is_some_and(|x| x.op.is_phi()) {
+                        self.cx.remove(i, Removal::FinallyCopy);
+                    }
+                }
+                self.cx.ledger.handler_blocks.push(b);
+            }
+        }
+        for &b in &f.side.rethrow_blocks {
+            self.cx.ledger.handler_blocks.push(b);
         }
         Ok(())
     }
@@ -1529,6 +2072,10 @@ impl Builder<'_, '_, '_> {
                     for c in &t.clauses {
                         stack.extend(c.region.nodes.iter().copied());
                     }
+                    if let Some(f) = &t.finally {
+                        stack.extend(f.region.nodes.iter().copied());
+                    }
+                    stack.extend(t.absorbed.iter().copied());
                 }
                 NodeKind::Sync(s) => stack.extend(s.body.nodes.iter().copied()),
             }

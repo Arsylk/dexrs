@@ -6,34 +6,18 @@ import java.io.IOException;
 
 public class TryCatch {
     public static int nestedFinally(TryCatch$Res r) {
-        int i = 0;
+        int i;
         try {
             i = r.value();
-        } catch (Throwable e) {
-            try {
-                try {
-                    r.close();
-                } catch (IOException e2) {
-                    counter = counter + -1;
-                }
-            } catch (Throwable e3) {
-                counter = counter + 1;
-                throw e3;
-            }
-            counter = counter + 1;
-            throw e;
-        }
-        try {
+        } finally {
             try {
                 r.close();
             } catch (IOException e) {
                 counter = counter + -1;
+            } finally {
+                counter = counter + 1;
             }
-        } catch (Throwable e) {
-            counter = counter + 1;
-            throw e;
         }
-        counter = counter + 1;
         return i;
     }
 }

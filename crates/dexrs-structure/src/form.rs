@@ -76,6 +76,13 @@ pub(crate) struct Former<'c, 'a, 'p> {
     /// definitions of that list waiting before it, which must not move into the `new`
     /// (Java allocates before it evaluates the arguments).
     allocs: HashMap<ValueId, (u64, u64)>,
+    /// The variable of each group of values that share one (`coalesce`).
+    group_var: HashMap<u32, LocalId>,
+    /// The variable of each local copy that has a group of its own.
+    copy_var: HashMap<usize, LocalId>,
+    /// The values read through their variables while the arms of an `if` are formed,
+    /// innermost `if` last.
+    read_log: Vec<Vec<ValueId>>,
 }
 
 impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
@@ -90,6 +97,9 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
             active: Vec::new(),
             lists: 0,
             allocs: HashMap::new(),
+            group_var: HashMap::new(),
+            copy_var: HashMap::new(),
+            read_log: Vec::new(),
         };
         let params = f.cx.ir.params.clone();
         for v in params {
@@ -98,10 +108,17 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
             }
             let ty = f.jtype(v);
             let mut decl = LocalDecl::param(ty);
-            decl.values.push(v);
             decl.name_hint = f.name_hint(v);
+            let group = f.cx.vars.of_value(v);
+            match group.and_then(|g| f.cx.vars.group(g)) {
+                Some(g) => decl.values.extend(g.values.iter().copied()),
+                None => decl.values.push(v),
+            }
             let id = f.add_local(decl)?;
             f.var_of.insert(v, id);
+            if let Some(g) = group {
+                f.group_var.insert(g, id);
+            }
             f.params += 1;
         }
         Ok(f)
@@ -126,9 +143,14 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
         self.cx.conv.jtype(self.cx.ty(v))
     }
 
-    /// The variable of value `v`, created on first use.
+    /// The variable of value `v`, created on first use: its group's when it shares one.
     pub fn var(&mut self, v: ValueId) -> Result<LocalId> {
         if let Some(&l) = self.var_of.get(&v) {
+            return Ok(l);
+        }
+        if let Some(g) = self.cx.vars.of_value(v) {
+            let l = self.group_local(g)?;
+            self.var_of.insert(v, l);
             return Ok(l);
         }
         let mut decl = LocalDecl::var(self.jtype(v));
@@ -136,6 +158,61 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
         decl.name_hint = self.name_hint(v);
         let l = self.add_local(decl)?;
         self.var_of.insert(v, l);
+        Ok(l)
+    }
+
+    /// The variable of group `g`, created on first use.
+    fn group_local(&mut self, g: u32) -> Result<LocalId> {
+        if let Some(&l) = self.group_var.get(&g) {
+            return Ok(l);
+        }
+        let group = self.cx.vars.group(g).cloned().ok_or(Error::Malformed {
+            what: "a variable group outside the method",
+            block: None,
+        })?;
+        let mut decl = LocalDecl::var(group.ty);
+        decl.values = group.values;
+        decl.name_hint = group.name;
+        let l = self.add_local(decl)?;
+        self.group_var.insert(g, l);
+        Ok(l)
+    }
+
+    /// Whether storing to the variable of `v` may overwrite what a waiting definition
+    /// reads: the variable holds other values too.
+    fn shared(&self, v: ValueId) -> bool {
+        self.cx.vars.of_value(v).is_some()
+    }
+
+    /// The variable of local copy `k` (`docs/TYPES.md` §3.1a).
+    fn copy_local(&mut self, k: usize) -> Result<LocalId> {
+        if let Some(g) = self.cx.vars.of_copy(k) {
+            return self.group_local(g);
+        }
+        if let Some(&l) = self.copy_var.get(&k) {
+            return Ok(l);
+        }
+        let c = self
+            .cx
+            .table
+            .copies()
+            .get(k)
+            .cloned()
+            .ok_or(Error::Malformed {
+                what: "a local copy outside the method",
+                block: None,
+            })?;
+        let ty = match &c.ty {
+            Some(t) => self.cx.conv.jtype(t),
+            None => self.jtype(c.value),
+        };
+        let mut decl = LocalDecl::var(ty);
+        decl.name_hint = match self.cx.ir.local(c.local).map(|r| r.name) {
+            Some(dexrs_ir::VarName::Named(s)) => Some(s),
+            _ => None,
+        };
+        let l = self.add_local(decl)?;
+        self.copy_var.insert(k, l);
         Ok(l)
     }
 
@@ -148,7 +225,26 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
 
     /// Forms the whole method.
     pub fn method(&mut self, items: &[Item]) -> Result<Vec<Stmt>> {
-        self.list(items)
+        let mut out = Vec::new();
+        if let Some(i) = self.cx.ledger.hoisted_ctor {
+            // The `super()` the merged classes' constructors each call, once, first.
+            let op = self.cx.inst(i)?.op;
+            let this = matches!(self.cx.special(i), Special::CtorCall { this: true });
+            self.cx.ledger.ctor_calls += 1;
+            out.push(Stmt::CtorCall {
+                kind: if this {
+                    CtorKind::This
+                } else {
+                    CtorKind::Super
+                },
+                outer: None,
+                ctor: op_method(&op),
+                args: Vec::new(),
+                implicit: false,
+            });
+        }
+        out.extend(self.list(items)?);
+        Ok(out)
     }
 
     fn new_list(&mut self) -> List {
@@ -278,7 +374,7 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
     /// Whether `v` may wait for its use instead of becoming a variable.
     fn inlinable(&self, v: ValueId, def: InstId) -> bool {
         let info = self.cx.val(v);
-        if info.uses != 1 || info.must_var {
+        if info.uses != 1 || info.must_var || self.shared(v) {
             return false;
         }
         if self.cx.tier == dexrs_ast::Tier::Expression {
@@ -310,6 +406,10 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
             self.flush_effectful(l)?;
         }
         let e = self.pexpr(l, e)?;
+        if self.shared(v) {
+            // The variable holds other values: whatever waits may read it.
+            self.flush_all(l)?;
+        }
         self.store(l, v, e)
     }
 
@@ -323,7 +423,53 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
         user_effectful: bool,
         mode: Mode,
     ) -> Result<(Vec<Operand>, bool, usize)> {
-        self.user_after(l, ops, user_effectful, mode, None)
+        self.user_after(l, ops, user_effectful, mode, None, None)
+    }
+
+    /// The position of value `v` among the operands of the instruction or terminator
+    /// `u`, in Java's evaluation order.
+    fn operand_position(&self, u: UseRef, v: ValueId) -> Option<usize> {
+        match u {
+            UseRef::Inst(i) => {
+                let inst = self.cx.ir.inst(i)?;
+                self.cx.ir.uses_of(inst).position(|x| x == v)
+            }
+            UseRef::Term(b) => self
+                .cx
+                .ir
+                .block(b)?
+                .term
+                .uses()
+                .into_iter()
+                .flatten()
+                .position(|x| x == v),
+            UseRef::Phi(_) | UseRef::Copy(_) => None,
+        }
+    }
+
+    /// The effectful definitions waiting below slot `bound` that need not become
+    /// statements before the definition of `keep`, which waits too: their one use is the
+    /// same as `keep`'s and reads them before it (`super(new A(), new B(new C()))`:
+    /// `new A()` waits while `new B(..)` takes `new C()`).
+    fn exempt_slots(&self, l: &List, bound: usize, keep: ValueId) -> BTreeSet<usize> {
+        let mut out = BTreeSet::new();
+        let Some(user) = self.cx.val(keep).user else {
+            return out;
+        };
+        let Some(at) = self.operand_position(user, keep) else {
+            return out;
+        };
+        for k in l.pending.effectful_below(bound) {
+            let Some(p) = l.pending.get(k) else { continue };
+            let info = self.cx.val(p.value);
+            if info.uses == 1
+                && info.user == Some(user)
+                && self.operand_position(user, p.value).is_some_and(|x| x < at)
+            {
+                out.insert(k);
+            }
+        }
+        out
     }
 
     /// [`Self::user`] for a user that must not take an effectful definition waiting in
@@ -336,6 +482,7 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
         user_effectful: bool,
         mode: Mode,
         after: Option<u64>,
+        keep: Option<ValueId>,
     ) -> Result<(Vec<Operand>, bool, usize)> {
         let vals: Vec<ValueId> = ops.iter().map(|o| o.0).collect();
         self.cx.charge(vals.len() as u64)?;
@@ -381,7 +528,25 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
                 taken.insert(p.value, p.data);
             }
         }
-        self.flush_slots(l, &flush, plan.flush_below)?;
+        let below = match (plan.flush_below, keep) {
+            (Some(bound), Some(k)) => {
+                let exempt = self.exempt_slots(l, bound, k);
+                self.cx.charge(exempt.len() as u64 + 1)?;
+                if exempt.is_empty() {
+                    Some(bound)
+                } else {
+                    flush.extend(
+                        l.pending
+                            .effectful_below(bound)
+                            .into_iter()
+                            .filter(|k| !exempt.contains(k)),
+                    );
+                    None
+                }
+            }
+            (b, _) => b,
+        };
+        self.flush_slots(l, &flush, below)?;
         let mut depth = 0;
         let mut out = Vec::with_capacity(ops.len());
         for &(v, site) in ops {
@@ -430,6 +595,10 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
         })?;
         if let Def::Inst(i) = value.def {
             let inst = self.cx.inst(i)?;
+            if self.cx.vars.is_const_var(v) {
+                let l = self.var(v)?;
+                return Ok(Expr::local(l, self.local_ty(l)));
+            }
             if let Op::Const { value: cv, .. } = inst.op {
                 let ty = self
                     .cx
@@ -455,6 +624,9 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
         if self.escaping.contains(&v) && !self.active.contains(&v) {
             let l = self.escape_var(v)?;
             return Ok(Expr::local(l, self.local_ty(l)));
+        }
+        if let Some(log) = self.read_log.last_mut() {
+            log.push(v);
         }
         let l = self.var(v)?;
         Ok(Expr::local(l, self.local_ty(l)))
@@ -520,6 +692,19 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
             ConstValue::MethodHandle(h) => Expr::synth(ExprKind::MethodHandleConst(h), jt),
             ConstValue::MethodType(p) => Expr::synth(ExprKind::MethodTypeConst(p), jt),
         })
+    }
+
+    /// The literal of a constant read through a variable of source type `jt`.
+    fn literal_as(&self, cv: ConstValue, jt: &JType) -> Result<Expr> {
+        let ty = match jt {
+            JType::Prim(p) => Type::Prim(*p),
+            _ => Type::Null,
+        };
+        let mut e = self.literal(cv, &ty)?;
+        if !jt.is_primitive() {
+            e.ty = jt.clone();
+        }
+        Ok(e)
     }
 
     /// The source type of a type the code tests, casts to, allocates or names: never a
@@ -615,7 +800,11 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
                 });
                 Ok(())
             }
-            Item::Try { body, clauses } => self.try_item(l, body, clauses),
+            Item::Try {
+                body,
+                clauses,
+                finally,
+            } => self.try_item(l, body, clauses, finally.as_deref()),
             Item::Sync { enter, lock, body } => {
                 let site = UseSite {
                     at: UseAt::Inst(*enter),
@@ -650,11 +839,138 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
     fn block(&mut self, l: &mut List, b: BlockId) -> Result<()> {
         self.cx.ledger.occur(b);
         let insts: Vec<InstId> = self.cx.block(b)?.insts.clone();
-        for i in insts {
+        let copies = self.cx.vars.copy_at.get(&b).cloned().unwrap_or_default();
+        let mut next = 0;
+        // A `synchronized` statement inside the block (`monitor-enter` and `monitor-exit`
+        // with nothing that can throw between them): its body's statements.
+        let mut sync: Option<(Expr, InstId, List)> = None;
+        for (k, i) in insts.into_iter().enumerate() {
+            while let Some(&(at, c)) = copies.get(next).filter(|&&(at, _)| at <= k) {
+                let _ = at;
+                match &mut sync {
+                    Some((_, _, inner)) => self.local_copy(inner, c)?,
+                    None => self.local_copy(l, c)?,
+                }
+                next += 1;
+            }
             self.cx.charge(1)?;
-            self.inst(l, i)?;
+            if let Some(&exit) = self.cx.inline_sync.get(&i) {
+                let Op::MonitorEnter { obj } = self.cx.inst(i)?.op else {
+                    return Err(Error::Malformed {
+                        what: "a synchronized statement without its monitor-enter",
+                        block: Some(b),
+                    });
+                };
+                let site = UseSite {
+                    at: UseAt::Inst(i),
+                    slot: 0,
+                };
+                let (ops, _, _) = self.user(l, &[(obj, site)], true, Mode::Inline)?;
+                let lock = self.operands(ops)?.pop().ok_or(Error::Malformed {
+                    what: "a synchronized statement without a lock",
+                    block: Some(b),
+                })?;
+                self.flush_all(l)?;
+                sync = Some((lock, exit, self.new_list()));
+                continue;
+            }
+            if sync.as_ref().is_some_and(|s| s.1 == i) {
+                if let Some((lock, _, mut inner)) = sync.take() {
+                    self.flush_all(&mut inner)?;
+                    l.out.push(Stmt::Synchronized {
+                        lock,
+                        body: inner.out,
+                    });
+                }
+                continue;
+            }
+            match &mut sync {
+                Some((_, _, inner)) => self.inst(inner, i)?,
+                None => self.inst(l, i)?,
+            }
             self.cx.settle()?;
         }
+        if sync.is_some() {
+            return Err(Error::Malformed {
+                what: "a synchronized statement without its monitor-exit",
+                block: Some(b),
+            });
+        }
+        for &(_, c) in copies.get(next..).unwrap_or(&[]) {
+            self.local_copy(l, c)?;
+        }
+        Ok(())
+    }
+
+    /// The local copy `k` (`docs/TYPES.md` §3.1a): the local's variable takes the value it
+    /// binds, at the point it binds it.
+    fn local_copy(&mut self, l: &mut List, k: usize) -> Result<()> {
+        let Some(c) = self.cx.table.copies().get(k).cloned() else {
+            return Ok(());
+        };
+        // A range of the owner's own name is the owner's variable under that name (d8
+        // splits a parameter's range at handlers): nothing to copy.
+        let name = |l: dexrs_ir::LocalRangeId| match self.cx.ir.local(l).map(|r| r.name) {
+            Some(dexrs_ir::VarName::Named(s)) => Some(s),
+            _ => None,
+        };
+        let own = name(c.local);
+        // A range without a name shows nothing; one of the owner's own name is the
+        // owner's variable under that name (d8 splits a parameter's range at handlers).
+        if own.is_none() || self.cx.table.owner(c.value).and_then(name) == own {
+            return Ok(());
+        }
+        if self
+            .cx
+            .vars
+            .of_copy(k)
+            .is_some_and(|g| self.cx.vars.of_value(c.value) == Some(g))
+        {
+            return Ok(());
+        }
+        self.cx.charge(1)?;
+        let var = self.copy_local(k)?;
+        let ty = self.local_ty(var);
+        let konst = match self.cx.ir.value(c.value).map(|v| v.def) {
+            Some(Def::Inst(i)) => match self.cx.inst(i)?.op {
+                Op::Const { value, .. } if !self.cx.vars.is_const_var(c.value) => Some(value),
+                _ => None,
+            },
+            _ => None,
+        };
+        let e = if let Some(cv) = konst {
+            // A literal of its own: the constant's uses are counted without it.
+            self.literal_as(cv, &ty)?
+        } else {
+            let site = UseSite {
+                at: UseAt::Inst(InstId(u32::MAX)),
+                slot: k as u32,
+            };
+            let (ops, _, _) = self.user(l, &[(c.value, site)], false, Mode::Inline)?;
+            let mut es = self.operands(ops)?;
+            es.pop().ok_or(Error::Malformed {
+                what: "a local copy without its value",
+                block: None,
+            })?
+        };
+        // A statement: what waits with an effect comes first, and so does whatever may
+        // read the variable it assigns.
+        self.flush_effectful(l)?;
+        if self.cx.vars.of_copy(k).is_some() {
+            self.flush_all(l)?;
+        }
+        let e = if assignable(&e.ty, &ty, self.cx.program) {
+            e
+        } else {
+            Expr::synth(
+                ExprKind::Cast {
+                    ty: ty.clone(),
+                    e: Box::new(e),
+                },
+                ty,
+            )
+        };
+        self.assign_local(l, var, e);
         Ok(())
     }
 
@@ -685,6 +1001,16 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
         }
         let op = inst.op;
         match op {
+            Op::Const { dst, value } if self.cx.vars.is_const_var(dst) => {
+                let var = self.var(dst)?;
+                let ty = self.local_ty(var);
+                let mut e = self.literal_as(value, &ty)?;
+                e.prov = Some(self.prov(inst.at));
+                self.cx.ledger.head(i);
+                self.flush_all(l)?;
+                self.assign_local(l, var, e);
+                return Ok(());
+            }
             Op::Phi { .. } | Op::Exception { .. } | Op::Const { .. } => return Ok(()),
             _ => {}
         }
@@ -716,7 +1042,9 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
                     .get(&v)
                     .filter(|&&(list, _)| list == l.id)
                     .map(|&(_, seq)| seq);
-                let (ops, _, depth) = self.user_after(l, &ops, !waits, Mode::Inline, after)?;
+                let keep = waits.then_some(v);
+                let (ops, _, depth) =
+                    self.user_after(l, &ops, !waits, Mode::Inline, after, keep)?;
                 let args = self.operands(ops)?;
                 let (ty, ctor) = self.new_target(v, &op)?;
                 self.cx.ledger.head(i);
@@ -813,7 +1141,9 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
         // A definition that waits for its use moves its effect there, after whatever is
         // still pending; one that is stored now must come after them.
         let waits = op.dst().is_some_and(|v| self.inlinable(v, i));
-        let (ops, eff, depth) = self.user(l, &ops, effectful && !waits, Mode::Inline)?;
+        let keep = op.dst().filter(|_| waits);
+        let (ops, eff, depth) =
+            self.user_after(l, &ops, effectful && !waits, Mode::Inline, None, keep)?;
         let es = self.operands(ops)?;
         self.cx.ledger.head(i);
         let any_eff = eff || effectful;
@@ -831,7 +1161,7 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
 
     fn compare_feeds_if(&self, v: ValueId) -> bool {
         let info = self.cx.val(v);
-        if info.uses != 1 || self.cx.tier != dexrs_ast::Tier::Expression {
+        if info.uses != 1 || self.cx.tier != dexrs_ast::Tier::Expression || self.shared(v) {
             return false;
         }
         match info.user {
@@ -927,7 +1257,7 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
                 field,
             },
             Op::StaticGet { field, .. } => ExprKind::Field { obj: None, field },
-            Op::Invoke { kind, target, .. } => self.call(kind, target, es),
+            Op::Invoke { kind, target, .. } => Self::call(kind, target, es),
             _ => {
                 return Err(Error::Malformed {
                     what: "an operation without a value form",
@@ -1002,7 +1332,7 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
             }
             Op::Invoke { kind, target, .. } => {
                 let ty = self.return_type(target);
-                Expr::new(self.call(kind, target, es), ty, prov)
+                Expr::new(Self::call(kind, target, es), ty, prov)
             }
             Op::FilledNewArray { ty, .. } => {
                 let t = self.named(ty)?;
@@ -1046,7 +1376,7 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
         }
     }
 
-    fn call(&self, kind: InvokeKind, target: InvokeTarget, mut es: Vec<Expr>) -> ExprKind {
+    fn call(kind: InvokeKind, target: InvokeTarget, mut es: Vec<Expr>) -> ExprKind {
         if let InvokeTarget::CallSite(site) = target {
             return ExprKind::CallSite { site, args: es };
         }
@@ -1064,14 +1394,14 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
                 } else {
                     Some(es.remove(0))
                 };
-                let recv = if kind == InvokeKind::Super {
-                    Some(Expr::synth(
-                        ExprKind::Super,
-                        recv.as_ref()
-                            .map_or_else(|| self.cx.conv.object_type(), |r| r.ty.clone()),
-                    ))
-                } else {
-                    recv
+                // `super.m()` is an invoke-super on `this`. On any other object (Kotlin's
+                // `DefaultImpls` bridges call it from a static method) Java has no form:
+                // the call keeps its real receiver, which `dexrs_ast::verify` rejects.
+                let recv = match recv {
+                    Some(r) if kind == InvokeKind::Super && matches!(r.kind, ExprKind::This) => {
+                        Some(Expr::synth(ExprKind::Super, r.ty))
+                    }
+                    other => other,
                 };
                 ExprKind::Call {
                     recv: recv.map(Box::new),
@@ -1182,10 +1512,26 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
     )]
     fn if_item(&mut self, l: &mut List, cond: &Cond, then: &[Item], else_: &[Item]) -> Result<()> {
         let c = self.condition(l, cond)?;
-        self.flush_all(l)?;
-        let t = self.list(then)?;
-        let e = self.list(else_)?;
-        if let Some((phi, var, te, ee)) = self.ternary(&t, &e) {
+        // The arms are formed first: what they read of this list's waiting definitions
+        // becomes a statement before the `if`. A conditional expression leaves the rest
+        // waiting (the effect-order rule then applies to it as to any definition); an `if`
+        // statement takes their effects first.
+        self.read_log.push(Vec::new());
+        let t = self.list(then);
+        let e = self.list(else_);
+        let log = self.read_log.pop().unwrap_or_default();
+        let (t, e) = (t?, e?);
+        let need: Vec<usize> = log.iter().filter_map(|&v| l.pending.slot(v)).collect();
+        self.cx.charge(log.len() as u64)?;
+        if let Some(parent) = self.read_log.last_mut() {
+            parent.extend(log);
+        }
+        self.flush_slots(l, &need, None)?;
+        let tern = self.ternary(&t, &e);
+        if tern.is_none() {
+            self.flush_all(l)?;
+        }
+        if let Some((phi, var, te, ee)) = tern {
             let eff = has_effect(&c) || has_effect(&te) || has_effect(&ee);
             let depth = expr_depth(&c).max(expr_depth(&te)).max(expr_depth(&ee)) + 1;
             let ty = self.local_ty(var);
@@ -1197,8 +1543,13 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
                 },
                 ty,
             );
+            let Some(phi) = phi else {
+                self.flush_all(l)?;
+                self.assign_local(l, var, e);
+                return Ok(());
+            };
             let def = match self.cx.ir.value(phi).map(|v| v.def) {
-                Some(Def::Phi(i)) => i,
+                Some(Def::Phi(i) | Def::Inst(i)) => i,
                 _ => InstId(u32::MAX),
             };
             if self.inlinable(phi, def) && self.phi_preds(phi) == 2 && depth <= EXPR_DEPTH {
@@ -1211,6 +1562,10 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
                     },
                 );
             } else {
+                if eff {
+                    self.flush_effectful(l)?;
+                }
+                self.flush_all(l)?;
                 self.store(l, phi, e)?;
             }
             return Ok(());
@@ -1224,6 +1579,9 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
     }
 
     fn phi_preds(&self, phi: ValueId) -> usize {
+        if let Some(&n) = self.cx.shared_inits.get(&phi) {
+            return n as usize;
+        }
         match self.cx.ir.value(phi).map(|v| v.def) {
             Some(Def::Phi(i)) => self
                 .cx
@@ -1235,8 +1593,9 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
         }
     }
 
-    /// Two arms that each only assign one phi's variable: `(phi, var, then, else)`.
-    fn ternary(&self, t: &[Stmt], e: &[Stmt]) -> Option<(ValueId, LocalId, Expr, Expr)> {
+    /// Two arms that each only assign one variable, a phi's or one several values share:
+    /// `(phi, var, then, else)`, the phi when the variable holds that phi alone.
+    fn ternary(&self, t: &[Stmt], e: &[Stmt]) -> Option<(Option<ValueId>, LocalId, Expr, Expr)> {
         let one = |s: &[Stmt]| -> Option<(LocalId, Expr)> {
             let [
                 Stmt::Expr(Expr {
@@ -1263,11 +1622,17 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
             return None;
         }
         let decl = self.body.local(a)?;
-        let [phi] = decl.values.as_slice() else {
-            return None;
+        let single = match decl.values.as_slice() {
+            [phi] => (matches!(self.cx.ir.value(*phi).map(|v| v.def), Some(Def::Phi(_)))
+                || self.cx.shared_inits.contains_key(phi))
+            .then_some(*phi),
+            _ => None,
         };
-        let is_phi = matches!(self.cx.ir.value(*phi).map(|v| v.def), Some(Def::Phi(_)));
-        is_phi.then_some((*phi, a, te, ee))
+        // A variable several values share is assigned the conditional as it stands.
+        if single.is_none() && decl.values.len() < 2 && decl.role == dexrs_ast::LocalRole::Var {
+            return None;
+        }
+        Some((single, a, te, ee))
     }
 
     /// The expression of a branch condition.
@@ -1499,9 +1864,15 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
         Ok(())
     }
 
-    fn try_item(&mut self, l: &mut List, body: &[Item], clauses: &[SClause]) -> Result<()> {
+    fn try_item(
+        &mut self,
+        l: &mut List,
+        body: &[Item],
+        clauses: &[SClause],
+        finally: Option<&[Item]>,
+    ) -> Result<()> {
         self.flush_all(l)?;
-        let body = self.list(body)?;
+        let mut body = self.list(body)?;
         let mut catches = Vec::new();
         for c in clauses {
             let ex = self.cx.exception_value(c.handler).ok_or(Error::Malformed {
@@ -1552,11 +1923,35 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
                 body: stmts,
             });
         }
+        let finally = match finally {
+            Some(f) => Some(self.list(f)?),
+            None => None,
+        };
+        // `try { try { B } catch (..) { C } } finally { F }` is
+        // `try { B } catch (..) { C } finally { F }` (JLS §14.20.2).
+        if finally.is_some() && catches.is_empty() {
+            if let [
+                Stmt::Try {
+                    resources,
+                    catches: inner,
+                    finally: None,
+                    ..
+                },
+            ] = body.as_mut_slice()
+            {
+                if resources.is_empty() && !inner.is_empty() {
+                    catches = std::mem::take(inner);
+                    if let Some(Stmt::Try { body: b, .. }) = body.pop() {
+                        body = b;
+                    }
+                }
+            }
+        }
         l.out.push(Stmt::Try {
             resources: Vec::new(),
             body,
             catches,
-            finally: None,
+            finally,
         });
         Ok(())
     }
@@ -1605,7 +2000,11 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
     /// A parallel copy: the phis' variables take the sources at once. Sources read
     /// before any variable they read is written; a cycle goes through a temporary.
     fn copies(&mut self, l: &mut List, copies: &[PhiCopy]) -> Result<()> {
-        let copies: Vec<PhiCopy> = copies.iter().copied().filter(|c| c.src != c.dst).collect();
+        let copies: Vec<PhiCopy> = copies
+            .iter()
+            .copied()
+            .filter(|c| !self.cx.vars.same(c.src, c.dst))
+            .collect();
         if copies.is_empty() {
             return Ok(());
         }
@@ -1690,6 +2089,30 @@ enum Mode {
 enum Operand {
     Pending(Box<PExpr>, UseSite),
     Value(ValueId, UseSite),
+}
+
+/// Whether a value of source type `from` may be assigned to a variable of type `to`
+/// without a cast: the same type, a primitive Java widens without a conversion, the null
+/// type, or a class the program proves a subtype.
+fn assignable(from: &JType, to: &JType, program: &dexrs_model::Program<'_>) -> bool {
+    if from == to {
+        return true;
+    }
+    match (from, to) {
+        (JType::Prim(a), JType::Prim(b)) => matches!(
+            (a, b),
+            (Prim::Byte, Prim::Short | Prim::Int) | (Prim::Short | Prim::Char, Prim::Int)
+        ),
+        (JType::Null, t) => !t.is_primitive(),
+        (JType::Class { ty: a, .. }, JType::Class { ty: b, .. }) => {
+            program.is_subtype(*a, *b) == dexrs_model::Subtype::Yes
+        }
+        (JType::Array(_), JType::Class { ty, .. }) => program
+            .symbols()
+            .lookup_type("Ljava/lang/Object;")
+            .is_some_and(|o| o == *ty),
+        _ => false,
+    }
 }
 
 fn op_method(op: &Op) -> Option<dexrs_model::MethodId> {

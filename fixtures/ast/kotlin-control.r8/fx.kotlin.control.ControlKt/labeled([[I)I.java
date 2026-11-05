@@ -8,7 +8,7 @@ public final class ControlKt {
         int i = arr.length;
         int i2 = 0;
         label0: {
-            int i3 = 0;
+            int i3;
             label2: while (true) {
                 if (i2 >= i) {
                     break label0;

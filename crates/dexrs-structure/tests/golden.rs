@@ -112,6 +112,37 @@ const METHODS: &[(&str, &str)] = &[
         "Lfx/java/synchronize/Synchronize;->blockWithTry(Ljava/lang/String;)I",
     ),
     (
+        "java-synchronize",
+        "Lfx/java/synchronize/Synchronize;->tryAroundBlock(Ljava/lang/Runnable;)V",
+    ),
+    (
+        "java-synchronize.r8",
+        "Lfx/java/synchronize/Synchronize;->tryAroundBlock(Ljava/lang/Runnable;)V",
+    ),
+    (
+        "java-trycatch.r8",
+        "Lfx/java/trycatch/TryCatch;->finallyWithException(Ljava/lang/String;)I",
+    ),
+    (
+        "java-java17",
+        "Lfx/java/java17/Records;->localRecord(II)Ljava/lang/String;",
+    ),
+    (
+        "java-java17.release",
+        "Lfx/java/java17/Records;->localRecord(II)Ljava/lang/String;",
+    ),
+    (
+        "java-java17.r8",
+        "Lfx/java/java17/Records;->localRecord(II)Ljava/lang/String;",
+    ),
+    (
+        "kotlin-special",
+        "Lfx/kotlin/special/Greeter;-><init>(Ljava/lang/String;IILkotlin/jvm/internal/DefaultConstructorMarker;)V",
+    ),
+    ("java-loops", "Lfx/java/loops/Loops;->countDown(I)I"),
+    ("java-debuginfo", "Lfx/java/debuginfo/DebugInfo;->reuse(I)I"),
+    ("java-debuginfo", "Lfx/java/debuginfo/DebugInfo;->loops(I)I"),
+    (
         "java-trycatch",
         "Lfx/java/trycatch/TryCatch;->simple(Ljava/lang/String;)I",
     ),

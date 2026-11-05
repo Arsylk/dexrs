@@ -9,7 +9,7 @@ import kotlin.coroutines.jvm.internal.Boxing;
 
 public final class CoroutinesKt {
     public static final Object twoSteps(int x, Continuation $completion) {
-        Continuation $continuation = null;
+        Continuation $continuation;
         label0: {
             if ($completion instanceof CoroutinesKt$twoSteps$1) {
                 CoroutinesKt$twoSteps$1 obj = (CoroutinesKt$twoSteps$1) $completion;
@@ -21,89 +21,61 @@ public final class CoroutinesKt {
             }
             $continuation = new CoroutinesKt$twoSteps$1($completion);
         }
-        Object obj = null;
-        int x2 = 0;
-        int a = 0;
-        int b = 0;
+        Object $result;
+        int a;
+        int b;
         label2: {
-            Object obj2 = null;
-            Object obj3 = null;
-            int x3 = 0;
-            int a2 = 0;
+            Object obj;
             label3: {
-                Object $result = $continuation.result;
-                obj2 = IntrinsicsKt.getCOROUTINE_SUSPENDED();
-                Object obj4 = null;
-                int x4 = 0;
+                $result = $continuation.result;
+                obj = IntrinsicsKt.getCOROUTINE_SUSPENDED();
                 switch ($continuation.label) {
-                    case 0: {
+                    case 0:
                         ResultKt.throwOnFailure($result);
                         $continuation.I$0 = x;
                         $continuation.label = 1;
-                        Object obj5 = await($continuation);
-                        if (obj5 != obj2) {
-                            obj4 = obj5;
-                            x4 = x;
+                        $result = await($continuation);
+                        if ($result != obj) {
                             break;
                         }
-                        return obj2;
-                    }
-                    case 1: {
-                        int x5 = $continuation.I$0;
+                        return obj;
+                    case 1:
+                        x = $continuation.I$0;
                         ResultKt.throwOnFailure($result);
-                        obj4 = $result;
-                        x4 = x5;
                         break;
-                    }
-                    case 2: {
-                        int a3 = $continuation.I$1;
-                        int x6 = $continuation.I$0;
+                    case 2:
+                        a = $continuation.I$1;
+                        x = $continuation.I$0;
                         ResultKt.throwOnFailure($result);
-                        obj3 = $result;
-                        x3 = x6;
-                        a2 = a3;
                         break label3;
-                    }
-                    case 3: {
-                        int b2 = $continuation.I$2;
-                        int a4 = $continuation.I$1;
-                        int x7 = $continuation.I$0;
+                    case 3:
+                        b = $continuation.I$2;
+                        a = $continuation.I$1;
+                        x = $continuation.I$0;
                         ResultKt.throwOnFailure($result);
-                        obj = $result;
-                        x2 = x7;
-                        a = a4;
-                        b = b2;
                         break label2;
-                    }
                     default:
                         throw new IllegalStateException("call to 'resume' before 'invoke' with coroutine");
                 }
-                int a5 = ((Number) obj4).intValue();
-                $continuation.I$0 = x4;
-                $continuation.I$1 = a5;
+                a = ((Number) $result).intValue();
+                $continuation.I$0 = x;
+                $continuation.I$1 = a;
                 $continuation.label = 2;
-                Object obj6 = immediate(a5, $continuation);
-                if (obj6 == obj2) {
-                    return obj2;
+                $result = immediate(a, $continuation);
+                if ($result == obj) {
+                    return obj;
                 }
-                obj3 = obj6;
-                x3 = x4;
-                a2 = a5;
             }
-            int b3 = ((Number) obj3).intValue();
-            $continuation.I$0 = x3;
-            $continuation.I$1 = a2;
-            $continuation.I$2 = b3;
+            b = ((Number) $result).intValue();
+            $continuation.I$0 = x;
+            $continuation.I$1 = a;
+            $continuation.I$2 = b;
             $continuation.label = 3;
-            Object obj7 = await($continuation);
-            if (obj7 == obj2) {
-                return obj2;
+            $result = await($continuation);
+            if ($result == obj) {
+                return obj;
             }
-            obj = obj7;
-            x2 = x3;
-            a = a2;
-            b = b3;
         }
-        return Boxing.boxInt(x2 + a + b + ((Number) obj).intValue());
+        return Boxing.boxInt(x + a + b + ((Number) $result).intValue());
     }
 }

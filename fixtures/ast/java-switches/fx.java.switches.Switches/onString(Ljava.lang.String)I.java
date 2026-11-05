@@ -4,7 +4,7 @@ package fx.java.switches;
 
 public class Switches {
     public static int onString(String s) {
-        int i = 0;
+        int i;
         label0: {
             switch (s.hashCode()) {
                 case 0:

@@ -6,28 +6,15 @@ public class Loops {
     public static int doWhileExits(int n) {
         int i = 0;
         int acc = 0;
-        int acc2 = 0;
-        label0: {
-            while (true) {
-                int i2 = i + 1;
-                int acc3 = 0;
-                if (i2 % 3 != 0) {
-                    if (acc > 50) {
-                        break;
-                    }
-                    acc3 = acc + i2;
-                } else {
-                    acc3 = acc;
+        do {
+            i = i + 1;
+            if (i % 3 != 0) {
+                if (acc > 50) {
+                    break;
                 }
-                if (i2 >= n) {
-                    acc2 = acc3;
-                    break label0;
-                }
-                i = i2;
-                acc = acc3;
+                acc = acc + i;
             }
-            acc2 = acc;
-        }
-        return acc2;
+        } while (i < n);
+        return acc;
     }
 }

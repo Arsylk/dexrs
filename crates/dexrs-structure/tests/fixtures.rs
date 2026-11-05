@@ -67,6 +67,7 @@ fn every_fixture_method_structures() {
             tally.verified,
             tally.lift_failed
         );
+        common::write_records(&f.name, &tally);
         total.merge(tally);
     }
     println!(
@@ -79,6 +80,7 @@ fn every_fixture_method_structures() {
         total.verified,
         total.lift_failed
     );
+    println!("rules applied: {:?}", total.rules);
     println!("failure reasons (expression tier):");
     for (k, v) in &total.reasons {
         println!("  {v:>5} {k}");

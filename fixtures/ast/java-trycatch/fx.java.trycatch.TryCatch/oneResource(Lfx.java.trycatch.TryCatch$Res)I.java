@@ -4,8 +4,9 @@ package fx.java.trycatch;
 
 public class TryCatch {
     public static int oneResource(TryCatch$Res r) {
-        int i = 0;
+        int i;
         try {
+            TryCatch$Res x = r;
             i = r.value();
         } catch (Throwable e) {
             if (r != null) {

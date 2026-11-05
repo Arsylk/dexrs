@@ -1282,6 +1282,13 @@ mod tests {
                 call(InvokeKind::Interface, Some(outer_sup())),
                 Some(BodyErrorKind::InvokeSuperMismatch),
             ),
+            (
+                call(
+                    InvokeKind::Super,
+                    Some(Expr::synth(ExprKind::Lit(Literal::Null), JType::Null)),
+                ),
+                Some(BodyErrorKind::RawNode("invoke-super on another object")),
+            ),
             (call(InvokeKind::Super, Some(sup())), None),
             (call(InvokeKind::Super, Some(outer_sup())), None),
             (call(InvokeKind::Direct, Some(sup())), None),

@@ -5,7 +5,7 @@ package fx.java.synchronize;
 public class Synchronize {
     public void waitNotify() {
         synchronized (this.lock) {
-            Object obj = null;
+            Object obj;
             while (true) {
                 int i = this.count;
                 obj = this.lock;

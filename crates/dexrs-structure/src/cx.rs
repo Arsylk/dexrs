@@ -39,6 +39,8 @@ pub(crate) enum UseRef {
     Inst(InstId),
     Term(BlockId),
     Phi(InstId),
+    /// A local copy (`docs/TYPES.md` §3.1a), by its index in the type table's copies.
+    Copy(usize),
 }
 
 /// Per value.
@@ -87,6 +89,16 @@ pub(crate) struct Cx<'a, 'p> {
     pub this: Option<ValueId>,
     /// `java.lang.Throwable`, when interned.
     pub throwable: Option<TypeId>,
+    /// Which values share a variable.
+    pub vars: crate::coalesce::Vars,
+    /// The objects one `NewInstance` allocates for several `<init>` calls on disjoint
+    /// paths (`c ? new A(x) : new A(y)`), with the number of calls.
+    pub shared_inits: HashMap<ValueId, u32>,
+    /// `synchronized` statements inside one block: each `MonitorEnter` with the
+    /// `MonitorExit` that ends it.
+    pub inline_sync: HashMap<InstId, InstId>,
+    /// The readers of every value, built when `finally` recovery first needs them.
+    pub users: Option<crate::finally::Users>,
 }
 
 impl<'a> Cx<'a, '_> {

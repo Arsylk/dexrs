@@ -102,11 +102,39 @@ pub struct Outcome {
     pub time: Duration,
     pub fuel: u64,
     pub body: Option<Structured>,
+    /// The stage C2 rules that applied (finally blocks, hoisted constructor calls, ...).
+    pub rules: Vec<&'static str>,
+    /// A hash of the structured result, when `DEXRS_STRUCTURE_DIGEST` is set: records then
+    /// compare two builds' output method by method.
+    pub digest: Option<u64>,
+}
+
+/// The stage C2 rules a structured method used, read from its ledger.
+pub fn rules_of(s: &Structured) -> Vec<&'static str> {
+    use dexrs_structure::Removal;
+    let mut out = Vec::new();
+    let removed = |r: Removal| s.ledger.removed.contains(&Some(r));
+    if removed(Removal::FinallyHandler) {
+        out.push("finally recovered");
+    }
+    if s.ledger.hoisted_ctor.is_some() {
+        out.push("merged super() hoisted");
+    }
+    if !s.ledger.const_locals.is_empty() {
+        out.push("constant read through its variable");
+    }
+    out
 }
 
 /// The verify failure class: `no Java form` (a raw node the idioms or a fallback
 /// handle), `statements before super(..)` (the synthetic stores the inner-classes pass
 /// removes, `docs/STRUCTURE.md` §2 step 5), or the error.
+///
+/// A constructor whose top-level `CtorCall` is not first is verified again with the
+/// statements before it moved after it (the synthetic stores the inner-classes pass
+/// removes): `statements before super(..)` when that body verifies, `statements before
+/// super(..), then <kind>` with what verify still finds otherwise (`UndeclaredLocal` when
+/// the moved statements compute the call's arguments).
 pub fn verify_class(e: &dexrs_ast::BodyError, body: &dexrs_ast::Body) -> String {
     match e.kind {
         BodyErrorKind::RawNode(n) => format!("no Java form: {n}"),
@@ -116,9 +144,26 @@ pub fn verify_class(e: &dexrs_ast::BodyError, body: &dexrs_ast::Body) -> String 
                 .iter()
                 .any(|s| matches!(s, dexrs_ast::Stmt::CtorCall { .. })) =>
         {
-            "statements before super(..)".to_owned()
+            let k = body
+                .stmts
+                .iter()
+                .position(|s| matches!(s, dexrs_ast::Stmt::CtorCall { .. }))
+                .unwrap();
+            let mut moved = body.clone();
+            let call = moved.stmts.remove(k);
+            moved.stmts.insert(0, call);
+            match dexrs_ast::verify(&moved, MethodKind::Constructor) {
+                Ok(()) => "statements before super(..)".to_owned(),
+                Err(e2) => {
+                    let kind = format!("{:?}", e2.kind);
+                    let kind = kind.split('(').next().unwrap_or("").to_owned();
+                    format!("statements before super(..), then {kind}")
+                }
+            }
         }
-        BodyErrorKind::ThisInStaticContext if has_super_call(&body.stmts) => {
+        BodyErrorKind::ThisInStaticContext | BodyErrorKind::InvokeSuperMismatch
+            if has_super_call(&body.stmts) =>
+        {
             "no Java form: invoke-super from a static method".to_owned()
         }
         ref k => format!("verify: {k:?}"),
@@ -137,7 +182,14 @@ fn has_super_call(stmts: &[dexrs_ast::Stmt]) -> bool {
 }
 
 fn super_in(e: &dexrs_ast::Expr) -> bool {
-    if matches!(e.kind, dexrs_ast::ExprKind::Super) {
+    if matches!(
+        e.kind,
+        dexrs_ast::ExprKind::Super
+            | dexrs_ast::ExprKind::Call {
+                kind: dexrs_ir::InvokeKind::Super,
+                ..
+            }
+    ) {
         return true;
     }
     let mut f = false;
@@ -222,6 +274,13 @@ pub fn structure_one(
         }
     };
     let time = t.elapsed();
+    let rules = body.as_ref().map(rules_of).unwrap_or_default();
+    let digest = digesting().then(|| {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        format!("{:?}", body.as_ref().map(|s| (&s.body, s.tier))).hash(&mut h);
+        h.finish()
+    });
     let verify = body.as_ref().and_then(|s| {
         dexrs_ast::verify(&s.body, kind)
             .err()
@@ -236,6 +295,8 @@ pub fn structure_one(
         time,
         fuel: spent,
         body: if keep { body } else { None },
+        rules,
+        digest,
     }
 }
 
@@ -252,11 +313,71 @@ pub struct Tally {
     pub verify_reasons: BTreeMap<String, u64>,
     pub examples: BTreeMap<String, Vec<String>>,
     pub verify_examples: BTreeMap<String, Vec<String>>,
+    /// How many methods each stage C2 rule applied to.
+    pub rules: BTreeMap<&'static str, u64>,
+    /// One line per method (`name\ttier\treason\tverify`) when `DEXRS_STRUCTURE_RECORD`
+    /// names a file to write them to, for comparing two builds method by method.
+    pub records: Vec<String>,
+}
+
+/// Whether records carry the rules applied and a digest of each body
+/// (`DEXRS_STRUCTURE_DIGEST` is set as well as `DEXRS_STRUCTURE_RECORD`).
+pub fn digesting() -> bool {
+    static ON: LazyLock<bool> =
+        LazyLock::new(|| recording() && std::env::var_os("DEXRS_STRUCTURE_DIGEST").is_some());
+    *ON
+}
+
+/// Whether per-method records are kept (`DEXRS_STRUCTURE_RECORD` is set).
+pub fn recording() -> bool {
+    static ON: LazyLock<bool> =
+        LazyLock::new(|| std::env::var_os("DEXRS_STRUCTURE_RECORD").is_some());
+    *ON
+}
+
+/// Writes the records of `tally`, prefixed with `what`, to the file `DEXRS_STRUCTURE_RECORD`
+/// names (appending).
+pub fn write_records(what: &str, tally: &Tally) {
+    use std::io::Write as _;
+    let Some(path) = std::env::var_os("DEXRS_STRUCTURE_RECORD") else {
+        return;
+    };
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .expect("open the record file");
+    let mut lines: Vec<&String> = tally.records.iter().collect();
+    lines.sort();
+    for l in lines {
+        writeln!(f, "{what}\t{l}").expect("write a record");
+    }
 }
 
 impl Tally {
     pub fn add(&mut self, o: &Outcome) {
+        if recording() {
+            let tier = match o.tier {
+                Some(Tier::Expression) => "1",
+                Some(_) => "2",
+                None => "-",
+            };
+            let mut line = format!(
+                "{}\t{tier}\t{}\t{}",
+                o.name,
+                o.fail1.as_deref().map(short).unwrap_or_default(),
+                o.verify.as_deref().unwrap_or("ok")
+            );
+            if let Some(d) = o.digest {
+                use std::fmt::Write as _;
+                let _ = write!(line, "\t{}\t{d:016x}", o.rules.join(","));
+            }
+            self.records.push(line);
+        }
         self.methods += 1;
+        for r in &o.rules {
+            *self.rules.entry(r).or_default() += 1;
+        }
         match o.tier {
             Some(Tier::Expression) => self.tier1 += 1,
             Some(_) => self.tier2 += 1,
@@ -295,6 +416,10 @@ impl Tally {
         self.tier2 += o.tier2;
         self.failed += o.failed;
         self.verified += o.verified;
+        self.records.extend(o.records);
+        for (k, v) in o.rules {
+            *self.rules.entry(k).or_default() += v;
+        }
         for (k, v) in o.reasons {
             *self.reasons.entry(k).or_default() += v;
         }

@@ -5,7 +5,7 @@ package fx.java.synchronize;
 public class Synchronize {
     public int blockWithTry(String str) {
         synchronized (this.lock) {
-            int i = 0;
+            int i;
             try {
                 i = Integer.parseInt(str);
             } catch (NumberFormatException e) {

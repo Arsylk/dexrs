@@ -24,9 +24,11 @@ fn bytes(name: &str) -> &'static [u8] {
     static ARITH: LazyLock<Vec<u8>> = LazyLock::new(|| read("java-arith.dex"));
     static TRY: LazyLock<Vec<u8>> = LazyLock::new(|| read("java-trycatch.dex"));
     static RECORDS: LazyLock<Vec<u8>> = LazyLock::new(|| read("java-records34.dex"));
+    static INNER: LazyLock<Vec<u8>> = LazyLock::new(|| read("java-inner.dex"));
     match name {
         "java-arith.dex" => &ARITH,
         "java-records34.dex" => &RECORDS,
+        "java-inner.dex" => &INNER,
         _ => &TRY,
     }
 }
@@ -75,10 +77,30 @@ impl Build {
         }
     }
 
+    /// A method with local variable information: `locals` are its debug ranges.
+    fn with_locals(m: MethodId, locals: Vec<dexrs_ir::LocalRange>) -> Self {
+        let meta = MethodMeta {
+            registers: 64,
+            units: 1_000_000,
+            locals,
+            ..MethodMeta::default()
+        };
+        Self {
+            b: IrBuilder::new(m, meta),
+            next: Vec::new(),
+        }
+    }
+
     fn at(&mut self, blk: BlockId) -> CodeUnit {
         let n = &mut self.next[blk.index()];
         *n += 1;
         CodeUnit(*n)
+    }
+
+    /// Binds value `v`, just defined in block `blk`, to debug range `local`.
+    fn bind(&mut self, local: u32, blk: BlockId, v: ValueId) {
+        let at = CodeUnit(self.next[blk.index()]);
+        self.b.bind_local(dexrs_ir::LocalRangeId(local), v, at);
     }
 
     fn block(&mut self) -> BlockId {
@@ -689,17 +711,18 @@ fn switch_cases_group_and_fall_through() {
     b.ret(after, Some(zero));
     let ir = b.finish();
     let (_, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
-    // Cases 3 and 4 share their target; case 1 reaches case 2's code after the switch,
-    // which the default jumps over.
+    // Cases 3 and 4 share their target; case 1 falls through into case 2
+    // (`docs/STRUCTURE.md` §2 step 4).
     assert!(
-        text.contains("case 3:\n            case 4:\n                return 3;"),
+        text.contains("case 3:\n        case 4:\n            return 3;"),
         "{text}"
     );
     assert!(text.contains("switch (i)"), "{text}");
-    let after = text.find("intBinary(i2, i);").unwrap();
-    assert!(text.find("case 1:").unwrap() < after, "{text}");
+    // Case 2 then falls into the default's code, which returns.
     assert!(
-        text.contains("default:\n                break label"),
+        text.contains(
+            "case 1:\n            intBinary(i, i2);\n        case 2:\n            intBinary(i2, i);\n        default:\n            return 0;"
+        ),
         "{text}"
     );
 }
@@ -896,8 +919,10 @@ fn a_new_object_fuses_with_its_init_across_blocks() {
     );
 }
 
-#[test]
-fn an_object_with_two_inits_cannot_be_structured() {
+/// `Object v = new Object` shared by two `<init>` calls, one per arm of `if (z == null)`:
+/// `shape` 0 is d8's `c ? new A() : new A()`; 1 reads the object before the second
+/// `<init>`; 2 calls the second `<init>` after the first on one path.
+fn shared_new(shape: u8) -> crate::Result<(Structured, String)> {
     let p = program("java-trycatch.dex");
     let m = method(
         &p,
@@ -905,6 +930,10 @@ fn an_object_with_two_inits_cannot_be_structured() {
     );
     let obj = ty(&p, "Ljava/lang/Object;");
     let init = method(&p, "Ljava/lang/Object;-><init>()V");
+    let use_ = method(
+        &p,
+        "Lfx/java/trycatch/TryCatch;->ordered(Ljava/lang/Object;)I",
+    );
     let mut b = Build::new(m);
     let s = b.param(TypeHint::Exact(ty(&p, "Ljava/lang/String;")));
     let e = b.block();
@@ -915,9 +944,20 @@ fn an_object_with_two_inits_cannot_be_structured() {
         dst,
         ty: obj,
     });
-    let z = b.i32(e, 0);
-    b.branch(e, Cond::Eq, z, None, l, r);
+    b.branch(e, Cond::Eq, s, None, l, r);
     for blk in [l, r] {
+        if shape == 1 && blk == r {
+            let args = b.args(&[v]);
+            b.stmt(
+                blk,
+                Op::Invoke {
+                    dst: None,
+                    kind: InvokeKind::Static,
+                    target: InvokeTarget::Method(use_),
+                    args,
+                },
+            );
+        }
         let args = b.args(&[v]);
         b.stmt(
             blk,
@@ -928,8 +968,18 @@ fn an_object_with_two_inits_cannot_be_structured() {
                 args,
             },
         );
-        b.goto(blk, j);
+        b.goto(blk, if shape == 2 && blk == l { r } else { j });
     }
+    let args = b.args(&[v]);
+    b.stmt(
+        j,
+        Op::Invoke {
+            dst: None,
+            kind: InvokeKind::Static,
+            target: InvokeTarget::Method(use_),
+            args,
+        },
+    );
     b.ret(j, Some(s));
     let ir = b.finish();
     let decl = declared(
@@ -937,8 +987,28 @@ fn an_object_with_two_inits_cannot_be_structured() {
         vec![Type::class(ty(&p, "Ljava/lang/String;"))],
         Type::class(ty(&p, "Ljava/lang/String;")),
     );
-    let err = run(&p, &ir, &decl, Tier::Expression).unwrap_err();
-    assert!(matches!(err, Error::Uninitialised { .. }), "{err}");
+    run(&p, &ir, &decl, Tier::Expression)
+}
+
+#[test]
+fn a_shared_allocation_becomes_one_new_per_path() {
+    // d8's `c ? new A(x) : new A(y)`: one `new` per <init>, which the code after the join
+    // reads as one conditional expression (`docs/STRUCTURE.md` §2 step 5).
+    let (s, text) = shared_new(0).unwrap();
+    assert!(
+        text.contains("ordered(str == null ? new Object() : new Object());"),
+        "{text}"
+    );
+    assert_eq!(s.ledger.fused.len(), 2);
+    assert_eq!(s.ledger.removed[0], Some(crate::Removal::ConstructorFusion));
+}
+
+#[test]
+fn an_object_read_before_one_of_its_inits_cannot_be_structured() {
+    for shape in [1, 2] {
+        let err = shared_new(shape).unwrap_err();
+        assert!(matches!(err, Error::Uninitialised { .. }), "{shape}: {err}");
+    }
 }
 
 // ---- monitors ----
@@ -1439,13 +1509,20 @@ fn assert_fast(what: &str, d: std::time::Duration, secs: u64) {
 }
 
 /// `switch (x)` over `n` cases, case k calling intBinary(k, k) and falling into case
-/// k + 1; the last returns.
-fn fall_through_switch(n: usize) -> (Program<'static>, MethodIr, DeclaredTypes) {
+/// k + 1; the last returns. With `copies`, each case target but the first has a phi the
+/// switch edge assigns `x` and the case before it `k`: a case entered both ways whose
+/// switch edge carries copies is not entered by fall-through, and the layout nests.
+fn fall_through_switch(n: usize, copies: bool) -> (Program<'static>, MethodIr, DeclaredTypes) {
     let p = program("java-arith.dex");
     let (mut b, x, _, decl, m) = int2(&p);
     let e = b.block();
     let cases: Vec<BlockId> = (0..n).map(|_| b.block()).collect();
     let end = b.block();
+    let phis: Vec<Option<(ValueId, InstId)>> = cases
+        .iter()
+        .enumerate()
+        .map(|(k, &c)| (copies && k > 0).then(|| b.phi(c, TypeHint::Int32)))
+        .collect();
     let table = b.b.add_switch_table(SwitchTable {
         cases: cases
             .iter()
@@ -1464,10 +1541,23 @@ fn fall_through_switch(n: usize) -> (Program<'static>, MethodIr, DeclaredTypes) 
             default: end,
         },
     );
+    let mut consts = Vec::with_capacity(n);
     for (k, &c) in cases.iter().enumerate() {
         let v = b.i32(c, k as i32);
-        b.call(c, m, &[v, v], None);
+        let w = phis.get(k).copied().flatten().map_or(v, |(p, _)| p);
+        b.call(c, m, &[w, v], None);
         b.goto(c, cases.get(k + 1).copied().unwrap_or(end));
+        consts.push(v);
+    }
+    for (k, phi) in phis.iter().enumerate() {
+        if let (Some((_, i)), Some(&c), Some(&prev), Some(&pv)) = (
+            phi,
+            cases.get(k),
+            k.checked_sub(1).and_then(|j| cases.get(j)),
+            k.checked_sub(1).and_then(|j| consts.get(j)),
+        ) {
+            b.phi_args(c, *i, &[(e, x), (prev, pv)]);
+        }
     }
     b.ret(end, Some(x));
     let ir = b.finish();
@@ -1475,16 +1565,32 @@ fn fall_through_switch(n: usize) -> (Program<'static>, MethodIr, DeclaredTypes) 
 }
 
 #[test]
+fn a_huge_fall_through_switch_without_copies_stays_flat() {
+    // 30,000 cases, each falling into the next: one flat switch, linear work.
+    on_small_stack(|| {
+        let (p, ir, decl) = fall_through_switch(30_000, false);
+        let (r, spent, d) = timed(&p, &ir, &decl, FUEL);
+        let s = r.unwrap();
+        dexrs_ast::verify(&s.body, MethodKind::Static).unwrap();
+        assert!(spent < 30_000 * 200, "{spent}");
+        assert_fast("30,000-case flat fall-through switch", d, 30);
+        let breaks = format!("{:?}", s.body).matches("Break").count();
+        assert!(breaks < 4, "{breaks} breaks");
+    });
+}
+
+#[test]
 fn a_huge_fall_through_switch_fails_without_overflowing_the_stack() {
-    // 30,000 cases: the layout nests one labeled block per case; it stops at the bound
+    // 30,000 cases whose switch edges carry copies: the layout nests one labeled block per
+    // case; it stops at the bound
     // instead of building (and later dropping) a tree 30,000 levels deep.
     on_small_stack(|| {
-        let (p, ir, decl) = fall_through_switch(30_000);
+        let (p, ir, decl) = fall_through_switch(30_000, true);
         let (r, _, d) = timed(&p, &ir, &decl, FUEL);
         assert_eq!(r.unwrap_err(), Error::TooDeep);
         assert_fast("30,000-case fall-through switch", d, 30);
         // The region tree stops there too, instead of printing the whole depth.
-        let (p, ir, decl) = fall_through_switch(2_000);
+        let (p, ir, decl) = fall_through_switch(2_000, true);
         let sigs = UnitSignatures::new();
         let table = dexrs_types::infer(&ir, &p, &decl, &sigs, &mut Fuel::new(50_000_000));
         let types = Typing {
@@ -1501,10 +1607,10 @@ fn fall_through_switches_near_the_depth_bound_stay_within_a_small_stack() {
     // 390 cases nest 390 levels: within the layout's bound, past what the former takes.
     // 190 cases are formed, finished and checked at that depth.
     on_small_stack(|| {
-        let (p, ir, decl) = fall_through_switch(390);
+        let (p, ir, decl) = fall_through_switch(390, true);
         let (r, _, _) = timed(&p, &ir, &decl, FUEL);
         assert_eq!(r.unwrap_err(), Error::TooDeep);
-        let (p, ir, decl) = fall_through_switch(190);
+        let (p, ir, decl) = fall_through_switch(190, true);
         let (r, _, _) = timed(&p, &ir, &decl, FUEL);
         let s = r.unwrap();
         let _ = dexrs_ast::verify(&s.body, MethodKind::Static);
@@ -1988,4 +2094,1501 @@ fn a_large_generic_type_is_not_copied_into_every_read() {
         assert_fast("5,000 reads of a large type", d, 30);
         assert!(spent < 200 * n as u64, "{spent}");
     });
+}
+
+// ---- stage C2: finally, coalescing, local copies, declarations, monitors, constructors ----
+
+/// `try { v = parse(s) } finally { parse(t) }; return v;` as javac compiles it: the
+/// handler `e = exception; parse(t); throw e` and a copy of `parse(t)` on the normal
+/// exit. With `copy_arg`, the copy reads that value instead of `t`.
+fn finally_method(copy_arg: Option<bool>) -> crate::Result<(Structured, String)> {
+    let p = program("java-trycatch.dex");
+    let m = method(
+        &p,
+        "Lfx/java/trycatch/TryCatch;->lockedTry(Ljava/lang/Object;Ljava/lang/String;)I",
+    );
+    let parse = method(&p, PARSE);
+    let string = ty(&p, "Ljava/lang/String;");
+    let mut b = Build::new(m);
+    let o = b.param(TypeHint::Exact(ty(&p, "Ljava/lang/Object;")));
+    let s = b.param(TypeHint::Exact(string));
+    let e0 = b.block();
+    let e = b.block();
+    let x = b.block();
+    let h = b.block();
+    let t = b.op(e0, TypeHint::Exact(string), |dst| Op::CheckCast {
+        dst,
+        obj: o,
+        ty: string,
+    });
+    b.goto(e0, e);
+    let v = b
+        .call(e, parse, &[s], Some(TypeHint::Prim(Prim::Int)))
+        .unwrap();
+    b.goto(e, x);
+    b.b.add_catch(e, None, h);
+    // The copy on the normal exit.
+    let arg = match copy_arg {
+        Some(true) => s,
+        _ => t,
+    };
+    b.call(x, parse, &[arg], None);
+    b.ret(x, Some(v));
+    let thr = p.symbols().lookup_type("Ljava/lang/Throwable;").unwrap();
+    let ex = b.op(h, TypeHint::Exact(thr), |dst| Op::Exception { dst });
+    b.call(h, parse, &[t], None);
+    b.term(h, Terminator::Throw(ex));
+    let _ = copy_arg;
+    let ir = b.finish();
+    let decl = declared(
+        m,
+        vec![
+            Type::class(ty(&p, "Ljava/lang/Object;")),
+            Type::class(string),
+        ],
+        Type::Prim(Prim::Int),
+    );
+    run(&p, &ir, &decl, Tier::Expression)
+}
+
+#[test]
+fn a_catch_all_duplicated_on_every_exit_becomes_finally() {
+    let (s, text) = finally_method(None).unwrap();
+    assert!(text.contains("} finally {"), "{text}");
+    assert!(!text.contains("catch"), "{text}");
+    // The handler's code once, in the finally block; its copy is gone.
+    assert_eq!(text.matches("Integer.parseInt(str2)").count(), 1, "{text}");
+    assert!(
+        s.ledger
+            .removed
+            .contains(&Some(crate::Removal::FinallyCopy))
+    );
+    assert!(
+        s.ledger
+            .removed
+            .contains(&Some(crate::Removal::FinallyHandler))
+    );
+}
+
+#[test]
+fn a_copy_that_differs_leaves_the_catch_all() {
+    let (_, text) = finally_method(Some(true)).unwrap();
+    assert!(!text.contains("finally"), "{text}");
+    assert!(text.contains("catch (Throwable"), "{text}");
+}
+
+#[test]
+fn a_counting_loop_prints_one_variable() {
+    // i = 0; while (i < n) { f(i, i); i = i + 1; f(i, i); } return i;  -- the incremented
+    // value is read twice, so it is a variable; it shares the loop variable's.
+    let p = program("java-arith.dex");
+    let (mut b, n, _, decl, m) = int2(&p);
+    let e = b.block();
+    let h = b.block();
+    let body = b.block();
+    let exit = b.block();
+    let zero = b.i32(e, 0);
+    b.goto(e, h);
+    let (i, phi) = b.phi(h, TypeHint::Int32);
+    b.branch(h, Cond::Ge, i, Some(n), exit, body);
+    b.call(body, m, &[i, i], None);
+    let one = b.i32(body, 1);
+    let next = b.add(body, i, one);
+    b.call(body, m, &[next, next], None);
+    b.goto(body, h);
+    b.phi_args(h, phi, &[(e, zero), (body, next)]);
+    b.ret(exit, Some(i));
+    let ir = b.finish();
+    let (s, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    // The two parameters, then the loop variable: nothing else.
+    assert_eq!(s.body.locals.len(), 3, "{text}");
+    assert!(text.contains("i3 = i3 + 1;"), "{text}");
+}
+
+#[test]
+fn values_live_at_once_keep_their_own_variables() {
+    // The lost copy: the phi's old value is read after the increment.
+    let p = program("java-arith.dex");
+    let (mut b, n, _, decl, m) = int2(&p);
+    let e = b.block();
+    let h = b.block();
+    let exit = b.block();
+    let zero = b.i32(e, 0);
+    b.goto(e, h);
+    let (i, phi) = b.phi(h, TypeHint::Int32);
+    let one = b.i32(h, 1);
+    let next = b.add(h, i, one);
+    b.call(h, m, &[next, next], None);
+    b.branch(h, Cond::Lt, next, Some(n), h, exit);
+    b.phi_args(h, phi, &[(e, zero), (h, next)]);
+    b.ret(exit, Some(i));
+    let ir = b.finish();
+    let (s, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    // i and i + 1 are both live where the loop exits: two variables.
+    assert!(s.body.locals.len() >= 4, "{text}");
+    assert!(text.contains("return i"), "{text}");
+}
+
+#[test]
+fn a_store_to_a_shared_variable_comes_after_what_reads_it() {
+    // p = phi(a, w); t = p + 1 (one use, later); w = f(..); g(t, w): p and w share a
+    // variable, so t is computed before w is stored.
+    let p = program("java-arith.dex");
+    let (mut b, x, y, decl, m) = int2(&p);
+    let int = Some(TypeHint::Prim(Prim::Int));
+    let e = b.block();
+    let h = b.block();
+    let exit = b.block();
+    let a = b.call(e, m, &[x, y], int).unwrap();
+    b.goto(e, h);
+    let (pv, phi) = b.phi(h, TypeHint::Int32);
+    let one = b.i32(h, 1);
+    let t = b.add(h, pv, one);
+    let w = b.call(h, m, &[y, y], int).unwrap();
+    let r = b.call(h, m, &[t, w], int).unwrap();
+    b.branch(h, Cond::Ne, r, None, h, exit);
+    b.phi_args(h, phi, &[(e, a), (h, w)]);
+    b.ret(exit, Some(w));
+    let ir = b.finish();
+    let (_, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    let add = text.find("+ 1").expect(&text);
+    let store = text.find("= intBinary(i2, i2)").expect(&text);
+    assert!(add < store, "{text}");
+}
+
+#[test]
+fn a_local_bound_to_another_locals_value_is_a_copy() {
+    // int a = f(x, y); int b = a; return f(a, b) -- `b` binds the value `a` owns.
+    let p = program("java-arith.dex");
+    let (Some(an), Some(bn)) = (
+        p.symbols().lookup_string("a"),
+        p.symbols().lookup_string("b"),
+    ) else {
+        return;
+    };
+    let m = method(&p, INT_BINARY);
+    let int_ty = p.symbols().lookup_type("I");
+    let meta = MethodMeta {
+        registers: 64,
+        units: 1_000_000,
+        locals: vec![
+            dexrs_ir::LocalRange {
+                reg: 4,
+                name: dexrs_ir::VarName::Named(an),
+                ty: int_ty,
+                signature: None,
+                start: CodeUnit(1),
+                end: CodeUnit(100),
+            },
+            dexrs_ir::LocalRange {
+                reg: 5,
+                name: dexrs_ir::VarName::Named(bn),
+                ty: int_ty,
+                signature: None,
+                start: CodeUnit(2),
+                end: CodeUnit(100),
+            },
+        ],
+        ..MethodMeta::default()
+    };
+    let mut b = Build {
+        b: IrBuilder::new(m, meta),
+        next: Vec::new(),
+    };
+    let x = b.param(TypeHint::Prim(Prim::Int));
+    let y = b.param(TypeHint::Prim(Prim::Int));
+    let e = b.block();
+    let v = b
+        .call(e, m, &[x, y], Some(TypeHint::Prim(Prim::Int)))
+        .unwrap();
+    let w = b
+        .call(e, m, &[v, v], Some(TypeHint::Prim(Prim::Int)))
+        .unwrap();
+    b.ret(e, Some(w));
+    b.b.bind_local(dexrs_ir::LocalRangeId(0), v, CodeUnit(1));
+    b.b.bind_local(dexrs_ir::LocalRangeId(1), v, CodeUnit(2));
+    let ir = b.finish();
+    let mut decl = declared(m, vec![Type::Prim(Prim::Int); 2], Type::Prim(Prim::Int));
+    decl.locals = vec![Some(Type::Prim(Prim::Int)); 2];
+    decl.bindings = ir.local_bindings.clone();
+    let (_, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    assert!(text.contains("int b = a;"), "{text}");
+    assert!(text.contains("return intBinary(a, a);"), "{text}");
+}
+
+#[test]
+fn a_variable_definitely_assigned_before_every_read_has_no_initialiser() {
+    // if (x < y) v = f(x) else v = f(y); g(v); g(v) -- assigned on both paths.
+    let p = program("java-arith.dex");
+    let (mut b, x, y, decl, m) = int2(&p);
+    let int = Some(TypeHint::Prim(Prim::Int));
+    let e = b.block();
+    let l = b.block();
+    let r = b.block();
+    let j = b.block();
+    b.branch(e, Cond::Lt, x, Some(y), l, r);
+    let a = b.call(l, m, &[x, x], int).unwrap();
+    b.call(l, m, &[a, a], None);
+    b.goto(l, j);
+    let c = b.call(r, m, &[y, y], int).unwrap();
+    b.call(r, m, &[c, c], None);
+    b.goto(r, j);
+    let (v, phi) = b.phi(j, TypeHint::Int32);
+    b.phi_args(j, phi, &[(l, a), (r, c)]);
+    b.call(j, m, &[v, v], None);
+    b.ret(j, Some(v));
+    let ir = b.finish();
+    let (_, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    assert!(text.contains("int i3;"), "{text}");
+    assert!(!text.contains("int i3 = 0;"), "{text}");
+}
+
+#[test]
+fn a_variable_read_in_a_catch_clause_is_initialised_before_the_try() {
+    // v = 0 path or v = parse(s) inside the try; the catch clause reads v: not
+    // definitely assigned there (JLS §16.2.15).
+    let p = program("java-trycatch.dex");
+    let (mut b, s, decl, _) = string_method(&p);
+    let parse = method(&p, PARSE);
+    let e = b.block();
+    let t = b.block();
+    let h = b.block();
+    let x = b.block();
+    let zero = b.i32(e, 0);
+    b.goto(e, t);
+    let v = b
+        .call(t, parse, &[s], Some(TypeHint::Prim(Prim::Int)))
+        .unwrap();
+    let w = b.add(t, v, v);
+    b.call(t, parse, &[s], None);
+    b.goto(t, x);
+    b.b.add_catch(t, None, h);
+    let thr = p.symbols().lookup_type("Ljava/lang/Throwable;").unwrap();
+    let (hv, hphi) = b.phi(h, TypeHint::Int32);
+    b.op(h, TypeHint::Exact(thr), |dst| Op::Exception { dst });
+    b.ret(h, Some(hv));
+    b.phi_args(h, hphi, &[(t, zero)]);
+    b.ret(x, Some(w));
+    let ir = b.finish();
+    let (_, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    let decl_at = text.find("int i = 0;").expect(&text);
+    assert!(decl_at < text.find("try {").unwrap(), "{text}");
+}
+
+/// `monitor-enter o; <body>; monitor-exit o; return` in one block, no handler.
+fn inline_monitor(body_throws: bool) -> String {
+    let p = program("java-trycatch.dex");
+    let m = method(
+        &p,
+        "Lfx/java/trycatch/TryCatch;->lockedTry(Ljava/lang/Object;Ljava/lang/String;)I",
+    );
+    let parse = method(&p, PARSE);
+    let mut b = Build::new(m);
+    let o = b.param(TypeHint::Exact(ty(&p, "Ljava/lang/Object;")));
+    let s = b.param(TypeHint::Exact(ty(&p, "Ljava/lang/String;")));
+    let e = b.block();
+    b.stmt(e, Op::MonitorEnter { obj: o });
+    let one = b.i32(e, 1);
+    if body_throws {
+        b.call(e, parse, &[s], None);
+    }
+    b.stmt(e, Op::MonitorExit { obj: o });
+    b.ret(e, Some(one));
+    let ir = b.finish();
+    let decl = declared(
+        m,
+        vec![
+            Type::class(ty(&p, "Ljava/lang/Object;")),
+            Type::class(ty(&p, "Ljava/lang/String;")),
+        ],
+        Type::Prim(Prim::Int),
+    );
+    run_unverified(&p, &ir, &decl).1
+}
+
+/// Structures at the expression tier without the verify `run` asserts: for shapes that
+/// keep a raw node or a misplaced constructor call.
+fn run_unverified(p: &Program<'_>, ir: &MethodIr, decl: &DeclaredTypes) -> (Structured, String) {
+    let sigs = UnitSignatures::new();
+    let table = dexrs_types::infer(ir, p, decl, &sigs, &mut Fuel::new(1_000_000));
+    let types = Typing {
+        table: &table,
+        sigs: &sigs,
+    };
+    let s = structure_tier(
+        ir,
+        &types,
+        p,
+        OutputTarget::Java,
+        Tier::Expression,
+        &mut Fuel::new(1_000_000),
+    )
+    .unwrap();
+    let text = java(p, ir.method, &s);
+    (s, text)
+}
+
+#[test]
+fn a_monitor_pair_without_a_handler_around_code_that_cannot_throw_is_synchronized() {
+    let text = inline_monitor(false);
+    assert!(text.contains("synchronized (obj) {"), "{text}");
+    assert!(!text.contains("monitor"), "{text}");
+    // A call between them could throw without releasing the lock: no Java form.
+    let text = inline_monitor(true);
+    assert!(text.contains("monitor-enter"), "{text}");
+}
+
+#[test]
+fn identical_super_calls_on_each_path_become_one_leading_call() {
+    // R8's merged constructors: if (z == null) { super(); a(); } else { super(); b(); }
+    for effect_first in [false, true] {
+        let p = program("java-trycatch.dex");
+        let m = method(&p, "Lfx/java/trycatch/TryCatch;-><init>()V");
+        let init = method(&p, "Ljava/lang/Object;-><init>()V");
+        let parse = method(&p, PARSE);
+        let mut b = Build::new(m);
+        let this = b.param(TypeHint::Exact(ty(&p, "Lfx/java/trycatch/TryCatch;")));
+        let e = b.block();
+        let l = b.block();
+        let r = b.block();
+        let s = b.op(e, TypeHint::Exact(ty(&p, "Ljava/lang/String;")), |dst| {
+            Op::Const {
+                dst,
+                value: ConstValue::String(p.symbols().lookup_string("x").unwrap()),
+            }
+        });
+        if effect_first {
+            b.call(e, parse, &[s], None);
+        }
+        b.branch(e, Cond::Eq, this, None, l, r);
+        for blk in [l, r] {
+            let args = b.args(&[this]);
+            b.stmt(
+                blk,
+                Op::Invoke {
+                    dst: None,
+                    kind: InvokeKind::Direct,
+                    target: InvokeTarget::Method(init),
+                    args,
+                },
+            );
+            b.call(blk, parse, &[s], None);
+            b.ret(blk, None);
+        }
+        let ir = b.finish();
+        let decl = declared(
+            m,
+            vec![Type::class(ty(&p, "Lfx/java/trycatch/TryCatch;"))],
+            Type::Prim(Prim::Void),
+        );
+        let (st, text) = run_unverified(&p, &ir, &decl);
+        if effect_first {
+            assert!(st.ledger.hoisted_ctor.is_none(), "{text}");
+            assert_eq!(text.matches("super();").count(), 2, "{text}");
+        } else {
+            assert!(st.ledger.hoisted_ctor.is_some(), "{text}");
+            assert_eq!(text.matches("super();").count(), 1, "{text}");
+            assert!(matches!(
+                st.body.stmts.first(),
+                Some(dexrs_ast::Stmt::CtorCall { .. })
+            ));
+            dexrs_ast::verify(&st.body, MethodKind::Constructor).unwrap();
+        }
+    }
+}
+
+#[test]
+fn conditional_arguments_of_this_stay_expressions() {
+    // Kotlin's $default constructor: this(c1 ? outer : null, c2 ? 0 : 1) -- the first
+    // conditional waits across the second diamond into the call.
+    let p = program("java-inner.dex");
+    let m = method(
+        &p,
+        "Lfx/java/inner/Inner$1;-><init>(Lfx/java/inner/Inner;I)V",
+    );
+    let outer_ty = ty(&p, "Lfx/java/inner/Inner;");
+    let mut b = Build::new(m);
+    let this = b.param(TypeHint::Exact(ty(&p, "Lfx/java/inner/Inner$1;")));
+    let outer = b.param(TypeHint::Exact(outer_ty));
+    let k = b.param(TypeHint::Prim(Prim::Int));
+    let e = b.block();
+    let a1 = b.block();
+    let j1 = b.block();
+    let a2 = b.block();
+    let j2 = b.block();
+    b.branch(e, Cond::Eq, k, None, j1, a1);
+    let null = b.op(a1, TypeHint::Null, |dst| Op::Const {
+        dst,
+        value: ConstValue::I32(0),
+    });
+    b.goto(a1, j1);
+    let (p1, i1) = b.phi(j1, TypeHint::Ref);
+    b.phi_args(j1, i1, &[(e, outer), (a1, null)]);
+    let mask = b.i32(j1, 2);
+    let bit = b.op(j1, TypeHint::Int32, |dst| Op::Binary {
+        dst,
+        op: BinOp::And,
+        kind: NumKind::Int,
+        lhs: k,
+        rhs: mask,
+    });
+    b.branch(j1, Cond::Eq, bit, None, j2, a2);
+    let one = b.i32(a2, 1);
+    b.goto(a2, j2);
+    let (p2, i2) = b.phi(j2, TypeHint::Int32);
+    let zero = b.i32(j1, 0);
+    b.phi_args(j2, i2, &[(j1, zero), (a2, one)]);
+    let args = b.args(&[this, p1, p2]);
+    b.stmt(
+        j2,
+        Op::Invoke {
+            dst: None,
+            kind: InvokeKind::Direct,
+            target: InvokeTarget::Method(m),
+            args,
+        },
+    );
+    b.ret(j2, None);
+    let ir = b.finish();
+    let decl = declared(
+        m,
+        vec![
+            Type::class(ty(&p, "Lfx/java/inner/Inner$1;")),
+            Type::class(outer_ty),
+            Type::Prim(Prim::Int),
+        ],
+        Type::Prim(Prim::Void),
+    );
+    let (s, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    assert!(
+        matches!(s.body.stmts.as_slice(), [dexrs_ast::Stmt::CtorCall { .. }]),
+        "{text}"
+    );
+    assert!(
+        text.contains("this(i == 0 ? inner : null, (i & 2) == 0 ? 0 : 1);"),
+        "{text}"
+    );
+}
+
+#[test]
+fn invoke_super_on_another_object_keeps_its_receiver() {
+    // A static bridge calling invoke-super on its parameter: no Java form; the call keeps
+    // its real receiver, which verify rejects.
+    let p = program("java-trycatch.dex");
+    let m = method(
+        &p,
+        "Lfx/java/trycatch/TryCatch;->nestedFinally(Lfx/java/trycatch/TryCatch$Res;)I",
+    );
+    let value = method(&p, "Lfx/java/trycatch/TryCatch$Res;->value()I");
+    let res = ty(&p, "Lfx/java/trycatch/TryCatch$Res;");
+    let mut b = Build::new(m);
+    let r = b.param(TypeHint::Exact(res));
+    let e = b.block();
+    let args = b.args(&[r]);
+    let v = b.op(e, TypeHint::Prim(Prim::Int), |dst| Op::Invoke {
+        dst: Some(dst),
+        kind: InvokeKind::Super,
+        target: InvokeTarget::Method(value),
+        args,
+    });
+    b.ret(e, Some(v));
+    let ir = b.finish();
+    let decl = declared(m, vec![Type::class(res)], Type::Prim(Prim::Int));
+    let sigs = UnitSignatures::new();
+    let table = dexrs_types::infer(&ir, &p, &decl, &sigs, &mut Fuel::new(1_000_000));
+    let types = Typing {
+        table: &table,
+        sigs: &sigs,
+    };
+    let s = structure_tier(
+        &ir,
+        &types,
+        &p,
+        OutputTarget::Java,
+        Tier::Expression,
+        &mut Fuel::new(1_000_000),
+    )
+    .unwrap();
+    let text = format!("{:?}", s.body);
+    assert!(
+        !text.contains("kind: Super, recv: Some(Expr { kind: Super"),
+        "{text}"
+    );
+    assert!(dexrs_ast::verify(&s.body, MethodKind::Static).is_err());
+}
+
+#[test]
+fn a_catch_list_nests_in_the_chain_its_handlers_code_names() {
+    // Kotlin: try { try { body } catch (A e) { throw e } catch (B e) { f() } }
+    //         catch (A e) { throw e } catch (C e) { return 2 }
+    // The body's list is [A->h1, B->h2, C->h9]; the handlers' code throws to
+    // [A->h3, C->h9]: the inner try's chain is that list, its A entry shadowed.
+    let p = program("java-trycatch.dex");
+    let (mut b, s, decl, _) = string_method(&p);
+    let parse = method(&p, PARSE);
+    let (Some(a), Some(bt), Some(c)) = (
+        p.symbols().lookup_type("Ljava/lang/NumberFormatException;"),
+        p.symbols().lookup_type("Ljava/lang/NullPointerException;"),
+        p.symbols().lookup_type("Ljava/lang/Exception;"),
+    ) else {
+        return;
+    };
+    let body = b.block();
+    let h1 = b.block();
+    let h2 = b.block();
+    let h9 = b.block();
+    let h3 = b.block();
+    let done = b.block();
+    let v = b
+        .call(body, parse, &[s], Some(TypeHint::Prim(Prim::Int)))
+        .unwrap();
+    b.goto(body, done);
+    for (t, h) in [(a, h1), (bt, h2), (c, h9)] {
+        b.b.add_catch(body, Some(t), h);
+    }
+    let e1 = b.op(h1, TypeHint::Exact(a), |dst| Op::Exception { dst });
+    b.term(h1, Terminator::Throw(e1));
+    b.op(h2, TypeHint::Exact(bt), |dst| Op::Exception { dst });
+    let w = b
+        .call(h2, parse, &[s], Some(TypeHint::Prim(Prim::Int)))
+        .unwrap();
+    b.ret(h2, Some(w));
+    for h in [h1, h2] {
+        b.b.add_catch(h, Some(a), h3);
+        b.b.add_catch(h, Some(c), h9);
+    }
+    b.op(h9, TypeHint::Ref, |dst| Op::Exception { dst });
+    let two = b.i32(h9, 2);
+    b.ret(h9, Some(two));
+    let e3 = b.op(h3, TypeHint::Exact(a), |dst| Op::Exception { dst });
+    b.term(h3, Terminator::Throw(e3));
+    b.ret(done, Some(v));
+    let ir = b.finish();
+    let (_, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    assert_eq!(text.matches("try {").count(), 2, "{text}");
+    assert_eq!(
+        text.matches("catch (NumberFormatException").count(),
+        2,
+        "{text}"
+    );
+    // The inner try's clauses lie inside the outer try, whose clauses catch what they throw.
+    let inner = text.find("catch (NullPointerException").unwrap();
+    let outer = text.find("catch (Exception").unwrap();
+    assert!(inner < outer, "{text}");
+}
+
+#[test]
+fn a_case_entered_with_copies_is_not_entered_by_fall_through() {
+    // Each case's switch edge assigns the next case's phi: every case breaks out instead.
+    let (p, ir, decl) = fall_through_switch(3, true);
+    let (_, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    assert!(text.matches("break").count() >= 2, "{text}");
+    let (p, ir, decl) = fall_through_switch(3, false);
+    let (_, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    assert!(!text.contains("break"), "{text}");
+}
+
+#[test]
+fn a_captured_value_keeps_its_own_variable() {
+    // Op anonymous(int k): v = phi(k, k + k); new Inner$1(this, v) -- the anonymous class
+    // captures v, which must stay effectively final: no variable shared with k or k + k.
+    let p = program("java-inner.dex");
+    let m = method(
+        &p,
+        "Lfx/java/inner/Inner;->anonymous(I)Lfx/java/inner/Inner$Op;",
+    );
+    let class = ty(&p, "Lfx/java/inner/Inner$1;");
+    let init = method(
+        &p,
+        "Lfx/java/inner/Inner$1;-><init>(Lfx/java/inner/Inner;I)V",
+    );
+    let mut b = Build::new(m);
+    let this = b.param(TypeHint::Exact(ty(&p, "Lfx/java/inner/Inner;")));
+    let k = b.param(TypeHint::Prim(Prim::Int));
+    let e = b.block();
+    let l = b.block();
+    let j = b.block();
+    b.branch(e, Cond::Eq, k, None, j, l);
+    let kk = b.add(l, k, k);
+    // A second reader of k + k: without the capture rule it would share v's variable.
+    let twice = b.add(l, kk, kk);
+    let local = method(
+        &p,
+        "Lfx/java/inner/Inner;->local(I)Lfx/java/inner/Inner$Op;",
+    );
+    let largs = b.args(&[this, twice]);
+    b.stmt(
+        l,
+        Op::Invoke {
+            dst: None,
+            kind: InvokeKind::Virtual,
+            target: InvokeTarget::Method(local),
+            args: largs,
+        },
+    );
+    b.goto(l, j);
+    let (v, phi) = b.phi(j, TypeHint::Int32);
+    b.phi_args(j, phi, &[(e, k), (l, kk)]);
+    let obj = b.op(j, TypeHint::Exact(class), |dst| Op::NewInstance {
+        dst,
+        ty: class,
+    });
+    let args = b.args(&[obj, this, v]);
+    b.stmt(
+        j,
+        Op::Invoke {
+            dst: None,
+            kind: InvokeKind::Direct,
+            target: InvokeTarget::Method(init),
+            args,
+        },
+    );
+    b.ret(j, Some(obj));
+    let ir = b.finish();
+    let decl = declared(
+        m,
+        vec![
+            Type::class(ty(&p, "Lfx/java/inner/Inner;")),
+            Type::Prim(Prim::Int),
+        ],
+        Type::class(ty(&p, "Lfx/java/inner/Inner$Op;")),
+    );
+    let (s, text) = run_unverified(&p, &ir, &decl);
+    // The phi's variable holds the phi alone, and the parameter keeps its own.
+    assert!(
+        s.body
+            .locals
+            .iter()
+            .all(|d| !d.values.contains(&v) || d.values == [v]),
+        "{text}"
+    );
+    assert!(text.contains("new Inner$1(this, "), "{text}");
+}
+
+// ---- review fixes: finally soundness ----
+
+const FIN_INT: &str = "Lfx/java/trycatch/TryCatch;->finallyNoException(I)I";
+
+/// A debug range named `name` over the whole method, in register `reg`.
+fn whole_range(p: &Program<'_>, name: &str, reg: u16) -> Option<dexrs_ir::LocalRange> {
+    Some(dexrs_ir::LocalRange {
+        reg,
+        name: dexrs_ir::VarName::Named(p.symbols().lookup_string(name)?),
+        ty: p.symbols().lookup_type("I"),
+        signature: None,
+        start: CodeUnit(0),
+        end: CodeUnit(1_000_000),
+    })
+}
+
+/// `static int f(int x) { try { x = f(x); } finally { x = x * 10; f(x); } return R; }`
+/// as d8 compiles it with local variable information, every value of `x` bound to one
+/// local `x`: the copy of `F` on the normal exit, and the handler `e = exception;
+/// x = x * 10; f(x); throw e` (which reads the `x` from before the call). `R` is the `x`
+/// the try assigned with `read_after` (javac's `return x;` inside the try, the copy
+/// before it), 0 otherwise.
+fn finally_reassigning_a_named_local(read_after: bool) -> Option<String> {
+    let p = program("java-trycatch.dex");
+    let m = method(&p, FIN_INT);
+    let mut b = Build::with_locals(m, vec![whole_range(&p, "x", 0)?]);
+    let int = TypeHint::Prim(Prim::Int);
+    let x0 = b.param(int);
+    let e = b.block();
+    let c = b.block();
+    let h = b.block();
+    b.b.bind_local(dexrs_ir::LocalRangeId(0), x0, CodeUnit(0));
+    let x1 = b.call(e, m, &[x0], Some(int)).unwrap();
+    b.bind(0, e, x1);
+    b.goto(e, c);
+    b.b.add_catch(e, None, h);
+    // The copy, then the code after the statement.
+    let ten = b.i32(c, 10);
+    let x2 = b.op(c, TypeHint::Int32, |dst| Op::Binary {
+        dst,
+        op: BinOp::Mul,
+        kind: NumKind::Int,
+        lhs: x1,
+        rhs: ten,
+    });
+    b.bind(0, c, x2);
+    b.call(c, m, &[x2], None);
+    let r = if read_after { x1 } else { b.i32(c, 0) };
+    b.ret(c, Some(r));
+    // The handler.
+    let thr = ty(&p, "Ljava/lang/Throwable;");
+    let ex = b.op(h, TypeHint::Exact(thr), |dst| Op::Exception { dst });
+    let ten = b.i32(h, 10);
+    let x3 = b.op(h, TypeHint::Int32, |dst| Op::Binary {
+        dst,
+        op: BinOp::Mul,
+        kind: NumKind::Int,
+        lhs: x0,
+        rhs: ten,
+    });
+    b.bind(0, h, x3);
+    b.call(h, m, &[x3], None);
+    b.term(h, Terminator::Throw(ex));
+    let ir = b.finish();
+    let mut decl = declared(m, vec![Type::Prim(Prim::Int)], Type::Prim(Prim::Int));
+    decl.locals = vec![Some(Type::Prim(Prim::Int))];
+    decl.bindings = ir.local_bindings.clone();
+    Some(run(&p, &ir, &decl, Tier::Expression).unwrap().1)
+}
+
+#[test]
+fn a_finally_that_reassigns_a_named_local_read_after_the_try_stays_a_catch() {
+    // Printed as a finally, `x = x * 10` would run on the normal path too and overwrite
+    // the `x` the method returns (javac -g, d8 --debug: 20 instead of 2 for x = 1).
+    let Some(text) = finally_reassigning_a_named_local(true) else {
+        return;
+    };
+    assert!(!text.contains("finally {"), "{text}");
+    assert!(text.contains("catch (Throwable"), "{text}");
+    // With nothing of x read after the copy, the same handler is a finally block.
+    let text = finally_reassigning_a_named_local(false).unwrap();
+    assert!(text.contains("} finally {"), "{text}");
+    assert!(!text.contains("catch"), "{text}");
+}
+
+#[test]
+fn a_finally_whose_loop_shares_a_variable_with_the_returned_value_stays_a_catch() {
+    // Release build, no names: `int x = f(a); try { f(x); } finally { while (x < 100)
+    // x = f(x); f(x); } return x;`. The handler's loop phi takes the variable of the `x`
+    // the method returns (it is dead in the handler), so the printed finally would
+    // overwrite it on the normal path.
+    let p = program("java-trycatch.dex");
+    let m = method(&p, FIN_INT);
+    let int = TypeHint::Prim(Prim::Int);
+    let mut b = Build::new(m);
+    let a = b.param(int);
+    let e = b.block();
+    let t = b.block();
+    let thr = ty(&p, "Ljava/lang/Throwable;");
+    let x0 = b.call(e, m, &[a], Some(int)).unwrap();
+    b.goto(e, t);
+    b.call(t, m, &[x0], None);
+    // The copy: pre (bound), head (phi, test), body (x = f(x)), out (f(x); return x0).
+    let cpre = b.block();
+    let chead = b.block();
+    let cbody = b.block();
+    let cout = b.block();
+    // The handler: the same, with `e = exception` first and `throw e` last.
+    let h = b.block();
+    let hhead = b.block();
+    let hbody = b.block();
+    let hout = b.block();
+    b.goto(t, cpre);
+    b.b.add_catch(t, None, h);
+    let ex = b.op(h, TypeHint::Exact(thr), |dst| Op::Exception { dst });
+    for (pre, head, body, out, last) in [
+        (cpre, chead, cbody, cout, None),
+        (h, hhead, hbody, hout, Some(ex)),
+    ] {
+        let k = b.i32(pre, 100);
+        b.goto(pre, head);
+        let (x, phi) = b.phi(head, TypeHint::Int32);
+        b.branch(head, Cond::Ge, x, Some(k), out, body);
+        let next = b.call(body, m, &[x], Some(int)).unwrap();
+        b.goto(body, head);
+        b.phi_args(head, phi, &[(pre, x0), (body, next)]);
+        b.call(out, m, &[x], None);
+        match last {
+            Some(ex) => b.term(out, Terminator::Throw(ex)),
+            None => b.ret(out, Some(x0)),
+        }
+    }
+    let ir = b.finish();
+    let decl = declared(m, vec![Type::Prim(Prim::Int)], Type::Prim(Prim::Int));
+    let (_, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    assert!(!text.contains("finally {"), "{text}");
+    assert!(text.contains("catch (Throwable"), "{text}");
+}
+
+#[test]
+fn a_copy_under_another_handler_than_the_finally_body_is_not_a_copy() {
+    // try { parse(s); } finally { parse(s); } with the copy on the normal exit covered by
+    // `catch (NumberFormatException) { return -1; }` and the handler's code by nothing:
+    // an exception of the copy returns -1 in the bytecode and would propagate from a
+    // printed finally block.
+    let p = program("java-trycatch.dex");
+    let (mut b, s, decl, _) = string_method(&p);
+    let parse = method(&p, PARSE);
+    let nfe = ty(&p, NFE);
+    let thr = ty(&p, "Ljava/lang/Throwable;");
+    let e = b.block();
+    let c = b.block();
+    let r = b.block();
+    let fh = b.block();
+    let oh = b.block();
+    b.call(e, parse, &[s], None);
+    b.goto(e, c);
+    b.b.add_catch(e, None, fh);
+    b.call(c, parse, &[s], None);
+    b.goto(c, r);
+    b.b.add_catch(c, Some(nfe), oh);
+    let one = b.i32(r, 1);
+    b.ret(r, Some(one));
+    let ex = b.op(fh, TypeHint::Exact(thr), |dst| Op::Exception { dst });
+    b.call(fh, parse, &[s], None);
+    b.term(fh, Terminator::Throw(ex));
+    b.op(oh, TypeHint::Exact(nfe), |dst| Op::Exception { dst });
+    let m1 = b.i32(oh, -1);
+    b.ret(oh, Some(m1));
+    let ir = b.finish();
+    let (_, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    assert!(!text.contains("finally {"), "{text}");
+    assert!(text.contains("catch (Throwable"), "{text}");
+}
+
+#[test]
+fn a_return_inside_the_try_without_a_copy_keeps_the_catch_all() {
+    // try { parse(s); if (s == null) { parse(s); return 0; } parse(s); } finally {
+    // ordered(s); } -- the return inside the range leaves without running F in the
+    // bytecode (javac would have copied F before it, outside the range).
+    let p = program("java-trycatch.dex");
+    let (mut b, s, decl, _) = string_method(&p);
+    let parse = method(&p, PARSE);
+    let ordered = method(
+        &p,
+        "Lfx/java/trycatch/TryCatch;->ordered(Ljava/lang/Object;)I",
+    );
+    let thr = ty(&p, "Ljava/lang/Throwable;");
+    let e = b.block();
+    let r = b.block();
+    let k = b.block();
+    let x = b.block();
+    let h = b.block();
+    b.call(e, parse, &[s], None);
+    b.branch(e, Cond::Eq, s, None, r, k);
+    b.call(r, parse, &[s], None);
+    let z = b.i32(r, 0);
+    b.ret(r, Some(z));
+    b.call(k, parse, &[s], None);
+    b.goto(k, x);
+    for blk in [e, r, k] {
+        b.b.add_catch(blk, None, h);
+    }
+    b.call(x, ordered, &[s], None);
+    let one = b.i32(x, 1);
+    b.ret(x, Some(one));
+    let ex = b.op(h, TypeHint::Exact(thr), |dst| Op::Exception { dst });
+    b.call(h, ordered, &[s], None);
+    b.term(h, Terminator::Throw(ex));
+    let ir = b.finish();
+    let (_, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    assert!(!text.contains("finally {"), "{text}");
+    assert!(text.contains("catch (Throwable"), "{text}");
+}
+
+// ---- review fixes: work bounds of the stage C2 rules ----
+
+#[test]
+fn many_inits_of_one_shared_allocation_cost_linear_work() {
+    // One `new Object` whose <init> runs in each of 4,001 switch cases, then 2,000 calls:
+    // one walk from the allocation and one from all the calls at once, not one per call.
+    on_small_stack(|| {
+        let p = program("java-trycatch.dex");
+        let m = method(
+            &p,
+            "Lfx/java/trycatch/TryCatch;->message(Ljava/lang/String;)Ljava/lang/String;",
+        );
+        let obj = ty(&p, "Ljava/lang/Object;");
+        let init = method(&p, "Ljava/lang/Object;-><init>()V");
+        let parse = method(&p, PARSE);
+        let (k, t) = (4000usize, 2000usize);
+        let mut b = Build::new(m);
+        let s = b.param(TypeHint::Exact(ty(&p, "Ljava/lang/String;")));
+        let e = b.block();
+        let cases: Vec<BlockId> = (0..=k).map(|_| b.block()).collect();
+        let j = b.block();
+        let v = b.op(e, TypeHint::Exact(obj), |dst| Op::NewInstance {
+            dst,
+            ty: obj,
+        });
+        let key = b
+            .call(e, parse, &[s], Some(TypeHint::Prim(Prim::Int)))
+            .unwrap();
+        let table = b.b.add_switch_table(SwitchTable {
+            cases: cases
+                .iter()
+                .take(k)
+                .enumerate()
+                .map(|(i, &c)| SwitchCase {
+                    key: i as i32,
+                    target: c,
+                })
+                .collect(),
+        });
+        b.term(
+            e,
+            Terminator::Switch {
+                key,
+                table,
+                default: cases[k],
+            },
+        );
+        for &c in &cases {
+            let args = b.args(&[v]);
+            b.stmt(
+                c,
+                Op::Invoke {
+                    dst: None,
+                    kind: InvokeKind::Direct,
+                    target: InvokeTarget::Method(init),
+                    args,
+                },
+            );
+            b.goto(c, j);
+        }
+        for _ in 0..t {
+            b.call(j, parse, &[s], None);
+        }
+        b.ret(j, Some(s));
+        let ir = b.finish();
+        let decl = declared(
+            m,
+            vec![Type::class(ty(&p, "Ljava/lang/String;"))],
+            Type::class(ty(&p, "Ljava/lang/String;")),
+        );
+        let (r, spent, d) = timed(&p, &ir, &decl, FUEL);
+        let st = r.unwrap();
+        assert_eq!(st.ledger.fused.len(), k + 1);
+        assert_fast("4,001 inits of one allocation", d, 30);
+        assert!(spent < 200 * (k + t) as u64, "{spent}");
+    });
+}
+
+/// A constructor switching over `c` cases plus the default, each 10 constants then
+/// `super(); return;`; with `effect_first`, `parse("x")` runs before the switch, so the
+/// calls cannot become one leading call and the walk from the entry stops at once.
+fn many_super_calls(c: usize, effect_first: bool) -> (Program<'static>, MethodIr, DeclaredTypes) {
+    let p = program("java-trycatch.dex");
+    let m = method(&p, "Lfx/java/trycatch/TryCatch;-><init>()V");
+    let init = method(&p, "Ljava/lang/Object;-><init>()V");
+    let parse = method(&p, PARSE);
+    let mut b = Build::new(m);
+    let this = b.param(TypeHint::Exact(ty(&p, "Lfx/java/trycatch/TryCatch;")));
+    let e = b.block();
+    let cases: Vec<BlockId> = (0..=c).map(|_| b.block()).collect();
+    if effect_first {
+        let x = b.op(e, TypeHint::Exact(ty(&p, "Ljava/lang/String;")), |dst| {
+            Op::Const {
+                dst,
+                value: ConstValue::String(p.symbols().lookup_string("x").unwrap()),
+            }
+        });
+        b.call(e, parse, &[x], None);
+    }
+    let key = b.i32(e, 0);
+    let table = b.b.add_switch_table(SwitchTable {
+        cases: cases
+            .iter()
+            .take(c)
+            .enumerate()
+            .map(|(i, &t)| SwitchCase {
+                key: i as i32,
+                target: t,
+            })
+            .collect(),
+    });
+    b.term(
+        e,
+        Terminator::Switch {
+            key,
+            table,
+            default: cases[c],
+        },
+    );
+    for &t in &cases {
+        for q in 0..10 {
+            b.i32(t, q);
+        }
+        let args = b.args(&[this]);
+        b.stmt(
+            t,
+            Op::Invoke {
+                dst: None,
+                kind: InvokeKind::Direct,
+                target: InvokeTarget::Method(init),
+                args,
+            },
+        );
+        b.ret(t, None);
+    }
+    let ir = b.finish();
+    let decl = declared(
+        m,
+        vec![Type::class(ty(&p, "Lfx/java/trycatch/TryCatch;"))],
+        Type::Prim(Prim::Void),
+    );
+    (p, ir, decl)
+}
+
+#[test]
+fn thousands_of_identical_super_calls_are_hoisted_in_linear_time() {
+    // 10,001 calls: each instruction on the walk from the entry is recognised as a call or
+    // not in constant time.
+    on_small_stack(|| {
+        let (p, ir, decl) = many_super_calls(10_000, false);
+        let insts = ir.insts.len() as u64;
+        let (r, spent, d) = timed(&p, &ir, &decl, FUEL);
+        let st = r.unwrap();
+        assert!(st.ledger.hoisted_ctor.is_some());
+        assert_fast("10,001 super() calls", d, 30);
+        assert!(spent < 100 * insts, "{spent} for {insts}");
+        // About as long as the same constructor whose walk stops at the entry.
+        let (p, ir, decl) = many_super_calls(10_000, true);
+        let (r, _, base) = timed(&p, &ir, &decl, FUEL);
+        assert!(r.unwrap().ledger.hoisted_ctor.is_none());
+        assert!(
+            d < base * 3 + std::time::Duration::from_secs(1),
+            "{d:?} against {base:?}"
+        );
+    });
+}
+
+/// `a` (a debug local) reassigned `g` times in straight-line code (`a = a + 1`), then `m`
+/// values bound to a second register's range of the same name, each `a + 2` and each
+/// interfering with the first group (its last value is returned after them).
+fn one_name_many_values(g: usize, m: usize) -> Option<(Program<'static>, MethodIr, DeclaredTypes)> {
+    let p = program("java-arith.dex");
+    let f = method(&p, INT_BINARY);
+    let mut b = Build::with_locals(f, vec![whole_range(&p, "a", 0)?, whole_range(&p, "a", 1)?]);
+    let x = b.param(TypeHint::Prim(Prim::Int));
+    b.param(TypeHint::Prim(Prim::Int));
+    let e = b.block();
+    let one = b.i32(e, 1);
+    let two = b.i32(e, 2);
+    let mut v = x;
+    for _ in 0..g {
+        v = b.add(e, v, one);
+        b.bind(0, e, v);
+    }
+    for _ in 0..m {
+        let w = b.add(e, v, two);
+        b.bind(1, e, w);
+        b.call(e, f, &[w, w], None);
+    }
+    b.ret(e, Some(v));
+    let ir = b.finish();
+    let mut decl = declared(f, vec![Type::Prim(Prim::Int); 2], Type::Prim(Prim::Int));
+    decl.locals = vec![Some(Type::Prim(Prim::Int)); 2];
+    decl.bindings = ir.local_bindings.clone();
+    Some((p, ir, decl))
+}
+
+#[test]
+fn one_debug_local_with_thousands_of_values_coalesces_in_linear_work() {
+    on_small_stack(|| {
+        // 4,000 values of one name: one variable, each union a constant amount of work.
+        let Some((p, ir, decl)) = one_name_many_values(4000, 0) else {
+            return;
+        };
+        let (r, spent, d) = timed(&p, &ir, &decl, FUEL);
+        let s = r.unwrap();
+        assert!(s.body.locals.iter().any(|l| l.values.len() >= 4000));
+        assert_fast("4,000 values of one name", d, 30);
+        assert!(spent < 200 * 4000, "{spent}");
+        // Then 30,000 values of the same name that interfere with it: each failed union
+        // is charged as it is tried and costs a constant amount too.
+        let (p, ir, decl) = one_name_many_values(4000, 30_000).unwrap();
+        let (r, spent, d) = timed(&p, &ir, &decl, FUEL);
+        r.unwrap();
+        assert_fast("30,000 interfering values of one name", d, 30);
+        assert!(spent < 200 * 34_000, "{spent}");
+    });
+}
+
+#[test]
+fn thousands_of_try_finally_statements_cost_linear_work() {
+    // try { parse(s); } finally { int v = parse(s); }  2,000 times: each copy's values
+    // are checked through their readers, not by a scan of the method.
+    on_small_stack(|| {
+        let p = program("java-trycatch.dex");
+        let (mut b, s, decl, _) = string_method(&p);
+        let parse = method(&p, PARSE);
+        let thr = ty(&p, "Ljava/lang/Throwable;");
+        let int = Some(TypeHint::Prim(Prim::Int));
+        let n = 2000;
+        let tries: Vec<BlockId> = (0..=n).map(|_| b.block()).collect();
+        for k in 0..n {
+            let c = b.block();
+            let h = b.block();
+            b.call(tries[k], parse, &[s], None);
+            b.goto(tries[k], c);
+            b.b.add_catch(tries[k], None, h);
+            b.call(c, parse, &[s], int);
+            b.goto(c, tries[k + 1]);
+            let ex = b.op(h, TypeHint::Exact(thr), |dst| Op::Exception { dst });
+            b.call(h, parse, &[s], int);
+            b.term(h, Terminator::Throw(ex));
+        }
+        let z = b.i32(tries[n], 0);
+        b.ret(tries[n], Some(z));
+        let ir = b.finish();
+        let (r, spent, d) = timed(&p, &ir, &decl, FUEL);
+        let st = r.unwrap();
+        let finallies = st
+            .body
+            .stmts
+            .iter()
+            .filter(|x| {
+                matches!(
+                    x,
+                    dexrs_ast::Stmt::Try {
+                        finally: Some(_),
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(finallies, n);
+        assert_fast("2,000 try/finally statements", d, 30);
+        // Linear work per statement, plus the liveness of coalescing, whose sets
+        // (blocks times candidates) are bounded by `MAX_LIVE_WORDS`.
+        let live = 4 * crate::coalesce::MAX_LIVE_WORDS as u64;
+        assert!(spent < 300 * n as u64 + live, "{spent}");
+    });
+}
+
+/// `a_r = f(z)` for each r, then `try { parse(s); } finally { switch (parse(s)) { case 0:
+/// a_r = r + 1 ...; } f(a_r)... }`: `F` is a switch over `targets` cases joining with
+/// `phis` phis (case 0 assigns each a constant, the others keep `a_r`), each read once
+/// after the join, which then jumps to the rethrow (to the `return` after the copy). With
+/// `differ` 1, the copy's last phi keeps `a_r` on case 0 too: the walk pairs every block,
+/// then the phis disagree; with 2, the copy's switch key is another call: the walk stops
+/// at once.
+fn finally_with_a_wide_join(
+    targets: usize,
+    phis: usize,
+    differ: u8,
+) -> (Program<'static>, MethodIr, DeclaredTypes) {
+    let p = program("java-trycatch.dex");
+    let (mut b, s, decl, _) = string_method(&p);
+    let parse = method(&p, PARSE);
+    let fin = method(&p, FIN_INT);
+    let thr = ty(&p, "Ljava/lang/Throwable;");
+    let int = Some(TypeHint::Prim(Prim::Int));
+    let e = b.block();
+    let t = b.block();
+    let z = b.call(e, parse, &[s], int).unwrap();
+    let before: Vec<ValueId> = (0..phis)
+        .map(|_| b.call(e, fin, &[z], int).unwrap())
+        .collect();
+    b.goto(e, t);
+    b.call(t, parse, &[s], None);
+    let c = b.block();
+    let h = b.block();
+    b.goto(t, c);
+    b.b.add_catch(t, None, h);
+    let ex = b.op(h, TypeHint::Exact(thr), |dst| Op::Exception { dst });
+    for (start, last) in [(c, None), (h, Some(ex))] {
+        let key = if differ == 2 && last.is_none() {
+            b.call(start, fin, &[z], int).unwrap()
+        } else {
+            b.call(start, parse, &[s], int).unwrap()
+        };
+        let cases: Vec<BlockId> = (0..targets).map(|_| b.block()).collect();
+        let join = b.block();
+        let table = b.b.add_switch_table(SwitchTable {
+            cases: cases
+                .iter()
+                .enumerate()
+                .map(|(i, &x)| SwitchCase {
+                    key: i as i32,
+                    target: x,
+                })
+                .collect(),
+        });
+        b.term(
+            start,
+            Terminator::Switch {
+                key,
+                table,
+                default: join,
+            },
+        );
+        let consts: Vec<ValueId> = (0..phis).map(|r| b.i32(cases[0], r as i32 + 1)).collect();
+        for &x in &cases {
+            b.goto(x, join);
+        }
+        let mut reads = Vec::with_capacity(phis);
+        let preds: Vec<BlockId> = b.b.preds(join).iter().map(|x| x.block).collect();
+        for r in 0..phis {
+            let (v, phi) = b.phi(join, TypeHint::Int32);
+            let first = if differ == 1 && last.is_none() && r + 1 == phis {
+                before[r]
+            } else {
+                consts[r]
+            };
+            let args: Vec<ValueId> = preds
+                .iter()
+                .map(|&x| if x == cases[0] { first } else { before[r] })
+                .collect();
+            b.b.set_phi_args(phi, &args);
+            reads.push(v);
+        }
+        for v in reads {
+            b.call(join, fin, &[v], None);
+        }
+        let tail = b.block();
+        b.goto(join, tail);
+        match last {
+            Some(ex) => b.term(tail, Terminator::Throw(ex)),
+            None => b.ret(tail, Some(z)),
+        }
+    }
+    let ir = b.finish();
+    (p, ir, decl)
+}
+
+#[test]
+fn a_finally_join_with_thousands_of_predecessors_is_checked_in_linear_work() {
+    on_small_stack(|| {
+        // 4,000 predecessors and 200 phis: one lookup per predecessor, not a search.
+        let (p, ir, decl) = finally_with_a_wide_join(4000, 200, 0);
+        let (r, spent, d) = timed(&p, &ir, &decl, FUEL);
+        let st = r.unwrap();
+        assert!(
+            st.ledger
+                .removed
+                .contains(&Some(crate::Removal::FinallyHandler))
+        );
+        assert_fast("a finally join of 4,000 predecessors", d, 30);
+        assert!(spent < 20 * 4000 * 200, "{spent}");
+        // The same method with a copy the walk rejects at its first instruction costs
+        // about as much: checking the join's phis adds work linear in their arguments.
+        let (p, ir, decl) = finally_with_a_wide_join(4000, 200, 2);
+        let (r, _, base) = timed(&p, &ir, &decl, FUEL);
+        r.unwrap();
+        assert!(
+            d < base * 4 + std::time::Duration::from_secs(2),
+            "{d:?} against {base:?}"
+        );
+        // A match that fails on the last phi spends the same fuel on every run: the walk's
+        // maps are ordered.
+        let (p, ir, decl) = finally_with_a_wide_join(500, 20, 1);
+        let runs: Vec<u64> = (0..4).map(|_| timed(&p, &ir, &decl, FUEL).1).collect();
+        assert!(runs.windows(2).all(|w| w[0] == w[1]), "{runs:?}");
+        let (r, _, _) = timed(&p, &ir, &decl, FUEL);
+        assert!(
+            !r.unwrap()
+                .ledger
+                .removed
+                .contains(&Some(crate::Removal::FinallyHandler))
+        );
+    });
+}
+
+#[test]
+fn thousands_of_variables_declared_before_their_ifs_cost_linear_work() {
+    // if (x == 0) { v = f(y, x); } else { f(x, y); v = f(x, y); } f(v, v); f(v, v);
+    // 10,000 times: each v is declared before its if; the declarations go in with one
+    // pass over the list, and the definite-assignment sets cover only those variables.
+    on_small_stack(|| {
+        let p = program("java-arith.dex");
+        let (mut b, x, y, decl, m) = int2(&p);
+        let int = Some(TypeHint::Prim(Prim::Int));
+        let n = 10_000;
+        let heads: Vec<BlockId> = (0..=n).map(|_| b.block()).collect();
+        for k in 0..n {
+            let t = b.block();
+            let f = b.block();
+            let j = b.block();
+            b.branch(heads[k], Cond::Eq, x, None, t, f);
+            let a = b.call(t, m, &[y, x], int).unwrap();
+            b.goto(t, j);
+            b.call(f, m, &[x, y], None);
+            let c = b.call(f, m, &[x, y], int).unwrap();
+            b.goto(f, j);
+            let (v, phi) = b.phi(j, TypeHint::Int32);
+            b.phi_args(j, phi, &[(t, a), (f, c)]);
+            b.call(j, m, &[v, v], None);
+            b.call(j, m, &[v, v], None);
+            b.goto(j, heads[k + 1]);
+        }
+        b.ret(heads[n], Some(x));
+        let ir = b.finish();
+        let (r, spent, d) = timed(&p, &ir, &decl, FUEL);
+        let s = r.unwrap();
+        let declared_alone = s
+            .body
+            .stmts
+            .iter()
+            .filter(|x| matches!(x, dexrs_ast::Stmt::Declare { init: None, .. }))
+            .count();
+        assert_eq!(declared_alone, n);
+        assert_fast("10,000 variables declared before their ifs", d, 30);
+        assert!(spent < 1000 * n as u64, "{spent}");
+    });
+}
+
+#[test]
+fn thousands_of_locals_in_straight_line_code_cost_linear_work() {
+    on_small_stack(|| {
+        // v = f(x, y); f(v, v); f(v, v);  20,000 times: every variable is declared where it
+        // is assigned, and nothing is asked of definite assignment.
+        let p = program("java-arith.dex");
+        let (mut b, x, y, decl, m) = int2(&p);
+        let int = Some(TypeHint::Prim(Prim::Int));
+        let n = 20_000;
+        let e = b.block();
+        for _ in 0..n {
+            let v = b.call(e, m, &[x, y], int).unwrap();
+            b.call(e, m, &[v, v], None);
+            b.call(e, m, &[v, v], None);
+        }
+        b.ret(e, Some(x));
+        let ir = b.finish();
+        let (r, spent, d) = timed(&p, &ir, &decl, FUEL);
+        r.unwrap();
+        assert_fast("20,000 locals in straight-line code", d, 30);
+        assert!(spent < 100 * n as u64, "{spent}");
+        // The same with `if (v == 0) return v;` after each.
+        let (mut b, x, y, decl, m) = int2(&p);
+        let n = 10_000;
+        let heads: Vec<BlockId> = (0..=n).map(|_| b.block()).collect();
+        for k in 0..n {
+            let r = b.block();
+            let v = b.call(heads[k], m, &[x, y], int).unwrap();
+            b.call(heads[k], m, &[v, v], None);
+            b.branch(heads[k], Cond::Eq, v, None, r, heads[k + 1]);
+            b.ret(r, Some(v));
+        }
+        b.ret(heads[n], Some(x));
+        let ir = b.finish();
+        let (r, spent, d) = timed(&p, &ir, &decl, FUEL);
+        r.unwrap();
+        assert_fast("10,000 locals each tested", d, 30);
+        assert!(spent < 300 * n as u64, "{spent}");
+    });
+}
+
+#[test]
+fn thousands_of_sibling_try_regions_split_in_linear_work() {
+    // parse(s) outside any try, then a switch whose 20,000 cases each call parse(s) in
+    // their own range of one handler: the key's members are dominator-tree siblings that
+    // cannot form one region; each finds the members its entry dominates by a binary
+    // search, and leaving them does not rescan the exit block's predecessors.
+    on_small_stack(|| {
+        let p = program("java-trycatch.dex");
+        let (mut b, s, decl, _) = string_method(&p);
+        let parse = method(&p, PARSE);
+        let nfe = ty(&p, NFE);
+        let n = 20_000;
+        let e = b.block();
+        let cases: Vec<BlockId> = (0..n).map(|_| b.block()).collect();
+        let h = b.block();
+        let end = b.block();
+        let key = b
+            .call(e, parse, &[s], Some(TypeHint::Prim(Prim::Int)))
+            .unwrap();
+        let table = b.b.add_switch_table(SwitchTable {
+            cases: cases
+                .iter()
+                .enumerate()
+                .map(|(i, &c)| SwitchCase {
+                    key: i as i32,
+                    target: c,
+                })
+                .collect(),
+        });
+        b.term(
+            e,
+            Terminator::Switch {
+                key,
+                table,
+                default: end,
+            },
+        );
+        for &c in &cases {
+            b.call(c, parse, &[s], None);
+            b.goto(c, end);
+            b.b.add_catch(c, Some(nfe), h);
+        }
+        b.op(h, TypeHint::Exact(nfe), |dst| Op::Exception { dst });
+        let one = b.i32(h, 1);
+        b.ret(h, Some(one));
+        let z = b.i32(end, 0);
+        b.ret(end, Some(z));
+        let ir = b.finish();
+        let (r, spent, d) = timed(&p, &ir, &decl, FUEL);
+        r.unwrap();
+        assert_fast("20,000 sibling members of one key", d, 30);
+        assert!(spent < 300 * n as u64, "{spent}");
+    });
+}
+
+#[test]
+fn a_return_after_a_copy_in_a_nested_catch_clause_is_inside_the_finally() {
+    // R8's shape of Guava's `try { try { value(); } catch (Throwable t) { value(); return; }
+    // } finally { this.value = 0; }`: the copy and the `return` stay in the inner clause,
+    // inside the outer try's body, covered as F is. The copy is removed there and the
+    // return runs the printed finally block once.
+    let p = program("java-trycatch.dex");
+    let m = method(&p, "Lfx/java/trycatch/TryCatch$Res;->close()V");
+    let value = method(&p, "Lfx/java/trycatch/TryCatch$Res;->value()I");
+    let res = ty(&p, "Lfx/java/trycatch/TryCatch$Res;");
+    let thr = ty(&p, "Ljava/lang/Throwable;");
+    let Some(field) = p
+        .symbols()
+        .lookup_field_desc("Lfx/java/trycatch/TryCatch$Res;->value:I")
+    else {
+        return;
+    };
+    let mut b = Build::new(m);
+    let this = b.param(TypeHint::Exact(res));
+    let e = b.block();
+    let x = b.block();
+    let ih = b.block();
+    let r = b.block();
+    let fh = b.block();
+    let call = |b: &mut Build, blk: BlockId| {
+        let args = b.args(&[this]);
+        b.stmt(
+            blk,
+            Op::Invoke {
+                dst: None,
+                kind: InvokeKind::Virtual,
+                target: InvokeTarget::Method(value),
+                args,
+            },
+        );
+    };
+    let clear = |b: &mut Build, blk: BlockId| {
+        let zero = b.i32(blk, 0);
+        b.stmt(
+            blk,
+            Op::InstancePut {
+                kind: dexrs_ir::ElemKind::Int,
+                obj: this,
+                field,
+                value: zero,
+            },
+        );
+    };
+    call(&mut b, e);
+    b.goto(e, x);
+    b.b.add_catch(e, None, ih);
+    clear(&mut b, x);
+    b.ret(x, None);
+    b.op(ih, TypeHint::Exact(thr), |dst| Op::Exception { dst });
+    call(&mut b, ih);
+    b.goto(ih, r);
+    b.b.add_catch(ih, None, fh);
+    clear(&mut b, r);
+    b.ret(r, None);
+    let ex = b.op(fh, TypeHint::Exact(thr), |dst| Op::Exception { dst });
+    clear(&mut b, fh);
+    b.term(fh, Terminator::Throw(ex));
+    let ir = b.finish();
+    let decl = declared(m, vec![Type::class(res)], Type::Prim(Prim::Void));
+    let (s, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    assert!(text.contains("} finally {"), "{text}");
+    assert_eq!(text.matches("this.value = 0;").count(), 1, "{text}");
+    assert!(
+        s.ledger
+            .removed
+            .contains(&Some(crate::Removal::FinallyCopy))
+    );
 }

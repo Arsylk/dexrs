@@ -4,9 +4,9 @@ package fx.java.trycatch;
 
 public class TryCatch {
     public static int multiCatch(String s) {
-        int i = 0;
+        int i;
         label0: {
-            RuntimeException e = null;
+            RuntimeException e;
             try {
                 i = Integer.parseInt(s.trim());
                 break label0;

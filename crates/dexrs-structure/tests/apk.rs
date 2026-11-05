@@ -153,6 +153,12 @@ fn apk_structure_every_method() {
             }
         });
         let wall = wall.elapsed();
+        common::write_records(
+            &path
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+            &total.tally,
+        );
         let t = &total.tally;
         println!("{}:", path.display());
         println!(
@@ -172,6 +178,7 @@ fn apk_structure_every_method() {
             t.verified,
             t.tier1 + t.tier2
         );
+        println!("  rules applied: {:?}", t.rules);
         println!("  failure reasons (expression tier):");
         for (k, v) in &t.reasons {
             println!("    {v:>6} {k}");

@@ -4,7 +4,6 @@ package fx.java.conditions;
 
 public class Conditions {
     public static long ternaryWide(boolean f, long a, long b) {
-        long j = !f ? b : a;
-        return Math.max(j, !f ? a : b);
+        return Math.max(!f ? b : a, !f ? a : b);
     }
 }

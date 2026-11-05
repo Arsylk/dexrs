@@ -5,13 +5,9 @@ package fx.smali.control;
 public class Control {
     public static void spinThrow(int i) {
         int i2 = i;
-        while (true) {
-            int i3 = i2 + -1;
-            if (i3 <= 0) {
-                break;
-            }
-            i2 = i3;
-        }
+        do {
+            i2 = i2 + -1;
+        } while (i2 > 0);
         throw new RuntimeException();
     }
 }

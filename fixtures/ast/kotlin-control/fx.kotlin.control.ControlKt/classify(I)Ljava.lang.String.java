@@ -4,7 +4,7 @@ package fx.kotlin.control;
 
 public final class ControlKt {
     public static final String classify(int x) {
-        String str = null;
+        String str;
         label0: {
             if (x != 0) {
                 if (x != 1 && x != 2) {

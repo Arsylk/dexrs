@@ -46,6 +46,8 @@ pub(crate) enum Item {
     Try {
         body: Vec<Item>,
         clauses: Vec<SClause>,
+        /// The `finally` block.
+        finally: Option<Vec<Item>>,
     },
     Sync {
         enter: InstId,
@@ -150,9 +152,16 @@ fn children<'a>(it: &'a Item, stack: &mut Vec<&'a [Item]>) {
         Item::Loop { body, .. } | Item::Labeled { body, .. } | Item::Sync { body, .. } => {
             stack.push(body);
         }
-        Item::Try { body, clauses } => {
+        Item::Try {
+            body,
+            clauses,
+            finally,
+        } => {
             stack.push(body);
             stack.extend(clauses.iter().map(|c| c.body.as_slice()));
+            if let Some(f) = finally {
+                stack.push(f);
+            }
         }
         _ => {}
     }
@@ -168,9 +177,16 @@ fn children_mut<'a>(it: &'a mut Item, stack: &mut Vec<&'a mut Vec<Item>>) {
         Item::Loop { body, .. } | Item::Labeled { body, .. } | Item::Sync { body, .. } => {
             stack.push(body);
         }
-        Item::Try { body, clauses } => {
+        Item::Try {
+            body,
+            clauses,
+            finally,
+        } => {
             stack.push(body);
             stack.extend(clauses.iter_mut().map(|c| &mut c.body));
+            if let Some(f) = finally {
+                stack.push(f);
+            }
         }
         _ => {}
     }
@@ -267,7 +283,7 @@ pub(crate) fn depth(items: &[Item]) -> usize {
 pub(crate) fn simplify(
     items: &mut Vec<Item>,
     uses: &mut Uses,
-    empty: &dyn Fn(BlockId) -> bool,
+    empty: &dyn Fn(&Item) -> bool,
 ) -> u64 {
     let mut work = 0;
     let mut s = Simplify {
@@ -282,15 +298,16 @@ pub(crate) fn simplify(
 
 struct Simplify<'u, 'e> {
     uses: &'u mut Uses,
-    /// Whether a block prints no statement: it does not count as the tail of a list.
-    empty: &'e dyn Fn(BlockId) -> bool,
+    /// Whether a block or an edge's copies print no statement: such an item does not
+    /// count as the tail of a list.
+    empty: &'e dyn Fn(&Item) -> bool,
     work: u64,
 }
 
 /// The index of the last item that prints something.
-fn tail_index(list: &[Item], empty: &dyn Fn(BlockId) -> bool) -> Option<usize> {
+fn tail_index(list: &[Item], empty: &dyn Fn(&Item) -> bool) -> Option<usize> {
     list.iter()
-        .rposition(|it| !matches!(it, Item::Block(b) if empty(*b)))
+        .rposition(|it| !(matches!(it, Item::Block(_) | Item::Copies(_)) && empty(it)))
 }
 
 impl Simplify<'_, '_> {
@@ -327,10 +344,17 @@ fn simplify_items(list: &mut Vec<Item>, s: &mut Simplify<'_, '_>) {
                 strip_tail(body, *label, false, s);
                 retarget_tail(body, *label, s);
             }
-            Item::Try { body, clauses } => {
+            Item::Try {
+                body,
+                clauses,
+                finally,
+            } => {
                 simplify_items(body, s);
                 for c in clauses {
                     simplify_items(&mut c.body, s);
+                }
+                if let Some(f) = finally {
+                    simplify_items(f, s);
                 }
             }
             Item::Sync { body, .. } => simplify_items(body, s),
@@ -377,7 +401,9 @@ fn strip_tail(list: &mut Vec<Item>, l: Label, cont: bool, s: &mut Simplify<'_, '
             strip_tail(then, l, cont, s);
             strip_tail(else_, l, cont, s);
         }
-        Some(Item::Try { body, clauses }) => {
+        Some(Item::Try { body, clauses, .. }) => {
+            // A jump that ends the try body or a clause still runs the finally block,
+            // which falls out of the statement: the same as the jump's target here.
             strip_tail(body, l, cont, s);
             for c in clauses {
                 strip_tail(&mut c.body, l, cont, s);
@@ -418,7 +444,7 @@ fn retarget_tail(list: &mut [Item], l: Label, s: &mut Simplify<'_, '_>) {
             retarget_tail(then, l, s);
             retarget_tail(else_, l, s);
         }
-        Some(Item::Try { body, clauses }) => {
+        Some(Item::Try { body, clauses, .. }) => {
             retarget_tail(body, l, s);
             for c in clauses {
                 retarget_tail(&mut c.body, l, s);
@@ -531,8 +557,16 @@ pub(crate) fn dump(items: &[Item]) -> (String, u64) {
                 stack.push(Task::List(body, ind + 1));
                 format!("L{label}: {{")
             }
-            Item::Try { body, clauses } => {
+            Item::Try {
+                body,
+                clauses,
+                finally,
+            } => {
                 stack.push(line("}".to_owned()));
+                if let Some(f) = finally {
+                    stack.push(Task::List(f, ind + 1));
+                    stack.push(line("} finally {".to_owned()));
+                }
                 for c in clauses.iter().rev() {
                     stack.push(Task::List(&c.body, ind + 1));
                     stack.push(line(format!("}} catch {:?} {} {{", c.types, c.handler)));

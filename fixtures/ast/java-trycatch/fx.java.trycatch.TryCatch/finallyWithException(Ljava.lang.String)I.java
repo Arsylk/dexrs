@@ -4,17 +4,14 @@ package fx.java.trycatch;
 
 public class TryCatch {
     public static int finallyWithException(String s) {
-        int i = 0;
+        int i;
         try {
             i = Integer.parseInt(s);
         } catch (NumberFormatException e) {
-            counter = counter + 1;
             return -1;
-        } catch (Throwable e) {
+        } finally {
             counter = counter + 1;
-            throw e;
         }
-        counter = counter + 1;
         return i;
     }
 }

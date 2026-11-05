@@ -16,6 +16,16 @@ pub enum Removal {
     ConstructorFusion,
     /// An erasure cast that `docs/TYPES.md` §3.2 leaves unprinted.
     ErasureCast,
+    /// One of several identical argument-free `super()` calls on disjoint paths that
+    /// nothing with an effect precedes (R8's horizontal class merging): one `CtorCall`
+    /// at the start of the body stands for them all.
+    CtorCallHoisted,
+    /// An instruction of a copy of a `finally` body on a normal exit of its `try`, which
+    /// the `finally` block stands for.
+    FinallyCopy,
+    /// The `Exception` or the rethrow of a `finally` handler, which `Try { finally }`
+    /// absorbs.
+    FinallyHandler,
 }
 
 impl Removal {
@@ -28,6 +38,9 @@ impl Removal {
             Self::MonitorHandler => "monitor handler",
             Self::ConstructorFusion => "constructor fusion",
             Self::ErasureCast => "unprinted erasure cast",
+            Self::CtorCallHoisted => "constructor call hoisted to the start of the body",
+            Self::FinallyCopy => "copy of a finally body",
+            Self::FinallyHandler => "finally handler",
         }
     }
 }
@@ -62,7 +75,10 @@ pub struct Ledger {
     /// Blocks absorbed into a compound condition (`a && b`): their code is emitted
     /// inside the condition.
     pub absorbed: Vec<BlockId>,
-    /// The blocks of monitor handlers a `synchronized` statement absorbed.
+    /// The blocks a rule absorbed whole, which are never emitted: the blocks of monitor
+    /// handlers a `synchronized` statement absorbed, the copies of a `finally` body that
+    /// hold nothing else, and the blocks that only rethrow a `finally` handler's
+    /// exception.
     pub handler_blocks: Vec<BlockId>,
     /// The `<init>` calls fused with their `NewInstance` into a `new` expression (their
     /// receiver is the new object, not an operand).
@@ -70,6 +86,13 @@ pub struct Ledger {
     /// The `MonitorEnter` of a `synchronized` block dropped because the method is
     /// declared `synchronized` on the same lock: its lock is not printed.
     pub method_lock: Option<InstId>,
+    /// The first of the `super()` calls one leading `CtorCall` stands for
+    /// ([`Removal::CtorCallHoisted`]).
+    pub hoisted_ctor: Option<InstId>,
+    /// Constants that became variables (they feed a phi they share a variable with):
+    /// printed once per emitted copy of their block, as the value assigned to their
+    /// variable, and read through it at every use.
+    pub const_locals: Vec<InstId>,
 }
 
 impl Ledger {
@@ -90,6 +113,8 @@ impl Ledger {
             handler_blocks: Vec::new(),
             fused: Vec::new(),
             method_lock: None,
+            const_locals: Vec::new(),
+            hoisted_ctor: None,
         }
     }
 

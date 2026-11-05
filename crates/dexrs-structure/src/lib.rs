@@ -11,36 +11,66 @@
 //!
 //! 1. **Monitor and exception regions** (`hier`): every block that can throw is keyed by
 //!    its catch list; keys are split into their own catch clauses and the chain of
-//!    enclosing `try` statements, and collapsed innermost first into single-entry `try`
-//!    regions with their clause regions. A self-covering catch-all handler
-//!    `Exception e; MonitorExit m; throw e` makes its region a `synchronized (m)`
-//!    statement whose normal-exit `MonitorExit`s and handler are removed.
+//!    enclosing `try` statements (the chain the handlers' own code names when the rest of
+//!    the list is that chain without the entries the own clauses shadow), and collapsed
+//!    innermost first into single-entry `try` regions with their clause regions. A
+//!    catch-all handler `Exception e; MonitorExit m; throw e` (covering itself, as javac
+//!    and d8 emit it, or not, as R8 does) makes its region a `synchronized (m)` statement
+//!    whose normal-exit `MonitorExit`s and handler are removed. A last catch-all whose
+//!    code every normal exit of its `try` duplicates (`finally`) becomes the statement's
+//!    `finally` block, its copies removed (`finally`). A `MonitorEnter`/`MonitorExit` pair
+//!    of one block with nothing that can throw between them is a `synchronized` statement
+//!    too (R8 drops the handler of such a body).
 //! 2. **Loops, acyclic regions, switches** (`level`): each region is laid out by its
 //!    dominator tree after Ramsey's "Beyond Relooper" (ICFP 2022): merge nodes are placed
 //!    after the node that dominates them behind labeled blocks, loop headers wrap their
 //!    code in `while (true)`, nodes a loop dominates but does not contain follow the loop.
 //!    Short-circuit diamonds become `&&`/`||` conditions first, and multiple-entry cycles
-//!    are split by duplicating nodes in the region tree. Labels that only reach where
-//!    control goes anyway are removed afterwards.
-//! 3. **Expressions and variables** (`form`): single-use values are inlined into their use
-//!    under Java's evaluation order (`docs/STRUCTURE.md` §1); constants are typed per use;
-//!    `NewInstance` fuses with its `<init>` into `new`, and `<init>` on `this` in a
-//!    constructor becomes `super(..)`/`this(..)`; float and double comparisons keep NaN's
-//!    result; type repairs are applied; phis become variables assigned by parallel
-//!    copies on their edges (a temporary per cycle), or a conditional expression.
+//!    are split by duplicating nodes in the region tree. A switch case whose target only
+//!    one other case's code reaches, by edges without copies, follows that case, which
+//!    falls through into it. Labels that only reach where control goes anyway are removed
+//!    afterwards.
+//! 3. **Expressions and variables** (`coalesce`, `form`): phi webs and the values one
+//!    debug local owns share a variable where their live ranges do not interfere
+//!    (`coalesce`); every other local that binds an owned value is a copy assigned where
+//!    it binds it. Single-use values are inlined into their use under Java's evaluation
+//!    order (`docs/STRUCTURE.md` §1); constants are typed per use; `NewInstance` fuses with
+//!    its `<init>` into `new` (one `new` per `<init>` when d8 shares the allocation between
+//!    the arms of a conditional), and `<init>` on `this` in a constructor becomes
+//!    `super(..)`/`this(..)`; float and double comparisons keep NaN's result; type repairs
+//!    are applied; phis become variables assigned by parallel copies on their edges (a
+//!    temporary per cycle), or a conditional expression.
 //! 4. **Finishing** (`finish`): `while` and `do-while` forms, `else` after a branch that
 //!    cannot complete normally moved out, labels dropped where unneeded, `return`s turned
-//!    into breaks in static initialisers, declarations placed.
+//!    into breaks in static initialisers, a constructor's call hoisted out of leading
+//!    labeled blocks, declarations placed by JLS chapter 16 definite assignment.
 //!
 //! # Decisions where the contract is silent
 //!
 //! - The parameters other than `this` are the first locals of the body, in declaration
-//!   order, with role `Param`; `this` is `ExprKind::This`, never a local.
-//! - Variables are not coalesced: each value that is not inlined has its own variable,
-//!   and each phi its own, so live ranges never interfere and captured values stay
-//!   effectively final. A variable is declared in the innermost list that holds all its
-//!   occurrences; its first assignment becomes the declaration when it lies directly in
-//!   that list, otherwise the declaration takes the type's default value.
+//!   order, with role `Param`; `this` is `ExprKind::This`, never a local. A parameter
+//!   shares its variable only with the values of its own debug name.
+//! - Coalescing: a value only one phi reads, and a constant, join that phi's variable only
+//!   through the debug local that owns them; a value that joins a group is assigned at
+//!   its definition, never inlined; a handler phi joins a group with all its arguments or
+//!   none; ranges without a name group nothing; whatever a constructor's
+//!   `super(..)`/`this(..)` arguments are computed from stays out of every group. A store
+//!   to a shared variable first makes every waiting definition a statement. A method
+//!   whose liveness would take more than `coalesce::MAX_LIVE_WORDS` words keeps one
+//!   variable per value.
+//! - A variable is declared in the innermost list that holds all its occurrences; its
+//!   first assignment becomes the declaration when it lies directly in that list,
+//!   otherwise it is declared without an initialiser when every read sees it definitely
+//!   assigned (JLS chapter 16, the `try` rules of §16.2.15 included), and with the type's
+//!   default value otherwise. In a constructor nothing is declared before its call that
+//!   the call does not need.
+//! - A local copy of a range without a name, or of the owner's own name, is not printed.
+//! - `finally`: the copies are matched instruction by instruction, operands value for
+//!   value (or sharing a variable), with debug line numbers equal when the method has
+//!   local variable information; a copy must be entered by exits of the statement only,
+//!   leave by edges without copies, and define nothing read after it; the other clauses
+//!   of the statement must throw nothing the handler does not cover. Otherwise the
+//!   catch-all stays a catch clause.
 //! - A switch is wrapped in a labeled statement named by its own label until the finish
 //!   step removes labels nothing names; `FillArrayData` becomes one `arr[k] = v;` per
 //!   element, each element's bits read as the array's element type (a payload whose
@@ -53,10 +83,14 @@
 //!   [`Error::UnnamedType`]. Only an expression's static type (a field's, a return
 //!   type) may stand in `java.lang.Object` for such a class.
 //! - An effectful value computed before a `NewInstance` is never inlined into the `new`
-//!   formed at its `<init>`: Java allocates before it evaluates the arguments.
+//!   formed at its `<init>`: Java allocates before it evaluates the arguments. An earlier
+//!   effectful definition whose one use is the same as the value being defined, and reads
+//!   it first, waits on while that value inlines effectful operands.
 //! - A catch clause's code must throw to exactly the chain enclosing its `try`;
 //!   otherwise the method fails with [`Error::TryNesting`] rather than print a nesting
 //!   that catches, or lets escape, what the bytecode does not.
+//! - An `invoke-super` on anything but `this` keeps its receiver: Java has no form for
+//!   it, and `dexrs_ast::verify` rejects the call.
 //! - Kotlin output (Phase 4) structures exactly as Java does for now.
 //!
 //! # Bounds
@@ -96,8 +130,10 @@
 )]
 
 mod check;
+mod coalesce;
 mod cx;
 mod error;
+mod finally;
 mod finish;
 mod form;
 mod hier;
@@ -215,7 +251,10 @@ pub fn structure_tier(
     }
     let mut cx = context(ir, types, program, target, tier, fuel)?;
     setup(&mut cx)?;
+    cx.vars = coalesce::coalesce(&mut cx)?;
+    note_const_locals(&mut cx);
     let hier = hier::build(&mut cx)?;
+    inline_syncs(&mut cx)?;
     count_uses(&mut cx)?;
     let mut items = level::layout(&mut cx, &hier)?;
     if items::depth(&items) > level::MAX_NEST {
@@ -223,8 +262,11 @@ pub fn structure_tier(
     }
     let mut uses = items::Uses::new();
     items::count_uses(&items, &mut uses);
-    let work = items::simplify(&mut items, &mut uses, &|b| prints_nothing(&cx, b));
-    cx.charge(work)?;
+    // A second pass sees the loops and switches the first one left in tail position.
+    for _ in 0..2 {
+        let work = items::simplify(&mut items, &mut uses, &|it| item_prints_nothing(&cx, it));
+        cx.charge(work)?;
+    }
     // Forming, finishing and checking recurse once per level of the tree: deeper than a
     // body `dexrs_ast::verify` accepts, it fails here, before their recursion.
     if items::depth(&items) > MAX_FORM_DEPTH {
@@ -243,8 +285,7 @@ pub fn structure_tier(
         declared_synchronized: cx.info.declared_synchronized,
         class: cx.info.class,
     };
-    let (work, dropped) = finish::finish(&mut body, &facts, &mut next_label);
-    cx.charge(work)?;
+    let dropped = finish::finish(&mut body, &facts, &mut next_label, cx.fuel)?;
     if let Some(lock) = dropped {
         method_lock(&mut cx, &lock);
     }
@@ -295,6 +336,10 @@ fn context<'a, 'p>(
         pred_slot: cx::pred_slots(ir),
         this,
         throwable: symbols.lookup_type("Ljava/lang/Throwable;"),
+        vars: coalesce::Vars::default(),
+        shared_inits: std::collections::HashMap::new(),
+        inline_sync: std::collections::HashMap::new(),
+        users: None,
     })
 }
 
@@ -314,7 +359,10 @@ pub fn region_tree(
 ) -> Result<String> {
     let mut cx = context(ir, types, program, target, Tier::Expression, fuel)?;
     setup(&mut cx)?;
+    cx.vars = coalesce::coalesce(&mut cx)?;
+    note_const_locals(&mut cx);
     let hier = hier::build(&mut cx)?;
+    inline_syncs(&mut cx)?;
     count_uses(&mut cx)?;
     let mut items = level::layout(&mut cx, &hier)?;
     if items::depth(&items) > level::MAX_NEST {
@@ -324,8 +372,11 @@ pub fn region_tree(
     cx.charge(lines)?;
     let mut uses = items::Uses::new();
     items::count_uses(&items, &mut uses);
-    let work = items::simplify(&mut items, &mut uses, &|b| prints_nothing(&cx, b));
-    cx.charge(work)?;
+    // A second pass sees the loops and switches the first one left in tail position.
+    for _ in 0..2 {
+        let work = items::simplify(&mut items, &mut uses, &|it| item_prints_nothing(&cx, it));
+        cx.charge(work)?;
+    }
     let (simplified, lines) = items::dump(&items);
     cx.charge(lines)?;
     Ok(format!("{raw}--- simplified\n{simplified}"))
@@ -393,6 +444,20 @@ fn escaping_exceptions(
     Ok(out)
 }
 
+/// Records in the ledger the constants that print as an assignment to their variable.
+fn note_const_locals(cx: &mut Cx<'_, '_>) {
+    let ir = cx.ir;
+    for (k, inst) in ir.insts.iter().enumerate() {
+        if let Op::Const { dst, .. } = inst.op {
+            if cx.vars.is_const_var(dst) {
+                if let Some(i) = dexrs_ir::InstId::from_index(k) {
+                    cx.ledger.const_locals.push(i);
+                }
+            }
+        }
+    }
+}
+
 /// Records the `synchronized` block dropped for the method's modifier: the outermost
 /// recorded `MonitorEnter` on the dropped lock (a constant printed at the lock's code
 /// unit, or `this`), whose lock literal is no longer printed.
@@ -436,18 +501,31 @@ fn method_lock(cx: &mut Cx<'_, '_>, lock: &dexrs_ast::Expr) {
     }
 }
 
-/// Whether block `b` prints no statement: it holds nothing but phis and constants.
+/// Whether an item prints no statement: a block that holds nothing but phis and
+/// constants printed at their uses, or an edge whose copies all assign a variable its own
+/// value.
+fn item_prints_nothing(cx: &Cx<'_, '_>, it: &items::Item) -> bool {
+    match it {
+        items::Item::Block(b) => prints_nothing(cx, *b),
+        items::Item::Copies(e) => cx
+            .edge_copies(*e)
+            .is_ok_and(|cs| cs.iter().all(|c| cx.vars.same(c.src, c.dst))),
+        _ => false,
+    }
+}
+
+/// Whether block `b` prints no statement: it holds nothing but phis and constants
+/// printed at their uses, and no local copy.
 fn prints_nothing(cx: &Cx<'_, '_>, b: BlockId) -> bool {
-    cx.ir.insts_of(b).all(|(_, inst)| {
-        matches!(
-            inst.op,
-            Op::Phi { .. }
-                | Op::Const {
-                    value: dexrs_ir::ConstValue::I32(_) | dexrs_ir::ConstValue::I64(_),
-                    ..
-                }
-        )
-    })
+    !cx.vars.copy_at.contains_key(&b)
+        && cx.ir.insts_of(b).all(|(_, inst)| match inst.op {
+            Op::Phi { .. } => true,
+            Op::Const {
+                dst,
+                value: dexrs_ir::ConstValue::I32(_) | dexrs_ir::ConstValue::I64(_),
+            } => !cx.vars.is_const_var(dst),
+            _ => false,
+        })
 }
 
 /// Marks the instructions that print differently: `<init>` calls (fused with their
@@ -458,6 +536,7 @@ fn setup(cx: &mut Cx<'_, '_>) -> Result<()> {
     let symbols = cx.symbols();
     // NewInstance -> its <init> calls.
     let mut inits: Vec<Vec<dexrs_ir::InstId>> = vec![Vec::new(); ir.values.len()];
+    let mut walks: Option<Walks> = None;
     for (k, inst) in ir.insts.iter().enumerate() {
         let Some(i) = dexrs_ir::InstId::from_index(k) else {
             continue;
@@ -476,20 +555,30 @@ fn setup(cx: &mut Cx<'_, '_>) -> Result<()> {
         match inst.op {
             Op::NewInstance { dst, .. } => {
                 let calls = inits.get(dst.index()).cloned().unwrap_or_default();
-                let [call] = calls.as_slice() else {
+                if calls.is_empty() {
                     return Err(Error::Uninitialised {
                         inst: i,
-                        why: if calls.is_empty() {
-                            "a NewInstance without its <init>"
-                        } else {
-                            "a NewInstance whose <init> lies on more than one path"
-                        },
+                        why: "a NewInstance without its <init>",
                     });
-                };
-                if let Some(s) = cx.special.get_mut(call.index()) {
-                    *s = Special::NewInit(dst);
                 }
-                cx.ledger.fused.push(*call);
+                // d8 shares one allocation between the arms of `c ? new A(x) : new A(y)`:
+                // each <init> becomes its own `new` when nothing else reads the object
+                // before them and none follows another.
+                if calls.len() > 1 && !shared_allocation(cx, i, dst, &calls, &mut walks, &inits)? {
+                    return Err(Error::Uninitialised {
+                        inst: i,
+                        why: "a NewInstance whose <init> lies on more than one path",
+                    });
+                }
+                for call in &calls {
+                    if let Some(s) = cx.special.get_mut(call.index()) {
+                        *s = Special::NewInit(dst);
+                    }
+                    cx.ledger.fused.push(*call);
+                }
+                if calls.len() > 1 {
+                    cx.shared_inits.insert(dst, calls.len() as u32);
+                }
                 cx.ledger.remove(i, Removal::ConstructorFusion);
             }
             Op::CheckCast { .. } if cx.table.erasure_cast(i).is_some_and(|c| !c.printed) => {
@@ -525,6 +614,275 @@ fn setup(cx: &mut Cx<'_, '_>) -> Result<()> {
                 inst: i,
                 why: "an <init> call on a value that is not a new object or this",
             });
+        }
+    }
+    hoist_ctor_calls(cx)?;
+    Ok(())
+}
+
+/// R8's horizontal class merging leaves one argument-free `super()` per merged class, on
+/// disjoint paths that nothing with an effect precedes: they become one leading call
+/// (`Removal::CtorCallHoisted`).
+fn hoist_ctor_calls(cx: &mut Cx<'_, '_>) -> Result<()> {
+    let ir = cx.ir;
+    let calls = cx.ledger.ctor_insts.clone();
+    if calls.len() < 2 {
+        return Ok(());
+    }
+    let mut target = None;
+    for &c in &calls {
+        let Some(Op::Invoke {
+            target: t, args, ..
+        }) = ir.inst(c).map(|x| x.op)
+        else {
+            return Ok(());
+        };
+        if ir.operands_of(args).len() != 1 || target.is_some_and(|x| x != t) {
+            return Ok(());
+        }
+        target = Some(t);
+    }
+    // Every path from the entry reaches one of the calls through code without effect.
+    let mut seen = vec![false; ir.blocks.len()];
+    let mut stack = vec![ir.entry];
+    while let Some(b) = stack.pop() {
+        if seen.get(b.index()) != Some(&false) {
+            continue;
+        }
+        if let Some(x) = seen.get_mut(b.index()) {
+            *x = true;
+        }
+        let block = cx.block(b)?;
+        cx.charge(block.insts.len() as u64 + 1)?;
+        let mut reached = false;
+        for &i in &block.insts {
+            if matches!(cx.special(i), Special::CtorCall { .. }) {
+                reached = true;
+                break;
+            }
+            // A constant, a string's included, has no effect anyone could see.
+            let op = cx.inst(i)?.op;
+            if !matches!(op, Op::Const { .. }) && crate::cx::op_effectful(ir, &op) {
+                return Ok(());
+            }
+        }
+        if reached {
+            continue;
+        }
+        if !matches!(
+            block.term,
+            dexrs_ir::Terminator::Goto(_)
+                | dexrs_ir::Terminator::If { .. }
+                | dexrs_ir::Terminator::Switch { .. }
+        ) {
+            return Ok(());
+        }
+        stack.extend(
+            block
+                .succs
+                .iter()
+                .filter(|s| !s.edge.is_catch())
+                .map(|s| s.block),
+        );
+    }
+    for &c in &calls {
+        cx.ledger.remove(c, Removal::CtorCallHoisted);
+    }
+    cx.ledger.hoisted_ctor = calls.first().copied();
+    Ok(())
+}
+
+/// What the checks of shared allocations reuse across a method: for each instruction, the
+/// value whose `<init>` it calls and its index in its block; a visit stamp per block.
+struct Walks {
+    owner: Vec<u32>,
+    index: Vec<u32>,
+    stamp: Vec<u32>,
+    round: u32,
+}
+
+impl Walks {
+    /// Built once per method that shares an allocation, in one pass over it.
+    fn new(cx: &mut Cx<'_, '_>, inits: &[Vec<dexrs_ir::InstId>]) -> Result<Self> {
+        let ir = cx.ir;
+        cx.charge(ir.insts.len() as u64 + ir.blocks.len() as u64 + inits.len() as u64)?;
+        let mut owner = vec![u32::MAX; ir.insts.len()];
+        for (v, calls) in inits.iter().enumerate() {
+            for c in calls {
+                if let Some(slot) = owner.get_mut(c.index()) {
+                    *slot = v as u32;
+                }
+            }
+        }
+        let mut index = vec![0u32; ir.insts.len()];
+        for blk in &ir.blocks {
+            for (k, i) in blk.insts.iter().enumerate() {
+                if let Some(slot) = index.get_mut(i.index()) {
+                    *slot = k as u32;
+                }
+            }
+        }
+        Ok(Self {
+            owner,
+            index,
+            stamp: vec![0; ir.blocks.len()],
+            round: 0,
+        })
+    }
+
+    /// A fresh stamp: no block is marked with it yet.
+    fn next(&mut self) -> u32 {
+        self.round += 1;
+        self.round
+    }
+
+    /// Marks block `b` with stamp `g`, returning whether it was marked already.
+    fn seen(&mut self, b: BlockId, g: u32) -> bool {
+        match self.stamp.get_mut(b.index()) {
+            Some(s) if *s == g => true,
+            Some(s) => {
+                *s = g;
+                false
+            }
+            None => true,
+        }
+    }
+}
+
+/// Whether the `<init>` calls `calls` of the object `v` that `NewInstance` `new` allocates
+/// lie on disjoint paths, and every path from the allocation reaches one of them before
+/// any other use of `v` (`docs/STRUCTURE.md` §2 step 5): a walk forward from the
+/// allocation that stops at the calls, then one walk from all the calls at once, which
+/// must reach none of them (none follows another, or itself around a loop) before the
+/// allocation runs again. Each block is visited at most once per walk and each
+/// instruction is recognised as a call in constant time.
+fn shared_allocation(
+    cx: &mut Cx<'_, '_>,
+    new: dexrs_ir::InstId,
+    v: ValueId,
+    calls: &[dexrs_ir::InstId],
+    walks: &mut Option<Walks>,
+    inits: &[Vec<dexrs_ir::InstId>],
+) -> Result<bool> {
+    let ir = cx.ir;
+    let Some(start) = ir.inst(new).map(|x| x.block) else {
+        return Ok(false);
+    };
+    if walks.is_none() {
+        *walks = Some(Walks::new(cx, inits)?);
+    }
+    let Some(w) = walks.as_mut() else {
+        return Ok(false);
+    };
+    let is_call = |w: &Walks, i: dexrs_ir::InstId| w.owner.get(i.index()) == Some(&v.0);
+    let pos = |w: &Walks, i: dexrs_ir::InstId| w.index.get(i.index()).map(|&k| k as usize);
+    // From the allocation: nothing reads the object before an <init>.
+    let g = w.next();
+    let Some(k) = pos(w, new) else {
+        return Ok(false);
+    };
+    let mut stack: Vec<(BlockId, usize, bool)> = vec![(start, k + 1, true)];
+    while let Some((b, at, source)) = stack.pop() {
+        if !source && (b == start || w.seen(b, g)) {
+            continue;
+        }
+        let Some(block) = ir.block(b) else { continue };
+        cx.charge(block.insts.len().saturating_sub(at) as u64 + 1)?;
+        let mut stopped = false;
+        for &i in block.insts.get(at..).unwrap_or(&[]) {
+            let Some(inst) = ir.inst(i) else { continue };
+            if is_call(w, i) {
+                stopped = true;
+                break;
+            }
+            if let Op::Phi { args, .. } = inst.op {
+                // The object reaches this block through an edge: read before an <init>.
+                if ir.operands_of(args).contains(&v) {
+                    return Ok(false);
+                }
+                continue;
+            }
+            if ir.uses_of(inst).any(|u| u == v) {
+                return Ok(false);
+            }
+        }
+        if stopped {
+            continue;
+        }
+        if block.term.uses().into_iter().flatten().any(|u| u == v) {
+            return Ok(false);
+        }
+        for s in &block.succs {
+            stack.push((s.block, 0, false));
+        }
+    }
+    // From every call at once: no call reaches a call.
+    let g = w.next();
+    stack.clear();
+    for &c in calls {
+        let (Some(inst), Some(k)) = (ir.inst(c), pos(w, c)) else {
+            return Ok(false);
+        };
+        if !cx.dom.dominates(start, inst.block) {
+            return Ok(false);
+        }
+        stack.push((inst.block, k + 1, true));
+    }
+    cx.charge(calls.len() as u64)?;
+    while let Some((b, at, source)) = stack.pop() {
+        if !source && (b == start || w.seen(b, g)) {
+            continue;
+        }
+        let Some(block) = ir.block(b) else { continue };
+        cx.charge(block.insts.len().saturating_sub(at) as u64 + 1)?;
+        if block
+            .insts
+            .get(at..)
+            .unwrap_or(&[])
+            .iter()
+            .any(|&i| is_call(w, i))
+        {
+            return Ok(false);
+        }
+        for s in &block.succs {
+            stack.push((s.block, 0, false));
+        }
+    }
+    Ok(true)
+}
+
+/// R8 drops the handler of a `synchronized` body that cannot throw
+/// (`docs/STRUCTURE.md` §2 step 1): a `MonitorEnter` and a `MonitorExit` of the same lock
+/// in one block, no region took and nothing between them can throw, are a `synchronized`
+/// statement.
+fn inline_syncs(cx: &mut Cx<'_, '_>) -> Result<()> {
+    let ir = cx.ir;
+    for b in ir.block_ids() {
+        let block = cx.block(b)?;
+        cx.charge(block.insts.len() as u64 + 1)?;
+        let mut open: Option<(dexrs_ir::InstId, ValueId)> = None;
+        for &i in &block.insts {
+            let op = cx.inst(i)?.op;
+            if cx.removed(i) {
+                if matches!(op, Op::MonitorEnter { .. } | Op::MonitorExit { .. }) {
+                    open = None;
+                }
+                continue;
+            }
+            match op {
+                Op::MonitorEnter { obj } => open = Some((i, obj)),
+                Op::MonitorExit { obj } => {
+                    if let Some((enter, lock)) = open.take() {
+                        if lock == obj {
+                            cx.inline_sync.insert(enter, i);
+                            cx.ledger.remove(enter, Removal::MonitorEnter);
+                            cx.ledger.remove(i, Removal::MonitorExit);
+                        }
+                    }
+                }
+                ref op if crate::cx::op_may_throw(op) => open = None,
+                _ => {}
+            }
         }
     }
     Ok(())
@@ -582,6 +940,18 @@ fn count_uses(cx: &mut Cx<'_, '_>) -> Result<()> {
         if !absorbed {
             for u in block.term.uses().into_iter().flatten() {
                 uses.push((u, UseRef::Term(b)));
+            }
+        }
+    }
+    // The values local copies read, in blocks that are emitted.
+    let copies = cx.table.copies();
+    for (b, list) in &cx.vars.copy_at {
+        if absorbed_blocks.get(b.index()).copied().unwrap_or(false) {
+            continue;
+        }
+        for &(_, k) in list {
+            if let Some(c) = copies.get(k) {
+                uses.push((c.value, UseRef::Copy(k)));
             }
         }
     }

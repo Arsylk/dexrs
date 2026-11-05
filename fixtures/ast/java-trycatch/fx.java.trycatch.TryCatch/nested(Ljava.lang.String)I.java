@@ -4,7 +4,7 @@ package fx.java.trycatch;
 
 public class TryCatch {
     public static int nested(String s) {
-        int i = 0;
+        int i;
         try {
             try {
                 i = Integer.parseInt(s);

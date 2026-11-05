@@ -4,19 +4,19 @@ package fx.smali.trycatch;
 
 public class TryCatch {
     public static int adjacent(int i) {
-        int i2 = 0;
+        int i2;
         try {
             i2 = 0 / i;
         } catch (ArithmeticException e) {
             return 1;
         }
-        int i3 = 0;
+        int i3;
         try {
             i3 = i2 / i;
         } catch (ArithmeticException e) {
             return 2;
         }
-        int i4 = 0;
+        int i4;
         try {
             i4 = i3 / i;
         } catch (ArithmeticException e) {

@@ -4,7 +4,7 @@ package fx.smali.trycatch;
 
 public class TryCatch {
     public static int handlerInTry(int i) {
-        int i2 = 0;
+        int i2;
         try {
             try {
                 i2 = 0 / i;
@@ -12,7 +12,7 @@ public class TryCatch {
                 return 1 / i;
             }
         } catch (RuntimeException e) {
-            int i3 = 0;
+            int i3;
             try {
                 i3 = e.getMessage().length();
             } catch (NullPointerException e2) {
