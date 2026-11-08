@@ -1,0 +1,816 @@
+//! The per-unit pipeline (`docs/DECOMPILE.md` §1): lift every method of the unit, build
+//! the unit's signatures from the IRs, infer and structure each method, then assemble,
+//! run the idioms, finish and print.
+//!
+//! Methods are lifted, inferred and structured in parallel and collected in id order.
+//! A lift failure (an exhausted budget included) sends a method to the bytecode tier; a
+//! structuring failure ends at the listing tier, an exhausted structuring budget at the
+//! expression tier tries the statement tier first; an exhausted inference budget or a
+//! `Bottom` type ends at the listing tier. In debug builds a panic in a method's stages is
+//! caught and reported with the method's name, and the method goes to the bytecode tier.
+
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
+
+use dexrs_ast::{ClassNesting, JType, MethodKind, SourceMap, Tier, UnitAst};
+use dexrs_idioms::{MethodFacts, Plan, UnitId};
+use dexrs_ir::{Fuel, MethodIr};
+use dexrs_model::{ClassDecl, ClassDef, ClassId, Enclosing, FieldId, MethodId, Program, TypeId};
+use dexrs_structure::{OutputTarget, Structured, Typing, structure_tier};
+use dexrs_types::{DeclaredTypes, IgnoreReason, SignedMember, TypeTable, UnitSignatures, infer};
+use rayon::prelude::*;
+
+use crate::annotations::{self, ClassAnnotations, Val};
+use crate::finish;
+use crate::names::{binary_name, jtype_of, method_kind};
+use crate::options::DecompileOptions;
+use crate::report::{ClassReport, MethodReport};
+use crate::stubs::hex_units;
+
+/// What decompiling one unit produced (`docs/DECOMPILE.md` §12).
+#[derive(Clone, Debug)]
+pub struct UnitOutput {
+    /// The unit.
+    pub unit: UnitId,
+    /// Its top-level class.
+    pub top: ClassId,
+    /// The final AST, as printed.
+    pub ast: UnitAst,
+    /// The Java text.
+    pub text: String,
+    /// The source map of the text.
+    pub source_map: SourceMap,
+    /// The file's path relative to the export root (`com/x/Top.java`); the source map goes
+    /// to the same path with `.map` appended.
+    pub path: String,
+    /// One report per method of the unit, in id order.
+    pub methods: Vec<MethodReport>,
+    /// One report per class of the unit, in id order.
+    pub classes: Vec<ClassReport>,
+    /// The unit-level budgets that ran out (`signatures`, `idioms`).
+    pub budgets_hit: BTreeSet<&'static str>,
+}
+
+/// The types the stubs name, looked up once per unit.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Known {
+    /// `java.lang.UnsupportedOperationException`, or another unchecked exception class
+    /// when the program does not intern that one.
+    pub uoe: Option<TypeId>,
+    /// Its `(String)` constructor, when interned.
+    pub uoe_ctor: Option<MethodId>,
+    /// `java.lang.Enum`.
+    pub enum_: Option<TypeId>,
+}
+
+/// A record class, as the class-level fallback and the stubs see it.
+#[derive(Clone, Debug)]
+pub(crate) struct RecordShape {
+    /// The component fields, in order.
+    pub components: Vec<FieldId>,
+    /// Their types.
+    pub component_types: Vec<JType>,
+    /// The canonical constructor.
+    pub canonical: Option<MethodId>,
+}
+
+/// What the pipeline keeps about one class of the unit.
+pub(crate) struct ClassInfo<'p> {
+    pub def: &'p ClassDef,
+    pub decl: Option<ClassDecl>,
+    pub anns: ClassAnnotations,
+    /// How the alias table nests it.
+    pub nesting: ClassNesting,
+    /// The class it is nested in, by the alias table.
+    pub outer: Option<TypeId>,
+    /// Whether it joined the unit by rule (2) of the units.
+    pub joined: bool,
+    /// Whether it prints without generic signatures and annotations.
+    pub erased: bool,
+    /// Its record shape, when its superclass makes it a record.
+    pub record: Option<RecordShape>,
+}
+
+/// The state of one method through the pipeline.
+#[derive(Clone, Debug)]
+pub(crate) struct MethodState {
+    pub id: MethodId,
+    pub class: ClassId,
+    /// Its position in its class's `ClassDef::methods`.
+    pub index: usize,
+    pub kind: MethodKind,
+    pub has_code: bool,
+    pub tier: Tier,
+    /// The fallback reasons, in the order the tiers were dropped.
+    pub reasons: Vec<String>,
+    /// What each `verify` or `types` failure found, in the order the tiers were dropped.
+    pub details: Vec<String>,
+    /// The structured body at the current tier, for tiers 1 and 2.
+    pub structured: Option<Structured>,
+    /// The time spent on this method alone: its lift, inference and structuring, its
+    /// restructuring after a tier drop and its checks in every round.
+    pub time: Duration,
+    /// Its share of the unit's work (signatures, assembly, idioms, legalise, class-level
+    /// fallbacks, placement, printing), in proportion to the size of its printed body.
+    pub shared: Duration,
+    /// The signatures ignored for it or its locals (`docs/DECOMPILE.md` §5), with why.
+    pub ignored_signatures: Vec<String>,
+    pub bottom: bool,
+    pub forced: bool,
+}
+
+/// Everything the stages of one unit share.
+pub(crate) struct Cx<'p, 'a> {
+    pub program: &'p Program<'a>,
+    pub plan: &'p Plan,
+    pub opts: &'p DecompileOptions,
+    pub unit: UnitId,
+    pub top: ClassId,
+    pub classes: Vec<ClassInfo<'p>>,
+    pub sigs: UnitSignatures,
+    pub known: Known,
+    /// The facts of the unit's methods with code, sorted by id.
+    pub facts: Vec<MethodFacts>,
+}
+
+impl Cx<'_, '_> {
+    /// The IR of method `m` of the unit.
+    pub(crate) fn facts_ir(&self, m: MethodId) -> Option<&MethodIr> {
+        let i = self.facts.binary_search_by_key(&m, |f| f.method).ok()?;
+        self.facts.get(i)?.ir.as_ref()
+    }
+
+    /// The facts of method `m` of the unit.
+    pub(crate) fn fact(&self, m: MethodId) -> Option<&MethodFacts> {
+        let i = self.facts.binary_search_by_key(&m, |f| f.method).ok()?;
+        self.facts.get(i)
+    }
+
+    /// The class info of class `c` (the unit's classes are in id order).
+    pub(crate) fn info(&self, c: ClassId) -> Option<&ClassInfo<'_>> {
+        let i = self.classes.binary_search_by_key(&c, |i| i.def.id).ok()?;
+        self.classes.get(i)
+    }
+
+    /// The IR listing of method `m` for a listing-tier comment.
+    pub(crate) fn listing(&self, m: MethodId) -> String {
+        match self.facts_ir(m) {
+            Some(ir) => dexrs_ir::print(ir, self.program.symbols()),
+            None => "no IR".to_owned(),
+        }
+    }
+
+    /// The smali of method `m` of class `info` for a bytecode-tier comment: its block, or
+    /// the error and the code item's code units in hex.
+    pub(crate) fn smali(&self, info: &ClassInfo<'_>, m: MethodId) -> String {
+        let def = info.def;
+        let Some(dex) = self.program.get_dex(def.dex) else {
+            return "the method's DEX file is not loaded".to_owned();
+        };
+        let Some(mdef) = def.methods.iter().find(|d| d.id == m) else {
+            return "the class does not define the method".to_owned();
+        };
+        let mut printer = dexrs_smali::Printer::new(dex, dexrs_smali::Options::default());
+        let mut out = String::new();
+        match printer.write_method(def.def_idx, mdef.idx, &mut out) {
+            Ok(()) => out,
+            Err(e) => {
+                let units = mdef
+                    .code
+                    .and_then(|off| dex.code(off).ok())
+                    .map(|code| hex_units(code.insns))
+                    .unwrap_or_default();
+                format!("smali: {e}\n{units}")
+            }
+        }
+    }
+
+    /// Whether `sup` is `java.lang.Enum`.
+    pub(crate) fn is_enum_base(&self, sup: Option<TypeId>) -> bool {
+        sup.is_some() && sup == self.known.enum_
+    }
+}
+
+/// Decompiles unit `unit` of `plan` (`docs/DECOMPILE.md` §1): every class of the unit,
+/// every method at the best tier it reaches, printed as one Java file with its source map.
+/// Never fails: a method that cannot be decompiled falls back (§11). An id foreign to the
+/// plan gives an empty output.
+#[must_use]
+pub fn decompile_unit(
+    program: &Program<'_>,
+    plan: &Plan,
+    unit: UnitId,
+    opts: &DecompileOptions,
+) -> UnitOutput {
+    let Some(up) = plan.unit(unit) else {
+        return empty_output(unit);
+    };
+    let mut classes: Vec<ClassInfo<'_>> = up
+        .classes()
+        .iter()
+        .filter_map(|&c| program.get_class_by_id(c))
+        .map(|def| class_info(program, plan, def, up.top(), opts))
+        .collect();
+    classes.sort_by_key(|i| i.def.id);
+    let known = known_types(program);
+    // Every method once, in id order.
+    let mut states: Vec<MethodState> = Vec::new();
+    let mut seen: BTreeSet<MethodId> = BTreeSet::new();
+    for info in &classes {
+        for (i, m) in info.def.methods.iter().enumerate() {
+            if !seen.insert(m.id) {
+                continue;
+            }
+            let access = program.method_decl(m.id).map_or(m.access, |d| d.access);
+            let forced = m.code.is_some() && opts.force_fallback.contains(&m.id);
+            states.push(MethodState {
+                id: m.id,
+                class: info.def.id,
+                index: i,
+                kind: method_kind(program, m.id, access),
+                has_code: m.code.is_some(),
+                tier: if forced {
+                    Tier::Bytecode
+                } else {
+                    Tier::Expression
+                },
+                reasons: if forced {
+                    vec!["forced".to_owned()]
+                } else {
+                    Vec::new()
+                },
+                details: Vec::new(),
+                structured: None,
+                time: Duration::ZERO,
+                shared: Duration::ZERO,
+                ignored_signatures: Vec::new(),
+                bottom: false,
+                forced,
+            });
+        }
+    }
+    states.sort_by_key(|s| s.id);
+    // Lift.
+    let lifted: Vec<(Option<MethodIr>, Option<String>, Duration)> = states
+        .par_iter()
+        .map(|st| {
+            if !st.has_code || st.forced {
+                return (None, None, Duration::ZERO);
+            }
+            let start = Instant::now();
+            let r = guarded(program, st.id, || lift_one(program, &classes, st, opts));
+            let time = start.elapsed();
+            match r {
+                Ok(Ok(ir)) => (Some(ir), None, time),
+                Ok(Err(reason)) | Err(reason) => (None, Some(reason), time),
+            }
+        })
+        .collect();
+    let mut irs: Vec<Option<MethodIr>> = Vec::with_capacity(states.len());
+    for (st, (ir, failure, time)) in states.iter_mut().zip(lifted) {
+        st.time = time;
+        if let Some(reason) = failure {
+            st.tier = Tier::Bytecode;
+            st.reasons.push(reason);
+        }
+        irs.push(ir);
+    }
+    // Signatures from the IRs and every declaration of the unit.
+    let sigs_start = Instant::now();
+    let mut budgets_hit = BTreeSet::new();
+    let mut builder = UnitSignatures::builder(program);
+    for info in &classes {
+        builder.add_class(info.def.ty);
+        for f in &info.def.fields {
+            builder.add_field(f.id);
+        }
+        for m in &info.def.methods {
+            builder.add_method(m.id);
+        }
+    }
+    for ir in irs.iter().flatten() {
+        builder.add_ir(ir);
+    }
+    let sigs = builder.finish_charged(&mut Fuel::new(opts.budgets.signatures));
+    if sigs.budget_exhausted() {
+        budgets_hit.insert("signatures");
+    }
+    let sigs_time = sigs_start.elapsed();
+    let class_ignored = ignored_signatures(program, &sigs, &mut states);
+    // Infer and structure.
+    let analysed: Vec<Option<Analysed>> = states
+        .par_iter()
+        .zip(irs.par_iter())
+        .map(|(st, ir)| {
+            let ir = ir.as_ref()?;
+            let start = Instant::now();
+            let r = guarded(program, st.id, || analyse(program, &sigs, ir, opts));
+            let time = start.elapsed();
+            Some(match r {
+                Ok(a) => Analysed { time, ..a },
+                Err(reason) => Analysed {
+                    table: None,
+                    structured: None,
+                    tier: Tier::Bytecode,
+                    reasons: vec![reason],
+                    bottom: false,
+                    time,
+                },
+            })
+        })
+        .collect();
+    let mut facts = Vec::new();
+    for ((st, ir), a) in states.iter_mut().zip(irs).zip(analysed) {
+        let Some(a) = a else {
+            continue;
+        };
+        st.time += a.time;
+        st.tier = a.tier;
+        st.reasons.extend(a.reasons);
+        st.structured = a.structured;
+        st.bottom = a.bottom;
+        facts.push(MethodFacts {
+            method: st.id,
+            ir,
+            types: a.table,
+            tier: st.tier,
+        });
+    }
+    MethodFacts::sort(&mut facts);
+    let mut cx = Cx {
+        program,
+        plan,
+        opts,
+        unit,
+        top: up.top(),
+        classes,
+        sigs,
+        known,
+        facts,
+    };
+    let done = finish::run(&mut cx, &mut states, &mut budgets_hit);
+    // The signatures were built for the whole unit: their time is shared out too.
+    let weights = finish::weights(&states, &done.ast);
+    finish::apportion(&mut states, &weights, sigs_time);
+    let printed = crate::report::Printed::of(&done.ast);
+    let methods = states
+        .iter()
+        .map(|st| MethodReport::of(&cx, st, &printed, &done.passes))
+        .collect();
+    let classes = cx
+        .classes
+        .iter()
+        .map(|info| {
+            let ignored = class_ignored.get(&info.def.id).cloned().unwrap_or_default();
+            ClassReport::of(&cx, info, &printed, &done.class_fallbacks, ignored)
+        })
+        .collect();
+    UnitOutput {
+        unit,
+        top: cx.top,
+        ast: done.ast,
+        text: done.output.text,
+        source_map: done.output.source_map,
+        path: done.output.path,
+        methods,
+        classes,
+        budgets_hit,
+    }
+}
+
+fn empty_output(unit: UnitId) -> UnitOutput {
+    UnitOutput {
+        unit,
+        top: ClassId(u32::MAX),
+        ast: UnitAst {
+            top: ClassId(u32::MAX),
+            classes: Vec::new(),
+        },
+        text: String::new(),
+        source_map: SourceMap::default(),
+        path: String::new(),
+        methods: Vec::new(),
+        classes: Vec::new(),
+        budgets_hit: BTreeSet::new(),
+    }
+}
+
+/// The result of inferring and structuring one method.
+struct Analysed {
+    table: Option<TypeTable>,
+    structured: Option<Structured>,
+    tier: Tier,
+    reasons: Vec<String>,
+    bottom: bool,
+    time: Duration,
+}
+
+/// Lifts one method.
+fn lift_one(
+    program: &Program<'_>,
+    classes: &[ClassInfo<'_>],
+    st: &MethodState,
+    opts: &DecompileOptions,
+) -> Result<MethodIr, String> {
+    let info = classes
+        .binary_search_by_key(&st.class, |i| i.def.id)
+        .ok()
+        .and_then(|i| classes.get(i))
+        .ok_or_else(|| "lift: not-defined".to_owned())?;
+    let def = info
+        .def
+        .methods
+        .get(st.index)
+        .ok_or_else(|| "lift: not-defined".to_owned())?;
+    let off = def.code.ok_or_else(|| "lift: no-code".to_owned())?;
+    let dex = program
+        .get_dex(info.def.dex)
+        .ok_or_else(|| "lift: not-defined".to_owned())?;
+    let code = dex.code(off).map_err(|e| format!("lift: format: {e}"))?;
+    let mut fuel = Fuel::new(opts.budgets.lift);
+    dexrs_lift::lift(program, info.def.dex, info.def, def, &code, &mut fuel).map_err(|e| {
+        if e.kind() == "budget" {
+            "budget".to_owned()
+        } else {
+            format!("lift: {}", e.kind())
+        }
+    })
+}
+
+/// Infers and structures one method: the expression tier, then (after an exhausted
+/// budget) the statement tier, else the listing tier.
+fn analyse(
+    program: &Program<'_>,
+    sigs: &UnitSignatures,
+    ir: &MethodIr,
+    opts: &DecompileOptions,
+) -> Analysed {
+    let decl = DeclaredTypes::of_method(ir, program, sigs);
+    let table = infer(ir, program, &decl, sigs, &mut Fuel::new(opts.budgets.infer));
+    let bottom = table.has_bottom();
+    if table.budget_exhausted() {
+        return Analysed {
+            table: Some(table),
+            structured: None,
+            tier: Tier::Listing,
+            reasons: vec!["budget".to_owned()],
+            bottom,
+            time: Duration::ZERO,
+        };
+    }
+    let mut reasons = Vec::new();
+    let typing = Typing {
+        table: &table,
+        sigs,
+    };
+    let mut structured = None;
+    let mut tier = Tier::Listing;
+    for t in [Tier::Expression, Tier::Statement] {
+        let mut fuel = Fuel::new(opts.budgets.structure);
+        match structure_tier(ir, &typing, program, OutputTarget::Java, t, &mut fuel) {
+            Ok(s) => {
+                tier = t;
+                structured = Some(s);
+                break;
+            }
+            Err(e) => {
+                let budget = e.reason() == "budget";
+                reasons.push(e.reason().to_owned());
+                // A structuring failure other than the budget ends at the listing tier:
+                // the statement tier uses the same region tree.
+                if !budget {
+                    break;
+                }
+            }
+        }
+    }
+    Analysed {
+        table: Some(table),
+        structured,
+        tier,
+        reasons,
+        bottom,
+        time: Duration::ZERO,
+    }
+}
+
+/// Structures method `m` at the statement tier, for a body that failed at the expression
+/// tier.
+pub(crate) fn restructure(cx: &Cx<'_, '_>, m: MethodId) -> Result<Structured, String> {
+    let f = cx.fact(m).ok_or_else(|| "no IR".to_owned())?;
+    let (Some(ir), Some(table)) = (&f.ir, &f.types) else {
+        return Err("no IR".to_owned());
+    };
+    let typing = Typing {
+        table,
+        sigs: &cx.sigs,
+    };
+    let mut fuel = Fuel::new(cx.opts.budgets.structure);
+    guarded(cx.program, m, || {
+        structure_tier(
+            ir,
+            &typing,
+            cx.program,
+            OutputTarget::Java,
+            Tier::Statement,
+            &mut fuel,
+        )
+        .map_err(|e| e.reason().to_owned())
+    })
+    .and_then(|r| r)
+}
+
+/// Runs `f`, in debug builds catching a panic and turning it into the reason
+/// `panic: <method>: <message>`.
+fn guarded<T>(program: &Program<'_>, m: MethodId, f: impl FnOnce() -> T) -> Result<T, String> {
+    #[cfg(debug_assertions)]
+    {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|payload| {
+            let msg = payload
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "panic".to_owned());
+            format!("panic: {}: {msg}", program.symbols().method_descriptor(m))
+        })
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = (program, m);
+        Ok(f())
+    }
+}
+
+/// The signatures of the unit's declarations that `sigs` ignored (`docs/DECOMPILE.md` §5),
+/// and the method signatures whose parameter count still differs from the descriptor's,
+/// which the skeleton prints with erased parameters: a method's (and its locals') go into
+/// its state, a class's and its fields' are returned by class.
+fn ignored_signatures(
+    program: &Program<'_>,
+    sigs: &UnitSignatures,
+    states: &mut [MethodState],
+) -> std::collections::BTreeMap<ClassId, Vec<String>> {
+    let s = program.symbols();
+    let mut by_class: std::collections::BTreeMap<ClassId, Vec<String>> =
+        std::collections::BTreeMap::new();
+    let to_method = |states: &mut [MethodState], m: MethodId, text: String| {
+        if let Ok(i) = states.binary_search_by_key(&m, |st| st.id) {
+            if let Some(st) = states.get_mut(i) {
+                if !st.ignored_signatures.contains(&text) {
+                    st.ignored_signatures.push(text);
+                }
+            }
+        }
+    };
+    for ig in sigs.ignored() {
+        let why = ignore_reason(&ig.reason);
+        match ig.member {
+            SignedMember::Method(m) => to_method(states, m, format!("method: {why}")),
+            SignedMember::Local { method, local } => {
+                to_method(states, method, format!("local {local}: {why}"));
+            }
+            SignedMember::Class(ty) => {
+                if let Some(c) = program.class_id(ty) {
+                    by_class.entry(c).or_default().push(format!("class: {why}"));
+                }
+            }
+            SignedMember::Field(f) => {
+                let Some(sym) = s.get_field(f) else { continue };
+                if let Some(c) = program.class_id(sym.class) {
+                    let name = s.get_string(sym.name).unwrap_or("?");
+                    by_class
+                        .entry(c)
+                        .or_default()
+                        .push(format!("field {name}: {why}"));
+                }
+            }
+        }
+    }
+    // The skeleton's own alignment: a signature whose parameters still do not match the
+    // descriptor's count prints erased.
+    for i in 0..states.len() {
+        let Some(m) = states.get(i).map(|st| st.id) else {
+            continue;
+        };
+        let Some(g) = sigs.method(m).filter(|g| g.from_signature) else {
+            continue;
+        };
+        let descriptor = s
+            .get_method(m)
+            .and_then(|x| s.get_proto(x.proto))
+            .map_or(0, |p| p.params.len());
+        if g.params.len() != descriptor {
+            to_method(
+                states,
+                m,
+                format!(
+                    "method: {} signature parameters for {descriptor} descriptor parameters, \
+                     printed erased",
+                    g.params.len()
+                ),
+            );
+        }
+    }
+    by_class
+}
+
+/// The report text of why a signature was ignored.
+fn ignore_reason(r: &IgnoreReason) -> String {
+    match r {
+        IgnoreReason::Malformed(e) => format!("malformed ({e})"),
+        IgnoreReason::UnknownTypeVariable(v) => format!("unknown type variable {v}"),
+        IgnoreReason::ParamCount {
+            signature,
+            descriptor,
+        } => format!("{signature} parameters for {descriptor} in the descriptor"),
+        IgnoreReason::Erasure {
+            signature,
+            descriptor,
+        } => format!("erases to {signature}, not {descriptor}"),
+        IgnoreReason::TooDeep => "nested too deeply".to_owned(),
+    }
+}
+
+/// The types the stubs name.
+fn known_types(program: &Program<'_>) -> Known {
+    let s = program.symbols();
+    let uoe = [
+        "Ljava/lang/UnsupportedOperationException;",
+        "Ljava/lang/IllegalStateException;",
+        "Ljava/lang/RuntimeException;",
+        "Ljava/lang/Error;",
+    ]
+    .iter()
+    .find_map(|d| s.lookup_type(d));
+    let uoe_ctor = uoe.and_then(|t| {
+        let proto = s.lookup_proto_desc("(Ljava/lang/String;)V")?;
+        s.lookup_method(t, "<init>", proto)
+    });
+    Known {
+        uoe,
+        uoe_ctor,
+        enum_: s.lookup_type("Ljava/lang/Enum;"),
+    }
+}
+
+/// What the pipeline keeps about class `def`.
+fn class_info<'p>(
+    program: &'p Program<'_>,
+    plan: &Plan,
+    def: &'p ClassDef,
+    top: ClassId,
+    opts: &DecompileOptions,
+) -> ClassInfo<'p> {
+    let decl = program.class_decl(def.ty);
+    let anns = annotations::read(program, def);
+    let alias = plan.aliases().class(def.ty);
+    let nesting = alias.map_or(ClassNesting::TopLevel, |a| a.nesting);
+    let outer = alias.and_then(|a| a.outer);
+    let joined = def.id != top
+        && decl
+            .as_ref()
+            .is_none_or(|d| matches!(d.enclosing, Enclosing::None));
+    let record = record_shape(program, def, &anns);
+    ClassInfo {
+        def,
+        decl,
+        anns,
+        nesting,
+        outer,
+        joined,
+        erased: opts.erase_class.contains(&def.id),
+        record,
+    }
+}
+
+/// The record shape of `def`: a class whose superclass is `java.lang.Record` or d8's
+/// `com.android.tools.r8.RecordTag`; its components from its `dalvik.annotation.Record`
+/// annotation when it has one, otherwise its instance fields in declaration order; the
+/// canonical constructor takes exactly the components' types.
+fn record_shape(
+    program: &Program<'_>,
+    def: &ClassDef,
+    anns: &ClassAnnotations,
+) -> Option<RecordShape> {
+    let s = program.symbols();
+    let sup = s.type_desc(def.superclass?);
+    if sup != "Ljava/lang/Record;" && sup != "Lcom/android/tools/r8/RecordTag;" {
+        return None;
+    }
+    let instance: Vec<FieldId> = def
+        .fields
+        .iter()
+        .filter(|f| !f.access.is_static())
+        .map(|f| f.id)
+        .collect();
+    let mut components = instance.clone();
+    let mut from_annotation = false;
+    if let Some(a) = anns
+        .class
+        .iter()
+        .find(|a| s.type_desc(a.ty) == "Ldalvik/annotation/Record;")
+    {
+        let names: Vec<String> = a
+            .elements
+            .iter()
+            .filter(|(n, _)| s.get_string(*n) == Some("componentNames"))
+            .flat_map(|(_, v)| match v {
+                Val::Array(items) => items.clone(),
+                _ => Vec::new(),
+            })
+            .filter_map(|v| match v {
+                Val::Lit(dexrs_ast::Literal::Str(t)) => Some(t.to_string_lossy()),
+                _ => None,
+            })
+            .collect();
+        if !names.is_empty() {
+            let by_name: Vec<FieldId> = names
+                .iter()
+                .filter_map(|n| {
+                    instance.iter().copied().find(|&f| {
+                        s.get_field(f).and_then(|x| s.get_string(x.name)) == Some(n.as_str())
+                    })
+                })
+                .collect();
+            if by_name.len() == names.len() {
+                components = by_name;
+                from_annotation = true;
+            }
+        }
+    }
+    if !from_annotation {
+        // Without the annotation, the order is the canonical constructor's: the instance
+        // field each of its parameters is stored into (the DEX lists fields by name).
+        if let Some(order) = def
+            .methods
+            .iter()
+            .find_map(|m| stored_order(program, m.id, &instance))
+        {
+            components = order;
+        }
+    }
+    let types: Vec<TypeId> = components
+        .iter()
+        .filter_map(|&f| s.get_field(f).map(|x| x.ty))
+        .collect();
+    let canonical = def
+        .methods
+        .iter()
+        .find(|m| {
+            s.get_method(m.id).is_some_and(|sym| {
+                s.get_string(sym.name) == Some("<init>")
+                    && s.get_proto(sym.proto).is_some_and(|p| *p.params == *types)
+            })
+        })
+        .map(|m| m.id);
+    Some(RecordShape {
+        component_types: types.iter().map(|&t| jtype_of(s, t)).collect(),
+        components,
+        canonical,
+    })
+}
+
+/// The fields constructor `m` stores its parameters into, in parameter order, when it is
+/// a constructor whose every parameter goes into a distinct one of `fields` (all of them).
+fn stored_order(program: &Program<'_>, m: MethodId, fields: &[FieldId]) -> Option<Vec<FieldId>> {
+    let s = program.symbols();
+    let sym = s.get_method(m)?;
+    if s.get_string(sym.name) != Some("<init>")
+        || s.get_proto(sym.proto)?.params.len() != fields.len()
+    {
+        return None;
+    }
+    let ir = dexrs_lift::lift_method(program, m, &mut Fuel::new(1 << 20)).ok()?;
+    let param = |v: dexrs_ir::ValueId| match ir.values.get(v.index()).map(|x| x.def) {
+        Some(dexrs_ir::Def::Param(k)) => Some(usize::from(k)),
+        _ => None,
+    };
+    let mut order: Vec<Option<FieldId>> = vec![None; fields.len()];
+    for inst in &ir.insts {
+        if let dexrs_ir::Op::InstancePut {
+            obj, field, value, ..
+        } = inst.op
+        {
+            if param(obj) != Some(0) || !fields.contains(&field) {
+                continue;
+            }
+            let Some(k) = param(value).and_then(|k| k.checked_sub(1)) else {
+                continue;
+            };
+            if let Some(slot) = order.get_mut(k) {
+                slot.get_or_insert(field);
+            }
+        }
+    }
+    let order: Vec<FieldId> = order.into_iter().collect::<Option<_>>()?;
+    let distinct: BTreeSet<FieldId> = order.iter().copied().collect();
+    (distinct.len() == fields.len()).then_some(order)
+}
+
+/// The binary name of class `c`, for reports.
+pub(crate) fn class_name(program: &Program<'_>, c: ClassId) -> String {
+    program
+        .get_class_by_id(c)
+        .map(|d| binary_name(program.symbols(), d.ty).replace('/', "."))
+        .unwrap_or_default()
+}

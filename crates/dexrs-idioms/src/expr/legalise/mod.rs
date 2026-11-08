@@ -1,0 +1,71 @@
+//! Legalise: what javac needs besides the idioms (`docs/DECOMPILE.md` §8, last row). It
+//! runs after each fixpoint and on every body finish rebuilds; every clause only adds
+//! what javac needs, so it is always applied.
+//!
+//! The clauses, in the order they run on a unit:
+//!
+//! 1. **Undeclarable exceptions** ([`sneaky`]): a method whose plan lists checked
+//!    exceptions an override may not declare
+//!    ([`MethodThrows::undeclarable`](crate::MethodThrows::undeclarable)) wraps its body in
+//!    `try { .. } catch (E1 | E2 e) { throw dexrs$sneaky(e); }`, and the class gains the
+//!    generic helper `static <X extends Throwable> RuntimeException dexrs$sneaky(Throwable
+//!    t) throws X { throw (X) t; }`, which rethrows the same exception object.
+//! 2. **Slots** ([`slots`]): a narrowing cast wherever an `int`-family value reaches a
+//!    `byte`, `char` or `short` slot (`docs/TYPES.md` §4), `x != 0` wherever one reaches a
+//!    `boolean` slot, and `(b ? 1 : 0)` where a `boolean` reaches an `int`-family slot.
+//! 3. **Overloads** ([`calls`]): casts that make overload resolution pick the called method
+//!    (arguments cast to its parameter types when another overload of the set could take
+//!    them at the same or an earlier phase and the called one is not more specific), which
+//!    covers `null` arguments.
+//! 4. **Fields** ([`fields`]): a field access whose name lookup from the receiver's static
+//!    type would find a field another class declares (hiding) casts the receiver to the
+//!    declaring class.
+//! 5. **Receivers** ([`receivers`]): a method call that member lookup from the receiver's
+//!    static type would bind to another method (a private method called through a
+//!    subclass-typed receiver, or a same-descriptor method in between that does not
+//!    override the called one) casts the receiver to the class the reference names.
+//! 6. **Captures** ([`captures`]): a variable a lambda, anonymous or local class captures that
+//!    is not effectively final is read through a fresh `final` copy declared right before
+//!    the capturing statement.
+//! 7. **Catches** ([`catches`]): a catch clause of a checked exception class its try body
+//!    cannot be shown to throw keeps its type, and the body gains a first statement `if
+//!    (false) { throw (E) null; }`, which javac compiles to nothing.
+//!
+//! Two clauses of the row are the printer's (`dexrs-ast`): a hidden static field read by
+//! its simple name, and a read in a field initialiser or initializer block of a field
+//! declared after it, both print qualified (`Cls.f`, `this.f`) wherever the printer writes
+//! static fields in an initialiser context; legalise has nothing to add for them.
+
+use dexrs_ast::UnitAst;
+use dexrs_ir::Fuel;
+
+use crate::driver::Pass;
+use crate::facts::UnitFacts;
+
+mod calls;
+mod captures;
+mod catches;
+mod fields;
+mod receivers;
+mod slots;
+mod sneaky;
+
+/// The legalise pass.
+pub(crate) struct Legalise;
+
+impl Pass for Legalise {
+    fn name(&self) -> &'static str {
+        crate::LEGALISE
+    }
+
+    fn run(&self, unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
+        let mut changed = sneaky::run(unit, facts, fuel);
+        changed |= slots::run(unit, facts, fuel);
+        changed |= calls::run(unit, facts, fuel);
+        changed |= fields::run(unit, facts, fuel);
+        changed |= receivers::run(unit, facts, fuel);
+        changed |= captures::run(unit, facts, fuel);
+        changed |= catches::run(unit, facts, fuel);
+        changed
+    }
+}

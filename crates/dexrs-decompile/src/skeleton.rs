@@ -1,0 +1,554 @@
+//! Class assembly (`docs/DECOMPILE.md` §9): the `UnitAst` of a unit from the plan, the
+//! declarations view and the methods' bodies at their current tiers.
+//!
+//! - **Nesting.** Member classes are members of the class their `EnclosingClass` names;
+//!   local and anonymous classes and the synthetic classes of rule (2) are left to the
+//!   passes and to finish, which places what no pass placed.
+//! - **Modifiers.** A nested class takes its `InnerClass` flags; a member class with no
+//!   constructor taking its enclosing class first prints `static`.
+//! - **Members.** Static fields, instance fields, the static initialiser, then constructors
+//!   and methods in DEX order, then member classes.
+//! - **Static values.** A static field's `static_values` entry is its initialiser when it
+//!   is not the type's default or the field is final, unless `<clinit>` assigns the field
+//!   (a default entry is then d8's filler, and a final field must not be assigned twice).
+//!   A static final field with neither gets its type's default. What `<clinit>` assigns
+//!   comes from its IR whatever its tier: a field a fallback `<clinit>` assigns stays
+//!   blank (the stub keeps it definitely assigned; an interface's gets
+//!   `dexrs$clinitFailed()`), never a default that javac would inline as a constant.
+//!   Without an IR every static final field without a non-default entry counts as
+//!   assigned.
+//! - **Declarations.** Generic signatures through the unit's signatures (erased for the
+//!   `erase_class` classes), `throws` from the plan, annotations of `RUNTIME` and `BUILD`
+//!   visibility, `AnnotationDefault`, `MethodParameters` names and `final`,
+//!   `PermittedSubclasses`. An erased annotation type keeps its elements' `default`
+//!   values (no annotation) and its `@Retention`, `@Target`, `@Documented` and
+//!   `@Inherited`, which other units' uses depend on.
+//! - **Members not printed.** A bridge javac regenerates is hidden (`plan::bridges`); one
+//!   that needs the class's generic header prints when that header falls back to its
+//!   erasure.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use dexrs_ast::{
+    Body, ClassAst, ClassNesting, FieldAst, HiddenReason, HideKind, JParam, JType, JTypeParam,
+    LocalDecl, LocalId, MemberAst, MemberKey, MethodAst, MethodKind, Tier, UnitAst,
+};
+use dexrs_idioms::type_to_jtype;
+use dexrs_ir::Op;
+use dexrs_model::{AccessFlags, ClassDef, FieldId, MethodId, Resolution, TypeId};
+use dexrs_types::{Type, TypeParam};
+
+use crate::annotations::{self, Val};
+use crate::driver::{ClassInfo, Cx, MethodState};
+use crate::names::{default_value, jtype_of, method_kind};
+use crate::stubs;
+use crate::values;
+
+/// Builds the unit's AST with every method at its state's tier.
+pub(crate) fn build(cx: &Cx<'_, '_>, states: &[MethodState]) -> UnitAst {
+    let by_id: BTreeMap<MethodId, &MethodState> = states.iter().map(|s| (s.id, s)).collect();
+    let mut classes: Vec<ClassAst> = cx
+        .classes
+        .iter()
+        .map(|info| class_ast(cx, info, &by_id))
+        .collect();
+    // Member classes join their enclosing class's members.
+    let members: Vec<(TypeId, dexrs_model::ClassId)> = cx
+        .classes
+        .iter()
+        .filter(|i| i.nesting == ClassNesting::Member && !i.joined)
+        .filter_map(|i| i.outer.map(|o| (o, i.def.id)))
+        .collect();
+    let by_type: BTreeMap<TypeId, usize> =
+        classes.iter().enumerate().map(|(i, c)| (c.ty, i)).collect();
+    for (outer, id) in members {
+        if let Some(c) = by_type.get(&outer).and_then(|&i| classes.get_mut(i)) {
+            c.members.push(MemberAst::Class(id));
+        }
+    }
+    UnitAst {
+        top: cx.top,
+        classes,
+    }
+}
+
+/// The source type of a `dexrs-types` type, `None` when it holds a hole.
+pub(crate) fn source_type(cx: &Cx<'_, '_>, t: &Type) -> Option<JType> {
+    type_to_jtype(t, &cx.sigs)
+}
+
+fn type_params(cx: &Cx<'_, '_>, tps: &[TypeParam]) -> Option<Vec<JTypeParam>> {
+    let object = cx.program.object_type();
+    tps.iter()
+        .map(|tp| {
+            let bounds: Option<Vec<JType>> = tp
+                .bounds
+                .iter()
+                .map(|b| source_type(cx, b))
+                .filter(|b| {
+                    !matches!(b, Some(JType::Class { ty, args, outer: None }) if *ty == object && args.is_empty())
+                })
+                .collect();
+            Some(JTypeParam {
+                name: tp.name.clone(),
+                bounds: bounds?,
+            })
+        })
+        .collect()
+}
+
+fn class_ast(
+    cx: &Cx<'_, '_>,
+    info: &ClassInfo<'_>,
+    states: &BTreeMap<MethodId, &MethodState>,
+) -> ClassAst {
+    let p = cx.program;
+    let s = p.symbols();
+    let def = info.def;
+    let mut access = info.decl.as_ref().map_or(def.access, |d| d.access);
+    if info.joined {
+        access = access
+            .without(AccessFlags::PRIVATE)
+            .without(AccessFlags::PROTECTED)
+            .with(AccessFlags::STATIC);
+    } else if info.nesting == ClassNesting::Member
+        && !access.is_static()
+        && !takes_outer_first(cx, info)
+    {
+        access = access.with(AccessFlags::STATIC);
+    }
+    let mut c = ClassAst::new(def.id, def.ty, access);
+    let erased = info.erased;
+    let generic = if erased { None } else { cx.sigs.class(def.ty) };
+    let generic = generic.filter(|g| g.from_signature);
+    let mut header_done = false;
+    if let Some(g) = generic {
+        let tps = type_params(cx, &g.type_params);
+        let sup = match &g.superclass {
+            Some(t) => source_type(cx, t).map(Some),
+            None => Some(None),
+        };
+        let ifs: Option<Vec<JType>> = g.interfaces.iter().map(|t| source_type(cx, t)).collect();
+        if let (Some(tps), Some(sup), Some(ifs)) = (tps, sup, ifs) {
+            c.type_params = tps;
+            c.superclass = sup;
+            c.interfaces = ifs;
+            header_done = true;
+        }
+    }
+    if !header_done {
+        c.superclass = def.superclass.map(|t| jtype_of(s, t));
+        c.interfaces = def.interfaces.iter().map(|&t| jtype_of(s, t)).collect();
+    }
+    if erased {
+        if access.is_annotation() {
+            c.annotations = annotations::printable(p, &info.anns.class, def.ty)
+                .into_iter()
+                .filter(|a| META_ANNOTATIONS.contains(&s.type_desc(a.ty)))
+                .collect();
+        }
+    } else {
+        c.annotations = annotations::printable(p, &info.anns.class, def.ty);
+        c.permits = permitted(s, &info.anns.class)
+            .into_iter()
+            .map(|t| jtype_of(s, t))
+            .collect();
+        c.non_sealed = c.permits.is_empty() && !access.is_final() && extends_sealed(cx, def);
+    }
+    let clinit_stores = clinit_stores(cx, def);
+    let ctor_stores = ctor_stores(cx, def, states);
+    // Fields: static ones first, then instance ones, each in class-data order.
+    let mut seen_fields: BTreeSet<FieldId> = BTreeSet::new();
+    let mut statics = Vec::new();
+    let mut instance = Vec::new();
+    for f in &def.fields {
+        if !seen_fields.insert(f.id) {
+            continue;
+        }
+        let field = field_ast(cx, info, f.id, f.access, &clinit_stores, &ctor_stores);
+        if f.access.is_static() {
+            statics.push(MemberAst::Field(field));
+        } else {
+            instance.push(MemberAst::Field(field));
+        }
+    }
+    c.members.extend(statics);
+    c.members.extend(instance);
+    // Methods: <clinit> first, then the rest in class-data order.
+    let mut seen: BTreeSet<MethodId> = BTreeSet::new();
+    let mut methods = Vec::new();
+    let mut clinit = Vec::new();
+    for (i, m) in def.methods.iter().enumerate() {
+        if !seen.insert(m.id) {
+            continue;
+        }
+        let Some(st) = states.get(&m.id) else {
+            continue;
+        };
+        let ast = method_ast(cx, info, i, st, header_done);
+        if ast.kind == MethodKind::StaticInit {
+            clinit.push(MemberAst::Method(ast));
+        } else {
+            methods.push(MemberAst::Method(ast));
+        }
+    }
+    c.members.extend(clinit);
+    c.members.extend(methods);
+    c
+}
+
+/// Whether some constructor of the class takes its enclosing class as its first parameter.
+fn takes_outer_first(cx: &Cx<'_, '_>, info: &ClassInfo<'_>) -> bool {
+    let s = cx.program.symbols();
+    let Some(outer) = info.outer else {
+        return false;
+    };
+    info.def.methods.iter().any(|m| {
+        s.get_method(m.id).is_some_and(|sym| {
+            s.get_string(sym.name) == Some("<init>")
+                && s.get_proto(sym.proto)
+                    .and_then(|p| p.params.first().copied())
+                    == Some(outer)
+        })
+    })
+}
+
+/// The classes a `PermittedSubclasses` annotation lists.
+fn permitted(s: &dexrs_model::Symbols, anns: &[annotations::Ann]) -> Vec<TypeId> {
+    anns.iter()
+        .filter(|a| s.type_desc(a.ty) == "Ldalvik/annotation/PermittedSubclasses;")
+        .flat_map(|a| a.elements.iter())
+        .flat_map(|(_, v)| match v {
+            Val::Array(items) => items.clone(),
+            other => vec![other.clone()],
+        })
+        .filter_map(|v| match v {
+            Val::Type(t) => Some(t),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether a direct supertype of `def` is sealed (has a `PermittedSubclasses` annotation).
+fn extends_sealed(cx: &Cx<'_, '_>, def: &ClassDef) -> bool {
+    def.superclass
+        .into_iter()
+        .chain(def.interfaces.iter().copied())
+        .filter_map(|t| cx.program.class(t))
+        .any(|sup| {
+            !permitted(
+                cx.program.symbols(),
+                &annotations::read(cx.program, sup).class,
+            )
+            .is_empty()
+        })
+}
+
+/// The meta-annotations an erased annotation type keeps: the uses of the type depend on
+/// them, and they name no class of the program.
+const META_ANNOTATIONS: [&str; 4] = [
+    "Ljava/lang/annotation/Retention;",
+    "Ljava/lang/annotation/Target;",
+    "Ljava/lang/annotation/Documented;",
+    "Ljava/lang/annotation/Inherited;",
+];
+
+/// The static fields of `def` that its `<clinit>` assigns, from the IR whatever the tier
+/// it prints at: a fallback `<clinit>` still assigns them (its stub keeps a blank final
+/// definitely assigned). Without an IR (a forced method, a failed lift) every static field
+/// that is final, or of an interface, and has no non-default `static_values` entry counts
+/// as assigned: a default entry may be d8's filler for a field `<clinit>` assigns.
+fn clinit_stores(cx: &Cx<'_, '_>, def: &ClassDef) -> BTreeSet<FieldId> {
+    let p = cx.program;
+    let s = p.symbols();
+    let mut out = BTreeSet::new();
+    let interface = def.access.is_interface();
+    for m in &def.methods {
+        if s.get_method(m.id).and_then(|x| s.get_string(x.name)) != Some("<clinit>") {
+            continue;
+        }
+        if m.code.is_none() {
+            continue;
+        }
+        if let Some(ir) = cx.facts_ir(m.id) {
+            for inst in &ir.insts {
+                if let Op::StaticPut { field, .. } = inst.op {
+                    out.insert(declared_field(cx, field));
+                }
+            }
+            continue;
+        }
+        for f in &def.fields {
+            let access = p.field_decl(f.id).map_or(f.access, |d| d.access);
+            if !access.is_static() || !(access.is_final() || interface) {
+                continue;
+            }
+            let entry = p.field_decl(f.id).and_then(|d| d.constant);
+            if entry.is_none_or(|v| values::is_default(&v)) {
+                out.insert(f.id);
+            }
+        }
+    }
+    out
+}
+
+/// The instance fields of `def` that some constructor's code assigns.
+fn ctor_stores(
+    cx: &Cx<'_, '_>,
+    def: &ClassDef,
+    _states: &BTreeMap<MethodId, &MethodState>,
+) -> BTreeSet<FieldId> {
+    let s = cx.program.symbols();
+    let mut out = BTreeSet::new();
+    for m in &def.methods {
+        if s.get_method(m.id).and_then(|x| s.get_string(x.name)) != Some("<init>") {
+            continue;
+        }
+        if let Some(ir) = cx.facts_ir(m.id) {
+            for inst in &ir.insts {
+                if let Op::InstancePut { field, .. } = inst.op {
+                    out.insert(declared_field(cx, field));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The declaration a field reference resolves to (the reference itself when it does not).
+fn declared_field(cx: &Cx<'_, '_>, f: FieldId) -> FieldId {
+    match cx.program.resolve_field(f) {
+        Resolution::Defined { class, def }
+        | Resolution::DefinedInSuper {
+            found: class, def, ..
+        } => cx
+            .program
+            .get_class_by_id(class)
+            .and_then(|c| c.fields.get(def))
+            .map_or(f, |d| d.id),
+        _ => f,
+    }
+}
+
+fn field_ast(
+    cx: &Cx<'_, '_>,
+    info: &ClassInfo<'_>,
+    id: FieldId,
+    def_access: AccessFlags,
+    clinit_stores: &BTreeSet<FieldId>,
+    ctor_stores: &BTreeSet<FieldId>,
+) -> FieldAst {
+    let p = cx.program;
+    let s = p.symbols();
+    let decl = p.field_decl(id);
+    let mut access = decl.as_ref().map_or(def_access, |d| d.access);
+    let erased_ty = s.get_field(id).map_or(JType::Null, |f| jtype_of(s, f.ty));
+    let ty = if info.erased {
+        erased_ty
+    } else {
+        cx.sigs
+            .field(id)
+            .filter(|g| g.from_signature)
+            .and_then(|g| source_type(cx, &g.ty))
+            .unwrap_or(erased_ty)
+    };
+    let in_interface = info.def.access.is_interface();
+    if !access.is_static() && access.is_final() && !ctor_stores.contains(&id) {
+        // A final field no constructor assigns (R8 drops stores of default values) would
+        // not be definitely assigned.
+        access = access.without(AccessFlags::FINAL);
+    }
+    let mut f = FieldAst::new(id, access, ty.clone());
+    if !info.erased {
+        f.annotations = annotations::printable(
+            p,
+            info.anns.fields.get(&id).map_or(&[], Vec::as_slice),
+            info.def.ty,
+        );
+    }
+    if access.is_static() {
+        let stored = clinit_stores.contains(&id);
+        let entry = decl.and_then(|d| d.constant);
+        f.init = match entry {
+            Some(v) if stored && (access.is_final() || values::is_default(&v)) => None,
+            Some(v) if !values::is_default(&v) || access.is_final() || in_interface => {
+                values::constant_expr(p, &v, &ty)
+            }
+            None if (access.is_final() || in_interface) && !stored => Some(default_value(&ty)),
+            Some(_) | None => None,
+        };
+    }
+    f
+}
+
+/// The parameter types of method `m`: the aligned generic ones when its class is not
+/// erased and they are printable, else the descriptor's.
+pub(crate) fn param_types(cx: &Cx<'_, '_>, info: &ClassInfo<'_>, m: MethodId) -> Vec<JType> {
+    let s = cx.program.symbols();
+    let erased: Vec<JType> = s
+        .get_method(m)
+        .and_then(|sym| s.get_proto(sym.proto))
+        .map(|p| p.params.iter().map(|&t| jtype_of(s, t)).collect())
+        .unwrap_or_default();
+    if info.erased {
+        return erased;
+    }
+    let Some(g) = cx.sigs.method(m).filter(|g| g.from_signature) else {
+        return erased;
+    };
+    if g.params.len() != erased.len() {
+        return erased;
+    }
+    g.params
+        .iter()
+        .zip(erased)
+        .map(|(t, e)| source_type(cx, t).unwrap_or(e))
+        .collect()
+}
+
+fn method_ast(
+    cx: &Cx<'_, '_>,
+    info: &ClassInfo<'_>,
+    index: usize,
+    st: &MethodState,
+    generic_header: bool,
+) -> MethodAst {
+    let p = cx.program;
+    let s = p.symbols();
+    let def = info.def;
+    let Some(mdef) = def.methods.get(index) else {
+        return MethodAst::new(st.id, st.kind, AccessFlags::NONE, JType::VOID);
+    };
+    let decl = p.method_decl(st.id);
+    let access = decl.as_ref().map_or(mdef.access, |d| d.access);
+    let erased_ret = s
+        .get_method(st.id)
+        .and_then(|sym| s.get_proto(sym.proto))
+        .map_or(JType::VOID, |pr| jtype_of(s, pr.ret));
+    let generic = if info.erased {
+        None
+    } else {
+        cx.sigs.method(st.id).filter(|g| g.from_signature)
+    };
+    let ret = generic
+        .and_then(|g| source_type(cx, &g.ret))
+        .unwrap_or_else(|| erased_ret.clone());
+    let kind = method_kind(p, st.id, access);
+    let mut m = MethodAst::new(st.id, kind, access, ret);
+    if let Some(g) = generic {
+        if let Some(tps) = type_params(cx, &g.type_params) {
+            m.type_params = tps;
+        }
+    }
+    m.throws = cx
+        .plan
+        .throws(st.id)
+        .map(|t| t.printed.iter().map(|&x| JType::class(x)).collect())
+        .unwrap_or_default();
+    // A generic signature's thrown types (`^TE;`) stand for the `Throws` list they erase to.
+    if let Some(g) = generic.filter(|g| !g.throws.is_empty()) {
+        let annotated = cx
+            .plan
+            .throws(st.id)
+            .is_some_and(|t| t.from_annotation && t.printed.len() == g.throws.len());
+        let generic_throws: Option<Vec<JType>> =
+            g.throws.iter().map(|t| source_type(cx, t)).collect();
+        if let (true, Some(t)) = (annotated, generic_throws) {
+            m.throws = t;
+        }
+    }
+    if !info.erased {
+        m.annotations = annotations::printable(
+            p,
+            info.anns.methods.get(&st.id).map_or(&[], Vec::as_slice),
+            def.ty,
+        );
+    }
+    // `AnnotationDefault` is no annotation: an erased annotation type keeps its defaults,
+    // which the uses of the type rely on.
+    m.default_value = decl
+        .as_ref()
+        .and_then(|d| d.annotation_default.as_ref())
+        .map(|v| values::element_value(p, v));
+    let types = param_types(cx, info, st.id);
+    let params_decl = decl.as_ref().and_then(|d| d.parameters.clone());
+    m.tier = st.tier;
+    match (&st.structured, st.tier) {
+        (Some(sb), Tier::Expression | Tier::Statement) if !m.has_no_body() => {
+            m.body = sb.body.clone();
+            m.params = (0..sb.params)
+                .filter_map(LocalId::from_index)
+                .map(|local| JParam {
+                    local,
+                    annotations: Vec::new(),
+                })
+                .collect();
+            // The parameters take their declared types: the generic ones of the signature
+            // (a body typed without debug info has their erasures), or the erasures for an
+            // erased class.
+            for (j, t) in types.iter().enumerate() {
+                if let Some(l) = LocalId::from_index(j).and_then(|id| m.body.local_mut(id)) {
+                    l.ty = t.clone();
+                }
+            }
+        }
+        _ => {
+            let mut body = Body::new();
+            for t in &types {
+                if let Some(local) = body.add_local(LocalDecl::param(t.clone())) {
+                    m.params.push(JParam {
+                        local,
+                        annotations: Vec::new(),
+                    });
+                }
+            }
+            if m.has_no_body() {
+                m.tier = Tier::Expression;
+            } else {
+                let shape = stubs::shape_of(cx, info, &m);
+                stubs::fill(cx, info, &mut m, &mut body, shape, st);
+            }
+            m.body = body;
+        }
+    }
+    // MethodParameters names and `final`, where the body has none of its own.
+    if let Some(params) = params_decl {
+        let n = m.params.len();
+        let offset = params.len().saturating_sub(n);
+        for (j, jp) in m.params.iter().enumerate() {
+            let Some(pd) = params.get(j + offset) else {
+                continue;
+            };
+            if let Some(l) = m.body.local_mut(jp.local) {
+                if l.name_hint.is_none() {
+                    l.name_hint = pd.name.as_deref().and_then(|n| s.lookup_string(n));
+                }
+                if pd.access.is_final() {
+                    l.is_final = true;
+                }
+            }
+        }
+    }
+    if !info.erased {
+        if let Some(lists) = info.anns.params.get(&st.id) {
+            let n = m.params.len();
+            let offset = n.saturating_sub(lists.len());
+            for (j, jp) in m.params.iter_mut().enumerate() {
+                if let Some(list) = j.checked_sub(offset).and_then(|k| lists.get(k)) {
+                    jp.annotations = annotations::printable(p, list, def.ty);
+                }
+            }
+        }
+    }
+    if let Some(r) = crate::plan::bridges::regenerated(p, def, mdef, &cx.opts.erase_class) {
+        // A bridge javac regenerates only through the generic header prints when the
+        // header fell back to its erasure.
+        if generic_header || !r.needs_generic_header {
+            m.hidden = Some(HiddenReason::absorbed(
+                HideKind::Bridge,
+                MemberKey::Method(r.target),
+            ));
+        }
+    }
+    m
+}

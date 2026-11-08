@@ -1,0 +1,324 @@
+//! Anonymous classes (`docs/DECOMPILE.md` §8): `new Outer$K(args)` where `Outer$K` has an
+//! `InnerClass` annotation without a name and one creation site becomes
+//! `new Super(args) { body }` at that site.
+//!
+//! **Conditions.** The class is not `ACC_ENUM` and its superclass is not an enum (an enum
+//! constant's body is the enums pass's); it is created at exactly one site of the unit and
+//! referred to by nothing else of the unit (no variable, cast or other expression names
+//! it, since an anonymous class has no name in Java); it has one constructor, structured,
+//! whose body is its superclass constructor call alone with the constructor's parameters
+//! as arguments in order (the inner-classes pass has already dropped the outer instance
+//! and the captures, which then map to effectively final locals or `Outer.this`); and every
+//! reference to it lies in the unit.
+//!
+//! **Rewrite.** The creation names the superclass (or the one interface, for a class
+//! extending `Object`) with the superclass constructor and its arguments, and carries the
+//! class as its body. The class and its constructor are hidden as an anonymous class
+//! ([`HideKind::Anonymous`]) absorbed by the method holding the site: they print there.
+
+#![allow(
+    clippy::many_single_char_names,
+    reason = "short names for the class, method, field and expression of a pattern"
+)]
+
+use dexrs_ast::{ExprKind, HiddenReason, HideKind, JClassKind, JType, MemberKey, Stmt, UnitAst};
+use dexrs_ir::Fuel;
+use std::collections::BTreeMap;
+
+use dexrs_model::{ClassId, MethodId, TypeId};
+
+use super::util::{self, Owner};
+use super::{ClassPass, Log};
+use crate::facts::UnitFacts;
+use crate::plan::RefKey;
+use crate::{hide, walk};
+
+/// The anonymous-classes pass.
+pub(crate) struct Anonymous;
+
+/// The registered value.
+pub(crate) static ANONYMOUS: Anonymous = Anonymous;
+
+/// What the creation of one anonymous class becomes.
+#[derive(Debug)]
+struct Placement {
+    id: ClassId,
+    ctor: MethodId,
+    /// The type written after `new`.
+    written: JType,
+    /// The superclass constructor.
+    super_ctor: Option<MethodId>,
+    /// For each argument of the superclass call: the creation argument it is.
+    args: Vec<usize>,
+    /// The enclosing instance of the superclass: a creation argument or `T.this`.
+    outer: Option<OuterArg>,
+    /// The code holding the site.
+    owner: Owner,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum OuterArg {
+    /// The creation argument at this position.
+    Arg(usize),
+    /// `T.this`.
+    This(TypeId),
+}
+
+impl ClassPass for Anonymous {
+    const NAME: &'static str = "anonymous classes";
+
+    fn apply(
+        &self,
+        unit: &mut UnitAst,
+        facts: &UnitFacts<'_>,
+        fuel: &mut Fuel,
+        log: &mut Log,
+    ) -> bool {
+        let candidates: Vec<usize> = unit
+            .classes
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| {
+                c.hidden.is_none()
+                    && facts
+                        .program
+                        .class_decl(c.ty)
+                        .is_some_and(|d| d.nested && d.simple_name.is_none())
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if candidates.is_empty() {
+            return false;
+        }
+        if fuel
+            .consume(u64::try_from(candidates.len()).unwrap_or(u64::MAX))
+            .is_err()
+        {
+            return false;
+        }
+        let uses = util::TypeUses::new(unit, facts);
+        let (news, complete) = util::news_by_type(unit);
+        let mut plans: BTreeMap<MethodId, Placement> = BTreeMap::new();
+        for ci in candidates {
+            let Some(c) = unit.classes.get(ci) else {
+                continue;
+            };
+            let key = MemberKey::Class(c.id);
+            let r = if complete && uses.complete {
+                plan(unit, facts, ci, &uses, &news)
+            } else {
+                Err("code too deep to search")
+            };
+            match r {
+                Ok(p) => {
+                    plans.insert(p.ctor, p);
+                }
+                Err(why) => log.skipped(Self::NAME, key, why),
+            }
+        }
+        let mut placed: Vec<MethodId> = Vec::new();
+        let guard = util::guarded(unit, facts, fuel, |unit, exclude, _| {
+            let kept: BTreeMap<MethodId, &Placement> = plans
+                .iter()
+                .filter(|(_, p)| !exclude.contains(&p.owner.key()))
+                .map(|(k, p)| (*k, p))
+                .collect();
+            placed = place_all(unit, &kept);
+            !placed.is_empty()
+        });
+        // A run the guard undid placed nothing.
+        if guard.gave_up {
+            placed.clear();
+        }
+        let failed = |p: &Placement| guard.gave_up || guard.left.contains(&p.owner.key());
+        for p in plans.values() {
+            if placed.contains(&p.ctor) {
+                let by = match p.owner {
+                    Owner::Method(m) => Some(MemberKey::Method(m)),
+                    Owner::Field(f) | Owner::Constant(f) => Some(MemberKey::Field(f)),
+                    Owner::Synth(..) => None,
+                };
+                let reason = |by: Option<MemberKey>| match by {
+                    Some(k) => HiddenReason::absorbed(HideKind::Anonymous, k),
+                    None => HiddenReason::new(HideKind::Anonymous),
+                };
+                hide::hide(unit, MemberKey::Class(p.id), reason(by));
+                hide::hide(
+                    unit,
+                    MemberKey::Method(p.ctor),
+                    reason(Some(MemberKey::Class(p.id))),
+                );
+                log.fired(Self::NAME, MemberKey::Class(p.id), "anonymous class placed");
+            } else if failed(p) {
+                log.skipped(
+                    Self::NAME,
+                    MemberKey::Class(p.id),
+                    "placed class fails the type check",
+                );
+            } else {
+                log.skipped(
+                    Self::NAME,
+                    MemberKey::Class(p.id),
+                    "creation site not found",
+                );
+            }
+        }
+        guard.changed
+    }
+}
+
+/// Proves the conditions for the anonymous class at `ci`.
+fn plan(
+    unit: &UnitAst,
+    facts: &UnitFacts<'_>,
+    ci: usize,
+    uses: &util::TypeUses,
+    news: &util::News,
+) -> Result<Placement, &'static str> {
+    let c = unit.classes.get(ci).ok_or("no class")?;
+    if c.kind != JClassKind::Class {
+        return Err("not a plain class");
+    }
+    let def = facts.program.class(c.ty).ok_or("not defined")?;
+    if def.access.is_enum()
+        || def
+            .superclass
+            .and_then(|s| facts.program.class_decl(s))
+            .is_some_and(|d| d.class_access.is_enum())
+    {
+        return Err("enum constant body");
+    }
+    if !facts.all_refs_in_unit(RefKey::Class(c.ty)) {
+        return Err("named by another unit");
+    }
+    let ctors: Vec<_> = util::ctors(c).collect();
+    let [x] = ctors.as_slice() else {
+        return Err("not one constructor");
+    };
+    if !util::has_code(x) {
+        return Err("constructor not structured");
+    }
+    let stmts: Vec<&Stmt> = x
+        .body
+        .stmts
+        .iter()
+        .filter(|s| !matches!(s, Stmt::Comment(_) | Stmt::Return(None)))
+        .collect();
+    let [
+        Stmt::CtorCall {
+            kind: dexrs_ast::CtorKind::Super,
+            outer,
+            ctor,
+            args,
+            ..
+        },
+    ] = stmts.as_slice()
+    else {
+        return Err("constructor does more than call its superclass");
+    };
+    // The superclass call passes the parameters through, in order.
+    let mut positions = Vec::new();
+    for a in args {
+        let l = walk::as_local(a).ok_or("superclass argument is no parameter")?;
+        let p = util::param_index(x, l).ok_or("superclass argument is no parameter")?;
+        positions.push(p);
+    }
+    if !positions.is_sorted() || positions.windows(2).any(|w| w.first() == w.get(1)) {
+        return Err("superclass arguments out of order");
+    }
+    let outer = match outer.as_ref().map(|o| &o.kind) {
+        None => None,
+        Some(ExprKind::OuterThis(t)) => Some(OuterArg::This(*t)),
+        Some(ExprKind::Local(l)) => Some(OuterArg::Arg(
+            util::param_index(x, *l).ok_or("enclosing instance is no parameter")?,
+        )),
+        Some(_) => return Err("enclosing instance of the superclass"),
+    };
+    if let Some(OuterArg::Arg(p)) = outer {
+        if positions.contains(&p) {
+            return Err("enclosing instance also an argument");
+        }
+    }
+    let used = positions.len() + usize::from(matches!(outer, Some(OuterArg::Arg(_))));
+    if used != x.params.len() {
+        return Err("constructor parameter not passed to the superclass");
+    }
+    // The type written after `new`.
+    let object = facts.program.object_type();
+    let written = match (&c.superclass, c.interfaces.as_slice()) {
+        (Some(s), [i]) if s.class_id() == Some(object) => i.clone(),
+        (Some(s), []) => s.clone(),
+        (None, [i]) => i.clone(),
+        _ => return Err("superclass and interfaces"),
+    };
+    // One creation site, and nothing else names the class.
+    let sites: Vec<Owner> = news
+        .get(&c.ty)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter(|(oc, _, k)| *oc != ci && *k == Some(x.id))
+        .map(|(_, o, _)| *o)
+        .collect();
+    let [owner] = sites.as_slice() else {
+        return Err("not created at one site");
+    };
+    let named = uses.exprs(c.ty).iter().filter(|(oc, _)| *oc != ci).count();
+    if named > 1 {
+        return Err("named by an expression other than its creation");
+    }
+    // No declaration names it either.
+    if uses.named_by_declarations(unit, facts, ci, c.ty) {
+        return Err("a declaration has its type");
+    }
+    Ok(Placement {
+        id: c.id,
+        ctor: x.id,
+        written,
+        super_ctor: *ctor,
+        args: positions,
+        outer,
+        owner: *owner,
+    })
+}
+
+/// Rewrites the creation site of every placement in one walk; returns the constructors whose
+/// site it found.
+fn place_all(unit: &mut UnitAst, plans: &BTreeMap<MethodId, &Placement>) -> Vec<MethodId> {
+    let mut done: Vec<MethodId> = Vec::new();
+    if plans.is_empty() {
+        return done;
+    }
+    util::rewrite_unit_exprs(unit, &mut |_, owner, e| {
+        let ExprKind::New {
+            ctor,
+            args,
+            outer,
+            body,
+            ty,
+        } = &mut e.kind
+        else {
+            return false;
+        };
+        let Some(p) = ctor.and_then(|k| plans.get(&k)) else {
+            return false;
+        };
+        if owner != p.owner || body.is_some() || outer.is_some() || done.contains(&p.ctor) {
+            return false;
+        }
+        let all = std::mem::take(args);
+        let new_outer = match p.outer {
+            None => None,
+            Some(OuterArg::This(t)) => Some(Box::new(util::outer_this(t))),
+            Some(OuterArg::Arg(i)) => all.get(i).cloned().map(Box::new),
+        };
+        *args = p.args.iter().filter_map(|i| all.get(*i).cloned()).collect();
+        *outer = new_outer;
+        *ctor = p.super_ctor;
+        *body = Some(p.id);
+        *ty = p.written.clone();
+        done.push(p.ctor);
+        true
+    });
+    done
+}

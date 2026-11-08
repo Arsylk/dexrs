@@ -1,0 +1,388 @@
+//! The plan of `docs/DECOMPILE.md` §2: units (rules 1 to 3, rule 2 to a fixpoint), aliases
+//! by declaration and override group, the name environment, and the throws summaries with
+//! their call-graph fixpoint and precise rethrow.
+//!
+//! `tests/data/plan.dex` is assembled from `tests/data/plan/*.smali` (the command is in
+//! `A.smali`).
+
+mod common;
+
+#[allow(
+    clippy::print_stdout,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "test output and failures are the test's"
+)]
+mod tests {
+    use std::path::PathBuf;
+
+    use dexrs_decompile::DecompileOptions;
+    use dexrs_idioms::Plan;
+    use dexrs_model::{MethodId, Program};
+
+    use super::common;
+
+    fn plan_dex() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/plan.dex")
+    }
+
+    /// Runs `f` on the program and plan of `tests/data/plan.dex` with the embedded
+    /// framework.
+    fn with_plan_dex<R>(f: impl FnOnce(&Program<'_>, &Plan) -> R) -> R {
+        let artifact = common::open(&plan_dex());
+        let entries = common::entries(&artifact);
+        let program = common::program(&entries, Some(common::embedded()));
+        let plan = dexrs_decompile::plan(&program, &DecompileOptions::default());
+        f(&program, &plan)
+    }
+
+    fn method(program: &Program<'_>, desc: &str) -> MethodId {
+        program
+            .symbols()
+            .lookup_method_desc(desc)
+            .unwrap_or_else(|| panic!("no method {desc}"))
+    }
+
+    fn printed_name(program: &Program<'_>, plan: &Plan, m: MethodId) -> String {
+        plan.aliases().method_name(program.symbols(), m).to_owned()
+    }
+
+    #[test]
+    fn units_follow_enclosing_annotations_and_references() {
+        common::with_fixture(
+            "java-inner.dex",
+            Some(common::embedded()),
+            &DecompileOptions::default(),
+            |program, plan| {
+                let top = common::class_named(program, "fx/java/inner/Inner");
+                let unit = plan.unit_of(top).unwrap();
+                assert_eq!(plan.unit(unit).unwrap().top(), top);
+                // Rule (1): member, local and anonymous classes, transitively.
+                for nested in [
+                    "Inner$In",
+                    "Inner$Nested",
+                    "Inner$Nested$Deep",
+                    "Inner$1",
+                    "Inner$1LocalOp",
+                    "Inner$Op",
+                ] {
+                    let c = common::class_named(program, &format!("fx/java/inner/{nested}"));
+                    assert_eq!(plan.unit_of(c), Some(unit), "{nested}");
+                }
+                // Rule (2): d8's lambda classes, referenced only from the unit, and the
+                // annotation class only they use.
+                for synthetic in [
+                    "fx/java/inner/Inner$0",
+                    "fx/java/inner/Inner$9",
+                    "com/android/tools/r8/annotations/LambdaMethod",
+                ] {
+                    let c = common::class_named(program, synthetic);
+                    assert_eq!(plan.unit_of(c), Some(unit), "{synthetic}");
+                }
+                assert_eq!(plan.units().len(), 1, "one unit for the whole fixture");
+            },
+        );
+    }
+
+    #[test]
+    fn rule_three_keeps_shared_and_plain_classes_apart() {
+        with_plan_dex(|program, plan| {
+            // Rule (2): Syn2, synthetic and referenced only from A, joins A's unit; Syn1,
+            // referenced from A and from B, stays its own unit, as does every other class
+            // of plan.dex (none is nested).
+            let a = common::class_named(program, "t/A");
+            let syn1 = common::class_named(program, "t/Syn1");
+            let syn2 = common::class_named(program, "t/Syn2");
+            assert_eq!(plan.unit_of(syn2), plan.unit_of(a), "Syn2 joins A's unit");
+            assert_eq!(
+                plan.unit(plan.unit_of(syn1).unwrap()).unwrap().top(),
+                syn1,
+                "Syn1 is referenced from two units"
+            );
+            assert_eq!(plan.units().len(), program.class_count() - 1);
+            for c in program.classes().filter(|c| c.id != syn2) {
+                assert_eq!(plan.unit(plan.unit_of(c.id).unwrap()).unwrap().top(), c.id);
+            }
+        });
+    }
+
+    #[test]
+    fn a_regenerated_bridge_is_renamed_with_its_target() {
+        with_plan_dex(|program, plan| {
+            // Bs extends Bx<String>: if(String) and its bridge if(Object) are one source
+            // method, so the keyword `if` renames them with Bx.if, which the bridge
+            // overrides; the printed if(String) still overrides Bx's method.
+            let base = method(program, "Lt/Bx;->if(Ljava/lang/Object;)Ljava/lang/String;");
+            let bridge = method(program, "Lt/Bs;->if(Ljava/lang/Object;)Ljava/lang/String;");
+            let target = method(program, "Lt/Bs;->if(Ljava/lang/String;)Ljava/lang/String;");
+            let names: Vec<String> = [base, bridge, target]
+                .iter()
+                .map(|&m| printed_name(program, plan, m))
+                .collect();
+            assert!(names[0].starts_with('m'), "{names:?}");
+            assert_eq!(names[0], names[1], "{names:?}");
+            assert_eq!(names[1], names[2], "the target is renamed with its bridge");
+        });
+    }
+
+    #[test]
+    fn printed_class_names_are_unique_and_legal() {
+        with_plan_dex(|program, plan| {
+            let s = program.symbols();
+            let name = |d: &str| {
+                let n = plan.aliases().class_name(s, s.lookup_type(d).unwrap());
+                (n.package.into_owned(), n.simple.into_owned())
+            };
+            // a-b/X prints in package a_b, where a_b/X already lives: the made-printable
+            // one is renamed, so the two units get different qualified names.
+            let dashed = name("La-b/X;");
+            let plain = name("La_b/X;");
+            assert_eq!(plain, ("a_b".to_owned(), "X".to_owned()));
+            assert_eq!(dashed.0, "a_b");
+            assert_ne!(dashed, plain);
+            assert!(dashed.1.starts_with('C'), "{dashed:?}");
+            // `record` is a restricted identifier, not a legal class name.
+            let record = name("Lt/record;");
+            assert!(record.1.starts_with('C'), "{record:?}");
+            let ty = s.lookup_type("Lt/record;").unwrap();
+            assert_eq!(
+                plan.aliases().class(ty).unwrap().renamed_from.as_deref(),
+                Some("t.record")
+            );
+        });
+    }
+
+    #[test]
+    fn fields_named_like_a_root_package_are_renamed_where_it_is_used() {
+        with_plan_dex(|program, plan| {
+            let s = program.symbols();
+            let field = |class: &str, name: &str| {
+                let f = s
+                    .field_ids()
+                    .find(|&f| {
+                        let x = s.get_field(f).unwrap();
+                        s.type_desc(x.class) == class && s.get_string(x.name) == Some(name)
+                    })
+                    .unwrap_or_else(|| panic!("no field {class}.{name}"));
+                plan.aliases().field_name(s, f).to_owned()
+            };
+            // Frs, a subclass of Fq, names org.json.JSONObject: Fq.org is in its scope.
+            assert!(field("Lt/Fq;", "org").starts_with('f'));
+            // Nothing in Fq's scope names a javax class.
+            assert_eq!(field("Lt/Fq;", "javax"), "javax");
+            // Fr calls t.T.plain().
+            assert!(field("Lt/Fr;", "t").starts_with('f'));
+        });
+    }
+
+    #[test]
+    fn methods_are_renamed_by_override_group() {
+        with_plan_dex(|program, plan| {
+            let a = method(program, "Lt/A;->if()V");
+            let b = method(program, "Lt/B;->if()V");
+            let i = method(program, "Lt/I;->if()V");
+            let rep = a.min(b).min(i);
+            let expected = format!("m{}", rep.0);
+            for m in [a, b, i] {
+                assert_eq!(
+                    printed_name(program, plan, m),
+                    expected,
+                    "{}",
+                    program.symbols().method_descriptor(m)
+                );
+                assert_eq!(
+                    plan.aliases().method(m).unwrap().renamed_from.as_deref(),
+                    Some("if")
+                );
+            }
+            // A reference through a class that only inherits the method agrees.
+            if let Some(via_c) = program.symbols().lookup_method_desc("Lt/C;->if()V") {
+                assert_eq!(printed_name(program, plan, via_c), expected);
+            }
+            // Two methods with one parameter list: the later is renamed.
+            let first = method(program, "Lt/F;->get()I");
+            let second = method(program, "Lt/F;->get()Ljava/lang/String;");
+            let (keep, renamed) = if first < second {
+                (first, second)
+            } else {
+                (second, first)
+            };
+            let names = [
+                printed_name(program, plan, keep),
+                printed_name(program, plan, renamed),
+            ];
+            assert!(names.contains(&"get".to_owned()), "{names:?}");
+            assert!(names.iter().any(|n| n.starts_with('m')), "{names:?}");
+            // javac's lambda methods are always renamed.
+            let lambda = method(program, "Lt/F;->lambda$x$0()V");
+            assert_eq!(
+                printed_name(program, plan, lambda),
+                format!("m{}", lambda.0)
+            );
+            // A framework override group is never renamed.
+            let run = method(program, "Lt/T;->run()V");
+            assert_eq!(printed_name(program, plan, run), "run");
+        });
+    }
+
+    #[test]
+    fn an_inherited_implementation_of_a_framework_interface_keeps_its_name() {
+        with_plan_dex(|program, plan| {
+            // U extends S implements Runnable without declaring run(): the union-find link
+            // between Runnable.run and the S.run()V that U inherits puts S.run()V in a
+            // framework group, so of S's two run() methods the other one is renamed.
+            let inherited = method(program, "Lt/S;->run()V");
+            let other = method(program, "Lt/S;->run()I");
+            assert_eq!(printed_name(program, plan, inherited), "run");
+            assert_eq!(
+                printed_name(program, plan, other),
+                format!("m{}", other.0),
+                "the duplicate outside the framework group is renamed"
+            );
+        });
+    }
+
+    #[test]
+    fn throws_follow_the_call_graph_with_precise_rethrow() {
+        with_plan_dex(|program, plan| {
+            let s = program.symbols();
+            let io = s.lookup_type("Ljava/io/IOException;").unwrap();
+            let exception = s.lookup_type("Ljava/lang/Exception;").unwrap();
+            let t = |d: &str| plan.throws(method(program, d)).cloned().unwrap_or_default();
+            let declared = t("Lt/T;->io()V");
+            assert!(declared.from_annotation);
+            assert_eq!(&*declared.printed, &[io]);
+            let caller = t("Lt/T;->callsIo()V");
+            assert!(!caller.from_annotation);
+            assert_eq!(
+                &*caller.printed,
+                &[io],
+                "a caller without Throws prints its callee's"
+            );
+            let rethrow = t("Lt/T;->rethrow()V");
+            assert_eq!(
+                &*rethrow.printed,
+                &[io],
+                "catch (Exception e) {{ throw e; }} rethrows IOException only"
+            );
+            let caught = t("Lt/T;->caughtFirst()V");
+            assert!(
+                caught.printed.is_empty() && caught.raised.is_empty(),
+                "{caught:?}"
+            );
+            let plain = t("Lt/T;->plain()V");
+            assert_eq!(&*plain.printed, &[exception]);
+            let run = t("Lt/T;->run()V");
+            assert!(
+                run.printed.is_empty(),
+                "Runnable.run declares nothing: {run:?}"
+            );
+            assert_eq!(&*run.undeclarable, &[io]);
+            // `throw null` raises NullPointerException: nothing checked, here or in callers;
+            // an array's clone() declares nothing, even called as Object.clone().
+            for m in [
+                "Lt/T;->throwNull()V",
+                "Lt/T;->callsThrowNull()V",
+                "Lt/T;->arrayClone([I)Ljava/lang/Object;",
+            ] {
+                let x = t(m);
+                assert!(x.printed.is_empty() && x.raised.is_empty(), "{m}: {x:?}");
+            }
+            // Two catch (Throwable) values merged into one variable and thrown: the variable
+            // is no catch parameter, so its type is declared, not the precise IOException.
+            let throwable = s.lookup_type("Ljava/lang/Throwable;").unwrap();
+            assert_eq!(&*t("Lt/T;->merged(Z)V").printed, &[throwable]);
+            // A static initialiser can declare nothing: what it raises is undeclarable.
+            let clinit = t("Lt/K;-><clinit>()V");
+            assert!(clinit.printed.is_empty(), "{clinit:?}");
+            assert_eq!(&*clinit.undeclarable, &[io]);
+        });
+    }
+
+    #[test]
+    fn synthetic_field_names_are_renamed_everywhere() {
+        common::with_fixture(
+            "java-inner.dex",
+            Some(common::embedded()),
+            &DecompileOptions::default(),
+            |program, plan| {
+                let s = program.symbols();
+                let mut seen = 0;
+                for f in s.field_ids() {
+                    let name = s.get_field(f).and_then(|x| s.get_string(x.name)).unwrap();
+                    if name.starts_with("val$") {
+                        let printed = plan.aliases().field_name(s, f);
+                        assert!(printed.starts_with('f'), "{name} prints as {printed}");
+                        assert_eq!(
+                            plan.aliases().field(f).unwrap().renamed_from.as_deref(),
+                            Some(name)
+                        );
+                        seen += 1;
+                    }
+                }
+                assert!(seen > 0);
+            },
+        );
+        common::with_fixture(
+            "java-java17.dex",
+            Some(common::embedded()),
+            &DecompileOptions::default(),
+            |program, plan| {
+                let s = program.symbols();
+                let asserts = s
+                    .field_ids()
+                    .filter(|&f| {
+                        s.get_field(f).and_then(|x| s.get_string(x.name))
+                            == Some("$assertionsDisabled")
+                    })
+                    .count();
+                assert!(asserts > 0);
+                for f in s.field_ids() {
+                    if s.get_field(f).and_then(|x| s.get_string(x.name))
+                        == Some("$assertionsDisabled")
+                    {
+                        assert_ne!(plan.aliases().field_name(s, f), "$assertionsDisabled");
+                    }
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn nested_classes_print_under_their_outer_class() {
+        common::with_fixture(
+            "java-inner.dex",
+            Some(common::embedded()),
+            &DecompileOptions::default(),
+            |program, plan| {
+                let s = program.symbols();
+                let inner = s.lookup_type("Lfx/java/inner/Inner;").unwrap();
+                let name = |d: &str| plan.aliases().class_name(s, s.lookup_type(d).unwrap());
+                let member = name("Lfx/java/inner/Inner$In;");
+                assert_eq!(member.simple, "In");
+                assert_eq!(member.outer, Some(inner));
+                assert_eq!(member.package, "fx.java.inner");
+                // An anonymous class has a generated name, used only when finish places it.
+                let anonymous = name("Lfx/java/inner/Inner$1;");
+                assert!(anonymous.simple.starts_with('C'), "{}", anonymous.simple);
+                // A synthetic class of rule (2) is a member of the top-level class.
+                let lambda = name("Lfx/java/inner/Inner$0;");
+                assert_eq!(lambda.outer, Some(inner));
+                // The name environment knows the member types and the package's types.
+                assert!(plan.env().has_member_type(inner, "In"));
+                assert!(plan.env().has_member_type(inner, "Nested"));
+                assert!(plan.env().package_has("fx.java.inner", "Inner"));
+            },
+        );
+    }
+
+    #[test]
+    fn the_plan_reports_its_framework() {
+        with_plan_dex(|_, plan| {
+            let f = plan.framework().unwrap();
+            assert_eq!(f.label.as_deref(), Some("android-37.0/android.jar"));
+            assert!(f.classes > 1000);
+        });
+    }
+}

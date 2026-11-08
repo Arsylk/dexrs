@@ -6,11 +6,266 @@
 //! submodule and is listed there under its row's name (see [`Pass::name`] and
 //! [`COMMON_ORDER`](crate::COMMON_ORDER)). The driver orders the passes by the table, so the
 //! order of the list here does not matter.
+//!
+//! Every pass works in two phases: it first proves its whole condition for a candidate (a
+//! class, a constructor, a call site) from the unit and the program, and only then
+//! rewrites, so a candidate it cannot prove is left exactly as it was. Each decision is a
+//! [`ClassVerdict`]: the pass, the class or member it concerns, whether the pass fired, and
+//! what it did or why it left the code alone. [`run_class_passes`] runs the class passes
+//! alone to a fixpoint and returns those verdicts, for tests and reports; the driver runs
+//! the same code with the verdicts discarded.
+//!
+//! A rewrite is also checked after the fact: a method body it changed that passed
+//! `dexrs_ast::verify` and [`check_types`](crate::check_types) before and fails afterwards (a
+//! new field initialiser or enum constant that fails [`check_expr`](crate::check_expr)), and
+//! the pass undoes the run and runs again leaving that code (or that class) alone, at most
+//! 8 runs and then not at all. A synthesised method's body counts for the member it was
+//! synthesised for. This catches what the patterns cannot see, such as `Outer.this` having
+//! type arguments the raw `this$0` field lacked, so that no pass turns code that compiles
+//! into code that does not.
+//!
+//! Each pass collects what its conditions read in one walk over the unit, so its work is
+//! linear in the unit, not in the unit times its candidates.
+//!
+//! # What the passes assume of the skeleton
+//!
+//! The passes read the `UnitAst` that `docs/DECOMPILE.md` §9 builds: every class of the
+//! unit, member classes as [`MemberAst::Class`](dexrs_ast::MemberAst::Class) of the class
+//! their `EnclosingClass` names, local and anonymous classes not yet placed, enum constants
+//! and record components empty, every method with its parameters in
+//! [`MethodAst::params`](dexrs_ast::MethodAst::params) (those other than `this`, in
+//! declaration order, as the structurer numbers them), and nothing hidden.
+//!
+//! # What the passes leave for finish
+//!
+//! - Classes a pass prints in place (an anonymous class at its creation site or as an enum
+//!   constant's body, a local class at its declaration statement) are reachable through
+//!   [`printed_classes`](crate::printed_classes); an anonymous class is also marked hidden
+//!   ([`HideKind::Anonymous`](dexrs_ast::HideKind::Anonymous)), so that it is never printed
+//!   a second time as a member.
+//! - Fields an enum's constants or a record's components declare are hidden with
+//!   [`HideKind::EnumSupport`](dexrs_ast::HideKind::EnumSupport) and
+//!   [`HideKind::RecordSupport`](dexrs_ast::HideKind::RecordSupport) although printed code
+//!   still names them (`E.A`, `this.x`): the constant or component declares them. The
+//!   members javac regenerates (`values`, `valueOf`, record accessors, `equals`, `hashCode`,
+//!   `toString`, a canonical or default constructor) are hidden with the same kinds or
+//!   [`HideKind::DefaultConstructor`](dexrs_ast::HideKind::DefaultConstructor): references
+//!   to them never make finish print them.
 
-use crate::driver::Pass;
+use dexrs_ast::{MemberKey, UnitAst};
+use dexrs_ir::Fuel;
+
+use crate::driver::{MAX_ROUNDS, Pass};
+use crate::facts::UnitFacts;
+
+mod access;
+mod accessors;
+mod anonymous;
+mod ctors;
+mod enums;
+mod field_init;
+mod inner;
+mod lambdas;
+mod outer;
+mod records;
+mod util;
 
 /// The class-structure passes, each a `&'static` value of a stateless pass type.
 #[must_use]
 pub fn passes() -> Vec<&'static dyn Pass> {
-    Vec::new()
+    vec![
+        &inner::INNER,
+        &access::ACCESS,
+        &accessors::ACCESSORS,
+        &enums::ENUMS,
+        &anonymous::ANONYMOUS,
+        &lambdas::LAMBDAS,
+        &outer::OUTER,
+        &field_init::FIELD_INIT,
+        &ctors::CTORS,
+        &records::RECORDS,
+    ]
+}
+
+/// One decision of a class pass about one candidate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClassVerdict {
+    /// The pass, by its row's name.
+    pub pass: &'static str,
+    /// The class or member the decision concerns: the class a pass rewrites, the member it
+    /// folds or hides, or the method whose code holds the site it rewrote.
+    pub subject: MemberKey,
+    /// Whether the pass rewrote it.
+    pub fired: bool,
+    /// What the pass did, or why it left the code alone.
+    pub reason: &'static str,
+}
+
+/// Where a pass writes its verdicts: nowhere when the driver runs it.
+#[derive(Debug, Default)]
+pub(crate) struct Log {
+    on: bool,
+    items: Vec<ClassVerdict>,
+}
+
+impl Log {
+    /// A log that keeps nothing.
+    pub(crate) const fn off() -> Self {
+        Self {
+            on: false,
+            items: Vec::new(),
+        }
+    }
+
+    /// A log that keeps every verdict.
+    pub(crate) const fn on() -> Self {
+        Self {
+            on: true,
+            items: Vec::new(),
+        }
+    }
+
+    /// Records that `pass` rewrote `subject`.
+    pub(crate) fn fired(&mut self, pass: &'static str, subject: MemberKey, what: &'static str) {
+        if self.on {
+            self.items.push(ClassVerdict {
+                pass,
+                subject,
+                fired: true,
+                reason: what,
+            });
+        }
+    }
+
+    /// A log that keeps verdicts when this one does, to be appended to it once the run they
+    /// belong to is kept ([`Log::append`]).
+    pub(crate) const fn scratch(&self) -> Self {
+        Self {
+            on: self.on,
+            items: Vec::new(),
+        }
+    }
+
+    /// Appends the verdicts of `other`.
+    pub(crate) fn append(&mut self, other: Self) {
+        self.items.extend(other.items);
+    }
+
+    /// Records that `pass` left `subject` alone, and why.
+    pub(crate) fn skipped(&mut self, pass: &'static str, subject: MemberKey, why: &'static str) {
+        if self.on {
+            self.items.push(ClassVerdict {
+                pass,
+                subject,
+                fired: false,
+                reason: why,
+            });
+        }
+    }
+}
+
+/// A class pass: a [`Pass`] that can also report its verdicts.
+pub(crate) trait ClassPass: Sync {
+    /// The row's name.
+    const NAME: &'static str;
+
+    /// Runs the pass, writing a verdict per candidate to `log`; returns whether it changed
+    /// something.
+    fn apply(
+        &self,
+        unit: &mut UnitAst,
+        facts: &UnitFacts<'_>,
+        fuel: &mut Fuel,
+        log: &mut Log,
+    ) -> bool;
+}
+
+/// Implements [`Pass`] for class pass types, running them with the log off.
+macro_rules! class_pass {
+    ($($t:ty),* $(,)?) => {$(
+        impl Pass for $t {
+            fn name(&self) -> &'static str {
+                <$t as ClassPass>::NAME
+            }
+
+            fn run(&self, unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
+                self.apply(unit, facts, fuel, &mut Log::off())
+            }
+        }
+    )*};
+}
+
+class_pass!(
+    inner::Inner,
+    access::AccessCtors,
+    accessors::Accessors,
+    enums::Enums,
+    anonymous::Anonymous,
+    lambdas::Lambdas,
+    outer::OuterAccess,
+    field_init::FieldInit,
+    ctors::Ctors,
+    records::Records,
+);
+
+/// Runs the class passes alone over `unit`, in table order, repeating them until no pass
+/// changes anything (at most [`MAX_ROUNDS`] rounds) or `fuel` runs out, and returns every
+/// verdict they gave, in order. The fixpoint driver runs the same passes interleaved with
+/// the expression passes; this is for tests and reports that want the reasons.
+pub fn run_class_passes(
+    unit: &mut UnitAst,
+    facts: &UnitFacts<'_>,
+    fuel: &mut Fuel,
+) -> Vec<ClassVerdict> {
+    let mut log = Log::on();
+    for _ in 0..MAX_ROUNDS {
+        let mut changed = false;
+        changed |= inner::INNER.apply(unit, facts, fuel, &mut log);
+        changed |= access::ACCESS.apply(unit, facts, fuel, &mut log);
+        changed |= accessors::ACCESSORS.apply(unit, facts, fuel, &mut log);
+        changed |= enums::ENUMS.apply(unit, facts, fuel, &mut log);
+        changed |= anonymous::ANONYMOUS.apply(unit, facts, fuel, &mut log);
+        changed |= lambdas::LAMBDAS.apply(unit, facts, fuel, &mut log);
+        changed |= outer::OUTER.apply(unit, facts, fuel, &mut log);
+        changed |= field_init::FIELD_INIT.apply(unit, facts, fuel, &mut log);
+        changed |= ctors::CTORS.apply(unit, facts, fuel, &mut log);
+        changed |= records::RECORDS.apply(unit, facts, fuel, &mut log);
+        if !changed || fuel.is_exhausted() {
+            break;
+        }
+    }
+    log.items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::driver::{COMMON_ORDER, JAVA_ORDER};
+
+    #[test]
+    fn every_pass_is_registered_under_its_row() {
+        let names: Vec<&str> = passes().iter().map(|p| p.name()).collect();
+        assert_eq!(names.len(), 10);
+        for n in &names {
+            assert!(
+                COMMON_ORDER.contains(n) || JAVA_ORDER.contains(n),
+                "{n} is no row of the table"
+            );
+        }
+        let mut sorted = names.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), names.len(), "no row twice");
+    }
+
+    #[test]
+    fn the_log_keeps_verdicts_only_when_on() {
+        let mut off = Log::off();
+        off.fired("x", MemberKey::Class(dexrs_model::ClassId(0)), "done");
+        assert!(off.items.is_empty());
+        let mut on = Log::on();
+        on.skipped("x", MemberKey::Class(dexrs_model::ClassId(0)), "why");
+        assert_eq!(on.items.len(), 1);
+        assert!(!on.items[0].fired);
+    }
 }

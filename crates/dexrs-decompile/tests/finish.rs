@@ -1,0 +1,295 @@
+//! Class assembly and finish over `tests/data/finish.dex` (assembled from
+//! `tests/data/finish/*.smali`, the command is in `Cst.smali`): static finals of a fallback
+//! `<clinit>`, bridges that need the generic header, an erased annotation type, an enum
+//! without constants, a static initialiser raising a checked exception, ignored signatures,
+//! a field obscuring a class inherited from an interface, the per-method time, and tiny
+//! budgets.
+
+mod common;
+
+#[allow(
+    clippy::print_stdout,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "test output and failures are the test's"
+)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use dexrs_ast::Tier;
+    use dexrs_decompile::{Budgets, DecompileOptions, UnitOutput, decompile_unit};
+    use dexrs_idioms::Plan;
+    use dexrs_model::{MethodId, Program};
+
+    use super::common;
+
+    fn finish_dex() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/finish.dex")
+    }
+
+    /// Runs `f` on the program of `tests/data/finish.dex` with the embedded framework.
+    fn with_finish_dex<R>(f: impl FnOnce(&Program<'_>) -> R) -> R {
+        let artifact = common::open(&finish_dex());
+        let entries = common::entries(&artifact);
+        let program = common::program(&entries, Some(common::embedded()));
+        f(&program)
+    }
+
+    fn method(program: &Program<'_>, desc: &str) -> MethodId {
+        program
+            .symbols()
+            .lookup_method_desc(desc)
+            .unwrap_or_else(|| panic!("no method {desc}"))
+    }
+
+    /// The unit holding class `name` (a binary name), decompiled with `opts`.
+    fn unit_of(
+        program: &Program<'_>,
+        plan: &Plan,
+        name: &str,
+        opts: &DecompileOptions,
+    ) -> UnitOutput {
+        let c = common::class_named(program, name);
+        decompile_unit(program, plan, plan.unit_of(c).unwrap(), opts)
+    }
+
+    #[test]
+    fn a_fallback_static_initialiser_leaves_its_finals_blank() {
+        with_finish_dex(|program| {
+            // Forced, <clinit> has no IR: X is blank (the stub keeps it definitely
+            // assigned), never `= 0`, which javac would inline into every reader.
+            let clinit = method(program, "Lt/Cst;-><clinit>()V");
+            let opts = DecompileOptions {
+                force_fallback: BTreeSet::from([clinit]),
+                ..DecompileOptions::default()
+            };
+            let plan = dexrs_decompile::plan(program, &opts);
+            let out = unit_of(program, &plan, "t/Cst", &opts);
+            assert!(out.text.contains("static final int X;"), "{}", out.text);
+            assert!(!out.text.contains("X = 0"), "{}", out.text);
+            // An interface whose <clinit> fell back in the first round (its nested class
+            // fails a check, so there is a second): X still calls the throwing helper.
+            let opts = DecompileOptions::default();
+            let plan = dexrs_decompile::plan(program, &opts);
+            let out = unit_of(program, &plan, "t/Ifc", &opts);
+            assert!(
+                out.methods
+                    .iter()
+                    .any(|m| m.tier > Tier::Expression && !m.reasons.is_empty()),
+                "the unit takes more than one round"
+            );
+            assert!(
+                out.text.contains("X = dexrs$clinitFailed();"),
+                "{}",
+                out.text
+            );
+            assert!(!out.text.contains("X = 0"), "{}", out.text);
+        });
+    }
+
+    #[test]
+    fn a_bridge_prints_when_the_generic_header_does_not() {
+        with_finish_dex(|program| {
+            let hidden = |out: &UnitOutput, desc: &str| {
+                let m = method(program, desc);
+                out.methods
+                    .iter()
+                    .find(|r| r.method == m)
+                    .unwrap()
+                    .hidden
+                    .is_some()
+            };
+            let bridge = "Lt/GenSub;->put(Ljava/lang/Object;)Ljava/lang/String;";
+            // GenSub extends Gen<String>: javac regenerates the bridge.
+            let opts = DecompileOptions::default();
+            let plan = dexrs_decompile::plan(program, &opts);
+            let out = unit_of(program, &plan, "t/GenSub", &opts);
+            assert!(hidden(&out, bridge), "{}", out.text);
+            // Erased, GenSub extends raw Gen: put(String) overrides nothing, so the bridge
+            // prints and keeps the dispatch.
+            let erased = DecompileOptions {
+                erase_class: BTreeSet::from([common::class_named(program, "t/GenSub")]),
+                ..DecompileOptions::default()
+            };
+            let plan = dexrs_decompile::plan(program, &erased);
+            let out = unit_of(program, &plan, "t/GenSub", &erased);
+            assert!(!hidden(&out, bridge), "{}", out.text);
+            assert!(out.text.contains("extends Gen {"), "{}", out.text);
+            // Without a Signature (R8 stripped it) the same.
+            let out = unit_of(program, &plan, "t/RawSub", &erased);
+            assert!(
+                !hidden(
+                    &out,
+                    "Lt/RawSub;->put(Ljava/lang/Object;)Ljava/lang/String;"
+                ),
+                "{}",
+                out.text
+            );
+        });
+    }
+
+    #[test]
+    fn an_erased_annotation_type_keeps_its_defaults_and_retention() {
+        with_finish_dex(|program| {
+            let opts = DecompileOptions {
+                erase_class: BTreeSet::from([common::class_named(program, "t/Ann")]),
+                ..DecompileOptions::default()
+            };
+            let plan = dexrs_decompile::plan(program, &opts);
+            let out = unit_of(program, &plan, "t/Ann", &opts);
+            assert!(out.text.contains("int level() default 3;"), "{}", out.text);
+            assert!(out.text.contains("@Retention("), "{}", out.text);
+        });
+    }
+
+    #[test]
+    fn an_enum_without_constants_needs_no_class_level_fallback() {
+        with_finish_dex(|program| {
+            let opts = DecompileOptions::default();
+            let plan = dexrs_decompile::plan(program, &opts);
+            let out = unit_of(program, &plan, "t/Util", &opts);
+            assert!(
+                out.classes.iter().all(|c| c.fallback.is_none()),
+                "{:?}\n{}",
+                out.classes,
+                out.text
+            );
+            for m in &out.methods {
+                assert!(
+                    !m.reasons.iter().any(|r| r.contains("class-level fallback")),
+                    "{}: {:?}",
+                    m.name,
+                    m.reasons
+                );
+            }
+            assert!(out.text.contains("enum Util"), "{}", out.text);
+        });
+    }
+
+    #[test]
+    fn a_static_initialiser_raising_a_checked_exception_does_not_print_raw() {
+        with_finish_dex(|program| {
+            let opts = DecompileOptions::default();
+            let plan = dexrs_decompile::plan(program, &opts);
+            let clinit = method(program, "Lt/Kc;-><clinit>()V");
+            let t = plan.throws(clinit).unwrap();
+            assert!(t.printed.is_empty() && !t.undeclarable.is_empty(), "{t:?}");
+            let out = unit_of(program, &plan, "t/Kc", &opts);
+            let r = out.methods.iter().find(|m| m.method == clinit).unwrap();
+            // Either legalise rethrew the exception through dexrs$sneaky, or the static
+            // initialiser fell back to a stub that raises nothing checked; a field
+            // initialiser never calls load() unwrapped.
+            let wrapped = out.text.contains("dexrs$sneaky");
+            assert!(wrapped || r.tier > Tier::Statement, "{:?}\n{}", r, out.text);
+            assert!(!out.text.contains("S = load()"), "{}", out.text);
+        });
+    }
+
+    #[test]
+    fn an_ignored_signature_is_reported() {
+        with_finish_dex(|program| {
+            let opts = DecompileOptions::default();
+            let plan = dexrs_decompile::plan(program, &opts);
+            let out = unit_of(program, &plan, "t/Sig", &opts);
+            let f = method(program, "Lt/Sig;->f(I)V");
+            let r = out.methods.iter().find(|m| m.method == f).unwrap();
+            assert!(!r.ignored_signatures.is_empty(), "{r:?}");
+            assert!(out.text.contains("f(int"), "{}", out.text);
+        });
+    }
+
+    #[test]
+    fn an_inherited_field_obscures_a_class_name() {
+        with_finish_dex(|program| {
+            // ObImpl inherits Ob.Cst: `Cst.compute()` would read the field, so the call
+            // names the class fully qualified. The plan's environment holds no inherited
+            // names; the unit's own completes it.
+            let opts = DecompileOptions::default();
+            let plan = dexrs_decompile::plan(program, &opts);
+            let ob_impl = program.symbols().lookup_type("Lt/ObImpl;").unwrap();
+            assert!(!plan.env().has_field(ob_impl, "Cst"));
+            let out = unit_of(program, &plan, "t/ObImpl", &opts);
+            assert!(out.text.contains("t.Cst.compute()"), "{}", out.text);
+        });
+    }
+
+    #[test]
+    fn every_method_reports_its_own_time_and_its_share() {
+        with_finish_dex(|program| {
+            let opts = DecompileOptions::default();
+            let plan = dexrs_decompile::plan(program, &opts);
+            let out = unit_of(program, &plan, "t/Cst", &opts);
+            let with_code: Vec<_> = out.methods.iter().filter(|m| m.has_code).collect();
+            assert!(!with_code.is_empty());
+            let shared: Duration = with_code.iter().map(|m| m.shared).sum();
+            assert!(shared > Duration::ZERO, "the unit's own work is shared out");
+            for m in with_code {
+                assert_eq!(m.total_time(), m.time + m.shared);
+            }
+        });
+    }
+
+    #[test]
+    fn tiny_budgets_drop_every_method_and_terminate() {
+        with_finish_dex(|program| {
+            let tiny = Budgets {
+                lift: 1,
+                signatures: 1,
+                infer: 1,
+                structure: 1,
+                idioms: 1,
+                idioms_per_node: 0,
+                check: 1,
+                throws: 1,
+            };
+            let opts = DecompileOptions {
+                budgets: tiny,
+                ..DecompileOptions::default()
+            };
+            let plan = dexrs_decompile::plan(program, &opts);
+            let mut reported = 0;
+            for id in plan.unit_ids() {
+                let out = decompile_unit(program, &plan, id, &opts);
+                for m in out
+                    .methods
+                    .iter()
+                    .filter(|m| m.has_code && m.hidden.is_none())
+                {
+                    reported += 1;
+                    assert_eq!(m.tier, Tier::Bytecode, "{}: {:?}", m.name, m.reasons);
+                    assert!(
+                        m.reasons.iter().any(|r| r == "budget"),
+                        "{}: {:?}",
+                        m.name,
+                        m.reasons
+                    );
+                }
+            }
+            assert!(reported > 10, "{reported}");
+            // With room to lift but none for the idioms and legalise, the bodies that
+            // structure drop with `budget` as well.
+            let opts = DecompileOptions {
+                budgets: Budgets {
+                    idioms: 1,
+                    idioms_per_node: 0,
+                    ..Budgets::DEFAULT
+                },
+                ..DecompileOptions::default()
+            };
+            let plan = dexrs_decompile::plan(program, &opts);
+            let out = unit_of(program, &plan, "t/ObImpl", &opts);
+            assert!(
+                out.budgets_hit.contains("idioms") || out.budgets_hit.contains("legalise"),
+                "{:?}",
+                out.budgets_hit
+            );
+            let run = method(program, "Lt/ObImpl;->run()I");
+            let r = out.methods.iter().find(|m| m.method == run).unwrap();
+            assert!(r.tier > Tier::Statement, "{r:?}");
+            assert!(r.reasons.iter().any(|x| x == "budget"), "{r:?}");
+        });
+    }
+}

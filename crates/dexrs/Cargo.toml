@@ -25,6 +25,8 @@ dexrs-container = { workspace = true }
 dexrs-smali = { workspace = true }
 dexrs-classfile = { workspace = true }
 dexrs-model = { workspace = true }
+dexrs-decompile = { workspace = true }
+dexrs-idioms = { workspace = true }
 miniz_oxide = { workspace = true }
 
 [dev-dependencies]

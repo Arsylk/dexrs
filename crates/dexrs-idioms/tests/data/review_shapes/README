@@ -1,0 +1,18 @@
+The sources of tests/data/review_shapes.dex (d8 --debug) and
+tests/data/review_shapes.release.dex (d8 --release): shapes from the review of the idiom
+passes that no fixture has, compiled the way fixtures/README.md compiles the Java sets
+(javac 25, d8 9.2.4, android.jar of platform 37):
+
+  javac -g -parameters --release 17 -encoding UTF-8 -Xlint:none -d classes y/*.java
+  d8 --debug   --min-api 26 --lib $ANDROID_JAR --output debug   classes/y/*.class
+  d8 --release --min-api 26 --lib $ANDROID_JAR --output release classes/y/*.class
+  cp debug/classes.dex   ../review_shapes.dex
+  cp release/classes.dex ../review_shapes.release.dex
+
+y/Node.java       anonymous and local classes capturing a variable of the enclosing
+                  class's own type, in instance and static methods (inner classes pass)
+y/Loops.java      loops whose element goes through a narrowing cast (for-each)
+y/Overloads.java  a generic overload, a private method called through a subclass (also
+                  through d8's -$$Nest$m accessor), and a receiver whose class declares
+                  more overloads (legalise, boxing)
+y/Resources.java  try-with-resources whose body assigns a variable read after it

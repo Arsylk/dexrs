@@ -74,7 +74,13 @@ requires a finished program with its reverse-reference index built
   which case the pair is one source method; a nested class named like an
   enclosing class; the unnamed package (mapped to `defpackage` when classes
   in named packages refer to it); fields named like a root package used in
-  the same scope; and, always, fields named `$assertionsDisabled` or
+  the same scope (a field is renamed when any class of its scope, the
+  subtypes of its declaring class and the classes nested in them, refers by
+  instruction, method handle or declaration to a class or member under that
+  root; a private field counts its subclasses too); class names that are
+  restricted identifiers (`var`, `yield`, `record`, `sealed`, `permits`;
+  type-parameter names keep theirs); classes whose renamed qualified names
+  would collide (`a-b/X` and `a_b/X`); and, always, fields named `$assertionsDisabled` or
   `val$<name>` and methods named `$deserializeLambda$` or starting with
   `lambda$` (javac rejects a declared field that collides with the
   `$assertionsDisabled` or `val$x` it synthesises, and for the methods it
@@ -93,7 +99,13 @@ requires a finished program with its reverse-reference index built
   Export writes a renamed class under its new name.
 - **Name environment.** For every class: the classes of its package, the
   member types of the class and of all its supertypes (framework ones
-  included), and the simple names they hide (§7).
+  included), and the simple names they hide (§7). The plan holds the
+  program-wide part (the top-level types of every package that defines a
+  class, those of `java.lang`, and each class's own member types); each
+  unit completes it before printing with what that unit needs (the types of
+  its package that shadow a `java.lang` type, that it prints or that it
+  defines, and the outer classes of the member types it prints), since a
+  single-type import shadows a same-package type in its file (JLS §6.4.1).
 - **Throws.** The plan lifts every method with code once, in parallel, with
   hints only, and keeps a per-method summary: the checked types each `throw`
   can raise and the handlers that cover it. A program-wide fixpoint over the
@@ -105,7 +117,17 @@ requires a finished program with its reverse-reference index built
   earlier handler of the range catches (precise rethrow, JLS §11.2.2); plus
   each callee's declared exceptions (from `Throws` or the class set) or, for a
   callee in the program without `Throws`, its computed set; minus what an
-  enclosing handler catches. A method with a `Throws` annotation prints exactly
+  enclosing handler catches. The type a `throw` raises comes from its value:
+  an exact type is that type; `throw null` (a constant) raises nothing
+  checked; an element of an array of known type its component type; a phi
+  the least common superclass of its leaves (a handler value counting as the
+  types it catches, `Throwable` when the chains do not tell); any other
+  reference `Throwable`. Precise rethrow applies to a handler's own value
+  read directly or through a phi that reaches exactly that one handler
+  value. `Object.clone()` on an array declares nothing. Everything a static
+  initialiser raises is undeclarable (legalise wraps it). The summaries and
+  each fixpoint evaluation run under per-method fuel; exhaustion counts as a
+  failed lift. A method with a `Throws` annotation prints exactly
   that list; any other method prints its computed set reduced to its maximal
   elements. An override that would add an exception its overridden method
   does not declare is reported, and legalise handles the throwing statement
@@ -378,7 +400,7 @@ fixpoint, before finish, and again on every body finish rebuilds (§10).
 | constructors | `super()` with no arguments, a default constructor | the `CtorCall` is kept and marked implicit, never removed; a default constructor is hidden only when javac regenerates it |
 | generic casts | a cast whose target is the erasure of the generic type `java_type` already gives the expression | the declared type comes from a signature; the receiver's printed type carries the type arguments |
 | records (`JAVA`) | a class in one of d8's three record shapes: a `com.android.tools.r8.RecordTag` superclass (the default below min-api 35); a `java.lang.Record` superclass with generated `equals`, `hashCode` and `toString` and no annotation (the default from min-api 35); a `java.lang.Record` superclass with a `dalvik.annotation.Record` annotation and `ObjectMethods` call sites (only with d8's internal `emitRecordAnnotationsInDex` property) | components, canonical constructor and accessors have the generated shape, and the generated `equals`, `hashCode` and `toString` are hidden; the `Record` superclass call is kept and marked implicit (JLS §8.10.4); on failure the class-level fallback of §11 prints it |
-| legalise (after the fixpoint) | javac compatibility: casts that make overload resolution pick the called method (`java_type` of every argument against the overload set from the declarations view); casts on `null` arguments; a narrowing cast wherever an int-typed value reaches a byte, char or short slot, and `x != 0` wherever an int-family value reaches a boolean slot (`docs/TYPES.md` §4); a field access that name lookup from the receiver's static type would bind to another field prints as `super.f` or `((Declaring) recv).f`; a hidden static field prints qualified; a read in a field initialiser or an initializer block of a field declared after it prints qualified (`Cls.f`, `this.f`, JLS §8.3.3); a value captured by a lambda, anonymous or local class is read through a variable assigned once, and a fresh `final` copy is declared before the capture when the original is assigned elsewhere; a catch clause for a checked exception class its try body cannot throw (JLS §11.2.3) keeps its type and the try body gains a first statement `if (false) { throw (E) null; }`, which javac compiles to nothing; a checked exception an override may not declare is rethrown through a generic helper `static <X extends Throwable> RuntimeException dexrs$sneaky(Throwable t) throws X { throw (X) t; }` added to the class, which keeps the exception's class (a synthesised member has no id: the `UnitAst` carries its printed name, which the alias table never assigns) | always; it only adds what javac needs |
+| legalise (after the fixpoint) | javac compatibility: casts that make overload resolution pick the called method (`java_type` of every argument against the overload set from the declarations view); casts on `null` arguments; a narrowing cast wherever an int-typed value reaches a byte, char or short slot, and `x != 0` wherever an int-family value reaches a boolean slot (`docs/TYPES.md` §4); a field access that name lookup from the receiver's static type would bind to another field prints as `super.f` or `((Declaring) recv).f`; a method call that member lookup from the receiver's static type would bind to another method (a private method called through a subclass-typed receiver, or a method of the same descriptor in between that does not override the called one) casts its receiver to the class the reference names, `((Declaring) recv).m(..)`; the overload set of a call is the one the printed call searches (JLS §15.12.1: the receiver's static type's methods as well as the reference's class's), and a parameter typed by the called method's own type variables is compared with and cast to its erasure; a hidden static field prints qualified; a read in a field initialiser or an initializer block of a field declared after it prints qualified (`Cls.f`, `this.f`, JLS §8.3.3); a value captured by a lambda, anonymous or local class is read through a variable assigned once, and a fresh `final` copy is declared before the capture when the original is assigned elsewhere; a catch clause for a checked exception class its try body cannot throw (JLS §11.2.3) keeps its type and the try body gains a first statement `if (false) { throw (E) null; }`, which javac compiles to nothing; a checked exception an override may not declare is rethrown through a generic helper `static <X extends Throwable> RuntimeException dexrs$sneaky(Throwable t) throws X { throw (X) t; }` added to the class, which keeps the exception's class (a synthesised member has no id: the `UnitAst` carries its printed name, which the alias table never assigns) | always; it only adds what javac needs |
 
 `synchronized`, `finally` and the try regions are recovered by the
 structurer (`docs/STRUCTURE.md` §2, step 1), where the monitor and exception
@@ -521,8 +543,11 @@ prints one unit (the one containing `--class`) or all; `dexrs export <file>
 -o <dir> [--framework <dxcs>|--no-framework] [--threads N] [--force-fallback
 <file>] [--erase-class <file>] [--qualify-all <file>]` writes one `.java` per unit
 under its package path, a `.java.map` beside each, and `report.json` with the
-tier distribution, fallback reasons, budgets hit, the framework set, and
-timings. `dexrs classset` builds class sets (§3). Output is byte-identical
+tier distribution, fallback reasons, budgets hit, the framework set, the
+signatures ignored (per class or method, with the reason), and timings (the
+slowest methods with their own and shared time, the slowest units). Units
+whose paths coincide, exactly or by case on a case-insensitive output
+directory, are written as `<stem>$unit<N>.java`, decided before writing. `dexrs classset` builds class sets (§3). Output is byte-identical
 whatever the thread count.
 
 ## 13. Oracles and acceptance
@@ -730,7 +755,10 @@ byte-identical.
 Both applications decompile in full with no panic. On each, at least 90% of
 methods with code reach tier 1 or 2; the tier distribution, the fallback
 reasons and the number of methods with a type `Bottom` are listed. No method
-takes over 200 ms in a release build; the 20 slowest are listed. Exporting
+takes over 200 ms in a release build, counting its own time (lift, infer,
+structure, rebuilds and checks) plus its share of its unit's work (the
+signatures, the idiom rounds, legalise and printing, apportioned by printed
+body size); the 20 slowest methods and units are listed. Exporting
 the 151 MB application takes under 60 s on 16 threads. The 9 MB
 application's export is compiled with the §13.2 command against
 `android.jar`; the test reports its method recompile rate under the §13.2

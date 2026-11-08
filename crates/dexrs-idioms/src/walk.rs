@@ -510,6 +510,89 @@ pub fn node_count(stmts: &[Stmt]) -> usize {
     for_each_node(stmts, &mut |_| {}, &mut |_| {}).nodes
 }
 
+fn stmts_nesting(stmts: &[Stmt], limit: usize) -> usize {
+    let mut most = 0;
+    for s in stmts {
+        most = most.max(stmt_nesting(s, limit));
+        if most > limit {
+            break;
+        }
+    }
+    most
+}
+
+fn stmt_nesting(s: &Stmt, limit: usize) -> usize {
+    if limit == 0 {
+        return 1;
+    }
+    let mut inner = 0;
+    stmt_parts(s, &mut |p| {
+        if inner < limit {
+            inner = inner.max(match p {
+                Part::Stmts(list) => stmts_nesting(list, limit - 1),
+                Part::Expr(e) => expr_nesting(e, limit - 1),
+            });
+        }
+    });
+    inner + 1
+}
+
+fn expr_nesting(e: &Expr, limit: usize) -> usize {
+    if limit == 0 {
+        return 1;
+    }
+    let mut inner = 0;
+    expr_parts(e, &mut |p| {
+        if inner < limit {
+            inner = inner.max(match p {
+                Part::Expr(x) => expr_nesting(x, limit - 1),
+                Part::Stmts(list) => stmts_nesting(list, limit - 1),
+            });
+        }
+    });
+    inner + 1
+}
+
+/// How many levels statements and expressions nest in `stmts`, counted as
+/// [`dexrs_ast::verify()`] counts them against [`dexrs_ast::MAX_DEPTH`] (every statement
+/// and every expression is one level; a statement list is none), but at most `limit + 1`:
+/// the walk stops descending there, so a result above `limit` means "deeper than `limit`".
+#[must_use]
+pub fn nesting(stmts: &[Stmt], limit: usize) -> usize {
+    stmts_nesting(stmts, limit.min(WALK_DEPTH))
+}
+
+/// [`nesting`] of the expression `e` taken as a body of its own (a field initialiser, an
+/// enum constant's argument).
+#[must_use]
+pub fn expr_nesting_of(e: &Expr, limit: usize) -> usize {
+    expr_nesting(e, limit.min(WALK_DEPTH))
+}
+
+fn level_in(e: &Expr, pred: &mut impl FnMut(&Expr) -> bool, depth: usize) -> Option<usize> {
+    if depth > WALK_DEPTH {
+        return None;
+    }
+    if pred(e) {
+        return Some(depth);
+    }
+    let mut found = None;
+    expr_parts(e, &mut |p| {
+        if found.is_none() {
+            if let Part::Expr(x) = p {
+                found = level_in(x, pred, depth + 1);
+            }
+        }
+    });
+    found
+}
+
+/// How many levels below `e` (0 for `e` itself) the first expression `pred` accepts lies, in
+/// pre-order, outside lambda block bodies; `None` when none does within [`WALK_DEPTH`].
+pub fn level_of(e: &Expr, mut pred: impl FnMut(&Expr) -> bool) -> Option<usize> {
+    level_in(e, &mut pred, 0)
+}
+
 // ---------------------------------------------------------------------------------------
 // Rewrites
 
@@ -1084,5 +1167,66 @@ mod tests {
             4,
             "the statement, the assignment, two locals"
         );
+    }
+
+    /// A body `{ int x; if (x != 0) { return <e>; } return 0; }` with `e` a chain of
+    /// `depth` nested additions, and the depth `verify` sees.
+    fn nested_body(depth: usize) -> Body {
+        let mut e = int_local(0);
+        for _ in 0..depth {
+            e = add(e, int_local(0));
+        }
+        let cond = Expr::synth(
+            ExprKind::Binary {
+                op: JBinOp::Ne,
+                l: Box::new(int_local(0)),
+                r: Box::new(Expr::lit(Literal::Int(0), JType::INT)),
+            },
+            JType::BOOLEAN,
+        );
+        let decl = LocalDecl::var(JType::INT);
+        Body {
+            stmts: vec![
+                Stmt::Declare {
+                    local: LocalId(0),
+                    init: Some(Expr::lit(Literal::Int(1), JType::INT)),
+                },
+                Stmt::If {
+                    cond,
+                    then: vec![Stmt::Return(Some(e))],
+                    else_: Vec::new(),
+                },
+                Stmt::Return(Some(Expr::lit(Literal::Int(0), JType::INT))),
+            ],
+            locals: vec![decl],
+        }
+    }
+
+    #[test]
+    fn nesting_counts_levels_as_verify_does() {
+        // if (1) > return (2) > `depth` additions (3..) > the innermost local.
+        for depth in [0, 5, dexrs_ast::MAX_DEPTH - 4, dexrs_ast::MAX_DEPTH - 3] {
+            let body = nested_body(depth);
+            let n = nesting(&body.stmts, WALK_DEPTH);
+            assert_eq!(n, depth + 3, "depth {depth}");
+            let too_deep = matches!(
+                dexrs_ast::verify(&body, dexrs_ast::MethodKind::Static),
+                Err(e) if e.kind == dexrs_ast::BodyErrorKind::TooDeep
+            );
+            assert_eq!(too_deep, n > dexrs_ast::MAX_DEPTH, "depth {depth}: {n}");
+        }
+        // The walk stops one past its limit.
+        let body = nested_body(50);
+        assert_eq!(nesting(&body.stmts, 10), 11);
+        assert_eq!(nesting(&body.stmts, 53), 53);
+        let Stmt::If { then, .. } = &body.stmts[1] else {
+            panic!("shape");
+        };
+        let Stmt::Return(Some(e)) = &then[0] else {
+            panic!("shape");
+        };
+        assert_eq!(expr_nesting_of(e, WALK_DEPTH), 51);
+        assert_eq!(level_of(e, |x| as_local(x).is_some()), Some(50));
+        assert_eq!(level_of(e, |x| matches!(x.kind, ExprKind::Lit(_))), None);
     }
 }

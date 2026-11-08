@@ -9,8 +9,10 @@
 use std::path::PathBuf;
 
 use crate::commands::classset::{ClassSetOptions, release_letter};
+use crate::commands::decompile::{DecompileArgs, FrameworkChoice};
 use crate::commands::disasm::DisasmOptions;
 use crate::commands::dump::{DumpOptions, Section};
+use crate::commands::export::ExportArgs;
 use crate::commands::info::InfoOptions;
 use crate::{Error, Result};
 
@@ -24,6 +26,10 @@ commands:
   disasm <file>  smali text of every class, or of one with --class
   classset <input>... -o <file>
                  framework class set from JARs, .jmod files and ct.sym
+  decompile <file>
+                 Java source of every class, or of one with --class
+  export <file> -o <dir>
+                 Java source of every class as files, with source maps
   help           this text
 
 run `dexrs <command> --help` for the options of a command.";
@@ -130,6 +136,55 @@ options:
                        assets/framework/android-37.dxcs is stored
   -h, --help           this text";
 
+/// The usage text of `decompile`.
+pub const DECOMPILE_USAGE: &str = "\
+usage: dexrs decompile [options] <file>
+
+Decompiles the classes of the artifact's DEX files into Java and writes the
+source to the output: the unit (a top-level class and everything printed
+inside it) holding the class --class names, or every unit, each after a
+`// <path>` line naming the file export would write. The DEX files form one
+program joined to a framework class set; the whole program is planned (names,
+units, throws) even for one class. A method that cannot be decompiled prints
+at a fallback tier with its IR listing or smali in a comment and a body that
+throws; the exit code is 1 only when the input cannot be read or --class
+matches nothing.
+
+options:
+  --class <name>       only the unit of this class, as a descriptor
+                       (Lcom/foo/Bar;) or a dotted binary name (com.foo.Bar)
+  --framework <dxcs>   join this class set (raw or compressed) instead of the
+                       embedded android-37 one
+  --no-framework       join no class set
+  -h, --help           this text";
+
+/// The usage text of `export`.
+pub const EXPORT_USAGE: &str = "\
+usage: dexrs export [options] -o <dir> <file>
+
+Decompiles every class of the artifact into Java and writes one .java file
+per unit under its package path, its source map beside it as .java.map, and
+report.json (tier distribution, fallback reasons, budgets hit, framework set,
+timings) at the root. The files are the same whatever the thread count. Files
+that cannot be written are reported on `!!` lines and make the exit code 1.
+
+The list options read a file with one entry per line; blank lines and lines
+starting with # are ignored. Methods are written as descriptors
+(Lcom/foo/Bar;->name(I)V), classes as descriptors or dotted binary names.
+
+options:
+  -o, --output <dir>       the directory to write to (required)
+  --framework <dxcs>       join this class set instead of the embedded one
+  --no-framework           join no class set
+  --threads <N>            worker threads (default: one per core)
+  --force-fallback <file>  methods to print at the bytecode tier (reason
+                           `forced`)
+  --erase-class <file>     classes to print without generic signatures and
+                           annotations
+  --qualify-all <file>     units (by top-level class) whose types print fully
+                           qualified
+  -h, --help               this text";
+
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -145,6 +200,10 @@ pub enum Command {
     Disasm(DisasmOptions),
     /// Run `classset`.
     Classset(ClassSetOptions),
+    /// Run `decompile`.
+    Decompile(DecompileArgs),
+    /// Run `export`.
+    Export(ExportArgs),
 }
 
 /// Parses the arguments after the program name.
@@ -164,6 +223,8 @@ where
         "dump" => parse_dump(rest),
         "disasm" => parse_disasm(rest),
         "classset" => parse_classset(rest),
+        "decompile" => parse_decompile(rest),
+        "export" => parse_export(rest),
         other if other.starts_with('-') => Err(usage(format!("unknown option `{other}`"))),
         other => Err(usage(format!("unknown command `{other}`"))),
     }
@@ -330,6 +391,103 @@ fn parse_disasm(args: &[String]) -> Result<Command> {
     }
     options.path = path.ok_or_else(|| usage("disasm needs a file"))?;
     Ok(Command::Disasm(options))
+}
+
+fn parse_decompile(args: &[String]) -> Result<Command> {
+    let mut path = None;
+    let mut options = DecompileArgs::new("");
+    let mut framework_set = false;
+    let mut positional_only = false;
+    let mut rest = args.iter().map(String::as_str);
+    while let Some(arg) = rest.next() {
+        if positional_only || !is_option(arg) {
+            set_path(&mut path, arg)?;
+            continue;
+        }
+        let (name, inline) = split_option(arg);
+        match name {
+            "--" => positional_only = true,
+            "-h" | "--help" => return Ok(Command::Help(DECOMPILE_USAGE)),
+            "--class" => options.class = Some(take_value(name, inline, &mut rest)?.to_owned()),
+            "--framework" | "--no-framework" => {
+                options.framework = framework_option(name, inline, &mut rest, &mut framework_set)?;
+            }
+            _ => return Err(usage(format!("unknown option `{name}` for decompile"))),
+        }
+    }
+    options.path = path.ok_or_else(|| usage("decompile needs a file"))?;
+    Ok(Command::Decompile(options))
+}
+
+/// `--framework <dxcs>` or `--no-framework`, at most one of them.
+fn framework_option<'x>(
+    name: &str,
+    inline: Option<&'x str>,
+    rest: &mut impl Iterator<Item = &'x str>,
+    seen: &mut bool,
+) -> Result<FrameworkChoice> {
+    if std::mem::replace(seen, true) {
+        return Err(usage("give --framework or --no-framework once"));
+    }
+    if name == "--no-framework" {
+        no_value(name, inline)?;
+        Ok(FrameworkChoice::None)
+    } else {
+        Ok(FrameworkChoice::File(PathBuf::from(take_value(
+            name, inline, rest,
+        )?)))
+    }
+}
+
+fn parse_export(args: &[String]) -> Result<Command> {
+    let mut path = None;
+    let mut out_dir = None;
+    let mut options = ExportArgs::new("", "");
+    let mut framework_set = false;
+    let mut positional_only = false;
+    let mut rest = args.iter().map(String::as_str);
+    while let Some(arg) = rest.next() {
+        if positional_only || !is_option(arg) {
+            set_path(&mut path, arg)?;
+            continue;
+        }
+        let (name, inline) = split_option(arg);
+        match name {
+            "--" => positional_only = true,
+            "-h" | "--help" => return Ok(Command::Help(EXPORT_USAGE)),
+            "-o" | "--output" => {
+                out_dir = Some(PathBuf::from(take_value(name, inline, &mut rest)?));
+            }
+            "--framework" | "--no-framework" => {
+                options.framework = framework_option(name, inline, &mut rest, &mut framework_set)?;
+            }
+            "--threads" => {
+                let v = take_value(name, inline, &mut rest)?;
+                options.threads = v
+                    .parse()
+                    .ok()
+                    .filter(|&n: &usize| n > 0 && n <= 4096)
+                    .ok_or_else(|| {
+                        usage(format!(
+                            "--threads needs a number from 1 to 4096, not `{v}`"
+                        ))
+                    })?;
+            }
+            "--force-fallback" => {
+                options.force_fallback = Some(PathBuf::from(take_value(name, inline, &mut rest)?));
+            }
+            "--erase-class" => {
+                options.erase_class = Some(PathBuf::from(take_value(name, inline, &mut rest)?));
+            }
+            "--qualify-all" => {
+                options.qualify_all = Some(PathBuf::from(take_value(name, inline, &mut rest)?));
+            }
+            _ => return Err(usage(format!("unknown option `{name}` for export"))),
+        }
+    }
+    options.path = path.ok_or_else(|| usage("export needs a file"))?;
+    options.out_dir = out_dir.ok_or_else(|| usage("export needs -o <dir>"))?;
+    Ok(Command::Export(options))
 }
 
 fn parse_classset(args: &[String]) -> Result<Command> {

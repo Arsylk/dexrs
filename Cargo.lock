@@ -73,7 +73,9 @@ version = "0.1.0"
 dependencies = [
  "dexrs-classfile",
  "dexrs-container",
+ "dexrs-decompile",
  "dexrs-format",
+ "dexrs-idioms",
  "dexrs-insn",
  "dexrs-model",
  "dexrs-smali",
@@ -118,6 +120,7 @@ dependencies = [
  "dexrs-container",
  "dexrs-format",
  "dexrs-idioms",
+ "dexrs-insn",
  "dexrs-ir",
  "dexrs-lift",
  "dexrs-model",
@@ -127,6 +130,7 @@ dependencies = [
  "dexrs-types",
  "miniz_oxide",
  "rayon",
+ "sha2",
 ]
 
 [[package]]
@@ -144,7 +148,9 @@ dependencies = [
  "dexrs-ast",
  "dexrs-container",
  "dexrs-ir",
+ "dexrs-lift",
  "dexrs-model",
+ "dexrs-structure",
  "dexrs-testkit",
  "dexrs-types",
 ]

@@ -1,0 +1,2044 @@
+//! Positive and negative tests of each expression pass and of legalise on hand-built units,
+//! with the semantic edge cases the conditions guard: a `char[]` in a concatenation, a
+//! builder that may start from null, switches whose subject may be null, boxing that would
+//! retype a conditional, narrowing in compound assignment, and a captured variable assigned
+//! twice.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::print_stderr,
+    clippy::too_many_lines,
+    reason = "tests assert on inputs they built themselves"
+)]
+
+mod expr_common;
+
+use std::collections::BTreeMap;
+
+use dexrs_ast::{
+    Case, CaseLabel, CatchClause, Expr, ExprKind, JBinOp, JType, JTypeArg, LabelId, LambdaBody,
+    Literal, LocalId, MethodKind, Stmt, TryResource, UnitAst,
+};
+use dexrs_idioms::{LEGALISE, MethodThrows, UnitFacts};
+use dexrs_model::{InvokeKind, MethodId};
+use expr_common::hand::{
+    Hand, assign, bin, body, call, cast, declare, inc, index, int, lift, local, new_obj, run,
+};
+
+const SB: &str = "Ljava/lang/StringBuilder;";
+
+fn with(fixture: &str, class: &str, f: impl FnOnce(&Hand<'_>)) {
+    with_throws(fixture, class, BTreeMap::new(), f);
+}
+
+fn with_throws(
+    fixture: &str,
+    class: &str,
+    throws: BTreeMap<MethodId, MethodThrows>,
+    f: impl FnOnce(&Hand<'_>),
+) {
+    expr_common::with_fixture(fixture, "expr_passes", |program| {
+        let h = Hand::new(program, class, throws);
+        f(&h);
+    });
+}
+
+// ---------------------------------------------------------------------------------------
+// String concat
+
+/// `new StringBuilder().append(..)…toString()` of the given appends.
+fn chain(h: &Hand<'_>, appends: Vec<(&str, Expr)>) -> Expr {
+    let sb = h.class(SB);
+    let mut cur = new_obj(sb.clone(), h.m(&format!("{SB}-><init>()V")), vec![]);
+    for (d, a) in appends {
+        let m = h.m(&format!("{SB}->append({d}){SB}"));
+        cur = call(m, InvokeKind::Virtual, Some(cur), vec![a], sb.clone());
+    }
+    let ts = h.m(&format!("{SB}->toString()Ljava/lang/String;"));
+    call(ts, InvokeKind::Virtual, Some(cur), vec![], h.string())
+}
+
+#[test]
+fn concat_folds_a_builder_chain() {
+    with("java-strings", "Lfx/java/strings/Strings;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let s = h.string();
+        let m = h.m("Lfx/java/strings/Strings;->concat(Ljava/lang/String;IJCZLjava/lang/Object;DF)Ljava/lang/String;");
+        let e = chain(
+            h,
+            vec![
+                ("Ljava/lang/String;", local(0, s.clone())),
+                ("I", local(1, JType::INT)),
+                ("C", local(2, JType::CHAR)),
+            ],
+        );
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            s.clone(),
+            vec![s.clone(), JType::INT, JType::CHAR],
+            vec![],
+            vec![Stmt::Return(Some(e))],
+        );
+        assert!(run("string concat", &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(java.contains("return str + i + c;"), "{java}");
+
+        // An int first: `""` makes it a concatenation, not an addition.
+        let e = chain(
+            h,
+            vec![("I", local(1, JType::INT)), ("C", local(2, JType::CHAR))],
+        );
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            s.clone(),
+            vec![s.clone(), JType::INT, JType::CHAR],
+            vec![],
+            vec![Stmt::Return(Some(e))],
+        );
+        assert!(run("string concat", &mut unit, &facts));
+        assert!(
+            h.java(&unit).contains("return \"\" + i + c;"),
+            "{}",
+            h.java(&unit)
+        );
+
+        // A char given to append(int) prints its number: the operand is cast.
+        let e = chain(
+            h,
+            vec![
+                ("Ljava/lang/String;", local(0, s.clone())),
+                ("I", local(2, JType::CHAR)),
+            ],
+        );
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            s.clone(),
+            vec![s.clone(), JType::INT, JType::CHAR],
+            vec![],
+            vec![Stmt::Return(Some(e))],
+        );
+        assert!(run("string concat", &mut unit, &facts));
+        assert!(
+            h.java(&unit).contains("return str + (int) c;"),
+            "{}",
+            h.java(&unit)
+        );
+    });
+}
+
+#[test]
+fn concat_leaves_char_arrays_and_maybe_null_starts_alone() {
+    with("java-strings", "Lfx/java/strings/Strings;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let s = h.string();
+        let chars = JType::CHAR.array_of();
+        let m = h.m("Lfx/java/strings/Strings;->builder(Ljava/lang/String;[C)Ljava/lang/String;");
+        // append(char[]) appends the characters; `+` would append the array's toString().
+        let e = chain(
+            h,
+            vec![
+                ("Ljava/lang/String;", local(0, s.clone())),
+                ("[C", local(1, chars.clone())),
+            ],
+        );
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            s.clone(),
+            vec![s.clone(), chars.clone()],
+            vec![],
+            vec![Stmt::Return(Some(e))],
+        );
+        assert!(!run("string concat", &mut unit, &facts));
+        assert!(h.java(&unit).contains(".append(arr)"), "{}", h.java(&unit));
+
+        // new StringBuilder(int) is no concatenation.
+        let sb = h.class(SB);
+        let cap = new_obj(sb.clone(), h.m(&format!("{SB}-><init>(I)V")), vec![int(16)]);
+        let app = call(
+            h.m(&format!("{SB}->append(Ljava/lang/String;){SB}")),
+            InvokeKind::Virtual,
+            Some(cap),
+            vec![local(0, s.clone())],
+            sb,
+        );
+        let e = call(
+            h.m(&format!("{SB}->toString()Ljava/lang/String;")),
+            InvokeKind::Virtual,
+            Some(app),
+            vec![],
+            s.clone(),
+        );
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            s.clone(),
+            vec![s.clone(), chars],
+            vec![],
+            vec![Stmt::Return(Some(e))],
+        );
+        assert!(!run("string concat", &mut unit, &facts));
+    });
+}
+
+#[test]
+fn concat_folds_the_statement_form_and_its_temporaries() {
+    with("java-strings", "Lfx/java/strings/Strings;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let s = h.string();
+        let sb = h.class(SB);
+        let m = h.m("Lfx/java/strings/Strings;->repeat(Ljava/lang/String;I)Ljava/lang/String;");
+        let len = h.m("Ljava/lang/String;->length()I");
+        let append_s = h.m(&format!("{SB}->append(Ljava/lang/String;){SB}"));
+        let append_i = h.m(&format!("{SB}->append(I){SB}"));
+        // int t = s.length(); StringBuilder b = new StringBuilder(); b.append(s);
+        // b.append(t); return b.toString();
+        let stmts = vec![
+            declare(
+                2,
+                call(
+                    len,
+                    InvokeKind::Virtual,
+                    Some(local(0, s.clone())),
+                    vec![],
+                    JType::INT,
+                ),
+            ),
+            declare(
+                3,
+                new_obj(sb.clone(), h.m(&format!("{SB}-><init>()V")), vec![]),
+            ),
+            Stmt::Expr(call(
+                append_s,
+                InvokeKind::Virtual,
+                Some(local(3, sb.clone())),
+                vec![local(0, s.clone())],
+                sb.clone(),
+            )),
+            Stmt::Expr(call(
+                append_i,
+                InvokeKind::Virtual,
+                Some(local(3, sb.clone())),
+                vec![local(2, JType::INT)],
+                sb.clone(),
+            )),
+            Stmt::Return(Some(call(
+                h.m(&format!("{SB}->toString()Ljava/lang/String;")),
+                InvokeKind::Virtual,
+                Some(local(3, sb.clone())),
+                vec![],
+                s.clone(),
+            ))),
+        ];
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            s.clone(),
+            vec![s.clone(), JType::INT],
+            vec![JType::INT, sb],
+            stmts,
+        );
+        assert!(run("string concat", &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(java.contains("return str + str.length();"), "{java}");
+        assert_eq!(body(&unit).len(), 1);
+    });
+}
+
+/// `StringBuilder b = new StringBuilder(); b.append(n); .. (count times) return
+/// b.toString();`: d8's release form of a long concatenation (a `toString()` of a class with
+/// many fields), in a unit of Strings.repeat(String, int).
+fn release_chain_unit(h: &Hand<'_>, count: usize) -> UnitAst {
+    let s = h.string();
+    let sb = h.class(SB);
+    let m = h.m("Lfx/java/strings/Strings;->repeat(Ljava/lang/String;I)Ljava/lang/String;");
+    let append_i = h.m(&format!("{SB}->append(I){SB}"));
+    let mut stmts = Vec::with_capacity(count + 2);
+    stmts.push(declare(
+        2,
+        new_obj(sb.clone(), h.m(&format!("{SB}-><init>()V")), vec![]),
+    ));
+    for _ in 0..count {
+        stmts.push(Stmt::Expr(call(
+            append_i,
+            InvokeKind::Virtual,
+            Some(local(2, sb.clone())),
+            vec![local(1, JType::INT)],
+            sb.clone(),
+        )));
+    }
+    stmts.push(Stmt::Return(Some(call(
+        h.m(&format!("{SB}->toString()Ljava/lang/String;")),
+        InvokeKind::Virtual,
+        Some(local(2, sb.clone())),
+        vec![],
+        s.clone(),
+    ))));
+    h.unit(
+        m,
+        MethodKind::Static,
+        s.clone(),
+        vec![s, JType::INT],
+        vec![sb],
+        stmts,
+    )
+}
+
+#[test]
+fn concat_folds_no_chain_deeper_than_the_nesting_limit() {
+    with("java-strings", "Lfx/java/strings/Strings;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        // 150 appends fold into one `+` of 151 levels, which verifies.
+        let mut unit = release_chain_unit(h, 150);
+        assert!(run("string concat", &mut unit, &facts));
+        assert_eq!(body(&unit).len(), 1);
+        let m = &unit.classes[0].members[0];
+        let dexrs_ast::MemberAst::Method(m) = m else {
+            panic!("method");
+        };
+        assert_eq!(dexrs_ast::verify(&m.body, MethodKind::Static), Ok(()));
+        // 300 appends would nest past dexrs_ast::MAX_DEPTH (the method then fell to tier 3):
+        // the statements stay, ordinary Java.
+        let mut unit = release_chain_unit(h, 300);
+        assert!(!run("string concat", &mut unit, &facts));
+        assert_eq!(body(&unit).len(), 302);
+        // 10,000 appends: no fold, and no tree deep enough to overflow the stack when the
+        // driver, the guard or the printer clones, hashes, drops or prints the unit.
+        let mut unit = release_chain_unit(h, 10_000);
+        let report = dexrs_idioms::run_idioms(
+            &mut unit,
+            &facts,
+            dexrs_idioms::IdiomTarget::Java,
+            &mut dexrs_ir::Fuel::new(1 << 32),
+        );
+        assert!(!report.budget_exhausted);
+        assert_eq!(body(&unit).len(), 10_002);
+        assert!(h.java(&unit).contains(".append("));
+    });
+}
+
+// ---------------------------------------------------------------------------------------
+// String switch
+
+/// `int i; L: { switch (s.hashCode()) { case H: if (!s.equals(lit)) break; i = k; break L;
+/// .. default: } i = -1; } switch (i) { case k: return k; .. default: return -1; }`
+fn string_switch_body(h: &Hand<'_>, cases: &[(&str, i32, i32)], guard: bool) -> Vec<Stmt> {
+    let s = h.string();
+    let hash = h.m("Ljava/lang/String;->hashCode()I");
+    let equals = h.m("Ljava/lang/String;->equals(Ljava/lang/Object;)Z");
+    let label = LabelId(0);
+    let mut hash_cases = Vec::new();
+    for (lit, key, index) in cases {
+        let test = call(
+            equals,
+            InvokeKind::Virtual,
+            Some(local(0, s.clone())),
+            vec![h.s(lit)],
+            JType::BOOLEAN,
+        );
+        hash_cases.push(Case {
+            labels: vec![CaseLabel::Lit(Literal::Int(*key))],
+            is_default: false,
+            body: vec![
+                Stmt::If {
+                    cond: Expr::synth(
+                        ExprKind::Unary {
+                            op: dexrs_ast::JUnOp::Not,
+                            e: Box::new(test),
+                        },
+                        JType::BOOLEAN,
+                    ),
+                    then: vec![Stmt::Break(None)],
+                    else_: vec![],
+                },
+                assign(local(1, JType::INT), int(*index)),
+                Stmt::Break(Some(label)),
+            ],
+        });
+    }
+    hash_cases.push(Case {
+        labels: vec![],
+        is_default: true,
+        body: vec![],
+    });
+    let hash_switch = Stmt::Switch {
+        subject: call(
+            hash,
+            InvokeKind::Virtual,
+            Some(local(0, s.clone())),
+            vec![],
+            JType::INT,
+        ),
+        cases: hash_cases,
+    };
+    let inner = if guard {
+        // A null check of its own: a null `s` skips the switch instead of throwing.
+        Stmt::If {
+            cond: bin(
+                JBinOp::Ne,
+                local(0, s.clone()),
+                Expr::lit(Literal::Null, JType::Null),
+                JType::BOOLEAN,
+            ),
+            then: vec![hash_switch],
+            else_: vec![],
+        }
+    } else {
+        hash_switch
+    };
+    let mut index_cases: Vec<Case> = cases
+        .iter()
+        .map(|(_, _, k)| Case {
+            labels: vec![CaseLabel::Lit(Literal::Int(*k))],
+            is_default: false,
+            body: vec![Stmt::Return(Some(int(*k)))],
+        })
+        .collect();
+    index_cases.push(Case {
+        labels: vec![],
+        is_default: true,
+        body: vec![Stmt::Return(Some(int(-1)))],
+    });
+    vec![
+        Stmt::Declare {
+            local: LocalId(1),
+            init: None,
+        },
+        Stmt::Labeled {
+            label,
+            stmt: Box::new(Stmt::Nested(vec![
+                inner,
+                assign(local(1, JType::INT), int(-1)),
+            ])),
+        },
+        Stmt::Switch {
+            subject: local(1, JType::INT),
+            cases: index_cases,
+        },
+    ]
+}
+
+#[test]
+fn string_switch_runs_the_hash_switch() {
+    with("java-switches", "Lfx/java/switches/Switches;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let m = h.m("Lfx/java/switches/Switches;->onString(Ljava/lang/String;)I");
+        // "Aa" and "BB" share the hash 2112.
+        let body_stmts = string_switch_body(
+            h,
+            &[("one", 110_182, 0), ("Aa", 2112, 1), ("BB", 2112, 2)],
+            false,
+        );
+        // The two colliding strings share a case: rebuild it as d8 does.
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::INT,
+            vec![h.string()],
+            vec![JType::INT],
+            body_stmts,
+        );
+        assert!(run("string switch", &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(java.contains("switch (str) {"), "{java}");
+        assert!(
+            java.contains("case \"one\":")
+                && java.contains("case \"Aa\":")
+                && java.contains("case \"BB\":"),
+            "{java}"
+        );
+        assert!(!java.contains("hashCode"), "{java}");
+        assert!(
+            !java.contains("int i;"),
+            "the dead index declaration goes: {java}"
+        );
+    });
+}
+
+#[test]
+fn string_switch_leaves_wrong_hashes_and_guarded_subjects_alone() {
+    with("java-switches", "Lfx/java/switches/Switches;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let m = h.m("Lfx/java/switches/Switches;->onString(Ljava/lang/String;)I");
+        // A null `s` skips the guarded hash switch; `switch (s)` would throw.
+        let stmts = string_switch_body(h, &[("one", 110_182, 0)], true);
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::INT,
+            vec![h.string()],
+            vec![JType::INT],
+            stmts,
+        );
+        assert!(!run("string switch", &mut unit, &facts));
+        // A test under a key that is not the literal's hash is dead code: "one" never
+        // reaches index 0, so `switch (s)` must send it where the original does, to the
+        // default group, and the group of index 0 (which nothing reaches) goes.
+        let stmts = string_switch_body(h, &[("one", 7, 0)], false);
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::INT,
+            vec![h.string()],
+            vec![JType::INT],
+            stmts,
+        );
+        assert!(run("string switch", &mut unit, &facts));
+        let java = h.java(&unit);
+        let one = java.find("case \"one\":").expect("case \"one\"");
+        assert!(
+            java[one..].contains("return -1;") && !java.contains("return 0;"),
+            "{java}"
+        );
+        // The index read elsewhere stays.
+        let mut stmts = string_switch_body(h, &[("one", 110_182, 0)], false);
+        stmts.push(Stmt::Return(Some(local(1, JType::INT))));
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::INT,
+            vec![h.string()],
+            vec![JType::INT],
+            stmts,
+        );
+        assert!(!run("string switch", &mut unit, &facts));
+    });
+}
+
+#[test]
+fn string_switch_charges_an_attempt_that_fails_late() {
+    with("java-switches", "Lfx/java/switches/Switches;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let m = h.m("Lfx/java/switches/Switches;->onString(Ljava/lang/String;)I");
+        // 100 literals; the last one's case holds a statement the interpreter rejects, so
+        // the attempt fails after every other run (before, none of it was charged).
+        let names: Vec<String> = (0..100).map(|i| format!("lit{i}")).collect();
+        let cases: Vec<(&str, i32, i32)> = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let units: Vec<u16> = n.encode_utf16().collect();
+                let hash = units
+                    .iter()
+                    .fold(0i32, |h, &c| h.wrapping_mul(31).wrapping_add(i32::from(c)));
+                (n.as_str(), hash, i32::try_from(i).unwrap())
+            })
+            .collect();
+        let mut stmts = string_switch_body(h, &cases, false);
+        let Stmt::Labeled { stmt, .. } = &mut stmts[1] else {
+            panic!("shape");
+        };
+        let Stmt::Nested(list) = &mut **stmt else {
+            panic!("shape");
+        };
+        let Some(Stmt::Switch { cases: hash, .. }) = list.first_mut() else {
+            panic!("shape");
+        };
+        hash[99].body.insert(1, Stmt::Return(Some(int(9))));
+        let nodes = dexrs_idioms::walk::node_count(&stmts) as u64;
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::INT,
+            vec![h.string()],
+            vec![JType::INT],
+            stmts,
+        );
+        let pass = dexrs_idioms::expr::passes()
+            .into_iter()
+            .find(|p| p.name() == "string switch")
+            .unwrap();
+        let mut fuel = dexrs_ir::Fuel::new(1 << 40);
+        assert!(!pass.run(&mut unit, &facts, &mut fuel));
+        let spent = (1u64 << 40) - fuel.remaining();
+        // Beyond the copy and nesting walks of the body (3 visits), the hash region's walk and
+        // at least two steps per literal.
+        assert!(spent > 3 * nodes + 200, "{spent} for {nodes} nodes");
+    });
+}
+
+// ---------------------------------------------------------------------------------------
+// Enum switch
+
+#[test]
+fn enum_switch_maps_ordinals_through_clinit() {
+    with("java-switches", "Lfx/java/switches/Switches;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let color = h.class("Lfx/java/switches/Switches$Color;");
+        let m = h.m("Lfx/java/switches/Switches;->onEnum(Lfx/java/switches/Switches$Color;)I");
+        let ordinal = h.m("Lfx/java/switches/Switches$Color;->ordinal()I");
+        let sw = |keys: &[i32]| Stmt::Switch {
+            subject: call(
+                ordinal,
+                InvokeKind::Virtual,
+                Some(local(0, color.clone())),
+                vec![],
+                JType::INT,
+            ),
+            cases: keys
+                .iter()
+                .map(|k| Case {
+                    labels: vec![CaseLabel::Lit(Literal::Int(*k))],
+                    is_default: false,
+                    body: vec![Stmt::Return(Some(int(*k)))],
+                })
+                .chain([Case {
+                    labels: vec![],
+                    is_default: true,
+                    body: vec![Stmt::Return(Some(int(-1)))],
+                }])
+                .collect(),
+        };
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::INT,
+            vec![color.clone()],
+            vec![],
+            vec![sw(&[0, 1])],
+        );
+        assert!(run("enum switch", &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(
+            java.contains("switch (color) {")
+                && java.contains("case RED:")
+                && java.contains("case GREEN:"),
+            "{java}"
+        );
+        // An ordinal no constant has: left alone.
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::INT,
+            vec![color.clone()],
+            vec![],
+            vec![sw(&[0, 9])],
+        );
+        assert!(!run("enum switch", &mut unit, &facts));
+    });
+}
+
+// ---------------------------------------------------------------------------------------
+// Boxing
+
+#[test]
+fn boxing_drops_conversions_java_inserts() {
+    with("java-java17", "Lfx/java/java17/Asserts;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let integer = h.class("Ljava/lang/Integer;");
+        let object = h.class("Ljava/lang/Object;");
+        let value_of = h.m("Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;");
+        let int_value = h.m("Ljava/lang/Integer;->intValue()I");
+        let m = h.m("Lfx/java/java17/Asserts;->checkedDivide(II)I");
+        let stmts = vec![
+            declare(
+                2,
+                call(
+                    value_of,
+                    InvokeKind::Static,
+                    None,
+                    vec![local(0, JType::INT)],
+                    integer.clone(),
+                ),
+            ),
+            declare(
+                3,
+                call(
+                    int_value,
+                    InvokeKind::Virtual,
+                    Some(local(1, integer.clone())),
+                    vec![],
+                    JType::INT,
+                ),
+            ),
+            Stmt::Return(Some(bin(
+                JBinOp::Add,
+                call(
+                    int_value,
+                    InvokeKind::Virtual,
+                    Some(local(1, integer.clone())),
+                    vec![],
+                    JType::INT,
+                ),
+                local(3, JType::INT),
+                JType::INT,
+            ))),
+        ];
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::INT,
+            vec![JType::INT, integer.clone()],
+            vec![object, JType::INT],
+            stmts,
+        );
+        assert!(run("boxing", &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(
+            !java.contains("valueOf") && !java.contains("intValue"),
+            "{java}"
+        );
+    });
+}
+
+#[test]
+fn boxing_keeps_what_would_retype_or_compare_references() {
+    with("java-java17", "Lfx/java/java17/Asserts;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let integer = h.class("Ljava/lang/Integer;");
+        let value_of = h.m("Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;");
+        let int_value = h.m("Ljava/lang/Integer;->intValue()I");
+        let m = h.m("Lfx/java/java17/Asserts;->checkedDivide(II)I");
+        // Integer r = c ? Integer.valueOf(x) : n; dropping the box makes the conditional
+        // numeric, which unboxes a null n.
+        let cond = Expr::synth(
+            ExprKind::Cond {
+                c: Box::new(local(0, JType::BOOLEAN)),
+                t: Box::new(call(
+                    value_of,
+                    InvokeKind::Static,
+                    None,
+                    vec![local(1, JType::INT)],
+                    integer.clone(),
+                )),
+                e: Box::new(local(2, integer.clone())),
+            },
+            integer.clone(),
+        );
+        // a.intValue() == b.intValue(): unboxing both would compare references.
+        let eq = bin(
+            JBinOp::Eq,
+            call(
+                int_value,
+                InvokeKind::Virtual,
+                Some(local(2, integer.clone())),
+                vec![],
+                JType::INT,
+            ),
+            call(
+                int_value,
+                InvokeKind::Virtual,
+                Some(local(3, integer.clone())),
+                vec![],
+                JType::INT,
+            ),
+            JType::BOOLEAN,
+        );
+        let stmts = vec![
+            declare(4, cond),
+            Stmt::If {
+                cond: eq,
+                then: vec![Stmt::Return(Some(int(1)))],
+                else_: vec![],
+            },
+            Stmt::Return(Some(int(0))),
+        ];
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::INT,
+            vec![JType::BOOLEAN, JType::INT, integer.clone(), integer.clone()],
+            vec![integer],
+            stmts,
+        );
+        run("boxing", &mut unit, &facts);
+        let java = h.java(&unit);
+        assert!(
+            java.contains("Integer.valueOf(i)"),
+            "the conditional keeps its box: {java}"
+        );
+        assert!(
+            java.matches("intValue()").count() == 1,
+            "one side keeps its unboxing: {java}"
+        );
+    });
+}
+
+// ---------------------------------------------------------------------------------------
+// Compound assignment
+
+#[test]
+fn compound_assignment_and_increments() {
+    with("java-java17", "Lfx/java/java17/Asserts;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let m = h.m("Lfx/java/java17/Asserts;->checkedDivide(II)I");
+        let stmts = vec![
+            assign(
+                local(0, JType::INT),
+                bin(
+                    JBinOp::Mul,
+                    local(0, JType::INT),
+                    local(1, JType::INT),
+                    JType::INT,
+                ),
+            ),
+            assign(
+                local(0, JType::INT),
+                bin(JBinOp::Add, local(0, JType::INT), int(1), JType::INT),
+            ),
+            assign(
+                local(0, JType::INT),
+                bin(JBinOp::Add, local(0, JType::INT), int(-3), JType::INT),
+            ),
+            // byte: (byte) (b + 1) is the implicit narrowing of b++.
+            assign(
+                local(2, JType::BYTE),
+                cast(
+                    JType::BYTE,
+                    bin(JBinOp::Add, local(2, JType::BYTE), int(1), JType::INT),
+                ),
+            ),
+            Stmt::Return(Some(local(0, JType::INT))),
+        ];
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::INT,
+            vec![JType::INT, JType::INT],
+            vec![JType::BYTE],
+            stmts,
+        );
+        assert!(run("compound assignment", &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(java.contains("i *= i2;"), "{java}");
+        assert!(java.contains("i++;"), "{java}");
+        assert!(java.contains("i -= 3;"), "{java}");
+        assert!(java.contains("b++;"), "{java}");
+    });
+}
+
+#[test]
+fn compound_assignment_keeps_other_narrowings_and_reordered_effects() {
+    with("java-java17", "Lfx/java/java17/Asserts;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let m = h.m("Lfx/java/java17/Asserts;->checkedDivide(II)I");
+        let abs = h.m("Ljava/lang/Math;->abs(I)I");
+        let stmts = vec![
+            // int x = (short) (x + 1): the cast is not x's type, `x += 1` would not narrow.
+            assign(
+                local(0, JType::INT),
+                cast(
+                    JType::SHORT,
+                    bin(JBinOp::Add, local(0, JType::INT), int(1), JType::INT),
+                ),
+            ),
+            // x = Math.abs(y) + x: commuting would read x before the call.
+            assign(
+                local(0, JType::INT),
+                bin(
+                    JBinOp::Add,
+                    call(
+                        abs,
+                        InvokeKind::Static,
+                        None,
+                        vec![local(1, JType::INT)],
+                        JType::INT,
+                    ),
+                    local(0, JType::INT),
+                    JType::INT,
+                ),
+            ),
+            // x = x - y does not commute.
+            assign(
+                local(1, JType::INT),
+                bin(
+                    JBinOp::Sub,
+                    local(0, JType::INT),
+                    local(1, JType::INT),
+                    JType::INT,
+                ),
+            ),
+            Stmt::Return(Some(local(0, JType::INT))),
+        ];
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::INT,
+            vec![JType::INT, JType::INT],
+            vec![],
+            stmts,
+        );
+        assert!(!run("compound assignment", &mut unit, &facts));
+    });
+}
+
+// ---------------------------------------------------------------------------------------
+// Array initialisers
+
+fn new_int_array(n: i32) -> Expr {
+    Expr::synth(
+        ExprKind::NewArray {
+            ty: JType::INT.array_of(),
+            dims: vec![int(n)],
+            init: None,
+        },
+        JType::INT.array_of(),
+    )
+}
+
+#[test]
+fn array_initialisers_fold_stores() {
+    with("java-arrays", "Lfx/java/arrays/Arrays;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let arr = JType::INT.array_of();
+        let m = h.m("Lfx/java/arrays/Arrays;->fillInts()[I");
+        let store = |i: i32, v: Expr| assign(index(local(0, arr.clone()), int(i), JType::INT), v);
+        let stmts = vec![
+            declare(0, new_int_array(3)),
+            store(0, int(1)),
+            store(2, int(3)),
+            Stmt::Return(Some(local(0, arr.clone()))),
+        ];
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            arr.clone(),
+            vec![],
+            vec![arr.clone()],
+            stmts,
+        );
+        assert!(run("array initialisers", &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(java.contains("return new int[]{1, 0, 3};"), "{java}");
+    });
+}
+
+#[test]
+fn array_initialisers_stop_where_the_array_escapes() {
+    with("java-arrays", "Lfx/java/arrays/Arrays;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let arr = JType::INT.array_of();
+        let m = h.m("Lfx/java/arrays/Arrays;->fillInts()[I");
+        let abs = h.m("Ljava/lang/Character;->toUpperCase(C)C");
+        let store = |i: i32, v: Expr| assign(index(local(0, arr.clone()), int(i), JType::INT), v);
+        // a[1] = a[0] reads the array: the fold stops before it.
+        let stmts = vec![
+            declare(0, new_int_array(2)),
+            store(0, int(1)),
+            store(1, index(local(0, arr.clone()), int(0), JType::INT)),
+            Stmt::Return(Some(local(0, arr.clone()))),
+        ];
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            arr.clone(),
+            vec![],
+            vec![arr.clone()],
+            stmts,
+        );
+        assert!(run("array initialisers", &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(
+            java.contains("{1, 0}") && java.contains("[1] = arr[0];"),
+            "{java}"
+        );
+        // Stores out of order with effects keep their order.
+        let call_abs = |x| {
+            call(
+                abs,
+                InvokeKind::Static,
+                None,
+                vec![Expr::lit(Literal::Char(x), JType::CHAR)],
+                JType::CHAR,
+            )
+        };
+        let stmts = vec![
+            declare(0, new_int_array(2)),
+            store(1, call_abs(1)),
+            store(0, call_abs(2)),
+            Stmt::Return(Some(local(0, arr.clone()))),
+        ];
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            arr.clone(),
+            vec![],
+            vec![arr.clone()],
+            stmts,
+        );
+        assert!(!run("array initialisers", &mut unit, &facts));
+    });
+}
+
+// ---------------------------------------------------------------------------------------
+// Class literals
+
+#[test]
+fn class_literals_replace_type_fields() {
+    with("java-types", "Lfx/java/types/Types;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let class = h.class("Ljava/lang/Class;");
+        let m = h.m("Lfx/java/types/Types;->boolOps(ZZ)Z");
+        let ty = h.f("Ljava/lang/Integer;->TYPE:Ljava/lang/Class;");
+        let stmts = vec![Stmt::Return(Some(Expr::synth(
+            ExprKind::Field {
+                obj: None,
+                field: ty,
+            },
+            class.clone(),
+        )))];
+        let mut unit = h.unit(m, MethodKind::Static, class, vec![], vec![], stmts);
+        assert!(run("class literals", &mut unit, &facts));
+        assert!(
+            h.java(&unit).contains("return int.class;"),
+            "{}",
+            h.java(&unit)
+        );
+        assert!(
+            !run("class literals", &mut unit, &facts),
+            "nothing more to do"
+        );
+    });
+}
+
+// ---------------------------------------------------------------------------------------
+// Assert
+
+#[test]
+fn assert_leaves_the_code_alone_without_an_assert_statement() {
+    with("java-java17", "Lfx/java/java17/Asserts;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let m = h.m("Lfx/java/java17/Asserts;->positive(I)I");
+        let disabled = h.f("Lfx/java/java17/Asserts;->$assertionsDisabled:Z");
+        let stmts = vec![
+            Stmt::If {
+                cond: Expr::synth(
+                    ExprKind::Unary {
+                        op: dexrs_ast::JUnOp::Not,
+                        e: Box::new(Expr::synth(
+                            ExprKind::Field {
+                                obj: None,
+                                field: disabled,
+                            },
+                            JType::BOOLEAN,
+                        )),
+                    },
+                    JType::BOOLEAN,
+                ),
+                then: vec![],
+                else_: vec![],
+            },
+            Stmt::Return(Some(local(0, JType::INT))),
+        ];
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::INT,
+            vec![JType::INT],
+            vec![],
+            stmts,
+        );
+        assert!(!run("assert", &mut unit, &facts));
+    });
+}
+
+// ---------------------------------------------------------------------------------------
+// Try-with-resources
+
+/// javac's expansion over resource local 0 (a parameter), body `i = r.value();`.
+fn expansion(h: &Hand<'_>, body_extra: Vec<Stmt>, checked: bool) -> Vec<Stmt> {
+    let res = h.class("Lfx/java/trycatch/TryCatch$Res;");
+    let throwable = h.class("Ljava/lang/Throwable;");
+    let value = h.m("Lfx/java/trycatch/TryCatch$Res;->value()I");
+    let close = h.m("Lfx/java/trycatch/TryCatch$Res;->close()V");
+    let add = h.m("Ljava/lang/Throwable;->addSuppressed(Ljava/lang/Throwable;)V");
+    let r = || local(0, res.clone());
+    let close_stmt = || {
+        Stmt::Expr(call(
+            close,
+            InvokeKind::Virtual,
+            Some(r()),
+            vec![],
+            JType::VOID,
+        ))
+    };
+    let guarded = |s: Stmt| {
+        if checked {
+            Stmt::If {
+                cond: bin(
+                    JBinOp::Ne,
+                    r(),
+                    Expr::lit(Literal::Null, JType::Null),
+                    JType::BOOLEAN,
+                ),
+                then: vec![s],
+                else_: vec![],
+            }
+        } else {
+            s
+        }
+    };
+    let suppress = Stmt::Try {
+        resources: vec![],
+        body: vec![close_stmt()],
+        catches: vec![CatchClause {
+            types: vec![throwable.clone()],
+            param: LocalId(3),
+            body: vec![Stmt::Expr(call(
+                add,
+                InvokeKind::Virtual,
+                Some(local(2, throwable.clone())),
+                vec![local(3, throwable.clone())],
+                JType::VOID,
+            ))],
+        }],
+        finally: None,
+    };
+    let mut body = vec![assign(
+        local(1, JType::INT),
+        call(value, InvokeKind::Virtual, Some(r()), vec![], JType::INT),
+    )];
+    body.extend(body_extra);
+    vec![
+        Stmt::Declare {
+            local: LocalId(1),
+            init: None,
+        },
+        Stmt::Try {
+            resources: vec![],
+            body,
+            catches: vec![CatchClause {
+                types: vec![throwable.clone()],
+                param: LocalId(2),
+                body: vec![guarded(suppress), Stmt::Throw(local(2, throwable))],
+            }],
+            finally: None,
+        },
+        guarded(close_stmt()),
+        Stmt::Return(Some(local(1, JType::INT))),
+    ]
+}
+
+#[test]
+fn try_with_resources_recognises_the_expansion() {
+    with("java-trycatch", "Lfx/java/trycatch/TryCatch;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let res = h.class("Lfx/java/trycatch/TryCatch$Res;");
+        let throwable = h.class("Ljava/lang/Throwable;");
+        let m = h.m("Lfx/java/trycatch/TryCatch;->oneResource(Lfx/java/trycatch/TryCatch$Res;)I");
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::INT,
+            vec![res.clone()],
+            vec![JType::INT, throwable.clone(), throwable.clone()],
+            expansion(h, vec![], true),
+        );
+        assert!(run("try-with-resources", &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(java.contains("try (res) {"), "{java}");
+        assert!(
+            !java.contains("addSuppressed") && !java.contains(".close()"),
+            "{java}"
+        );
+        assert!(
+            matches!(&body(&unit)[1], Stmt::Try { resources, .. } if resources == &vec![TryResource { local: LocalId(0), init: None }])
+        );
+    });
+}
+
+#[test]
+fn try_with_resources_needs_a_body_without_jumps_and_a_null_check() {
+    with("java-trycatch", "Lfx/java/trycatch/TryCatch;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let res = h.class("Lfx/java/trycatch/TryCatch$Res;");
+        let throwable = h.class("Ljava/lang/Throwable;");
+        let m = h.m("Lfx/java/trycatch/TryCatch;->oneResource(Lfx/java/trycatch/TryCatch$Res;)I");
+        let locals = vec![JType::INT, throwable.clone(), throwable.clone()];
+        // A return inside the body leaves without the one close after the statement.
+        let stmts = expansion(h, vec![Stmt::Return(Some(int(0)))], true);
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::INT,
+            vec![res.clone()],
+            locals.clone(),
+            stmts,
+        );
+        assert!(!run("try-with-resources", &mut unit, &facts));
+        // No null check, and a resource that is not an instance creation: a null resource
+        // would throw at the close, where the statement would skip it.
+        let stmts = expansion(h, vec![], false);
+        let mut unit = h.unit(m, MethodKind::Static, JType::INT, vec![res], locals, stmts);
+        assert!(!run("try-with-resources", &mut unit, &facts));
+    });
+}
+
+// ---------------------------------------------------------------------------------------
+// For loops and for-each
+
+#[test]
+fn for_loops_need_an_update_no_continue_skips() {
+    with("java-loops", "Lfx/java/loops/Loops;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let m = h.m("Lfx/java/loops/Loops;->sumTo(I)I");
+        let lt = |a, b| bin(JBinOp::Lt, a, b, JType::BOOLEAN);
+        let loop_with = |extra: Vec<Stmt>| {
+            let mut body = extra;
+            body.push(assign(
+                local(1, JType::INT),
+                bin(
+                    JBinOp::Add,
+                    local(1, JType::INT),
+                    local(2, JType::INT),
+                    JType::INT,
+                ),
+            ));
+            body.push(inc(local(2, JType::INT)));
+            vec![
+                declare(1, int(0)),
+                declare(2, int(0)),
+                Stmt::While {
+                    cond: lt(local(2, JType::INT), local(0, JType::INT)),
+                    body,
+                    label: None,
+                },
+                Stmt::Return(Some(local(1, JType::INT))),
+            ]
+        };
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::INT,
+            vec![JType::INT],
+            vec![JType::INT, JType::INT],
+            loop_with(vec![]),
+        );
+        assert!(run("for loops", &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(java.contains("for (int i3 = 0; i3 < i; i3++) {"), "{java}");
+        // A continue would run the update in a for loop and skips it in the while loop.
+        let cont = Stmt::If {
+            cond: lt(local(0, JType::INT), int(3)),
+            then: vec![Stmt::Continue(None)],
+            else_: vec![],
+        };
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::INT,
+            vec![JType::INT],
+            vec![JType::INT, JType::INT],
+            loop_with(vec![cont]),
+        );
+        assert!(!run("for loops", &mut unit, &facts));
+    });
+}
+
+#[test]
+fn for_each_over_arrays_and_iterables() {
+    with("java-loops", "Lfx/java/loops/Loops;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let longs = JType::LONG.array_of();
+        let m = h.m("Lfx/java/loops/Loops;->totalLongs([J)J");
+        // int len = xs.length; for (int i = 0; i < len; i++) { t += xs[i]; }
+        let for_loop = |extra_read: bool| {
+            let mut body = vec![Stmt::Expr(Expr::synth(
+                ExprKind::Assign {
+                    target: Box::new(local(1, JType::LONG)),
+                    op: Some(JBinOp::Add),
+                    value: Box::new(index(
+                        local(0, longs.clone()),
+                        local(3, JType::INT),
+                        JType::LONG,
+                    )),
+                },
+                JType::LONG,
+            ))];
+            if extra_read {
+                body.push(assign(
+                    local(1, JType::LONG),
+                    Expr::synth(
+                        ExprKind::Cast {
+                            ty: JType::LONG,
+                            e: Box::new(local(3, JType::INT)),
+                        },
+                        JType::LONG,
+                    ),
+                ));
+            }
+            vec![
+                declare(1, Expr::lit(Literal::Long(0), JType::LONG)),
+                declare(
+                    2,
+                    Expr::synth(
+                        ExprKind::ArrayLength(Box::new(local(0, longs.clone()))),
+                        JType::INT,
+                    ),
+                ),
+                Stmt::For {
+                    init: vec![declare(3, int(0))],
+                    cond: Some(bin(
+                        JBinOp::Lt,
+                        local(3, JType::INT),
+                        local(2, JType::INT),
+                        JType::BOOLEAN,
+                    )),
+                    update: vec![Expr::synth(
+                        ExprKind::Unary {
+                            op: dexrs_ast::JUnOp::PostInc,
+                            e: Box::new(local(3, JType::INT)),
+                        },
+                        JType::INT,
+                    )],
+                    body,
+                    label: None,
+                },
+                Stmt::Return(Some(local(1, JType::LONG))),
+            ]
+        };
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::LONG,
+            vec![longs.clone()],
+            vec![JType::LONG, JType::INT, JType::INT],
+            for_loop(false),
+        );
+        assert!(run("for-each", &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(java.contains("for (long j2 : arr) {"), "{java}");
+        // The index read in the body: it is no for-each.
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::LONG,
+            vec![longs.clone()],
+            vec![JType::LONG, JType::INT, JType::INT],
+            for_loop(true),
+        );
+        assert!(!run("for-each", &mut unit, &facts));
+
+        // Iterator<Integer> it = xs.iterator(); while (it.hasNext()) { t += ((Integer) it.next()).intValue(); }
+        let list = h.program.symbols().lookup_type("Ljava/util/List;").unwrap();
+        let integer = h.class("Ljava/lang/Integer;");
+        let list_t = JType::generic(list, vec![JTypeArg::Type(integer.clone())]);
+        let iter_t = JType::generic(
+            h.ty("Ljava/util/Iterator;"),
+            vec![JTypeArg::Type(integer.clone())],
+        );
+        let m = h.m("Lfx/java/loops/Loops;->total(Ljava/util/List;)I");
+        let iterator = h.m("Ljava/util/List;->iterator()Ljava/util/Iterator;");
+        let has_next = h.m("Ljava/util/Iterator;->hasNext()Z");
+        let next = h.m("Ljava/util/Iterator;->next()Ljava/lang/Object;");
+        let int_value = h.m("Ljava/lang/Integer;->intValue()I");
+        let stmts = vec![
+            declare(1, int(0)),
+            declare(
+                2,
+                call(
+                    iterator,
+                    InvokeKind::Interface,
+                    Some(local(0, list_t.clone())),
+                    vec![],
+                    iter_t.clone(),
+                ),
+            ),
+            Stmt::While {
+                cond: call(
+                    has_next,
+                    InvokeKind::Interface,
+                    Some(local(2, iter_t.clone())),
+                    vec![],
+                    JType::BOOLEAN,
+                ),
+                body: vec![assign(
+                    local(1, JType::INT),
+                    bin(
+                        JBinOp::Add,
+                        local(1, JType::INT),
+                        call(
+                            int_value,
+                            InvokeKind::Virtual,
+                            Some(cast(
+                                integer.clone(),
+                                call(
+                                    next,
+                                    InvokeKind::Interface,
+                                    Some(local(2, iter_t.clone())),
+                                    vec![],
+                                    h.class("Ljava/lang/Object;"),
+                                ),
+                            )),
+                            vec![],
+                            JType::INT,
+                        ),
+                        JType::INT,
+                    ),
+                )],
+                label: None,
+            },
+            Stmt::Return(Some(local(1, JType::INT))),
+        ];
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::INT,
+            vec![list_t.clone()],
+            vec![JType::INT, iter_t.clone()],
+            stmts.clone(),
+        );
+        assert!(run("for-each", &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(
+            java.contains("for (Integer ") && java.contains(" : list) {"),
+            "{java}"
+        );
+        // The iterator read after the loop: it is used by more than the loop.
+        let mut stmts = stmts;
+        let ret = stmts.pop().unwrap();
+        stmts.push(Stmt::Expr(call(
+            has_next,
+            InvokeKind::Interface,
+            Some(local(2, iter_t.clone())),
+            vec![],
+            JType::BOOLEAN,
+        )));
+        stmts.push(ret);
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::INT,
+            vec![list_t],
+            vec![JType::INT, iter_t],
+            stmts,
+        );
+        assert!(!run("for-each", &mut unit, &facts));
+    });
+}
+
+// ---------------------------------------------------------------------------------------
+// Generic casts
+
+#[test]
+fn generic_casts_drop_restated_erasures_only() {
+    with("java-generics", "Lfx/java/generics/Generics;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let list = h.ty("Ljava/util/List;");
+        let string = h.string();
+        let object = h.class("Ljava/lang/Object;");
+        let list_s = JType::generic(list, vec![JTypeArg::Type(string.clone())]);
+        let get = h.m("Ljava/util/List;->get(I)Ljava/lang/Object;");
+        let m = h.m("Lfx/java/generics/Generics;->fill(Ljava/util/List;I)V");
+        let got = || {
+            call(
+                get,
+                InvokeKind::Interface,
+                Some(local(0, list_s.clone())),
+                vec![int(0)],
+                object.clone(),
+            )
+        };
+        let stmts = vec![
+            declare(2, cast(string.clone(), got())),
+            declare(3, cast(string.clone(), local(1, object.clone()))),
+            Stmt::Return(Some(int(0))),
+        ];
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::INT,
+            vec![list_s.clone(), object.clone()],
+            vec![string.clone(), string],
+            stmts,
+        );
+        assert!(run("generic casts", &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(java.contains("= list.get(0);"), "{java}");
+        assert!(
+            java.contains("= (String) obj;"),
+            "a real cast stays: {java}"
+        );
+    });
+}
+
+// ---------------------------------------------------------------------------------------
+// Legalise
+
+#[test]
+fn legalise_narrows_slots_and_tests_ints_as_booleans() {
+    with("java-java17", "Lfx/java/java17/Asserts;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let m = h.m("Lfx/java/java17/Asserts;->checkedDivide(II)I");
+        let stmts = vec![
+            declare(2, local(0, JType::INT)),
+            Stmt::If {
+                cond: local(1, JType::INT),
+                then: vec![Stmt::Return(Some(int(1)))],
+                else_: vec![],
+            },
+            declare(3, int(5)),
+            Stmt::Return(Some(local(2, JType::BYTE))),
+        ];
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::INT,
+            vec![JType::INT, JType::INT],
+            vec![JType::BYTE, JType::BYTE],
+            stmts,
+        );
+        assert!(run(LEGALISE, &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(java.contains("= (byte) i;"), "{java}");
+        assert!(java.contains("if (i2 != 0) {"), "{java}");
+        assert!(
+            !java.contains("(byte) 5"),
+            "a fitting constant needs no cast: {java}"
+        );
+        assert!(!run(LEGALISE, &mut unit, &facts), "legalise is idempotent");
+    });
+}
+
+#[test]
+fn legalise_casts_ambiguous_null_arguments() {
+    with("java-strings", "Lfx/java/strings/Strings;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let sb = h.class(SB);
+        let m = h.m("Lfx/java/strings/Strings;->repeat(Ljava/lang/String;I)Ljava/lang/String;");
+        let append = h.m(&format!("{SB}->append(Ljava/lang/String;){SB}"));
+        let stmts = vec![
+            Stmt::Expr(call(
+                append,
+                InvokeKind::Virtual,
+                Some(local(2, sb.clone())),
+                vec![Expr::lit(Literal::Null, JType::Null)],
+                sb.clone(),
+            )),
+            Stmt::Expr(call(
+                append,
+                InvokeKind::Virtual,
+                Some(local(2, sb.clone())),
+                vec![local(0, h.string())],
+                sb.clone(),
+            )),
+            Stmt::Return(Some(h.s(""))),
+        ];
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            h.string(),
+            vec![h.string(), JType::INT],
+            vec![sb],
+            stmts,
+        );
+        assert!(run(LEGALISE, &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(java.contains("append((String) null)"), "{java}");
+        assert!(
+            java.contains("append(str)"),
+            "an exact argument needs no cast: {java}"
+        );
+    });
+}
+
+#[test]
+fn legalise_copies_a_captured_variable_assigned_twice() {
+    with("java-java17", "Lfx/java/java17/Asserts;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let runnable = h.class("Ljava/lang/Runnable;");
+        let abs = h.m("Ljava/lang/Math;->abs(I)I");
+        let m = h
+            .program
+            .symbols()
+            .method_ids()
+            .find(|m| {
+                let s = h.program.symbols().get_method(*m).unwrap();
+                h.program.symbols().type_desc(s.class) == "Lfx/java/java17/Asserts;"
+                    && h.program.symbols().get_string(s.name) != Some("<init>")
+                    && h.program.symbols().get_string(s.name) != Some("<clinit>")
+            })
+            .unwrap();
+        let lambda = Expr::synth(
+            ExprKind::Lambda {
+                params: vec![],
+                typed_params: false,
+                body: LambdaBody::Expr(Box::new(call(
+                    abs,
+                    InvokeKind::Static,
+                    None,
+                    vec![local(0, JType::INT)],
+                    JType::INT,
+                ))),
+            },
+            runnable.clone(),
+        );
+        let stmts = vec![
+            declare(0, int(1)),
+            assign(local(0, JType::INT), int(2)),
+            declare(1, lambda),
+            Stmt::Return(None),
+        ];
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::VOID,
+            vec![],
+            vec![JType::INT, runnable],
+            stmts,
+        );
+        assert!(run(LEGALISE, &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(java.contains("final int "), "{java}");
+        let stmts = body(&unit);
+        let Stmt::Declare {
+            local: copy,
+            init: Some(init),
+        } = &stmts[2]
+        else {
+            panic!("a copy before the capture: {java}");
+        };
+        assert!(matches!(init.kind, ExprKind::Local(LocalId(0))));
+        let mut reads_copy = false;
+        dexrs_idioms::walk::for_each_expr(&stmts[3..], &mut |e| {
+            reads_copy |= e.kind == ExprKind::Local(*copy);
+        });
+        assert!(reads_copy, "the lambda reads the copy: {java}");
+    });
+}
+
+#[test]
+fn legalise_marks_catches_of_exceptions_never_thrown() {
+    with("java-trycatch", "Lfx/java/trycatch/TryCatch;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let res = h.class("Lfx/java/trycatch/TryCatch$Res;");
+        let ioe = h.class("Ljava/io/IOException;");
+        let close = h.m("Lfx/java/trycatch/TryCatch$Res;->close()V");
+        let m = h.m("Lfx/java/trycatch/TryCatch;->oneResource(Lfx/java/trycatch/TryCatch$Res;)I");
+        let try_with = |body: Vec<Stmt>| Stmt::Try {
+            resources: vec![],
+            body,
+            catches: vec![CatchClause {
+                types: vec![ioe.clone()],
+                param: LocalId(1),
+                body: vec![Stmt::Return(Some(int(-1)))],
+            }],
+            finally: None,
+        };
+        let stmts = vec![try_with(vec![]), Stmt::Return(Some(int(0)))];
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::INT,
+            vec![res.clone()],
+            vec![ioe.clone()],
+            stmts,
+        );
+        assert!(run(LEGALISE, &mut unit, &facts));
+        assert!(h.java(&unit).contains("if (false) {"), "{}", h.java(&unit));
+        assert!(!run(LEGALISE, &mut unit, &facts), "once");
+        // The body calls a method declaring IOException: nothing to add.
+        let stmts = vec![
+            try_with(vec![Stmt::Expr(call(
+                close,
+                InvokeKind::Virtual,
+                Some(local(0, res.clone())),
+                vec![],
+                JType::VOID,
+            ))]),
+            Stmt::Return(Some(int(0))),
+        ];
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::INT,
+            vec![res],
+            vec![ioe],
+            stmts,
+        );
+        assert!(!run(LEGALISE, &mut unit, &facts));
+    });
+}
+
+#[test]
+fn legalise_rethrows_undeclarable_exceptions_through_the_helper() {
+    expr_common::with_fixture("java-trycatch", "expr_passes", |program| {
+        let m = program
+            .symbols()
+            .lookup_method_desc("Lfx/java/trycatch/TryCatch;->simple(Ljava/lang/String;)I")
+            .unwrap();
+        let ioe = program
+            .symbols()
+            .lookup_type("Ljava/io/IOException;")
+            .unwrap();
+        let mut throws = BTreeMap::new();
+        throws.insert(
+            m,
+            MethodThrows {
+                undeclarable: vec![ioe].into_boxed_slice(),
+                raised: vec![ioe].into_boxed_slice(),
+                ..MethodThrows::default()
+            },
+        );
+        let h = Hand::new(program, "Lfx/java/trycatch/TryCatch;", throws);
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let res = h.class("Lfx/java/trycatch/TryCatch$Res;");
+        let close = h.m("Lfx/java/trycatch/TryCatch$Res;->close()V");
+        let stmts = vec![
+            Stmt::Expr(call(
+                close,
+                InvokeKind::Virtual,
+                Some(local(0, res.clone())),
+                vec![],
+                JType::VOID,
+            )),
+            Stmt::Return(Some(int(0))),
+        ];
+        let mut unit = h.unit(
+            m,
+            MethodKind::Instance,
+            JType::INT,
+            vec![res],
+            vec![],
+            stmts,
+        );
+        assert!(run(LEGALISE, &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(
+            java.contains("throw dexrs$sneaky(e);") || java.contains("throw dexrs$sneaky("),
+            "{java}"
+        );
+        assert!(
+            java.contains("RuntimeException dexrs$sneaky(Throwable"),
+            "{java}"
+        );
+        assert!(!run(LEGALISE, &mut unit, &facts), "wrapped once");
+    });
+}
+
+// ---------------------------------------------------------------------------------------
+// Shapes no fixture has: tests/data/expr_shapes.dex (sources in tests/data/expr_shapes/)
+
+/// Runs `f` over the structured unit of `Lx/User;` of `tests/data/expr_shapes.dex` with its
+/// facts and a printer.
+fn with_shapes(f: impl FnOnce(&mut UnitAst, &UnitFacts<'_>, &dyn Fn(&UnitAst) -> String)) {
+    expr_common::with_data("expr_shapes", "expr_passes", |program| {
+        let built = expr_common::build(program, Some("Lx/User;"));
+        assert_eq!(built.units.len(), 1, "one unit: User with its map class");
+        let u = &built.units[0];
+        let lift = |m| expr_common::lift_one(program, m);
+        let facts = expr_common::facts(program, &built, u, &lift);
+        let mut unit = u.unit.clone();
+        let java = |unit: &UnitAst| expr_common::java(program, &built.plan, unit);
+        f(&mut unit, &facts, &java);
+    });
+}
+
+/// The printed lines of method `name` of `java` (its header to the closing brace).
+fn method_text(java: &str, name: &str) -> String {
+    let mut out = String::new();
+    let mut on = false;
+    for line in java.lines() {
+        if line.starts_with("    ") && !line.starts_with("     ") && line.ends_with('{') {
+            on = line.contains(&format!(" {name}("));
+        }
+        if on {
+            out.push_str(line);
+            out.push('\n');
+            if line == "    }" {
+                on = false;
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn legalise_casts_the_receiver_of_a_hidden_field() {
+    with_shapes(|unit, facts, java| {
+        let before = java(unit);
+        assert!(
+            method_text(&before, "hidden").contains("return b.f;"),
+            "{before}"
+        );
+        assert!(run(LEGALISE, unit, facts));
+        let after = java(unit);
+        // B declares its own f: `b.f` would read it, A's needs the cast.
+        assert!(
+            method_text(&after, "hidden").contains("return ((A) b).f;"),
+            "{after}"
+        );
+        // A.f through an A and B.f through a B find the field they name.
+        let plain = method_text(&after, "plain");
+        assert!(
+            plain.contains("a.f + b.f") && !plain.contains("((A)"),
+            "{after}"
+        );
+        assert!(!run(LEGALISE, unit, facts), "legalise is idempotent");
+    });
+}
+
+#[test]
+fn enum_switch_maps_cases_through_a_switch_map_class() {
+    with_shapes(|unit, facts, java| {
+        assert!(run("enum switch", unit, facts));
+        let after = java(unit);
+        let on_e = method_text(&after, "onE");
+        assert!(
+            on_e.contains("switch (e) {")
+                && on_e.contains("case A:")
+                && on_e.contains("case C:")
+                && !on_e.contains("$SwitchMap$"),
+            "{after}"
+        );
+        // Case key 3 is stored by no `map[E.X.ordinal()] = 3`: left alone.
+        let unmapped = method_text(&after, "onEUnmapped");
+        assert!(unmapped.contains("$SwitchMap$"), "{after}");
+        // tamper() stores into User$2's array: the map class is not otherwise unused, so
+        // its <clinit> does not tell what the switch sees.
+        let tampered = method_text(&after, "onETampered");
+        assert!(
+            tampered.contains("$SwitchMap$") && tampered.contains("case 1:"),
+            "{after}"
+        );
+        assert!(!run("enum switch", unit, facts), "nothing more to do");
+    });
+}
+
+#[test]
+fn concat_folds_make_concat_with_constants() {
+    with_shapes(|unit, facts, java| {
+        assert!(run("string concat", unit, facts));
+        let after = java(unit);
+        // The recipe's text, its \1 arguments in order and its \2 constant.
+        assert!(
+            method_text(&after, "concat").contains("return \"x=\" + i + \", \" + str + \"!\";"),
+            "{after}"
+        );
+        // No String first: "" keeps `i + c` a concatenation instead of an addition.
+        assert!(
+            method_text(&after, "numbers").contains("return \"\" + i + c;"),
+            "{after}"
+        );
+        // A recipe naming more arguments than the call site passes stays raw.
+        let broken = method_text(&after, "broken");
+        assert!(
+            broken.contains("invoke-custom") && !broken.contains(" + "),
+            "{after}"
+        );
+    });
+}
+
+#[test]
+fn class_literals_leave_fields_that_only_look_like_type_alone() {
+    with_shapes(|unit, facts, java| {
+        assert!(run("class literals", unit, facts));
+        let after = java(unit);
+        assert!(
+            method_text(&after, "intClass").contains("return int.class;"),
+            "{after}"
+        );
+        assert!(
+            method_text(&after, "voidClass").contains("return void.class;"),
+            "{after}"
+        );
+        // Kind is no box class: its TYPE is an ordinary field.
+        assert!(
+            method_text(&after, "kindType").contains("return Kind.TYPE;"),
+            "{after}"
+        );
+        assert!(
+            method_text(&after, "maxInt").contains("Integer.MAX_VALUE"),
+            "{after}"
+        );
+    });
+}
+
+// ---------------------------------------------------------------------------------------
+// Registry
+
+#[test]
+fn every_row_of_this_unit_is_registered_under_its_name() {
+    let rows = [
+        "string concat",
+        "string switch",
+        "enum switch",
+        "boxing",
+        "compound assignment",
+        "array initialisers",
+        "class literals",
+        "assert",
+        "try-with-resources",
+        "for loops",
+        "for-each",
+        "generic casts",
+    ];
+    let names: Vec<&str> = dexrs_idioms::expr::passes()
+        .iter()
+        .map(|p| p.name())
+        .collect();
+    assert_eq!(names, rows, "registered in table order, one pass per row");
+    let common: Vec<&str> = dexrs_idioms::common_passes()
+        .iter()
+        .map(|p| p.name())
+        .collect();
+    for r in rows {
+        assert!(dexrs_idioms::COMMON_ORDER.contains(&r), "{r}");
+        assert!(common.contains(&r), "{r} runs in the fixpoint");
+    }
+    let legalise = dexrs_idioms::legalise_pass().expect("legalise is registered");
+    assert_eq!(legalise.name(), LEGALISE);
+    assert!(!common.contains(&LEGALISE), "legalise is not in the list");
+}
+
+// ---------------------------------------------------------------------------------------
+// Review shapes: tests/data/review_shapes.dex (javac 25 --release 17, d8 --debug) and
+// review_shapes.release.dex (d8 --release), built from tests/data/review_shapes/y
+
+/// Runs `f` on the unit of class `top` of the review shapes after the whole idiom list and
+/// legalise ([`dexrs_idioms::run_idioms`]), with the unit's Java.
+fn with_review(
+    release: bool,
+    top: &str,
+    f: impl FnOnce(&UnitAst, &dexrs_model::Program<'_>, &str),
+) {
+    let name = if release {
+        "review_shapes.release"
+    } else {
+        "review_shapes"
+    };
+    expr_common::with_data(name, "expr_passes", |program| {
+        let built = expr_common::build(program, Some(top));
+        assert_eq!(built.units.len(), 1, "one unit for {top}");
+        let u = &built.units[0];
+        let lift = |m| expr_common::lift_one(program, m);
+        let facts = expr_common::facts(program, &built, u, &lift);
+        let mut unit = u.unit.clone();
+        let report = dexrs_idioms::run_idioms(
+            &mut unit,
+            &facts,
+            dexrs_idioms::IdiomTarget::Java,
+            &mut dexrs_ir::Fuel::new(1 << 32),
+        );
+        assert!(!report.budget_exhausted);
+        let java = expr_common::java(program, &built.plan, &unit);
+        f(&unit, program, &java);
+    });
+}
+
+#[test]
+fn for_each_keeps_a_narrowing_cast_of_the_element() {
+    // `Object o = (String) arr[i];` / `Object o = (String) it.next();`: the enhanced for
+    // converts to Object only, so the checkcast (and its ClassCastException) stays. (d8's
+    // release build types the variable String and keeps while loops; the cast stays too.)
+    for release in [false, true] {
+        with_review(release, "Ly/Loops;", |_, _, java| {
+            for name in ["arr", "iter"] {
+                let text = method_text(java, name);
+                assert!(
+                    release || text.contains("for (Object "),
+                    "{release} {name}: {java}"
+                );
+                assert!(text.contains(" = (String) "), "{release} {name}: {java}");
+            }
+        });
+    }
+}
+
+#[test]
+fn legalise_casts_arguments_a_generic_method_infers_its_type_from() {
+    // `<T> m(T)` next to `m(String)`: the call of the generic one keeps `(Object) "s"`.
+    for release in [false, true] {
+        with_review(release, "Ly/Overloads;", |_, _, java| {
+            assert!(
+                method_text(java, "gen").contains("return m((Object) \"s\");"),
+                "{release}: {java}"
+            );
+        });
+    }
+}
+
+#[test]
+fn overload_sets_include_the_printed_receivers_overloads() {
+    // Base.foo(Object) called on `new Derived()`, which declares foo(int) and foo(String):
+    // the box stays (foo(int) would take i) and the String argument is cast to Object.
+    for release in [false, true] {
+        with_review(release, "Ly/Overloads;", |_, _, java| {
+            let recv = method_text(java, "recv");
+            assert!(recv.contains(".foo((Object) \"s\")"), "{release}: {java}");
+            let boxed = method_text(java, "box");
+            assert!(
+                boxed.contains(".foo(Integer.valueOf(i"),
+                "{release}: {java}"
+            );
+        });
+    }
+}
+
+#[test]
+fn legalise_casts_the_receiver_of_a_private_method_called_through_a_subclass() {
+    // `((Overloads) s).who()` calls the private Overloads.who(); `s.who()` would bind the
+    // public Sub.who(). Directly, and through d8's -$$Nest$mwho accessor the accessors pass
+    // inlines in the nested class Other.
+    for release in [false, true] {
+        with_review(release, "Ly/Overloads;", |unit, program, java| {
+            assert!(
+                method_text(java, "call").contains("return ((Overloads) s"),
+                "{release}: {java}"
+            );
+            let other = program
+                .symbols()
+                .lookup_method_desc(
+                    "Ly/Overloads$Other;->call(Ly/Overloads$Sub;)Ljava/lang/String;",
+                )
+                .unwrap();
+            let outer = program.symbols().lookup_type("Ly/Overloads;").unwrap();
+            let body = &unit.method(other).unwrap().1.body.stmts;
+            let cast_recv = dexrs_idioms::walk::find_exprs(body, |e| {
+                matches!(&e.kind, ExprKind::Call { recv: Some(r), .. }
+                    if matches!(&r.kind, ExprKind::Cast { ty, .. } if ty.class_id() == Some(outer)))
+            });
+            assert_eq!(cast_recv.items.len(), 1, "{release}: {body:?}");
+        });
+    }
+}
+
+#[test]
+fn try_with_resources_keeps_declarations_between_the_resource_and_the_try() {
+    // `R r = new R(n); int x; try { x = r.read(); } catch ..`: the declaration of x stays
+    // before the statement.
+    for release in [false, true] {
+        with_review(release, "Ly/Resources;", |_, _, java| {
+            for name in ["twr", "twr4"] {
+                let text = method_text(java, name);
+                assert!(
+                    text.contains("try (y.Resources$R r"),
+                    "{release} {name}: {java}"
+                );
+                assert!(!text.contains("addSuppressed"), "{release} {name}: {java}");
+            }
+        });
+    }
+}

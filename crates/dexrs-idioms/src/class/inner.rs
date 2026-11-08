@@ -1,0 +1,1578 @@
+//! Inner and local classes (`docs/DECOMPILE.md` §8).
+//!
+//! **Pattern.** A constructor parameter that the constructor stores, before its
+//! `super(..)`/`this(..)`, into a synthetic instance field of its class: the outer instance
+//! (`this$N`, typed as the class lexically enclosing it) or a captured value (`val$x`, in a
+//! local or anonymous class); or a parameter it passes unchanged as the matching argument of
+//! a `this(..)` call to a constructor that does. `MethodParameters` flags 0x8000/0x1000
+//! confirm it when present. In a local or anonymous class the type of a field does not make
+//! it the outer instance (a captured variable may have the enclosing class's type): that is
+//! the field `MethodParameters` marks mandated, or the first (in parameter order) whose
+//! argument is the enclosing instance at every creation site; in a static method there is
+//! none, and every other field is a capture.
+//!
+//! **Rewrite.** Those parameters, fields and stores are dropped; reads of the fields become
+//! `Outer.this` and the captured variable (a [`LocalRole::Captured`] entry of the reading
+//! method's table naming the variable of the method that creates the class); creation sites
+//! become `new In(..)`, or `expr.new In(..)` absorbing the `Objects.requireNonNull(expr)`
+//! that d8 puts right before it; a `super(..)` of a subclass to such a constructor drops the
+//! same arguments and prints `expr.super(..)` unless the outer argument is `Outer.this`; a
+//! local class is declared in the innermost block enclosing every reference to it, before
+//! the first and after the declarations of what it captures.
+//!
+//! **Conditions** (the class is left alone otherwise):
+//! - the class is a nested, non-static class (not an enum, record or interface), every
+//!   constructor is structured, every constructor sets every such field, and nothing but
+//!   those stores precedes the constructor call;
+//! - every reference to its constructors and to the fields lies in the unit; the fields are
+//!   written by those stores only and read through `this` in the class's own code (an outer
+//!   instance also through `C.this` from classes nested in it);
+//! - the outer argument of a local or anonymous class is `this` of the enclosing class or
+//!   `Outer.this`; captured values come from one method, are effectively final locals (or,
+//!   at a single creation site, a pure expression of effectively final locals, which gets a
+//!   fresh variable declared before the creation), and the same local at every site; a local
+//!   class is not subclassed;
+//! - a local class can be placed as stated above.
+
+#![allow(
+    clippy::many_single_char_names,
+    reason = "short names for the class, method, field and expression of a pattern"
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use dexrs_ast::{
+    Expr, ExprKind, HiddenReason, HideKind, JType, LocalDecl, LocalId, LocalRole, MemberKey,
+    MethodAst, Provenance, Stmt, UnitAst,
+};
+use dexrs_ir::{Fuel, InvokeTarget};
+use dexrs_model::{ClassId, Enclosing, FieldId, MethodId, TypeId};
+
+use super::util::{self, Owner, Where};
+use super::{ClassPass, Log};
+use crate::facts::UnitFacts;
+use crate::plan::RefKey;
+use crate::walk;
+
+/// The inner-classes pass.
+pub(crate) struct Inner;
+
+/// The registered value.
+pub(crate) static INNER: Inner = Inner;
+
+/// How a nested class is declared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Nesting {
+    /// A member class of the enclosing class.
+    Member,
+    /// A local class of a method.
+    Local,
+    /// An anonymous class.
+    Anonymous,
+}
+
+/// A synthetic field the pass drops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Synthetic {
+    /// The outer instance, of the enclosing class.
+    Outer(TypeId),
+    /// A captured value.
+    Capture,
+}
+
+/// Everything the rewrite of one class needs, proved before anything changes.
+#[derive(Clone, Debug)]
+struct Plan {
+    class: usize,
+    ty: TypeId,
+    id: ClassId,
+    nesting: Nesting,
+    /// The fields dropped.
+    fields: BTreeMap<FieldId, Synthetic>,
+    /// Per constructor: the parameter position that provides each field.
+    provides: BTreeMap<MethodId, BTreeMap<FieldId, usize>>,
+    /// The method holding the creation sites of a class with captures, and per captured
+    /// field the local of that method it captures.
+    captures: Option<(MethodId, BTreeMap<FieldId, LocalId>)>,
+    /// Creation sites whose captured argument gets a fresh variable: the site's provenance,
+    /// the field and the type of the new variable.
+    extract: Vec<(Provenance, FieldId, JType)>,
+    /// The type of each dropped field.
+    field_types: BTreeMap<FieldId, JType>,
+    /// The method a local class is declared in.
+    site_method: Option<MethodId>,
+}
+
+/// How a synthetic field is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Recv {
+    /// Through `this`.
+    This,
+    /// Through `C.this`.
+    OuterThis(TypeId),
+    /// Through anything else.
+    Other,
+}
+
+/// What the analysis of a unit needs, collected in one walk: reads and writes of the
+/// candidates' synthetic fields, creations and constructor calls of their constructors, the
+/// local classes already declared, and where classes are named.
+struct Index {
+    placed: BTreeSet<ClassId>,
+    reads: BTreeMap<FieldId, Vec<(usize, Recv)>>,
+    writes: BTreeMap<FieldId, usize>,
+    news: BTreeMap<MethodId, Vec<(usize, Owner, Expr)>>,
+    ctor_calls: BTreeMap<MethodId, Vec<usize>>,
+    uses: util::TypeUses,
+    w: Where,
+    complete: bool,
+}
+
+impl Index {
+    fn new(unit: &UnitAst, facts: &UnitFacts<'_>, candidates: &[(usize, Nesting)]) -> Self {
+        let mut fields: BTreeSet<FieldId> = BTreeSet::new();
+        let mut ctors: BTreeSet<MethodId> = BTreeSet::new();
+        for (ci, _) in candidates {
+            if let Some(c) = unit.classes.get(*ci) {
+                fields.extend(
+                    c.fields()
+                        .filter(|f| !f.access.is_static() && f.access.is_synthetic())
+                        .map(|f| f.id),
+                );
+                ctors.extend(util::ctors(c).map(|m| m.id));
+            }
+        }
+        let mut reads: BTreeMap<FieldId, Vec<(usize, Recv)>> = BTreeMap::new();
+        let mut writes: BTreeMap<FieldId, usize> = BTreeMap::new();
+        let mut news: BTreeMap<MethodId, Vec<(usize, Owner, Expr)>> = BTreeMap::new();
+        let complete = util::for_each_unit_expr(unit, &mut |oc, owner, e| {
+            let written = match &e.kind {
+                ExprKind::Assign { target, .. } => Some(target),
+                ExprKind::Unary { op, e: target } if op.is_increment() => Some(target),
+                _ => None,
+            };
+            if let Some((_, f)) = written.and_then(|t| walk::as_field(t)) {
+                if fields.contains(&f) {
+                    *writes.entry(f).or_default() += 1;
+                }
+            }
+            match &e.kind {
+                ExprKind::Field {
+                    obj: Some(obj),
+                    field,
+                } if fields.contains(field) => {
+                    let recv = match obj.kind {
+                        ExprKind::This => Recv::This,
+                        ExprKind::OuterThis(t) => Recv::OuterThis(t),
+                        _ => Recv::Other,
+                    };
+                    reads.entry(*field).or_default().push((oc, recv));
+                }
+                ExprKind::New {
+                    ctor: Some(x),
+                    outer: None,
+                    body: None,
+                    ..
+                } if ctors.contains(x) => {
+                    news.entry(*x).or_default().push((oc, owner, e.clone()));
+                }
+                _ => {}
+            }
+        });
+        let mut ctor_calls: BTreeMap<MethodId, Vec<usize>> = BTreeMap::new();
+        let mut placed = BTreeSet::new();
+        let stmts_complete = util::for_each_unit_stmt(unit, &mut |oc, _, s| match s {
+            Stmt::CtorCall { ctor: Some(x), .. } if ctors.contains(x) => {
+                ctor_calls.entry(*x).or_default().push(oc);
+            }
+            Stmt::LocalClass(c) => {
+                placed.insert(*c);
+            }
+            _ => {}
+        });
+        let uses = util::TypeUses::new(unit, facts);
+        Self {
+            placed,
+            reads,
+            writes,
+            news,
+            ctor_calls,
+            complete: complete && stmts_complete && uses.complete,
+            uses,
+            w: Where::new(unit),
+        }
+    }
+}
+
+impl ClassPass for Inner {
+    const NAME: &'static str = "inner and local classes";
+
+    fn apply(
+        &self,
+        unit: &mut UnitAst,
+        facts: &UnitFacts<'_>,
+        fuel: &mut Fuel,
+        log: &mut Log,
+    ) -> bool {
+        let candidates: Vec<(usize, Nesting)> = unit
+            .classes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| candidate(facts, c).map(|n| (i, n)))
+            .collect();
+        if candidates.is_empty() || fuel.consume(util::unit_size(unit)).is_err() {
+            return false;
+        }
+        // One walk collects what every candidate's conditions read; each class is then
+        // proved on the code as it is, and the accepted ones rewritten together.
+        let index = Index::new(unit, facts, &candidates);
+        let mut plans: Vec<Plan> = Vec::new();
+        for (ci, nesting) in candidates {
+            let Some(c) = unit.classes.get(ci) else {
+                continue;
+            };
+            let key = MemberKey::Class(c.id);
+            match plan(unit, facts, ci, nesting, &index) {
+                Ok(Some(p)) => plans.push(p),
+                Ok(None) => {}
+                Err(why) => log.skipped(Self::NAME, key, why),
+            }
+        }
+        if plans.is_empty() {
+            return false;
+        }
+        let w = &index.w;
+        // The plans a member's failing check implicates: the class it belongs to, or the
+        // classes it creates or declares.
+        let implicated = |p: &Plan, k: &MemberKey| -> bool {
+            let in_class = w.class_of(*k) == Some(p.class);
+            let creates = p.provides.keys().any(|x| {
+                index
+                    .news
+                    .get(x)
+                    .is_some_and(|v| v.iter().any(|(_, o, _)| o.key() == *k))
+            });
+            in_class || creates || p.site_method.map(MemberKey::Method) == Some(*k)
+        };
+        let mut outcome: Vec<(usize, &'static str, bool)> = Vec::new();
+        let guard = util::guarded(unit, facts, fuel, |unit, exclude, _| {
+            outcome.clear();
+            let all = exclude
+                .iter()
+                .any(|k| !plans.iter().any(|p| implicated(p, k)));
+            let kept: Vec<usize> = (0..plans.len())
+                .filter(|i| {
+                    !all && plans
+                        .get(*i)
+                        .is_some_and(|p| !exclude.iter().any(|k| implicated(p, k)))
+                })
+                .collect();
+            let mut done: Vec<Plan> = Vec::new();
+            let mut caps: Vec<(usize, BTreeMap<FieldId, LocalId>)> = Vec::new();
+            for i in &kept {
+                let Some(p) = plans.get(*i) else {
+                    continue;
+                };
+                match rewrite_class(unit, facts, p, w) {
+                    Some(c) => {
+                        done.push(p.clone());
+                        caps.push((*i, c));
+                    }
+                    None => outcome.push((*i, "captured value could not be extracted", false)),
+                }
+            }
+            for (l, owner) in rewrite_sites(unit, facts, &done) {
+                if let Owner::Method(m) = owner {
+                    if let Some(m) = w.method(m).and_then(|pos| util::method_at_mut(unit, pos)) {
+                        absorb_null_check(&mut m.body.stmts, l, facts);
+                    }
+                }
+            }
+            for (i, c) in &caps {
+                let Some(p) = plans.get(*i) else {
+                    continue;
+                };
+                if p.nesting == Nesting::Local && !place_local(unit, facts, p, c, w) {
+                    // Rewritten all the same; finish places it (`docs/DECOMPILE.md` §10).
+                    outcome.push((*i, "local class, left for finish to place", true));
+                    continue;
+                }
+                outcome.push((
+                    *i,
+                    match p.nesting {
+                        Nesting::Member => "inner class",
+                        Nesting::Local => "local class",
+                        Nesting::Anonymous => "anonymous class captures",
+                    },
+                    true,
+                ));
+            }
+            !caps.is_empty()
+        });
+        // A run the guard undid did not happen: every plan then failed the check.
+        if guard.gave_up {
+            outcome.clear();
+        }
+        for (i, what, fired) in &outcome {
+            let Some(p) = plans.get(*i) else {
+                continue;
+            };
+            let key = MemberKey::Class(p.id);
+            if *fired {
+                log.fired(Self::NAME, key, what);
+            } else {
+                log.skipped(Self::NAME, key, what);
+            }
+        }
+        for p in &plans {
+            if !outcome
+                .iter()
+                .any(|(i, _, _)| plans.get(*i).is_some_and(|x| x.id == p.id))
+            {
+                log.skipped(
+                    Self::NAME,
+                    MemberKey::Class(p.id),
+                    "rewritten code fails the type check",
+                );
+            }
+        }
+        guard.changed
+    }
+}
+
+/// How class `c` is nested, when it is a candidate: nested, not static, a plain class with
+/// synthetic instance fields.
+fn candidate(facts: &UnitFacts<'_>, c: &dexrs_ast::ClassAst) -> Option<Nesting> {
+    if c.kind != dexrs_ast::JClassKind::Class || c.hidden.is_some() {
+        return None;
+    }
+    let decl = facts.program.class_decl(c.ty)?;
+    if !decl.nested {
+        return None;
+    }
+    let nesting = match (&decl.simple_name, decl.enclosing) {
+        (None, _) => Nesting::Anonymous,
+        (Some(_), Enclosing::Method(_)) => Nesting::Local,
+        (Some(_), Enclosing::Class(_)) => {
+            if decl.access.is_static() {
+                return None;
+            }
+            Nesting::Member
+        }
+        (Some(_), Enclosing::None) => return None,
+    };
+    let has = c
+        .fields()
+        .any(|f| f.hidden.is_none() && !f.access.is_static() && f.access.is_synthetic());
+    (has || nesting == Nesting::Local).then_some(nesting)
+}
+
+/// Proves the conditions for class `ci` and plans its rewrite; `Ok(None)` when it has
+/// nothing to drop.
+fn plan(
+    unit: &UnitAst,
+    facts: &UnitFacts<'_>,
+    ci: usize,
+    nesting: Nesting,
+    index: &Index,
+) -> Result<Option<Plan>, &'static str> {
+    let c = unit.classes.get(ci).ok_or("no class")?;
+    let outer = util::outer_class(facts, c.ty);
+    // A local or anonymous class of a static method has no enclosing instance (javac never
+    // makes an outer field there), so a field of the enclosing class's type is a capture.
+    let static_context = nesting != Nesting::Member
+        && matches!(util::enclosing(facts, c.ty), Enclosing::Method(m)
+            if util::method_access(facts, m).is_some_and(dexrs_model::AccessFlags::is_static));
+    // The synthetic fields and what they are. A field typed as the enclosing class is only
+    // a candidate for the outer instance: a captured variable can have that type too
+    // (`val$other` of type `Outer`); `resolve_outer` decides from the constructors and the
+    // creation sites once they are known.
+    let mut fields: BTreeMap<FieldId, Synthetic> = BTreeMap::new();
+    let mut field_types: BTreeMap<FieldId, JType> = BTreeMap::new();
+    for f in c.fields() {
+        if f.hidden.is_some() || f.access.is_static() || !f.access.is_synthetic() {
+            continue;
+        }
+        let ty = util::field_type(facts, f.id);
+        let kind = if ty.is_some() && ty == outer && !static_context {
+            Synthetic::Outer(ty.unwrap_or(c.ty))
+        } else if nesting == Nesting::Member {
+            continue;
+        } else {
+            Synthetic::Capture
+        };
+        fields.insert(f.id, kind);
+        field_types.insert(f.id, f.ty.clone());
+    }
+    if fields.is_empty() && (nesting != Nesting::Local || index.placed.contains(&c.id)) {
+        return Ok(None);
+    }
+    // Every constructor structured; stores before the constructor call only.
+    let ctors: Vec<&MethodAst> = util::ctors(c).collect();
+    if ctors.is_empty() {
+        return Err("no constructor");
+    }
+    if ctors.iter().any(|m| !util::has_code(m)) {
+        return Err("a constructor is not structured");
+    }
+    let mut stores: BTreeMap<MethodId, BTreeMap<FieldId, usize>> = BTreeMap::new();
+    let mut delegates: BTreeMap<MethodId, (MethodId, Vec<Option<usize>>)> = BTreeMap::new();
+    for m in &ctors {
+        let at =
+            util::ctor_call_at(&m.body.stmts).ok_or("constructor without a constructor call")?;
+        let mut mine = BTreeMap::new();
+        for s in m.body.stmts.iter().take(at) {
+            if matches!(s, Stmt::Comment(_)) {
+                continue;
+            }
+            let (target, value) =
+                walk::as_assignment(s).ok_or("statements before the constructor call")?;
+            let f = util::this_field(target).ok_or("statements before the constructor call")?;
+            if !fields.contains_key(&f) {
+                return Err("statements before the constructor call");
+            }
+            let l = walk::as_local(value).ok_or("stores no parameter")?;
+            let p = util::param_index(m, l).ok_or("stores no parameter")?;
+            if mine.insert(f, p).is_some() {
+                return Err("stores a field twice");
+            }
+        }
+        stores.insert(m.id, mine);
+        if let Some(Stmt::CtorCall {
+            kind: dexrs_ast::CtorKind::This,
+            ctor: Some(y),
+            args,
+            outer: None,
+            ..
+        }) = m.body.stmts.get(at)
+        {
+            let passed = args
+                .iter()
+                .map(|a| walk::as_local(a).and_then(|l| util::param_index(m, l)))
+                .collect();
+            delegates.insert(m.id, (*y, passed));
+        }
+    }
+    // What each constructor provides, through its delegations (bounded by their count).
+    let mut provides = stores.clone();
+    for _ in 0..=ctors.len() {
+        let mut grew = false;
+        for (x, (y, passed)) in &delegates {
+            let Some(theirs) = provides.get(y).cloned() else {
+                continue;
+            };
+            let mine = provides.entry(*x).or_default();
+            for (f, q) in theirs {
+                if mine.contains_key(&f) {
+                    continue;
+                }
+                if let Some(Some(p)) = passed.get(q) {
+                    mine.insert(f, *p);
+                    grew = true;
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    for m in &ctors {
+        let mine = provides.get(&m.id).ok_or("no constructor facts")?;
+        if fields.keys().any(|f| !mine.contains_key(f)) {
+            return Err("a constructor does not set every synthetic field");
+        }
+        // Two fields from one parameter cannot both be dropped cleanly.
+        let mut ps: Vec<usize> = mine.values().copied().collect();
+        ps.sort_unstable();
+        ps.dedup();
+        if ps.len() != mine.len() {
+            return Err("one parameter sets two fields");
+        }
+        // MethodParameters, when present, must mark them synthetic or mandated.
+        if let Some(params) = facts.program.method_decl(m.id).and_then(|d| d.parameters) {
+            if params.len() == util::param_types(facts, m.id).len() {
+                for p in mine.values() {
+                    let flags = params.get(*p).map_or(0, |d| d.access.bits());
+                    if flags & 0x9000 == 0 {
+                        return Err("MethodParameters does not mark the parameter synthetic");
+                    }
+                }
+            }
+        }
+    }
+    let ctor_ids: Vec<MethodId> = ctors.iter().map(|m| m.id).collect();
+    let sites: Vec<&(usize, Owner, Expr)> = ctor_ids
+        .iter()
+        .flat_map(|x| index.news.get(x).map(Vec::as_slice).unwrap_or_default())
+        .collect();
+    if nesting != Nesting::Member {
+        resolve_outer(unit, facts, &ctors, &provides, &sites, outer, &mut fields);
+    }
+    // References: all in the unit.
+    for m in &ctors {
+        if !facts.all_refs_in_unit(RefKey::Method(m.id)) {
+            return Err("constructor called from another unit");
+        }
+    }
+    for f in fields.keys() {
+        if !facts.all_refs_in_unit(RefKey::Field(*f)) {
+            return Err("synthetic field used by another unit");
+        }
+    }
+    // Reads and writes of the fields across the unit.
+    if !index.complete {
+        return Err("code too deep to search");
+    }
+    for (f, kind) in &fields {
+        for (oc, recv) in index.reads.get(f).map(Vec::as_slice).unwrap_or_default() {
+            let ok = match (kind, recv) {
+                (_, Recv::This) => *oc == ci,
+                (Synthetic::Outer(_), Recv::OuterThis(t)) => *t == c.ty,
+                _ => false,
+            };
+            if !ok {
+                return Err("synthetic field read through another object");
+            }
+        }
+    }
+    let writes: usize = fields
+        .keys()
+        .map(|f| index.writes.get(f).copied().unwrap_or(0))
+        .sum();
+    let stored: usize = stores.values().map(BTreeMap::len).sum();
+    if writes != stored {
+        return Err("synthetic field written elsewhere");
+    }
+    // Super calls of subclasses.
+    let subclass_calls = ctor_ids
+        .iter()
+        .flat_map(|x| {
+            index
+                .ctor_calls
+                .get(x)
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+        })
+        .filter(|oc| **oc != ci)
+        .count();
+    let has_captures = fields.values().any(|k| *k == Synthetic::Capture);
+    if has_captures && subclass_calls > 0 {
+        return Err("local class with captures is subclassed");
+    }
+    if nesting == Nesting::Anonymous && sites.len() != 1 {
+        return Err("anonymous class not created at one site");
+    }
+    let outer_field = fields
+        .iter()
+        .find_map(|(f, k)| matches!(k, Synthetic::Outer(_)).then_some(*f));
+    let mut captures: Option<(MethodId, BTreeMap<FieldId, LocalId>)> = None;
+    let mut extract = Vec::new();
+    let w = &index.w;
+    for (oc, owner, e) in sites.iter().copied() {
+        let ExprKind::New {
+            ctor: Some(x),
+            args,
+            ..
+        } = &e.kind
+        else {
+            continue;
+        };
+        let mine = provides.get(x).ok_or("no constructor facts")?;
+        if args.len() != util::param_types(facts, *x).len() {
+            return Err("creation site with another argument count");
+        }
+        // The outer argument of a local or anonymous class is the implicit one.
+        if let Some(f) = outer_field {
+            if nesting != Nesting::Member {
+                let o = mine
+                    .get(&f)
+                    .and_then(|p| args.get(*p))
+                    .ok_or("no outer argument")?;
+                let site_class = unit.classes.get(*oc).map(|k| k.ty);
+                if !is_enclosing_instance(o, site_class, outer) {
+                    return Err("outer argument is not the enclosing instance");
+                }
+            }
+        }
+        if !has_captures {
+            continue;
+        }
+        let Owner::Method(sm) = owner else {
+            return Err("created outside a method");
+        };
+        let site_method = w
+            .method(*sm)
+            .and_then(|pos| util::method_at(unit, pos))
+            .ok_or("creating method not in the unit")?;
+        if !util::has_code(site_method) {
+            return Err("creating method not structured");
+        }
+        let (cm, locals) = captures.get_or_insert_with(|| (*sm, BTreeMap::new()));
+        if *cm != *sm {
+            return Err("created in two methods");
+        }
+        for (f, kind) in &fields {
+            if *kind != Synthetic::Capture {
+                continue;
+            }
+            let p = mine.get(f).ok_or("no captured argument")?;
+            let a = args.get(*p).ok_or("no captured argument")?;
+            if let Some(l) = walk::as_local(a) {
+                if !util::effectively_final(&site_method.body, l) {
+                    return Err("captured variable is not effectively final");
+                }
+                if let Some(prev) = locals.insert(*f, l) {
+                    if prev != l {
+                        return Err("sites capture different variables");
+                    }
+                }
+            } else if sites.len() == 1
+                && util::is_pure_value(a)
+                && e.prov.is_some()
+                && site_method.kind != dexrs_ast::MethodKind::Constructor
+            {
+                let locals_final = {
+                    let mut ok = true;
+                    walk::for_each_expr_in(a, &mut |x| {
+                        if let Some(l) = walk::as_local(x) {
+                            ok &= util::effectively_final(&site_method.body, l);
+                        }
+                    });
+                    ok
+                };
+                if !locals_final {
+                    return Err("captured value reads a variable assigned twice");
+                }
+                let ty = field_types.get(f).cloned().unwrap_or_else(|| a.ty.clone());
+                extract.push((
+                    e.prov.unwrap_or(Provenance {
+                        method: *sm,
+                        at: dexrs_model::CodeUnit(0),
+                    }),
+                    *f,
+                    ty,
+                ));
+            } else {
+                return Err("captured value is not a variable");
+            }
+        }
+    }
+    if has_captures && captures.is_none() {
+        return Err("class with captures never created");
+    }
+    let mut p = Plan {
+        class: ci,
+        ty: c.ty,
+        id: c.id,
+        nesting,
+        fields,
+        provides,
+        captures,
+        extract,
+        field_types,
+        site_method: None,
+    };
+    // A local class must be placeable; check it on the code as it is.
+    if nesting == Nesting::Local {
+        let (sm, _) = p
+            .captures
+            .clone()
+            .or_else(|| {
+                sites.iter().find_map(|(_, o, _)| match o {
+                    Owner::Method(m) => Some((*m, BTreeMap::new())),
+                    Owner::Field(_) | Owner::Constant(_) | Owner::Synth(..) => None,
+                })
+            })
+            .ok_or("local class never created in a method")?;
+        let m = w
+            .method(sm)
+            .and_then(|pos| util::method_at(unit, pos))
+            .ok_or("creating method not in the unit")?;
+        if facts.program.class_decl(c.ty).is_some_and(|d| {
+            matches!(d.enclosing, Enclosing::Method(e) if e != sm)
+                && !is_lambda_of(facts, sm, d.enclosing)
+        }) {
+            return Err("local class created outside its method");
+        }
+        let captured: Vec<LocalId> = p
+            .captures
+            .as_ref()
+            .map(|(_, l)| l.values().copied().collect())
+            .unwrap_or_default();
+        placement(facts, m, c.ty, &captured, &p.extract).ok_or("local class cannot be placed")?;
+        // Any reference outside that method (other than in its own code) keeps it unplaced.
+        let elsewhere = index
+            .uses
+            .exprs(c.ty)
+            .iter()
+            .any(|(oc, owner)| *oc != ci && *owner != Owner::Method(sm));
+        if elsewhere {
+            return Err("local class named outside its method");
+        }
+        p.site_method = Some(sm);
+    }
+    Ok(Some(p))
+}
+
+/// Whether `o`, an argument at a creation site in class `site_class`, is the enclosing
+/// instance `outer` of a local or anonymous class: `this` of the enclosing class, or
+/// `Outer.this`.
+fn is_enclosing_instance(o: &Expr, site_class: Option<TypeId>, outer: Option<TypeId>) -> bool {
+    match &o.kind {
+        ExprKind::This => outer.is_some() && site_class == outer,
+        ExprKind::OuterThis(t) => Some(*t) == outer,
+        _ => false,
+    }
+}
+
+/// Decides which field of a local or anonymous class that `plan` took for the outer
+/// instance by its type really holds the enclosing instance; the others become captures.
+///
+/// The type does not decide it: a captured variable may have the enclosing class's type
+/// (`val$other` of type `Outer`), and reading it as `Outer.this` would read another object.
+/// A field holds the enclosing instance when `MethodParameters` (where every constructor has
+/// it complete) marks the parameter it is stored from mandated (0x8000, javac's mark for the
+/// enclosing instance; captures are synthetic only), or when the argument at every creation
+/// site, of which there is at least one, is the enclosing instance itself (`this` of the
+/// enclosing class or `Outer.this`): such a field holds the same object as `Outer.this`,
+/// whatever its parameter position (Kotlin and R8 do not always put it first). At most one
+/// field is the outer instance, the first in parameter order; another one holding the same
+/// object is a capture of it.
+fn resolve_outer(
+    unit: &UnitAst,
+    facts: &UnitFacts<'_>,
+    ctors: &[&MethodAst],
+    provides: &BTreeMap<MethodId, BTreeMap<FieldId, usize>>,
+    sites: &[&(usize, Owner, Expr)],
+    outer: Option<TypeId>,
+    fields: &mut BTreeMap<FieldId, Synthetic>,
+) {
+    // In parameter order (javac and d8 put the enclosing instance first), so that of two
+    // fields holding it the first is the outer instance and the other a capture of it.
+    let first = ctors.first().map(|m| m.id);
+    let position_in = |m: Option<MethodId>, f: FieldId| {
+        m.and_then(|m| provides.get(&m))
+            .and_then(|mine| mine.get(&f))
+            .copied()
+    };
+    let mut tentative: Vec<FieldId> = fields
+        .iter()
+        .filter(|(_, k)| matches!(k, Synthetic::Outer(_)))
+        .map(|(f, _)| *f)
+        .collect();
+    tentative.sort_by_key(|f| (position_in(first, *f), *f));
+    // The `MethodParameters` flags of each constructor, where complete.
+    let flags: Vec<(MethodId, Vec<u32>)> = ctors
+        .iter()
+        .filter_map(|m| {
+            let params = facts.program.method_decl(m.id).and_then(|d| d.parameters)?;
+            (params.len() == util::param_types(facts, m.id).len())
+                .then(|| (m.id, params.iter().map(|d| d.access.bits()).collect()))
+        })
+        .collect();
+    let complete_flags = !flags.is_empty() && flags.len() == ctors.len();
+    let mut chosen: Option<FieldId> = None;
+    for f in tentative {
+        let mandated = complete_flags
+            && flags.iter().all(|(m, fl)| {
+                position_in(Some(*m), f)
+                    .and_then(|p| fl.get(p))
+                    .is_some_and(|b| b & 0x8000 != 0)
+            });
+        let structural = !sites.is_empty()
+            && sites.iter().all(|(oc, _, e)| {
+                let ExprKind::New {
+                    ctor: Some(x),
+                    args,
+                    ..
+                } = &e.kind
+                else {
+                    return false;
+                };
+                let site_class = unit.classes.get(*oc).map(|k| k.ty);
+                provides
+                    .get(x)
+                    .and_then(|mine| mine.get(&f))
+                    .and_then(|p| args.get(*p))
+                    .is_some_and(|o| is_enclosing_instance(o, site_class, outer))
+            });
+        if (mandated || structural) && chosen.is_none() {
+            chosen = Some(f);
+        } else {
+            fields.insert(f, Synthetic::Capture);
+        }
+    }
+}
+
+/// Whether `m` is a synthetic method of the class that declares the method `enclosing`
+/// names (a lambda body javac moved out of it).
+fn is_lambda_of(facts: &UnitFacts<'_>, m: MethodId, enclosing: Enclosing) -> bool {
+    let Enclosing::Method(e) = enclosing else {
+        return false;
+    };
+    util::method_class(facts, m) == util::method_class(facts, e)
+        && util::method_access(facts, m).is_some_and(dexrs_model::AccessFlags::is_synthetic)
+}
+
+/// Where a local class goes in the body of `m`: the path to the innermost statement list
+/// enclosing every reference to class `ty`, and the index of the first reference in it.
+/// `None` when a captured local is not declared before that point in an enclosing list, or
+/// a value to extract is not created by the first reference.
+fn placement(
+    facts: &UnitFacts<'_>,
+    m: &MethodAst,
+    ty: TypeId,
+    captured: &[LocalId],
+    extract: &[(Provenance, FieldId, JType)],
+) -> Option<(Vec<(usize, usize)>, usize)> {
+    let mut refs: Vec<Vec<(usize, usize)>> = Vec::new();
+    let mut decls: BTreeMap<LocalId, Vec<(usize, usize)>> = BTreeMap::new();
+    let mut path = Vec::new();
+    let complete = scan_paths(
+        facts,
+        &m.body,
+        &m.body.stmts,
+        ty,
+        &mut path,
+        &mut refs,
+        &mut decls,
+        0,
+    );
+    if !complete || refs.is_empty() {
+        return None;
+    }
+    // The common list: the longest common prefix of the reference paths without their last
+    // step, whose last element gives the index in that list.
+    let mut common: Vec<(usize, usize)> = refs.first()?.clone();
+    common.pop();
+    for r in &refs {
+        let list = r.get(..r.len().saturating_sub(1)).unwrap_or(&[]);
+        let n = common.iter().zip(list).take_while(|(a, b)| a == b).count();
+        common.truncate(n);
+    }
+    let depth = common.len();
+    let index = refs
+        .iter()
+        .filter_map(|r| r.get(depth).map(|s| s.0))
+        .min()?;
+    // Captured locals: parameters, or declared before the point in an enclosing list.
+    for l in captured {
+        if matches!(m.body.local(*l).map(|d| d.role), Some(LocalRole::Param)) {
+            continue;
+        }
+        let d = decls.get(l)?;
+        let list = d.get(..d.len().saturating_sub(1))?;
+        let at = d.last()?.0;
+        if common.get(..list.len()) != Some(list) {
+            return None;
+        }
+        let limit = if list.len() == common.len() {
+            index
+        } else {
+            common.get(list.len())?.0
+        };
+        if at >= limit {
+            return None;
+        }
+    }
+    // A value to extract must be created by the statement the class goes before.
+    if !extract.is_empty() {
+        let first: Vec<_> = refs
+            .iter()
+            .filter(|r| r.len() == depth + 1 && r.get(depth).map(|s| s.0) == Some(index))
+            .collect();
+        if first.is_empty() {
+            return None;
+        }
+        let list = list_at(&m.body.stmts, &common)?;
+        let s = list.get(index)?;
+        for (prov, _, _) in extract {
+            if !holds_site(s, *prov) {
+                return None;
+            }
+        }
+    }
+    Some((common, index))
+}
+
+/// The statement list at `path` (a sequence of statement index and child-list number).
+fn list_at<'a>(stmts: &'a [Stmt], path: &[(usize, usize)]) -> Option<&'a [Stmt]> {
+    let mut cur = stmts;
+    for (i, k) in path {
+        cur = child_lists(cur.get(*i)?).into_iter().nth(*k)?;
+    }
+    Some(cur)
+}
+
+/// The statement list at `path`, mutably.
+fn list_at_mut<'a>(stmts: &'a mut Vec<Stmt>, path: &[(usize, usize)]) -> Option<&'a mut Vec<Stmt>> {
+    let mut cur = stmts;
+    for (i, k) in path {
+        cur = child_list_mut(cur.get_mut(*i)?, *k)?;
+    }
+    Some(cur)
+}
+
+/// The statement lists a declaration may be inserted into, nested directly in `s`: `if`
+/// arms, loop bodies (not a `for` initialiser), case groups, `try` parts, `synchronized`
+/// and blocks. A labeled statement is not entered.
+fn child_lists(s: &Stmt) -> Vec<&[Stmt]> {
+    match s {
+        Stmt::If { then, else_, .. } => vec![then, else_],
+        Stmt::While { body, .. }
+        | Stmt::DoWhile { body, .. }
+        | Stmt::For { body, .. }
+        | Stmt::ForEach { body, .. }
+        | Stmt::Synchronized { body, .. }
+        | Stmt::Nested(body) => vec![body],
+        Stmt::Switch { cases, .. } => cases.iter().map(|c| c.body.as_slice()).collect(),
+        Stmt::Try {
+            body,
+            catches,
+            finally,
+            ..
+        } => {
+            let mut v: Vec<&[Stmt]> = vec![body];
+            v.extend(catches.iter().map(|c| c.body.as_slice()));
+            if let Some(f) = finally {
+                v.push(f);
+            }
+            v
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// [`child_lists`]' list number `k` of `s`, mutably.
+fn child_list_mut(s: &mut Stmt, k: usize) -> Option<&mut Vec<Stmt>> {
+    match s {
+        Stmt::If { then, else_, .. } => match k {
+            0 => Some(then),
+            1 => Some(else_),
+            _ => None,
+        },
+        Stmt::While { body, .. }
+        | Stmt::DoWhile { body, .. }
+        | Stmt::For { body, .. }
+        | Stmt::ForEach { body, .. }
+        | Stmt::Synchronized { body, .. }
+        | Stmt::Nested(body) => (k == 0).then_some(body),
+        Stmt::Switch { cases, .. } => cases.get_mut(k).map(|c| &mut c.body),
+        Stmt::Try {
+            body,
+            catches,
+            finally,
+            ..
+        } => {
+            if k == 0 {
+                return Some(body);
+            }
+            let n = catches.len();
+            if k <= n {
+                return catches.get_mut(k - 1).map(|c| &mut c.body);
+            }
+            if k == n + 1 {
+                return finally.as_mut();
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Records the path of every statement of `stmts` that names class `ty` (in its own
+/// expressions, lambda bodies included, or the type of a variable it declares) and of every
+/// variable declaration. Returns whether the walk was complete.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a recursive walk with its accumulators"
+)]
+fn scan_paths(
+    facts: &UnitFacts<'_>,
+    body: &dexrs_ast::Body,
+    stmts: &[Stmt],
+    ty: TypeId,
+    path: &mut Vec<(usize, usize)>,
+    refs: &mut Vec<Vec<(usize, usize)>>,
+    decls: &mut BTreeMap<LocalId, Vec<(usize, usize)>>,
+    depth: usize,
+) -> bool {
+    if depth > walk::WALK_DEPTH {
+        return false;
+    }
+    let mut complete = true;
+    for (i, s) in stmts.iter().enumerate() {
+        let mut here = path.clone();
+        here.push((i, 0));
+        // The statement's own expressions and declared variables.
+        let mut names = false;
+        let local_names = |l: LocalId| {
+            body.local(l)
+                .is_some_and(|d| util::type_mentions(&d.ty, ty))
+        };
+        s.for_each_expr(|e| {
+            let w = walk::for_each_expr_in(e, &mut |x| {
+                names |= util::expr_names_class(facts, x, ty);
+                if let ExprKind::Lambda { params, .. } = &x.kind {
+                    names |= params.iter().any(|p| local_names(*p));
+                }
+            });
+            complete &= !w.truncated;
+        });
+        match s {
+            Stmt::Declare { local, .. } => {
+                names |= local_names(*local);
+                decls.insert(*local, here.clone());
+            }
+            Stmt::ForEach { var, .. } => names |= local_names(*var),
+            Stmt::Try {
+                resources, catches, ..
+            } => {
+                names |= resources.iter().any(|r| local_names(r.local))
+                    || catches.iter().any(|c| local_names(c.param));
+            }
+            Stmt::LocalClass(_) | Stmt::Labeled { .. } | Stmt::For { .. } => {
+                // A labeled statement or a for initialiser is one position: search inside.
+                let mut inner = false;
+                let w = walk::for_each_expr(std::slice::from_ref(s), &mut |x| {
+                    inner |= util::expr_names_class(facts, x, ty);
+                });
+                complete &= !w.truncated;
+                names |= inner;
+            }
+            _ => {}
+        }
+        if names {
+            refs.push(here.clone());
+        }
+        if !matches!(s, Stmt::Labeled { .. }) {
+            for (k, list) in child_lists(s).into_iter().enumerate() {
+                path.push((i, k));
+                complete &= scan_paths(facts, body, list, ty, path, refs, decls, depth + 1);
+                path.pop();
+            }
+        }
+    }
+    complete
+}
+
+/// Whether statement `s` holds (in its own expressions, not inside a lambda) the creation
+/// site with provenance `prov`.
+fn holds_site(s: &Stmt, prov: Provenance) -> bool {
+    let mut found = false;
+    s.for_each_expr(|e| found |= site_outside_lambdas(e, prov, 0));
+    found
+}
+
+fn site_outside_lambdas(e: &Expr, prov: Provenance, depth: usize) -> bool {
+    if depth > walk::WALK_DEPTH {
+        return false;
+    }
+    if matches!(e.kind, ExprKind::New { .. }) && e.prov == Some(prov) {
+        return true;
+    }
+    if matches!(e.kind, ExprKind::Lambda { .. }) {
+        return false;
+    }
+    let mut found = false;
+    e.for_each_child(|x| found |= site_outside_lambdas(x, prov, depth + 1));
+    found
+}
+
+/// Applies the part of plan `p` that touches the class and the method creating it: the
+/// extraction of captured values, the fields, and the class's own code. Returns the local of
+/// the creating method each captured field reads, or `None` (nothing changed) when an
+/// extraction fails.
+fn rewrite_class(
+    unit: &mut UnitAst,
+    facts: &UnitFacts<'_>,
+    p: &Plan,
+    w: &Where,
+) -> Option<BTreeMap<FieldId, LocalId>> {
+    // Extract captured values that are no variable, before anything else changes. The
+    // fresh variable of each such field replaces the captured local.
+    let mut captured: BTreeMap<FieldId, LocalId> = p
+        .captures
+        .as_ref()
+        .map(|(_, l)| l.clone())
+        .unwrap_or_default();
+    if let Some((sm, _)) = &p.captures {
+        if !p.extract.is_empty() {
+            let m = w
+                .method(*sm)
+                .and_then(|pos| util::method_at_mut(unit, pos))?;
+            // All or nothing: a failed extraction restores the method.
+            let saved = m.body.clone();
+            for (prov, f, ty) in &p.extract {
+                let hint = util::field_name(facts, *f)
+                    .and_then(|n| n.strip_prefix("val$"))
+                    .and_then(|n| facts.symbols().lookup_string(n));
+                let extracted = util::new_var(&mut m.body, ty.clone(), hint)
+                    .filter(|l| extract_before(&mut m.body.stmts, *prov, *f, *l, p, facts));
+                let Some(l) = extracted else {
+                    m.body = saved;
+                    return None;
+                };
+                captured.insert(*f, l);
+            }
+        }
+    }
+    // Hide the fields.
+    for f in p.fields.keys() {
+        crate::hide::hide(
+            unit,
+            MemberKey::Field(*f),
+            HiddenReason::absorbed(HideKind::InnerClassField, MemberKey::Class(p.id)),
+        );
+    }
+    // The class's own code: constructors lose stores and parameters; `this.f` reads become
+    // `Outer.this` and captured locals.
+    let outer_of = |f: &FieldId| match p.fields.get(f) {
+        Some(Synthetic::Outer(t)) => Some(*t),
+        _ => None,
+    };
+    if let Some(c) = unit.classes.get_mut(p.class) {
+        for member in &mut c.members {
+            let dexrs_ast::MemberAst::Method(m) = member else {
+                continue;
+            };
+            // Captured locals of this method's table, added on first use.
+            let mut cap_locals: BTreeMap<FieldId, LocalId> = BTreeMap::new();
+            if m.kind == dexrs_ast::MethodKind::Constructor {
+                if let Some(mine) = p.provides.get(&m.id) {
+                    let dropped: Vec<usize> = mine.values().copied().collect();
+                    // Other uses of a dropped parameter read the field's value.
+                    let mut subst: BTreeMap<LocalId, Expr> = BTreeMap::new();
+                    for (f, pos) in mine {
+                        let Some(l) = m.params.get(*pos).map(|x| x.local) else {
+                            continue;
+                        };
+                        let value = if let Some(Synthetic::Outer(t)) = p.fields.get(f) {
+                            util::outer_this(*t)
+                        } else {
+                            let Some(cl) = captured_local(m, &mut cap_locals, *f, &captured, p)
+                            else {
+                                continue;
+                            };
+                            Expr::local(cl, p.field_types.get(f).cloned().unwrap_or(JType::Null))
+                        };
+                        subst.insert(l, value);
+                    }
+                    // Drop the stores, and the arguments of a this(..) call.
+                    if let Some(at) = util::ctor_call_at(&m.body.stmts) {
+                        let mut kept = Vec::new();
+                        for (i, s) in std::mem::take(&mut m.body.stmts).into_iter().enumerate() {
+                            if i < at && !matches!(s, Stmt::Comment(_)) {
+                                continue;
+                            }
+                            kept.push(s);
+                        }
+                        m.body.stmts = kept;
+                    }
+                    if let Some(Stmt::CtorCall {
+                        kind: dexrs_ast::CtorKind::This,
+                        ctor: Some(y),
+                        args,
+                        ..
+                    }) = m
+                        .body
+                        .stmts
+                        .iter_mut()
+                        .find(|s| matches!(s, Stmt::CtorCall { .. }))
+                    {
+                        if let Some(theirs) = p.provides.get(y) {
+                            let drop: Vec<usize> = theirs.values().copied().collect();
+                            util::drop_args(args, &drop);
+                        }
+                    }
+                    util::subst_locals(&mut m.body.stmts, &subst);
+                    util::drop_params(m, &dropped);
+                }
+            }
+            // Reads of the fields.
+            let body_locals_len = m.body.locals.len();
+            let mut pending: Vec<(FieldId, LocalId)> = Vec::new();
+            walk::rewrite_exprs(&mut m.body.stmts, |e| {
+                let Some(f) = util::this_field(e) else {
+                    return false;
+                };
+                if let Some(t) = outer_of(&f) {
+                    walk::replace_expr(e, util::outer_this(t));
+                    return true;
+                }
+                if p.fields.get(&f) != Some(&Synthetic::Capture) {
+                    return false;
+                }
+                let l = if let Some(l) = cap_locals.get(&f) {
+                    *l
+                } else if let Some((_, l)) = pending.iter().find(|(x, _)| *x == f) {
+                    *l
+                } else {
+                    let Ok(i) = u32::try_from(body_locals_len + pending.len()) else {
+                        return false;
+                    };
+                    let l = LocalId(i);
+                    pending.push((f, l));
+                    l
+                };
+                let ty = p.field_types.get(&f).cloned().unwrap_or(JType::Null);
+                walk::replace_expr(e, Expr::local(l, ty));
+                true
+            });
+            for (f, l) in pending {
+                let Some(outer_local) = captured.get(&f) else {
+                    continue;
+                };
+                let ty = p.field_types.get(&f).cloned().unwrap_or(JType::Null);
+                let mut d = LocalDecl::var(ty);
+                d.role = LocalRole::Captured(*outer_local);
+                debug_assert_eq!(m.body.locals.len(), l.index());
+                m.body.locals.push(d);
+            }
+        }
+    }
+    Some(captured)
+}
+
+/// Rewrites, in one walk over the unit, what the plans change outside their classes: reads
+/// of an outer instance through `C.this`, creation sites and subclasses' `super(..)` calls.
+/// Returns the locals that qualify a creation, with the code holding it.
+fn rewrite_sites(
+    unit: &mut UnitAst,
+    facts: &UnitFacts<'_>,
+    plans: &[Plan],
+) -> Vec<(LocalId, Owner)> {
+    // Outer fields: field -> (its class, the enclosing class).
+    let mut outer_fields: BTreeMap<FieldId, (TypeId, TypeId)> = BTreeMap::new();
+    // Constructors -> the plan holding them.
+    let mut ctor_plan: BTreeMap<MethodId, usize> = BTreeMap::new();
+    for (i, p) in plans.iter().enumerate() {
+        for (f, k) in &p.fields {
+            if let Synthetic::Outer(t) = k {
+                outer_fields.insert(*f, (p.ty, *t));
+            }
+        }
+        for x in p.provides.keys() {
+            ctor_plan.insert(*x, i);
+        }
+    }
+    let outer_of = |p: &Plan| {
+        p.fields.iter().find_map(|(f, k)| match k {
+            Synthetic::Outer(t) => Some((*f, *t)),
+            Synthetic::Capture => None,
+        })
+    };
+    let mut qualified: Vec<(LocalId, Owner)> = Vec::new();
+    util::rewrite_unit_exprs(unit, &mut |class, owner, e| match &mut e.kind {
+        ExprKind::Field {
+            obj: Some(obj),
+            field,
+        } => {
+            let Some((holder, t)) = outer_fields.get(field).copied() else {
+                return false;
+            };
+            if !matches!(obj.kind, ExprKind::OuterThis(x) if x == holder) {
+                return false;
+            }
+            walk::replace_expr(e, util::outer_this(t));
+            true
+        }
+        ExprKind::New {
+            ctor: Some(x),
+            args,
+            outer,
+            body: None,
+            ..
+        } => {
+            let Some(p) = ctor_plan.get(x).and_then(|i| plans.get(*i)) else {
+                return false;
+            };
+            let Some(mine) = p.provides.get(x) else {
+                return false;
+            };
+            if outer.is_some() || args.len() != util::param_types(facts, *x).len() {
+                return false;
+            }
+            let found = outer_of(p);
+            let o = found
+                .and_then(|(f, _)| mine.get(&f))
+                .and_then(|pos| args.get(*pos))
+                .cloned();
+            let drop: Vec<usize> = mine.values().copied().collect();
+            util::drop_args(args, &drop);
+            if let Some(o) = o {
+                if p.nesting == Nesting::Member && !implicit_outer(&o, class, found.map(|x| x.1)) {
+                    if let Some(l) = walk::as_local(&o) {
+                        qualified.push((l, owner));
+                    }
+                    *outer = Some(Box::new(o));
+                }
+            }
+            true
+        }
+        _ => false,
+    });
+    // super(..) of subclasses.
+    util::for_each_code_mut(unit, &mut |_, _, _, code| {
+        let util::CodeMut::Body(body) = code else {
+            return;
+        };
+        for s in &mut body.stmts {
+            let Stmt::CtorCall {
+                ctor: Some(x),
+                args,
+                outer,
+                kind: dexrs_ast::CtorKind::Super,
+                ..
+            } = s
+            else {
+                continue;
+            };
+            let Some(p) = ctor_plan.get(x).and_then(|i| plans.get(*i)) else {
+                continue;
+            };
+            let Some(mine) = p.provides.get(x) else {
+                continue;
+            };
+            if outer.is_some() {
+                continue;
+            }
+            let found = outer_of(p);
+            let o = found
+                .and_then(|(f, _)| mine.get(&f))
+                .and_then(|pos| args.get(*pos))
+                .cloned();
+            let drop: Vec<usize> = mine.values().copied().collect();
+            util::drop_args(args, &drop);
+            if let Some(o) = o {
+                let implicit =
+                    matches!(o.kind, ExprKind::OuterThis(t) if Some(t) == found.map(|x| x.1));
+                if !implicit {
+                    *outer = Some(o);
+                }
+            }
+        }
+    });
+    qualified
+}
+
+/// Declares local class `p` in the method creating it, before the first reference to it.
+/// Returns whether it found a place.
+fn place_local(
+    unit: &mut UnitAst,
+    facts: &UnitFacts<'_>,
+    p: &Plan,
+    captured: &BTreeMap<FieldId, LocalId>,
+    w: &Where,
+) -> bool {
+    let Some(sm) = p.site_method else {
+        return false;
+    };
+    let Some(m) = w.method(sm).and_then(|pos| util::method_at_mut(unit, pos)) else {
+        return false;
+    };
+    let caps: Vec<LocalId> = captured.values().copied().collect();
+    // A fresh variable precedes the statement that creates the class, and with it in place
+    // the first reference comes after it.
+    let Some((path, index)) = placement(facts, m, p.ty, &caps, &[]) else {
+        return false;
+    };
+    let Some(list) = list_at_mut(&mut m.body.stmts, &path) else {
+        return false;
+    };
+    list.insert(index.min(list.len()), Stmt::LocalClass(p.id));
+    true
+}
+
+/// The captured local of field `f` in method `m`'s table, added on first use.
+fn captured_local(
+    m: &mut MethodAst,
+    mine: &mut BTreeMap<FieldId, LocalId>,
+    f: FieldId,
+    captured: &BTreeMap<FieldId, LocalId>,
+    p: &Plan,
+) -> Option<LocalId> {
+    if let Some(l) = mine.get(&f) {
+        return Some(*l);
+    }
+    let outer = captured.get(&f)?;
+    let ty = p.field_types.get(&f).cloned().unwrap_or(JType::Null);
+    let mut d = LocalDecl::var(ty);
+    d.role = LocalRole::Captured(*outer);
+    let l = m.body.add_local(d)?;
+    mine.insert(f, l);
+    Some(l)
+}
+
+/// Whether `o`, the outer argument of a creation in code of class `site`, is the instance
+/// Java passes implicitly to an unqualified `new In(..)` of an inner class of `outer`.
+fn implicit_outer(o: &Expr, site: TypeId, outer: Option<TypeId>) -> bool {
+    match o.kind {
+        ExprKind::This => Some(site) == outer,
+        ExprKind::OuterThis(t) => Some(t) == outer,
+        _ => false,
+    }
+}
+
+/// Declares a fresh variable `l` with the captured argument of the creation site `prov`
+/// (field `f`) as initialiser, right before the statement holding the site, and makes the
+/// site read it. Returns whether it found the site.
+fn extract_before(
+    stmts: &mut Vec<Stmt>,
+    prov: Provenance,
+    f: FieldId,
+    l: LocalId,
+    p: &Plan,
+    facts: &UnitFacts<'_>,
+) -> bool {
+    let mut done = false;
+    walk::rewrite_stmt_lists(stmts, |list| {
+        if done {
+            return false;
+        }
+        let Some(i) = list.iter().position(|s| holds_site(s, prov)) else {
+            return false;
+        };
+        let Some(s) = list.get_mut(i) else {
+            return false;
+        };
+        let mut value: Option<Expr> = None;
+        walk::stmt_parts_mut(s, &mut |part| {
+            if let walk::PartMut::Expr(e) = part {
+                walk::rewrite_expr_tree(e, |x| {
+                    if value.is_some() || x.prov != Some(prov) {
+                        return false;
+                    }
+                    let ExprKind::New {
+                        ctor: Some(c),
+                        args,
+                        ..
+                    } = &mut x.kind
+                    else {
+                        return false;
+                    };
+                    let Some(pos) = p.provides.get(c).and_then(|m| m.get(&f)) else {
+                        return false;
+                    };
+                    let Some(a) = args.get_mut(*pos) else {
+                        return false;
+                    };
+                    let ty = a.ty.clone();
+                    value = Some(std::mem::replace(a, Expr::local(l, ty)));
+                    true
+                });
+            }
+        });
+        let Some(v) = value else {
+            return false;
+        };
+        list.insert(
+            i,
+            Stmt::Declare {
+                local: l,
+                init: Some(v),
+            },
+        );
+        done = true;
+        let _ = facts;
+        true
+    });
+    done
+}
+
+/// Removes `Objects.requireNonNull(x);` where it stands right before a statement whose
+/// first evaluation is the qualified creation `x.new In(..)`.
+fn absorb_null_check(stmts: &mut Vec<Stmt>, x: LocalId, facts: &UnitFacts<'_>) {
+    walk::rewrite_stmt_lists(stmts, |list| {
+        let mut changed = false;
+        let mut i = 0;
+        while i + 1 < list.len() {
+            let check = list.get(i).is_some_and(|s| is_null_check(s, x, facts));
+            let next = list
+                .get(i + 1)
+                .is_some_and(|s| starts_with_qualified_new(s, x));
+            if check && next {
+                list.remove(i);
+                changed = true;
+            } else {
+                i += 1;
+            }
+        }
+        changed
+    });
+}
+
+/// Whether `s` is `Objects.requireNonNull(x);` (or `x.getClass();`) as a statement.
+fn is_null_check(s: &Stmt, x: LocalId, facts: &UnitFacts<'_>) -> bool {
+    let Stmt::Expr(e) = s else {
+        return false;
+    };
+    let ExprKind::Call {
+        target: InvokeTarget::Method(m),
+        recv,
+        args,
+        ..
+    } = &e.kind
+    else {
+        return false;
+    };
+    let require = util::is_method(
+        facts,
+        *m,
+        "Ljava/util/Objects;",
+        "requireNonNull",
+        "(Ljava/lang/Object;)Ljava/lang/Object;",
+    ) && recv.is_none()
+        && matches!(args.as_slice(), [a] if walk::as_local(walk::strip_casts(a)) == Some(x));
+    let get_class = util::method_name(facts, *m) == Some("getClass")
+        && args.is_empty()
+        && recv
+            .as_deref()
+            .is_some_and(|r| walk::as_local(r) == Some(x));
+    require || get_class
+}
+
+/// Whether the first thing `s` evaluates is `x.new In(..)`.
+fn starts_with_qualified_new(s: &Stmt, x: LocalId) -> bool {
+    let (Stmt::Return(Some(e))
+    | Stmt::Expr(e)
+    | Stmt::Throw(e)
+    | Stmt::Declare { init: Some(e), .. }) = s
+    else {
+        return false;
+    };
+    let e = match &e.kind {
+        ExprKind::Assign {
+            target,
+            value,
+            op: None,
+        } if walk::as_local(target).is_some() => value,
+        _ => e,
+    };
+    matches!(
+        &walk::strip_casts(e).kind,
+        ExprKind::New { outer: Some(o), .. } if walk::as_local(o) == Some(x)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn child_lists_and_their_mutable_twins_agree() {
+        let mut s = Stmt::If {
+            cond: Expr::lit(dexrs_ast::Literal::Bool(true), JType::BOOLEAN),
+            then: vec![Stmt::Return(None)],
+            else_: vec![],
+        };
+        assert_eq!(child_lists(&s).len(), 2);
+        assert_eq!(child_list_mut(&mut s, 0).map(|l| l.len()), Some(1));
+        assert_eq!(child_list_mut(&mut s, 1).map(|l| l.len()), Some(0));
+        assert!(child_list_mut(&mut s, 2).is_none());
+        let mut stmts = vec![s];
+        let l = list_at_mut(&mut stmts, &[(0, 0)]).unwrap();
+        l.insert(0, Stmt::Comment("x".into()));
+        assert_eq!(list_at(&stmts, &[(0, 0)]).map(<[Stmt]>::len), Some(2));
+    }
+}

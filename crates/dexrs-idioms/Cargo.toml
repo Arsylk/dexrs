@@ -18,6 +18,9 @@ dexrs-model = { workspace = true }
 dexrs-container = { workspace = true }
 # `classset`: the platform-matched class set of docs/DECOMPILE.md §3 for the typing tests.
 dexrs-testkit = { workspace = true, features = ["classset"] }
+# The fixture tests of the passes structure real methods (lift, infer, structure).
+dexrs-lift = { workspace = true }
+dexrs-structure = { workspace = true }
 
 [lints]
 workspace = true

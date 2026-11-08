@@ -1,0 +1,1460 @@
+//! Lambdas (`docs/DECOMPILE.md` §8): `invoke-custom` through `LambdaMetafactory`
+//! (`metafactory`, `altMetafactory`) and d8's lambda classes become lambda expressions and
+//! method references.
+//!
+//! **Sites.** A call site whose bootstrap is `LambdaMetafactory.metafactory` or
+//! `altMetafactory` (its serializable and marker flags make an intersection cast such as
+//! `(Comparator<String> & Serializable)`); and `new L(captures)` of a d8 lambda class `L`:
+//! synthetic, final, no `InnerClass`, extending `Object`, with instance synthetic fields
+//! only, one constructor that only stores its parameters into them after `super()`, and one
+//! method that, after boxing, unboxing and casts, calls one method (directly or through a
+//! static synthetic forwarder of its holder) or creates one instance through one
+//! constructor, with the captured fields and its parameters as operands; `L` is created at
+//! exactly that one site and named by nothing outside the unit. When `L` carries d8's
+//! `com.android.tools.r8.annotations.LambdaMethod` annotation (as the skeleton translates it
+//! into the class's annotations), the method its `holder`, `method` and `proto` name must be
+//! that target, else `L` is left alone.
+//!
+//! **What they become.** A synthetic implementation method (javac's `lambda$…`) is inlined
+//! as a lambda whose parameters are its parameters after the captured ones and whose body is
+//! its body with the captured parameters replaced by the captured values (its locals join
+//! the enclosing table; its nodes keep their provenance, which names the implementation
+//! method). A non-synthetic target becomes a method reference: `C::m` (static, or unbound
+//! on its first parameter), `expr::m` (bound on the captured receiver), `C::new`.
+//!
+//! **Conditions.** A synthetic implementation method has no other caller
+//! (`$deserializeLambda$` does not count, and is always hidden); a method reference needs no
+//! condition on its target's callers; captured values are effectively final variables,
+//! literals, or `this` of the implementation's class as its receiver. Where nothing gives
+//! the lambda a target type (a `return`, a variable, a field, an argument or a cast of the
+//! functional interface), it is cast to the interface, which must then not be generic; a
+//! serializable or marker lambda is always cast to the intersection.
+//!
+//! **Hiding.** The implementation method (absorbed by the method that now holds the
+//! lambda), the lambda class, and the forwarders once nothing printed calls them and every
+//! reference lies in the unit; the `LambdaMethod` annotation class once it is in the unit,
+//! every reference to it lies there, no class of the unit left printed carries it, and
+//! nothing printed names it.
+
+#![allow(
+    clippy::many_single_char_names,
+    reason = "short names for the class, method, field and expression of a pattern"
+)]
+
+use std::collections::BTreeMap;
+
+use dexrs_ast::{
+    Body, ClassAst, Expr, ExprKind, HiddenReason, HideKind, JRefQualifier, JType, LambdaBody,
+    LocalDecl, LocalId, LocalRole, MemberAst, MemberKey, MethodAst, Stmt, UnitAst,
+};
+use dexrs_ir::{CallSiteId, Fuel, InvokeKind, InvokeTarget};
+use dexrs_model::{
+    AccessFlags, ClassId, HandleTarget, MethodHandleKind, MethodId, ProgramValue, TypeId,
+};
+
+use super::util::{self, Where};
+use super::{ClassPass, Log};
+use crate::facts::UnitFacts;
+use crate::plan::RefKey;
+use crate::{hide, walk};
+
+/// The lambdas pass.
+pub(crate) struct Lambdas;
+
+/// The registered value.
+pub(crate) static LAMBDAS: Lambdas = Lambdas;
+
+/// A value at the creation: the site's argument at this position.
+type ArgPos = usize;
+
+/// What a site becomes.
+#[derive(Clone, Debug)]
+enum Target {
+    /// The synthetic method `imp`, inlined: its receiver (an instance method) and leading
+    /// parameters take the captured values; the rest are the lambda's parameters.
+    Inline {
+        imp: MethodId,
+        receiver: Option<ArgPos>,
+        captured: Vec<ArgPos>,
+    },
+    /// A method reference.
+    Ref { qualifier: Qual, method: MethodId },
+}
+
+/// What precedes `::`.
+#[derive(Clone, Copy, Debug)]
+enum Qual {
+    /// A class: a static or unbound method.
+    Type(TypeId),
+    /// The captured receiver.
+    Bound(ArgPos),
+    /// `C::new`.
+    New(TypeId),
+}
+
+/// One lambda site's facts, proved.
+#[derive(Clone, Debug)]
+struct Spec {
+    target: Target,
+    /// The functional interface.
+    iface: TypeId,
+    /// The interface as the class declares it (d8's lambda classes), when known.
+    iface_ty: Option<JType>,
+    /// `Serializable` and marker interfaces: the lambda prints with an intersection cast.
+    extra: Vec<TypeId>,
+    /// The d8 lambda class, hidden afterwards.
+    class: Option<ClassId>,
+    /// Static synthetic forwarders the class calls through.
+    forwarders: Vec<MethodId>,
+}
+
+/// The sites of a unit, by key.
+#[derive(Debug, Default)]
+struct Sites {
+    call_sites: BTreeMap<CallSiteId, Spec>,
+    /// d8 lambda classes by type, with the constructor their creation calls (`None`: R8
+    /// removed it, and the creation calls `Object()`).
+    classes: BTreeMap<TypeId, (Option<MethodId>, Spec)>,
+}
+
+/// What the rewrite did, applied after the walk.
+#[derive(Debug, Default)]
+struct Done {
+    /// Implementation methods inlined, with the method now holding them.
+    inlined: Vec<(MethodId, Option<MethodId>)>,
+    /// Lambda classes folded, with the method holding the lambda.
+    classes: Vec<(ClassId, Option<MethodId>)>,
+    forwarders: Vec<MethodId>,
+    /// Classes placed inside an inlined body, whose captured entries name the implementation
+    /// method's table: the class and the renumbering into the new table.
+    remap: Vec<(ClassId, BTreeMap<LocalId, LocalId>)>,
+    sites: usize,
+}
+
+impl ClassPass for Lambdas {
+    const NAME: &'static str = "lambdas";
+
+    fn apply(
+        &self,
+        unit: &mut UnitAst,
+        facts: &UnitFacts<'_>,
+        fuel: &mut Fuel,
+        log: &mut Log,
+    ) -> bool {
+        let mut changed = hide_deserialize(unit, facts, log);
+        let sites = find(unit, facts, log);
+        if sites.call_sites.is_empty() && sites.classes.is_empty() {
+            return changed;
+        }
+        let n = sites.call_sites.len() + sites.classes.len();
+        if fuel.consume(u64::try_from(n).unwrap_or(u64::MAX)).is_err() {
+            return changed;
+        }
+        let impls: BTreeMap<MethodId, MethodAst> = {
+            let w = Where::new(unit);
+            let mut out = BTreeMap::new();
+            for s in sites
+                .call_sites
+                .values()
+                .chain(sites.classes.values().map(|(_, s)| s))
+            {
+                if let Target::Inline { imp, .. } = s.target {
+                    if let Some(m) = w.method(imp).and_then(|p| util::method_at(unit, p)) {
+                        out.insert(imp, m.clone());
+                    }
+                }
+            }
+            out
+        };
+        let mut done = Done::default();
+        let mut scratch = log.scratch();
+        let guard = util::guarded(unit, facts, fuel, |unit, exclude, _| {
+            done = Done::default();
+            scratch = log.scratch();
+            for c in &mut unit.classes {
+                let cty = c.ty;
+                for m in &mut c.members {
+                    let MemberAst::Method(m) = m else {
+                        continue;
+                    };
+                    if !util::has_code(m) || exclude.contains(&MemberKey::Method(m.id)) {
+                        continue;
+                    }
+                    let mut cx = Cx {
+                        facts,
+                        sites: &sites,
+                        impls: &impls,
+                        class: cty,
+                        owner: Some(m.id),
+                        is_static: m.kind.is_static(),
+                        ret: m.ret.clone(),
+                        done: &mut done,
+                        log: &mut scratch,
+                        finals: final_locals(&m.body),
+                        next_label: util::next_label(&m.body.stmts),
+                    };
+                    let mut stmts = std::mem::take(&mut m.body.stmts);
+                    cx.stmts(&mut stmts, &mut m.body.locals, 0);
+                    m.body.stmts = stmts;
+                }
+            }
+            done.sites > 0
+        });
+        // What a run the guard undid recorded describes code that is gone.
+        if guard.gave_up {
+            done = Done::default();
+        } else {
+            log.append(scratch);
+        }
+        for k in &guard.left {
+            log.skipped(Self::NAME, *k, "rewritten code fails the type check");
+        }
+        changed |= guard.changed;
+        changed |= apply_done(unit, facts, &done, log);
+        changed |= hide_lambda_method_class(unit, facts, log);
+        changed
+    }
+}
+
+/// Hides every `$deserializeLambda$` of the unit (private static synthetic, taking a
+/// `SerializedLambda`).
+fn hide_deserialize(unit: &mut UnitAst, facts: &UnitFacts<'_>, log: &mut Log) -> bool {
+    let mut ids = Vec::new();
+    for c in &unit.classes {
+        for m in c.methods() {
+            if m.hidden.is_none()
+                && m.access.is_static()
+                && m.access.is_synthetic()
+                && is_deserialize(facts, m.id)
+            {
+                ids.push(m.id);
+            }
+        }
+    }
+    let mut changed = false;
+    for id in ids {
+        if hide::hide(
+            unit,
+            MemberKey::Method(id),
+            HiddenReason::new(HideKind::DeserializeLambda),
+        ) {
+            changed = true;
+            log.fired(
+                Lambdas::NAME,
+                MemberKey::Method(id),
+                "$deserializeLambda$ hidden",
+            );
+        }
+    }
+    changed
+}
+
+/// Whether `m` is a `$deserializeLambda$(SerializedLambda)` method.
+fn is_deserialize(facts: &UnitFacts<'_>, m: MethodId) -> bool {
+    util::method_name(facts, m) == Some("$deserializeLambda$")
+        && facts.symbols().get_method(m).is_some_and(|s| {
+            facts.symbols().proto_descriptor(s.proto)
+                == "(Ljava/lang/invoke/SerializedLambda;)Ljava/lang/Object;"
+        })
+}
+
+/// The effectively final locals of `body`, by id.
+fn final_locals(body: &Body) -> Vec<bool> {
+    let (uses, w) = walk::local_uses(body);
+    if w.truncated {
+        return vec![false; body.locals.len()];
+    }
+    body.locals
+        .iter()
+        .zip(uses)
+        .map(|(d, u)| match d.role {
+            LocalRole::Param | LocalRole::Captured(_) => u.writes == 0,
+            LocalRole::Var => u.writes <= 1,
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------------------
+// Finding the sites
+
+fn find(unit: &UnitAst, facts: &UnitFacts<'_>, log: &mut Log) -> Sites {
+    let mut sites = Sites::default();
+    let w = Where::new(unit);
+    // Call sites.
+    let mut seen: Vec<(CallSiteId, Option<MethodId>)> = Vec::new();
+    util::for_each_unit_expr(unit, &mut |_, _, e| {
+        let (ExprKind::CallSite { site, .. }
+        | ExprKind::Call {
+            target: InvokeTarget::CallSite(site),
+            ..
+        }) = &e.kind
+        else {
+            return;
+        };
+        let site = *site;
+        if !seen.iter().any(|(s, _)| *s == site) {
+            seen.push((site, e.prov.map(|p| p.method)));
+        }
+    });
+    for (site, origin) in seen {
+        match call_site_spec(unit, facts, &w, site, origin) {
+            Ok(Some(s)) => {
+                sites.call_sites.insert(site, s);
+            }
+            Ok(None) => {}
+            Err(why) => {
+                if let Some(m) = origin {
+                    log.skipped(Lambdas::NAME, MemberKey::Method(m), why);
+                }
+            }
+        }
+    }
+    // d8 lambda classes.
+    let uses = util::TypeUses::new(unit, facts);
+    let (news, complete) = util::news_by_type(unit);
+    for c in &unit.classes {
+        if c.hidden.is_some() {
+            continue;
+        }
+        let r = if complete && uses.complete {
+            class_spec(unit, facts, &w, c, &uses, &news)
+        } else {
+            Err("code too deep to search")
+        };
+        match r {
+            Ok(Some((ctor, s))) => {
+                sites.classes.insert(c.ty, (ctor, s));
+            }
+            Ok(None) => {}
+            Err(why) => log.skipped(Lambdas::NAME, MemberKey::Class(c.id), why),
+        }
+    }
+    sites
+}
+
+/// The spec of call site `site` (from code of method `origin`), `Ok(None)` when it is no
+/// `LambdaMetafactory` site.
+fn call_site_spec(
+    unit: &UnitAst,
+    facts: &UnitFacts<'_>,
+    w: &Where,
+    site: CallSiteId,
+    origin: Option<MethodId>,
+) -> Result<Option<Spec>, &'static str> {
+    let Ok(sym) = facts.program.call_site(site) else {
+        return Ok(None);
+    };
+    let Ok(boot) = facts.program.method_handle(sym.bootstrap) else {
+        return Ok(None);
+    };
+    let HandleTarget::Method(b) = boot.target else {
+        return Ok(None);
+    };
+    let alt = if util::is_method(
+        facts,
+        b,
+        "Ljava/lang/invoke/LambdaMetafactory;",
+        "metafactory",
+        "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;",
+    ) {
+        false
+    } else if util::method_class(facts, b).map(|t| util::desc(facts, t))
+        == Some("Ljava/lang/invoke/LambdaMetafactory;")
+        && util::method_name(facts, b) == Some("altMetafactory")
+    {
+        true
+    } else {
+        return Ok(None);
+    };
+    let iface = facts
+        .symbols()
+        .get_proto(sym.proto)
+        .map(|p| p.ret)
+        .ok_or("call site without a type")?;
+    let captures = facts
+        .symbols()
+        .get_proto(sym.proto)
+        .map_or(0, |p| p.params.len());
+    let Some(ProgramValue::MethodHandle(h)) = sym.args.get(1) else {
+        return Err("lambda call site without an implementation handle");
+    };
+    let handle = facts
+        .program
+        .method_handle(*h)
+        .map_err(|_| "implementation handle unreadable")?;
+    let HandleTarget::Method(t) = handle.target else {
+        return Err("implementation handle on a field");
+    };
+    // altMetafactory flags: serializable, markers.
+    let mut extra = Vec::new();
+    if alt {
+        let flags = match sym.args.get(3) {
+            Some(ProgramValue::Int(f)) => *f,
+            _ => return Err("altMetafactory without flags"),
+        };
+        if flags & 1 != 0 {
+            extra.push(
+                util::lookup_type(facts, "Ljava/io/Serializable;").ok_or("no Serializable type")?,
+            );
+        }
+        if flags & 2 != 0 {
+            let Some(ProgramValue::Int(n)) = sym.args.get(4) else {
+                return Err("altMetafactory markers");
+            };
+            let n = usize::try_from(*n).map_err(|_| "altMetafactory markers")?;
+            for i in 0..n {
+                match sym.args.get(5 + i) {
+                    Some(ProgramValue::Type(m)) => extra.push(*m),
+                    _ => return Err("altMetafactory markers"),
+                }
+            }
+        }
+    }
+    let synthetic = util::method_access(facts, t).is_some_and(AccessFlags::is_synthetic);
+    let target = if synthetic {
+        let imp = w
+            .method(t)
+            .and_then(|p| util::method_at(unit, p))
+            .ok_or("implementation method outside the unit")?;
+        if !util::has_code(imp) || imp.hidden.is_some() {
+            return Err("implementation method not structured");
+        }
+        let (receiver, captured) = match handle.kind {
+            MethodHandleKind::InvokeStatic => (None, (0..captures).collect::<Vec<_>>()),
+            MethodHandleKind::InvokeInstance | MethodHandleKind::InvokeDirect
+                if captures >= 1 && !imp.access.is_static() =>
+            {
+                (Some(0), (1..captures).collect())
+            }
+            _ => return Err("implementation handle kind"),
+        };
+        if captured.len() > imp.params.len() {
+            return Err("more captures than parameters");
+        }
+        sole_caller(facts, t, origin, &[])?;
+        Target::Inline {
+            imp: t,
+            receiver,
+            captured,
+        }
+    } else {
+        let class = util::method_class(facts, t).ok_or("no target class")?;
+        let qualifier = match (handle.kind, captures) {
+            (
+                MethodHandleKind::InvokeStatic
+                | MethodHandleKind::InvokeInstance
+                | MethodHandleKind::InvokeInterface
+                | MethodHandleKind::InvokeDirect,
+                0,
+            ) => Qual::Type(class),
+            (
+                MethodHandleKind::InvokeInstance
+                | MethodHandleKind::InvokeInterface
+                | MethodHandleKind::InvokeDirect,
+                1,
+            ) => Qual::Bound(0),
+            (MethodHandleKind::InvokeConstructor, 0) => Qual::New(class),
+            _ => return Err("method reference shape"),
+        };
+        Target::Ref {
+            qualifier,
+            method: t,
+        }
+    };
+    Ok(Some(Spec {
+        target,
+        iface,
+        iface_ty: None,
+        extra,
+        class: None,
+        forwarders: Vec::new(),
+    }))
+}
+
+/// Checks that every reference to implementation method `imp` lies in `origin` (the code
+/// that holds the site), in `allowed`, or in a `$deserializeLambda$`, and that exactly one
+/// lies outside the latter.
+fn sole_caller(
+    facts: &UnitFacts<'_>,
+    imp: MethodId,
+    origin: Option<MethodId>,
+    allowed: &[MethodId],
+) -> Result<(), &'static str> {
+    let mut outside = 0usize;
+    for s in facts
+        .program
+        .xrefs_to_method(imp)
+        .iter()
+        .chain(facts.program.handle_refs_to_method(imp))
+    {
+        if is_deserialize(facts, s.method) {
+            continue;
+        }
+        if Some(s.method) != origin && !allowed.contains(&s.method) {
+            return Err("implementation method has other callers");
+        }
+        outside += 1;
+    }
+    if outside == 1 {
+        Ok(())
+    } else {
+        Err("implementation method has other callers")
+    }
+}
+
+/// An operand of the call a lambda class's method makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Operand {
+    /// A captured field, given by the constructor parameter at this position.
+    Cap(usize),
+    /// The method's parameter at this position.
+    Param(usize),
+}
+
+/// The spec of class `c` when it is a d8 lambda class: its constructor and the spec.
+fn class_spec(
+    unit: &UnitAst,
+    facts: &UnitFacts<'_>,
+    w: &Where,
+    c: &ClassAst,
+    uses: &util::TypeUses,
+    news: &util::News,
+) -> Result<Option<(Option<MethodId>, Spec)>, &'static str> {
+    let Some(def) = facts.program.class(c.ty) else {
+        return Ok(None);
+    };
+    if !def.access.is_synthetic()
+        || !def.access.is_final()
+        || def.access.is_interface()
+        || def.superclass != Some(facts.program.object_type())
+        || facts.program.class_decl(c.ty).is_some_and(|d| d.nested)
+    {
+        return Ok(None);
+    }
+    let Some((iface_ty, extra_ty)) = c.interfaces.split_first() else {
+        return Ok(None);
+    };
+    let iface = iface_ty.class_id().ok_or("interface is no class")?;
+    let extra: Vec<TypeId> = extra_ty.iter().filter_map(JType::class_id).collect();
+    if c.fields()
+        .any(|f| f.access.is_static() || !f.access.is_synthetic())
+    {
+        return Err("fields other than captures");
+    }
+    let ctors: Vec<&MethodAst> = util::ctors(c).collect();
+    let ctor: Option<&MethodAst> = match ctors.as_slice() {
+        [] => None,
+        [x] => Some(*x),
+        _ => return Err("not one constructor"),
+    };
+    let others: Vec<&MethodAst> = c
+        .methods()
+        .filter(|m| m.kind != dexrs_ast::MethodKind::Constructor)
+        .collect();
+    let [sam] = others.as_slice() else {
+        return Err("not one method besides the constructor");
+    };
+    if sam.access.is_static() || !util::has_code(sam) || ctor.is_some_and(|x| !util::has_code(x)) {
+        return Err("method not structured");
+    }
+    // The constructor: super() and each field stored from a distinct parameter, in any order
+    // (R8 stores before the call).
+    let mut field_param: BTreeMap<dexrs_model::FieldId, usize> = BTreeMap::new();
+    let mut supers = 0usize;
+    for s in ctor
+        .map_or(&[][..], |x| x.body.stmts.as_slice())
+        .iter()
+        .filter(|s| !matches!(s, Stmt::Comment(_) | Stmt::Return(None)))
+    {
+        if let Stmt::CtorCall {
+            kind: dexrs_ast::CtorKind::Super,
+            args,
+            outer: None,
+            ..
+        } = s
+        {
+            if !args.is_empty() {
+                return Err("constructor passes arguments to Object()");
+            }
+            supers += 1;
+            continue;
+        }
+        let x = ctor.ok_or("no constructor")?;
+        let (t, v) = walk::as_assignment(s).ok_or("constructor does more than store")?;
+        let f = util::this_field(t).ok_or("constructor does more than store")?;
+        let p = walk::as_local(v)
+            .and_then(|l| util::param_index(x, l))
+            .ok_or("constructor stores no parameter")?;
+        if field_param.values().any(|y| *y == p) || field_param.insert(f, p).is_some() {
+            return Err("constructor stores twice");
+        }
+    }
+    if ctor.is_some() && supers != 1 {
+        return Err("constructor does not call super() once");
+    }
+    let nctor = ctor.map_or(0, |x| x.params.len());
+    if field_param.len() != c.fields().count() || field_param.len() != nctor {
+        return Err("constructor does not store every parameter");
+    }
+    // The method: one call or creation over captures and parameters.
+    let stmts: Vec<&Stmt> = sam
+        .body
+        .stmts
+        .iter()
+        .filter(|s| !matches!(s, Stmt::Comment(_)))
+        .collect();
+    let ([Stmt::Return(Some(e)) | Stmt::Expr(e)] | [Stmt::Expr(e), Stmt::Return(None)]) =
+        stmts.as_slice()
+    else {
+        return Err("method body is not one expression");
+    };
+    let operand = |x: &Expr| -> Option<Operand> {
+        let x = unwrap(x, facts);
+        if let Some(f) = util::this_field(x) {
+            return field_param.get(&f).map(|p| Operand::Cap(*p));
+        }
+        walk::as_local(x)
+            .and_then(|l| util::param_index(sam, l))
+            .map(Operand::Param)
+    };
+    let mut forwarders = Vec::new();
+    let (target, is_new, ops) = call_operands(unwrap(e, facts), &operand)?;
+    // A static synthetic forwarder of the unit: compose with its one call.
+    let (target, is_new, ops) = if !is_new
+        && util::method_access(facts, target).is_some_and(|a| a.is_static() && a.is_synthetic())
+        && !is_impl_like(w, unit, target)
+    {
+        let fw = w
+            .method(target)
+            .and_then(|p| util::method_at(unit, p))
+            .ok_or("forwarder outside the unit")?;
+        let [Stmt::Return(Some(inner)) | Stmt::Expr(inner)] = fw.body.stmts.as_slice() else {
+            return Err("forwarder body");
+        };
+        let fw_param = |x: &Expr| -> Option<Operand> {
+            let l = walk::as_local(unwrap(x, facts))?;
+            let i = util::param_index(fw, l)?;
+            ops.get(i).copied()
+        };
+        let (t2, n2, ops2) = call_operands(unwrap(inner, facts), &fw_param)?;
+        forwarders.push(target);
+        (t2, n2, ops2)
+    } else {
+        (target, is_new, ops)
+    };
+    // d8's `LambdaMethod` annotation, when present, names the target.
+    match lambda_method(c, facts) {
+        None => {}
+        Some(Named::Target(named)) if named.is(facts, target) => {}
+        Some(_) => return Err("LambdaMethod names another target"),
+    }
+    let nparams = sam.params.len();
+    let params_in_order = |ops: &[Operand]| {
+        ops.iter().enumerate().all(|(i, o)| *o == Operand::Param(i)) && ops.len() == nparams
+    };
+    let synthetic = util::method_access(facts, target).is_some_and(AccessFlags::is_synthetic);
+    let class = util::method_class(facts, target).ok_or("no target class")?;
+    let target = if synthetic && !is_new {
+        let imp = w
+            .method(target)
+            .and_then(|p| util::method_at(unit, p))
+            .ok_or("implementation method outside the unit")?;
+        if !util::has_code(imp) || imp.hidden.is_some() {
+            return Err("implementation method not structured");
+        }
+        let (receiver, rest) = if imp.access.is_static() {
+            (None, ops.as_slice())
+        } else {
+            match ops.split_first() {
+                Some((Operand::Cap(p), rest)) => (Some(*p), rest),
+                _ => return Err("receiver is not captured"),
+            }
+        };
+        let caps: Vec<usize> = rest
+            .iter()
+            .take_while(|o| matches!(o, Operand::Cap(_)))
+            .filter_map(|o| match o {
+                Operand::Cap(p) => Some(*p),
+                Operand::Param(_) => None,
+            })
+            .collect();
+        let tail = rest.get(caps.len()..).unwrap_or(&[]);
+        if !params_in_order(tail) {
+            return Err("parameters not passed in order");
+        }
+        let mut allowed = forwarders.clone();
+        allowed.push(sam.id);
+        // Forwarders the accessors pass already folded into the method.
+        allowed.extend(hidden_accessors(unit));
+        sole_caller(facts, target, None, &allowed)?;
+        Target::Inline {
+            imp: target,
+            receiver,
+            captured: caps,
+        }
+    } else if is_new {
+        if !params_in_order(&ops) {
+            return Err("constructor reference arguments");
+        }
+        Target::Ref {
+            qualifier: Qual::New(class),
+            method: target,
+        }
+    } else if util::method_access(facts, target).is_some_and(AccessFlags::is_static) {
+        if !params_in_order(&ops) {
+            return Err("static reference arguments");
+        }
+        Target::Ref {
+            qualifier: Qual::Type(class),
+            method: target,
+        }
+    } else {
+        match ops.split_first() {
+            Some((Operand::Cap(p), rest)) if params_in_order(rest) => Target::Ref {
+                qualifier: Qual::Bound(*p),
+                method: target,
+            },
+            Some((Operand::Param(0), rest))
+                if rest
+                    .iter()
+                    .enumerate()
+                    .all(|(i, o)| *o == Operand::Param(i + 1))
+                    && rest.len() + 1 == nparams =>
+            {
+                Target::Ref {
+                    qualifier: Qual::Type(class),
+                    method: target,
+                }
+            }
+            _ => return Err("method reference shape"),
+        }
+    };
+    if !facts.all_refs_in_unit(RefKey::Class(c.ty)) {
+        return Err("named by another unit");
+    }
+    let ci = unit
+        .classes
+        .iter()
+        .position(|k| k.id == c.id)
+        .ok_or("class not in the unit")?;
+    if uses.named_by_declarations(unit, facts, ci, c.ty) {
+        return Err("a declaration has its type");
+    }
+    // One creation site in the unit, and no other expression naming the class.
+    let sites = news
+        .get(&c.ty)
+        .map_or(0, |v| v.iter().filter(|(oc, _, _)| *oc != ci).count());
+    let named = uses.exprs(c.ty).iter().filter(|(oc, _)| *oc != ci).count();
+    if named > sites {
+        return Err("named by an expression other than its creation");
+    }
+    let new_instances = facts
+        .program
+        .xrefs_to_type(c.ty)
+        .iter()
+        .filter(|s| s.op.name() == "new-instance")
+        .count();
+    if sites != 1 || new_instances != 1 {
+        return Err("not created at one site");
+    }
+    Ok(Some((
+        ctor.map(|x| x.id),
+        Spec {
+            target,
+            iface,
+            iface_ty: Some(iface_ty.clone()),
+            extra,
+            class: Some(c.id),
+            forwarders,
+        },
+    )))
+}
+
+/// The descriptor of d8's annotation naming a lambda class's target.
+const LAMBDA_METHOD: &str = "Lcom/android/tools/r8/annotations/LambdaMethod;";
+
+/// The method a `LambdaMethod` annotation names: holder descriptor, name and prototype.
+#[derive(Debug)]
+struct NamedTarget {
+    holder: String,
+    method: String,
+    proto: String,
+}
+
+impl NamedTarget {
+    /// Whether method reference `m` is the one named.
+    fn is(&self, facts: &UnitFacts<'_>, m: MethodId) -> bool {
+        util::is_method(facts, m, &self.holder, &self.method, &self.proto)
+    }
+}
+
+/// What a `LambdaMethod` annotation says.
+#[derive(Debug)]
+enum Named {
+    /// The target it names.
+    Target(NamedTarget),
+    /// Its `holder`, `method` and `proto` strings cannot be read.
+    Unreadable,
+}
+
+/// What class `c`'s `LambdaMethod` annotation says, `None` without one.
+fn lambda_method(c: &ClassAst, facts: &UnitFacts<'_>) -> Option<Named> {
+    let a = c
+        .annotations
+        .iter()
+        .find(|a| util::desc(facts, a.ty) == LAMBDA_METHOD)?;
+    let text = |name: &str| -> Option<String> {
+        let e = a.elements.iter().find(|e| &*e.name == name)?;
+        match &e.value {
+            dexrs_ast::JElementValue::Lit(dexrs_ast::Literal::Str(s)) => Some(s.to_string_lossy()),
+            _ => None,
+        }
+    };
+    Some(match (text("holder"), text("method"), text("proto")) {
+        (Some(holder), Some(method), Some(proto)) => Named::Target(NamedTarget {
+            holder,
+            method,
+            proto,
+        }),
+        _ => Named::Unreadable,
+    })
+}
+
+/// Hides d8's `LambdaMethod` annotation class when the unit holds it, it is a synthetic
+/// annotation type, every reference to it lies in the unit and nothing printed names it any
+/// more (the lambda classes it annotates were folded). Returns whether it hid it.
+fn hide_lambda_method_class(unit: &mut UnitAst, facts: &UnitFacts<'_>, log: &mut Log) -> bool {
+    let Some(ty) = util::lookup_type(facts, LAMBDA_METHOD) else {
+        return false;
+    };
+    let Some(id) = facts.program.class_id(ty) else {
+        return false;
+    };
+    let Some(c) = unit.class(id) else {
+        return false;
+    };
+    let annotation = facts
+        .program
+        .class(ty)
+        .is_some_and(|d| d.access.is_synthetic() && d.access.is_annotation());
+    if c.hidden.is_some() || !annotation || !facts.all_refs_in_unit(RefKey::Class(ty)) {
+        return false;
+    }
+    // A class of the unit not hidden prints somewhere (finish prints the classes no pass
+    // placed), annotation included.
+    let annotates = unit
+        .classes
+        .iter()
+        .any(|k| k.hidden.is_none() && k.annotations.iter().any(|a| a.ty == ty));
+    if annotates {
+        return false;
+    }
+    let key = MemberKey::Class(id);
+    let hidden = hide::hide_if_unreferenced(
+        unit,
+        facts.symbols(),
+        key,
+        HiddenReason::new(HideKind::Lambda),
+    );
+    if hidden {
+        log.fired(Lambdas::NAME, key, "LambdaMethod annotation class hidden");
+    }
+    hidden
+}
+
+/// The methods of the unit hidden as accessors (folded forwarders).
+fn hidden_accessors(unit: &UnitAst) -> Vec<MethodId> {
+    let mut out = Vec::new();
+    for c in &unit.classes {
+        for m in c.methods() {
+            if m.hidden
+                .as_ref()
+                .is_some_and(|h| h.why == HideKind::Accessor)
+            {
+                out.push(m.id);
+            }
+        }
+    }
+    out
+}
+
+/// Whether `m` is a synthetic method javac would inline as a lambda body rather than a
+/// forwarder: a method of the unit whose body is more than one call.
+fn is_impl_like(w: &Where, unit: &UnitAst, m: MethodId) -> bool {
+    let Some(x) = w.method(m).and_then(|p| util::method_at(unit, p)) else {
+        return false;
+    };
+    let one_call = match x.body.stmts.as_slice() {
+        [Stmt::Return(Some(e)) | Stmt::Expr(e)] => matches!(
+            walk::strip_casts(e).kind,
+            ExprKind::Call { .. } | ExprKind::New { .. }
+        ),
+        _ => false,
+    };
+    !one_call
+}
+
+/// The target and operands of the call or creation `e`, each through `operand`.
+fn call_operands(
+    e: &Expr,
+    operand: &dyn Fn(&Expr) -> Option<Operand>,
+) -> Result<(MethodId, bool, Vec<Operand>), &'static str> {
+    match &e.kind {
+        ExprKind::Call {
+            recv,
+            target: InvokeTarget::Method(t),
+            args,
+            kind,
+            ..
+        } if *kind != InvokeKind::Super && *kind != InvokeKind::Custom => {
+            let mut ops = Vec::new();
+            if let Some(r) = recv {
+                ops.push(operand(r).ok_or("receiver is no capture or parameter")?);
+            }
+            for a in args {
+                ops.push(operand(a).ok_or("argument is no capture or parameter")?);
+            }
+            Ok((*t, false, ops))
+        }
+        ExprKind::New {
+            ctor: Some(t),
+            args,
+            outer: None,
+            body: None,
+            ..
+        } => {
+            let mut ops = Vec::new();
+            for a in args {
+                ops.push(operand(a).ok_or("argument is no capture or parameter")?);
+            }
+            Ok((*t, true, ops))
+        }
+        _ => Err("method does not call one method"),
+    }
+}
+
+/// `e` without casts, boxing (`Integer.valueOf(x)`) and unboxing (`x.intValue()`).
+fn unwrap<'a>(e: &'a Expr, facts: &UnitFacts<'_>) -> &'a Expr {
+    let known = facts.plan.known();
+    let mut cur = e;
+    for _ in 0..8 {
+        cur = walk::strip_casts(cur);
+        match &cur.kind {
+            ExprKind::Call {
+                recv: None,
+                target: InvokeTarget::Method(m),
+                args,
+                ..
+            } if args.len() == 1
+                && util::method_name(facts, *m) == Some("valueOf")
+                && util::method_class(facts, *m).is_some_and(|c| known.unbox(c).is_some()) =>
+            {
+                if let Some(a) = args.first() {
+                    cur = a;
+                }
+            }
+            ExprKind::Call {
+                recv: Some(r),
+                target: InvokeTarget::Method(m),
+                args,
+                ..
+            } if args.is_empty()
+                && util::method_class(facts, *m).is_some_and(|c| known.unbox(c).is_some())
+                && util::method_name(facts, *m).is_some_and(|n| n.ends_with("Value")) =>
+            {
+                cur = r;
+            }
+            _ => return cur,
+        }
+    }
+    cur
+}
+
+// ---------------------------------------------------------------------------------------
+// Rewriting
+
+/// The rewrite of one method body.
+struct Cx<'a, 'p> {
+    facts: &'a UnitFacts<'p>,
+    sites: &'a Sites,
+    impls: &'a BTreeMap<MethodId, MethodAst>,
+    class: TypeId,
+    owner: Option<MethodId>,
+    is_static: bool,
+    ret: JType,
+    done: &'a mut Done,
+    log: &'a mut Log,
+    finals: Vec<bool>,
+    /// The next label number free in the method: an inlined body's labels start there.
+    next_label: u32,
+}
+
+impl Cx<'_, '_> {
+    fn stmts(&mut self, stmts: &mut [Stmt], locals: &mut Vec<LocalDecl>, depth: usize) {
+        if depth > walk::WALK_DEPTH {
+            return;
+        }
+        for s in stmts.iter_mut() {
+            self.stmt(s, locals, depth + 1);
+        }
+    }
+
+    fn stmt(&mut self, s: &mut Stmt, locals: &mut Vec<LocalDecl>, depth: usize) {
+        if depth > walk::WALK_DEPTH {
+            return;
+        }
+        match s {
+            Stmt::Return(Some(e)) => {
+                let ret = self.ret.clone();
+                self.expr(e, Some(&ret), locals, depth + 1);
+            }
+            Stmt::Declare {
+                local,
+                init: Some(e),
+            } => {
+                let t = locals.get(local.index()).map(|d| d.ty.clone());
+                self.expr(e, t.as_ref(), locals, depth + 1);
+            }
+            Stmt::CtorCall {
+                ctor, args, outer, ..
+            } => {
+                if let Some(o) = outer {
+                    self.expr(o, None, locals, depth + 1);
+                }
+                let slots = ctor.map(|c| self.param_slots(c)).unwrap_or_default();
+                for (i, a) in args.iter_mut().enumerate() {
+                    self.expr(a, slots.get(i), locals, depth + 1);
+                }
+            }
+            _ => {
+                walk::stmt_parts_mut(s, &mut |p| match p {
+                    walk::PartMut::Expr(e) => self.expr(e, None, locals, depth + 1),
+                    walk::PartMut::Stmts(list) => self.stmts(list, locals, depth + 1),
+                    walk::PartMut::Stmt(inner) => self.stmt(inner, locals, depth + 1),
+                });
+            }
+        }
+    }
+
+    /// The parameter types of `m`'s descriptor, as slots for its arguments.
+    fn param_slots(&self, m: MethodId) -> Vec<JType> {
+        let symbols = self.facts.symbols();
+        util::param_types(self.facts, m)
+            .iter()
+            .map(|t| {
+                dexrs_types::Type::of_descriptor(symbols, *t)
+                    .and_then(|x| crate::type_to_jtype(&x, self.facts.sigs))
+                    .unwrap_or(JType::Null)
+            })
+            .collect()
+    }
+
+    fn expr(
+        &mut self,
+        e: &mut Expr,
+        slot: Option<&JType>,
+        locals: &mut Vec<LocalDecl>,
+        depth: usize,
+    ) {
+        if depth > walk::WALK_DEPTH {
+            return;
+        }
+        if let Some(spec) = self.site_spec(e) {
+            if let Some(new) = self.build(e, &spec, slot, locals) {
+                walk::replace_expr(e, new);
+                self.done.sites += 1;
+                // The new lambda's body may hold further sites.
+                self.expr_children(e, locals, depth + 1);
+                return;
+            }
+        }
+        self.expr_children(e, locals, depth);
+    }
+
+    fn expr_children(&mut self, e: &mut Expr, locals: &mut Vec<LocalDecl>, depth: usize) {
+        let call_slots = match &e.kind {
+            ExprKind::Call {
+                target: InvokeTarget::Method(m),
+                ..
+            }
+            | ExprKind::New { ctor: Some(m), .. } => self.param_slots(*m),
+            _ => Vec::new(),
+        };
+        match &mut e.kind {
+            ExprKind::Call { recv, args, .. } => {
+                if let Some(r) = recv {
+                    self.expr(r, None, locals, depth + 1);
+                }
+                for (i, a) in args.iter_mut().enumerate() {
+                    self.expr(a, call_slots.get(i), locals, depth + 1);
+                }
+            }
+            ExprKind::New { outer, args, .. } => {
+                if let Some(o) = outer {
+                    self.expr(o, None, locals, depth + 1);
+                }
+                for (i, a) in args.iter_mut().enumerate() {
+                    self.expr(a, call_slots.get(i), locals, depth + 1);
+                }
+            }
+            ExprKind::Assign { target, value, .. } => {
+                let t = target.ty.clone();
+                self.expr(target, None, locals, depth + 1);
+                self.expr(value, Some(&t), locals, depth + 1);
+            }
+            ExprKind::Cast { ty, e: x } => {
+                let t = ty.clone();
+                self.expr(x, Some(&t), locals, depth + 1);
+            }
+            ExprKind::Lambda { body, .. } => match body {
+                LambdaBody::Expr(x) => self.expr(x, None, locals, depth + 1),
+                LambdaBody::Block(stmts) => {
+                    // A return inside a lambda has no known slot.
+                    let saved = std::mem::replace(&mut self.ret, JType::Null);
+                    self.stmts(stmts, locals, depth + 1);
+                    self.ret = saved;
+                }
+            },
+            _ => {
+                walk::expr_parts_mut(e, &mut |p| match p {
+                    walk::PartMut::Expr(x) => self.expr(x, None, locals, depth + 1),
+                    walk::PartMut::Stmts(list) => self.stmts(list, locals, depth + 1),
+                    walk::PartMut::Stmt(s) => self.stmt(s, locals, depth + 1),
+                });
+            }
+        }
+    }
+
+    /// The spec of the site `e` is (through casts to the interface or its markers), with
+    /// the site itself.
+    fn site_spec(&self, e: &Expr) -> Option<Spec> {
+        let inner = walk::strip_casts(e);
+        let spec = match &inner.kind {
+            ExprKind::CallSite { site, .. }
+            | ExprKind::Call {
+                target: InvokeTarget::CallSite(site),
+                ..
+            } => self.sites.call_sites.get(site)?,
+            ExprKind::New {
+                ctor: Some(c),
+                body: None,
+                outer: None,
+                ty,
+                ..
+            } => {
+                let (ctor, spec) = self.sites.classes.get(&ty.class_id()?)?;
+                let object_ctor = ctor.is_none()
+                    && util::method_class(self.facts, *c) == Some(self.facts.program.object_type());
+                if *ctor != Some(*c) && !object_ctor {
+                    return None;
+                }
+                spec
+            }
+            _ => return None,
+        };
+        // Casts around the site must be to the interface or a marker.
+        let mut cur = e;
+        while let ExprKind::Cast { ty, e: x } = &cur.kind {
+            let ok = ty
+                .class_id()
+                .is_some_and(|t| t == spec.iface || spec.extra.contains(&t))
+                || matches!(ty, JType::Intersection(_));
+            if !ok {
+                return None;
+            }
+            cur = x;
+        }
+        Some(spec.clone())
+    }
+
+    /// The lambda or method reference for site `e`, or `None` (logged) when a condition
+    /// fails at the site.
+    fn build(
+        &mut self,
+        e: &Expr,
+        spec: &Spec,
+        slot: Option<&JType>,
+        locals: &mut Vec<LocalDecl>,
+    ) -> Option<Expr> {
+        let inner = walk::strip_casts(e);
+        let args: &[Expr] = match &inner.kind {
+            ExprKind::CallSite { args, .. }
+            | ExprKind::Call { args, .. }
+            | ExprKind::New { args, .. } => args,
+            _ => return None,
+        };
+        let subject = self
+            .owner
+            .map_or(MemberKey::Class(ClassId(0)), MemberKey::Method);
+        // The type the lambda gets, and whether it needs a cast.
+        let slot_ok = slot.is_some_and(|s| s.class_id() == Some(spec.iface));
+        let iface_ty = match (slot, &spec.iface_ty) {
+            (Some(s), _) if slot_ok => s.clone(),
+            _ if inner.ty.class_id() == Some(spec.iface) => inner.ty.clone(),
+            (_, Some(t)) => t.clone(),
+            _ => JType::class(spec.iface),
+        };
+        let generic = self
+            .facts
+            .sigs
+            .class(spec.iface)
+            .is_some_and(|g| !g.type_params.is_empty())
+            || self
+                .facts
+                .program
+                .class_decl(spec.iface)
+                .is_some_and(|d| d.signature.is_some());
+        let raw = matches!(&iface_ty, JType::Class { args, .. } if args.is_empty());
+        if !slot_ok && spec.extra.is_empty() && generic && raw {
+            self.log.skipped(
+                Lambdas::NAME,
+                subject,
+                "no target type for a generic interface",
+            );
+            return None;
+        }
+        let value = |p: usize| -> Option<&Expr> { args.get(p) };
+        let captured_ok = |e: &Expr, finals: &[bool]| -> bool {
+            match &e.kind {
+                ExprKind::Local(l) => finals.get(l.index()).copied().unwrap_or(true),
+                ExprKind::Lit(_) => true,
+                _ => false,
+            }
+        };
+        let new = match &spec.target {
+            Target::Ref { qualifier, method } => {
+                let q = match qualifier {
+                    Qual::Type(t) | Qual::New(t) => JRefQualifier::Type(JType::class(*t)),
+                    Qual::Bound(p) => JRefQualifier::Expr(Box::new(value(*p)?.clone())),
+                };
+                Expr::synth(
+                    ExprKind::MethodRef {
+                        qualifier: q,
+                        method: Some(*method),
+                        type_args: Vec::new(),
+                    },
+                    iface_ty.clone(),
+                )
+            }
+            Target::Inline {
+                imp,
+                receiver,
+                captured,
+            } => {
+                let m = self.impls.get(imp)?;
+                if let Some(r) = receiver {
+                    let ok = matches!(value(*r).map(|x| &x.kind), Some(ExprKind::This))
+                        && !self.is_static
+                        && util::method_class(self.facts, *imp) == Some(self.class);
+                    if !ok {
+                        self.log
+                            .skipped(Lambdas::NAME, subject, "receiver is not this");
+                        return None;
+                    }
+                }
+                let mut vals = Vec::new();
+                for p in captured {
+                    let v = value(*p)?;
+                    if !captured_ok(v, &self.finals) {
+                        self.log.skipped(
+                            Lambdas::NAME,
+                            subject,
+                            "captured value is not a final variable",
+                        );
+                        return None;
+                    }
+                    vals.push(v.clone());
+                }
+                let (params, body, remap, labels) = import(m, &vals, locals, self.next_label)?;
+                self.next_label = self.next_label.saturating_add(labels);
+                for (cid, map) in remap {
+                    self.done.remap.push((cid, map));
+                }
+                self.done.inlined.push((*imp, self.owner));
+                Expr::synth(
+                    ExprKind::Lambda {
+                        params,
+                        typed_params: false,
+                        body,
+                    },
+                    iface_ty.clone(),
+                )
+            }
+        };
+        if let Some(c) = spec.class {
+            self.done.classes.push((c, self.owner));
+            self.done.forwarders.extend(spec.forwarders.iter().copied());
+        }
+        self.log.fired(
+            Lambdas::NAME,
+            subject,
+            match spec.target {
+                Target::Inline { .. } => "lambda",
+                Target::Ref { .. } => "method reference",
+            },
+        );
+        // The cast the context needs.
+        let cast_ty = if spec.extra.is_empty() {
+            (!slot_ok).then(|| iface_ty.clone())
+        } else {
+            let mut parts = vec![iface_ty.clone()];
+            parts.extend(spec.extra.iter().map(|t| JType::class(*t)));
+            Some(JType::Intersection(parts))
+        };
+        Some(match cast_ty {
+            Some(t) => Expr::synth(
+                ExprKind::Cast {
+                    ty: t.clone(),
+                    e: Box::new(new),
+                },
+                t,
+            ),
+            None => new,
+        })
+    }
+}
+
+/// Imports implementation method `m` into a table: its locals other than the leading
+/// captured parameters are appended (parameters become variables), its body is renumbered,
+/// and the captured parameters read `vals`. Returns the lambda's parameters, its body, and
+/// for each class placed inside the body the renumbering of its captured entries.
+#[allow(clippy::type_complexity, reason = "the results of one import")]
+fn import(
+    m: &MethodAst,
+    vals: &[Expr],
+    locals: &mut Vec<LocalDecl>,
+    label_base: u32,
+) -> Option<(
+    Vec<LocalId>,
+    LambdaBody,
+    Vec<(ClassId, BTreeMap<LocalId, LocalId>)>,
+    u32,
+)> {
+    let params: Vec<LocalId> = util::param_locals(m);
+    let (cap_params, lambda_params) = params.split_at(vals.len().min(params.len()));
+    if cap_params.len() != vals.len() {
+        return None;
+    }
+    // Placeholders for the captured parameters, beyond any real id.
+    let mut map: BTreeMap<LocalId, LocalId> = BTreeMap::new();
+    let mut placeholders: BTreeMap<LocalId, Expr> = BTreeMap::new();
+    for (i, (p, v)) in cap_params.iter().zip(vals).enumerate() {
+        let ph = LocalId(u32::MAX - u32::try_from(i).ok()?);
+        map.insert(*p, ph);
+        placeholders.insert(ph, v.clone());
+    }
+    for (j, d) in m.body.locals.iter().enumerate() {
+        let id = LocalId::from_index(j)?;
+        if map.contains_key(&id) {
+            continue;
+        }
+        let new = LocalId::from_index(locals.len())?;
+        let mut d = d.clone();
+        if d.role == LocalRole::Param {
+            d.role = LocalRole::Var;
+        }
+        locals.push(d);
+        map.insert(id, new);
+    }
+    let mut stmts = m.body.stmts.clone();
+    // The body's labels move past the enclosing method's.
+    let labels = util::next_label(&stmts);
+    if !util::renumber(&mut stmts, &map, label_base)
+        || !util::subst_locals(&mut stmts, &placeholders)
+    {
+        return None;
+    }
+    let new_params: Vec<LocalId> = lambda_params
+        .iter()
+        .filter_map(|p| map.get(p).copied())
+        .collect();
+    // Classes placed inside: their captured entries follow the renumbering.
+    let mut placed = Vec::new();
+    walk::for_each_stmt(&stmts, &mut |s| {
+        if let Stmt::LocalClass(c) = s {
+            placed.push(*c);
+        }
+    });
+    walk::for_each_expr(&stmts, &mut |e| {
+        if let ExprKind::New { body: Some(c), .. } = &e.kind {
+            placed.push(*c);
+        }
+    });
+    let mut remap = Vec::new();
+    for c in placed {
+        let mut cmap: BTreeMap<LocalId, LocalId> = BTreeMap::new();
+        for (old, new) in &map {
+            if new.0 < u32::MAX - 1024 {
+                cmap.insert(*old, *new);
+            } else if let Some(ExprKind::Local(l)) = placeholders.get(new).map(|e| &e.kind) {
+                cmap.insert(*old, *l);
+            }
+        }
+        remap.push((c, cmap));
+    }
+    let body = util::lambda_body_of(stmts, m.ret.is_void());
+    Some((new_params, body, remap, labels))
+}
+
+/// Hides what the rewrite folded and renumbers the captures of moved classes; returns
+/// whether it hid something.
+fn apply_done(unit: &mut UnitAst, facts: &UnitFacts<'_>, done: &Done, log: &mut Log) -> bool {
+    let mut changed = false;
+    for (c, map) in &done.remap {
+        if let Some(k) = unit.class_mut(*c) {
+            for m in &mut k.members {
+                if let MemberAst::Method(x) = m {
+                    for d in &mut x.body.locals {
+                        if let LocalRole::Captured(l) = &mut d.role {
+                            if let Some(n) = map.get(l) {
+                                *l = *n;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (imp, by) in &done.inlined {
+        let reason = match by {
+            Some(m) => HiddenReason::absorbed(HideKind::Lambda, MemberKey::Method(*m)),
+            None => HiddenReason::new(HideKind::Lambda),
+        };
+        if hide::hide(unit, MemberKey::Method(*imp), reason) {
+            changed = true;
+            log.fired(
+                Lambdas::NAME,
+                MemberKey::Method(*imp),
+                "implementation method hidden",
+            );
+        }
+    }
+    for (c, by) in &done.classes {
+        let reason = match by {
+            Some(m) => HiddenReason::absorbed(HideKind::Lambda, MemberKey::Method(*m)),
+            None => HiddenReason::new(HideKind::Lambda),
+        };
+        if hide::hide(unit, MemberKey::Class(*c), reason) {
+            changed = true;
+            log.fired(Lambdas::NAME, MemberKey::Class(*c), "lambda class hidden");
+        }
+    }
+    if done.forwarders.is_empty() {
+        return changed;
+    }
+    let refs = crate::printed_refs(unit, facts.symbols());
+    if refs.truncated {
+        return changed;
+    }
+    for f in &done.forwarders {
+        let key = MemberKey::Method(*f);
+        if refs.methods.contains(f) || !facts.all_refs_in_unit(RefKey::Method(*f)) {
+            continue;
+        }
+        if hide::hide(unit, key, HiddenReason::new(HideKind::Lambda)) {
+            changed = true;
+            log.fired(Lambdas::NAME, key, "forwarder hidden");
+        }
+    }
+    changed
+}

@@ -1,0 +1,1357 @@
+//! Helpers the class passes share: lookups over the unit and the program, walks over every
+//! piece of code in a unit, comparisons that ignore provenance, local substitution and
+//! renumbering, and the shapes several passes match.
+
+#![allow(
+    clippy::many_single_char_names,
+    reason = "short names for the class, method, field and expression of a pattern"
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use dexrs_ast::{
+    Body, ClassAst, Expr, ExprKind, HiddenReason, JRefQualifier, JType, LabelId, LambdaBody,
+    Literal, LocalDecl, LocalId, LocalRole, MemberAst, MemberKey, MethodAst, Stmt, UnitAst,
+};
+use dexrs_ir::Fuel;
+use dexrs_model::{AccessFlags, ClassId, Enclosing, FieldId, MethodId, Prim, TypeId};
+
+use crate::facts::UnitFacts;
+use crate::walk::{self, PartMut, WALK_DEPTH};
+
+// ---------------------------------------------------------------------------------------
+// The program
+
+/// The name of method `m`.
+pub(crate) fn method_name<'p>(facts: &UnitFacts<'p>, m: MethodId) -> Option<&'p str> {
+    let s = facts.symbols().get_method(m)?;
+    facts.symbols().get_string(s.name)
+}
+
+/// The name of field `f`.
+pub(crate) fn field_name<'p>(facts: &UnitFacts<'p>, f: FieldId) -> Option<&'p str> {
+    let s = facts.symbols().get_field(f)?;
+    facts.symbols().get_string(s.name)
+}
+
+/// The class method reference `m` names.
+pub(crate) fn method_class(facts: &UnitFacts<'_>, m: MethodId) -> Option<TypeId> {
+    facts.symbols().get_method(m).map(|s| s.class)
+}
+
+/// The class field reference `f` names.
+pub(crate) fn field_class(facts: &UnitFacts<'_>, f: FieldId) -> Option<TypeId> {
+    facts.symbols().get_field(f).map(|s| s.class)
+}
+
+/// The type of field `f`.
+pub(crate) fn field_type(facts: &UnitFacts<'_>, f: FieldId) -> Option<TypeId> {
+    facts.symbols().get_field(f).map(|s| s.ty)
+}
+
+/// The parameter types of method `m`'s descriptor.
+pub(crate) fn param_types<'p>(facts: &UnitFacts<'p>, m: MethodId) -> &'p [TypeId] {
+    facts
+        .symbols()
+        .get_method(m)
+        .and_then(|s| facts.symbols().get_proto(s.proto))
+        .map_or(&[], |p| &p.params)
+}
+
+/// The return type of method `m`'s descriptor.
+pub(crate) fn return_type(facts: &UnitFacts<'_>, m: MethodId) -> Option<TypeId> {
+    facts
+        .symbols()
+        .get_method(m)
+        .and_then(|s| facts.symbols().get_proto(s.proto))
+        .map(|p| p.ret)
+}
+
+/// Whether `m` is a constructor (`<init>`).
+pub(crate) fn is_ctor(facts: &UnitFacts<'_>, m: MethodId) -> bool {
+    method_name(facts, m) == Some("<init>")
+}
+
+/// The access flags of method `m` as its definition declares them.
+pub(crate) fn method_access(facts: &UnitFacts<'_>, m: MethodId) -> Option<AccessFlags> {
+    let (def, i) = facts.program.method_def(m)?;
+    def.methods.get(i).map(|d| d.access)
+}
+
+/// Where class `ty` is declared, from its `EnclosingClass` or `EnclosingMethod` annotation.
+pub(crate) fn enclosing(facts: &UnitFacts<'_>, ty: TypeId) -> Enclosing {
+    facts
+        .program
+        .class_decl(ty)
+        .map_or(Enclosing::None, |d| d.enclosing)
+}
+
+/// The class lexically enclosing class `ty`: the class `EnclosingClass` names, or the class
+/// of the method `EnclosingMethod` names.
+pub(crate) fn outer_class(facts: &UnitFacts<'_>, ty: TypeId) -> Option<TypeId> {
+    match enclosing(facts, ty) {
+        Enclosing::Class(t) => Some(t),
+        Enclosing::Method(m) => method_class(facts, m),
+        Enclosing::None => None,
+    }
+}
+
+/// The descriptor of type `ty`.
+pub(crate) fn desc<'p>(facts: &UnitFacts<'p>, ty: TypeId) -> &'p str {
+    facts.symbols().type_desc(ty)
+}
+
+/// The type named by descriptor `d`, when the program interns it.
+pub(crate) fn lookup_type(facts: &UnitFacts<'_>, d: &str) -> Option<TypeId> {
+    facts.symbols().lookup_type(d)
+}
+
+/// Whether method `m` is `<class d>-><name>` with descriptor `proto` (`(..)..`).
+pub(crate) fn is_method(
+    facts: &UnitFacts<'_>,
+    m: MethodId,
+    d: &str,
+    name: &str,
+    proto: &str,
+) -> bool {
+    let Some(s) = facts.symbols().get_method(m) else {
+        return false;
+    };
+    facts.symbols().type_desc(s.class) == d
+        && facts.symbols().get_string(s.name) == Some(name)
+        && facts.symbols().proto_descriptor(s.proto) == proto
+}
+
+// ---------------------------------------------------------------------------------------
+// The unit
+
+/// Positions of a unit's classes and members, built once per pass run.
+#[derive(Debug, Default)]
+pub(crate) struct Where {
+    by_id: BTreeMap<ClassId, usize>,
+    by_ty: BTreeMap<TypeId, usize>,
+    methods: BTreeMap<MethodId, (usize, usize)>,
+    fields: BTreeMap<FieldId, (usize, usize)>,
+}
+
+impl Where {
+    /// The positions in `unit` (the first of repeated ids wins, as the scans of the unit do).
+    pub(crate) fn new(unit: &UnitAst) -> Self {
+        let mut w = Self::default();
+        for (ci, c) in unit.classes.iter().enumerate() {
+            w.by_id.entry(c.id).or_insert(ci);
+            w.by_ty.entry(c.ty).or_insert(ci);
+            for (mi, m) in c.members.iter().enumerate() {
+                match m {
+                    MemberAst::Method(x) => {
+                        w.methods.entry(x.id).or_insert((ci, mi));
+                    }
+                    MemberAst::Field(f) => {
+                        w.fields.entry(f.id).or_insert((ci, mi));
+                    }
+                    MemberAst::Class(_) | MemberAst::Synth(_) => {}
+                }
+            }
+        }
+        w
+    }
+
+    /// The position of method `m`.
+    pub(crate) fn method(&self, m: MethodId) -> Option<(usize, usize)> {
+        self.methods.get(&m).copied()
+    }
+
+    /// Hides `key` for `reason` as [`crate::hide::hide`] does, finding it by its position
+    /// instead of a scan of the unit (the positions must still be `unit`'s). Returns whether
+    /// it changed something.
+    pub(crate) fn hide(&self, unit: &mut UnitAst, key: MemberKey, reason: HiddenReason) -> bool {
+        let slot = match key {
+            MemberKey::Class(c) => self
+                .by_id
+                .get(&c)
+                .and_then(|ci| unit.classes.get_mut(*ci))
+                .filter(|x| x.id == c)
+                .map(|x| &mut x.hidden),
+            MemberKey::Method(m) => self
+                .method(m)
+                .and_then(|pos| method_at_mut(unit, pos))
+                .filter(|x| x.id == m)
+                .map(|x| &mut x.hidden),
+            MemberKey::Field(f) => self
+                .fields
+                .get(&f)
+                .and_then(|(ci, mi)| unit.classes.get_mut(*ci)?.members.get_mut(*mi))
+                .and_then(|x| match x {
+                    MemberAst::Field(x) if x.id == f => Some(&mut x.hidden),
+                    _ => None,
+                }),
+        };
+        match slot {
+            Some(s @ None) => {
+                *s = Some(reason);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The class position of member `k`.
+    pub(crate) fn class_of(&self, k: MemberKey) -> Option<usize> {
+        match k {
+            MemberKey::Method(m) => self.methods.get(&m).map(|p| p.0),
+            MemberKey::Field(f) => self.fields.get(&f).map(|p| p.0),
+            MemberKey::Class(_) => None,
+        }
+    }
+}
+
+/// The method at `pos`.
+pub(crate) fn method_at(unit: &UnitAst, pos: (usize, usize)) -> Option<&MethodAst> {
+    match unit.classes.get(pos.0)?.members.get(pos.1)? {
+        MemberAst::Method(m) => Some(m),
+        _ => None,
+    }
+}
+
+/// The method at `pos`, mutably.
+pub(crate) fn method_at_mut(unit: &mut UnitAst, pos: (usize, usize)) -> Option<&mut MethodAst> {
+    match unit.classes.get_mut(pos.0)?.members.get_mut(pos.1)? {
+        MemberAst::Method(m) => Some(m),
+        _ => None,
+    }
+}
+
+/// Whether a method body can be read and rewritten: tier 1 or 2, with a body.
+pub(crate) fn has_code(m: &MethodAst) -> bool {
+    matches!(
+        m.tier,
+        dexrs_ast::Tier::Expression | dexrs_ast::Tier::Statement
+    ) && !m.has_no_body()
+}
+
+/// The constructors of `c`, in member order.
+pub(crate) fn ctors(c: &ClassAst) -> impl Iterator<Item = &MethodAst> {
+    c.methods()
+        .filter(|m| m.kind == dexrs_ast::MethodKind::Constructor)
+}
+
+/// A piece of code of a unit: a method body, a field initialiser or an enum constant's
+/// arguments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Owner {
+    /// The body of a method.
+    Method(MethodId),
+    /// The initialiser of a field.
+    Field(FieldId),
+    /// The arguments of an enum constant.
+    Constant(FieldId),
+    /// The body of a synthesised method: class position, member position, and the member
+    /// it was synthesised for.
+    Synth(usize, usize, MemberKey),
+}
+
+impl Owner {
+    /// The member the code counts for: its own, or for a synthesised method the member it
+    /// was synthesised for (the guard checks and leaves alone the two together).
+    pub(crate) const fn key(self) -> MemberKey {
+        match self {
+            Self::Method(m) => MemberKey::Method(m),
+            Self::Field(f) | Self::Constant(f) => MemberKey::Field(f),
+            Self::Synth(_, _, cause) => cause,
+        }
+    }
+}
+
+/// Calls `f` on every piece of code of `unit`: the class position, the owner, the statements
+/// (empty for an expression owner) and the expressions (an initialiser, a constant's
+/// arguments). Hidden members are included.
+pub(crate) fn for_each_code<'a>(
+    unit: &'a UnitAst,
+    f: &mut impl FnMut(usize, Owner, &'a [Stmt], &[&'a Expr]),
+) {
+    for (ci, c) in unit.classes.iter().enumerate() {
+        for (mi, m) in c.members.iter().enumerate() {
+            match m {
+                MemberAst::Method(x) => f(ci, Owner::Method(x.id), &x.body.stmts, &[]),
+                MemberAst::Field(x) => {
+                    if let Some(e) = &x.init {
+                        f(ci, Owner::Field(x.id), &[], &[e]);
+                    }
+                }
+                MemberAst::Synth(s) => f(ci, Owner::Synth(ci, mi, s.cause), &s.body.stmts, &[]),
+                MemberAst::Class(_) => {}
+            }
+        }
+        for k in &c.enum_constants {
+            let args: Vec<&Expr> = k.args.iter().collect();
+            f(ci, Owner::Constant(k.field), &[], &args);
+        }
+    }
+}
+
+/// Calls `f` on every expression of every piece of code of `unit`, pre-order, with the
+/// class position and owner; returns whether every walk was complete.
+pub(crate) fn for_each_unit_expr<'a>(
+    unit: &'a UnitAst,
+    f: &mut impl FnMut(usize, Owner, &'a Expr),
+) -> bool {
+    let mut complete = true;
+    for_each_code(unit, &mut |ci, owner, stmts, exprs| {
+        let w = walk::for_each_expr(stmts, &mut |e| f(ci, owner, e));
+        complete &= !w.truncated;
+        for e in exprs {
+            let w = walk::for_each_expr_in(e, &mut |x| f(ci, owner, x));
+            complete &= !w.truncated;
+        }
+    });
+    complete
+}
+
+/// The size of `unit`'s code, what a pass that walks all of it once charges: its statements
+/// and expressions, plus one.
+pub(crate) fn unit_size(unit: &UnitAst) -> u64 {
+    let mut n: u64 = 1;
+    for_each_code(unit, &mut |_, _, stmts, exprs| {
+        n = n.saturating_add(walk::node_count(stmts) as u64);
+        n = n.saturating_add(exprs.len() as u64);
+    });
+    n
+}
+
+/// Calls `f` on every statement of every piece of code of `unit`, pre-order, with the class
+/// position and owner; returns whether every walk was complete.
+pub(crate) fn for_each_unit_stmt<'a>(
+    unit: &'a UnitAst,
+    f: &mut impl FnMut(usize, Owner, &'a Stmt),
+) -> bool {
+    let mut complete = true;
+    for_each_code(unit, &mut |ci, owner, stmts, _| {
+        let w = walk::for_each_stmt(stmts, &mut |s| f(ci, owner, s));
+        complete &= !w.truncated;
+    });
+    complete
+}
+
+/// Mutable code of a unit, as [`for_each_code`] gives it.
+pub(crate) enum CodeMut<'a> {
+    /// A method body (or a synthesised method's).
+    Body(&'a mut Body),
+    /// An expression with its local table (a field initialiser).
+    Expr(&'a mut Expr),
+    /// The arguments of an enum constant.
+    Args(&'a mut Vec<Expr>),
+}
+
+/// Calls `f` on every piece of code of `unit`, mutably, with the class position, the class
+/// type and the owner.
+pub(crate) fn for_each_code_mut(
+    unit: &mut UnitAst,
+    f: &mut impl FnMut(usize, TypeId, Owner, CodeMut<'_>),
+) {
+    for (ci, c) in unit.classes.iter_mut().enumerate() {
+        let ty = c.ty;
+        for (mi, m) in c.members.iter_mut().enumerate() {
+            match m {
+                MemberAst::Method(x) => f(ci, ty, Owner::Method(x.id), CodeMut::Body(&mut x.body)),
+                MemberAst::Field(x) => {
+                    let id = x.id;
+                    if let Some(e) = &mut x.init {
+                        f(ci, ty, Owner::Field(id), CodeMut::Expr(e));
+                    }
+                }
+                MemberAst::Synth(s) => {
+                    let owner = Owner::Synth(ci, mi, s.cause);
+                    f(ci, ty, owner, CodeMut::Body(&mut s.body));
+                }
+                MemberAst::Class(_) => {}
+            }
+        }
+        for k in &mut c.enum_constants {
+            f(ci, ty, Owner::Constant(k.field), CodeMut::Args(&mut k.args));
+        }
+    }
+}
+
+/// Rewrites every expression of every piece of code of `unit` bottom-up, as
+/// [`walk::rewrite_exprs`] does; `f` gets the class type and owner too. Returns whether
+/// something changed and whether every walk was complete.
+pub(crate) fn rewrite_unit_exprs(
+    unit: &mut UnitAst,
+    f: &mut impl FnMut(TypeId, Owner, &mut Expr) -> bool,
+) -> (bool, bool) {
+    let mut changed = false;
+    let mut complete = true;
+    for_each_code_mut(unit, &mut |_, ty, owner, code| match code {
+        CodeMut::Body(b) => {
+            let r = walk::rewrite_exprs(&mut b.stmts, |e| f(ty, owner, e));
+            changed |= r.changed;
+            complete &= !r.walked.truncated;
+        }
+        CodeMut::Expr(e) => {
+            let r = walk::rewrite_expr_tree(e, |x| f(ty, owner, x));
+            changed |= r.changed;
+            complete &= !r.walked.truncated;
+        }
+        CodeMut::Args(args) => {
+            for a in args.iter_mut() {
+                let r = walk::rewrite_expr_tree(a, |x| f(ty, owner, x));
+                changed |= r.changed;
+                complete &= !r.walked.truncated;
+            }
+        }
+    });
+    (changed, complete)
+}
+
+/// Every class type `ty` names, through type arguments, arrays, bounds and intersections.
+pub(crate) fn type_classes(ty: &JType, out: &mut Vec<TypeId>) {
+    fn go(t: &JType, out: &mut Vec<TypeId>, depth: usize) {
+        if depth > 64 {
+            return;
+        }
+        match t {
+            JType::Class { ty, args, outer } => {
+                out.push(*ty);
+                for a in args {
+                    if let Some(x) = a.ty() {
+                        go(x, out, depth + 1);
+                    }
+                }
+                if let Some(o) = outer {
+                    go(o, out, depth + 1);
+                }
+            }
+            JType::Array(x) => go(x, out, depth + 1),
+            JType::Wildcard(a) => {
+                if let Some(x) = a.ty() {
+                    go(x, out, depth + 1);
+                }
+            }
+            JType::Intersection(parts) => {
+                for p in parts {
+                    go(p, out, depth + 1);
+                }
+            }
+            JType::Prim(_) | JType::TypeVar { .. } | JType::Null => {}
+        }
+    }
+    go(ty, out, 0);
+}
+
+/// Every class expression `e` itself (not its operands) names: [`expr_names_class`] for
+/// all classes at once.
+pub(crate) fn expr_classes(facts: &UnitFacts<'_>, e: &Expr, out: &mut Vec<TypeId>) {
+    type_classes(&e.ty, out);
+    let member = |m: Option<MethodId>, out: &mut Vec<TypeId>| {
+        if let Some(c) = m.and_then(|m| method_class(facts, m)) {
+            out.push(c);
+        }
+    };
+    match &e.kind {
+        ExprKind::New { ty, ctor, .. } => {
+            type_classes(ty, out);
+            member(*ctor, out);
+        }
+        ExprKind::Cast { ty, .. }
+        | ExprKind::InstanceOf { ty, .. }
+        | ExprKind::ClassLit(ty)
+        | ExprKind::NewArray { ty, .. } => type_classes(ty, out),
+        ExprKind::OuterThis(t) | ExprKind::OuterSuper(t) => out.push(*t),
+        ExprKind::Call { target, .. } => member(target.method(), out),
+        ExprKind::Field { field, .. } => {
+            if let Some(c) = field_class(facts, *field) {
+                out.push(c);
+            }
+        }
+        ExprKind::MethodRef {
+            qualifier, method, ..
+        } => {
+            member(*method, out);
+            if let JRefQualifier::Type(t) = qualifier {
+                type_classes(t, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The creations of a unit by class type: class position and owner of the code holding
+/// each, and the constructor it calls.
+pub(crate) type News = BTreeMap<TypeId, Vec<(usize, Owner, Option<MethodId>)>>;
+
+/// The creations (`new C(..)` without a body) of a unit by class type: class position and
+/// owner of the code, and the constructor called. Returns whether the walk was complete.
+pub(crate) fn news_by_type(unit: &UnitAst) -> (News, bool) {
+    let mut out: News = BTreeMap::new();
+    let complete = for_each_unit_expr(unit, &mut |ci, owner, e| {
+        if let ExprKind::New {
+            ty,
+            ctor,
+            body: None,
+            outer: None,
+            ..
+        } = &e.kind
+        {
+            if let Some(t) = ty.class_id() {
+                out.entry(t).or_default().push((ci, owner, *ctor));
+            }
+        }
+    });
+    (out, complete)
+}
+
+/// Where a unit names classes, collected in one walk: the expressions naming each class
+/// (with the class position and owner of their code), and the classes whose declarations
+/// name it (variables, fields, methods, supertypes).
+#[derive(Debug, Default)]
+pub(crate) struct TypeUses {
+    exprs: BTreeMap<TypeId, Vec<(usize, Owner)>>,
+    decls: BTreeMap<TypeId, Vec<usize>>,
+    /// Whether every walk was complete.
+    pub(crate) complete: bool,
+}
+
+impl TypeUses {
+    /// The uses in `unit`.
+    pub(crate) fn new(unit: &UnitAst, facts: &UnitFacts<'_>) -> Self {
+        let mut u = Self {
+            complete: true,
+            ..Self::default()
+        };
+        let mut buf = Vec::new();
+        u.complete = for_each_unit_expr(unit, &mut |ci, owner, e| {
+            buf.clear();
+            expr_classes(facts, e, &mut buf);
+            buf.sort_unstable();
+            buf.dedup();
+            for t in &buf {
+                u.exprs.entry(*t).or_default().push((ci, owner));
+            }
+        });
+        for (ci, k) in unit.classes.iter().enumerate() {
+            buf.clear();
+            for t in k.superclass.iter().chain(&k.interfaces) {
+                type_classes(t, &mut buf);
+            }
+            for m in &k.members {
+                match m {
+                    MemberAst::Method(m) => {
+                        type_classes(&m.ret, &mut buf);
+                        for d in &m.body.locals {
+                            type_classes(&d.ty, &mut buf);
+                        }
+                    }
+                    MemberAst::Field(f) => type_classes(&f.ty, &mut buf),
+                    MemberAst::Class(_) | MemberAst::Synth(_) => {}
+                }
+            }
+            buf.sort_unstable();
+            buf.dedup();
+            for t in &buf {
+                u.decls.entry(*t).or_default().push(ci);
+            }
+        }
+        u
+    }
+
+    /// The expressions naming `ty`: class position and owner of each.
+    pub(crate) fn exprs(&self, ty: TypeId) -> &[(usize, Owner)] {
+        self.exprs.get(&ty).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether a declaration outside class `ci` of the unit, or of another class of the
+    /// program (the plan's declaration references), names `ty`. A class Java cannot name (an
+    /// anonymous class, a lambda class) must not be named there (an R8 build strengthens a
+    /// field's type to the class it holds).
+    pub(crate) fn named_by_declarations(
+        &self,
+        unit: &UnitAst,
+        facts: &UnitFacts<'_>,
+        ci: usize,
+        ty: TypeId,
+    ) -> bool {
+        let own = unit.classes.get(ci).map(|c| c.id);
+        facts
+            .plan
+            .decl_refs()
+            .of(crate::plan::RefKey::Class(ty))
+            .iter()
+            .any(|r| Some(*r) != own)
+            || self
+                .decls
+                .get(&ty)
+                .is_some_and(|v| v.iter().any(|c| *c != ci))
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The type-check guard
+
+/// A hash of every member's code: methods, field initialisers, enum constants' arguments,
+/// and synthesised methods, which count for their cause (the member key [`Owner::key`]
+/// gives their code).
+fn code_prints(unit: &UnitAst) -> BTreeMap<MemberKey, u64> {
+    use std::hash::{Hash, Hasher};
+    // Only compared within one run, so the hasher's unspecified algorithm is fine.
+    fn hash(x: &impl Hash) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        x.hash(&mut h);
+        h.finish()
+    }
+    let mut parts: BTreeMap<MemberKey, Vec<u64>> = BTreeMap::new();
+    for c in &unit.classes {
+        for m in &c.members {
+            let (key, h) = match m {
+                MemberAst::Method(x) => (MemberKey::Method(x.id), hash(x)),
+                MemberAst::Field(f) => (MemberKey::Field(f.id), hash(f)),
+                MemberAst::Synth(s) => (s.cause, hash(s)),
+                MemberAst::Class(_) => continue,
+            };
+            parts.entry(key).or_default().push(h);
+        }
+        for k in &c.enum_constants {
+            parts
+                .entry(MemberKey::Field(k.field))
+                .or_default()
+                .push(hash(k));
+        }
+    }
+    parts.into_iter().map(|(k, v)| (k, hash(&v))).collect()
+}
+
+/// The synthesised methods of a unit by cause: class and member positions.
+type SynthsByCause = BTreeMap<MemberKey, Vec<(usize, usize)>>;
+
+fn synths_by_cause(unit: &UnitAst) -> SynthsByCause {
+    let mut out: SynthsByCause = BTreeMap::new();
+    for (ci, c) in unit.classes.iter().enumerate() {
+        for (mi, m) in c.members.iter().enumerate() {
+            if let MemberAst::Synth(s) = m {
+                out.entry(s.cause).or_default().push((ci, mi));
+            }
+        }
+    }
+    out
+}
+
+/// Runs one check of the guard on `fuel`: `verify` (charged its body's size) and then the
+/// typing `check` (charged its steps). `None` when the fuel ran out, so the check could not
+/// tell.
+fn checked(
+    fuel: &mut Fuel,
+    body: Option<&dexrs_ast::Body>,
+    verify: impl FnOnce() -> bool,
+    check: impl FnOnce(&mut Fuel) -> bool,
+) -> Option<bool> {
+    if let Some(b) = body {
+        fuel.consume(walk::node_count(&b.stmts) as u64 + 1).ok()?;
+        if !verify() {
+            return Some(false);
+        }
+    }
+    let ok = check(fuel);
+    if fuel.is_exhausted() {
+        return None;
+    }
+    Some(ok)
+}
+
+/// Whether member `key` of `unit` passes the structural check and `check_types` (a method
+/// at tier 1 or 2 with a body), or `check_expr` (a field initialiser, an enum constant's
+/// arguments), and so does every method synthesised for it (`check_synth`). Members with
+/// nothing to check, and hidden ones, pass. Every check is charged to `fuel`; `None` when
+/// it ran out before the answer was known.
+fn member_ok(
+    unit: &UnitAst,
+    index: &crate::UnitIndex<'_>,
+    synths: &SynthsByCause,
+    facts: &UnitFacts<'_>,
+    key: MemberKey,
+    fuel: &mut Fuel,
+) -> Option<bool> {
+    let own = match key {
+        MemberKey::Method(id) => match index.method(id) {
+            Some((c, m)) if m.hidden.is_none() && has_code(m) => checked(
+                fuel,
+                Some(&m.body),
+                || dexrs_ast::verify(&m.body, m.kind).is_ok(),
+                |fuel| {
+                    let scope = crate::Scope::for_method(facts, unit, c, m).with_index(index);
+                    crate::check_types_with_fuel(&m.body, &scope, fuel).is_ok()
+                },
+            )?,
+            _ => true,
+        },
+        MemberKey::Field(id) => match index.field(id) {
+            Some((c, f)) => {
+                let mut ok = true;
+                if let Some(init) = &f.init {
+                    if f.hidden.is_none() {
+                        ok &= checked(
+                            fuel,
+                            None,
+                            || true,
+                            |fuel| {
+                                let scope =
+                                    crate::Scope::for_field(facts, unit, c, f).with_index(index);
+                                crate::check_expr_with_fuel(init, Some(&f.ty), &scope, fuel).is_ok()
+                            },
+                        )?;
+                    }
+                }
+                if let Some(k) = c.enum_constants.iter().find(|k| k.field == id) {
+                    for a in &k.args {
+                        ok &= checked(
+                            fuel,
+                            None,
+                            || true,
+                            |fuel| {
+                                let scope = crate::Scope::new(facts, c.ty).with_index(index);
+                                crate::check_expr_with_fuel(a, None, &scope, fuel).is_ok()
+                            },
+                        )?;
+                    }
+                }
+                ok
+            }
+            None => true,
+        },
+        MemberKey::Class(_) => true,
+    };
+    if !own {
+        return Some(false);
+    }
+    for (ci, mi) in synths.get(&key).map(Vec::as_slice).unwrap_or_default() {
+        let Some(c) = unit.classes.get(*ci) else {
+            continue;
+        };
+        let Some(MemberAst::Synth(s)) = c.members.get(*mi) else {
+            continue;
+        };
+        let ok = checked(
+            fuel,
+            Some(&s.body),
+            || dexrs_ast::verify(&s.body, s.kind()).is_ok(),
+            |fuel| {
+                let scope = crate::Scope::for_synth(facts, unit, c, s).with_index(index);
+                crate::check_types_with_fuel(&s.body, &scope, fuel).is_ok()
+            },
+        )?;
+        if !ok {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
+/// The members whose code differs between `before` and `after` and that pass their check in
+/// `before` (or are new) but fail it in `after`. Hashing the code and every check are
+/// charged to `fuel`; `None` when it ran out before the answer was known.
+pub(crate) fn regressed(
+    before: &UnitAst,
+    after: &UnitAst,
+    facts: &UnitFacts<'_>,
+    fuel: &mut Fuel,
+) -> Option<Vec<MemberKey>> {
+    fuel.consume(unit_size(before).saturating_add(unit_size(after)))
+        .ok()?;
+    let old = code_prints(before);
+    let new = code_prints(after);
+    let changed: Vec<MemberKey> = new
+        .iter()
+        .filter(|(k, h)| old.get(k) != Some(h))
+        .map(|(k, _)| *k)
+        .collect();
+    if changed.is_empty() {
+        return Some(Vec::new());
+    }
+    let (ia, sa) = (crate::UnitIndex::new(after), synths_by_cause(after));
+    let (ib, sb) = (crate::UnitIndex::new(before), synths_by_cause(before));
+    let mut out = Vec::new();
+    for k in changed {
+        if !member_ok(after, &ia, &sa, facts, k, fuel)?
+            && member_ok(before, &ib, &sb, facts, k, fuel)?
+        {
+            out.push(k);
+        }
+    }
+    Some(out)
+}
+
+/// The outcome of [`guarded`].
+#[derive(Debug, Default)]
+pub(crate) struct Guarded {
+    /// Whether the unit holds a run of the rewrite that changed something.
+    pub(crate) changed: bool,
+    /// Whether every run made some member fail its check, so that the unit is as it was
+    /// before the first: what the last run recorded on the side describes code that is
+    /// gone, and must be discarded.
+    pub(crate) gave_up: bool,
+    /// The members whose rewritten code failed its check: the runs after the first left
+    /// them alone.
+    pub(crate) left: BTreeSet<MemberKey>,
+}
+
+/// The most runs [`guarded`] makes.
+const GUARD_RUNS: usize = 8;
+
+/// Runs `rewrite`, which leaves alone the code of the members its second argument lists
+/// and spends the fuel it is given; when a member it changed checked before and fails after
+/// (`regressed`), restores the unit and runs it again with those members left alone too, at
+/// most [`GUARD_RUNS`] times, and then not at all ([`Guarded::gave_up`]).
+///
+/// The guard's own work is charged to `fuel` as well: the copy of the unit each run keeps,
+/// the hashing of its code, and every check, on the pass's fuel rather than budgets of their
+/// own. When the fuel runs out before the checks have answered, the run is undone as if it
+/// had regressed and the guard stops ([`Guarded::gave_up`]): a rewrite is never kept
+/// unchecked.
+pub(crate) fn guarded(
+    unit: &mut UnitAst,
+    facts: &UnitFacts<'_>,
+    fuel: &mut Fuel,
+    mut rewrite: impl FnMut(&mut UnitAst, &BTreeSet<MemberKey>, &mut Fuel) -> bool,
+) -> Guarded {
+    let mut left: BTreeSet<MemberKey> = BTreeSet::new();
+    for _ in 0..GUARD_RUNS {
+        if fuel.consume(unit_size(unit)).is_err() {
+            return Guarded {
+                changed: false,
+                gave_up: false,
+                left,
+            };
+        }
+        let before = unit.clone();
+        if !rewrite(unit, &left, fuel) {
+            return Guarded {
+                changed: false,
+                gave_up: false,
+                left,
+            };
+        }
+        let Some(bad) = regressed(&before, unit, facts, fuel) else {
+            *unit = before;
+            return Guarded {
+                changed: false,
+                gave_up: true,
+                left,
+            };
+        };
+        if bad.is_empty() {
+            return Guarded {
+                changed: true,
+                gave_up: false,
+                left,
+            };
+        }
+        *unit = before;
+        left.extend(bad);
+    }
+    Guarded {
+        changed: false,
+        gave_up: true,
+        left,
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Comparison
+
+/// Whether statements `a` and `b` are the same code, provenance aside.
+pub(crate) fn same_stmt(a: &Stmt, b: &Stmt) -> bool {
+    let strip = |s: &Stmt| {
+        let mut v = vec![s.clone()];
+        walk::rewrite_exprs(&mut v, |x| {
+            x.prov = None;
+            false
+        });
+        v
+    };
+    strip(a) == strip(b)
+}
+
+// ---------------------------------------------------------------------------------------
+// Shapes
+
+/// The arguments of a top-level `CtorCall` statement and where it stands in `stmts`.
+pub(crate) fn ctor_call_at(stmts: &[Stmt]) -> Option<usize> {
+    stmts
+        .iter()
+        .position(|s| matches!(s, Stmt::CtorCall { .. }))
+}
+
+/// The field of `obj.f` when `obj` is `this`.
+pub(crate) fn this_field(e: &Expr) -> Option<FieldId> {
+    match &e.kind {
+        ExprKind::Field {
+            obj: Some(o),
+            field,
+        } if matches!(o.kind, ExprKind::This) => Some(*field),
+        _ => None,
+    }
+}
+
+/// Whether `e` is the `null` literal.
+pub(crate) const fn is_null(e: &Expr) -> bool {
+    matches!(e.kind, ExprKind::Lit(Literal::Null))
+}
+
+/// Whether evaluating `e` has no effect and cannot throw, so that it may be evaluated
+/// earlier, later or not at all: literals, locals, `this`, class literals, and unary,
+/// binary (no integer division or remainder), conditional and primitive-cast operations on
+/// such values.
+pub(crate) fn is_pure_value(e: &Expr) -> bool {
+    fn go(e: &Expr, depth: usize) -> bool {
+        if depth > 64 {
+            return false;
+        }
+        match &e.kind {
+            ExprKind::Lit(_)
+            | ExprKind::Local(_)
+            | ExprKind::This
+            | ExprKind::OuterThis(_)
+            | ExprKind::ClassLit(_) => true,
+            ExprKind::Unary { op, e: x } => !op.is_increment() && go(x, depth + 1),
+            ExprKind::Binary { op, l, r } => {
+                let int_div = matches!(op, dexrs_ast::JBinOp::Div | dexrs_ast::JBinOp::Rem)
+                    && !matches!(l.ty.prim(), Some(Prim::Float | Prim::Double));
+                !int_div && go(l, depth + 1) && go(r, depth + 1)
+            }
+            ExprKind::Cond { c, t, e: x } => {
+                go(c, depth + 1) && go(t, depth + 1) && go(x, depth + 1)
+            }
+            ExprKind::Cast { ty, e: x } => {
+                ty.is_primitive() && x.ty.is_primitive() && go(x, depth + 1)
+            }
+            _ => false,
+        }
+    }
+    go(e, 0)
+}
+
+/// Whether `ty` names class `c` anywhere (type arguments, arrays, bounds included).
+pub(crate) fn type_mentions(ty: &JType, c: TypeId) -> bool {
+    fn go(t: &JType, c: TypeId, depth: usize) -> bool {
+        if depth > 64 {
+            return true;
+        }
+        match t {
+            JType::Class { ty, args, outer } => {
+                *ty == c
+                    || args
+                        .iter()
+                        .any(|a| a.ty().is_some_and(|x| go(x, c, depth + 1)))
+                    || outer.as_deref().is_some_and(|o| go(o, c, depth + 1))
+            }
+            JType::Array(x) => go(x, c, depth + 1),
+            JType::Wildcard(a) => a.ty().is_some_and(|x| go(x, c, depth + 1)),
+            JType::Intersection(parts) => parts.iter().any(|p| go(p, c, depth + 1)),
+            JType::Prim(_) | JType::TypeVar { .. } | JType::Null => false,
+        }
+    }
+    go(ty, c, 0)
+}
+
+/// Whether expression `e` itself (not its operands) names class `c` in a type or member
+/// reference: `new C`, casts, `instanceof`, class literals, array creations, `C.this`,
+/// method references, its own type.
+pub(crate) fn expr_names_class(facts: &UnitFacts<'_>, e: &Expr, c: TypeId) -> bool {
+    let member = |m: Option<MethodId>| m.and_then(|m| method_class(facts, m)) == Some(c);
+    type_mentions(&e.ty, c)
+        || match &e.kind {
+            ExprKind::New { ty, ctor, .. } => type_mentions(ty, c) || member(*ctor),
+            ExprKind::Cast { ty, .. }
+            | ExprKind::InstanceOf { ty, .. }
+            | ExprKind::ClassLit(ty)
+            | ExprKind::NewArray { ty, .. } => type_mentions(ty, c),
+            ExprKind::OuterThis(t) | ExprKind::OuterSuper(t) => *t == c,
+            ExprKind::Call { target, .. } => member(target.method()),
+            ExprKind::Field { field, .. } => field_class(facts, *field) == Some(c),
+            ExprKind::MethodRef {
+                qualifier, method, ..
+            } => {
+                member(*method)
+                    || matches!(qualifier, JRefQualifier::Type(t) if type_mentions(t, c))
+            }
+            _ => false,
+        }
+}
+
+// ---------------------------------------------------------------------------------------
+// Locals
+
+/// Replaces every read of a local that `subst` maps with a copy of its replacement (keeping
+/// the read's provenance when the replacement has none) in `stmts`; returns whether every
+/// part was reached.
+pub(crate) fn subst_locals(stmts: &mut Vec<Stmt>, subst: &BTreeMap<LocalId, Expr>) -> bool {
+    if subst.is_empty() {
+        return true;
+    }
+    let r = walk::rewrite_exprs(stmts, |e| subst_one(e, subst));
+    !r.walked.truncated
+}
+
+/// [`subst_locals`] over one expression.
+pub(crate) fn subst_locals_expr(e: &mut Expr, subst: &BTreeMap<LocalId, Expr>) -> bool {
+    if subst.is_empty() {
+        return true;
+    }
+    let r = walk::rewrite_expr_tree(e, |x| subst_one(x, subst));
+    !r.walked.truncated
+}
+
+fn subst_one(e: &mut Expr, subst: &BTreeMap<LocalId, Expr>) -> bool {
+    if let ExprKind::Local(l) = e.kind {
+        if let Some(r) = subst.get(&l) {
+            walk::replace_expr(e, r.clone());
+            return true;
+        }
+    }
+    false
+}
+
+/// Renumbers every local and label of `stmts`: locals through `locals` (ids it does not map
+/// stay), labels by adding `label_base`. Declarations, loop variables, catch parameters,
+/// resources and lambda parameters included. Returns whether every part was reached.
+pub(crate) fn renumber(
+    stmts: &mut [Stmt],
+    locals: &BTreeMap<LocalId, LocalId>,
+    label_base: u32,
+) -> bool {
+    let mut complete = true;
+    renumber_list(stmts, locals, label_base, 0, &mut complete);
+    complete
+}
+
+/// [`renumber`] over one expression.
+pub(crate) fn renumber_expr(
+    e: &mut Expr,
+    locals: &BTreeMap<LocalId, LocalId>,
+    label_base: u32,
+) -> bool {
+    let mut complete = true;
+    renumber_e(e, locals, label_base, 0, &mut complete);
+    complete
+}
+
+fn map_local(l: &mut LocalId, locals: &BTreeMap<LocalId, LocalId>) {
+    if let Some(n) = locals.get(l) {
+        *l = *n;
+    }
+}
+
+fn map_label(l: &mut LabelId, base: u32) {
+    l.0 = l.0.saturating_add(base);
+}
+
+fn renumber_list(
+    stmts: &mut [Stmt],
+    locals: &BTreeMap<LocalId, LocalId>,
+    base: u32,
+    depth: usize,
+    complete: &mut bool,
+) {
+    if depth > WALK_DEPTH {
+        *complete = false;
+        return;
+    }
+    for s in stmts.iter_mut() {
+        renumber_s(s, locals, base, depth, complete);
+    }
+}
+
+fn renumber_s(
+    s: &mut Stmt,
+    locals: &BTreeMap<LocalId, LocalId>,
+    base: u32,
+    depth: usize,
+    complete: &mut bool,
+) {
+    if depth > WALK_DEPTH {
+        *complete = false;
+        return;
+    }
+    match s {
+        Stmt::Declare { local, .. } => map_local(local, locals),
+        Stmt::ForEach { var, label, .. } => {
+            map_local(var, locals);
+            if let Some(l) = label {
+                map_label(l, base);
+            }
+        }
+        Stmt::While { label, .. } | Stmt::DoWhile { label, .. } | Stmt::For { label, .. } => {
+            if let Some(l) = label {
+                map_label(l, base);
+            }
+        }
+        Stmt::Try {
+            resources, catches, ..
+        } => {
+            for r in resources.iter_mut() {
+                map_local(&mut r.local, locals);
+            }
+            for c in catches.iter_mut() {
+                map_local(&mut c.param, locals);
+            }
+        }
+        Stmt::Break(Some(l)) | Stmt::Continue(Some(l)) => map_label(l, base),
+        Stmt::Labeled { label, .. } => map_label(label, base),
+        _ => {}
+    }
+    walk::stmt_parts_mut(s, &mut |p| match p {
+        PartMut::Stmts(list) => renumber_list(list, locals, base, depth + 1, complete),
+        PartMut::Stmt(inner) => renumber_s(inner, locals, base, depth + 1, complete),
+        PartMut::Expr(e) => renumber_e(e, locals, base, depth + 1, complete),
+    });
+}
+
+fn renumber_e(
+    e: &mut Expr,
+    locals: &BTreeMap<LocalId, LocalId>,
+    base: u32,
+    depth: usize,
+    complete: &mut bool,
+) {
+    if depth > WALK_DEPTH {
+        *complete = false;
+        return;
+    }
+    match &mut e.kind {
+        ExprKind::Local(l) => map_local(l, locals),
+        ExprKind::Lambda { params, .. } => {
+            for p in params.iter_mut() {
+                map_local(p, locals);
+            }
+        }
+        _ => {}
+    }
+    walk::expr_parts_mut(e, &mut |p| match p {
+        PartMut::Stmts(list) => renumber_list(list, locals, base, depth + 1, complete),
+        PartMut::Stmt(inner) => renumber_s(inner, locals, base, depth + 1, complete),
+        PartMut::Expr(x) => renumber_e(x, locals, base, depth + 1, complete),
+    });
+}
+
+/// The highest label number used in `stmts`, plus one (0 when none).
+pub(crate) fn next_label(stmts: &[Stmt]) -> u32 {
+    let mut next = 0u32;
+    walk::for_each_stmt(stmts, &mut |s| {
+        let l = match s {
+            Stmt::Labeled { label, .. } => Some(*label),
+            Stmt::While { label, .. }
+            | Stmt::DoWhile { label, .. }
+            | Stmt::For { label, .. }
+            | Stmt::ForEach { label, .. } => *label,
+            _ => None,
+        };
+        if let Some(l) = l {
+            next = next.max(l.0.saturating_add(1));
+        }
+    });
+    next
+}
+
+/// The parameter locals of `m`, in order.
+pub(crate) fn param_locals(m: &MethodAst) -> Vec<LocalId> {
+    m.params.iter().map(|p| p.local).collect()
+}
+
+/// The position of local `l` among the parameters of `m`.
+pub(crate) fn param_index(m: &MethodAst, l: LocalId) -> Option<usize> {
+    m.params.iter().position(|p| p.local == l)
+}
+
+/// Whether local `l` of `body` is effectively final: a parameter never assigned, or a
+/// variable assigned once (its declaration or one assignment), as far as the walk reached.
+pub(crate) fn effectively_final(body: &Body, l: LocalId) -> bool {
+    let (uses, w) = walk::local_uses(body);
+    if w.truncated {
+        return false;
+    }
+    let Some(u) = uses.get(l.index()) else {
+        return false;
+    };
+    match body.local(l).map(|d| d.role) {
+        Some(LocalRole::Param | LocalRole::Captured(_)) => u.writes == 0,
+        Some(LocalRole::Var) => u.writes <= 1,
+        None => false,
+    }
+}
+
+/// A new variable of type `ty` named `hint`, appended to `body`'s table.
+pub(crate) fn new_var(
+    body: &mut Body,
+    ty: JType,
+    hint: Option<dexrs_model::StringId>,
+) -> Option<LocalId> {
+    let mut d = LocalDecl::var(ty);
+    d.name_hint = hint;
+    body.add_local(d)
+}
+
+/// `T.this` for an enclosing class `ty`.
+pub(crate) fn outer_this(ty: TypeId) -> Expr {
+    Expr::synth(ExprKind::OuterThis(ty), JType::class(ty))
+}
+
+/// Removes the parameters at `drop` (positions) from `m`'s parameter list.
+pub(crate) fn drop_params(m: &mut MethodAst, drop: &[usize]) {
+    let mut i = 0;
+    m.params.retain(|_| {
+        let keep = !drop.contains(&i);
+        i += 1;
+        keep
+    });
+}
+
+/// `args` without the positions in `drop`.
+pub(crate) fn drop_args(args: &mut Vec<Expr>, drop: &[usize]) {
+    let mut i = 0;
+    args.retain(|_| {
+        let keep = !drop.contains(&i);
+        i += 1;
+        keep
+    });
+}
+
+/// Whether every expression in `stmts` that `pred` accepts was found, and none: the walk
+/// reached everything and nothing matched.
+pub(crate) fn surely_none(stmts: &[Stmt], pred: impl FnMut(&Expr) -> bool) -> bool {
+    walk::find_exprs(stmts, pred).surely_none()
+}
+
+/// The value a lambda's body returns when it is `return e;` alone, or the statement
+/// expression when it is one expression statement.
+pub(crate) fn lambda_body_of(stmts: Vec<Stmt>, void: bool) -> LambdaBody {
+    if let [single] = stmts.as_slice() {
+        match single {
+            Stmt::Return(Some(_)) if !void => {
+                if let Some(Stmt::Return(Some(e))) = stmts.into_iter().next() {
+                    return LambdaBody::Expr(Box::new(e));
+                }
+                return LambdaBody::Block(Vec::new());
+            }
+            Stmt::Expr(e) if void && e.is_statement_expression() => {
+                if let Some(Stmt::Expr(e)) = stmts.into_iter().next() {
+                    return LambdaBody::Expr(Box::new(e));
+                }
+                return LambdaBody::Block(Vec::new());
+            }
+            _ => {}
+        }
+    }
+    LambdaBody::Block(stmts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn int(v: i32) -> Expr {
+        Expr::lit(Literal::Int(v), JType::INT)
+    }
+
+    #[test]
+    fn same_stmt_ignores_provenance() {
+        let prov = dexrs_ast::Provenance {
+            method: MethodId(1),
+            at: dexrs_model::CodeUnit(3),
+        };
+        let a = int(1).with_prov(Some(prov));
+        assert!(!same_stmt(
+            &Stmt::Return(Some(a.clone())),
+            &Stmt::Return(Some(int(2)))
+        ));
+        assert!(same_stmt(
+            &Stmt::Return(Some(a)),
+            &Stmt::Return(Some(int(1)))
+        ));
+    }
+
+    #[test]
+    fn pure_values_exclude_effects_and_integer_division() {
+        let l = Expr::local(LocalId(0), JType::INT);
+        let mul = Expr::synth(
+            ExprKind::Binary {
+                op: dexrs_ast::JBinOp::Mul,
+                l: Box::new(l.clone()),
+                r: Box::new(int(10)),
+            },
+            JType::INT,
+        );
+        assert!(is_pure_value(&mul));
+        let div = Expr::synth(
+            ExprKind::Binary {
+                op: dexrs_ast::JBinOp::Div,
+                l: Box::new(l.clone()),
+                r: Box::new(int(10)),
+            },
+            JType::INT,
+        );
+        assert!(!is_pure_value(&div));
+        let inc = Expr::synth(
+            ExprKind::Unary {
+                op: dexrs_ast::JUnOp::PostInc,
+                e: Box::new(l),
+            },
+            JType::INT,
+        );
+        assert!(!is_pure_value(&inc));
+    }
+
+    #[test]
+    fn renumbering_maps_locals_labels_and_declarations() {
+        let mut stmts = vec![
+            Stmt::Declare {
+                local: LocalId(0),
+                init: Some(int(1)),
+            },
+            Stmt::Labeled {
+                label: LabelId(0),
+                stmt: Box::new(Stmt::Break(Some(LabelId(0)))),
+            },
+            Stmt::Return(Some(Expr::local(LocalId(0), JType::INT))),
+        ];
+        let map = BTreeMap::from([(LocalId(0), LocalId(5))]);
+        assert!(renumber(&mut stmts, &map, 3));
+        assert!(matches!(
+            stmts[0],
+            Stmt::Declare {
+                local: LocalId(5),
+                ..
+            }
+        ));
+        assert!(
+            matches!(&stmts[1], Stmt::Labeled { label: LabelId(3), stmt } if matches!(**stmt, Stmt::Break(Some(LabelId(3)))))
+        );
+        assert!(
+            matches!(&stmts[2], Stmt::Return(Some(e)) if walk::as_local(e) == Some(LocalId(5)))
+        );
+        assert_eq!(next_label(&stmts), 4);
+    }
+
+    #[test]
+    fn substitution_replaces_reads_and_keeps_provenance() {
+        let prov = dexrs_ast::Provenance {
+            method: MethodId(1),
+            at: dexrs_model::CodeUnit(3),
+        };
+        let mut stmts = vec![Stmt::Return(Some(
+            Expr::local(LocalId(1), JType::INT).with_prov(Some(prov)),
+        ))];
+        let map = BTreeMap::from([(LocalId(1), int(7))]);
+        assert!(subst_locals(&mut stmts, &map));
+        let Stmt::Return(Some(e)) = &stmts[0] else {
+            panic!("shape");
+        };
+        assert!(matches!(e.kind, ExprKind::Lit(Literal::Int(7))));
+        assert_eq!(e.prov, Some(prov));
+    }
+
+    #[test]
+    fn lambda_bodies_collapse_to_expressions() {
+        let b = lambda_body_of(vec![Stmt::Return(Some(int(1)))], false);
+        assert!(matches!(b, LambdaBody::Expr(_)));
+        let b = lambda_body_of(vec![Stmt::Return(None)], true);
+        assert!(matches!(b, LambdaBody::Block(_)));
+    }
+}

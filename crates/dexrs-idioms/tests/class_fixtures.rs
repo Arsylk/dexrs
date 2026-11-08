@@ -1,0 +1,270 @@
+//! The class passes over the structured fixture classes (`docs/DECOMPILE.md` §8): every
+//! unit of every Java and Kotlin fixture is built as the skeleton lays it out, the class
+//! passes run to their fixpoint, and the test reports per pass how many instances fired and
+//! how many were left alone, with the reasons. It requires that no method body that passed
+//! the structural check and `check_types` before the passes fails them afterwards, and that
+//! the passes fire where the targeted fixtures have their constructs.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::print_stdout,
+    clippy::print_stderr,
+    clippy::indexing_slicing,
+    reason = "a test that prints its numbers and fails with the reason"
+)]
+
+mod class_common;
+
+use std::collections::BTreeMap;
+use std::time::Instant;
+
+use dexrs_ast::{HideKind, JClassKind, MemberAst, Stmt, UnitAst};
+use dexrs_idioms::class::{ClassVerdict, run_class_passes};
+use dexrs_ir::Fuel;
+
+/// Counts of one pass: instances fired, and left alone by reason.
+#[derive(Default)]
+struct Counts {
+    fired: BTreeMap<&'static str, usize>,
+    left: BTreeMap<&'static str, usize>,
+}
+
+/// What one fixture gave.
+#[derive(Default)]
+struct Outcome {
+    passes: BTreeMap<&'static str, Counts>,
+    regressions: Vec<String>,
+    units: usize,
+    methods: usize,
+    /// Constructs found in the result.
+    enum_constants: usize,
+    records: usize,
+    lambdas: usize,
+    method_refs: usize,
+    anonymous: usize,
+    local_classes: usize,
+    outer_this: usize,
+    hidden: BTreeMap<String, usize>,
+}
+
+/// The verdicts of one unit, the last one per pass and subject (later rounds supersede).
+fn last_verdicts(v: &[ClassVerdict]) -> Vec<&ClassVerdict> {
+    let mut last: BTreeMap<(&'static str, String, &'static str), &ClassVerdict> = BTreeMap::new();
+    let mut fired: Vec<&ClassVerdict> = Vec::new();
+    for x in v {
+        if x.fired {
+            fired.push(x);
+        } else {
+            last.insert((x.pass, format!("{:?}", x.subject), x.reason), x);
+        }
+    }
+    // A subject a pass fired on later is not "left alone".
+    let fired_subjects: Vec<(&'static str, String)> = fired
+        .iter()
+        .map(|x| (x.pass, format!("{:?}", x.subject)))
+        .collect();
+    let mut out = fired;
+    for ((pass, subject, _), x) in last {
+        if !fired_subjects.contains(&(pass, subject)) {
+            out.push(x);
+        }
+    }
+    out
+}
+
+fn count_constructs(unit: &UnitAst, out: &mut Outcome) {
+    for c in &unit.classes {
+        out.enum_constants += c.enum_constants.len();
+        if c.kind == JClassKind::Record {
+            out.records += 1;
+        }
+        for m in &c.members {
+            match m {
+                MemberAst::Method(x) => {
+                    if let Some(h) = &x.hidden {
+                        *out.hidden.entry(format!("method: {}", h.why)).or_default() += 1;
+                    }
+                    dexrs_idioms::walk::for_each_node(
+                        &x.body.stmts,
+                        &mut |s| {
+                            if matches!(s, Stmt::LocalClass(_)) {
+                                out.local_classes += 1;
+                            }
+                        },
+                        &mut |e| match &e.kind {
+                            dexrs_ast::ExprKind::Lambda { .. } => out.lambdas += 1,
+                            dexrs_ast::ExprKind::MethodRef { .. } => out.method_refs += 1,
+                            dexrs_ast::ExprKind::New { body: Some(_), .. } => out.anonymous += 1,
+                            dexrs_ast::ExprKind::OuterThis(_) => out.outer_this += 1,
+                            _ => {}
+                        },
+                    );
+                }
+                MemberAst::Field(f) => {
+                    if let Some(h) = &f.hidden {
+                        *out.hidden.entry(format!("field: {}", h.why)).or_default() += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(h) = &c.hidden {
+            if h.why != HideKind::Anonymous {
+                *out.hidden.entry(format!("class: {}", h.why)).or_default() += 1;
+            }
+        }
+    }
+}
+
+fn run_fixture(name: &str) -> Option<Outcome> {
+    class_common::with_fixture(name, "class_passes_over_the_fixtures", |program| {
+        let mut built = class_common::build(program, None);
+        let lift = |m| class_common::lift_one(program, m);
+        let mut out = Outcome::default();
+        let units = std::mem::take(&mut built.units);
+        for u in &units {
+            out.units += 1;
+            let facts = class_common::facts(program, &built, u, &lift);
+            let before = class_common::health(&u.unit, &facts);
+            out.methods += before.len();
+            let mut unit = u.unit.clone();
+            let mut fuel = Fuel::new(500_000_000);
+            let verdicts = run_class_passes(&mut unit, &facts, &mut fuel);
+            assert!(!fuel.is_exhausted(), "{name}: budget exhausted");
+            for v in last_verdicts(&verdicts) {
+                let c = out.passes.entry(v.pass).or_default();
+                let map = if v.fired { &mut c.fired } else { &mut c.left };
+                *map.entry(v.reason).or_default() += 1;
+            }
+            let after = class_common::health(&unit, &facts);
+            for (m, e) in class_common::regressions(&before, &after) {
+                out.regressions
+                    .push(format!("{}: {e}", class_common::member_name(program, m)));
+            }
+            count_constructs(&unit, &mut out);
+            // Running the passes again changes nothing: they reached their fixpoint.
+            let mut again = unit.clone();
+            let more = run_class_passes(&mut again, &facts, &mut Fuel::new(500_000_000));
+            assert!(
+                more.iter().all(|v| !v.fired),
+                "{name}: a second run fired: {:?}",
+                more.iter().filter(|v| v.fired).collect::<Vec<_>>()
+            );
+            assert_eq!(again, unit, "{name}: a second run changed the unit");
+        }
+        out
+    })
+}
+
+fn print(name: &str, o: &Outcome) {
+    println!(
+        "== {name}: {} units, {} checked bodies; constants {}, records {}, lambdas {}, method refs {}, anonymous {}, local classes {}, Outer.this {}",
+        o.units,
+        o.methods,
+        o.enum_constants,
+        o.records,
+        o.lambdas,
+        o.method_refs,
+        o.anonymous,
+        o.local_classes,
+        o.outer_this
+    );
+    for (pass, c) in &o.passes {
+        let fired: usize = c.fired.values().sum();
+        let left: usize = c.left.values().sum();
+        println!("   {pass}: fired {fired}, left alone {left}");
+        for (r, n) in &c.fired {
+            println!("      + {n} {r}");
+        }
+        for (r, n) in &c.left {
+            println!("      - {n} {r}");
+        }
+    }
+    if !o.hidden.is_empty() {
+        let list: Vec<String> = o.hidden.iter().map(|(k, n)| format!("{k} {n}")).collect();
+        println!("   hidden: {}", list.join(", "));
+    }
+}
+
+/// Every Java set in its three variants and every Kotlin set in its two.
+fn fixture_names() -> Vec<String> {
+    let mut out = Vec::new();
+    let dir = dexrs_testkit::fixtures_dir();
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .expect("fixtures")
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter_map(|n| n.strip_suffix(".dex").map(str::to_owned))
+        .filter(|n| n.starts_with("java-") || n.starts_with("kotlin-"))
+        .collect();
+    names.sort();
+    out.append(&mut names);
+    out
+}
+
+#[test]
+fn class_passes_over_the_fixtures() {
+    if class_common::class_set("class_passes_over_the_fixtures").is_none() {
+        return;
+    }
+    let start = Instant::now();
+    let mut all: BTreeMap<String, Outcome> = BTreeMap::new();
+    for name in fixture_names() {
+        let t = Instant::now();
+        let Some(o) = run_fixture(&name) else {
+            return;
+        };
+        print(&name, &o);
+        println!("   ({} ms)", t.elapsed().as_millis());
+        all.insert(name, o);
+    }
+    println!("total {} ms", start.elapsed().as_millis());
+    // No regression anywhere.
+    let regressions: Vec<String> = all
+        .iter()
+        .flat_map(|(n, o)| o.regressions.iter().map(move |r| format!("{n}: {r}")))
+        .collect();
+    assert!(
+        regressions.is_empty(),
+        "{} bodies failed after the passes:\n{}",
+        regressions.len(),
+        regressions.join("\n")
+    );
+    // The passes fire on the constructs the targeted fixtures hold.
+    let fired = |set: &str, pass: &str| -> usize {
+        all.get(set)
+            .and_then(|o| o.passes.get(pass))
+            .map_or(0, |c| c.fired.values().sum())
+    };
+    for v in ["", ".release", ".r8"] {
+        let inner = format!("java-inner{v}");
+        assert!(fired(&inner, "inner and local classes") >= 4, "{inner}");
+        assert!(fired(&inner, "anonymous classes") >= 2, "{inner}");
+        assert!(fired(&inner, "accessors") >= 1, "{inner}");
+        assert!(fired(&inner, "lambdas") >= 4, "{inner}");
+        let enums = format!("java-enums{v}");
+        assert_eq!(
+            all[&enums].enum_constants, 12,
+            "{enums}: A B C, 3 planets, 3 ops, ON OFF, ONLY"
+        );
+        assert!(fired(&enums, "enums") >= 6, "{enums}");
+        let statics = format!("java-statics{v}");
+        assert!(fired(&statics, "field initialisers") >= 1, "{statics}");
+        let indy = format!("java-invokedynamic{v}");
+        assert!(all[&indy].lambdas + all[&indy].method_refs >= 11, "{indy}");
+        let records = format!("java-records35{v}");
+        assert_eq!(all[&records].records, 3, "{records}");
+        let records = format!("java-records34{v}");
+        assert_eq!(all[&records].records, 2, "{records}");
+    }
+    for v in ["", ".release"] {
+        let inner = format!("java-inner{v}");
+        assert_eq!(
+            all[&inner].lambdas + all[&inner].method_refs,
+            8,
+            "{inner}: every lambda and reference"
+        );
+    }
+}

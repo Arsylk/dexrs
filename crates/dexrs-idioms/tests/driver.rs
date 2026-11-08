@@ -15,8 +15,8 @@ use dexrs_ast::{
     ClassAst, MemberAst, MemberKey, MethodAst, MethodKind, Stmt, SynthMethodAst, UnitAst,
 };
 use dexrs_idioms::{
-    IdiomTarget, MAX_ROUNDS, Pass, Plan, PlanParts, UnitFacts, UnitId, UnitParts, run_fixpoint,
-    run_idioms, run_legalise,
+    IdiomTarget, LEGALISE, MAX_ROUNDS, Pass, Plan, PlanParts, UnitFacts, UnitId, UnitParts,
+    run_fixpoint, run_idioms, run_legalise,
 };
 use dexrs_ir::{Fuel, MethodIr};
 use dexrs_model::{AccessFlags, ClassId, MethodId, Program, TypeId};
@@ -322,9 +322,14 @@ fn the_budget_stops_the_fixpoint_and_is_reported() {
         );
         assert!(r.budget_exhausted);
         assert_eq!(comments(&u, A), 0);
-        // Legalise is skipped after a budget stop.
+        // The registered list on no fuel: the first charge fails, the budget is reported
+        // exhausted, and legalise is skipped after the budget stop.
         let r = run_idioms(&mut unit(), facts, IdiomTarget::Java, &mut Fuel::new(0));
-        assert!(!r.budget_exhausted, "no registered pass, nothing charged");
+        assert!(r.budget_exhausted && !r.converged, "{r:?}");
+        assert!(r.runs.iter().all(|x| x.pass != LEGALISE), "{r:?}");
+        // An empty list charges nothing, so no fuel is enough.
+        let r = run_fixpoint(&mut unit(), facts, &[], &mut Fuel::new(0));
+        assert!(r.converged && !r.budget_exhausted && r.runs.is_empty());
     });
 }
 
@@ -340,15 +345,28 @@ fn a_synthesised_method_counts_for_its_cause() {
 }
 
 #[test]
-fn legalise_and_the_full_list_are_no_ops_until_registered() {
+fn legalise_runs_once_and_the_full_list_converges() {
     with_facts(|facts| {
         let mut u = unit();
+        // Legalise is one run of the one registered legalise pass, in round 0.
         let r = run_legalise(&mut u, facts, &mut Fuel::unlimited());
-        assert!(r.converged && r.runs.is_empty());
+        assert_eq!(
+            r.runs.iter().map(|x| (x.round, x.pass)).collect::<Vec<_>>(),
+            [(0, LEGALISE)],
+            "{r:?}"
+        );
+        assert!(!r.budget_exhausted);
+        // The full list reaches its fixpoint, then legalise runs once more.
         let r = run_idioms(&mut u, facts, IdiomTarget::Java, &mut Fuel::unlimited());
-        assert!(r.converged && r.runs.is_empty());
-        assert_eq!(u, unit());
+        assert!(r.converged && !r.budget_exhausted, "{r:?}");
+        assert!(r.rounds >= 1 && r.rounds <= MAX_ROUNDS);
+        assert_eq!(r.runs.iter().filter(|x| x.pass == LEGALISE).count(), 1);
+        assert_eq!(
+            r.runs.last().map(|x| (x.round, x.pass)),
+            Some((0, LEGALISE))
+        );
+        // An empty list does nothing.
         let r = run_fixpoint(&mut u, facts, &[], &mut Fuel::new(0));
-        assert!(r.converged && !r.budget_exhausted);
+        assert!(r.converged && !r.budget_exhausted && r.runs.is_empty());
     });
 }

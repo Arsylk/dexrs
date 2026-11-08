@@ -1,0 +1,229 @@
+//! `dexrs decompile`: Java source of one unit or of every unit of an artifact.
+//!
+//! The artifact's DEX files form one program, joined to a framework class set (the one
+//! `dexrs-decompile` embeds by default, a set file with `--framework`, none with
+//! `--no-framework`), with its reverse-reference index built; the plan of
+//! `docs/DECOMPILE.md` §2 is computed for the whole program (so `--class` pays for it too),
+//! and the unit holding `--class`, or every unit in unit order, is decompiled and written
+//! to the output; units are decompiled in parallel and written in unit order. Every unit's
+//! text is preceded by a `// <path>` line naming the file `export` would write it to,
+//! except with `--class`, which writes exactly the file's text.
+//!
+//! The shared pieces of `decompile` and `export` live here too: building the program
+//! ([`with_program`]) and reading the list files of the oracle options
+//! ([`read_method_list`], [`read_class_list`]).
+
+use std::collections::BTreeSet;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use dexrs_container::Artifact;
+use dexrs_decompile::{DecompileOptions, TierCounts};
+use dexrs_model::{ClassId, ClassSet, MethodId, Program, Role};
+
+use crate::commands::classset::load_class_set;
+use crate::{Error, Result};
+
+/// Which framework class set the program joins.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum FrameworkChoice {
+    /// The set `dexrs-decompile` embeds (`android-37.0/android.jar`).
+    #[default]
+    Embedded,
+    /// A class set file, raw or compressed.
+    File(PathBuf),
+    /// No class set.
+    None,
+}
+
+/// Options of `dexrs decompile`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecompileArgs {
+    /// The artifact: a DEX file, a DEX container or a ZIP archive.
+    pub path: PathBuf,
+    /// Only the unit holding this class, as a descriptor (`Lcom/foo/Bar;`) or a dotted
+    /// binary name (`com.foo.Bar`, `com.foo.Bar$Inner`).
+    pub class: Option<String>,
+    /// The framework class set.
+    pub framework: FrameworkChoice,
+}
+
+impl DecompileArgs {
+    /// Options for `path`: every unit, the embedded framework class set.
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            class: None,
+            framework: FrameworkChoice::Embedded,
+        }
+    }
+}
+
+/// What `decompile` wrote.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DecompileSummary {
+    /// Units written.
+    pub units: usize,
+    /// The tiers of the printed methods with code.
+    pub tiers: TierCounts,
+}
+
+/// Runs `dexrs decompile`.
+///
+/// # Errors
+///
+/// The artifact or the class set cannot be read, a DEX file cannot be opened or joined to
+/// the program, `--class` names no class of the artifact, or the output cannot be written.
+pub fn decompile(args: &DecompileArgs, out: &mut dyn Write) -> Result<DecompileSummary> {
+    with_program(&args.path, &args.framework, |program| {
+        let opts = DecompileOptions::default();
+        let plan = dexrs_decompile::plan(program, &opts);
+        let units: Vec<dexrs_idioms::UnitId> = match &args.class {
+            Some(name) => {
+                let c = find_class(program, name).ok_or_else(|| Error::ClassNotFound {
+                    class: name.clone(),
+                })?;
+                vec![plan.unit_of(c).ok_or_else(|| Error::ClassNotFound {
+                    class: name.clone(),
+                })?]
+            }
+            None => plan.unit_ids().collect(),
+        };
+        let mut summary = DecompileSummary::default();
+        dexrs_decompile::decompile_units(program, &plan, &units, &opts, |unit| {
+            if args.class.is_none() {
+                writeln!(out, "// {}", unit.path)?;
+            }
+            out.write_all(unit.text.as_bytes())?;
+            if args.class.is_none() {
+                writeln!(out)?;
+            }
+            for m in unit
+                .methods
+                .iter()
+                .filter(|m| m.has_code && m.hidden.is_none())
+            {
+                summary.tiers.add(m.tier);
+            }
+            summary.units += 1;
+            Ok::<(), Error>(())
+        })?;
+        Ok(summary)
+    })
+}
+
+/// Builds the program of the artifact at `path` joined to `framework`, with its
+/// reverse-reference index, and runs `f` on it.
+///
+/// # Errors
+///
+/// The artifact or the class set cannot be read, or a DEX file cannot be opened or joined;
+/// otherwise what `f` returns.
+pub fn with_program<T>(
+    path: &Path,
+    framework: &FrameworkChoice,
+    f: impl FnOnce(&Program<'_>) -> Result<T>,
+) -> Result<T> {
+    let set: Option<ClassSet> =
+        match framework {
+            FrameworkChoice::Embedded => Some(dexrs_decompile::embedded_framework().map_err(
+                |e| Error::ClassSetInput {
+                    input: "the embedded framework class set".to_owned(),
+                    reason: e.to_string(),
+                },
+            )?),
+            FrameworkChoice::File(p) => Some(load_class_set(p)?),
+            FrameworkChoice::None => None,
+        };
+    let artifact = Artifact::open(path)?;
+    let entries = artifact.dex_entries()?;
+    let mut program = Program::new();
+    let model_error = |label: String, source: dexrs_model::Error| Error::ClassSet {
+        path: label,
+        source,
+    };
+    if let Some(set) = &set {
+        program
+            .set_framework(set)
+            .map_err(|e| model_error(path.display().to_string(), e))?;
+    }
+    for entry in &entries {
+        let label = entry.to_string();
+        let dex = entry.open().map_err(Error::Open)?;
+        program
+            .add_dex_with(&label, dex, Role::Primary, entry.is_art_loadable())
+            .map_err(|e| model_error(label.clone(), e))?;
+    }
+    program
+        .finish()
+        .map_err(|e| model_error(path.display().to_string(), e))?;
+    program.build_xrefs();
+    f(&program)
+}
+
+/// The class a descriptor (`Lcom/foo/Bar;`) or dotted binary name (`com.foo.Bar$In`)
+/// names, when the program defines it.
+pub fn find_class(program: &Program<'_>, name: &str) -> Option<ClassId> {
+    let desc = if name.starts_with('L') && name.ends_with(';') {
+        name.to_owned()
+    } else {
+        format!("L{};", name.replace('.', "/"))
+    };
+    let ty = program.symbols().lookup_type(&desc)?;
+    program.class_id(ty)
+}
+
+/// The lines of a list file: blank lines and lines starting with `#` are left out, the
+/// others trimmed.
+fn list_lines(path: &Path) -> Result<Vec<(usize, String)>> {
+    let text = std::fs::read_to_string(path).map_err(|e| Error::ClassSetInput {
+        input: path.display().to_string(),
+        reason: e.to_string(),
+    })?;
+    Ok(text
+        .lines()
+        .enumerate()
+        .map(|(i, l)| (i + 1, l.trim().to_owned()))
+        .filter(|(_, l)| !l.is_empty() && !l.starts_with('#'))
+        .collect())
+}
+
+/// Reads a `--force-fallback` file: one method per line as its descriptor
+/// (`Lcom/foo/Bar;->name(I)V`).
+///
+/// # Errors
+///
+/// The file cannot be read, or a line names no method of the program.
+pub fn read_method_list(program: &Program<'_>, path: &Path) -> Result<BTreeSet<MethodId>> {
+    let mut out = BTreeSet::new();
+    for (line, text) in list_lines(path)? {
+        let m =
+            program
+                .symbols()
+                .lookup_method_desc(&text)
+                .ok_or_else(|| Error::ClassSetInput {
+                    input: path.display().to_string(),
+                    reason: format!("line {line}: no method {text}"),
+                })?;
+        out.insert(m);
+    }
+    Ok(out)
+}
+
+/// Reads an `--erase-class` or `--qualify-all` file: one class per line as a descriptor
+/// or dotted binary name.
+///
+/// # Errors
+///
+/// The file cannot be read, or a line names no class of the program.
+pub fn read_class_list(program: &Program<'_>, path: &Path) -> Result<BTreeSet<ClassId>> {
+    let mut out = BTreeSet::new();
+    for (line, text) in list_lines(path)? {
+        let c = find_class(program, &text).ok_or_else(|| Error::ClassSetInput {
+            input: path.display().to_string(),
+            reason: format!("line {line}: no class {text}"),
+        })?;
+        out.insert(c);
+    }
+    Ok(out)
+}

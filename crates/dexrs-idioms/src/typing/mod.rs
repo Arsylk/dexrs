@@ -896,6 +896,39 @@ impl<'s, 'a> Typer<'s, 'a> {
         self.scoped(&ret, sure)
     }
 
+    /// Type `t` seen as its supertype class `owner`, with the type arguments the signatures
+    /// give it (JLS §4.10.2), or `owner` itself when it is not generic; `None` when the
+    /// signatures do not say.
+    pub(crate) fn view_as(&self, t: &JType, owner: TypeId) -> Option<JType> {
+        let generic = self
+            .sigs()
+            .class(owner)
+            .is_some_and(|c| !c.type_params.is_empty());
+        if !generic {
+            return Some(JType::class(owner));
+        }
+        let r = convert::jtype_to_type(t)?;
+        let args = self.sigs().as_super(&r, owner)?;
+        self.to_j(&Type::Class { ty: owner, args })
+    }
+
+    /// For each declared parameter of `m` invoked as `kind`, whether its type mentions a
+    /// type variable of `m` itself, so that a call infers it from the arguments (JLS
+    /// §18.5.1). `None` when the program does not describe `m`.
+    pub(crate) fn params_with_method_vars(
+        &self,
+        m: MethodId,
+        kind: InvokeKind,
+    ) -> Option<Vec<bool>> {
+        let sig = self.method_sig(m, kind)?;
+        Some(
+            sig.params
+                .iter()
+                .map(|p| sig.type_params > 0 && mentions_method_vars(p, m))
+                .collect(),
+        )
+    }
+
     /// The parameter types of a call of `m` invoked as `kind` on a receiver of type `recv`
     /// with `args`: the receiver's type arguments and the method's bound type parameters
     /// substituted, unbound ones erased; and whether the last parameter is

@@ -55,6 +55,17 @@ fn main() -> ExitCode {
         Command::Classset(options) => run(|out| {
             dexrs::commands::classset(&options, out).and_then(|s| verdict(s.first_error()))
         }),
+        Command::Decompile(options) => {
+            run(|out| dexrs::commands::decompile(&options, out).map(|_| ()))
+        }
+        Command::Export(options) => run(|out| {
+            dexrs::commands::export(&options, out).and_then(|r| {
+                verdict(
+                    r.first_error()
+                        .map(|e| Error::Io(io::Error::other(e.to_string()))),
+                )
+            })
+        }),
     }
 }
 

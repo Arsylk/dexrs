@@ -1,0 +1,215 @@
+//! What the driver reports per method, per class and per export (`docs/DECOMPILE.md` §10,
+//! step 4, and §12).
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use dexrs_ast::{MemberAst, Tier, UnitAst};
+use dexrs_model::{ClassId, MethodId};
+
+use crate::driver::{ClassInfo, Cx, MethodState, class_name};
+
+/// What became of one method.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MethodReport {
+    /// The method.
+    pub method: MethodId,
+    /// Its class.
+    pub class: ClassId,
+    /// Its descriptor (`Lcom/x/Y;->m(I)V`).
+    pub name: String,
+    /// The tier it prints at.
+    pub tier: Tier,
+    /// The fallback reasons, in the order its tiers dropped (`forced`, `budget`,
+    /// `type Bottom`, `structure: <kind>`, `verify`, `types`, `no Java form: <node>`, ...).
+    pub reasons: Vec<String>,
+    /// What each `verify` or `types` failure found (the check's message with the statement
+    /// and provenance), in the order its tiers dropped.
+    pub details: Vec<String>,
+    /// The passes that changed it.
+    pub passes: Vec<&'static str>,
+    /// Whether it has code.
+    pub has_code: bool,
+    /// Whether it is synthetic.
+    pub synthetic: bool,
+    /// Whether it is a bridge.
+    pub bridge: bool,
+    /// Why it is not printed, when a pass hid it.
+    pub hidden: Option<String>,
+    /// Whether its types hold a `Bottom`.
+    pub bottom: bool,
+    /// Whether `force_fallback` listed it.
+    pub forced: bool,
+    /// The signatures ignored for it or its locals (`docs/DECOMPILE.md` §5: a parameter
+    /// count or erasure that does not match the descriptor, a malformed signature), each
+    /// with why; the method prints those parts erased.
+    pub ignored_signatures: Vec<String>,
+    /// The time spent on this method alone: its lift, inference and structuring, its
+    /// restructuring after tier drops, and its checks in every finish round (excluded from
+    /// comparisons).
+    pub time: Duration,
+    /// Its share of the work its unit does as a whole (the unit's signatures, assembly,
+    /// idiom fixpoint, legalise, class-level fallbacks, placement and printing, every
+    /// round), in proportion to the size of its printed body. `time + shared` is the
+    /// method's whole cost, which `docs/DECOMPILE.md` §13.8 bounds (excluded from
+    /// comparisons).
+    pub shared: Duration,
+}
+
+impl MethodReport {
+    /// Whether it counts in the recompilation denominator (`docs/DECOMPILE.md` §13.1): it
+    /// has code and is neither synthetic nor a bridge.
+    #[must_use]
+    pub const fn in_denominator(&self) -> bool {
+        self.has_code && !self.synthetic && !self.bridge
+    }
+
+    /// The method's whole cost: its own time and its share of its unit's.
+    #[must_use]
+    pub fn total_time(&self) -> Duration {
+        self.time + self.shared
+    }
+
+    pub(crate) fn of(
+        cx: &Cx<'_, '_>,
+        st: &MethodState,
+        printed: &Printed,
+        passes: &BTreeMap<MethodId, Vec<&'static str>>,
+    ) -> Self {
+        let p = cx.program;
+        let access = p
+            .get_class_by_id(st.class)
+            .and_then(|c| c.methods.get(st.index))
+            .map(|m| m.access)
+            .unwrap_or_default();
+        let printed = printed.methods.get(&st.id);
+        let hidden = printed.and_then(|(_, h)| h.clone());
+        let tier = printed.map_or(
+            st.tier,
+            |&(t, _)| {
+                if st.has_code { t.max(st.tier) } else { t }
+            },
+        );
+        Self {
+            method: st.id,
+            class: st.class,
+            name: p.symbols().method_descriptor(st.id),
+            tier,
+            reasons: st.reasons.clone(),
+            details: st.details.clone(),
+            passes: passes.get(&st.id).cloned().unwrap_or_default(),
+            has_code: st.has_code,
+            synthetic: access.is_synthetic(),
+            bridge: access.is_bridge(),
+            hidden,
+            bottom: st.bottom,
+            forced: st.forced,
+            ignored_signatures: st.ignored_signatures.clone(),
+            time: st.time,
+            shared: st.shared,
+        }
+    }
+}
+
+/// The tier and hiding of every method and class of a final unit, looked up once.
+pub(crate) struct Printed {
+    methods: BTreeMap<MethodId, (Tier, Option<String>)>,
+    classes: BTreeMap<ClassId, Option<String>>,
+}
+
+impl Printed {
+    /// Indexes `ast`.
+    pub(crate) fn of(ast: &UnitAst) -> Self {
+        let mut methods = BTreeMap::new();
+        let mut classes = BTreeMap::new();
+        for c in &ast.classes {
+            classes
+                .entry(c.id)
+                .or_insert_with(|| c.hidden.as_ref().map(|h| h.why.to_string()));
+            for m in &c.members {
+                if let MemberAst::Method(x) = m {
+                    methods
+                        .entry(x.id)
+                        .or_insert_with(|| (x.tier, x.hidden.as_ref().map(|h| h.why.to_string())));
+                }
+            }
+        }
+        Self { methods, classes }
+    }
+}
+
+/// What became of one class.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClassReport {
+    /// The class.
+    pub class: ClassId,
+    /// Its binary name, dotted (`com.x.Outer$Inner`).
+    pub name: String,
+    /// The class-level fallback it printed through (`enum`, `record`), if any.
+    pub fallback: Option<&'static str>,
+    /// Why it is not printed, when a pass hid it.
+    pub hidden: Option<String>,
+    /// The signatures ignored for the class or its fields (`docs/DECOMPILE.md` §5), each
+    /// with what it belongs to and why; those parts print erased.
+    pub ignored_signatures: Vec<String>,
+}
+
+impl ClassReport {
+    pub(crate) fn of(
+        cx: &Cx<'_, '_>,
+        info: &ClassInfo<'_>,
+        printed: &Printed,
+        fallbacks: &BTreeMap<ClassId, &'static str>,
+        ignored_signatures: Vec<String>,
+    ) -> Self {
+        let id = info.def.id;
+        Self {
+            class: id,
+            name: class_name(cx.program, id),
+            fallback: fallbacks.get(&id).copied(),
+            hidden: printed.classes.get(&id).cloned().flatten(),
+            ignored_signatures,
+        }
+    }
+}
+
+/// How many methods print at each tier.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct TierCounts {
+    /// Tier 1.
+    pub expression: u64,
+    /// Tier 2.
+    pub statement: u64,
+    /// Tier 3.
+    pub listing: u64,
+    /// Tier 4.
+    pub bytecode: u64,
+}
+
+impl TierCounts {
+    /// Counts one method at `tier`.
+    pub fn add(&mut self, tier: Tier) {
+        let slot = match tier {
+            Tier::Expression => &mut self.expression,
+            Tier::Statement => &mut self.statement,
+            Tier::Listing => &mut self.listing,
+            Tier::Bytecode => &mut self.bytecode,
+        };
+        *slot = slot.saturating_add(1);
+    }
+
+    /// Every method counted.
+    #[must_use]
+    pub const fn total(&self) -> u64 {
+        self.expression
+            .saturating_add(self.statement)
+            .saturating_add(self.listing)
+            .saturating_add(self.bytecode)
+    }
+
+    /// Methods at tier 1 or 2.
+    #[must_use]
+    pub const fn structured(&self) -> u64 {
+        self.expression.saturating_add(self.statement)
+    }
+}

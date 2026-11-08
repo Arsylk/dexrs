@@ -1,0 +1,406 @@
+//! The per-method context the expression passes work in, and the drivers that run a rewrite
+//! over every body (and every field initialiser and enum constant argument) of a unit.
+//!
+//! A pass never mutates the unit while it types code: the drivers type against the unit as
+//! it was when the pass started, rewrite a copy of one body at a time, and write the changed
+//! bodies back at the end. Locals a rewrite adds go to the context's working copy of the
+//! local table, which the typing queries read, and are appended to the body with it.
+//!
+//! Every typing query spends the pass's fuel ([`Cx::typed`]); a query that finds the fuel
+//! spent answers "not sure", which every pass treats as "cannot prove", and the drivers stop
+//! visiting further bodies.
+
+use std::cell::{Cell, RefCell};
+
+use dexrs_ast::{
+    ClassAst, Expr, FieldAst, JType, LocalDecl, LocalId, MemberAst, MethodAst, Stmt, Tier, UnitAst,
+};
+use dexrs_ir::Fuel;
+use dexrs_model::{Prim, Program, Subtype, Symbols, TypeId};
+
+use crate::expr::overload::OverloadCache;
+use crate::facts::UnitFacts;
+use crate::index::UnitIndex;
+use crate::scope::Scope;
+use crate::typing::{Ctx, Typed, Typer};
+use crate::walk;
+
+/// The work units one typing query may spend at most, so that one query cannot take the
+/// whole budget of a pass.
+const QUERY_CAP: u64 = 1 << 20;
+
+/// What the code being rewritten belongs to.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Owner<'a> {
+    /// A method body.
+    Method(&'a MethodAst),
+    /// A field's initialiser.
+    Field(&'a FieldAst),
+    /// An enum constant's arguments (the class is the enum).
+    EnumConstant,
+}
+
+/// The context of one body (or initialiser) during one pass run: the unit as the pass
+/// found it, the enclosing class and member, the working local table and the fuel.
+pub(crate) struct Cx<'a> {
+    /// The unit's facts.
+    pub(crate) facts: &'a UnitFacts<'a>,
+    /// The unit as the pass found it.
+    pub(crate) unit: &'a UnitAst,
+    /// The index of [`unit`](Self::unit).
+    pub(crate) index: &'a UnitIndex<'a>,
+    /// The enclosing class.
+    pub(crate) class: &'a ClassAst,
+    /// The member whose code this is.
+    pub(crate) owner: Owner<'a>,
+    /// The local table, with the locals the rewrite added appended.
+    pub(crate) locals: Vec<LocalDecl>,
+    /// How deep the code nested when the pass found it ([`walk::nesting`], up to
+    /// [`walk::WALK_DEPTH`] + 1): a rewrite that adds `k` levels anywhere keeps the code
+    /// within [`dexrs_ast::MAX_DEPTH`] when `body_depth + k` does.
+    pub(crate) body_depth: usize,
+    /// The overload sets and class method indexes of the pass run, shared by its bodies.
+    pub(crate) overloads: &'a RefCell<OverloadCache>,
+    fuel: &'a Cell<Fuel>,
+    out: &'a Cell<bool>,
+}
+
+impl<'a> Cx<'a> {
+    /// The program.
+    pub(crate) fn program(&self) -> &'a Program<'a> {
+        self.facts.program
+    }
+
+    /// The program's symbols.
+    pub(crate) fn symbols(&self) -> &'a Symbols {
+        self.facts.program.symbols()
+    }
+
+    /// The method whose body this is, `None` for an initialiser.
+    pub(crate) const fn method(&self) -> Option<&'a MethodAst> {
+        match self.owner {
+            Owner::Method(m) => Some(m),
+            Owner::Field(_) | Owner::EnumConstant => None,
+        }
+    }
+
+    /// The scope of the code, over the working local table.
+    pub(crate) fn scope(&self) -> Scope<'_> {
+        let s = match self.owner {
+            Owner::Method(m) => Scope::for_method(self.facts, self.unit, self.class, m),
+            Owner::Field(f) => Scope::for_field(self.facts, self.unit, self.class, f),
+            Owner::EnumConstant => Scope::new(self.facts, self.class.ty).with_unit(self.unit),
+        };
+        s.with_index(self.index).with_locals(&self.locals)
+    }
+
+    /// Spends `units` of the fuel; `false` (and the pass is out of fuel) when it ran out.
+    pub(crate) fn charge(&self, units: u64) -> bool {
+        let mut f = self.fuel.get();
+        let ok = f.consume(units).is_ok();
+        self.fuel.set(f);
+        if !ok {
+            self.out.set(true);
+        }
+        ok
+    }
+
+    /// Whether the pass ran out of fuel.
+    pub(crate) fn out_of_fuel(&self) -> bool {
+        self.out.get()
+    }
+
+    /// Runs `f` with a typing query over the code's scope, charging what it spent.
+    pub(crate) fn with_typer<R>(&self, f: impl FnOnce(&Typer<'_, '_>) -> R) -> R {
+        let scope = self.scope();
+        let budget = self.fuel.get().remaining().min(QUERY_CAP);
+        let t = Typer::new(&scope, budget);
+        let r = f(&t);
+        let mut fuel = self.fuel.get();
+        if t.settle(&mut fuel).is_err() {
+            self.out.set(true);
+        }
+        self.fuel.set(fuel);
+        r
+    }
+
+    /// The JLS type of `e` and whether the rules decided it.
+    pub(crate) fn typed(&self, e: &Expr) -> Typed {
+        if self.out_of_fuel() {
+            return Typed::unsure(e.ty.clone());
+        }
+        self.with_typer(|t| t.ty(e))
+    }
+
+    /// The JLS type of `e` when the rules decide it.
+    pub(crate) fn sure_type(&self, e: &Expr) -> Option<JType> {
+        let t = self.typed(e);
+        t.sure.then_some(t.ty)
+    }
+
+    /// Whether `s` is a subtype of `t` (generics included).
+    pub(crate) fn subtype(&self, s: &JType, t: &JType) -> Subtype {
+        if self.out_of_fuel() {
+            return Subtype::Unknown;
+        }
+        self.with_typer(|ty| ty.subtype(s, t))
+    }
+
+    /// Whether `e` converts to `target` in an assignment (`assign`) or invocation context.
+    pub(crate) fn compatible(&self, e: &Expr, target: &JType, assign: bool) -> Subtype {
+        if self.out_of_fuel() {
+            return Subtype::Unknown;
+        }
+        let ctx = if assign { Ctx::Assign } else { Ctx::Invoke };
+        self.with_typer(|t| t.compatible(e, target, ctx))
+    }
+
+    /// The erasure of `t`.
+    pub(crate) fn erasure(&self, t: &JType) -> JType {
+        self.with_typer(|ty| ty.erasure(t))
+    }
+
+    /// The primitive `t` unboxes to (itself for a primitive).
+    pub(crate) fn unboxed(&self, t: &JType) -> Option<Prim> {
+        match t {
+            JType::Prim(p) if *p != Prim::Void => Some(*p),
+            JType::Class { ty, .. } => self.facts.plan.known().unbox(*ty),
+            _ => None,
+        }
+    }
+
+    /// The box class of `p`.
+    pub(crate) fn box_of(&self, p: Prim) -> Option<TypeId> {
+        self.facts.plan.known().box_of(p)
+    }
+
+    /// Whether `t` is `java.lang.String`.
+    pub(crate) fn is_string(&self, t: &JType) -> bool {
+        matches!(t, JType::Class { ty, .. } if Some(*ty) == self.facts.plan.known().string)
+    }
+
+    /// The `java.lang.String` type, when the program knows it.
+    pub(crate) fn string_type(&self) -> Option<JType> {
+        self.facts.plan.known().string.map(JType::class)
+    }
+
+    /// The declared type of local `l` in the working table.
+    pub(crate) fn local_type(&self, l: LocalId) -> Option<&JType> {
+        self.locals.get(l.index()).map(|d| &d.ty)
+    }
+
+    /// Appends a fresh variable of type `ty` to the working table.
+    pub(crate) fn add_local(&mut self, decl: LocalDecl) -> Option<LocalId> {
+        let id = LocalId::from_index(self.locals.len())?;
+        self.locals.push(decl);
+        Some(id)
+    }
+}
+
+/// Whether a pass rewrites the body of `m`: a tier 1 or 2 method with a body.
+pub(crate) fn rewritable(m: &MethodAst) -> bool {
+    matches!(m.tier, Tier::Expression | Tier::Statement) && !m.has_no_body()
+}
+
+/// Whether a rewrite that took code nesting `before` levels deep to `after` levels may be
+/// kept: it stays within [`dexrs_ast::MAX_DEPTH`], or makes code that already nested deeper
+/// no deeper. A rewrite that would push verifiable code past the limit is dropped, so that no
+/// pass turns a printable body into one that fails `dexrs_ast::verify` (and, with the
+/// passes' own bounds, no body grows deep enough to strain the recursive clone, hash and drop
+/// of the tree).
+pub(crate) const fn fits_depth(before: usize, after: usize) -> bool {
+    after <= dexrs_ast::MAX_DEPTH || after <= before
+}
+
+/// A changed body: class and member positions, the new statements and local table.
+type Change = (usize, usize, Vec<Stmt>, Vec<LocalDecl>);
+
+/// Runs `f` over a copy of the body of every rewritable method of `unit` that `pick`
+/// accepts, and writes back the bodies `f` reports changed. Stops visiting when the fuel
+/// runs out (the bodies already rewritten are kept). Returns whether something changed.
+pub(crate) fn rewrite_methods(
+    unit: &mut UnitAst,
+    facts: &UnitFacts<'_>,
+    fuel: &mut Fuel,
+    pick: impl Fn(&MethodAst) -> bool,
+    mut f: impl FnMut(&mut Cx<'_>, &mut Vec<Stmt>) -> bool,
+) -> bool {
+    let fuel_cell = Cell::new(*fuel);
+    let out = Cell::new(false);
+    let overloads = RefCell::new(OverloadCache::default());
+    let mut changes: Vec<Change> = Vec::new();
+    {
+        let shared: &UnitAst = unit;
+        let index = UnitIndex::new(shared);
+        'classes: for (ci, class) in shared.classes.iter().enumerate() {
+            for (mi, member) in class.members.iter().enumerate() {
+                let MemberAst::Method(m) = member else {
+                    continue;
+                };
+                if !rewritable(m) || !pick(m) {
+                    continue;
+                }
+                let mut cx = Cx {
+                    facts,
+                    unit: shared,
+                    index: &index,
+                    class,
+                    owner: Owner::Method(m),
+                    locals: m.body.locals.clone(),
+                    body_depth: walk::nesting(&m.body.stmts, walk::WALK_DEPTH),
+                    overloads: &overloads,
+                    fuel: &fuel_cell,
+                    out: &out,
+                };
+                // Copying the body and measuring its nesting before and after is work
+                // beyond the driver's one visit.
+                let size = walk::node_count(&m.body.stmts) as u64;
+                if !cx.charge(size.saturating_mul(3).saturating_add(1)) {
+                    break 'classes;
+                }
+                let mut stmts = m.body.stmts.clone();
+                if f(&mut cx, &mut stmts)
+                    && fits_depth(cx.body_depth, walk::nesting(&stmts, walk::WALK_DEPTH))
+                {
+                    changes.push((ci, mi, stmts, cx.locals));
+                }
+                if out.get() {
+                    break 'classes;
+                }
+            }
+        }
+    }
+    let changed = !changes.is_empty();
+    for (ci, mi, stmts, locals) in changes {
+        if let Some(MemberAst::Method(m)) =
+            unit.classes.get_mut(ci).and_then(|c| c.members.get_mut(mi))
+        {
+            m.body.stmts = stmts;
+            m.body.locals = locals;
+        }
+    }
+    *fuel = fuel_cell.get();
+    if out.get() {
+        let _ = fuel.consume(fuel.remaining().saturating_add(1));
+    }
+    changed
+}
+
+/// Where an initialiser expression lives.
+#[derive(Clone, Copy, Debug)]
+enum InitSlot {
+    /// The initialiser of the field at this member position.
+    Field(usize),
+    /// Argument `arg` of enum constant `constant`.
+    EnumArg { constant: usize, arg: usize },
+}
+
+/// Runs `f` over a copy of every field initialiser and enum constant argument of `unit`,
+/// with the type the expression must fit (the field's type; `None` for an enum constant's
+/// argument), and writes back the changed ones.
+pub(crate) fn rewrite_inits(
+    unit: &mut UnitAst,
+    facts: &UnitFacts<'_>,
+    fuel: &mut Fuel,
+    mut f: impl FnMut(&mut Cx<'_>, &mut Expr, Option<&JType>) -> bool,
+) -> bool {
+    let fuel_cell = Cell::new(*fuel);
+    let out = Cell::new(false);
+    let overloads = RefCell::new(OverloadCache::default());
+    let mut changes: Vec<(usize, InitSlot, Expr, Vec<LocalDecl>)> = Vec::new();
+    {
+        let shared: &UnitAst = unit;
+        let index = UnitIndex::new(shared);
+        'classes: for (ci, class) in shared.classes.iter().enumerate() {
+            for (mi, member) in class.members.iter().enumerate() {
+                let MemberAst::Field(fd) = member else {
+                    continue;
+                };
+                let Some(init) = &fd.init else {
+                    continue;
+                };
+                let mut cx = Cx {
+                    facts,
+                    unit: shared,
+                    index: &index,
+                    class,
+                    owner: Owner::Field(fd),
+                    locals: fd.locals.clone(),
+                    body_depth: walk::expr_nesting_of(init, walk::WALK_DEPTH),
+                    overloads: &overloads,
+                    fuel: &fuel_cell,
+                    out: &out,
+                };
+                let mut e = init.clone();
+                if f(&mut cx, &mut e, Some(&fd.ty))
+                    && fits_depth(cx.body_depth, walk::expr_nesting_of(&e, walk::WALK_DEPTH))
+                {
+                    changes.push((ci, InitSlot::Field(mi), e, cx.locals));
+                }
+                if out.get() {
+                    break 'classes;
+                }
+            }
+            for (ki, k) in class.enum_constants.iter().enumerate() {
+                for (ai, a) in k.args.iter().enumerate() {
+                    let mut cx = Cx {
+                        facts,
+                        unit: shared,
+                        index: &index,
+                        class,
+                        owner: Owner::EnumConstant,
+                        locals: k.locals.clone(),
+                        body_depth: walk::expr_nesting_of(a, walk::WALK_DEPTH),
+                        overloads: &overloads,
+                        fuel: &fuel_cell,
+                        out: &out,
+                    };
+                    let mut e = a.clone();
+                    if f(&mut cx, &mut e, None)
+                        && fits_depth(cx.body_depth, walk::expr_nesting_of(&e, walk::WALK_DEPTH))
+                    {
+                        changes.push((
+                            ci,
+                            InitSlot::EnumArg {
+                                constant: ki,
+                                arg: ai,
+                            },
+                            e,
+                            cx.locals,
+                        ));
+                    }
+                    if out.get() {
+                        break 'classes;
+                    }
+                }
+            }
+        }
+    }
+    let changed = !changes.is_empty();
+    for (ci, slot, e, locals) in changes {
+        let Some(class) = unit.classes.get_mut(ci) else {
+            continue;
+        };
+        match slot {
+            InitSlot::Field(mi) => {
+                if let Some(MemberAst::Field(fd)) = class.members.get_mut(mi) {
+                    fd.init = Some(e);
+                    fd.locals = locals;
+                }
+            }
+            InitSlot::EnumArg { constant, arg } => {
+                if let Some(k) = class.enum_constants.get_mut(constant) {
+                    if let Some(a) = k.args.get_mut(arg) {
+                        *a = e;
+                    }
+                    k.locals = locals;
+                }
+            }
+        }
+    }
+    *fuel = fuel_cell.get();
+    if out.get() {
+        let _ = fuel.consume(fuel.remaining().saturating_add(1));
+    }
+    changed
+}

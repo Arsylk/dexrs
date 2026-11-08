@@ -1,5 +1,105 @@
-//! Program plan, per-unit decompilation driver, class assembly, fallback tiers, export
+//! Program plan, per-unit decompilation driver, class assembly, fallback tiers and export.
 //!
-//! The contract is `docs/DECOMPILE.md`.
+//! The contract is `docs/DECOMPILE.md`: this crate implements §1 (the pipeline), §2 (the
+//! plan), §9 (class assembly), §10 (finish), §11 (fallback) and §12 (the driver and
+//! export). The idiom passes live in `dexrs-idioms`; the driver runs whatever its
+//! registries list, so a new pass plugs in without a change here.
+//!
+//! ```text
+//! plan(program, opts)            once per program: units, aliases, name environment, throws
+//! decompile_unit(.., unit, ..)   per unit: lift, signatures, infer, structure, skeleton,
+//!                                idioms, legalise, finish, print
+//! export(program, plan, dir, ..) every unit in parallel: .java, .java.map, report.json
+//! ```
+//!
+//! Whoever builds the [`Program`](dexrs_model::Program) owns the framework class set
+//! ([`embedded_framework`] inflates the one this crate carries), calls
+//! `program.set_framework(&set)` before `finish()` and `build_xrefs()` after it.
+//!
+//! # Determinism and bounds
+//!
+//! Every step is a pure function of the finished program, the plan and the options. Work
+//! runs in parallel only over units and over the methods of a unit, and results are
+//! collected in id order, so the output does not depend on the thread count. Every stage of
+//! a method runs under a deterministic fuel budget ([`Budgets`]); a stage that runs out
+//! drops the method to a fallback tier with the reason `budget`.
 
 #![forbid(unsafe_code)]
+// Tests assert on inputs they built themselves, so unwrap, indexing and panic are the intended
+// failure mode there. The lints stay on for the library build, which --all-targets also runs.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::panic
+    )
+)]
+
+mod annotations;
+mod classlevel;
+mod driver;
+mod error;
+mod export;
+mod finish;
+mod json;
+mod names;
+mod options;
+mod plan;
+mod report;
+mod skeleton;
+mod stubs;
+mod values;
+
+pub use driver::{UnitOutput, decompile_unit};
+pub use error::{Error, Result};
+pub use export::{
+    ExportReport, ExportTimings, REPORT_FILE, UnitSummary, decompile_units, export, with_threads,
+};
+pub use options::{Budgets, DecompileOptions};
+pub use plan::{plan, plan_units};
+pub use report::{ClassReport, MethodReport, TierCounts};
+
+use dexrs_model::classset::ClassSet;
+
+/// The compressed framework class set this crate carries: the declarations of the local
+/// SDK's `android-37.0/android.jar` as one zlib stream (`docs/DECOMPILE.md` §3).
+const EMBEDDED_FRAMEWORK: &[u8] = include_bytes!("../../../assets/framework/android-37.dxcs");
+
+/// The most bytes the embedded set may inflate to.
+const EMBEDDED_LIMIT: usize = 256 << 20;
+
+/// The framework class set embedded in the crate (`assets/framework/android-37.dxcs`),
+/// inflated and parsed. The caller joins it to a program with `Program::set_framework`
+/// before `finish()`.
+///
+/// # Errors
+///
+/// [`Error::Framework`] when the asset does not inflate or is not a class set; both are
+/// build defects, never input-dependent.
+pub fn embedded_framework() -> Result<ClassSet> {
+    let raw =
+        miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(EMBEDDED_FRAMEWORK, EMBEDDED_LIMIT)
+            .map_err(|e| {
+                Error::Framework(format!("the embedded class set does not inflate: {e:?}"))
+            })?;
+    ClassSet::from_bytes(raw)
+        .map_err(|e| Error::Framework(format!("the embedded class set is not a class set: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_embedded_framework_loads() {
+        let set = embedded_framework().unwrap();
+        assert!(set.len() > 1000, "{} classes", set.len());
+        assert!(
+            set.find("Ljava/lang/UnsupportedOperationException;")
+                .is_some()
+        );
+        assert!(set.find("Landroid/app/Activity;").is_some());
+    }
+}
