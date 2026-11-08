@@ -1,0 +1,50 @@
+The source of tests/data/r8_shapes.dex: the shapes R8 and kotlinc emit that the class passes of
+docs/DECOMPILE.md §8 (amended 2026-11-08) handle and that no fixture has (the R8 fixtures are
+built with -dontobfuscate, so their synthetic fields, $VALUES, values() and valueOf() keep their
+names, and the Kotlin fixtures compile lambdas through invokedynamic). Written by hand in smali
+and assembled from this directory with smali 3.0.10 (the jar of the jadx install):
+
+    java -cp "/opt/github/jadx/jadx-cli/build/install/jadx/lib/*" \
+        com.android.tools.smali.smali.Main a --api 26 r8/*.smali -o ../r8_shapes.dex
+
+Classes (package r8), used by tests/r8_shapes.rs:
+- Outer, Outer$In, Outer$Leak, Reader: inner classes whose outer-instance field R8 renamed
+  (`b`); Outer$Leak's is read by another unit (Reader), so it keeps its field and its store
+  moves after super(..) under condition (ii) of the constructor-prologue row (its superclass
+  constructor calls init() on this, whose body keeps this to itself, and it overrides
+  nothing).
+- Group: an R8 lambda group (synthetic, no InnerClass), stores before Object's constructor.
+- Lam, Fn1, K, K$f$1, K$g$1, K$h$1: a renamed kotlin.jvm.internal.Lambda (`Lam(int arity)`)
+  and kotlinc lambda classes (InnerClass static, EnclosingMethod, captures `$s`): K$g$1 folds
+  into `new Lam(1) { .. }`, K$f$1 (Lam and Fn1) becomes a local class, K$h$1 creates itself
+  (a coroutine lambda's create) and becomes a local class.
+- Base, Sub, IntBase, ReadsField, Free, Checked, Checked2, Deleg, DelegOk: the prologue
+  row's positive and soundness cases (a superclass constructor calling an overridden method,
+  a call argument reading the stored field, a null check after an argument with effects, a
+  this(..) delegate storing the same field, a final field stored before this(..) as R8's
+  merged constructors store $r8$classId, and a plain field stored before a pure this(..)).
+- B9, Reg, C9, Mid, Leaf, S8, C8, S5, C5: condition (ii)'s soundness cases: a superclass
+  constructor that hands this to a static method (Reg.add reads C9's field), a class between
+  the constructor's class and the one whose constructor calls init() on this that overrides
+  init() (Mid, reading Leaf's field), and a superclass implementing an interface nothing
+  defines (q.Missing), behind which C8.foo() may override something (S8's constructor calls
+  its private init() on this, so (iii) does not hold either). S5 and C5 are the same with a
+  static call in S5's constructor: it keeps this to itself entirely, so (iii) moves C5's
+  store whatever C5 overrides.
+- W1, Shared, Many: the dexrs$pre helper: a check calling a String method (the helper's T is
+  bounded by String), two constructors sharing one helper, and 65 constructors with 65
+  distinct checks (64 helpers, the last constructor left alone).
+- Q, Q$In, Q$Sub, Q$Sub2, StrBase, C2, C6, C7: effect order: statements before a qualified
+  o.super() (only javac's null check of o may follow it), and arguments with a string
+  concatenation of an object or an implicit unboxing (not free of effects).
+- SB, SC, SD, SE, SE2: condition (iii) of the constructor-prologue row: SB's constructor
+  branches on its parameter and calls a method on it but keeps this to itself, so SC's store
+  moves after super(..) although SC overrides toString(); SD declares finalize() and SE2 (a
+  subclass of SE) does, so their stores stay.
+- LG, LG2, LGUser: R8 lambda groups (a byte or int class id stored by the constructor, a
+  packed-switch in get()): LG's three creations in LGUser pass constant ids and fold into a
+  static method reference, an inlined synthetic lambda method and (the default case) a
+  constructor reference; LG2's creation passes a parameter and is left alone.
+- E1, E2, E3, EUser: R8-shaped enums (renamed array field built in a local, removed or renamed
+  values()/valueOf()), an enum whose array another method writes, and one whose constant
+  fields R8 renamed.

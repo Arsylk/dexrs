@@ -7,6 +7,7 @@ use std::time::Duration;
 use dexrs_ast::{MemberAst, Tier, UnitAst};
 use dexrs_model::{ClassId, MethodId};
 
+use crate::classlevel::ClassFallback;
 use crate::driver::{ClassInfo, Cx, MethodState, class_name};
 
 /// What became of one method.
@@ -48,9 +49,10 @@ pub struct MethodReport {
     /// restructuring after tier drops, and its checks in every finish round (excluded from
     /// comparisons).
     pub time: Duration,
-    /// Its share of the work its unit does as a whole (the unit's signatures, assembly,
-    /// idiom fixpoint, legalise, class-level fallbacks, placement and printing, every
-    /// round), in proportion to the size of its printed body. `time + shared` is the
+    /// Its share of the work its unit does as a whole (the unit's class information and
+    /// record shapes, signatures, assembly, idiom fixpoint, legalise, class-level
+    /// fallbacks, placement and printing, every round), in proportion to the size of its
+    /// printed body. `time + shared` is the
     /// method's whole cost, which `docs/DECOMPILE.md` §13.8 bounds (excluded from
     /// comparisons).
     pub shared: Duration,
@@ -147,6 +149,15 @@ pub struct ClassReport {
     pub name: String,
     /// The class-level fallback it printed through (`enum`, `record`), if any.
     pub fallback: Option<&'static str>,
+    /// With a class-level fallback, where the order of what it lists came from
+    /// (`docs/DECOMPILE.md` §11). An enum's constants: `ordinal` (the ordinal arguments
+    /// `<clinit>` passes), `array` (the constants array `<clinit>` builds), `fields`
+    /// (`<clinit>` tells neither: the DEX field order, sorted by name) or `none` (it has no
+    /// constants). A record's
+    /// components: `annotation` (its `dalvik.annotation.Record`), `constructor` (the
+    /// canonical constructor's stores of its parameters), `toString` (the component names
+    /// its generated `toString` passes) or `fields` (none of them: the DEX field order).
+    pub fallback_order: Option<&'static str>,
     /// Why it is not printed, when a pass hid it.
     pub hidden: Option<String>,
     /// The signatures ignored for the class or its fields (`docs/DECOMPILE.md` §5), each
@@ -159,14 +170,16 @@ impl ClassReport {
         cx: &Cx<'_, '_>,
         info: &ClassInfo<'_>,
         printed: &Printed,
-        fallbacks: &BTreeMap<ClassId, &'static str>,
+        fallbacks: &BTreeMap<ClassId, ClassFallback>,
         ignored_signatures: Vec<String>,
     ) -> Self {
         let id = info.def.id;
+        let fallback = fallbacks.get(&id);
         Self {
             class: id,
             name: class_name(cx.program, id),
-            fallback: fallbacks.get(&id).copied(),
+            fallback: fallback.map(|f| f.kind),
+            fallback_order: fallback.map(|f| f.order),
             hidden: printed.classes.get(&id).cloned().flatten(),
             ignored_signatures,
         }

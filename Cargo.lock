@@ -147,6 +147,7 @@ version = "0.1.0"
 dependencies = [
  "dexrs-ast",
  "dexrs-container",
+ "dexrs-decompile",
  "dexrs-ir",
  "dexrs-lift",
  "dexrs-model",

@@ -2,7 +2,8 @@
 //! (ignored by default, run by `scripts/check.sh --apk`): each unit is built as the
 //! skeleton lays it out (every method lifted, inferred and structured), checked, run
 //! through the class passes, and checked again. Per application the test prints the units,
-//! the verdicts per pass with their reasons, the bodies that failed only after the passes,
+//! the verdicts per pass with their reasons (each subject once per reason), the
+//! constructors still failing with `MissingCtorCall`, the bodies that failed only after the passes,
 //! the time the passes took and the slowest units; it requires no panic and no regression.
 //! The units run on all cores; the machine is shared, so times are as measured.
 
@@ -34,6 +35,10 @@ struct Totals {
     bodies: usize,
     fired: BTreeMap<(&'static str, &'static str), usize>,
     left: BTreeMap<(&'static str, &'static str), usize>,
+    /// Up to [`EXAMPLES`] subjects per left-alone reason, the first in unit order.
+    examples: BTreeMap<(&'static str, &'static str), Vec<String>>,
+    /// Constructors that still fail verify with `MissingCtorCall` after the passes.
+    no_ctor_call: usize,
     regressions: Vec<String>,
     panics: Vec<String>,
     exhausted: usize,
@@ -52,6 +57,14 @@ impl Totals {
         for (k, n) in o.left {
             *self.left.entry(k).or_default() += n;
         }
+        for (k, v) in o.examples {
+            let e = self.examples.entry(k).or_default();
+            e.extend(v);
+            e.sort();
+            e.dedup();
+            e.truncate(EXAMPLES);
+        }
+        self.no_ctor_call += o.no_ctor_call;
         self.regressions.extend(o.regressions);
         self.panics.extend(o.panics);
         self.exhausted += o.exhausted;
@@ -62,6 +75,9 @@ impl Totals {
         self.slowest.truncate(20);
     }
 }
+
+/// How many example subjects the test prints per left-alone reason.
+const EXAMPLES: usize = 3;
 
 #[test]
 #[ignore = "needs DEXRS_APKS; run by scripts/check.sh --apk"]
@@ -118,6 +134,19 @@ fn apk_class_passes_over_real_applications() {
                                         format!("{}: {e}", class_common::member_name(&program, m))
                                     })
                                     .collect();
+                            let no_ctor_call = after
+                                .values()
+                                .filter(|r| {
+                                    r.as_ref().is_err_and(|e| e.contains("MissingCtorCall"))
+                                })
+                                .count();
+                            let verdicts: Vec<_> = verdicts
+                                .into_iter()
+                                .map(|v| {
+                                    let n = class_common::member_name(&program, v.subject);
+                                    (v, n)
+                                })
+                                .collect();
                             (
                                 before.len(),
                                 verdicts,
@@ -125,16 +154,36 @@ fn apk_class_passes_over_real_applications() {
                                 build,
                                 passes,
                                 fuel.is_exhausted(),
+                                no_ctor_call,
                             )
                         }));
                         mine.units += 1;
                         match r {
-                            Ok((bodies, verdicts, regressions, build, passes, exhausted)) => {
+                            Ok((
+                                bodies,
+                                verdicts,
+                                regressions,
+                                build,
+                                passes,
+                                exhausted,
+                                no_ctor_call,
+                            )) => {
                                 mine.bodies += bodies;
-                                for v in verdicts {
+                                mine.no_ctor_call += no_ctor_call;
+                                // A verdict the fixpoint repeats round after round counts once.
+                                let mut seen = std::collections::BTreeSet::new();
+                                for (v, subject) in verdicts {
+                                    if !seen.insert((v.pass, v.reason, v.fired, subject.clone())) {
+                                        continue;
+                                    }
                                     let map = if v.fired {
                                         &mut mine.fired
                                     } else {
+                                        let e =
+                                            mine.examples.entry((v.pass, v.reason)).or_default();
+                                        if e.len() < EXAMPLES && !e.contains(&subject) {
+                                            e.push(subject);
+                                        }
                                         &mut mine.left
                                     };
                                     *map.entry((v.pass, v.reason)).or_default() += 1;
@@ -173,8 +222,17 @@ fn apk_class_passes_over_real_applications() {
         }
         println!("   left alone:");
         for ((pass, reason), n) in &t.left {
-            println!("      {pass}: {n} {reason}");
+            let e = t
+                .examples
+                .get(&(*pass, *reason))
+                .map(|v| v.join(", "))
+                .unwrap_or_default();
+            println!("      {pass}: {n} {reason} (e.g. {e})");
         }
+        println!(
+            "   constructors failing verify with MissingCtorCall after the class passes: {}",
+            t.no_ctor_call
+        );
         println!("   slowest units in the passes:");
         for (d, n) in &t.slowest {
             println!("      {} ms {n}", d.as_millis());

@@ -17,6 +17,7 @@ use dexrs_ir::Fuel;
 use dexrs_model::{AccessFlags, ClassId, Enclosing, FieldId, MethodId, Prim, TypeId};
 
 use crate::facts::UnitFacts;
+use crate::plan::KnownTypes;
 use crate::walk::{self, PartMut, WALK_DEPTH};
 
 // ---------------------------------------------------------------------------------------
@@ -84,6 +85,19 @@ pub(crate) fn enclosing(facts: &UnitFacts<'_>, ty: TypeId) -> Enclosing {
         .program
         .class_decl(ty)
         .map_or(Enclosing::None, |d| d.enclosing)
+}
+
+/// Whether class `ty` is anonymous (`docs/DECOMPILE.md` §8): an `InnerClass` annotation
+/// without a name (whatever its flags: kotlinc marks lambda classes created in static code
+/// `static`), or an `EnclosingMethod` annotation without an `InnerClass` one.
+pub(crate) fn is_anonymous(facts: &UnitFacts<'_>, ty: TypeId) -> bool {
+    facts.program.class_decl(ty).is_some_and(|d| {
+        if d.nested {
+            d.simple_name.is_none()
+        } else {
+            matches!(d.enclosing, Enclosing::Method(_))
+        }
+    })
 }
 
 /// The class lexically enclosing class `ty`: the class `EnclosingClass` names, or the class
@@ -438,8 +452,10 @@ pub(crate) fn type_classes(ty: &JType, out: &mut Vec<TypeId>) {
     go(ty, out, 0);
 }
 
-/// Every class expression `e` itself (not its operands) names: [`expr_names_class`] for
-/// all classes at once.
+/// Every class expression `e` itself (not its operands) names in a type or member
+/// reference: its own type, `new C`, casts, `instanceof`, class literals, array creations,
+/// `C.this` and `C.super`, the class of a method or field it uses, and a method reference's
+/// method and type qualifier.
 pub(crate) fn expr_classes(facts: &UnitFacts<'_>, e: &Expr, out: &mut Vec<TypeId>) {
     type_classes(&e.ty, out);
     let member = |m: Option<MethodId>, out: &mut Vec<TypeId>| {
@@ -890,42 +906,141 @@ pub(crate) fn this_field(e: &Expr) -> Option<FieldId> {
     }
 }
 
+/// `e` without the casts that only repair its static type: reference casts without
+/// provenance (no `check-cast` instruction stands behind them, `docs/STRUCTURE.md` §3), which
+/// change nothing at run time.
+pub(crate) fn strip_repairs(e: &Expr) -> &Expr {
+    let mut cur = e;
+    for _ in 0..walk::WALK_DEPTH {
+        match &cur.kind {
+            ExprKind::Cast { ty, e: inner }
+                if cur.prov.is_none() && ty.is_reference() && inner.ty.is_reference() =>
+            {
+                cur = inner;
+            }
+            _ => break,
+        }
+    }
+    cur
+}
+
+/// Whether evaluating `e` uses the object under construction: `this`, `super`, an
+/// enclosing instance (read through `this`), a method reference on `super`, or an
+/// anonymous class (whose body may read its enclosing instance). A walk too deep to finish
+/// counts as using it.
+pub(crate) fn expr_uses_this(e: &Expr) -> bool {
+    let mut hit = false;
+    let w = walk::for_each_expr_in(e, &mut |x| hit |= names_this(x));
+    hit || w.truncated
+}
+
+/// Whether statements `stmts` use the object under construction, as [`expr_uses_this`]
+/// tells for their expressions; a local class declaration counts as using it.
+pub(crate) fn stmts_use_this(stmts: &[Stmt]) -> bool {
+    let (mut local_class, mut named) = (false, false);
+    let w = walk::for_each_node(
+        stmts,
+        &mut |s| local_class |= matches!(s, Stmt::LocalClass(_)),
+        &mut |x| named |= names_this(x),
+    );
+    local_class || named || w.truncated
+}
+
+/// Whether expression `x` itself (not its operands) names the object under construction.
+fn names_this(x: &Expr) -> bool {
+    match &x.kind {
+        ExprKind::This
+        | ExprKind::Super
+        | ExprKind::OuterThis(_)
+        | ExprKind::OuterSuper(_)
+        | ExprKind::New { body: Some(_), .. } => true,
+        ExprKind::MethodRef { qualifier, .. } => {
+            matches!(
+                qualifier,
+                JRefQualifier::Super | JRefQualifier::IfaceSuper(_)
+            )
+        }
+        _ => false,
+    }
+}
+
 /// Whether `e` is the `null` literal.
 pub(crate) const fn is_null(e: &Expr) -> bool {
     matches!(e.kind, ExprKind::Lit(Literal::Null))
 }
 
 /// Whether evaluating `e` has no effect and cannot throw, so that it may be evaluated
-/// earlier, later or not at all: literals, locals, `this`, class literals, and unary,
-/// binary (no integer division or remainder), conditional and primitive-cast operations on
-/// such values.
-pub(crate) fn is_pure_value(e: &Expr) -> bool {
-    fn go(e: &Expr, depth: usize) -> bool {
+/// earlier, later or not at all: literals, locals, `this`, class literals, and operations
+/// on such values that run no code and convert nothing, namely unary, binary (no integer
+/// division or remainder) and conditional operations over primitive operands, `==` and
+/// `!=` between two references, a string concatenation of primitives, `String`s and
+/// `null` (concatenating any other object calls its `toString()`), a conditional choosing
+/// between two references neither of which is a box, and primitive casts. A box operand of
+/// an arithmetic or comparison operator, `!`, a condition, or a conditional's branch
+/// against a primitive or another box is unboxed, which throws on `null`. `known` gives
+/// `String` and the box classes.
+pub(crate) fn is_pure_value(known: &KnownTypes, e: &Expr) -> bool {
+    fn is_box(known: &KnownTypes, t: &JType) -> bool {
+        matches!(t, JType::Class { ty, .. } if known.unbox(*ty).is_some())
+    }
+    fn is_string(known: &KnownTypes, t: &JType) -> bool {
+        matches!(t, JType::Class { ty, .. } if known.string == Some(*ty))
+    }
+    fn go(known: &KnownTypes, e: &Expr, depth: usize) -> bool {
         if depth > 64 {
             return false;
         }
+        let prims = |xs: &[&Expr]| xs.iter().all(|x| x.ty.is_primitive());
         match &e.kind {
             ExprKind::Lit(_)
             | ExprKind::Local(_)
             | ExprKind::This
             | ExprKind::OuterThis(_)
             | ExprKind::ClassLit(_) => true,
-            ExprKind::Unary { op, e: x } => !op.is_increment() && go(x, depth + 1),
+            ExprKind::Unary { op, e: x } => {
+                !op.is_increment() && prims(&[x]) && go(known, x, depth + 1)
+            }
             ExprKind::Binary { op, l, r } => {
-                let int_div = matches!(op, dexrs_ast::JBinOp::Div | dexrs_ast::JBinOp::Rem)
-                    && !matches!(l.ty.prim(), Some(Prim::Float | Prim::Double));
-                !int_div && go(l, depth + 1) && go(r, depth + 1)
+                let concat = *op == dexrs_ast::JBinOp::Add
+                    && (is_string(known, &l.ty) || is_string(known, &r.ty));
+                let operands_ok = if concat {
+                    [l, r].iter().all(|x| {
+                        x.ty.is_primitive()
+                            || is_string(known, &x.ty)
+                            || matches!(x.ty, JType::Null)
+                    })
+                } else if matches!(op, dexrs_ast::JBinOp::Eq | dexrs_ast::JBinOp::Ne)
+                    && l.ty.is_reference()
+                    && r.ty.is_reference()
+                {
+                    // A reference comparison: nothing is unboxed.
+                    true
+                } else {
+                    let int_div = matches!(op, dexrs_ast::JBinOp::Div | dexrs_ast::JBinOp::Rem)
+                        && !matches!(l.ty.prim(), Some(Prim::Float | Prim::Double));
+                    !int_div && prims(&[l, r])
+                };
+                operands_ok && go(known, l, depth + 1) && go(known, r, depth + 1)
             }
             ExprKind::Cond { c, t, e: x } => {
-                go(c, depth + 1) && go(t, depth + 1) && go(x, depth + 1)
+                let branches_ok = prims(&[t, x])
+                    || ([t, x]
+                        .iter()
+                        .all(|b| b.ty.is_reference() && !is_box(known, &b.ty))
+                        && e.ty.is_reference());
+                prims(&[c])
+                    && branches_ok
+                    && go(known, c, depth + 1)
+                    && go(known, t, depth + 1)
+                    && go(known, x, depth + 1)
             }
             ExprKind::Cast { ty, e: x } => {
-                ty.is_primitive() && x.ty.is_primitive() && go(x, depth + 1)
+                ty.is_primitive() && x.ty.is_primitive() && go(known, x, depth + 1)
             }
             _ => false,
         }
     }
-    go(e, 0)
+    go(known, e, 0)
 }
 
 /// Whether `ty` names class `c` anywhere (type arguments, arrays, bounds included).
@@ -949,31 +1064,6 @@ pub(crate) fn type_mentions(ty: &JType, c: TypeId) -> bool {
         }
     }
     go(ty, c, 0)
-}
-
-/// Whether expression `e` itself (not its operands) names class `c` in a type or member
-/// reference: `new C`, casts, `instanceof`, class literals, array creations, `C.this`,
-/// method references, its own type.
-pub(crate) fn expr_names_class(facts: &UnitFacts<'_>, e: &Expr, c: TypeId) -> bool {
-    let member = |m: Option<MethodId>| m.and_then(|m| method_class(facts, m)) == Some(c);
-    type_mentions(&e.ty, c)
-        || match &e.kind {
-            ExprKind::New { ty, ctor, .. } => type_mentions(ty, c) || member(*ctor),
-            ExprKind::Cast { ty, .. }
-            | ExprKind::InstanceOf { ty, .. }
-            | ExprKind::ClassLit(ty)
-            | ExprKind::NewArray { ty, .. } => type_mentions(ty, c),
-            ExprKind::OuterThis(t) | ExprKind::OuterSuper(t) => *t == c,
-            ExprKind::Call { target, .. } => member(target.method()),
-            ExprKind::Field { field, .. } => field_class(facts, *field) == Some(c),
-            ExprKind::MethodRef {
-                qualifier, method, ..
-            } => {
-                member(*method)
-                    || matches!(qualifier, JRefQualifier::Type(t) if type_mentions(t, c))
-            }
-            _ => false,
-        }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1161,13 +1251,15 @@ pub(crate) fn param_index(m: &MethodAst, l: LocalId) -> Option<usize> {
 }
 
 /// Whether local `l` of `body` is effectively final: a parameter never assigned, or a
-/// variable assigned once (its declaration or one assignment), as far as the walk reached.
-pub(crate) fn effectively_final(body: &Body, l: LocalId) -> bool {
-    let (uses, w) = walk::local_uses(body);
-    if w.truncated {
-        return false;
-    }
-    let Some(u) = uses.get(l.index()) else {
+/// variable assigned once (its declaration or one assignment), from the uses
+/// [`walk::local_uses`] counted for `body` (`None` when the count did not see everything,
+/// which answers no). A pass asking about many locals of one body counts once.
+pub(crate) fn effectively_final_in(
+    uses: Option<&[walk::LocalUses]>,
+    body: &Body,
+    l: LocalId,
+) -> bool {
+    let Some(u) = uses.and_then(|u| u.get(l.index())) else {
         return false;
     };
     match body.local(l).map(|d| d.role) {
@@ -1278,7 +1370,8 @@ mod tests {
             },
             JType::INT,
         );
-        assert!(is_pure_value(&mul));
+        let known = KnownTypes::default();
+        assert!(is_pure_value(&known, &mul));
         let div = Expr::synth(
             ExprKind::Binary {
                 op: dexrs_ast::JBinOp::Div,
@@ -1287,7 +1380,7 @@ mod tests {
             },
             JType::INT,
         );
-        assert!(!is_pure_value(&div));
+        assert!(!is_pure_value(&known, &div));
         let inc = Expr::synth(
             ExprKind::Unary {
                 op: dexrs_ast::JUnOp::PostInc,
@@ -1295,7 +1388,83 @@ mod tests {
             },
             JType::INT,
         );
-        assert!(!is_pure_value(&inc));
+        assert!(!is_pure_value(&known, &inc));
+    }
+
+    #[test]
+    fn pure_values_exclude_concatenated_objects_and_unboxing() {
+        let string = TypeId(1);
+        let integer = TypeId(2);
+        let object = TypeId(3);
+        let mut known = KnownTypes {
+            string: Some(string),
+            ..KnownTypes::default()
+        };
+        known.boxes[4] = Some(integer);
+        known.boxes[5] = Some(TypeId(4));
+        let bin = |op, l: Expr, r: Expr, ty: JType| {
+            Expr::synth(
+                ExprKind::Binary {
+                    op,
+                    l: Box::new(l),
+                    r: Box::new(r),
+                },
+                ty,
+            )
+        };
+        let lit_s = Expr::lit(Literal::Str("v".into()), JType::class(string));
+        let s = Expr::local(LocalId(0), JType::class(string));
+        let o = Expr::local(LocalId(1), JType::class(object));
+        let n = Expr::local(LocalId(2), JType::class(integer));
+        let add = dexrs_ast::JBinOp::Add;
+        // "v" + s and "v" + 1 run no code; "v" + o calls o.toString().
+        assert!(is_pure_value(
+            &known,
+            &bin(add, lit_s.clone(), s.clone(), JType::class(string))
+        ));
+        assert!(is_pure_value(
+            &known,
+            &bin(add, lit_s.clone(), int(1), JType::class(string))
+        ));
+        assert!(!is_pure_value(
+            &known,
+            &bin(add, lit_s, o.clone(), JType::class(string))
+        ));
+        // n + 1 unboxes n; n == o compares references, n == 1 unboxes.
+        assert!(!is_pure_value(
+            &known,
+            &bin(add, n.clone(), int(1), JType::INT)
+        ));
+        let eq = dexrs_ast::JBinOp::Eq;
+        assert!(is_pure_value(
+            &known,
+            &bin(eq, n.clone(), o.clone(), JType::BOOLEAN)
+        ));
+        assert!(!is_pure_value(
+            &known,
+            &bin(eq, n.clone(), int(1), JType::BOOLEAN)
+        ));
+        // A conditional between two boxes may unbox (an Integer and a Long are promoted to
+        // long); between other references it does not.
+        let cond = |t: Expr, e: Expr, ty: JType| {
+            Expr::synth(
+                ExprKind::Cond {
+                    c: Box::new(Expr::lit(Literal::Bool(true), JType::BOOLEAN)),
+                    t: Box::new(t),
+                    e: Box::new(e),
+                },
+                ty,
+            )
+        };
+        assert!(!is_pure_value(
+            &known,
+            &cond(
+                n,
+                Expr::local(LocalId(3), JType::class(TypeId(4))),
+                JType::LONG
+            )
+        ));
+        assert!(is_pure_value(&known, &cond(s, o, JType::class(object))));
     }
 
     #[test]

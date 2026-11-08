@@ -1,6 +1,6 @@
 //! The class-structure passes of `docs/DECOMPILE.md` §8: inner and local classes, access
 //! constructors, accessors, enums, anonymous classes, lambdas, outer access, field
-//! initialisers, constructors, and the `JAVA` list's records.
+//! initialisers, constructors, the constructor prologue, and the `JAVA` list's records.
 //!
 //! This module is the registry the driver reads ([`passes`]); each pass lives in a
 //! submodule and is listed there under its row's name (see [`Pass::name`] and
@@ -67,6 +67,7 @@ mod field_init;
 mod inner;
 mod lambdas;
 mod outer;
+mod prologue;
 mod records;
 mod util;
 
@@ -83,6 +84,7 @@ pub fn passes() -> Vec<&'static dyn Pass> {
         &outer::OUTER,
         &field_init::FIELD_INIT,
         &ctors::CTORS,
+        &prologue::PROLOGUE,
         &records::RECORDS,
     ]
 }
@@ -205,6 +207,7 @@ class_pass!(
     outer::OuterAccess,
     field_init::FieldInit,
     ctors::Ctors,
+    prologue::Prologue,
     records::Records,
 );
 
@@ -229,6 +232,7 @@ pub fn run_class_passes(
         changed |= outer::OUTER.apply(unit, facts, fuel, &mut log);
         changed |= field_init::FIELD_INIT.apply(unit, facts, fuel, &mut log);
         changed |= ctors::CTORS.apply(unit, facts, fuel, &mut log);
+        changed |= prologue::PROLOGUE.apply(unit, facts, fuel, &mut log);
         changed |= records::RECORDS.apply(unit, facts, fuel, &mut log);
         if !changed || fuel.is_exhausted() {
             break;
@@ -245,7 +249,7 @@ mod tests {
     #[test]
     fn every_pass_is_registered_under_its_row() {
         let names: Vec<&str> = passes().iter().map(|p| p.name()).collect();
-        assert_eq!(names.len(), 10);
+        assert_eq!(names.len(), 11);
         for n in &names {
             assert!(
                 COMMON_ORDER.contains(n) || JAVA_ORDER.contains(n),

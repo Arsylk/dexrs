@@ -34,7 +34,7 @@ use dexrs_ast::{
 use dexrs_container::{Artifact, DexEntry};
 use dexrs_idioms::{
     DeclRefs, MethodFacts, Plan, PlanParts, RefKey, Scope, UnitFacts, UnitId, UnitIndex, UnitParts,
-    check_expr, check_types, type_to_jtype,
+    check_expr, check_synth, check_types, type_to_jtype,
 };
 use dexrs_ir::{Fuel, MethodIr};
 use dexrs_model::{ClassId, ClassSet, Enclosing, MethodId, Prim, Program, Role, TypeId};
@@ -574,6 +574,25 @@ pub fn health(unit: &UnitAst, facts: &UnitFacts<'_>) -> BTreeMap<MemberKey, Resu
                 }
             }
             out.insert(MemberKey::Field(k.field), r);
+        }
+    }
+    // A synthesised method counts for the member that caused it, as the type-check guard
+    // counts it.
+    for c in &unit.classes {
+        for s in c.synth_methods() {
+            let r = dexrs_ast::verify(&s.body, s.kind())
+                .map_err(|e| format!("synthesised {}: verify: {:?}", s.name, e.kind))
+                .and_then(|()| {
+                    let scope = Scope::for_synth(facts, unit, c, s).with_index(&index);
+                    check_synth(s, &scope)
+                        .map_err(|e| format!("synthesised {}: types: {e}", s.name))
+                });
+            if let Err(e) = r {
+                let entry = out.entry(s.cause).or_insert(Ok(()));
+                if entry.is_ok() {
+                    *entry = Err(e);
+                }
+            }
         }
     }
     out

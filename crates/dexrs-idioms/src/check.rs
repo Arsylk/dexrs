@@ -22,7 +22,9 @@
 //!   `throw` a `Throwable`, `switch` an `int`-family, `String` or enum subject, a for-each an
 //!   array or `Iterable` whose elements fit the variable, `synchronized` a reference, and
 //!   casts between primitive and reference types that a casting context allows (§5.5), as
-//!   well as casts between two unrelated classes.
+//!   well as casts between two unrelated classes;
+//! - the receiver of a dispatched call typed by a synthesised method's type variable has the
+//!   method called: its bounds name the method's class or a subtype (§4.4).
 //!
 //! Only what is surely wrong fails: an answer the program cannot decide (a type the rules
 //! fell back on, a hierarchy beyond the loaded classes, an arity a pass changed) passes.
@@ -75,6 +77,9 @@ pub enum TypeErrorKind {
     Iteration,
     /// A cast no casting context allows.
     Cast,
+    /// A call's receiver, typed by a synthesised method's type variable, does not have the
+    /// method called (its bounds do not).
+    Receiver,
     /// The work budget ran out before the check finished; the fallback reason is `budget`.
     Budget,
 }
@@ -92,6 +97,7 @@ impl fmt::Display for TypeErrorKind {
             Self::SwitchSubject => f.write_str("bad switch subject"),
             Self::Iteration => f.write_str("bad for-each loop"),
             Self::Cast => f.write_str("inconvertible cast"),
+            Self::Receiver => f.write_str("receiver does not have the method"),
             Self::Budget => f.write_str("the typing budget ran out"),
         }
     }
@@ -414,6 +420,9 @@ impl<'s, 'a> Checker<'s, 'a> {
                 args,
             } => {
                 let r = recv.as_deref().map(|x| self.t.call_receiver(x, *m));
+                if let (Some(x), Some(r)) = (recv.as_deref(), &r) {
+                    self.receiver_has(x, r, *m, *kind)?;
+                }
                 if let Some((params, varargs)) =
                     self.t.params_of(*m, *kind, r.as_ref(), type_args, args)
                 {
@@ -443,11 +452,26 @@ impl<'s, 'a> Checker<'s, 'a> {
             } => {
                 let found = self.t.unit_class(*class).and_then(|c| c.synth_method(name));
                 if let Some(s) = found {
+                    // A parameter typed by the method's own type variable takes any
+                    // argument within the variable's bound (javac infers the variable).
+                    let object = JType::class(self.t.program().object_type());
                     let params: Vec<Typed> = s
                         .params
                         .iter()
                         .filter_map(|p| s.body.local(p.local))
-                        .map(|d| Typed::sure(d.ty.clone()))
+                        .map(|d| match &d.ty {
+                            JType::TypeVar {
+                                owner: dexrs_ast::JTypeVarOwner::Synth,
+                                index,
+                                ..
+                            } => Typed::sure(
+                                s.type_params
+                                    .get(usize::from(*index))
+                                    .and_then(|tp| tp.bounds.first().cloned())
+                                    .unwrap_or_else(|| object.clone()),
+                            ),
+                            t => Typed::sure(t.clone()),
+                        })
                         .collect();
                     if params.len() == s.params.len() {
                         self.args(&params, s.access.is_varargs(), args)?;
@@ -504,6 +528,43 @@ impl<'s, 'a> Checker<'s, 'a> {
                 }
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    /// A dispatched call of `m` on receiver `x`, typed `r`, whose type is a type variable of
+    /// a synthesised method: the variable's bounds must have the method (JLS §4.4: the
+    /// members of a type variable are those of its bounds). Other receivers are not checked
+    /// here: their types come from the code, where an unsure answer would only add false
+    /// failures.
+    fn receiver_has(
+        &self,
+        x: &Expr,
+        r: &Typed,
+        m: dexrs_model::MethodId,
+        kind: InvokeKind,
+    ) -> Result<(), TypeError> {
+        let synth_var = matches!(
+            r.ty,
+            JType::TypeVar {
+                owner: dexrs_ast::JTypeVarOwner::Synth,
+                ..
+            }
+        );
+        if !r.sure || !synth_var || !matches!(kind, InvokeKind::Virtual | InvokeKind::Interface) {
+            return Ok(());
+        }
+        let Some(declaring) = self.t.program().symbols().get_method(m).map(|s| s.class) else {
+            return Ok(());
+        };
+        let owner = JType::class(declaring);
+        if self.t.subtype_unchecked(&r.ty, &owner) == Subtype::No {
+            return Err(self.fail(
+                TypeErrorKind::Receiver,
+                x.prov,
+                Some(owner),
+                Some(r.ty.clone()),
+            ));
         }
         Ok(())
     }

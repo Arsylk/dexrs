@@ -267,4 +267,52 @@ fn class_passes_over_the_fixtures() {
             "{inner}: every lambda and reference"
         );
     }
+    // R8 and kotlinc shapes (`docs/DECOMPILE.md` §8 as amended 2026-11-08): R8's merged
+    // lambda classes in java-inner.r8 store before Object's constructor; kotlinc checks
+    // parameters before `super(..)` and coroutine lambdas capture through `$x` fields.
+    let reason = |set: &str, pass: &str, why: &str| -> usize {
+        all.get(set)
+            .and_then(|o| o.passes.get(pass))
+            .and_then(|c| c.fired.get(why))
+            .copied()
+            .unwrap_or(0)
+    };
+    assert!(
+        fired("java-inner.r8", "constructor prologue") >= 2,
+        "java-inner.r8"
+    );
+    // R8 merged four of java-inner's lambdas into two lambda groups (Inner$3, Inner$6):
+    // every creation folds into its own lambda or method reference, as in the d8 builds.
+    assert_eq!(
+        all["java-inner.r8"].lambdas + all["java-inner.r8"].method_refs,
+        8,
+        "java-inner.r8: every lambda and reference, the lambda groups' included"
+    );
+    for v in ["", ".r8"] {
+        let special = format!("kotlin-special{v}");
+        assert!(
+            reason(
+                &special,
+                "constructor prologue",
+                "parameter check wrapped in the call"
+            ) >= 1,
+            "{special}"
+        );
+        let coroutines = format!("kotlin-coroutines{v}");
+        assert!(
+            reason(
+                &coroutines,
+                "inner and local classes",
+                "anonymous class captures"
+            ) >= 5,
+            "{coroutines}"
+        );
+        assert!(all[&coroutines].local_classes >= 1, "{coroutines}");
+        let kotlin: usize = all
+            .iter()
+            .filter(|(n, _)| n.starts_with("kotlin-") && n.contains(".r8") == (v == ".r8"))
+            .map(|(n, _)| fired(n, "constructor prologue"))
+            .sum();
+        assert!(kotlin >= 15, "kotlin{v}: {kotlin} constructor prologues");
+    }
 }

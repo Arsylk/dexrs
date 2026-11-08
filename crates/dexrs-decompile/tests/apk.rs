@@ -24,11 +24,13 @@ mod common;
     reason = "test output and failures are the test's"
 )]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::time::{Duration, Instant};
 
     use dexrs_decompile::DecompileOptions;
+    use dexrs_model::ClassId;
     use dexrs_testkit::JsonValue;
+    use rayon::prelude::*;
 
     use super::common::{self, oracle};
 
@@ -90,6 +92,7 @@ mod tests {
             for (k, v) in &report.budgets_hit {
                 println!("budget hit: {k} {v}");
             }
+            class_fallbacks(&program, &plan, &pool, &report, &mut failures);
             let mut reasons: Vec<(&String, &u64)> = report.reasons.iter().collect();
             reasons.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
             for (r, n) in reasons.iter().take(30) {
@@ -138,6 +141,213 @@ mod tests {
             failures.is_empty() || !common::assert_thresholds(),
             "{failures:?}"
         );
+    }
+
+    /// Lists the classes printed through a class-level fallback (`docs/DECOMPILE.md` §11) by
+    /// kind and by where the order of their constants or components came from, and checks
+    /// every enum whose constants the fallback ordered by ordinal against an independent
+    /// reading of its `<clinit>` bytecode ([`clinit_ordinals`]). An enum is comparable when
+    /// that reading gives each printed constant a distinct ordinal; each must print in
+    /// ascending ordinal order. Ordinal-ordered enums of which none is comparable count as
+    /// a failure too: the check would otherwise pass without looking at anything
+    /// (`.orchestration/phase3/user-bugs.md` entry 2 is such an enum, printed in DEX field
+    /// order).
+    fn class_fallbacks(
+        program: &dexrs_model::Program<'_>,
+        plan: &dexrs_idioms::Plan,
+        pool: &rayon::ThreadPool,
+        report: &dexrs_decompile::ExportReport,
+        failures: &mut Vec<String>,
+    ) {
+        let mut counts: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+        let mut ordinal: BTreeSet<ClassId> = BTreeSet::new();
+        for c in report.units.iter().flat_map(|u| &u.classes) {
+            if let Some(kind) = c.fallback {
+                *counts
+                    .entry((kind, c.fallback_order.unwrap_or("")))
+                    .or_default() += 1;
+                if kind == "enum" && c.fallback_order == Some("ordinal") {
+                    ordinal.insert(c.class);
+                }
+            }
+        }
+        let total: usize = counts.values().sum();
+        println!("class-level fallbacks: {total} classes");
+        for ((kind, order), n) in &counts {
+            println!("  {n:7} {kind}, order from {order}");
+        }
+        if ordinal.is_empty() {
+            return;
+        }
+        // The printed constants of each, from its unit decompiled again.
+        let units: BTreeSet<dexrs_idioms::UnitId> =
+            ordinal.iter().filter_map(|&c| plan.unit_of(c)).collect();
+        let units: Vec<dexrs_idioms::UnitId> = units.into_iter().collect();
+        let opts = DecompileOptions::default();
+        let s = program.symbols();
+        let name = |f| {
+            s.get_field(f)
+                .and_then(|x| s.get_string(x.name))
+                .unwrap_or("")
+                .to_owned()
+        };
+        let printed: Vec<(ClassId, Vec<String>)> = pool.install(|| {
+            units
+                .par_iter()
+                .flat_map_iter(|&u| {
+                    let out = dexrs_decompile::decompile_unit(program, plan, u, &opts);
+                    out.ast
+                        .classes
+                        .into_iter()
+                        .filter(|k| ordinal.contains(&k.id))
+                        .map(|k| {
+                            (
+                                k.id,
+                                k.enum_constants.iter().map(|e| name(e.field)).collect(),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        });
+        let (mut comparable, mut reordered) = (0usize, 0usize);
+        for (c, names) in &printed {
+            let Some(ords) = clinit_ordinals(program, *c) else {
+                continue;
+            };
+            let Some(got) = names
+                .iter()
+                .map(|n| ords.get(n).copied())
+                .collect::<Option<Vec<i64>>>()
+            else {
+                continue;
+            };
+            if got.iter().collect::<BTreeSet<_>>().len() != got.len() || got.is_empty() {
+                continue;
+            }
+            comparable += 1;
+            let mut by_name = names.clone();
+            by_name.sort();
+            if by_name != *names {
+                reordered += 1;
+            }
+            if !got.windows(2).all(|w| w.first() < w.last()) {
+                let class = program
+                    .get_class_by_id(*c)
+                    .map_or(String::new(), |d| s.type_desc(d.ty).to_owned());
+                failures.push(format!(
+                    "{class}: constants {names:?} print out of ordinal order ({got:?})"
+                ));
+            }
+        }
+        println!(
+            "ordinal cross-check: {comparable} of {} ordinal-ordered fallback enums comparable, \
+             {reordered} of them not in name order",
+            ordinal.len()
+        );
+        if comparable == 0 {
+            failures.push(format!(
+                "none of the {} ordinal-ordered fallback enums could be checked",
+                ordinal.len()
+            ));
+        }
+    }
+
+    /// The ordinal `<clinit>` of enum `c` passes for each constant, by the constant field's
+    /// name, read from the bytecode alone, in one linear pass that tracks constants, moves
+    /// and fresh instances in registers: `new-instance vX` initialised by
+    /// `invoke-direct {vX, name, ordinal, ..}` of a constructor whose parameters start with
+    /// `(String, int)`, then `sput-object vX` into a field of the enum. Constants built any
+    /// other way (R8's constructors that pass a constant ordinal on) are not read.
+    fn clinit_ordinals(
+        program: &dexrs_model::Program<'_>,
+        c: ClassId,
+    ) -> Option<BTreeMap<String, i64>> {
+        #[derive(Clone, Copy)]
+        enum Reg {
+            Int(i64),
+            Fresh(u32),
+            Other,
+        }
+        let s = program.symbols();
+        let def = program.get_class_by_id(c)?;
+        let dex = program.get_dex(def.dex)?;
+        let clinit = def
+            .methods
+            .iter()
+            .find(|m| s.get_method(m.id).and_then(|x| s.get_string(x.name)) == Some("<clinit>"))?;
+        let code = dex.code(clinit.code?).ok()?;
+        let enum_desc = s.type_desc(def.ty).to_owned();
+        let desc = |t| {
+            dex.type_desc(t)
+                .map(|d| d.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        let mut regs: BTreeMap<u16, Reg> = BTreeMap::new();
+        let mut fresh: BTreeMap<u32, i64> = BTreeMap::new();
+        let mut next = 0u32;
+        let mut out = BTreeMap::new();
+        for insn in dexrs_insn::insns(code.insns) {
+            let insn = insn.ok()?;
+            if insn.is_payload() {
+                continue;
+            }
+            match insn.name() {
+                "const/4" | "const/16" | "const" | "const/high16" => {
+                    regs.insert(insn.va(), Reg::Int(insn.literal()));
+                }
+                "move" | "move/from16" | "move/16" | "move-object" | "move-object/from16"
+                | "move-object/16" => {
+                    let v = regs.get(&insn.vb()).copied().unwrap_or(Reg::Other);
+                    regs.insert(insn.va(), v);
+                }
+                "new-instance" => {
+                    regs.insert(insn.va(), Reg::Fresh(next));
+                    next += 1;
+                }
+                "invoke-direct" | "invoke-direct/range" => {
+                    let args: Vec<u16> = insn.arg_regs().collect();
+                    let Some((dexrs_insn::RefKind::Method, idx)) = insn.index() else {
+                        continue;
+                    };
+                    let m = dex.method(dexrs_format::MethodIdx(idx)).ok()?;
+                    let proto = dex.proto(m.proto).ok()?;
+                    let params: Vec<String> = proto.params.iter().map(desc).collect();
+                    let is_init = dex.string(m.name).ok()?.to_string_lossy() == "<init>";
+                    if is_init
+                        && params.first().map(String::as_str) == Some("Ljava/lang/String;")
+                        && params.get(1).map(String::as_str) == Some("I")
+                    {
+                        let recv = args.first().and_then(|r| regs.get(r));
+                        let ord = args.get(2).and_then(|r| regs.get(r));
+                        if let (Some(Reg::Fresh(k)), Some(Reg::Int(o))) = (recv, ord) {
+                            fresh.insert(*k, *o);
+                        }
+                    }
+                }
+                "sput-object" => {
+                    let Some((dexrs_insn::RefKind::Field, idx)) = insn.index() else {
+                        continue;
+                    };
+                    let f = dex.field(dexrs_format::FieldIdx(idx)).ok()?;
+                    if desc(f.class) != enum_desc {
+                        continue;
+                    }
+                    if let Some(Reg::Fresh(k)) = regs.get(&insn.va()) {
+                        if let Some(o) = fresh.get(k) {
+                            let n = dex.string(f.name).ok()?.to_string_lossy().into_owned();
+                            out.insert(n, *o);
+                        }
+                    }
+                }
+                _ => {
+                    if insn.flags().contains(dexrs_insn::Flags::SETS_REGISTER) {
+                        regs.insert(insn.va(), Reg::Other);
+                    }
+                }
+            }
+        }
+        Some(out)
     }
 
     /// Compiles an application's export once with the §13.2 command and reports the rate.

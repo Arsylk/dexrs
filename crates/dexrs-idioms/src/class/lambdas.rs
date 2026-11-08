@@ -15,6 +15,17 @@
 //! into the class's annotations), the method its `holder`, `method` and `proto` name must be
 //! that target, else `L` is left alone.
 //!
+//! **R8 lambda groups.** R8 merges lambda classes of one interface into one class `G` of the
+//! same shape whose constructor also stores a class id (an `int`, `short`, `char` or `byte`
+//! parameter, `$r8$classId` unless renamed) into a synthetic field, and whose method is one
+//! `switch` on that field, every case of which (the `default` one included) returns, or
+//! for a `void` method makes, one call or creation as above. Each `new G(.., k, ..)` becomes
+//! the lambda or method reference of the case the constant `k` selects (as the constructor
+//! stores it: a cast that would change it refuses), the captures being the other fields.
+//! Every creation of `G` must lie in the unit and pass a constant id a case handles, and a
+//! case whose implementation method is inlined may be chosen by one creation only (it has one
+//! body to give). `G` is hidden once every creation is folded.
+//!
 //! **What they become.** A synthetic implementation method (javac's `lambda$…`) is inlined
 //! as a lambda whose parameters are its parameters after the captured ones and whose body is
 //! its body with the captured parameters replaced by the captured values (its locals join
@@ -44,15 +55,17 @@
 use std::collections::BTreeMap;
 
 use dexrs_ast::{
-    Body, ClassAst, Expr, ExprKind, HiddenReason, HideKind, JRefQualifier, JType, LambdaBody,
-    LocalDecl, LocalId, LocalRole, MemberAst, MemberKey, MethodAst, Stmt, UnitAst,
+    Body, CaseLabel, ClassAst, Expr, ExprKind, HiddenReason, HideKind, JRefQualifier, JType,
+    LambdaBody, Literal, LocalDecl, LocalId, LocalRole, MemberAst, MemberKey, MethodAst, Stmt,
+    UnitAst,
 };
 use dexrs_ir::{CallSiteId, Fuel, InvokeKind, InvokeTarget};
 use dexrs_model::{
-    AccessFlags, ClassId, HandleTarget, MethodHandleKind, MethodId, ProgramValue, TypeId,
+    AccessFlags, ClassId, FieldId, HandleTarget, MethodHandleKind, MethodId, Prim, ProgramValue,
+    TypeId,
 };
 
-use super::util::{self, Where};
+use super::util::{self, Where, strip_repairs};
 use super::{ClassPass, Log};
 use crate::facts::UnitFacts;
 use crate::plan::RefKey;
@@ -112,9 +125,78 @@ struct Spec {
 #[derive(Debug, Default)]
 struct Sites {
     call_sites: BTreeMap<CallSiteId, Spec>,
-    /// d8 lambda classes by type, with the constructor their creation calls (`None`: R8
-    /// removed it, and the creation calls `Object()`).
-    classes: BTreeMap<TypeId, (Option<MethodId>, Spec)>,
+    /// d8 lambda classes and R8 lambda groups by type.
+    classes: BTreeMap<TypeId, ClassSites>,
+}
+
+/// What the creations of a d8 lambda class or an R8 lambda group become.
+#[derive(Clone, Debug)]
+struct ClassSites {
+    /// The constructor their creation calls (`None`: R8 removed it, and the creation calls
+    /// `Object()`).
+    ctor: Option<MethodId>,
+    kind: ClassKind,
+    /// The creations in the unit: the class is hidden once every one of them is folded.
+    sites: usize,
+}
+
+/// A lambda class's shape.
+#[derive(Clone, Debug)]
+enum ClassKind {
+    /// A d8 lambda class: one lambda, created at one site.
+    Single(Spec),
+    /// An R8 lambda group (R8's horizontal merging of lambda classes): a class id stored from
+    /// a constructor parameter selects, through a `switch` in the method, one of the lambdas
+    /// it merged, each a case of the switch.
+    Group {
+        /// The constructor parameter that takes the class id.
+        id_param: usize,
+        /// The class id field's type.
+        id_prim: Prim,
+        /// Each case's labels and lambda, in the switch's order.
+        cases: Vec<(Vec<i64>, Spec)>,
+        /// The position of the `default` case.
+        default: Option<usize>,
+    },
+}
+
+impl ClassSites {
+    /// The position of the case a creation with arguments `args` selects in a group (the
+    /// `default` case included), `None` when it passes no constant class id or selects no
+    /// case; always `Some(0)` for a d8 lambda class.
+    fn case_of(&self, args: &[Expr]) -> Option<usize> {
+        let ClassKind::Group {
+            id_param,
+            id_prim,
+            cases,
+            default,
+        } = &self.kind
+        else {
+            return Some(0);
+        };
+        // The constructor stores the argument into the field unchanged.
+        let k = const_int(args.get(*id_param)?).filter(|k| fits(*k, *id_prim))?;
+        cases
+            .iter()
+            .position(|(labels, _)| labels.contains(&k))
+            .or(*default)
+    }
+
+    /// The class, as its lambdas name it.
+    fn class(&self) -> Option<ClassId> {
+        match &self.kind {
+            ClassKind::Single(s) => s.class,
+            ClassKind::Group { cases, .. } => cases.first().and_then(|(_, s)| s.class),
+        }
+    }
+
+    /// The lambda a creation with arguments `args` makes.
+    fn spec(&self, args: &[Expr]) -> Option<&Spec> {
+        match &self.kind {
+            ClassKind::Single(s) => Some(s),
+            ClassKind::Group { cases, .. } => cases.get(self.case_of(args)?).map(|(_, s)| s),
+        }
+    }
 }
 
 /// What the rewrite did, applied after the walk.
@@ -156,7 +238,13 @@ impl ClassPass for Lambdas {
             for s in sites
                 .call_sites
                 .values()
-                .chain(sites.classes.values().map(|(_, s)| s))
+                .chain(sites.classes.values().flat_map(|c| {
+                    let all: Vec<&Spec> = match &c.kind {
+                        ClassKind::Single(s) => vec![s],
+                        ClassKind::Group { cases, .. } => cases.iter().map(|(_, s)| s).collect(),
+                    };
+                    all
+                }))
             {
                 if let Target::Inline { imp, .. } = s.target {
                     if let Some(m) = w.method(imp).and_then(|p| util::method_at(unit, p)) {
@@ -210,7 +298,12 @@ impl ClassPass for Lambdas {
             log.skipped(Self::NAME, *k, "rewritten code fails the type check");
         }
         changed |= guard.changed;
-        changed |= apply_done(unit, facts, &done, log);
+        let expected: BTreeMap<ClassId, usize> = sites
+            .classes
+            .values()
+            .filter_map(|c| Some((c.class()?, c.sites)))
+            .collect();
+        changed |= apply_done(unit, facts, &done, &expected, log);
         changed |= hide_lambda_method_class(unit, facts, log);
         changed
     }
@@ -322,8 +415,8 @@ fn find(unit: &UnitAst, facts: &UnitFacts<'_>, log: &mut Log) -> Sites {
             Err("code too deep to search")
         };
         match r {
-            Ok(Some((ctor, s))) => {
-                sites.classes.insert(c.ty, (ctor, s));
+            Ok(Some(s)) => {
+                sites.classes.insert(c.ty, s);
             }
             Ok(None) => {}
             Err(why) => log.skipped(Lambdas::NAME, MemberKey::Class(c.id), why),
@@ -511,7 +604,8 @@ enum Operand {
     Param(usize),
 }
 
-/// The spec of class `c` when it is a d8 lambda class: its constructor and the spec.
+/// The spec of class `c` when it is a d8 lambda class or an R8 lambda group: its
+/// constructor, and what each creation becomes.
 fn class_spec(
     unit: &UnitAst,
     facts: &UnitFacts<'_>,
@@ -519,7 +613,7 @@ fn class_spec(
     c: &ClassAst,
     uses: &util::TypeUses,
     news: &util::News,
-) -> Result<Option<(Option<MethodId>, Spec)>, &'static str> {
+) -> Result<Option<ClassSites>, &'static str> {
     let Some(def) = facts.program.class(c.ty) else {
         return Ok(None);
     };
@@ -559,7 +653,7 @@ fn class_spec(
     }
     // The constructor: super() and each field stored from a distinct parameter, in any order
     // (R8 stores before the call).
-    let mut field_param: BTreeMap<dexrs_model::FieldId, usize> = BTreeMap::new();
+    let mut field_param: BTreeMap<FieldId, usize> = BTreeMap::new();
     let mut supers = 0usize;
     for s in ctor
         .map_or(&[][..], |x| x.body.stmts.as_slice())
@@ -596,22 +690,246 @@ fn class_spec(
     if field_param.len() != c.fields().count() || field_param.len() != nctor {
         return Err("constructor does not store every parameter");
     }
-    // The method: one call or creation over captures and parameters.
+    let spec = |(target, forwarders): (Target, Vec<MethodId>)| Spec {
+        target,
+        iface,
+        iface_ty: Some(iface_ty.clone()),
+        extra: extra.clone(),
+        class: Some(c.id),
+        forwarders,
+    };
+    // The method: one call or creation over captures and parameters (a d8 lambda class), or
+    // a switch on the class id whose every case is one (an R8 lambda group).
     let stmts: Vec<&Stmt> = sam
         .body
         .stmts
         .iter()
         .filter(|s| !matches!(s, Stmt::Comment(_)))
         .collect();
-    let ([Stmt::Return(Some(e)) | Stmt::Expr(e)] | [Stmt::Expr(e), Stmt::Return(None)]) =
-        stmts.as_slice()
-    else {
-        return Err("method body is not one expression");
+    let kind = match stmts.as_slice() {
+        [Stmt::Return(Some(e)) | Stmt::Expr(e)] | [Stmt::Expr(e), Stmt::Return(None)] => {
+            let (target, forwarders, called) = body_target(unit, facts, w, sam, e, &field_param)?;
+            // d8's `LambdaMethod` annotation, when present, names the target.
+            match lambda_method(c, facts) {
+                None => {}
+                Some(Named::Target(named)) if named.is(facts, called) => {}
+                Some(_) => return Err("LambdaMethod names another target"),
+            }
+            ClassKind::Single(spec((target, forwarders)))
+        }
+        [Stmt::Switch { subject, cases }]
+        | [Stmt::Switch { subject, cases }, Stmt::Return(None)] => {
+            if lambda_method(c, facts).is_some() {
+                return Err("LambdaMethod on a lambda group");
+            }
+            let id = util::this_field(strip_repairs(subject)).ok_or("switch on no field")?;
+            let id_param = *field_param
+                .get(&id)
+                .ok_or("switch on no constructor parameter")?;
+            let id_prim = match c.field(id).map(|f| &f.ty) {
+                Some(JType::Prim(p @ (Prim::Byte | Prim::Short | Prim::Char | Prim::Int))) => *p,
+                _ => return Err("class id is no int"),
+            };
+            // The class id is no capture: an operand reading it is refused.
+            let mut caps = field_param.clone();
+            caps.remove(&id);
+            let void = sam.ret.is_void();
+            let last = cases.len().saturating_sub(1);
+            let mut out: Vec<(Vec<i64>, Spec)> = Vec::new();
+            let mut default: Option<usize> = None;
+            for (i, case) in cases.iter().enumerate() {
+                let body: Vec<&Stmt> = case
+                    .body
+                    .iter()
+                    .filter(|s| !matches!(s, Stmt::Comment(_)))
+                    .collect();
+                // Each case ends the method: no case falls through into the next.
+                let e = match body.as_slice() {
+                    [Stmt::Return(Some(e))] if !void => e,
+                    [Stmt::Expr(e), Stmt::Return(None) | Stmt::Break(None)] if void => e,
+                    [Stmt::Expr(e)] if void && i == last => e,
+                    _ => return Err("a case of the group is not one call"),
+                };
+                let mut labels = Vec::new();
+                for l in &case.labels {
+                    let CaseLabel::Lit(lit) = l else {
+                        return Err("a case label is no constant");
+                    };
+                    labels.push(int_literal(lit).ok_or("a case label is no constant")?);
+                }
+                let s = spec(body_target(unit, facts, w, sam, e, &caps).map(|(t, f, _)| (t, f))?);
+                if case.is_default {
+                    default = Some(i);
+                }
+                out.push((labels, s));
+            }
+            ClassKind::Group {
+                id_param,
+                id_prim,
+                cases: out,
+                default,
+            }
+        }
+        _ => return Err("method body is not one expression"),
     };
+    if !facts.all_refs_in_unit(RefKey::Class(c.ty)) {
+        return Err("named by another unit");
+    }
+    let ci = unit
+        .classes
+        .iter()
+        .position(|k| k.id == c.id)
+        .ok_or("class not in the unit")?;
+    if uses.named_by_declarations(unit, facts, ci, c.ty) {
+        return Err("a declaration has its type");
+    }
+    // The creation sites in the unit, and no other expression naming the class.
+    let sites = news
+        .get(&c.ty)
+        .map_or(0, |v| v.iter().filter(|(oc, _, _)| *oc != ci).count());
+    let named = uses.exprs(c.ty).iter().filter(|(oc, _)| *oc != ci).count();
+    if named > sites {
+        return Err("named by an expression other than its creation");
+    }
+    let new_instances = facts
+        .program
+        .xrefs_to_type(c.ty)
+        .iter()
+        .filter(|s| s.op.name() == "new-instance")
+        .count();
+    let out = ClassSites {
+        ctor: ctor.map(|x| x.id),
+        kind,
+        sites,
+    };
+    match &out.kind {
+        ClassKind::Single(_) if sites != 1 || new_instances != 1 => {
+            return Err("not created at one site");
+        }
+        ClassKind::Single(_) => {}
+        ClassKind::Group { .. } => {
+            if sites == 0 || new_instances != sites {
+                return Err("not every creation is in the code");
+            }
+            group_sites(unit, c, ci, &out)?;
+        }
+    }
+    Ok(Some(out))
+}
+
+/// Checks the creations of R8 lambda group `c` (at class position `ci`) in `unit`: each
+/// passes a constant class id, and a case whose method body is inlined is chosen by one
+/// creation at most (it has one body to give).
+fn group_sites(
+    unit: &UnitAst,
+    c: &ClassAst,
+    ci: usize,
+    g: &ClassSites,
+) -> Result<(), &'static str> {
+    let mut chosen: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut bad = false;
+    let complete = util::for_each_unit_expr(unit, &mut |oc, _, e| {
+        if oc == ci {
+            return;
+        }
+        let ExprKind::New {
+            ty,
+            args,
+            body: None,
+            outer: None,
+            ..
+        } = &e.kind
+        else {
+            return;
+        };
+        if ty.class_id() != Some(c.ty) {
+            return;
+        }
+        match g.case_of(args) {
+            Some(k) => *chosen.entry(k).or_default() += 1,
+            None => bad = true,
+        }
+    });
+    if !complete {
+        return Err("code too deep to search");
+    }
+    if bad {
+        return Err("a creation passes no class id the group handles");
+    }
+    if let ClassKind::Group { cases, .. } = &g.kind {
+        for (k, n) in chosen {
+            let inlined = cases
+                .get(k)
+                .is_some_and(|(_, s)| matches!(s.target, Target::Inline { .. }));
+            if inlined && n > 1 {
+                return Err("an inlined case of the group is created twice");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The value of an integral literal.
+fn int_literal(l: &Literal) -> Option<i64> {
+    match l {
+        Literal::Byte(v) => Some(i64::from(*v)),
+        Literal::Short(v) => Some(i64::from(*v)),
+        Literal::Char(v) => Some(i64::from(*v)),
+        Literal::Int(v) => Some(i64::from(*v)),
+        _ => None,
+    }
+}
+
+/// Whether `v` is a value of integral type `p`.
+fn fits(v: i64, p: Prim) -> bool {
+    match p {
+        Prim::Byte => i8::try_from(v).is_ok(),
+        Prim::Short => i16::try_from(v).is_ok(),
+        Prim::Char => u16::try_from(v).is_ok(),
+        Prim::Int => i32::try_from(v).is_ok(),
+        _ => false,
+    }
+}
+
+/// The constant value of `e`, an integral literal behind casts to integral types that keep
+/// its value (a cast that would change it gives `None`).
+fn const_int(e: &Expr) -> Option<i64> {
+    let mut casts = Vec::new();
+    let mut cur = e;
+    for _ in 0..8 {
+        match &cur.kind {
+            ExprKind::Cast { ty, e: x } => {
+                let JType::Prim(p) = ty else {
+                    return None;
+                };
+                casts.push(*p);
+                cur = x;
+            }
+            ExprKind::Lit(l) => {
+                let v = int_literal(l)?;
+                return casts.iter().all(|p| fits(v, *p)).then_some(v);
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// What the call or creation `e`, the body of method `sam` of a lambda class, becomes, with
+/// the static synthetic forwarders it goes through and the method it finally calls; `caps`
+/// maps each captured field to the constructor parameter that stores it.
+fn body_target(
+    unit: &UnitAst,
+    facts: &UnitFacts<'_>,
+    w: &Where,
+    sam: &MethodAst,
+    e: &Expr,
+    caps: &BTreeMap<FieldId, usize>,
+) -> Result<(Target, Vec<MethodId>, MethodId), &'static str> {
     let operand = |x: &Expr| -> Option<Operand> {
         let x = unwrap(x, facts);
         if let Some(f) = util::this_field(x) {
-            return field_param.get(&f).map(|p| Operand::Cap(*p));
+            return caps.get(&f).map(|p| Operand::Cap(*p));
         }
         walk::as_local(x)
             .and_then(|l| util::param_index(sam, l))
@@ -642,19 +960,13 @@ fn class_spec(
     } else {
         (target, is_new, ops)
     };
-    // d8's `LambdaMethod` annotation, when present, names the target.
-    match lambda_method(c, facts) {
-        None => {}
-        Some(Named::Target(named)) if named.is(facts, target) => {}
-        Some(_) => return Err("LambdaMethod names another target"),
-    }
     let nparams = sam.params.len();
     let params_in_order = |ops: &[Operand]| {
         ops.iter().enumerate().all(|(i, o)| *o == Operand::Param(i)) && ops.len() == nparams
     };
     let synthetic = util::method_access(facts, target).is_some_and(AccessFlags::is_synthetic);
     let class = util::method_class(facts, target).ok_or("no target class")?;
-    let target = if synthetic && !is_new {
+    let t = if synthetic && !is_new {
         let imp = w
             .method(target)
             .and_then(|p| util::method_at(unit, p))
@@ -670,7 +982,7 @@ fn class_spec(
                 _ => return Err("receiver is not captured"),
             }
         };
-        let caps: Vec<usize> = rest
+        let captured: Vec<usize> = rest
             .iter()
             .take_while(|o| matches!(o, Operand::Cap(_)))
             .filter_map(|o| match o {
@@ -678,7 +990,7 @@ fn class_spec(
                 Operand::Param(_) => None,
             })
             .collect();
-        let tail = rest.get(caps.len()..).unwrap_or(&[]);
+        let tail = rest.get(captured.len()..).unwrap_or(&[]);
         if !params_in_order(tail) {
             return Err("parameters not passed in order");
         }
@@ -690,7 +1002,7 @@ fn class_spec(
         Target::Inline {
             imp: target,
             receiver,
-            captured: caps,
+            captured,
         }
     } else if is_new {
         if !params_in_order(&ops) {
@@ -729,45 +1041,7 @@ fn class_spec(
             _ => return Err("method reference shape"),
         }
     };
-    if !facts.all_refs_in_unit(RefKey::Class(c.ty)) {
-        return Err("named by another unit");
-    }
-    let ci = unit
-        .classes
-        .iter()
-        .position(|k| k.id == c.id)
-        .ok_or("class not in the unit")?;
-    if uses.named_by_declarations(unit, facts, ci, c.ty) {
-        return Err("a declaration has its type");
-    }
-    // One creation site in the unit, and no other expression naming the class.
-    let sites = news
-        .get(&c.ty)
-        .map_or(0, |v| v.iter().filter(|(oc, _, _)| *oc != ci).count());
-    let named = uses.exprs(c.ty).iter().filter(|(oc, _)| *oc != ci).count();
-    if named > sites {
-        return Err("named by an expression other than its creation");
-    }
-    let new_instances = facts
-        .program
-        .xrefs_to_type(c.ty)
-        .iter()
-        .filter(|s| s.op.name() == "new-instance")
-        .count();
-    if sites != 1 || new_instances != 1 {
-        return Err("not created at one site");
-    }
-    Ok(Some((
-        ctor.map(|x| x.id),
-        Spec {
-            target,
-            iface,
-            iface_ty: Some(iface_ty.clone()),
-            extra,
-            class: Some(c.id),
-            forwarders,
-        },
-    )))
+    Ok((t, forwarders, target))
 }
 
 /// The descriptor of d8's annotation naming a lambda class's target.
@@ -1140,15 +1414,15 @@ impl Cx<'_, '_> {
                 body: None,
                 outer: None,
                 ty,
-                ..
+                args,
             } => {
-                let (ctor, spec) = self.sites.classes.get(&ty.class_id()?)?;
-                let object_ctor = ctor.is_none()
+                let cs = self.sites.classes.get(&ty.class_id()?)?;
+                let object_ctor = cs.ctor.is_none()
                     && util::method_class(self.facts, *c) == Some(self.facts.program.object_type());
-                if *ctor != Some(*c) && !object_ctor {
+                if cs.ctor != Some(*c) && !object_ctor {
                     return None;
                 }
-                spec
+                cs.spec(args)?
             }
             _ => return None,
         };
@@ -1397,8 +1671,15 @@ fn import(
 }
 
 /// Hides what the rewrite folded and renumbers the captures of moved classes; returns
-/// whether it hid something.
-fn apply_done(unit: &mut UnitAst, facts: &UnitFacts<'_>, done: &Done, log: &mut Log) -> bool {
+/// whether it hid something. A lambda class is hidden once every one of its `expected`
+/// creations was folded.
+fn apply_done(
+    unit: &mut UnitAst,
+    facts: &UnitFacts<'_>,
+    done: &Done,
+    expected: &BTreeMap<ClassId, usize>,
+    log: &mut Log,
+) -> bool {
     let mut changed = false;
     for (c, map) in &done.remap {
         if let Some(k) = unit.class_mut(*c) {
@@ -1429,7 +1710,14 @@ fn apply_done(unit: &mut UnitAst, facts: &UnitFacts<'_>, done: &Done, log: &mut 
             );
         }
     }
+    let mut folded: BTreeMap<ClassId, usize> = BTreeMap::new();
+    for (c, _) in &done.classes {
+        *folded.entry(*c).or_default() += 1;
+    }
     for (c, by) in &done.classes {
+        if folded.get(c) < expected.get(c) {
+            continue;
+        }
         let reason = match by {
             Some(m) => HiddenReason::absorbed(HideKind::Lambda, MemberKey::Method(*m)),
             None => HiddenReason::new(HideKind::Lambda),

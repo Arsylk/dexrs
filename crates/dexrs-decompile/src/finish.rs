@@ -54,8 +54,8 @@ pub(crate) struct Finished {
     pub output: JavaOutput,
     /// The passes that changed each method, from the last round.
     pub passes: BTreeMap<MethodId, Vec<&'static str>>,
-    /// The classes printed through a class-level fallback, with its kind.
-    pub class_fallbacks: BTreeMap<ClassId, &'static str>,
+    /// The classes printed through a class-level fallback, with its kind and order source.
+    pub class_fallbacks: BTreeMap<ClassId, classlevel::ClassFallback>,
 }
 
 /// One method's failure in a round.
@@ -589,16 +589,73 @@ fn only_named_in(cx: &Cx<'_, '_>, ast: &mut UnitAst, id: ClassId, m: MethodId) -
     !refs.truncated && !refs.refers_to(ast, MemberKey::Class(id))
 }
 
-/// Whether hidden field `f` had its stores removed by the pass that hid it, so code still
-/// reading it has no Java form.
-fn stores_removed(ast: &UnitAst, f: FieldId) -> bool {
-    let Some((_, field)) = ast.field(f) else {
-        return false;
-    };
-    match field.hidden.as_ref().map(|h| &h.why) {
-        Some(HideKind::InnerClassField | HideKind::AssertionsDisabled) => true,
-        Some(HideKind::EnumSupport) => !field.access.is_enum(),
-        _ => false,
+/// What derived hiding needs to know of the unit's hidden members, from one pass over the
+/// unit (a lookup per hidden member would scan the unit once each).
+#[derive(Default)]
+struct HiddenIndex {
+    /// The hidden fields whose stores the pass that hid them removed, so code still
+    /// reading them has no Java form.
+    stores_removed: BTreeSet<FieldId>,
+    /// The fields that print as record components or enum constants, or are hidden for
+    /// that.
+    listed: BTreeSet<FieldId>,
+    /// The hidden methods javac generates from the printed declarations (an enum's
+    /// `values()` and `valueOf(String)`, a record's members, a bridge, a default
+    /// constructor): references to them bind to javac's member.
+    regenerated: BTreeSet<MethodId>,
+    /// The classes hidden as an enum's support (`ACC_ENUM` subclasses).
+    enum_support: BTreeSet<ClassId>,
+}
+
+impl HiddenIndex {
+    fn of(ast: &UnitAst) -> Self {
+        let mut ix = Self::default();
+        for c in &ast.classes {
+            if c.hidden
+                .as_ref()
+                .is_some_and(|h| h.why == HideKind::EnumSupport)
+            {
+                ix.enum_support.insert(c.id);
+            }
+            ix.listed
+                .extend(c.record_components.iter().map(|r| r.field));
+            ix.listed.extend(c.enum_constants.iter().map(|k| k.field));
+            for m in &c.members {
+                match m {
+                    MemberAst::Field(f) => match f.hidden.as_ref().map(|h| &h.why) {
+                        Some(HideKind::InnerClassField | HideKind::AssertionsDisabled) => {
+                            ix.stores_removed.insert(f.id);
+                        }
+                        Some(HideKind::EnumSupport) => {
+                            if f.access.is_enum() {
+                                ix.listed.insert(f.id);
+                            } else {
+                                ix.stores_removed.insert(f.id);
+                            }
+                        }
+                        Some(HideKind::RecordSupport) => {
+                            ix.listed.insert(f.id);
+                        }
+                        _ => {}
+                    },
+                    MemberAst::Method(x) => {
+                        if matches!(
+                            x.hidden.as_ref().map(|h| &h.why),
+                            Some(
+                                HideKind::EnumSupport
+                                    | HideKind::RecordSupport
+                                    | HideKind::Bridge
+                                    | HideKind::DefaultConstructor
+                            )
+                        ) {
+                            ix.regenerated.insert(x.id);
+                        }
+                    }
+                    MemberAst::Class(_) | MemberAst::Synth(_) => {}
+                }
+            }
+        }
+        ix
     }
 }
 
@@ -608,41 +665,53 @@ fn stores_removed(ast: &UnitAst, f: FieldId) -> bool {
 fn derive_hiding(cx: &Cx<'_, '_>, ast: &mut UnitAst, failures: &mut Vec<Failure>) {
     let s = cx.program.symbols();
     let refs = printed_refs(ast, s);
+    let ix = HiddenIndex::of(ast);
     let hidden: Vec<MemberKey> = hide::hidden_members(ast)
         .into_iter()
         .map(|(k, _)| k)
         .collect();
     let mut unhide: Vec<MemberKey> = Vec::new();
+    // The fields whose readers drop, and the hidden enum constant classes whose namers do.
+    let mut removed: BTreeSet<FieldId> = BTreeSet::new();
+    let mut named: BTreeSet<dexrs_model::TypeId> = BTreeSet::new();
     for key in hidden {
         if !refs.refers_to(ast, key) {
             continue;
         }
         match key {
-            MemberKey::Field(f) if stores_removed(ast, f) => {
-                for m in bodies_reading(ast, f) {
-                    failures.push(Failure::new(
-                        m,
-                        "no Java form: a field whose stores a pass removed".to_owned(),
-                        true,
-                    ));
-                }
+            MemberKey::Field(f) if ix.stores_removed.contains(&f) => {
+                removed.insert(f);
             }
-            MemberKey::Field(f) if is_component_or_constant(ast, f) => {}
+            MemberKey::Field(f) if ix.listed.contains(&f) => {}
             // An ACC_ENUM subclass never prints as a class: code naming it has no form.
-            MemberKey::Class(c) if is_enum_support_class(ast, c) => {
+            MemberKey::Class(c) if ix.enum_support.contains(&c) => {
                 if let Some(ty) = ast.class(c).map(|k| k.ty) {
-                    for m in bodies_naming(ast, ty) {
-                        failures.push(Failure::new(
-                            m,
-                            "no Java form: a hidden enum constant class".to_owned(),
-                            true,
-                        ));
-                    }
+                    named.insert(ty);
                 }
             }
             // javac regenerates these, and a reference binds to its own member.
-            other if regenerated_by_javac(ast, other) => {}
+            MemberKey::Method(m) if ix.regenerated.contains(&m) => {}
             other => unhide.push(other),
+        }
+    }
+    // Classes first, as `hidden_members` lists them: a method that does both drops for
+    // the class.
+    if !named.is_empty() {
+        for m in bodies_naming(ast, &named) {
+            failures.push(Failure::new(
+                m,
+                "no Java form: a hidden enum constant class".to_owned(),
+                true,
+            ));
+        }
+    }
+    if !removed.is_empty() {
+        for m in bodies_reading(ast, &removed) {
+            failures.push(Failure::new(
+                m,
+                "no Java form: a field whose stores a pass removed".to_owned(),
+                true,
+            ));
         }
     }
     for k in unhide {
@@ -650,53 +719,27 @@ fn derive_hiding(cx: &Cx<'_, '_>, ast: &mut UnitAst, failures: &mut Vec<Failure>
     }
 }
 
-/// Whether hidden member `key` is one javac generates from the printed declarations (an
-/// enum's `values()` and `valueOf(String)`, a record's members, a bridge, a default
-/// constructor): references to it bind to javac's member.
-fn regenerated_by_javac(ast: &UnitAst, key: MemberKey) -> bool {
-    let reason = match key {
-        MemberKey::Method(m) => ast.method(m).and_then(|(_, x)| x.hidden.as_ref()),
-        _ => None,
-    };
-    matches!(
-        reason.map(|h| &h.why),
-        Some(
-            HideKind::EnumSupport
-                | HideKind::RecordSupport
-                | HideKind::Bridge
-                | HideKind::DefaultConstructor
-        )
-    )
+/// Whether type `t` names one of the classes `tys`, or is an array of one.
+fn names_type(t: &dexrs_ast::JType, tys: &BTreeSet<dexrs_model::TypeId>) -> bool {
+    t.element().class_id().is_some_and(|c| tys.contains(&c))
 }
 
-/// Whether class `c` is hidden as an enum's support (an `ACC_ENUM` subclass).
-fn is_enum_support_class(ast: &UnitAst, c: ClassId) -> bool {
-    ast.class(c)
-        .and_then(|k| k.hidden.as_ref())
-        .is_some_and(|h| h.why == HideKind::EnumSupport)
-}
-
-/// Whether type `t` names class `ty`, or is an array of it.
-fn names_type(t: &dexrs_ast::JType, ty: dexrs_model::TypeId) -> bool {
-    t.element().class_id() == Some(ty)
-}
-
-/// The printed methods whose bodies name class `ty`: creating, casting to, testing,
-/// loading it, or declaring a local of its type.
-fn bodies_naming(ast: &UnitAst, ty: dexrs_model::TypeId) -> Vec<MethodId> {
+/// The printed methods whose bodies name one of the classes `tys`: creating, casting to,
+/// testing, loading it, or declaring a local of its type.
+fn bodies_naming(ast: &UnitAst, tys: &BTreeSet<dexrs_model::TypeId>) -> Vec<MethodId> {
     let mut out = Vec::new();
     for c in &ast.classes {
         for m in c.methods() {
             if m.hidden.is_some() {
                 continue;
             }
-            let mut hit = m.body.locals.iter().any(|l| names_type(&l.ty, ty));
+            let mut hit = m.body.locals.iter().any(|l| names_type(&l.ty, tys));
             walk::for_each_expr(&m.body.stmts, &mut |e| match &e.kind {
                 ExprKind::New { ty: t, .. }
                 | ExprKind::Cast { ty: t, .. }
                 | ExprKind::InstanceOf { ty: t, .. }
                 | ExprKind::ClassLit(t)
-                | ExprKind::NewArray { ty: t, .. } => hit |= names_type(t, ty),
+                | ExprKind::NewArray { ty: t, .. } => hit |= names_type(t, tys),
                 _ => {}
             });
             if hit {
@@ -707,20 +750,8 @@ fn bodies_naming(ast: &UnitAst, ty: dexrs_model::TypeId) -> Vec<MethodId> {
     out
 }
 
-/// Whether field `f` is hidden because it prints as a record component or enum constant.
-fn is_component_or_constant(ast: &UnitAst, f: FieldId) -> bool {
-    let Some((c, field)) = ast.field(f) else {
-        return false;
-    };
-    matches!(
-        field.hidden.as_ref().map(|h| &h.why),
-        Some(HideKind::RecordSupport | HideKind::EnumSupport)
-    ) || c.record_components.iter().any(|r| r.field == f)
-        || c.enum_constants.iter().any(|k| k.field == f)
-}
-
-/// The printed methods whose bodies read or write field `f`.
-fn bodies_reading(ast: &UnitAst, f: FieldId) -> Vec<MethodId> {
+/// The printed methods whose bodies read or write one of the fields `fields`.
+fn bodies_reading(ast: &UnitAst, fields: &BTreeSet<FieldId>) -> Vec<MethodId> {
     let mut out = Vec::new();
     for c in &ast.classes {
         for m in c.methods() {
@@ -729,7 +760,7 @@ fn bodies_reading(ast: &UnitAst, f: FieldId) -> Vec<MethodId> {
             }
             let mut hit = false;
             walk::for_each_expr(&m.body.stmts, &mut |e| {
-                if matches!(&e.kind, ExprKind::Field { field, .. } if *field == f) {
+                if matches!(&e.kind, ExprKind::Field { field, .. } if fields.contains(field)) {
                     hit = true;
                 }
             });

@@ -1,0 +1,667 @@
+//! The shapes R8 and kotlinc emit that the class passes handle by use rather than by name
+//! (`docs/DECOMPILE.md` §8, amended 2026-11-08): inner, local and anonymous classes whose
+//! synthetic fields R8 renamed or kotlinc named `$x`, Kotlin lambda classes (including one
+//! that creates itself, as a coroutine lambda's `create` does), the constructor-prologue row
+//! with its soundness negatives (condition (iii), the chain that keeps `this` to itself, and
+//! its finalizer negatives included), R8 lambda groups, and R8-shaped enums. The program is
+//! `tests/data/r8_shapes.dex`, written in smali (`tests/data/r8_shapes/README`), since the
+//! fixtures keep javac's names (`-dontobfuscate`) and compile Kotlin lambdas through
+//! `invokedynamic`.
+//!
+//! Each test builds the units as the skeleton lays them out (every method lifted, inferred
+//! and structured), runs the class passes (or the whole idiom list with legalise), and
+//! checks the verdicts, the printed Java and that the rewritten bodies pass the structural
+//! check and the type check.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::print_stdout,
+    clippy::indexing_slicing,
+    reason = "tests assert on inputs they built themselves"
+)]
+
+mod class_common;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use dexrs_idioms::class::{ClassVerdict, run_class_passes};
+use dexrs_ir::Fuel;
+use dexrs_model::Program;
+
+/// The test program's path.
+fn data() -> String {
+    format!("{}/tests/data/r8_shapes.dex", env!("CARGO_MANIFEST_DIR"))
+}
+
+/// What one run over the units of the test program gives.
+struct Run {
+    /// The Java of every unit after the passes, by top-level class descriptor.
+    java: BTreeMap<String, String>,
+    /// Every verdict, with its subject's name.
+    verdicts: Vec<(ClassVerdict, String)>,
+    /// Per member name: whether it passes verify and the type check after the passes.
+    health: BTreeMap<String, Result<(), String>>,
+    /// Members that passed before and fail after.
+    regressions: Vec<String>,
+}
+
+/// Builds every unit of the test program and runs the class passes (`full` false) or the
+/// whole idiom list with legalise (`full` true) over each.
+fn run(program: &Program<'_>, full: bool) -> Run {
+    let mut built = class_common::build(program, None);
+    let lift = |m| class_common::lift_one(program, m);
+    let mut out = Run {
+        java: BTreeMap::new(),
+        verdicts: Vec::new(),
+        health: BTreeMap::new(),
+        regressions: Vec::new(),
+    };
+    let units = std::mem::take(&mut built.units);
+    for u in &units {
+        let facts = class_common::facts(program, &built, u, &lift);
+        let before = class_common::health(&u.unit, &facts);
+        let mut unit = u.unit.clone();
+        let mut fuel = Fuel::new(200_000_000);
+        if full {
+            let report = dexrs_idioms::run_idioms(
+                &mut unit,
+                &facts,
+                dexrs_idioms::IdiomTarget::Java,
+                &mut fuel,
+            );
+            assert!(!report.budget_exhausted, "budget");
+        } else {
+            for v in run_class_passes(&mut unit, &facts, &mut fuel) {
+                let n = class_common::member_name(program, v.subject);
+                out.verdicts.push((v, n));
+            }
+        }
+        let after = class_common::health(&unit, &facts);
+        for (m, e) in class_common::regressions(&before, &after) {
+            out.regressions
+                .push(format!("{}: {e}", class_common::member_name(program, m)));
+        }
+        for (m, r) in after {
+            out.health.insert(class_common::member_name(program, m), r);
+        }
+        let top = program
+            .symbols()
+            .type_desc(program.class_by_id(unit.top).ty)
+            .to_owned();
+        out.java
+            .insert(top, class_common::java(program, &built.plan, &unit));
+    }
+    out
+}
+
+impl Run {
+    /// The reasons the verdicts of `pass` about the member or class named `subject` give,
+    /// with whether it fired, deduplicated in order.
+    fn verdicts_of(&self, pass: &str, subject: &str) -> Vec<(bool, &'static str)> {
+        let mut v: Vec<(bool, &'static str)> = Vec::new();
+        for (x, n) in &self.verdicts {
+            if x.pass == pass && n == subject && !v.contains(&(x.fired, x.reason)) {
+                v.push((x.fired, x.reason));
+            }
+        }
+        v
+    }
+
+    /// Whether `pass` fired on `subject` with `reason`.
+    fn fired(&self, pass: &str, subject: &str, reason: &str) -> bool {
+        self.verdicts_of(pass, subject)
+            .iter()
+            .any(|(f, r)| *f && *r == reason)
+    }
+
+    /// Whether `pass` left `subject` alone, for `reason`.
+    fn left(&self, pass: &str, subject: &str, reason: &str) -> bool {
+        self.verdicts_of(pass, subject)
+            .iter()
+            .any(|(f, r)| !*f && *r == reason)
+    }
+
+    /// The Java of the unit whose top-level class is `desc`.
+    fn java(&self, desc: &str) -> &str {
+        self.java
+            .get(desc)
+            .unwrap_or_else(|| panic!("no unit {desc}"))
+    }
+
+    /// Whether member `name` passes verify and the type check.
+    fn healthy(&self, name: &str) -> bool {
+        self.health.get(name).is_some_and(Result::is_ok)
+    }
+
+    /// The failure of member `name`.
+    fn failure(&self, name: &str) -> String {
+        match self.health.get(name) {
+            Some(Err(e)) => e.clone(),
+            Some(Ok(())) => "ok".into(),
+            None => "not checked".into(),
+        }
+    }
+}
+
+/// Runs `f` over the test program with the class passes alone.
+fn with_class_passes(test: &str, f: impl FnOnce(&Run)) {
+    class_common::with_fixture(&data(), test, |program| {
+        let r = run(program, false);
+        assert!(r.regressions.is_empty(), "regressions: {:?}", r.regressions);
+        f(&r);
+    });
+}
+
+const PROLOGUE: &str = "constructor prologue";
+const INNER: &str = "inner and local classes";
+const ANONYMOUS: &str = "anonymous classes";
+const ENUMS: &str = "enums";
+const LAMBDAS: &str = "lambdas";
+
+#[test]
+fn inner_classes_are_recognised_by_their_synthetic_field_and_its_use() {
+    with_class_passes("inner_classes_by_use", |r| {
+        // R8 renamed this$0 to `b`: the synthetic field typed as the enclosing class that
+        // the constructor stores from its parameter is the outer instance.
+        assert!(r.fired(INNER, "Lr8/Outer$In;", "inner class"));
+        let java = r.java("Lr8/Outer;");
+        assert!(java.contains("return Outer.this.v;"), "{java}");
+        assert!(java.contains("return new r8.Outer$In();"), "{java}");
+        assert!(r.healthy("Lr8/Outer$In;->get()I"));
+        // The same field read by another unit stays: the class keeps it, and its store moves
+        // after super() because the class overrides nothing and its superclass chain keeps
+        // this to itself (condition (ii)): Base's constructor calls init() on this, which
+        // nothing between redeclares and whose body does not use this.
+        assert!(r.left(
+            INNER,
+            "Lr8/Outer$Leak;",
+            "synthetic field used by another unit"
+        ));
+        assert!(r.fired(
+            PROLOGUE,
+            "Lr8/Outer$Leak;-><init>(Lr8/Outer;)V",
+            "stores moved after the call (no override)"
+        ));
+        assert!(
+            java.contains(
+                "public Outer$Leak(Outer outer) {\n            this.b = outer;\n        }"
+            ),
+            "{java}"
+        );
+        assert!(r.healthy("Lr8/Outer$Leak;-><init>(Lr8/Outer;)V"));
+    });
+}
+
+#[test]
+fn kotlin_lambda_classes_fold_or_become_local_classes_with_their_captures() {
+    with_class_passes("kotlin_lambdas", |r| {
+        let java = r.java("Lr8/K;");
+        // InnerClass static plus EnclosingMethod, capture `$s`, `super(1)` with the arity:
+        // an anonymous class at its one creation site.
+        assert!(r.fired(INNER, "Lr8/K$g$1;", "anonymous class captures"));
+        assert!(r.fired(ANONYMOUS, "Lr8/K$g$1;", "anonymous class placed"));
+        assert!(
+            java.contains(
+                "return new Lam(1) {\n            public final Object call() {\n                return str;"
+            ),
+            "{java}"
+        );
+        // A superclass and an interface, as kotlinc's lambdas have: no anonymous form, so a
+        // local class declared where its capture is in scope.
+        assert!(r.left(ANONYMOUS, "Lr8/K$f$1;", "superclass and interfaces"));
+        assert!(
+            java.contains("final class K$f$1 extends Lam implements Fn1 {"),
+            "{java}"
+        );
+        assert!(
+            java.contains("K$f$1() {\n                super(1);\n            }"),
+            "{java}"
+        );
+        // A class that creates itself passing its own field for the capture (a coroutine
+        // lambda's create): a local class, and the creation inside it drops the argument.
+        assert!(r.fired(INNER, "Lr8/K$h$1;", "anonymous class captures"));
+        assert!(r.left(ANONYMOUS, "Lr8/K$h$1;", "its own code names it"));
+        assert!(
+            java.contains("return new r8.K$h$1();\n            }"),
+            "{java}"
+        );
+        assert_eq!(
+            java.matches("anonymous class placed as a local class by dex-rs")
+                .count(),
+            2,
+            "{java}"
+        );
+        for m in [
+            "Lr8/K$f$1;-><init>(Ljava/lang/String;)V",
+            "Lr8/K$h$1;-><init>(Ljava/lang/String;)V",
+            "Lr8/K$h$1;->copy()Lr8/Lam;",
+            "Lr8/K;->g(Ljava/lang/String;)Lr8/Lam;",
+        ] {
+            assert!(r.healthy(m), "{m}: {}", r.failure(m));
+        }
+    });
+}
+
+#[test]
+fn the_prologue_moves_stores_and_statements_under_its_conditions() {
+    with_class_passes("prologue_positive", |r| {
+        // An R8 lambda group: parameter stores before Object's constructor (a pure chain).
+        let m = "Lr8/Group;-><init>(Ljava/lang/Object;I)V";
+        assert!(r.fired(
+            PROLOGUE,
+            m,
+            "stores moved after the call (pure superclass chain)"
+        ));
+        // (It joins K's unit by rule (2) and prints where finish places it.)
+        assert!(r.healthy(m), "{}", r.failure(m));
+        // A null check before a pure superclass constructor moves after it.
+        let m = "Lr8/Free;-><init>(Ljava/lang/String;)V";
+        assert!(r.fired(
+            PROLOGUE,
+            m,
+            "statements moved after the call (pure superclass chain)"
+        ));
+        let java = r.java("Lr8/Free;");
+        assert!(
+            java.contains("super(3);\n        Objects.requireNonNull(str);\n        this.s = str;"),
+            "{java}"
+        );
+        assert!(r.healthy(m), "{}", r.failure(m));
+        // A plain field stored before this(..) to a pure delegate that does not store it.
+        let m = "Lr8/DelegOk;-><init>(I)V";
+        assert!(r.fired(
+            PROLOGUE,
+            m,
+            "stores moved after this(..) (pure delegate chain)"
+        ));
+        let java = r.java("Lr8/DelegOk;");
+        assert!(java.contains("this();\n        this.h = i;"), "{java}");
+        assert!(r.healthy(m), "{}", r.failure(m));
+        // Before a framework constructor (unknown), the check runs in exact order through
+        // the synthesised helper.
+        let m = "Lr8/Checked;-><init>(Ljava/lang/String;)V";
+        assert!(r.fired(PROLOGUE, m, "parameter check wrapped in the call"));
+        let java = r.java("Lr8/Checked;");
+        assert!(java.contains("super(dexrs$pre(str));"), "{java}");
+        assert!(
+            java.contains("private static <T> T dexrs$pre(T t) {"),
+            "{java}"
+        );
+        assert!(
+            java.contains("Objects.requireNonNull(t);\n        return t;"),
+            "{java}"
+        );
+        assert!(r.healthy(m), "{}", r.failure(m));
+    });
+}
+
+#[test]
+fn the_prologue_leaves_what_it_cannot_prove() {
+    with_class_passes("prologue_negative", |r| {
+        // The superclass constructor calls a method on this that the class overrides, and
+        // the override reads the stored field: moving the store would change what it reads.
+        let m = "Lr8/Sub;-><init>(I)V";
+        assert!(r.left(
+            PROLOGUE,
+            m,
+            "superclass constructor calls a method on this, and the class overrides a \
+             supertype's method"
+        ));
+        assert!(r.failure(m).contains("MissingCtorCall"), "{}", r.failure(m));
+        // The call's argument reads the stored field.
+        let m = "Lr8/ReadsField;-><init>(I)V";
+        assert!(r.left(PROLOGUE, m, "constructor call arguments use this"));
+        assert!(r.failure(m).contains("MissingCtorCall"));
+        // A null check after an argument with effects would run late.
+        let m = "Lr8/Checked2;-><init>(Ljava/lang/String;)V";
+        assert!(r.left(
+            PROLOGUE,
+            m,
+            "an argument before the checked one has effects"
+        ));
+        assert!(r.failure(m).contains("MissingCtorCall"));
+        // A final field stored before this(..) (R8's merged constructors store their
+        // `$r8$classId` so): Java takes it as assigned by the delegate.
+        let m = "Lr8/DelegOk;-><init>(II)V";
+        assert!(r.left(PROLOGUE, m, "a final field stored before this(..)"));
+        assert!(r.failure(m).contains("MissingCtorCall"));
+        // this(..) to a constructor that stores the same field.
+        let m = "Lr8/Deleg;-><init>(I)V";
+        assert!(r.left(
+            PROLOGUE,
+            m,
+            "the delegated constructor stores a moved field"
+        ));
+        assert!(r.failure(m).contains("MissingCtorCall"));
+    });
+}
+
+#[test]
+fn the_prologue_needs_a_superclass_chain_that_keeps_this_to_itself() {
+    with_class_passes("prologue_contained", |r| {
+        // C9 overrides nothing, but B9's constructor hands this to Reg.add, which reads the
+        // field C9 would store only after super(): (ii) needs the chain to keep this.
+        let m = "Lr8/C9;-><init>(Ljava/lang/String;)V";
+        assert!(
+            r.left(PROLOGUE, m, "a superclass constructor lets this escape"),
+            "{:?}",
+            r.verdicts_of(PROLOGUE, m)
+        );
+        assert!(r.failure(m).contains("MissingCtorCall"), "{}", r.failure(m));
+        // Base's constructor calls init() on this, which Mid (between Leaf and Base)
+        // overrides to read Leaf's field.
+        let m = "Lr8/Leaf;-><init>(Ljava/lang/String;)V";
+        assert!(
+            r.left(
+                PROLOGUE,
+                m,
+                "a superclass overrides a method the chain calls on this"
+            ),
+            "{:?}",
+            r.verdicts_of(PROLOGUE, m)
+        );
+        assert!(r.failure(m).contains("MissingCtorCall"), "{}", r.failure(m));
+        // S8 implements an interface nothing defines: what C8.foo() overrides is unknown,
+        // and S8's constructor calls a method on this (its private init()), so neither (ii)
+        // nor (iii) holds.
+        let m = "Lr8/C8;-><init>(Ljava/lang/String;)V";
+        assert!(
+            r.left(PROLOGUE, m, "a supertype is not known"),
+            "{:?}",
+            r.verdicts_of(PROLOGUE, m)
+        );
+        assert!(r.failure(m).contains("MissingCtorCall"), "{}", r.failure(m));
+        // S5 is the same with a static call instead: its constructor keeps this to itself
+        // entirely, so (iii) holds whatever C5 overrides, the unknown interface included.
+        let m = "Lr8/C5;-><init>(Ljava/lang/String;)V";
+        assert!(
+            r.fired(
+                PROLOGUE,
+                m,
+                "stores moved after the call (chain keeps this to itself)"
+            ),
+            "{:?}",
+            r.verdicts_of(PROLOGUE, m)
+        );
+        assert!(r.healthy(m), "{}", r.failure(m));
+    });
+}
+
+#[test]
+fn the_prologue_types_and_names_its_helpers() {
+    with_class_passes("prologue_helpers", |r| {
+        // A call of a String method on the parameter: the helper's T is bounded by the
+        // parameter's type, so the check compiles there as it does in the constructor.
+        let m = "Lr8/W1;-><init>(Ljava/lang/String;)V";
+        assert!(r.fired(PROLOGUE, m, "parameter check wrapped in the call"));
+        let java = r.java("Lr8/W1;");
+        assert!(java.contains("super(dexrs$pre(str));"), "{java}");
+        assert!(
+            java.contains(
+                "private static <T extends String> T dexrs$pre(T t) {\n        t.trim();\n        return t;"
+            ),
+            "{java}"
+        );
+        assert!(r.healthy(m), "{}", r.failure(m));
+        // Two constructors with the same check share one helper.
+        let java = r.java("Lr8/Shared;");
+        assert_eq!(java.matches("super(dexrs$pre(str));").count(), 2, "{java}");
+        assert_eq!(java.matches("T dexrs$pre(").count(), 1, "{java}");
+        // 65 distinct checks: 64 helpers with 64 names, and the last constructor is left.
+        let java = r.java("Lr8/Many;");
+        assert_eq!(
+            java.matches("private static <T> T dexrs$pre").count(),
+            64,
+            "{java}"
+        );
+        assert_eq!(java.matches("T dexrs$pre$64(T t)").count(), 1, "{java}");
+        assert!(!java.contains("dexrs$pre$65"), "{java}");
+        // (Each round of the class passes proves the constructors again.)
+        let left: BTreeSet<&String> = r
+            .verdicts
+            .iter()
+            .filter(|(v, _)| {
+                v.pass == PROLOGUE
+                    && !v.fired
+                    && v.reason == "too many parameter-check helpers in the class"
+            })
+            .map(|(_, n)| n)
+            .collect();
+        assert_eq!(left.len(), 1, "{left:?}");
+        let fired: BTreeSet<&String> = r
+            .verdicts
+            .iter()
+            .filter(|(v, n)| v.pass == PROLOGUE && v.fired && n.starts_with("Lr8/Many;"))
+            .map(|(_, n)| n)
+            .collect();
+        assert_eq!(fired.len(), 64);
+        for (v, n) in &r.verdicts {
+            if v.pass == PROLOGUE && v.fired && n.starts_with("Lr8/Many;") {
+                assert!(r.healthy(n), "{n}: {}", r.failure(n));
+            }
+        }
+    });
+}
+
+#[test]
+fn the_type_check_rejects_a_receiver_its_type_variable_does_not_bound() {
+    use dexrs_idioms::{Scope, TypeErrorKind, UnitIndex, check_synth};
+    class_common::with_fixture(&data(), "receiver_check", |program| {
+        let mut built = class_common::build(program, None);
+        let lift = |m| class_common::lift_one(program, m);
+        let units = std::mem::take(&mut built.units);
+        let w1 = program.symbols().lookup_type("Lr8/W1;").unwrap();
+        let u = units
+            .iter()
+            .find(|u| u.unit.classes.iter().any(|c| c.ty == w1))
+            .expect("W1's unit");
+        let facts = class_common::facts(program, &built, u, &lift);
+        let mut unit = u.unit.clone();
+        let mut fuel = Fuel::new(200_000_000);
+        run_class_passes(&mut unit, &facts, &mut fuel);
+        let check = |unit: &dexrs_ast::UnitAst| {
+            let index = UnitIndex::new(unit);
+            let c = unit.classes.iter().find(|c| c.ty == w1).unwrap();
+            let s = c.synth_method("dexrs$pre").expect("the helper");
+            check_synth(s, &Scope::for_synth(&facts, unit, c, s).with_index(&index))
+        };
+        assert_eq!(check(&unit), Ok(()));
+        // Unbounded, `t.trim()` names a method T does not have: javac rejects it, and so
+        // does the type check.
+        let c = unit.classes.iter_mut().find(|c| c.ty == w1).unwrap();
+        let s = c.synth_method_mut("dexrs$pre").unwrap();
+        s.type_params[0].bounds.clear();
+        let err = check(&unit).expect_err("an unbounded receiver");
+        assert_eq!(err.kind, TypeErrorKind::Receiver);
+    });
+}
+
+#[test]
+fn the_prologue_keeps_effects_in_their_order() {
+    with_class_passes("prologue_order", |r| {
+        // `o.super()` checks o for null first: the println before it cannot follow it.
+        let m = "Lr8/Q$Sub;-><init>(Lr8/Q;)V";
+        assert!(
+            r.left(PROLOGUE, m, "statements before a qualified superclass call"),
+            "{:?}",
+            r.verdicts_of(PROLOGUE, m)
+        );
+        assert!(r.failure(m).contains("MissingCtorCall"), "{}", r.failure(m));
+        // javac's own null check of the qualifier, alone, may follow it.
+        let m = "Lr8/Q$Sub2;-><init>(Lr8/Q;)V";
+        assert!(
+            r.fired(
+                PROLOGUE,
+                m,
+                "statements moved after the call (pure superclass chain)"
+            ),
+            "{:?}",
+            r.verdicts_of(PROLOGUE, m)
+        );
+        assert!(r.healthy(m), "{}", r.failure(m));
+    });
+    // A concatenation calls toString() and an implicit unboxing throws: arguments with them
+    // are not free of effects, so a check before them stays before them.
+    class_common::with_fixture(&data(), "prologue_order_whole", |program| {
+        let r = run(program, true);
+        assert!(r.regressions.is_empty(), "regressions: {:?}", r.regressions);
+        let java = r.java("Lr8/C2;");
+        assert!(
+            java.contains("Objects.requireNonNull(str);\n        super(\"v\" + obj);"),
+            "{java}"
+        );
+        let java = r.java("Lr8/C6;");
+        assert!(
+            java.contains("Objects.requireNonNull(str);\n        super(num + 1);"),
+            "{java}"
+        );
+        let java = r.java("Lr8/C7;");
+        assert!(
+            java.contains("str.getClass();\n        this(\"v\" + obj, str);"),
+            "{java}"
+        );
+        for m in [
+            "Lr8/C2;-><init>(Ljava/lang/String;Ljava/lang/Object;)V",
+            "Lr8/C6;-><init>(Ljava/lang/String;Ljava/lang/Integer;)V",
+            "Lr8/C7;-><init>(Ljava/lang/String;Ljava/lang/Object;)V",
+        ] {
+            assert!(
+                r.failure(m).contains("MissingCtorCall"),
+                "{m}: {}",
+                r.failure(m)
+            );
+        }
+    });
+}
+
+#[test]
+fn the_prologue_moves_stores_past_a_chain_that_keeps_this_to_itself() {
+    with_class_passes("prologue_sealed", |r| {
+        // SB's constructor branches on its parameter and calls a method on it (no pure
+        // chain), and SC overrides toString() (no (ii)); but the chain passes `this` nowhere
+        // and makes no call on it, so nothing can read SC's field before super() returns.
+        let m = "Lr8/SC;-><init>(Ljava/lang/String;Ljava/lang/Object;)V";
+        assert!(
+            r.fired(
+                PROLOGUE,
+                m,
+                "stores moved after the call (chain keeps this to itself)"
+            ),
+            "{:?}",
+            r.verdicts_of(PROLOGUE, m)
+        );
+        let java = r.java("Lr8/SC;");
+        assert!(
+            java.contains("super(obj);\n        this.f = str;"),
+            "{java}"
+        );
+        assert!(r.healthy(m), "{}", r.failure(m));
+        // A finalizer of the class (SD) or of a subclass (SE2 extends SE) could see the
+        // object of a chain that throws, with the field stored or not.
+        for m in [
+            "Lr8/SD;-><init>(Ljava/lang/String;Ljava/lang/Object;)V",
+            "Lr8/SE;-><init>(Ljava/lang/String;Ljava/lang/Object;)V",
+        ] {
+            assert!(
+                r.left(
+                    PROLOGUE,
+                    m,
+                    "the object's class or a superclass or subclass declares finalize()"
+                ),
+                "{m}: {:?}",
+                r.verdicts_of(PROLOGUE, m)
+            );
+            assert!(r.failure(m).contains("MissingCtorCall"), "{}", r.failure(m));
+        }
+    });
+}
+
+#[test]
+fn r8_lambda_groups_fold_case_by_case() {
+    with_class_passes("lambda_groups", |r| {
+        // LG merges three lambdas of Supplier: the class id each creation passes selects a
+        // static method reference, an inlined synthetic lambda method, or (the default case)
+        // a constructor reference.
+        let java = r.java("Lr8/LGUser;");
+        for want in [
+            "return LGUser::name;",
+            "return () -> \"inlined\";",
+            "return LGUser::new;",
+        ] {
+            assert!(java.contains(want), "{want}: {java}");
+        }
+        assert!(r.fired(LAMBDAS, "Lr8/LG;", "lambda class hidden"));
+        assert!(!java.contains("class LG "), "{java}");
+        assert!(!java.contains("lambda$c$0"), "{java}");
+        for m in [
+            "Lr8/LGUser;->a()Ljava/util/function/Supplier;",
+            "Lr8/LGUser;->b()Ljava/util/function/Supplier;",
+            "Lr8/LGUser;->c()Ljava/util/function/Supplier;",
+        ] {
+            assert!(r.healthy(m), "{m}: {}", r.failure(m));
+        }
+        // A creation that passes a computed id leaves the group (LG2) as it is.
+        assert!(r.left(
+            LAMBDAS,
+            "Lr8/LG2;",
+            "a creation passes no class id the group handles"
+        ));
+        assert!(java.contains("LG2(i);"), "{java}");
+    });
+}
+
+#[test]
+fn enums_are_recognised_by_their_static_initialiser() {
+    with_class_passes("enums_by_shape", |r| {
+        // R8 renamed the array field, inlined $values() into a local, renamed values() (which
+        // another class calls) and valueOf() (which nothing calls).
+        assert!(r.fired(ENUMS, "Lr8/E1;", "enum constants recovered"));
+        let java = r.java("Lr8/E1;");
+        let zed = java.find("ZED,").expect("ZED");
+        let alpha = java.find("ALPHA;").expect("ALPHA");
+        assert!(zed < alpha, "constants in ordinal order: {java}");
+        assert!(
+            java.contains("public static E1[] b() {\n        return values();\n    }"),
+            "{java}"
+        );
+        assert!(java.contains("return values().length;"), "{java}");
+        assert!(
+            !java.contains(" c(String"),
+            "the uncalled valueOf is hidden: {java}"
+        );
+        assert!(!java.contains("static {"), "<clinit> is gone: {java}");
+        for m in ["Lr8/E1;->b()[Lr8/E1;", "Lr8/E1;->count()I"] {
+            assert!(r.healthy(m), "{m}: {}", r.failure(m));
+        }
+        // An array another method writes into is not what values() returns.
+        assert!(r.left(
+            ENUMS,
+            "Lr8/E2;",
+            "the constants' array is written or passed on"
+        ));
+        // A constant whose field R8 renamed would print under another name.
+        assert!(r.left(ENUMS, "Lr8/E3;", "constant name differs from its field"));
+    });
+}
+
+#[test]
+fn the_whole_list_keeps_the_rewritten_constructors_healthy() {
+    class_common::with_fixture(&data(), "whole_list", |program| {
+        let r = run(program, true);
+        assert!(r.regressions.is_empty(), "regressions: {:?}", r.regressions);
+        for m in [
+            "Lr8/Group;-><init>(Ljava/lang/Object;I)V",
+            "Lr8/Free;-><init>(Ljava/lang/String;)V",
+            "Lr8/Checked;-><init>(Ljava/lang/String;)V",
+            "Lr8/Outer$Leak;-><init>(Lr8/Outer;)V",
+            "Lr8/K$f$1;-><init>(Ljava/lang/String;)V",
+        ] {
+            assert!(r.healthy(m), "{m}: {}", r.failure(m));
+        }
+        // Deterministic: a second run prints the same.
+        let again = run(program, true);
+        assert_eq!(again.java, r.java);
+    });
+}

@@ -21,6 +21,9 @@ dexrs-testkit = { workspace = true, features = ["classset"] }
 # The fixture tests of the passes structure real methods (lift, infer, structure).
 dexrs-lift = { workspace = true }
 dexrs-structure = { workspace = true }
+# The real-application test of the R8 and Kotlin shapes runs the whole pipeline, to count
+# tiers and fallbacks as an export reports them.
+dexrs-decompile = { workspace = true }
 
 [lints]
 workspace = true

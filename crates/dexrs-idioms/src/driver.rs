@@ -81,6 +81,7 @@ pub const COMMON_ORDER: &[&str] = &[
     "outer access",
     "field initialisers",
     "constructors",
+    "constructor prologue",
     "generic casts",
 ];
 
@@ -452,11 +453,11 @@ mod tests {
 
     #[test]
     fn the_table_lists_every_row_once() {
-        assert_eq!(COMMON_ORDER.len(), 21);
+        assert_eq!(COMMON_ORDER.len(), 22);
         let mut all: Vec<&str> = COMMON_ORDER.iter().chain(JAVA_ORDER).copied().collect();
         all.sort_unstable();
         all.dedup();
-        assert_eq!(all.len(), 22);
+        assert_eq!(all.len(), 23);
         assert!(!all.contains(&LEGALISE));
         // The registries are empty until the pass modules fill them.
         assert!(

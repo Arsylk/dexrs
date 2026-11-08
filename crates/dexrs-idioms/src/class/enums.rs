@@ -1,26 +1,37 @@
-//! Enums (`docs/DECOMPILE.md` §8): a class extending `java.lang.Enum` with `$VALUES`
-//! (assigned directly or from a private static synthetic `$values()`), `values()`,
-//! `valueOf()`, the name and ordinal constructor parameters, `<clinit>` building the
-//! constants, constant bodies in anonymous subclasses, and constants built through access
+//! Enums (`docs/DECOMPILE.md` §8): a class extending `java.lang.Enum` whose `<clinit>`
+//! builds its constants and the array of them into one static field, recognised by that
+//! shape and never by member names, which R8 renames: the name and ordinal constructor
+//! parameters, constant bodies in anonymous subclasses, constants built through access
 //! constructors.
 //!
 //! **Condition.** The class is `ACC_ENUM`, extends `java.lang.Enum`, and its `<clinit>`
-//! has the javac or d8 shape: it starts with one store per `ACC_ENUM` field, in ordinal
-//! order (`A = new E("A", 0, ..)`, or R8's `E e = new E("A", 0, ..); A = e;`), each
-//! creating the enum or an `ACC_ENUM` anonymous subclass of the unit through constructors
-//! that only delegate down to a constructor of the enum taking the name and ordinal first
-//! and passing them to `Enum(String, int)`; the name is the field's, the ordinal its
-//! position, the other arguments need no variable of `<clinit>`; then `$VALUES` is assigned
-//! from `$values()` or from an array of the constants in order. Every constructor of the
-//! enum is structured and uses the name and ordinal parameters only to pass them on;
-//! `values()` and `valueOf(String)` have the generated bodies. When any of this fails the
-//! enum is left alone, and the class-level fallback of `docs/DECOMPILE.md` §11 prints it.
+//! starts with one store per `ACC_ENUM` field, in ordinal order (`A = new E("A", 0, ..)`,
+//! or R8's `E e = new E("A", 0, ..); A = e;`), each creating the enum or an `ACC_ENUM`
+//! anonymous subclass of the unit through constructors that only delegate down to a
+//! constructor of the enum taking the name and ordinal first and passing them to
+//! `Enum(String, int)`; the name is the one the constant's field prints under (an R8-renamed
+//! field would change `name()`: left alone until the alias table names such fields), the
+//! ordinal its position, the other arguments need no variable of `<clinit>`. Then the array
+//! of the constants in order goes into a static field of type `E[]`, whatever its name
+//! (javac's `$VALUES`): directly, from a static method of the class returning it (javac's
+//! `$values()`, which only `<clinit>` calls), or through R8's local (`E[] a = new E[n];
+//! a[0] = A; ..; F = a;`). Every constructor of the enum is structured and uses the name and
+//! ordinal parameters only to pass them on. Members with the generated bodies of `values()`
+//! (`return (E[]) F.clone();`) and `valueOf(String)` (`return (E) Enum.valueOf(E.class,
+//! s);`) are recognised whatever their names; a member named so without that body would
+//! clash with the one javac generates. The array field is read only by the enum's own code,
+//! and only as `F.clone()`, `F[i]`, `F.length` or `for (x : F)`, which `values()` (a copy)
+//! can stand for. When any of this fails the enum is left alone, and the class-level
+//! fallback of `docs/DECOMPILE.md` §11 prints it.
 //!
-//! **Rewrite.** The constants become [`JEnumConstant`]s with the remaining arguments and,
-//! for a subclass, its body; their fields, `$VALUES`, `$values()`, `values()`, `valueOf()`
-//! and the subclasses' constructors are hidden ([`HideKind::EnumSupport`]); the constant
-//! statements and the `$VALUES` store leave `<clinit>`, whose other reads of `$VALUES` read
-//! `values()` instead; every constructor loses the name and ordinal parameters, its
+//! **Rewrite.** The constants become [`JEnumConstant`]s in ordinal order with the remaining
+//! arguments and, for a subclass, its body; their fields, the array field, its method and
+//! the generated members are hidden ([`HideKind::EnumSupport`]), except a renamed generated
+//! member that something calls, which stays an ordinary member whose body calls `values()`
+//! or `valueOf(..)`; the constant statements and the array store leave `<clinit>`; the
+//! enum's reads of the array call `values()` (a call of the member javac generates, which
+//! has no method id when R8 removed it: an `ExprKind::SynthCall` of the enum named
+//! `values`); every constructor loses the name and ordinal parameters, its
 //! `Enum(String, int)` call is kept and marked implicit, and a `this(..)` call drops the
 //! two arguments.
 
@@ -35,7 +46,7 @@ use dexrs_ast::{
     Expr, ExprKind, HiddenReason, HideKind, JEnumConstant, JType, Literal, LocalId, MemberAst,
     MemberKey, MethodAst, Stmt, UnitAst,
 };
-use dexrs_ir::{Fuel, InvokeKind, InvokeTarget};
+use dexrs_ir::{Fuel, InvokeTarget};
 use dexrs_model::{ClassId, FieldId, MethodId, TypeId};
 
 use super::util::{self, Where};
@@ -49,6 +60,28 @@ pub(crate) struct Enums;
 
 /// The registered value.
 pub(crate) static ENUMS: Enums = Enums;
+
+/// A member javac generates for an enum.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Generated {
+    /// `static E[] values()`.
+    Values,
+    /// `static E valueOf(String)`.
+    ValueOf,
+}
+
+/// Where `<clinit>` stores the array of the constants.
+#[derive(Debug)]
+struct ArrayStore {
+    /// The static field.
+    field: FieldId,
+    /// How many statements, from the end of the constants, build and store it.
+    used: usize,
+    /// The static method of the class that returns it (javac's `$values()`), if any.
+    source: Option<MethodId>,
+    /// The local R8 builds it in, if any.
+    local: Option<LocalId>,
+}
 
 /// One recovered constant.
 #[derive(Debug)]
@@ -67,7 +100,12 @@ struct Plan {
     clinit_stmts: usize,
     clinit: MethodId,
     values_field: Option<FieldId>,
-    values_method: Option<MethodId>,
+    /// The methods of the enum (`<clinit>` among them) whose reads of the array become
+    /// `values()`.
+    readers: Vec<MethodId>,
+    /// The generated members R8 renamed that something calls: kept, calling the generated
+    /// one.
+    renamed: Vec<(MethodId, Generated)>,
     support: Vec<MethodId>,
     /// R8's locals holding a constant, read later: replaced by the constant's field.
     shared: BTreeMap<LocalId, FieldId>,
@@ -107,7 +145,7 @@ impl ClassPass for Enums {
             return false;
         }
         let w = Where::new(unit);
-        let uses = SupportUses::new(unit, facts, &candidates);
+        let uses = SupportUses::new(unit, &candidates);
         let mut scratch = log.scratch();
         let guard = util::guarded(unit, facts, fuel, |unit, exclude, fuel| {
             scratch = log.scratch();
@@ -171,13 +209,14 @@ fn already_rewritten(c: &dexrs_ast::ClassAst) -> bool {
 /// `$values()` methods, from one walk of the unit.
 struct SupportUses {
     field_reads: BTreeMap<FieldId, BTreeSet<util::Owner>>,
-    values_calls: BTreeMap<MethodId, BTreeSet<util::Owner>>,
+    /// Calls of the candidates' static methods without parameters (the array's method).
+    calls: BTreeMap<MethodId, BTreeSet<util::Owner>>,
     /// Whether the walk saw all the code.
     complete: bool,
 }
 
 impl SupportUses {
-    fn new(unit: &UnitAst, facts: &UnitFacts<'_>, candidates: &[usize]) -> Self {
+    fn new(unit: &UnitAst, candidates: &[usize]) -> Self {
         let mut fields: BTreeSet<FieldId> = BTreeSet::new();
         let mut methods: BTreeSet<MethodId> = BTreeSet::new();
         for ci in candidates {
@@ -187,18 +226,18 @@ impl SupportUses {
             fields.extend(c.fields().filter(|f| f.access.is_static()).map(|f| f.id));
             methods.extend(
                 c.methods()
-                    .filter(|m| util::method_name(facts, m.id) == Some("$values"))
+                    .filter(|m| m.access.is_static() && m.params.is_empty())
                     .map(|m| m.id),
             );
         }
         let mut field_reads: BTreeMap<FieldId, BTreeSet<util::Owner>> = BTreeMap::new();
-        let mut values_calls: BTreeMap<MethodId, BTreeSet<util::Owner>> = BTreeMap::new();
+        let mut calls: BTreeMap<MethodId, BTreeSet<util::Owner>> = BTreeMap::new();
         let complete = util::for_each_unit_expr(unit, &mut |_, owner, e| match &e.kind {
             ExprKind::Call {
                 target: InvokeTarget::Method(m),
                 ..
             } if methods.contains(m) => {
-                values_calls.entry(*m).or_default().insert(owner);
+                calls.entry(*m).or_default().insert(owner);
             }
             ExprKind::Field { field, .. } if fields.contains(field) => {
                 field_reads.entry(*field).or_default().insert(owner);
@@ -207,7 +246,7 @@ impl SupportUses {
         });
         Self {
             field_reads,
-            values_calls,
+            calls,
             complete,
         }
     }
@@ -229,7 +268,7 @@ fn plan(
     if !util::has_code(clinit) {
         return Err("static initialiser not structured");
     }
-    let enum_fields: Vec<FieldId> = c
+    let enum_fields: BTreeSet<FieldId> = c
         .fields()
         .filter(|f| f.access.is_enum() && f.access.is_static())
         .map(|f| f.id)
@@ -243,9 +282,11 @@ fn plan(
     if stmts.len() != clinit.body.stmts.len() {
         return Err("comments in the static initialiser");
     }
-    // The constants.
+    // The constants. The uses of `<clinit>`'s locals are counted once, for every constant
+    // stored through a local.
     let mut constants: Vec<Constant> = Vec::new();
     let mut shared: BTreeMap<LocalId, FieldId> = BTreeMap::new();
+    let mut local_uses: Option<Option<Vec<walk::LocalUses>>> = None;
     let mut i = 0;
     while let Some(s) = stmts.get(i) {
         // `F = new ..;` or `T l = new ..; F = l;`
@@ -271,7 +312,11 @@ fn plan(
             if walk::as_local(r) != Some(*local) || !enum_fields.contains(&f) {
                 break;
             }
-            if !util::effectively_final(&clinit.body, *local) {
+            let counted = local_uses.get_or_insert_with(|| {
+                let (u, w) = walk::local_uses(&clinit.body);
+                (!w.truncated).then_some(u)
+            });
+            if !util::effectively_final_in(counted.as_deref(), &clinit.body, *local) {
                 return Err("constant variable assigned twice");
             }
             shared.insert(*local, f);
@@ -281,7 +326,9 @@ fn plan(
         };
         let k = constants.len();
         let (name, ordinal, args, body) = chain(unit, facts, w, c.ty, new)?;
-        if util::field_name(facts, field) != Some(name.as_str()) {
+        // The constant prints under its field's name, which must be the name `name()`
+        // returns (R8 renames the fields; the alias table would have to name them).
+        if facts.plan.aliases().field_name(facts.symbols(), field) != name.as_str() {
             return Err("constant name differs from its field");
         }
         if usize::try_from(ordinal).ok() != Some(k) {
@@ -299,79 +346,65 @@ fn plan(
     if constants.len() != enum_fields.len() {
         return Err("not every enum field built in order");
     }
-    // `$VALUES = $values();` or `$VALUES = new E[]{..};`
-    let s = stmts.get(i).ok_or("no $VALUES store")?;
-    let (t, v) = walk::as_assignment(s).ok_or("no $VALUES store")?;
-    let Some((None, values_field)) = walk::as_field(t) else {
-        return Err("no $VALUES store");
-    };
-    let vf = c.field(values_field).ok_or("$VALUES not in the class")?;
-    if !vf.access.is_static()
-        || !vf.access.is_synthetic()
-        || util::field_name(facts, values_field) != Some("$VALUES")
-    {
-        return Err("no $VALUES store");
-    }
-    let mut support = Vec::new();
+    // The array of the constants into one static field, whatever its name (R8 renames
+    // javac's `$VALUES` and may inline `$values()`).
     let order: Vec<FieldId> = constants.iter().map(|k| k.field).collect();
-    let array = match &v.kind {
-        ExprKind::Call {
-            recv: None,
-            target: InvokeTarget::Method(m),
-            args,
-            ..
-        } if args.is_empty() => {
-            let (_, vm) = w
-                .method(*m)
-                .and_then(|pos| util::method_at(unit, pos).map(|x| (pos, x)))
-                .ok_or("$values() not in the unit")?;
-            if util::method_name(facts, *m) != Some("$values")
-                || !vm.access.is_static()
-                || !vm.access.is_synthetic()
-                || util::method_class(facts, *m) != Some(c.ty)
-            {
-                return Err("$VALUES from another method");
-            }
-            support.push(*m);
-            match vm.body.stmts.as_slice() {
-                [Stmt::Return(Some(e))] => e.clone(),
-                _ => return Err("$values() body"),
-            }
+    let rest = stmts.get(i..).unwrap_or_default();
+    let found = array_store(unit, facts, w, c, rest, &order, &shared)?;
+    let values_field = found.field;
+    let mut support: Vec<MethodId> = found.source.into_iter().collect();
+    i += found.used;
+    if let Some(a) = found.local {
+        let later: Vec<Stmt> = clinit.body.stmts.iter().skip(i).cloned().collect();
+        if !util::surely_none(&later, |e| walk::as_local(e) == Some(a)) {
+            return Err("the constants' array is read again");
         }
-        _ => v.clone(),
-    };
-    if !is_constant_array(&array, &order) {
-        return Err("$VALUES is not the constants in order");
     }
-    i += 1;
-    // values() and valueOf(String).
-    let mut values_method = None;
+    if !facts.all_refs_in_unit(RefKey::Field(values_field)) {
+        return Err("the constants' array is read by another unit");
+    }
+    // The members javac generates, recognised by their bodies whatever their names:
+    // hidden, or, renamed and called, kept as ordinary members calling `values()` or
+    // `valueOf(..)`. A member with the signature of one that is not its shape would clash
+    // with the one javac generates.
+    let mut renamed: Vec<(MethodId, Generated)> = Vec::new();
+    let string = util::lookup_type(facts, "Ljava/lang/String;");
     for m in c.methods() {
-        match util::method_name(facts, m.id) {
-            Some("values") if m.params.is_empty() && m.access.is_static() => {
-                if !is_values_body(m, values_field) {
-                    return Err("values() body");
-                }
+        let name = util::method_name(facts, m.id);
+        let params = util::param_types(facts, m.id);
+        let generated = if m.access.is_static()
+            && params.is_empty()
+            && is_values_body(m, values_field, facts)
+        {
+            Some((Generated::Values, "values"))
+        } else if m.access.is_static()
+            && params.len() == 1
+            && params.first().copied() == string
+            && is_value_of_body(m, c.ty, facts)
+        {
+            Some((Generated::ValueOf, "valueOf"))
+        } else {
+            None
+        };
+        if let Some((g, javac)) = generated {
+            let called = !crate::refs::referring_classes(
+                facts.program,
+                facts.plan.decl_refs(),
+                RefKey::Method(m.id),
+            )
+            .is_empty();
+            if name != Some(javac) && called {
+                renamed.push((m.id, g));
+            } else {
                 support.push(m.id);
-                values_method = Some(m.id);
             }
-            Some("valueOf")
-                if m.access.is_static()
-                    && util::param_types(facts, m.id).len() == 1
-                    && util::desc(
-                        facts,
-                        util::param_types(facts, m.id)
-                            .first()
-                            .copied()
-                            .unwrap_or(c.ty),
-                    ) == "Ljava/lang/String;" =>
-            {
-                if !is_value_of_body(m, c.ty, facts) {
-                    return Err("valueOf() body");
-                }
-                support.push(m.id);
+        } else {
+            if name == Some("values") && params.is_empty() {
+                return Err("values() body");
             }
-            _ => {}
+            if name == Some("valueOf") && params.len() == 1 && params.first().copied() == string {
+                return Err("valueOf() body");
+            }
         }
     }
     // Every constructor: name and ordinal only passed on.
@@ -381,23 +414,37 @@ fn plan(
         }
         ctor_drop(m, facts).ok_or("a constructor uses the name or ordinal")?;
     }
-    // $values() and $VALUES are read nowhere else but values() and <clinit>.
+    // The array's own method is called by `<clinit>` alone; the array is read only by the
+    // enum's code, where `values()` can stand for it (a copy, so only reads qualify).
     let in_clinit = util::Owner::Method(clinit.id);
-    let stray_call = support
-        .first()
-        .filter(|m| util::method_name(facts, **m) == Some("$values"))
-        .and_then(|m| uses.values_calls.get(m))
+    let stray_call = found
+        .source
+        .and_then(|m| uses.calls.get(&m))
         .is_some_and(|owners| owners.iter().any(|o| *o != in_clinit));
-    let stray_read = uses.field_reads.get(&values_field).is_some_and(|owners| {
-        owners
-            .iter()
-            .any(|o| *o != in_clinit && !matches!(o, util::Owner::Method(m) if support.contains(m)))
-    });
-    if !uses.complete || stray_call || stray_read {
-        return Err("$VALUES read outside the enum's support");
+    if !uses.complete || stray_call {
+        return Err("the constants' array method is called elsewhere");
     }
-    if values_method.is_none() && has_other_values_reads(clinit, values_field, i) {
-        return Err("$VALUES read without values()");
+    let mut readers: Vec<MethodId> = Vec::new();
+    for o in uses.field_reads.get(&values_field).into_iter().flatten() {
+        let util::Owner::Method(m) = o else {
+            return Err("the constants' array is read outside a method");
+        };
+        if support.contains(m) || renamed.iter().any(|(x, _)| x == m) {
+            continue;
+        }
+        if util::method_class(facts, *m) != Some(c.ty) {
+            return Err("the constants' array is read by another class");
+        }
+        let body = w
+            .method(*m)
+            .and_then(|pos| util::method_at(unit, pos))
+            .ok_or("the constants' array is read by another class")?;
+        let skip = if *m == clinit.id { i } else { 0 };
+        let code: Vec<Stmt> = body.body.stmts.iter().skip(skip).cloned().collect();
+        if !only_read(facts, &code, values_field) {
+            return Err("the constants' array is written or passed on");
+        }
+        readers.push(*m);
     }
     // The subclasses: anonymous, of the unit, made for this constant only.
     for k in &constants {
@@ -422,7 +469,8 @@ fn plan(
         clinit_stmts: i,
         clinit: clinit.id,
         values_field: Some(values_field),
-        values_method,
+        readers,
+        renamed,
         support,
         shared,
     })
@@ -446,10 +494,17 @@ fn reads_code_state(e: &Expr) -> bool {
     hit || w.truncated
 }
 
+/// Whether `x` is constant `f`: its field, or R8's local holding it (`shared`).
+fn is_constant(x: &Expr, f: FieldId, shared: &BTreeMap<LocalId, FieldId>) -> bool {
+    let x = util::strip_repairs(x);
+    matches!(walk::as_field(x), Some((None, g)) if g == f)
+        || walk::as_local(x).is_some_and(|l| shared.get(&l) == Some(&f))
+}
+
 /// Whether `e` is `new E[]{F0, F1, ..}` with exactly the constants `order`, or an empty
 /// array for an enum without constants.
-fn is_constant_array(e: &Expr, order: &[FieldId]) -> bool {
-    match &e.kind {
+fn is_constant_array(e: &Expr, order: &[FieldId], shared: &BTreeMap<LocalId, FieldId>) -> bool {
+    match &util::strip_repairs(e).kind {
         ExprKind::NewArray {
             init: Some(items), ..
         } => {
@@ -457,7 +512,7 @@ fn is_constant_array(e: &Expr, order: &[FieldId]) -> bool {
                 && items
                     .iter()
                     .zip(order)
-                    .all(|(x, f)| matches!(walk::as_field(x), Some((None, g)) if g == *f))
+                    .all(|(x, f)| is_constant(x, *f, shared))
         }
         ExprKind::NewArray {
             dims, init: None, ..
@@ -470,19 +525,27 @@ fn is_constant_array(e: &Expr, order: &[FieldId]) -> bool {
 }
 
 /// Whether `values()` is `return (E[]) $VALUES.clone();`.
-fn is_values_body(m: &MethodAst, values_field: FieldId) -> bool {
+fn is_values_body(m: &MethodAst, values_field: FieldId, facts: &UnitFacts<'_>) -> bool {
     let [Stmt::Return(Some(e))] = m.body.stmts.as_slice() else {
         return false;
     };
+    let e = walk::strip_casts(e);
     let ExprKind::Call {
         recv: Some(r),
         args,
         ..
-    } = &walk::strip_casts(e).kind
+    } = &e.kind
     else {
         return false;
     };
-    args.is_empty() && matches!(walk::as_field(r), Some((None, f)) if f == values_field)
+    args.is_empty()
+        && is_clone(facts, e)
+        && matches!(walk::as_field(walk::strip_casts(r)), Some((None, f)) if f == values_field)
+}
+
+/// Whether call `e` calls `clone()`.
+fn is_clone(facts: &UnitFacts<'_>, e: &Expr) -> bool {
+    walk::called_method(e).is_some_and(|m| util::method_name(facts, m) == Some("clone"))
 }
 
 /// Whether `valueOf(String)` is `return (E) Enum.valueOf(E.class, name);`.
@@ -513,13 +576,185 @@ fn is_value_of_body(m: &MethodAst, ty: TypeId, facts: &UnitFacts<'_>) -> bool {
             && walk::as_local(n) == Some(p))
 }
 
-/// Whether `<clinit>` reads `$VALUES` after its first `skip` statements.
-fn has_other_values_reads(clinit: &MethodAst, values_field: FieldId, skip: usize) -> bool {
-    let rest: Vec<Stmt> = clinit.body.stmts.iter().skip(skip).cloned().collect();
-    !util::surely_none(
-        &rest,
-        |e| matches!(walk::as_field(e), Some((None, f)) if f == values_field),
-    )
+/// The static field `f` of class `c` holding an array of the enum, when `e` (an assignment
+/// target) is one.
+fn array_field(facts: &UnitFacts<'_>, c: &dexrs_ast::ClassAst, e: &Expr) -> Option<FieldId> {
+    let (None, f) = walk::as_field(e)? else {
+        return None;
+    };
+    let decl = c.field(f)?;
+    let ty = util::field_type(facts, f)?;
+    let element = facts.symbols().element_type(ty)?;
+    (decl.access.is_static() && element == c.ty && util::desc(facts, ty).starts_with("[L"))
+        .then_some(f)
+}
+
+/// Finds, at the start of `rest` (the statements of `<clinit>` after the constants), the
+/// store of the array of the constants `order` into a static field of class `c`:
+/// `F = new E[]{..};`, `F = m();` for a static method of the class whose body returns that
+/// array (javac's `$values()`, any name), or R8's inlined forms `E[] a = new E[]{..}; F = a;`
+/// and `E[] a = new E[n]; a[0] = A; ..; F = a;`.
+fn array_store(
+    unit: &UnitAst,
+    facts: &UnitFacts<'_>,
+    w: &Where,
+    c: &dexrs_ast::ClassAst,
+    rest: &[&Stmt],
+    order: &[FieldId],
+    shared: &BTreeMap<LocalId, FieldId>,
+) -> Result<ArrayStore, &'static str> {
+    const NO_STORE: &str = "no store of the constants' array";
+    let first = rest.first().ok_or(NO_STORE)?;
+    // `F = <array>` or `F = m()`.
+    if let Some((t, v)) = walk::as_assignment(first) {
+        let field = array_field(facts, c, t).ok_or(NO_STORE)?;
+        if let ExprKind::Call {
+            recv: None,
+            target: InvokeTarget::Method(m),
+            args,
+            ..
+        } = &util::strip_repairs(v).kind
+        {
+            if !args.is_empty() || util::method_class(facts, *m) != Some(c.ty) {
+                return Err("the constants' array from another method");
+            }
+            let vm = w
+                .method(*m)
+                .and_then(|pos| util::method_at(unit, pos))
+                .ok_or("the constants' array from another method")?;
+            if !vm.access.is_static() {
+                return Err("the constants' array from another method");
+            }
+            let [Stmt::Return(Some(e))] = vm.body.stmts.as_slice() else {
+                return Err("the constants' array method does more");
+            };
+            if !is_constant_array(e, order, &BTreeMap::new()) {
+                return Err("the constants' array is not the constants in order");
+            }
+            return Ok(ArrayStore {
+                field,
+                used: 1,
+                source: Some(*m),
+                local: None,
+            });
+        }
+        if !is_constant_array(v, order, shared) {
+            return Err("the constants' array is not the constants in order");
+        }
+        return Ok(ArrayStore {
+            field,
+            used: 1,
+            source: None,
+            local: None,
+        });
+    }
+    // R8: the array in a local first.
+    let Stmt::Declare {
+        local,
+        init: Some(init),
+    } = first
+    else {
+        return Err(NO_STORE);
+    };
+    let mut used = 1;
+    match &init.kind {
+        ExprKind::NewArray { init: Some(_), .. } => {
+            if !is_constant_array(init, order, shared) {
+                return Err("the constants' array is not the constants in order");
+            }
+        }
+        ExprKind::NewArray {
+            dims, init: None, ..
+        } => {
+            let n = match dims.as_slice() {
+                [d] => match d.kind {
+                    ExprKind::Lit(dexrs_ast::Literal::Int(n)) => usize::try_from(n).ok(),
+                    _ => None,
+                },
+                _ => None,
+            }
+            .ok_or("the constants' array is not the constants in order")?;
+            if n != order.len() {
+                return Err("the constants' array is not the constants in order");
+            }
+            for (k, f) in order.iter().enumerate() {
+                let s = rest.get(used).ok_or(NO_STORE)?;
+                let (t, v) = walk::as_assignment(s)
+                    .ok_or("the constants' array is not the constants in order")?;
+                let ExprKind::ArrayIndex { arr, idx } = &t.kind else {
+                    return Err("the constants' array is not the constants in order");
+                };
+                let at = match idx.kind {
+                    ExprKind::Lit(dexrs_ast::Literal::Int(i)) => usize::try_from(i).ok(),
+                    _ => None,
+                };
+                if walk::as_local(arr) != Some(*local)
+                    || at != Some(k)
+                    || !is_constant(v, *f, shared)
+                {
+                    return Err("the constants' array is not the constants in order");
+                }
+                used += 1;
+            }
+        }
+        _ => return Err(NO_STORE),
+    }
+    let s = rest.get(used).ok_or(NO_STORE)?;
+    let (t, v) = walk::as_assignment(s).ok_or(NO_STORE)?;
+    let field = array_field(facts, c, t).ok_or(NO_STORE)?;
+    if walk::as_local(util::strip_repairs(v)) != Some(*local) {
+        return Err(NO_STORE);
+    }
+    Ok(ArrayStore {
+        field,
+        used: used + 1,
+        source: None,
+        local: Some(*local),
+    })
+}
+
+/// Whether every use of static field `f` in `stmts` reads the array without changing or
+/// passing it: `f.clone()`, `f[i]` (not stored into), `f.length` or `for (x : f)`, the
+/// uses `values()`, which returns a copy, can stand for. A walk too deep counts as no.
+fn only_read(facts: &UnitFacts<'_>, stmts: &[Stmt], f: FieldId) -> bool {
+    let is_f =
+        |e: &Expr| matches!(walk::as_field(util::strip_repairs(e)), Some((None, g)) if g == f);
+    let (mut all, mut good, mut looped, mut bad) = (0usize, 0usize, 0usize, false);
+    let w = walk::for_each_node(
+        stmts,
+        &mut |s| {
+            if let Stmt::ForEach { iter, .. } = s {
+                if is_f(iter) {
+                    looped += 1;
+                }
+            }
+        },
+        &mut |e| {
+            if matches!(walk::as_field(e), Some((None, g)) if g == f) {
+                all += 1;
+            }
+            match &e.kind {
+                ExprKind::Call {
+                    recv: Some(r),
+                    args,
+                    ..
+                } if args.is_empty() && is_f(r) => {
+                    good += usize::from(is_clone(facts, e));
+                }
+                ExprKind::ArrayIndex { arr, .. } | ExprKind::ArrayLength(arr) if is_f(arr) => {
+                    good += 1;
+                }
+                ExprKind::Assign { target, .. } | ExprKind::Unary { e: target, .. }
+                    if matches!(&target.kind, ExprKind::ArrayIndex { arr, .. } if is_f(arr))
+                        || is_f(target) =>
+                {
+                    bad = true;
+                }
+                _ => {}
+            }
+        },
+    );
+    !w.truncated && !bad && all == good + looped
 }
 
 /// The first two parameters of enum constructor `m` (name and ordinal), when they are used
@@ -689,6 +924,25 @@ fn chain(
     Err("constructor chain too long")
 }
 
+/// A call of member `g` that javac generates for enum `t` (`values()`, `valueOf(arg)`),
+/// which has no method id when R8 removed or renamed it.
+fn generated_call(t: TypeId, g: Generated, arg: Option<Expr>) -> Expr {
+    let (name, ty) = match g {
+        Generated::Values => ("values", JType::class(t).array_of()),
+        Generated::ValueOf => ("valueOf", JType::class(t)),
+    };
+    Expr::synth(
+        ExprKind::SynthCall {
+            class: t,
+            name: name.into(),
+            recv: None,
+            type_args: Vec::new(),
+            args: arg.into_iter().collect(),
+        },
+        ty,
+    )
+}
+
 /// Applies plan `p`; `w` holds the positions of `unit`.
 fn rewrite(unit: &mut UnitAst, facts: &UnitFacts<'_>, p: &Plan, w: &Where) {
     // Hide the support members and the constant fields; the subclasses' constructors.
@@ -793,27 +1047,47 @@ fn rewrite(unit: &mut UnitAst, facts: &UnitFacts<'_>, p: &Plan, w: &Where) {
             })
             .collect();
         util::subst_locals(&mut m.body.stmts, &shared);
-        if let (Some(vf), Some(vm), Some(t)) = (p.values_field, p.values_method, ty) {
+        if m.body.stmts.is_empty() {
+            m.hidden = Some(HiddenReason::new(HideKind::EnumSupport));
+        }
+    }
+    // Reads of the array in the enum's code call `values()`, which returns a copy of it
+    // (`plan` proved every use only reads).
+    if let (Some(vf), Some(t)) = (p.values_field, ty) {
+        for id in &p.readers {
+            let Some(m) = w.method(*id).and_then(|pos| util::method_at_mut(unit, pos)) else {
+                continue;
+            };
             walk::rewrite_exprs(&mut m.body.stmts, |e| {
-                if !matches!(walk::as_field(e), Some((None, f)) if f == vf) {
+                let is_f = |x: &Expr| matches!(walk::as_field(util::strip_repairs(x)), Some((None, f)) if f == vf);
+                let whole = match &e.kind {
+                    ExprKind::Call {
+                        recv: Some(r),
+                        args,
+                        ..
+                    } => args.is_empty() && is_f(r) && is_clone(facts, e),
+                    _ => is_f(e),
+                };
+                if !whole {
                     return false;
                 }
-                let call = Expr::synth(
-                    ExprKind::Call {
-                        recv: None,
-                        target: InvokeTarget::Method(vm),
-                        kind: InvokeKind::Static,
-                        type_args: Vec::new(),
-                        args: Vec::new(),
-                    },
-                    JType::class(t).array_of(),
-                );
-                walk::replace_expr(e, call);
+                walk::replace_expr(e, generated_call(t, Generated::Values, None));
                 true
             });
         }
-        if m.body.stmts.is_empty() {
-            m.hidden = Some(HiddenReason::new(HideKind::EnumSupport));
+    }
+    // Renamed generated members something calls: they call the generated one.
+    if let Some(t) = ty {
+        for (id, g) in &p.renamed {
+            let Some(m) = w.method(*id).and_then(|pos| util::method_at_mut(unit, pos)) else {
+                continue;
+            };
+            let arg = m.params.first().and_then(|x| {
+                m.body
+                    .local(x.local)
+                    .map(|d| Expr::local(x.local, d.ty.clone()))
+            });
+            m.body.stmts = vec![Stmt::Return(Some(generated_call(t, *g, arg)))];
         }
     }
     // The constants.

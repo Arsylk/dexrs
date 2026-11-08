@@ -1,0 +1,1343 @@
+//! Constructor prologue (`docs/DECOMPILE.md` §8): the statements left before a constructor's
+//! `super(..)`/`this(..)` after the inner-classes and anonymous-classes passes, which Java 17
+//! does not allow.
+//!
+//! **Pattern.** (a) stores of the constructor's parameters or of constants into instance
+//! fields the class declares (R8's merged classes and lambda groups, Kotlin captures the
+//! other passes could not fold); (b) statements that do not use `this` (null checks R8
+//! moved before the call, argument computations).
+//!
+//! **Conditions.** Three facts about the code the call runs:
+//! - *(i) a pure superclass chain*: every constructor the call runs, up to
+//!   `java.lang.Object`, is program code that only stores its parameters or constants into
+//!   fields its own class declares and calls the next constructor (its superclass's, or one
+//!   of its own class through `this(..)`) with its parameters or constants, without
+//!   branching: no other call, no read, no computation, `this` passed nowhere. They are read
+//!   through the lifted IR the facts give (the unit's own, or `lift_other`), charged to the
+//!   fuel; a framework constructor other than `java.lang.Object`'s counts as unknown.
+//! - *(ii) no override, and a chain that keeps `this` to itself*: neither the class nor any
+//!   program subclass declares a method that overrides a method of the superclass chain or
+//!   of an interface it implements (the model's `overridden_by`); every supertype of those
+//!   classes, interfaces included, is known (defined or a framework class: past an unknown
+//!   one `overridden_by` cannot see what is overridden); and the program constructors of the
+//!   chain the `super(..)` call runs use `this` only as the object of reads and stores of
+//!   their own class's fields, as the receiver of the next constructor's call, and as the
+//!   receiver of calls of program methods whose body does the same with no further call on
+//!   `this` (a private method of the caller's class, or a virtual method no class between
+//!   the class and its declaration redeclares, so that with the first half of (ii) the call
+//!   runs that body). A framework constructor may end the chain: framework code reaches
+//!   program code only through overrides, which the first half excludes. Code that only
+//!   no-override allowed before let a superclass constructor hand `this` to code that reads
+//!   the moved field (a registry, a downcast). Since no class set may be loaded, where
+//!   `java.lang.Object`'s methods are unknown, (ii) also asks that no class the object can
+//!   be an instance of declares `finalize()` (see (iii)).
+//! - *(iii) a chain that keeps `this` to itself entirely* (for stores only): the program
+//!   constructors of the chain the `super(..)` call runs, up to `java.lang.Object`, use
+//!   `this` only as the object of reads and stores of their own class's fields and as the
+//!   receiver of the next constructor's call, whatever else they compute, call or branch
+//!   on, with no call on `this` and no framework constructor; and no class the object can be
+//!   an instance of (the class, its superclasses and its program subclasses) declares
+//!   `finalize()`. Nothing but the chain's own code can then reach the object until the call
+//!   returns, and if the chain throws the object is never reachable (a finalizer aside), so
+//!   stores into the class's own fields are unobservable until then, whatever the class
+//!   overrides. This is the Kotlin coroutine family: continuation and suspend-lambda classes
+//!   that store a capture before a `ContinuationImpl`-style constructor that branches on its
+//!   parameter and calls it.
+//!
+//! (a) moves after the call when the call's arguments do not use `this` (so they cannot
+//! read the moved fields; Java rejects `this` there anyway) and (i), (ii) or (iii) holds. A
+//! `this(..)` call runs code of the class itself, which may read and write its fields
+//! directly, so it needs (i) and a chain that stores none of the moved fields, and no moved
+//! field may be `final` (after `this(..)` Java takes every blank final as assigned). (b) moves
+//! after the call only under (i), and only when the call's arguments (and its qualifier) are
+//! free of effects and read no variable the statements write; a qualified `o.super(..)`
+//! evaluates `o` and throws on `null` before the statements that would follow it, so they
+//! follow it only when the first of them is that same null check (`Objects
+//! .requireNonNull(o)` or `o.getClass()`, what javac compiles the qualifier to). Otherwise a
+//! single check of one parameter `x` (a call whose receiver and arguments are `x` and
+//! constants only: `Objects.requireNonNull(x)`, `x.getClass()`, Kotlin's
+//! `Intrinsics.checkNotNullParameter(x, "x")`, renamed or not) prints in exact order as the
+//! unqualified call with its argument `x` wrapped, `super(.., dexrs$pre(x), ..)`, through a
+//! synthesised `private static <T> T dexrs$pre(T x)` that runs the same check and returns
+//! `x`, when every argument before `x` is free of effects; when (i) holds the check moves
+//! after the call like any (b) statement instead, which reads closer to the source. The
+//! helper's `T` is unbounded when the check takes `x` where an `Object` goes (the receiver
+//! of a method `java.lang.Object` declares, an `Object` parameter, or behind a cast);
+//! otherwise it is bounded by the erasure of `x`'s declared class type, `<T extends D>`, so
+//! that the check compiles in the helper as it does in the constructor (a check needing the
+//! type of an array or type-variable parameter is left alone). A constructor is rewritten
+//! only when its whole prologue goes; otherwise it is left alone and keeps its tier drop.
+//!
+//! **Rewrite.** The moved statements follow the call in their order. A wrapped check
+//! leaves the body; its class gains the helper once per distinct check (named `dexrs$pre`,
+//! then `dexrs$pre$2`, ..., names the alias table never assigns, chosen when the
+//! constructor is proved), caused by the first constructor that needs it; a class gets at
+//! most [`MAX_HELPERS`] of them, and a constructor needing one more is left alone. The
+//! rewrite runs under the type-check guard.
+
+#![allow(
+    clippy::many_single_char_names,
+    reason = "short names for the class, method, field and expression of a pattern"
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use dexrs_ast::{
+    ClassAst, CtorKind, Expr, ExprKind, JParam, JType, JTypeParam, JTypeVarOwner, LocalDecl,
+    LocalId, MemberAst, MemberKey, MethodAst, MethodKind, Stmt, SynthMethodAst, UnitAst,
+};
+use dexrs_ir::{Fuel, InvokeKind, InvokeTarget, Op, Terminator, ValueId};
+use dexrs_model::{AccessFlags, FieldId, MethodId, Overridden, TypeId};
+
+use super::util::{self, Where, strip_repairs};
+use super::{ClassPass, Log};
+use crate::facts::UnitFacts;
+use crate::walk;
+
+/// The constructor-prologue pass.
+pub(crate) struct Prologue;
+
+/// The registered value.
+pub(crate) static PROLOGUE: Prologue = Prologue;
+
+/// The name of the helper that runs a parameter check in exact order (the first one of a
+/// class; more get a `$N` suffix).
+pub(crate) const PRE: &str = "dexrs$pre";
+
+/// The most constructors a chain may hold, and the most classes a class's subclasses (or
+/// supertypes) may number, before the pass gives up on the class.
+const BOUND: usize = 4096;
+
+/// The most helpers one class gets.
+const MAX_HELPERS: usize = 64;
+
+/// Why condition (ii) fails when a method overrides a supertype's.
+const OVERRIDES: &str = "the class or a subclass overrides a supertype's method";
+
+/// Why condition (ii) fails when a supertype is neither defined nor a framework class.
+const UNKNOWN_SUPERTYPE: &str = "a supertype is not known";
+
+/// Why a chain that keeps `this` to itself still does not let stores move: a finalizer
+/// could see the object of a chain that throws.
+const FINALIZER: &str = "the object's class or a superclass or subclass declares finalize()";
+
+/// What happens to one constructor, proved before anything changes.
+#[derive(Debug)]
+struct Plan {
+    /// The constructor.
+    method: MethodId,
+    /// The class holding it.
+    class: TypeId,
+    /// The top-level statements before the call (comments aside) that move after it, by
+    /// index.
+    moved: BTreeSet<usize>,
+    /// A check that wraps an argument instead.
+    pre: Option<Pre>,
+    /// What the verdict reports.
+    what: &'static str,
+}
+
+/// A check that wraps an argument of the call.
+#[derive(Debug)]
+struct Pre {
+    /// The check's statement index.
+    stmt: usize,
+    /// The index of the argument it wraps.
+    arg: usize,
+    /// The helper, named: added to the class unless the class has it.
+    helper: SynthMethodAst,
+}
+
+/// The facts the conditions read, computed once per class or constructor per run.
+#[derive(Default)]
+struct Chains {
+    /// Per constructor, read strictly or not: what it stores and calls, or why it is not
+    /// pure.
+    links: BTreeMap<(MethodId, bool), Result<Link, &'static str>>,
+    /// Per class: whether no method of it or of a program subclass overrides a supertype's.
+    no_override: BTreeMap<TypeId, Result<(), &'static str>>,
+    /// Per method a chain constructor calls on `this`: whether its body keeps `this` to
+    /// itself.
+    callees: BTreeMap<MethodId, Result<(), &'static str>>,
+    /// Per class: whether no class its instances can have (it, its superclasses and its
+    /// program subclasses) declares `finalize()`.
+    finalizers: BTreeMap<TypeId, Result<(), &'static str>>,
+    /// Per class: the helpers it has or the plans gave it, by name.
+    helpers: BTreeMap<TypeId, Vec<SynthMethodAst>>,
+}
+
+impl ClassPass for Prologue {
+    const NAME: &'static str = "constructor prologue";
+
+    fn apply(
+        &self,
+        unit: &mut UnitAst,
+        facts: &UnitFacts<'_>,
+        fuel: &mut Fuel,
+        log: &mut Log,
+    ) -> bool {
+        let mut candidates: Vec<(usize, MethodId)> = Vec::new();
+        for (ci, c) in unit.classes.iter().enumerate() {
+            for m in c.methods() {
+                if m.kind == MethodKind::Constructor
+                    && m.hidden.is_none()
+                    && util::has_code(m)
+                    && prologue_len(&m.body.stmts).is_some_and(|n| n > 0)
+                {
+                    candidates.push((ci, m.id));
+                }
+            }
+        }
+        if candidates.is_empty() {
+            return false;
+        }
+        let w = Where::new(unit);
+        let mut chains = Chains::default();
+        let mut plans: Vec<Plan> = Vec::new();
+        for (ci, id) in candidates {
+            let Some(c) = unit.classes.get(ci) else {
+                continue;
+            };
+            let Some(m) = w.method(id).and_then(|pos| util::method_at(unit, pos)) else {
+                continue;
+            };
+            if fuel
+                .consume(walk::node_count(&m.body.stmts) as u64 + 1)
+                .is_err()
+            {
+                return false;
+            }
+            match plan(facts, c, m, &mut chains, fuel) {
+                Ok(p) => plans.push(p),
+                Err(why) => log.skipped(Self::NAME, MemberKey::Method(id), why),
+            }
+            if fuel.is_exhausted() {
+                return false;
+            }
+        }
+        if plans.is_empty() {
+            return false;
+        }
+        let mut done: BTreeSet<usize> = BTreeSet::new();
+        let guard = util::guarded(unit, facts, fuel, |unit, exclude, _| {
+            done.clear();
+            for (i, p) in plans.iter().enumerate() {
+                if exclude.contains(&MemberKey::Method(p.method)) {
+                    continue;
+                }
+                if rewrite(unit, p, &w) {
+                    done.insert(i);
+                }
+            }
+            !done.is_empty()
+        });
+        if guard.gave_up {
+            done.clear();
+        }
+        for (i, p) in plans.iter().enumerate() {
+            let key = MemberKey::Method(p.method);
+            if done.contains(&i) {
+                log.fired(Self::NAME, key, p.what);
+            } else if guard.gave_up || guard.left.contains(&key) {
+                log.skipped(
+                    Self::NAME,
+                    key,
+                    "rewritten constructor fails the type check",
+                );
+            } else {
+                log.skipped(Self::NAME, key, "constructor call not found");
+            }
+        }
+        guard.changed
+    }
+}
+
+/// The number of top-level statements before the constructor call of `stmts`, comments
+/// aside; `None` without a call.
+fn prologue_len(stmts: &[Stmt]) -> Option<usize> {
+    let at = util::ctor_call_at(stmts)?;
+    Some(
+        stmts
+            .iter()
+            .take(at)
+            .filter(|s| !matches!(s, Stmt::Comment(_)))
+            .count(),
+    )
+}
+
+/// How one statement before the call is classified.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// (a): a store of a parameter or a constant into a field the class declares.
+    Store(FieldId),
+    /// (b): a statement that does not use `this`.
+    Free,
+}
+
+/// Proves the rewrite of constructor `m` of class `c`.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the conditions of the row, in the order the contract states them"
+)]
+fn plan(
+    facts: &UnitFacts<'_>,
+    c: &ClassAst,
+    m: &MethodAst,
+    chains: &mut Chains,
+    fuel: &mut Fuel,
+) -> Result<Plan, &'static str> {
+    let class = c.ty;
+    let known = facts.plan.known();
+    let stmts = &m.body.stmts;
+    let at = util::ctor_call_at(stmts).ok_or("no constructor call")?;
+    let Some(Stmt::CtorCall {
+        kind,
+        outer,
+        ctor,
+        args,
+        ..
+    }) = stmts.get(at)
+    else {
+        return Err("no constructor call");
+    };
+    let target = (*ctor).ok_or("constructor call of an unknown constructor")?;
+    if args.iter().chain(outer.as_ref()).any(util::expr_uses_this) {
+        return Err("constructor call arguments use this");
+    }
+    // Classify the prologue.
+    let mut kinds: Vec<(usize, Kind)> = Vec::new();
+    for (i, s) in stmts.iter().enumerate().take(at) {
+        if matches!(s, Stmt::Comment(_)) {
+            continue;
+        }
+        if let Some(f) = own_store(facts, class, m, s) {
+            kinds.push((i, Kind::Store(f)));
+        } else if !util::stmts_use_this(std::slice::from_ref(s)) {
+            kinds.push((i, Kind::Free));
+        } else {
+            return Err("a statement before the call uses this");
+        }
+    }
+    // A parameter a moved store reads keeps its value up to the new place: nothing between
+    // writes it.
+    let rest: Vec<Stmt> = stmts
+        .get(..at)
+        .unwrap_or_default()
+        .iter()
+        .cloned()
+        .chain(args.iter().chain(outer.as_ref()).cloned().map(Stmt::Expr))
+        .collect();
+    let written = written_locals(&rest).ok_or("code too deep to search")?;
+    for (i, k) in &kinds {
+        if let Kind::Store(_) = k {
+            let read = stmts
+                .get(*i)
+                .and_then(walk::as_assignment)
+                .and_then(|(_, v)| walk::as_local(strip_repairs(v)));
+            if read.is_some_and(|l| written.contains(&l)) {
+                return Err("a stored parameter is assigned before the call");
+            }
+        }
+    }
+    let stores: Vec<FieldId> = kinds
+        .iter()
+        .filter_map(|(_, k)| match k {
+            Kind::Store(f) => Some(*f),
+            Kind::Free => None,
+        })
+        .collect();
+    let free: Vec<usize> = kinds
+        .iter()
+        .filter(|(_, k)| *k == Kind::Free)
+        .map(|(i, _)| *i)
+        .collect();
+    // Condition (i) for the call's chain, (ii) for the class and the chain.
+    let pure = chain_pure(facts, target, true, chains, fuel).map(|w| w.fields);
+    let pure_ok = match (&pure, kind) {
+        (Ok(writes), CtorKind::This) => stores.iter().all(|f| !writes.contains(f)),
+        (Ok(_), CtorKind::Super) => true,
+        (Err(_), _) => false,
+    };
+    // After `this(..)` Java takes every blank final field as assigned (JLS §16.9): a store
+    // into one cannot follow it.
+    if *kind == CtorKind::This
+        && stores
+            .iter()
+            .any(|f| field_access(facts, *f).is_some_and(AccessFlags::is_final))
+    {
+        return Err("a final field stored before this(..)");
+    }
+    let (no_ovr, contain) = if *kind == CtorKind::Super && !stores.is_empty() && !pure_ok {
+        let o = no_override(facts, class, chains, fuel);
+        // The chain's calls on `this` run the bodies it names only when nothing overrides
+        // them: read it only then.
+        let k = if o.is_ok() {
+            contained(facts, target, chains, fuel)
+        } else {
+            Err(o.err().unwrap_or(OVERRIDES))
+        };
+        (o, k)
+    } else {
+        (Err(OVERRIDES), Err(OVERRIDES))
+    };
+    // Without a framework class set `java.lang.Object`'s methods are unknown, so (ii)'s
+    // first half cannot see a `finalize()` override: ask for it directly.
+    let unshadowed =
+        no_ovr.is_ok() && contain.is_ok() && no_finalizer(facts, class, chains, fuel).is_ok();
+    // (iii) a chain that keeps `this` to itself entirely: stores move whatever the class
+    // overrides, since nothing the chain runs can reach the object.
+    let sealed = if *kind == CtorKind::Super && !stores.is_empty() && !pure_ok && !unshadowed {
+        sealed(facts, class, target, chains, fuel)
+    } else {
+        Err(OVERRIDES)
+    };
+    let stores_ok = stores.is_empty() || pure_ok || unshadowed || sealed.is_ok();
+    let all: BTreeSet<usize> = kinds.iter().map(|(i, _)| *i).collect();
+    if !stores_ok {
+        return Err(match pure {
+            Err(why) if *kind == CtorKind::Super => match no_ovr {
+                Err(o) => {
+                    // A chain that keeps `this` to itself failed (iii) for another reason
+                    // (a finalizer); otherwise the strict chain's and (ii)'s reasons.
+                    let weak = chain_pure(facts, target, false, chains, fuel);
+                    if weak.is_ok_and(|w| w.calls.is_empty() && !w.framework_end) {
+                        sealed.err().unwrap_or(why)
+                    } else {
+                        combined(why, o)
+                    }
+                }
+                // (ii)'s first half holds: the chain lets `this` escape, or a finalizer
+                // could see the object.
+                Ok(()) => contain.err().or(sealed.err()).unwrap_or(why),
+            },
+            Err(why) => why,
+            Ok(_) => "the delegated constructor stores a moved field",
+        });
+    }
+    if free.is_empty() {
+        return Ok(Plan {
+            method: m.id,
+            class,
+            moved: all,
+            pre: None,
+            what: match (kind, pure_ok) {
+                (CtorKind::This, _) => "stores moved after this(..) (pure delegate chain)",
+                (CtorKind::Super, true) => "stores moved after the call (pure superclass chain)",
+                (CtorKind::Super, false) if unshadowed => {
+                    "stores moved after the call (no override)"
+                }
+                (CtorKind::Super, false) => {
+                    "stores moved after the call (chain keeps this to itself)"
+                }
+            },
+        });
+    }
+    // (b) under (i): every free statement after the call. A qualifier's null check runs
+    // first, so the statements may follow it only when the first is that same check.
+    let free_stmts: Vec<Stmt> = free.iter().filter_map(|i| stmts.get(*i)).cloned().collect();
+    let free_writes = written_locals(&free_stmts).ok_or("code too deep to search")?;
+    let qualifier_ok = outer.as_ref().is_none_or(|q| {
+        walk::as_local(strip_repairs(q)).is_some_and(|l| {
+            free_stmts
+                .first()
+                .is_some_and(|s| super::inner::is_null_check(s, l, facts))
+        })
+    });
+    let args_free = args
+        .iter()
+        .chain(outer.as_ref())
+        .all(|a| util::is_pure_value(known, a) && !reads_any(a, &free_writes));
+    if pure_ok && args_free && qualifier_ok {
+        return Ok(Plan {
+            method: m.id,
+            class,
+            moved: all,
+            pre: None,
+            what: if *kind == CtorKind::This {
+                "statements moved after this(..) (pure delegate chain)"
+            } else {
+                "statements moved after the call (pure superclass chain)"
+            },
+        });
+    }
+    // One check of a parameter the call passes: wrapped in exact order.
+    if let [i] = free.as_slice() {
+        if let Some((x, object_slot)) = stmts.get(*i).and_then(|s| check_of(facts, m, s)) {
+            if outer.is_some() {
+                // The qualifier is evaluated and checked before the arguments.
+                return Err("a check before a qualified superclass call");
+            }
+            let k = args
+                .iter()
+                .position(|a| walk::as_local(strip_repairs(a)) == Some(x))
+                .ok_or("a checked parameter the call does not pass")?;
+            if !args.iter().take(k).all(|a| util::is_pure_value(known, a)) {
+                return Err("an argument before the checked one has effects");
+            }
+            let declared = m.body.local(x).map(|d| &d.ty);
+            if declared.is_none_or(|t| !t.is_reference()) {
+                return Err("a check of a primitive parameter");
+            }
+            // The helper's T takes what the check needs of x.
+            let object = facts.program.object_type();
+            let bound = match declared {
+                _ if object_slot => None,
+                Some(t @ JType::Class { ty, .. }) => (*ty != object).then(|| t.raw()),
+                _ => return Err("a check that needs the type of its parameter"),
+            };
+            let check = stmts.get(*i).ok_or("no check")?;
+            let helper =
+                pre_helper(facts, check, x, bound, m.id).ok_or("check too deep to copy")?;
+            let helper = name_helper(c, chains, helper)?;
+            return Ok(Plan {
+                method: m.id,
+                class,
+                moved: all.into_iter().filter(|j| j != i).collect(),
+                pre: Some(Pre {
+                    stmt: *i,
+                    arg: k,
+                    helper,
+                }),
+                what: "parameter check wrapped in the call",
+            });
+        }
+    }
+    Err(match (pure_ok, args_free && qualifier_ok) {
+        (false, _) => match chain_pure(facts, target, true, chains, fuel) {
+            Err(why) => why,
+            Ok(_) => "the delegated constructor stores a moved field",
+        },
+        (true, false) if !qualifier_ok => "statements before a qualified superclass call",
+        (true, false) => "the call's arguments depend on the statements before it",
+        (true, true) => "statements before the call",
+    })
+}
+
+/// The reason a store stays: why the chain is not pure (`why`) together with why the
+/// class does not escape condition (ii) (`other`), as the reports group them.
+fn combined(why: &'static str, other: &'static str) -> &'static str {
+    match (why, other) {
+        (_, UNKNOWN_SUPERTYPE) => UNKNOWN_SUPERTYPE,
+        ("a framework constructor in the superclass chain", OVERRIDES) => {
+            "framework superclass constructor, and the class overrides a supertype's method"
+        }
+        ("a superclass constructor calls a method", OVERRIDES) => {
+            "superclass constructor calls a method, and the class overrides a supertype's method"
+        }
+        ("a superclass constructor calls a method on this", OVERRIDES) => {
+            "superclass constructor calls a method on this, and the class overrides a supertype's method"
+        }
+        (
+            "a superclass constructor computes a value"
+            | "a superclass constructor computes an argument"
+            | "a superclass constructor stores a computed value",
+            OVERRIDES,
+        ) => {
+            "superclass constructor computes a value, and the class overrides a supertype's method"
+        }
+        ("a superclass constructor branches or throws", OVERRIDES) => {
+            "superclass constructor branches, and the class overrides a supertype's method"
+        }
+        _ => why,
+    }
+}
+
+/// The access flags of field `f`'s definition.
+fn field_access(facts: &UnitFacts<'_>, f: FieldId) -> Option<AccessFlags> {
+    let (def, i) = facts.program.field_def(f)?;
+    def.fields.get(i).map(|d| d.access)
+}
+
+/// The field of `this.f = v;` when `f` is an instance field class `class` declares and
+/// `v` is a parameter of `m` or a constant (casts that only repair the static type aside).
+fn own_store(facts: &UnitFacts<'_>, class: TypeId, m: &MethodAst, s: &Stmt) -> Option<FieldId> {
+    let (t, v) = walk::as_assignment(s)?;
+    let f = util::this_field(t)?;
+    if util::field_class(facts, f) != Some(class) {
+        return None;
+    }
+    let (def, i) = facts.program.field_def(f)?;
+    if def.ty != class || def.fields.get(i).is_none_or(|d| d.access.is_static()) {
+        return None;
+    }
+    let v = strip_repairs(v);
+    let ok = match &v.kind {
+        ExprKind::Lit(_) => true,
+        ExprKind::Local(l) => util::param_index(m, *l).is_some(),
+        _ => false,
+    };
+    ok.then_some(f)
+}
+
+/// The locals `stmts` declare or assign (an increment included); `None` when the walk could
+/// not see all of them.
+fn written_locals(stmts: &[Stmt]) -> Option<BTreeSet<LocalId>> {
+    let mut declared = BTreeSet::new();
+    let mut assigned = BTreeSet::new();
+    let w = walk::for_each_node(
+        stmts,
+        &mut |s| {
+            if let Stmt::Declare { local, .. } = s {
+                declared.insert(*local);
+            }
+        },
+        &mut |e| {
+            let target = match &e.kind {
+                ExprKind::Assign { target, .. } => Some(target),
+                ExprKind::Unary { op, e: t } if op.is_increment() => Some(t),
+                _ => None,
+            };
+            if let Some(l) = target.and_then(|t| walk::as_local(t)) {
+                assigned.insert(l);
+            }
+        },
+    );
+    declared.extend(assigned);
+    (!w.truncated).then_some(declared)
+}
+
+/// Whether `e` reads one of `locals` (a walk too deep counts as reading).
+fn reads_any(e: &Expr, locals: &BTreeSet<LocalId>) -> bool {
+    let mut hit = false;
+    let w = walk::for_each_expr_in(e, &mut |x| {
+        hit |= walk::as_local(x).is_some_and(|l| locals.contains(&l));
+    });
+    hit || w.truncated
+}
+
+/// The parameter `x` when statement `s` is a check of it alone: a call whose receiver and
+/// arguments are `x` and constants (`Objects.requireNonNull(x)`, `x.getClass()`, Kotlin's
+/// `Intrinsics.checkNotNullParameter(x, "x")`, renamed or not), reading `x` once; with
+/// whether the call takes `x` where an `Object` goes (the receiver of a method
+/// `java.lang.Object` declares, a parameter of type `Object`, or behind a cast), so that
+/// the check compiles on any reference type.
+fn check_of(facts: &UnitFacts<'_>, m: &MethodAst, s: &Stmt) -> Option<(LocalId, bool)> {
+    let Stmt::Expr(e) = s else {
+        return None;
+    };
+    let ExprKind::Call {
+        recv,
+        target: InvokeTarget::Method(callee),
+        args,
+        type_args,
+        ..
+    } = &e.kind
+    else {
+        return None;
+    };
+    if !type_args.is_empty() {
+        return None;
+    }
+    let object = facts.program.object_type();
+    let params = util::param_types(facts, *callee);
+    // The slots in order: the receiver, then the arguments by position.
+    let slots = recv
+        .iter()
+        .map(|r| (&**r, util::method_class(facts, *callee)))
+        .chain(
+            args.iter()
+                .enumerate()
+                .map(|(j, a)| (a, params.get(j).copied())),
+        );
+    let mut x: Option<(LocalId, bool)> = None;
+    for (part, slot) in slots {
+        let bare = strip_repairs(part);
+        match &bare.kind {
+            ExprKind::Lit(_) => {}
+            ExprKind::Local(l) if x.is_none() && util::param_index(m, *l).is_some() => {
+                let cast = !std::ptr::eq(bare, part);
+                x = Some((*l, cast || slot == Some(object)));
+            }
+            _ => return None,
+        }
+    }
+    x
+}
+
+/// The most constructors a chain may hold before the pass gives up on it.
+const CHAIN_BOUND: usize = 256;
+
+/// One constructor of a chain: the fields it stores into, the constructor it calls
+/// (`None` for `java.lang.Object`'s, and for a framework constructor ending a chain read
+/// not strictly), and the calls it makes on `this` (read not strictly: the caller's class,
+/// the method referenced and the invoke kind).
+#[derive(Clone, Debug)]
+struct Link {
+    fields: BTreeSet<FieldId>,
+    next: Option<MethodId>,
+    calls: Vec<(TypeId, MethodId, InvokeKind)>,
+    framework: bool,
+}
+
+/// What a chain holds: the fields its constructors store, the calls they make on `this`,
+/// and whether a framework constructor ends it.
+#[derive(Debug, Default)]
+struct Walked {
+    fields: BTreeSet<FieldId>,
+    calls: Vec<(TypeId, MethodId, InvokeKind)>,
+    framework_end: bool,
+}
+
+/// Whether the chain of constructors that a call of `ctor` runs is pure (condition (i)):
+/// what it holds, or why it is not. With `strict` off it answers the weaker question
+/// whether the chain keeps `this` to itself (see [`link`]); [`contained`] then checks the
+/// calls on `this` it records. Bounded by [`CHAIN_BOUND`] constructors; each constructor is
+/// read once per run.
+fn chain_pure(
+    facts: &UnitFacts<'_>,
+    ctor: MethodId,
+    strict: bool,
+    chains: &mut Chains,
+    fuel: &mut Fuel,
+) -> Result<Walked, &'static str> {
+    let mut cur = ctor;
+    let mut out = Walked::default();
+    for _ in 0..CHAIN_BOUND {
+        let l = if let Some(r) = chains.links.get(&(cur, strict)) {
+            r.clone()
+        } else {
+            let r = link(facts, cur, strict, fuel);
+            chains.links.insert((cur, strict), r.clone());
+            r
+        }?;
+        out.fields.extend(l.fields);
+        out.calls.extend(l.calls);
+        out.framework_end |= l.framework;
+        match l.next {
+            None => return Ok(out),
+            Some(n) => cur = n,
+        }
+    }
+    Err("superclass chain too long")
+}
+
+/// Reads constructor `ctor` of a chain. Strict (condition (i)): it only stores its
+/// parameters or constants into fields its own class declares and calls the next
+/// constructor (its superclass's, or one of its own class) on `this` with parameters or
+/// constants, without branching. Not strict: `this` is used only as the object of reads
+/// and stores of fields its class declares (a store of `this` itself excluded), as the
+/// receiver of the one next-constructor call, and as the receiver of virtual or private
+/// calls (recorded, for [`contained`] to check), whatever else the code computes; a
+/// framework constructor ends the chain.
+fn link(
+    facts: &UnitFacts<'_>,
+    ctor: MethodId,
+    strict: bool,
+    fuel: &mut Fuel,
+) -> Result<Link, &'static str> {
+    let class = util::method_class(facts, ctor).ok_or("an unknown constructor")?;
+    let end = |framework| Link {
+        fields: BTreeSet::new(),
+        next: None,
+        calls: Vec::new(),
+        framework,
+    };
+    if class == facts.program.object_type() {
+        return Ok(end(false));
+    }
+    if facts.program.class(class).is_none() {
+        return if !strict && facts.program.is_framework(class) {
+            Ok(end(true))
+        } else {
+            Err("a framework constructor in the superclass chain")
+        };
+    }
+    let ir = facts
+        .ir(ctor)
+        .ok_or("a superclass constructor without code")?;
+    fuel.consume(ir.insts.len() as u64 + ir.blocks.len() as u64 + 1)
+        .map_err(|_| "budget")?;
+    let this = *ir.params.first().ok_or("a constructor without this")?;
+    let params: BTreeSet<ValueId> = ir.params.iter().skip(1).copied().collect();
+    let mut consts: BTreeSet<ValueId> = BTreeSet::new();
+    let mut fields: BTreeSet<FieldId> = BTreeSet::new();
+    let mut calls: Vec<(TypeId, MethodId, InvokeKind)> = Vec::new();
+    let mut next: Option<MethodId> = None;
+    let superclass = facts.program.class(class).and_then(|d| d.superclass);
+    let own = |f: FieldId| util::field_class(facts, f) == Some(class);
+    for b in &ir.blocks {
+        match &b.term {
+            Terminator::Return(None) | Terminator::Goto(_) => {}
+            _ if strict => return Err("a superclass constructor branches or throws"),
+            t => {
+                if t.uses().contains(&Some(this)) {
+                    return Err("a superclass constructor lets this escape");
+                }
+            }
+        }
+        for id in &b.insts {
+            let inst = ir.inst(*id).ok_or("malformed code")?;
+            let plain =
+                |v: &ValueId, consts: &BTreeSet<ValueId>| params.contains(v) || consts.contains(v);
+            match &inst.op {
+                Op::Const { dst, .. } => {
+                    consts.insert(*dst);
+                }
+                Op::InstancePut {
+                    obj, field, value, ..
+                } if *obj == this && own(*field) && *value != this => {
+                    if strict && !plain(value, &consts) {
+                        return Err("a superclass constructor stores a computed value");
+                    }
+                    fields.insert(*field);
+                }
+                Op::InstanceGet { obj, field, .. } if !strict && *obj == this && own(*field) => {}
+                Op::Invoke {
+                    kind: InvokeKind::Direct,
+                    target: InvokeTarget::Method(t),
+                    args,
+                    dst: None,
+                } if util::is_ctor(facts, *t) && ir.operands_of(*args).first() == Some(&this) => {
+                    let a = ir.operands_of(*args);
+                    let callee = util::method_class(facts, *t);
+                    if next.is_some() || !(callee == superclass || callee == Some(class)) {
+                        return Err("a superclass constructor creates or calls another");
+                    }
+                    if a.iter().skip(1).any(|v| *v == this) {
+                        return Err("a superclass constructor lets this escape");
+                    }
+                    if strict && !a.iter().skip(1).all(|v| plain(v, &consts)) {
+                        return Err("a superclass constructor computes an argument");
+                    }
+                    next = Some(*t);
+                }
+                op if strict => {
+                    return Err(match op {
+                        Op::Invoke { args, .. } if ir.operands_of(*args).first() == Some(&this) => {
+                            "a superclass constructor calls a method on this"
+                        }
+                        Op::Invoke { .. } => "a superclass constructor calls a method",
+                        Op::InstancePut { .. } => {
+                            "a superclass constructor stores into another object"
+                        }
+                        _ => "a superclass constructor computes a value",
+                    });
+                }
+                Op::Invoke {
+                    kind: k @ (InvokeKind::Virtual | InvokeKind::Direct),
+                    target: InvokeTarget::Method(t),
+                    args,
+                    ..
+                } if !util::is_ctor(facts, *t)
+                    && ir.operands_of(*args).first() == Some(&this)
+                    && !ir.operands_of(*args).iter().skip(1).any(|v| *v == this) =>
+                {
+                    calls.push((class, *t, *k));
+                }
+                op => {
+                    let uses_this = op.fixed_uses().contains(&Some(this))
+                        || op.list().is_some_and(|l| ir.operands_of(l).contains(&this));
+                    if uses_this {
+                        return Err("a superclass constructor lets this escape");
+                    }
+                }
+            }
+        }
+    }
+    let next = next.ok_or("a superclass constructor calls no constructor")?;
+    Ok(Link {
+        fields,
+        next: Some(next),
+        calls,
+        framework: false,
+    })
+}
+
+/// Whether the chain a `super(..)` call of `ctor` runs keeps `this` to itself (the second
+/// half of condition (ii), read once (ii)'s first half holds for the calling class): its
+/// program constructors pass [`link`] read not strictly, and every call they make on
+/// `this` runs a program method whose body keeps `this` to itself ([`keeps_this`]).
+fn contained(
+    facts: &UnitFacts<'_>,
+    ctor: MethodId,
+    chains: &mut Chains,
+    fuel: &mut Fuel,
+) -> Result<(), &'static str> {
+    let start = util::method_class(facts, ctor).ok_or("an unknown constructor")?;
+    let walked = chain_pure(facts, ctor, false, chains, fuel)?;
+    for (caller, m, kind) in walked.calls {
+        let (callee, declaring) = call_target(facts, start, caller, m, kind)?;
+        let r = if let Some(r) = chains.callees.get(&callee) {
+            *r
+        } else {
+            let r = keeps_this(facts, callee, declaring, fuel);
+            chains.callees.insert(callee, r);
+            r
+        };
+        r?;
+    }
+    Ok(())
+}
+
+/// The method a call on `this` of `m` with `kind`, made by a chain constructor of class
+/// `caller`, runs, and its class, when the program defines it and no override can stand
+/// in: a private method of `caller` itself (`invoke-direct`), or (`invoke-virtual`) a
+/// method of a class of the superclass chain from `start` that no class between `start`
+/// and it redeclares (with (ii)'s first half, the calling class and its subclasses declare
+/// no override either).
+fn call_target(
+    facts: &UnitFacts<'_>,
+    start: TypeId,
+    caller: TypeId,
+    m: MethodId,
+    kind: InvokeKind,
+) -> Result<(MethodId, TypeId), &'static str> {
+    let p = facts.program;
+    let unknown = "a superclass constructor calls a method on this the program does not define";
+    let (cid, i) = p.resolve_method_def(m, kind).ok_or(unknown)?;
+    let def = p.get_class_by_id(cid).ok_or(unknown)?;
+    let md = def.methods.get(i).ok_or(unknown)?;
+    let a = md.access;
+    if def.is_interface() || a.is_abstract() || a.is_static() || a.is_native() {
+        return Err("a superclass constructor calls a method on this without a known body");
+    }
+    match kind {
+        InvokeKind::Direct if a.is_private() && def.ty == caller => {}
+        InvokeKind::Virtual => {
+            let sym = p.symbols().get_method(md.id).ok_or(unknown)?;
+            let mut found = false;
+            for t in std::iter::once(start)
+                .chain(p.superclass_chain(start))
+                .take(CHAIN_BOUND)
+            {
+                if t == def.ty {
+                    found = true;
+                    break;
+                }
+                let redeclared = p
+                    .symbols()
+                    .find_method(t, sym.name, sym.proto)
+                    .is_some_and(|x| p.method_def(x).is_some());
+                if redeclared {
+                    return Err("a superclass overrides a method the chain calls on this");
+                }
+            }
+            if !found {
+                return Err("a superclass constructor calls a method on this outside the chain");
+            }
+        }
+        _ => return Err("a superclass constructor calls a method on this"),
+    }
+    Ok((md.id, def.ty))
+}
+
+/// Whether method `m` of class `class` keeps `this` to itself: it uses `this` only as the
+/// object of reads and stores of fields `class` declares (a store of `this` itself
+/// excluded), with no call on it.
+fn keeps_this(
+    facts: &UnitFacts<'_>,
+    m: MethodId,
+    class: TypeId,
+    fuel: &mut Fuel,
+) -> Result<(), &'static str> {
+    let escape = "a method a superclass constructor calls on this lets this escape";
+    let ir = facts
+        .ir(m)
+        .ok_or("a superclass constructor calls a method on this without code")?;
+    fuel.consume(ir.insts.len() as u64 + ir.blocks.len() as u64 + 1)
+        .map_err(|_| "budget")?;
+    let this = *ir.params.first().ok_or(escape)?;
+    let own = |f: FieldId| util::field_class(facts, f) == Some(class);
+    for b in &ir.blocks {
+        if b.term.uses().contains(&Some(this)) {
+            return Err(escape);
+        }
+        for id in &b.insts {
+            let inst = ir.inst(*id).ok_or("malformed code")?;
+            match &inst.op {
+                Op::InstanceGet { obj, field, .. } if *obj == this && own(*field) => {}
+                Op::InstancePut {
+                    obj, field, value, ..
+                } if *obj == this && own(*field) && *value != this => {}
+                op => {
+                    let uses_this = op.fixed_uses().contains(&Some(this))
+                        || op.list().is_some_and(|l| ir.operands_of(l).contains(&this));
+                    if uses_this {
+                        return Err(escape);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether the chain a `super(..)` call of `ctor` from class `class` runs keeps `this` to
+/// itself entirely (condition (iii), for stores): its constructors, read not strictly
+/// ([`link`]), make no call on `this` and reach `java.lang.Object` through program classes,
+/// and no class the object can be an instance of declares `finalize()` ([`no_finalizer`]).
+/// Then no code but the chain's own can reach the object until the call returns (the chain
+/// passes `this` nowhere, and reads and writes only fields of its own classes, never the
+/// fields `class` declares), and if the chain throws the object is never reachable at all;
+/// so the class's stores into its own fields are unobservable until the call returns,
+/// whatever the class or its subclasses override.
+fn sealed(
+    facts: &UnitFacts<'_>,
+    class: TypeId,
+    ctor: MethodId,
+    chains: &mut Chains,
+    fuel: &mut Fuel,
+) -> Result<(), &'static str> {
+    let w = chain_pure(facts, ctor, false, chains, fuel)?;
+    if !w.calls.is_empty() {
+        return Err("a superclass constructor calls a method on this");
+    }
+    if w.framework_end {
+        return Err("a framework constructor in the superclass chain");
+    }
+    no_finalizer(facts, class, chains, fuel)
+}
+
+/// Whether no class an instance of `class` can have, `class` itself, its superclasses and
+/// its program subclasses, declares an instance method `finalize()V` (`java.lang.Object`'s
+/// does nothing; a framework superclass, which [`sealed`] excludes, is not read). Cached
+/// per class; bounded by [`BOUND`] subclasses.
+fn no_finalizer(
+    facts: &UnitFacts<'_>,
+    class: TypeId,
+    chains: &mut Chains,
+    fuel: &mut Fuel,
+) -> Result<(), &'static str> {
+    if let Some(r) = chains.finalizers.get(&class) {
+        return *r;
+    }
+    let r = (|| {
+        let p = facts.program;
+        let mut set = with_subclasses(facts, class)?;
+        set.extend(p.superclass_chain(class).take(CHAIN_BOUND));
+        for t in &set {
+            let Some(def) = p.class(*t) else {
+                continue;
+            };
+            for md in &def.methods {
+                fuel.consume(1).map_err(|_| "budget")?;
+                let finalize = !md.access.is_static()
+                    && util::method_name(facts, md.id) == Some("finalize")
+                    && facts
+                        .symbols()
+                        .get_method(md.id)
+                        .is_some_and(|s| facts.symbols().proto_descriptor(s.proto) == "()V");
+                if finalize {
+                    return Err(FINALIZER);
+                }
+            }
+        }
+        Ok(())
+    })();
+    chains.finalizers.insert(class, r);
+    r
+}
+
+/// Class `class` and its program subclasses, transitively; bounded by [`BOUND`].
+fn with_subclasses(facts: &UnitFacts<'_>, class: TypeId) -> Result<BTreeSet<TypeId>, &'static str> {
+    let p = facts.program;
+    let mut set: BTreeSet<TypeId> = BTreeSet::from([class]);
+    let mut todo: Vec<TypeId> = vec![class];
+    while let Some(t) = todo.pop() {
+        for s in p.subclasses(t) {
+            let ty = p.class_by_id(*s).ty;
+            if set.insert(ty) {
+                if set.len() > BOUND {
+                    return Err("too many subclasses");
+                }
+                todo.push(ty);
+            }
+        }
+    }
+    Ok(set)
+}
+
+/// Whether neither class `class` nor any program subclass declares a method that overrides
+/// a method of a proper supertype (the first half of condition (ii)), every supertype of
+/// those classes (interfaces included) being known: defined, a framework class, or
+/// `java.lang.Object`. Cached per class; bounded by [`BOUND`] classes each way.
+fn no_override(
+    facts: &UnitFacts<'_>,
+    class: TypeId,
+    chains: &mut Chains,
+    fuel: &mut Fuel,
+) -> Result<(), &'static str> {
+    if let Some(r) = chains.no_override.get(&class) {
+        return *r;
+    }
+    let r = (|| {
+        let p = facts.program;
+        let mut chain = p.superclass_chain(class);
+        for _ in chain.by_ref() {}
+        if chain.end() != Some(dexrs_model::ChainEnd::Root) {
+            return Err("the superclass chain is not known to its root");
+        }
+        // The class and its program subclasses, transitively.
+        let set = with_subclasses(facts, class)?;
+        // Every supertype of them is known: `overridden_by` stops at an unknown one, and
+        // what it would have found there is an override all the same.
+        let object = p.object_type();
+        let mut seen: BTreeSet<TypeId> = BTreeSet::new();
+        let mut todo: Vec<TypeId> = set.iter().copied().collect();
+        while let Some(t) = todo.pop() {
+            if !seen.insert(t) {
+                continue;
+            }
+            fuel.consume(1).map_err(|_| "budget")?;
+            if seen.len() > 2 * BOUND {
+                return Err("too many supertypes");
+            }
+            match p.class(t) {
+                Some(def) => {
+                    todo.extend(def.superclass);
+                    todo.extend(def.interfaces.iter().copied());
+                }
+                None if t == object || p.is_framework(t) => {}
+                None => return Err(UNKNOWN_SUPERTYPE),
+            }
+        }
+        for t in &set {
+            let Some(def) = p.class(*t) else {
+                continue;
+            };
+            for md in &def.methods {
+                fuel.consume(1).map_err(|_| "budget")?;
+                for o in p.overridden_by(md.id) {
+                    fuel.consume(1).map_err(|_| "budget")?;
+                    let inside = match o {
+                        Overridden::Method(x) => {
+                            util::method_class(facts, x).is_some_and(|c| set.contains(&c))
+                        }
+                        Overridden::Framework { .. } => false,
+                    };
+                    if !inside {
+                        return Err(OVERRIDES);
+                    }
+                }
+            }
+        }
+        Ok(())
+    })();
+    chains.no_override.insert(class, r);
+    r
+}
+
+/// Applies plan `p` to the unit; returns whether it found the constructor as planned.
+/// Nothing changes when it does not.
+fn rewrite(unit: &mut UnitAst, p: &Plan, w: &Where) -> bool {
+    let Some(m) = w
+        .method(p.method)
+        .and_then(|pos| util::method_at_mut(unit, pos))
+    else {
+        return false;
+    };
+    let Some(at) = util::ctor_call_at(&m.body.stmts) else {
+        return false;
+    };
+    // The planned shape, checked before anything changes.
+    if let Some(pre) = &p.pre {
+        let arg_there = matches!(
+            m.body.stmts.get(at),
+            Some(Stmt::CtorCall { args, .. }) if pre.arg < args.len()
+        );
+        if pre.stmt >= at || !arg_there {
+            return false;
+        }
+    }
+    let mut stmts = std::mem::take(&mut m.body.stmts);
+    // `at` indexes `stmts`: the call is its last statement once the rest is split off.
+    let after = stmts.split_off(at.saturating_add(1).min(stmts.len()));
+    let Some(mut call) = stmts.pop() else {
+        m.body.stmts = after;
+        return false;
+    };
+    let mut before: Vec<Stmt> = Vec::with_capacity(stmts.len() + after.len() + 1);
+    let mut moved: Vec<Stmt> = Vec::new();
+    let pre_at = p.pre.as_ref().map(|x| x.stmt);
+    for (i, s) in stmts.into_iter().enumerate() {
+        if pre_at == Some(i) {
+            // The check goes into the helper.
+        } else if p.moved.contains(&i) {
+            moved.push(s);
+        } else {
+            before.push(s);
+        }
+    }
+    if let (Some(pre), Stmt::CtorCall { args, .. }) = (&p.pre, &mut call) {
+        if let Some(a) = args.get_mut(pre.arg) {
+            let ty = a.ty.clone();
+            let arg = walk::take_expr(a);
+            *a = Expr::synth(
+                ExprKind::SynthCall {
+                    class: p.class,
+                    name: pre.helper.name.clone(),
+                    recv: None,
+                    type_args: Vec::new(),
+                    args: vec![arg],
+                },
+                ty,
+            );
+        }
+    }
+    before.push(call);
+    before.extend(moved);
+    before.extend(after);
+    m.body.stmts = before;
+    if let Some(pre) = &p.pre {
+        if let Some(c) = unit.classes.iter_mut().find(|c| c.ty == p.class) {
+            if c.synth_method(&pre.helper.name).is_none() {
+                c.members.push(MemberAst::Synth(pre.helper.clone()));
+            }
+        }
+    }
+    true
+}
+
+/// The helper `private static <T> T dexrs$pre(T x) { check; return x; }` for `check` of
+/// parameter `x`, with `T` bounded by `bound` when there is one, caused by constructor
+/// `cause` (named [`PRE`] until [`name_helper`] names it).
+fn pre_helper(
+    facts: &UnitFacts<'_>,
+    check: &Stmt,
+    x: LocalId,
+    bound: Option<JType>,
+    cause: MethodId,
+) -> Option<SynthMethodAst> {
+    let t = JType::TypeVar {
+        owner: JTypeVarOwner::Synth,
+        index: 0,
+        name: "T".into(),
+    };
+    let mut s = SynthMethodAst::new(
+        PRE.into(),
+        MemberKey::Method(cause),
+        AccessFlags(AccessFlags::PRIVATE.0 | AccessFlags::STATIC.0),
+        t.clone(),
+    );
+    s.type_params.push(JTypeParam {
+        name: "T".into(),
+        bounds: bound.into_iter().collect(),
+    });
+    let mut decl = LocalDecl::param(t.clone());
+    if let Some(n) = facts.symbols().lookup_string("x") {
+        decl = decl.named(n);
+    }
+    let p = s.body.add_local(decl)?;
+    s.params.push(JParam {
+        local: p,
+        annotations: Vec::new(),
+    });
+    let mut body = vec![check.clone()];
+    let subst = BTreeMap::from([(x, Expr::local(p, t.clone()))]);
+    if !util::subst_locals(&mut body, &subst) {
+        return None;
+    }
+    // The check reads nothing else (`check_of` proved it).
+    body.push(Stmt::Return(Some(Expr::local(p, t))));
+    s.body.stmts = body;
+    Some(s)
+}
+
+/// Names helper `h` for class `c`: the name of a helper the class has, or the plans gave
+/// it, with the same code, else the first name of [`PRE`], `dexrs$pre$2`, .. that is free
+/// among the first [`MAX_HELPERS`], which the class then has. Refuses when all are taken.
+fn name_helper(
+    c: &ClassAst,
+    chains: &mut Chains,
+    mut h: SynthMethodAst,
+) -> Result<SynthMethodAst, &'static str> {
+    let known = chains.helpers.entry(c.ty).or_insert_with(|| {
+        c.synth_methods()
+            .filter(|s| is_pre_name(&s.name))
+            .cloned()
+            .collect()
+    });
+    if let Some(found) = known.iter().find(|s| same_helper(s, &h)) {
+        h.name = found.name.clone();
+        return Ok(h);
+    }
+    let free = (1..=MAX_HELPERS)
+        .map(|n| {
+            if n == 1 {
+                PRE.to_owned()
+            } else {
+                format!("{PRE}${n}")
+            }
+        })
+        .find(|name| !known.iter().any(|s| *s.name == **name) && c.synth_method(name).is_none());
+    let Some(name) = free else {
+        return Err("too many parameter-check helpers in the class");
+    };
+    h.name = name.into();
+    known.push(h.clone());
+    Ok(h)
+}
+
+/// Whether helpers `a` and `b` are the same code: type parameters, signature and body,
+/// provenance aside.
+fn same_helper(a: &SynthMethodAst, b: &SynthMethodAst) -> bool {
+    let param_types = |s: &SynthMethodAst| -> Vec<Option<JType>> {
+        s.params
+            .iter()
+            .map(|p| s.body.local(p.local).map(|d| d.ty.clone()))
+            .collect()
+    };
+    a.type_params == b.type_params
+        && a.ret == b.ret
+        && param_types(a) == param_types(b)
+        && a.body.stmts.len() == b.body.stmts.len()
+        && a.body
+            .stmts
+            .iter()
+            .zip(&b.body.stmts)
+            .all(|(x, y)| util::same_stmt(x, y))
+}
+
+/// Whether `name` is one this pass gives its helpers.
+fn is_pre_name(name: &str) -> bool {
+    name == PRE
+        || name
+            .strip_prefix(PRE)
+            .and_then(|r| r.strip_prefix('$'))
+            .is_some_and(|n| n.parse::<usize>().is_ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn helper_names_are_recognised() {
+        assert!(is_pre_name("dexrs$pre"));
+        assert!(is_pre_name("dexrs$pre$2"));
+        assert!(!is_pre_name("dexrs$pre$x"));
+        assert!(!is_pre_name("dexrs$sneaky"));
+    }
+
+    #[test]
+    fn a_prologue_counts_statements_before_the_call() {
+        let call = Stmt::CtorCall {
+            kind: CtorKind::Super,
+            outer: None,
+            ctor: None,
+            args: Vec::new(),
+            implicit: false,
+        };
+        let s = vec![
+            Stmt::Comment("c".into()),
+            Stmt::Return(None),
+            call.clone(),
+            Stmt::Return(None),
+        ];
+        assert_eq!(prologue_len(&s), Some(1));
+        assert_eq!(prologue_len(&[call]), Some(0));
+        assert_eq!(prologue_len(&[Stmt::Return(None)]), None);
+    }
+
+    #[test]
+    fn the_reasons_name_an_unknown_supertype_first() {
+        assert_eq!(
+            combined("a superclass constructor calls a method", UNKNOWN_SUPERTYPE),
+            UNKNOWN_SUPERTYPE
+        );
+        assert_eq!(
+            combined("a superclass constructor calls a method", OVERRIDES),
+            "superclass constructor calls a method, and the class overrides a supertype's method"
+        );
+    }
+}

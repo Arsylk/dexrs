@@ -31,8 +31,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dexrs_ast::{
-    ClassAst, Expr, ExprKind, HiddenReason, HideKind, JClassKind, JType, LocalDecl, LocalId,
-    LocalRole, MemberAst, MemberKey, MethodAst, MethodKind, Stmt, UnitAst,
+    ClassAst, Expr, ExprKind, FieldAst, HiddenReason, HideKind, JClassKind, JType, LocalDecl,
+    LocalId, LocalRole, MemberAst, MemberKey, MethodAst, MethodKind, Stmt, UnitAst,
 };
 use dexrs_ir::Fuel;
 use dexrs_model::{FieldId, Prim};
@@ -73,8 +73,8 @@ impl ClassPass for FieldInit {
                 if fuel.consume(16).is_err() {
                     break;
                 }
-                changed |= statics(unit, facts, ci, &mut scratch);
-                changed |= instances(unit, facts, ci, &mut scratch);
+                changed |= statics(unit, facts, ci, fuel, &mut scratch);
+                changed |= instances(unit, facts, ci, fuel, &mut scratch);
             }
             changed
         });
@@ -89,8 +89,26 @@ impl ClassPass for FieldInit {
     }
 }
 
-/// Folds the leading stores of class `ci`'s `<clinit>`.
-fn statics(unit: &mut UnitAst, facts: &UnitFacts<'_>, ci: usize, log: &mut Log) -> bool {
+/// The fields of class `c` by id: the index the passes look stores up in, so that a class
+/// with many fields costs no more per store than one with few.
+fn field_index(c: &ClassAst) -> BTreeMap<FieldId, &FieldAst> {
+    c.fields().map(|f| (f.id, f)).collect()
+}
+
+/// The fuel one statement the passes look at costs: one unit, and one per node.
+fn stmt_cost(s: &Stmt) -> u64 {
+    walk::node_count(std::slice::from_ref(s)) as u64 + 1
+}
+
+/// Folds the leading stores of class `ci`'s `<clinit>`. Each statement looked at is
+/// charged to `fuel`; when it runs out the run of folds stops there.
+fn statics(
+    unit: &mut UnitAst,
+    facts: &UnitFacts<'_>,
+    ci: usize,
+    fuel: &mut Fuel,
+    log: &mut Log,
+) -> bool {
     let Some(c) = unit.classes.get(ci) else {
         return false;
     };
@@ -104,13 +122,18 @@ fn statics(unit: &mut UnitAst, facts: &UnitFacts<'_>, ci: usize, log: &mut Log) 
         return false;
     }
     let interface = c.kind.is_interface();
-    let initialised = |f: FieldId| c.field(f).is_some_and(|x| x.init.is_some());
+    let fields = field_index(c);
+    let initialised = |f: FieldId| fields.get(&f).is_some_and(|x| x.init.is_some());
     let mut folds: Vec<(usize, FieldId)> = Vec::new();
-    let mut stored: Vec<FieldId> = Vec::new();
+    let mut stored: BTreeSet<FieldId> = BTreeSet::new();
     let mut stop: Option<&'static str> = None;
     for (i, s) in clinit.body.stmts.iter().enumerate() {
         if matches!(s, Stmt::Comment(_)) {
             continue;
+        }
+        if fuel.consume(stmt_cost(s)).is_err() {
+            stop = Some("budget");
+            break;
         }
         let Some((t, v)) = walk::as_assignment(s) else {
             stop = Some("statement other than a store");
@@ -120,7 +143,7 @@ fn statics(unit: &mut UnitAst, facts: &UnitFacts<'_>, ci: usize, log: &mut Log) 
             stop = Some("store to no static field");
             break;
         };
-        let Some(fa) = c.field(f) else {
+        let Some(fa) = fields.get(&f).copied() else {
             stop = Some("store to another class's field");
             break;
         };
@@ -149,7 +172,7 @@ fn statics(unit: &mut UnitAst, facts: &UnitFacts<'_>, ci: usize, log: &mut Log) 
             stop = Some(why);
             break;
         }
-        stored.push(f);
+        stored.insert(f);
         folds.push((i, f));
     }
     let key = MemberKey::Method(clinit.id);
@@ -168,13 +191,20 @@ fn statics(unit: &mut UnitAst, facts: &UnitFacts<'_>, ci: usize, log: &mut Log) 
         return false;
     }
     let clinit_id = clinit.id;
-    apply_folds(unit, ci, &[clinit_id], &folds, true);
+    apply_folds(unit, ci, clinit_id, &folds);
     log.fired(FieldInit::NAME, key, "static stores became initialisers");
     true
 }
 
-/// Folds the shared prefix of class `ci`'s constructors that call `super(..)`.
-fn instances(unit: &mut UnitAst, facts: &UnitFacts<'_>, ci: usize, log: &mut Log) -> bool {
+/// Folds the shared prefix of class `ci`'s constructors that call `super(..)`. Each
+/// statement looked at is charged to `fuel`, once per constructor compared.
+fn instances(
+    unit: &mut UnitAst,
+    facts: &UnitFacts<'_>,
+    ci: usize,
+    fuel: &mut Fuel,
+    log: &mut Log,
+) -> bool {
     let Some(c) = unit.classes.get(ci) else {
         return false;
     };
@@ -209,12 +239,18 @@ fn instances(unit: &mut UnitAst, facts: &UnitFacts<'_>, ci: usize, log: &mut Log
     let Some(((lead, lead_at), others)) = supers.split_first() else {
         return false;
     };
-    let initialised = |f: FieldId| c.field(f).is_some_and(|x| x.init.is_some());
+    let fields = field_index(c);
+    let initialised = |f: FieldId| fields.get(&f).is_some_and(|x| x.init.is_some());
     let mut folds: Vec<(usize, FieldId)> = Vec::new();
-    let mut stored: Vec<FieldId> = Vec::new();
+    let mut stored: BTreeSet<FieldId> = BTreeSet::new();
     let mut stop: Option<&'static str> = None;
     let mut k = 0usize;
     while let Some(s) = lead.body.stmts.get(lead_at + k) {
+        let cost = stmt_cost(s).saturating_mul(supers.len() as u64);
+        if fuel.consume(cost).is_err() {
+            stop = Some("budget");
+            break;
+        }
         let same = others.iter().all(|(m, at)| {
             m.body
                 .stmts
@@ -233,7 +269,7 @@ fn instances(unit: &mut UnitAst, facts: &UnitFacts<'_>, ci: usize, log: &mut Log
             stop = Some("store to no field of this");
             break;
         };
-        let Some(fa) = c.field(f) else {
+        let Some(fa) = fields.get(&f).copied() else {
             stop = Some("store to another class's field");
             break;
         };
@@ -250,7 +286,7 @@ fn instances(unit: &mut UnitAst, facts: &UnitFacts<'_>, ci: usize, log: &mut Log
             stop = Some(why);
             break;
         }
-        stored.push(f);
+        stored.insert(f);
         folds.push((lead_at + k, f));
         k += 1;
     }
@@ -495,34 +531,23 @@ fn detach(mut v: Expr, locals: &[LocalDecl]) -> (Expr, Vec<LocalDecl>) {
     (v, table)
 }
 
-/// Applies static folds: statement `i` of `<clinit>` (`sources[0]`) stores field `f`.
-fn apply_folds(
-    unit: &mut UnitAst,
-    ci: usize,
-    sources: &[MethodId],
-    folds: &[(usize, FieldId)],
-    is_static: bool,
-) {
-    let w = Where::new(unit);
-    let Some(src) = sources.first().and_then(|m| w.method(*m)) else {
-        return;
-    };
+/// Applies static folds of class `ci`: statement `i` of `<clinit>` (method `src`) stores
+/// field `f`, for each `(i, f)` of `folds`.
+fn apply_folds(unit: &mut UnitAst, ci: usize, src: MethodId, folds: &[(usize, FieldId)]) {
+    let at: BTreeMap<usize, FieldId> = folds.iter().copied().collect();
     let mut values: Vec<(FieldId, Expr, Vec<LocalDecl>)> = Vec::new();
-    if let Some(m) = util::method_at_mut(unit, src) {
-        let idx: Vec<usize> = folds.iter().map(|(i, _)| *i).collect();
+    if let Some(m) = unit.classes.get_mut(ci).and_then(|c| c.method_mut(src)) {
         let locals = m.body.locals.clone();
         let mut kept = Vec::new();
         for (i, s) in std::mem::take(&mut m.body.stmts).into_iter().enumerate() {
-            if let Some(pos) = idx.iter().position(|x| *x == i) {
+            if let Some(f) = at.get(&i) {
                 if let Stmt::Expr(Expr {
                     kind: ExprKind::Assign { value, .. },
                     ..
                 }) = s
                 {
                     let (v, table) = detach(*value, &locals);
-                    if let Some((_, f)) = folds.get(pos) {
-                        values.push((*f, v, table));
-                    }
+                    values.push((*f, v, table));
                 }
                 continue;
             }
@@ -535,7 +560,7 @@ fn apply_folds(
             m.hidden = Some(HiddenReason::new(HideKind::Pass("field initialisers")));
         }
     }
-    set_inits(unit, ci, values, is_static);
+    set_inits(unit, ci, values, true);
 }
 
 /// Applies instance folds: the `n` statements after the constructor call of each source
@@ -548,17 +573,28 @@ fn apply_instance(
     n: usize,
     folds: &[(usize, FieldId)],
 ) {
-    let w = Where::new(unit);
+    let Some(c) = unit.classes.get_mut(ci) else {
+        return;
+    };
+    // Each source by id: whether it is the first, and where its statements start. One walk
+    // over the members finds them all.
+    let at: BTreeMap<MethodId, (usize, usize)> = sources
+        .iter()
+        .zip(offsets)
+        .enumerate()
+        .map(|(k, (m, at))| (*m, (k, *at)))
+        .collect();
     let mut values: Vec<(FieldId, Expr, Vec<LocalDecl>)> = Vec::new();
-    for (k, (m, at)) in sources.iter().zip(offsets).enumerate() {
-        let Some(pos) = w.method(*m) else {
+    for member in &mut c.members {
+        let MemberAst::Method(method) = member else {
             continue;
         };
-        let Some(method) = util::method_at_mut(unit, pos) else {
+        let Some((k, at)) = at.get(&method.id).copied() else {
             continue;
         };
+        let start = at.min(method.body.stmts.len());
         let end = (at + n).min(method.body.stmts.len());
-        let removed: Vec<Stmt> = method.body.stmts.drain(*at..end).collect();
+        let removed: Vec<Stmt> = method.body.stmts.drain(start..end).collect();
         if k == 0 {
             for (s, (_, f)) in removed.into_iter().zip(folds) {
                 if let Stmt::Expr(Expr {
@@ -576,7 +612,8 @@ fn apply_instance(
 }
 
 /// Gives the fields their initialisers and moves them, in order, after the last field of
-/// their kind that already had one; `<clinit>` follows the static ones.
+/// their kind that already had one; `<clinit>` follows the static ones. Linear in the
+/// members (and logarithmic per field folded).
 fn set_inits(
     unit: &mut UnitAst,
     ci: usize,
@@ -586,33 +623,36 @@ fn set_inits(
     let Some(c) = unit.classes.get_mut(ci) else {
         return;
     };
-    let order: Vec<FieldId> = values.iter().map(|(f, _, _)| *f).collect();
-    let anchor = c
-        .members
-        .iter()
-        .rposition(|m| matches!(m, MemberAst::Field(f) if f.access.is_static() == is_static && f.init.is_some() && !order.contains(&f.id)));
-    for (f, v, table) in values {
-        if let Some(fa) = c.field_mut(f) {
-            fa.init = Some(v);
-            fa.locals = table;
-        }
+    // Each folded field by id: its position in the run, and its initialiser.
+    let mut inits: BTreeMap<FieldId, (usize, Expr, Vec<LocalDecl>)> = BTreeMap::new();
+    for (pos, (f, v, table)) in values.into_iter().enumerate() {
+        inits.entry(f).or_insert((pos, v, table));
     }
-    // Take the folded fields out and put them back after the anchor, in order.
-    let mut taken: Vec<(FieldId, MemberAst)> = Vec::new();
+    let anchor = c.members.iter().rposition(|m| {
+        matches!(m, MemberAst::Field(f) if f.access.is_static() == is_static
+            && f.init.is_some()
+            && !inits.contains_key(&f.id))
+    });
+    // Take the folded fields out, with their initialisers, and put them back after the
+    // anchor, in order.
+    let mut taken: Vec<(usize, MemberAst)> = Vec::new();
     let mut rest: Vec<MemberAst> = Vec::new();
     let mut anchor_new: Option<usize> = None;
-    for (i, m) in std::mem::take(&mut c.members).into_iter().enumerate() {
-        match &m {
-            MemberAst::Field(f) if order.contains(&f.id) => taken.push((f.id, m)),
-            _ => {
-                if Some(i) == anchor {
-                    anchor_new = Some(rest.len());
-                }
-                rest.push(m);
+    for (i, mut m) in std::mem::take(&mut c.members).into_iter().enumerate() {
+        if let MemberAst::Field(f) = &mut m {
+            if let Some((pos, v, table)) = inits.remove(&f.id) {
+                f.init = Some(v);
+                f.locals = table;
+                taken.push((pos, m));
+                continue;
             }
         }
+        if Some(i) == anchor {
+            anchor_new = Some(rest.len());
+        }
+        rest.push(m);
     }
-    taken.sort_by_key(|(f, _)| order.iter().position(|x| x == f));
+    taken.sort_by_key(|(pos, _)| *pos);
     let insert_at = match anchor_new {
         Some(a) => a + 1,
         None => rest

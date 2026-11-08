@@ -40,6 +40,7 @@
 mod annotations;
 mod classlevel;
 mod driver;
+mod enum_order;
 mod error;
 mod export;
 mod finish;
@@ -47,6 +48,7 @@ mod json;
 mod names;
 mod options;
 mod plan;
+mod record_order;
 mod report;
 mod skeleton;
 mod stubs;

@@ -761,7 +761,9 @@ impl<'s, 'a> Typer<'s, 'a> {
                 d,
                 standalone,
             ),
-            ExprKind::SynthCall { class, name, .. } => self.synth_call(e, *class, name),
+            ExprKind::SynthCall {
+                class, name, args, ..
+            } => self.synth_call(e, *class, name, args, d),
             ExprKind::New { ty, .. } => {
                 // `new C<>(..)` (printed when an argument is a wildcard) is inferred from
                 // its context.
@@ -834,14 +836,61 @@ impl<'s, 'a> Typer<'s, 'a> {
         self.scoped(&t, sure && sig.sure)
     }
 
-    fn synth_call(&self, e: &Expr, class: TypeId, name: &str) -> Typed {
-        let found = self
+    /// The type of a call of a synthesised method: its return type, or, when that is one of
+    /// its own type variables that a parameter has as its type (`<T> T dexrs$pre(T x)`), the
+    /// type of the argument there, which is what javac infers (JLS §18.5.2).
+    fn synth_call(
+        &self,
+        e: &Expr,
+        class: TypeId,
+        name: &str,
+        args: &[Expr],
+        depth: usize,
+    ) -> Typed {
+        let Some(s) = self.unit_class(class).and_then(|c| c.synth_method(name)) else {
+            return self.enum_member_call(e, class, name, args);
+        };
+        if let JType::TypeVar {
+            owner: JTypeVarOwner::Synth,
+            index,
+            ..
+        } = &s.ret
+        {
+            let at = s.params.iter().position(|p| {
+                s.body.local(p.local).is_some_and(|d| {
+                    matches!(&d.ty, JType::TypeVar { owner: JTypeVarOwner::Synth, index: i, .. } if i == index)
+                })
+            });
+            return match at.and_then(|i| args.get(i)) {
+                Some(arg) => {
+                    let bound = self.ty_at(arg, depth);
+                    // A primitive argument is boxed to bind the variable.
+                    match bound.ty.prim().and_then(|p| self.boxed(p)) {
+                        Some(boxed) => Typed {
+                            ty: boxed,
+                            sure: bound.sure,
+                        },
+                        None => bound,
+                    }
+                }
+                // Bound by no parameter: inferred from the context, as before.
+                None => Typed::sure(s.ret.clone()),
+            };
+        }
+        Typed::sure(s.ret.clone())
+    }
+
+    /// The type of `values()` or `valueOf(..)` called as a member of an enum of the unit
+    /// that javac generates (the enums pass calls them so when R8 removed or renamed them, so
+    /// that they have no method id): `E[]` and `E`.
+    fn enum_member_call(&self, e: &Expr, class: TypeId, name: &str, args: &[Expr]) -> Typed {
+        let is_enum = self
             .unit_class(class)
-            .and_then(|c| c.synth_method(name))
-            .map(|s| s.ret.clone());
-        match found {
-            Some(t) => Typed::sure(t),
-            None => Typed::unsure(e.ty.clone()),
+            .is_some_and(|c| c.kind == dexrs_ast::JClassKind::Enum);
+        match (is_enum, name, args.len()) {
+            (true, "values", 0) => Typed::sure(JType::class(class).array_of()),
+            (true, "valueOf", 1) => Typed::sure(JType::class(class)),
+            _ => Typed::unsure(e.ty.clone()),
         }
     }
 

@@ -21,6 +21,7 @@ use dexrs_types::{DeclaredTypes, IgnoreReason, SignedMember, TypeTable, UnitSign
 use rayon::prelude::*;
 
 use crate::annotations::{self, ClassAnnotations, Val};
+use crate::enum_order::OnDemand;
 use crate::finish;
 use crate::names::{binary_name, jtype_of, method_kind};
 use crate::options::DecompileOptions;
@@ -72,6 +73,8 @@ pub(crate) struct RecordShape {
     pub component_types: Vec<JType>,
     /// The canonical constructor.
     pub canonical: Option<MethodId>,
+    /// Where the component order came from (a [`crate::record_order::source`] name).
+    pub order: &'static str,
 }
 
 /// What the pipeline keeps about one class of the unit.
@@ -110,8 +113,9 @@ pub(crate) struct MethodState {
     /// The time spent on this method alone: its lift, inference and structuring, its
     /// restructuring after a tier drop and its checks in every round.
     pub time: Duration,
-    /// Its share of the unit's work (signatures, assembly, idioms, legalise, class-level
-    /// fallbacks, placement, printing), in proportion to the size of its printed body.
+    /// Its share of the unit's work (class information and record shapes, signatures,
+    /// assembly, idioms, legalise, class-level fallbacks, placement, printing), in
+    /// proportion to the size of its printed body.
     pub shared: Duration,
     /// The signatures ignored for it or its locals (`docs/DECOMPILE.md` §5), with why.
     pub ignored_signatures: Vec<String>,
@@ -131,6 +135,9 @@ pub(crate) struct Cx<'p, 'a> {
     pub known: Known,
     /// The facts of the unit's methods with code, sorted by id.
     pub facts: Vec<MethodFacts>,
+    /// The IRs the class-level fallback lifts on demand, and what it reads from them, for
+    /// the whole unit.
+    pub on_demand: OnDemand,
 }
 
 impl Cx<'_, '_> {
@@ -205,6 +212,9 @@ pub fn decompile_unit(
     let Some(up) = plan.unit(unit) else {
         return empty_output(unit);
     };
+    // The classes' information, record shapes included (their constructors and `toString`
+    // are lifted and read): unit-wide work, shared out like the signatures'.
+    let info_start = Instant::now();
     let mut classes: Vec<ClassInfo<'_>> = up
         .classes()
         .iter()
@@ -212,6 +222,7 @@ pub fn decompile_unit(
         .map(|def| class_info(program, plan, def, up.top(), opts))
         .collect();
     classes.sort_by_key(|i| i.def.id);
+    let info_time = info_start.elapsed();
     let known = known_types(program);
     // Every method once, in id order.
     let mut states: Vec<MethodState> = Vec::new();
@@ -347,11 +358,13 @@ pub fn decompile_unit(
         sigs,
         known,
         facts,
+        on_demand: OnDemand::new(opts.budgets.lift),
     };
     let done = finish::run(&mut cx, &mut states, &mut budgets_hit);
-    // The signatures were built for the whole unit: their time is shared out too.
+    // The signatures and the classes' information were built for the whole unit: their
+    // time is shared out too.
     let weights = finish::weights(&states, &done.ast);
-    finish::apportion(&mut states, &weights, sigs_time);
+    finish::apportion(&mut states, &weights, sigs_time.saturating_add(info_time));
     let printed = crate::report::Printed::of(&done.ast);
     let methods = states
         .iter()
@@ -670,7 +683,7 @@ fn class_info<'p>(
         && decl
             .as_ref()
             .is_none_or(|d| matches!(d.enclosing, Enclosing::None));
-    let record = record_shape(program, def, &anns);
+    let record = record_shape(program, def, &anns, opts.budgets.lift);
     ClassInfo {
         def,
         decl,
@@ -685,12 +698,14 @@ fn class_info<'p>(
 
 /// The record shape of `def`: a class whose superclass is `java.lang.Record` or d8's
 /// `com.android.tools.r8.RecordTag`; its components from its `dalvik.annotation.Record`
-/// annotation when it has one, otherwise its instance fields in declaration order; the
-/// canonical constructor takes exactly the components' types.
+/// annotation when it has one, otherwise its instance fields in component order
+/// ([`crate::record_order`]); the canonical constructor takes exactly the components'
+/// types.
 fn record_shape(
     program: &Program<'_>,
     def: &ClassDef,
     anns: &ClassAnnotations,
+    lift_budget: u64,
 ) -> Option<RecordShape> {
     let s = program.symbols();
     let sup = s.type_desc(def.superclass?);
@@ -703,8 +718,7 @@ fn record_shape(
         .filter(|f| !f.access.is_static())
         .map(|f| f.id)
         .collect();
-    let mut components = instance.clone();
-    let mut from_annotation = false;
+    let mut from_annotation = None;
     if let Some(a) = anns
         .class
         .iter()
@@ -724,87 +738,37 @@ fn record_shape(
             })
             .collect();
         if !names.is_empty() {
-            let by_name: Vec<FieldId> = names
-                .iter()
-                .filter_map(|n| {
-                    instance.iter().copied().find(|&f| {
-                        s.get_field(f).and_then(|x| s.get_string(x.name)) == Some(n.as_str())
-                    })
-                })
-                .collect();
-            if by_name.len() == names.len() {
-                components = by_name;
-                from_annotation = true;
-            }
+            from_annotation = crate::record_order::FieldNames::new(program, &instance)
+                .all(names.iter().map(String::as_str));
         }
     }
-    if !from_annotation {
-        // Without the annotation, the order is the canonical constructor's: the instance
-        // field each of its parameters is stored into (the DEX lists fields by name).
-        if let Some(order) = def
-            .methods
-            .iter()
-            .find_map(|m| stored_order(program, m.id, &instance))
-        {
-            components = order;
-        }
-    }
+    // Without the annotation the DEX field order (sorted by name) is no evidence: the
+    // order comes from the canonical constructor or the generated toString.
+    let (components, order, ctor) = match from_annotation {
+        Some(c) => (c, crate::record_order::source::ANNOTATION, None),
+        None => crate::record_order::components(program, def, &instance, lift_budget),
+    };
     let types: Vec<TypeId> = components
         .iter()
         .filter_map(|&f| s.get_field(f).map(|x| x.ty))
         .collect();
-    let canonical = def
-        .methods
-        .iter()
-        .find(|m| {
-            s.get_method(m.id).is_some_and(|sym| {
-                s.get_string(sym.name) == Some("<init>")
-                    && s.get_proto(sym.proto).is_some_and(|p| *p.params == *types)
+    let canonical = ctor.or_else(|| {
+        def.methods
+            .iter()
+            .find(|m| {
+                s.get_method(m.id).is_some_and(|sym| {
+                    s.get_string(sym.name) == Some("<init>")
+                        && s.get_proto(sym.proto).is_some_and(|p| *p.params == *types)
+                })
             })
-        })
-        .map(|m| m.id);
+            .map(|m| m.id)
+    });
     Some(RecordShape {
         component_types: types.iter().map(|&t| jtype_of(s, t)).collect(),
         components,
         canonical,
+        order,
     })
-}
-
-/// The fields constructor `m` stores its parameters into, in parameter order, when it is
-/// a constructor whose every parameter goes into a distinct one of `fields` (all of them).
-fn stored_order(program: &Program<'_>, m: MethodId, fields: &[FieldId]) -> Option<Vec<FieldId>> {
-    let s = program.symbols();
-    let sym = s.get_method(m)?;
-    if s.get_string(sym.name) != Some("<init>")
-        || s.get_proto(sym.proto)?.params.len() != fields.len()
-    {
-        return None;
-    }
-    let ir = dexrs_lift::lift_method(program, m, &mut Fuel::new(1 << 20)).ok()?;
-    let param = |v: dexrs_ir::ValueId| match ir.values.get(v.index()).map(|x| x.def) {
-        Some(dexrs_ir::Def::Param(k)) => Some(usize::from(k)),
-        _ => None,
-    };
-    let mut order: Vec<Option<FieldId>> = vec![None; fields.len()];
-    for inst in &ir.insts {
-        if let dexrs_ir::Op::InstancePut {
-            obj, field, value, ..
-        } = inst.op
-        {
-            if param(obj) != Some(0) || !fields.contains(&field) {
-                continue;
-            }
-            let Some(k) = param(value).and_then(|k| k.checked_sub(1)) else {
-                continue;
-            };
-            if let Some(slot) = order.get_mut(k) {
-                slot.get_or_insert(field);
-            }
-        }
-    }
-    let order: Vec<FieldId> = order.into_iter().collect::<Option<_>>()?;
-    let distinct: BTreeSet<FieldId> = order.iter().copied().collect();
-    (distinct.len() == fields.len()).then_some(order)
 }
 
 /// The binary name of class `c`, for reports.

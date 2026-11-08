@@ -90,7 +90,7 @@ impl ClassPass for Accessors {
                 if owner == Owner::Method(*m) || exclude.contains(&owner.key()) {
                     return false;
                 }
-                match inline(acc, args, class) {
+                match inline(facts.plan.known(), acc, args, class) {
                     Ok(new) => {
                         let id = *m;
                         walk::replace_expr(e, new);
@@ -287,12 +287,17 @@ fn super_through_param(e: &Expr, params: &[LocalId]) -> bool {
 
 /// The accessor's expression with its parameters replaced by `args`, for a call in code of
 /// class `caller`.
-fn inline(acc: &Accessor, args: &[Expr], caller: TypeId) -> Result<Expr, &'static str> {
+fn inline(
+    known: &crate::plan::KnownTypes,
+    acc: &Accessor,
+    args: &[Expr],
+    caller: TypeId,
+) -> Result<Expr, &'static str> {
     if args.len() != acc.params.len() {
         return Err("argument count differs");
     }
     for (p, a) in acc.params.iter().zip(args) {
-        if !acc.order.contains(p) && !util::is_pure_value(a) {
+        if !acc.order.contains(p) && !util::is_pure_value(known, a) {
             return Err("drops an argument with effects");
         }
     }
@@ -357,7 +362,8 @@ mod tests {
         let _ = LocalDecl::var(JType::INT);
         let a = acc(1, Expr::local(LocalId(0), JType::INT), vec![0]);
         let call = Expr::synth(ExprKind::This, JType::class(TypeId(1)));
-        let e = inline(&a, std::slice::from_ref(&call), TypeId(1)).unwrap();
+        let known = crate::plan::KnownTypes::default();
+        let e = inline(&known, &a, std::slice::from_ref(&call), TypeId(1)).unwrap();
         assert!(matches!(e.kind, ExprKind::This));
         // An unused parameter whose argument is a call is refused.
         let b = acc(1, Expr::lit(dexrs_ast::Literal::Int(1), JType::INT), vec![]);
@@ -371,7 +377,10 @@ mod tests {
             },
             JType::INT,
         );
-        assert!(inline(&b, &[effect], TypeId(1)).is_err());
-        assert!(inline(&b, &[], TypeId(1)).is_err(), "argument count");
+        assert!(inline(&known, &b, &[effect], TypeId(1)).is_err());
+        assert!(
+            inline(&known, &b, &[], TypeId(1)).is_err(),
+            "argument count"
+        );
     }
 }
