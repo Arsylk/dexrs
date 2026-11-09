@@ -238,6 +238,14 @@ pub enum Stmt {
     Return(Option<Expr>),
     /// `throw e`.
     Throw(Expr),
+    /// `assert cond;` or `assert cond : message;` (JLS §14.10), recovered from javac's
+    /// `$assertionsDisabled` test by the assert pass.
+    Assert {
+        /// The asserted condition.
+        cond: Expr,
+        /// The detail message, if any.
+        message: Option<Expr>,
+    },
     /// `break`, to the innermost loop or switch or to a label.
     Break(Option<LabelId>),
     /// `continue`, to the innermost loop or to a labeled loop.
@@ -302,6 +310,7 @@ impl Stmt {
             | Self::LocalClass(_)
             | Self::Return(_)
             | Self::Throw(_)
+            | Self::Assert { .. }
             | Self::Break(_)
             | Self::Continue(_)
             | Self::Comment(_)
@@ -315,6 +324,12 @@ impl Stmt {
     pub fn for_each_expr(&self, mut f: impl FnMut(&Expr)) {
         match self {
             Self::Expr(e) | Self::Throw(e) | Self::Monitor { obj: e, .. } => f(e),
+            Self::Assert { cond, message } => {
+                f(cond);
+                if let Some(m) = message {
+                    f(m);
+                }
+            }
             Self::Declare { init, .. } | Self::Return(init) => {
                 if let Some(e) = init {
                     f(e);

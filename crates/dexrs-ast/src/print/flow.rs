@@ -564,6 +564,7 @@ fn stmt_flow(s: &Stmt, consts: &mut ConstLocals, pending: &[LabelId], depth: usi
         | Stmt::CtorCall { .. }
         | Stmt::LocalClass(_)
         | Stmt::Comment(_)
+        | Stmt::Assert { .. }
         | Stmt::Monitor { .. } => Flow::normal(),
     }
 }
@@ -596,6 +597,10 @@ mod tests {
         assert!(can_complete_normally(&[]));
         assert!(!can_complete_normally(&[Stmt::Return(None)]));
         assert!(!can_complete_normally(&[Stmt::Throw(x())]));
+        assert!(can_complete_normally(&[Stmt::Assert {
+            cond: x(),
+            message: None,
+        }]));
         assert!(can_complete_normally(&[Stmt::If {
             cond: x(),
             then: vec![Stmt::Return(None)],

@@ -456,6 +456,13 @@ impl Checker<'_> {
         }
         match s {
             Stmt::Expr(e) | Stmt::Throw(e) => self.expr(e),
+            Stmt::Assert { cond, message } => {
+                self.expr(cond)?;
+                match message {
+                    Some(m) => self.expr(m),
+                    None => Ok(()),
+                }
+            }
             Stmt::Declare { local, init } => {
                 if let Some(e) = init {
                     self.expr(e)?;
@@ -1544,6 +1551,31 @@ mod tests {
             cases: vec![],
         }];
         assert_eq!(kind_of(&b, MethodKind::Static), None);
+    }
+
+    #[test]
+    fn assert_checks_its_condition_and_message() {
+        let mut b = Body::new();
+        let l = int_local(&mut b);
+        b.stmts = vec![
+            Stmt::Declare {
+                local: l,
+                init: Some(one()),
+            },
+            Stmt::Assert {
+                cond: read(l),
+                message: Some(one()),
+            },
+        ];
+        assert_eq!(kind_of(&b, MethodKind::Instance), None);
+        // A local read in the message must be declared like any other.
+        let mut b = Body::new();
+        let l = int_local(&mut b);
+        b.stmts = vec![Stmt::Assert {
+            cond: one(),
+            message: Some(read(l)),
+        }];
+        assert!(kind_of(&b, MethodKind::Instance).is_some());
     }
 
     #[test]

@@ -586,6 +586,12 @@ impl Namer<'_> {
             Stmt::Return(Some(e)) | Stmt::Throw(e) | Stmt::Monitor { obj: e, .. } => {
                 self.expr(e);
             }
+            Stmt::Assert { cond, message } => {
+                self.expr(cond);
+                if let Some(m) = message {
+                    self.expr(m);
+                }
+            }
             Stmt::Labeled { stmt, .. } => self.stmt(stmt),
             Stmt::Nested(stmts) => self.block(stmts),
             Stmt::Return(None)

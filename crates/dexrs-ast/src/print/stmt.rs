@@ -258,6 +258,17 @@ impl<'a> Printer<'a> {
                 self.out.w(";");
                 Flow::abrupt()
             }
+            Stmt::Assert { cond, message } => {
+                self.labels_prefix();
+                self.out.w("assert ");
+                self.expr(cond, 0);
+                if let Some(m) = message {
+                    self.out.w(" : ");
+                    self.expr(m, 0);
+                }
+                self.out.w(";");
+                Flow::normal()
+            }
             Stmt::Break(l) => {
                 self.labels_prefix();
                 self.out.w("break");

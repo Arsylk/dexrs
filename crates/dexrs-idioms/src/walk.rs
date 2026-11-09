@@ -53,6 +53,12 @@ pub enum PartMut<'a> {
 pub fn stmt_parts<'a>(s: &'a Stmt, f: &mut impl FnMut(Part<'a>)) {
     match s {
         Stmt::Expr(e) | Stmt::Throw(e) | Stmt::Monitor { obj: e, .. } => f(Part::Expr(e)),
+        Stmt::Assert { cond, message } => {
+            f(Part::Expr(cond));
+            if let Some(m) = message {
+                f(Part::Expr(m));
+            }
+        }
         Stmt::Declare { init, .. } | Stmt::Return(init) => {
             if let Some(e) = init {
                 f(Part::Expr(e));
@@ -138,6 +144,12 @@ pub fn stmt_parts<'a>(s: &'a Stmt, f: &mut impl FnMut(Part<'a>)) {
 pub fn stmt_parts_mut(s: &mut Stmt, f: &mut impl FnMut(PartMut<'_>)) {
     match s {
         Stmt::Expr(e) | Stmt::Throw(e) | Stmt::Monitor { obj: e, .. } => f(PartMut::Expr(e)),
+        Stmt::Assert { cond, message } => {
+            f(PartMut::Expr(cond));
+            if let Some(m) = message {
+                f(PartMut::Expr(m));
+            }
+        }
         Stmt::Declare { init, .. } | Stmt::Return(init) => {
             if let Some(e) = init {
                 f(PartMut::Expr(e));

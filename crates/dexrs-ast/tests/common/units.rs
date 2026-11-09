@@ -606,6 +606,14 @@ fn instance(w: &mut World, cls: &str) -> MemberAst {
     );
     let total = mb.var(w, i.clone(), Some("total"));
     mb.push(decl(total, Some(call)));
+    // `assert c : m;` (JLS §14.10).
+    mb.push(Stmt::Assert {
+        cond: bin(JBinOp::Ge, local(count, &i), int(0), JType::BOOLEAN),
+        message: Some(lit(
+            Literal::Str(dexrs_ast::JString::from("negative")),
+            string_ty(w),
+        )),
+    });
     mb.push(ret(local(count, &i)));
     mb.done()
 }

@@ -163,6 +163,7 @@ public class Basics {
         total++;
         this.count = count + LIMIT;
         int total2 = instance();
+        assert count >= 0 : "negative";
         return count;
     }
 

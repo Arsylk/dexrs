@@ -1055,6 +1055,14 @@ impl Da {
                 }
                 out
             }
+            // JLS §16.2.1: assertions may be disabled, so nothing they assign counts after them.
+            Stmt::Assert { cond, message } => {
+                self.reads(cond, &cur);
+                if let Some(m) = message {
+                    self.reads(m, &cur);
+                }
+                cur
+            }
             Stmt::If { cond, then, else_ } => {
                 self.reads(cond, &cur);
                 let start = self.copy(&cur);
