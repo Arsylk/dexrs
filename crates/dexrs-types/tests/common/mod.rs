@@ -273,3 +273,37 @@ pub fn uses_of(ir: &MethodIr, v: ValueId) -> (Vec<UseSite>, bool) {
     }
     (sites, feeds_phi)
 }
+
+/// The array accesses of `ir` (`array-length`, `aget`, `aput`, `fill-array-data`) whose
+/// array operand `table` types as a reference that is not an array, with no repair at the
+/// operand: the printed access would read a non-array (`obj.length`), which javac
+/// rejects. A `null` operand, a hole or `Bottom` is not counted.
+pub fn unrepaired_array_accesses(ir: &MethodIr, table: &dexrs_types::TypeTable) -> Vec<String> {
+    use dexrs_ir::Op;
+    let mut out = Vec::new();
+    for (i, inst) in ir.insts.iter().enumerate() {
+        let (Op::ArrayLength { array, .. }
+        | Op::ArrayGet { array, .. }
+        | Op::ArrayPut { array, .. }
+        | Op::FillArrayData { array, .. }) = inst.op
+        else {
+            continue;
+        };
+        let t = table.value(array);
+        if matches!(
+            t,
+            Type::Array(_) | Type::Null | Type::Hole(_) | Type::Bottom
+        ) || !t.is_reference()
+        {
+            continue;
+        }
+        let site = UseSite {
+            at: UseAt::Inst(dexrs_ir::InstId(i as u32)),
+            slot: 0,
+        };
+        if table.repair_at(site).is_none() {
+            out.push(format!("{} v{} ({})", inst.op.name(), array.0, inst.at.0));
+        }
+    }
+    out
+}

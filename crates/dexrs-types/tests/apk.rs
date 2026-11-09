@@ -52,6 +52,9 @@ struct Totals {
     lift_time: Duration,
     slowest: Vec<(Duration, String)>,
     examples: Vec<String>,
+    /// Array accesses reading a value typed as a non-array reference, unrepaired.
+    unrepaired_arrays: u64,
+    unrepaired_examples: Vec<String>,
 }
 
 impl Totals {
@@ -78,6 +81,10 @@ impl Totals {
         self.examples.extend(o.examples);
         self.examples.sort();
         self.examples.truncate(40);
+        self.unrepaired_arrays += o.unrepaired_arrays;
+        self.unrepaired_examples.extend(o.unrepaired_examples);
+        self.unrepaired_examples.sort();
+        self.unrepaired_examples.truncate(10);
         self.slowest.extend(o.slowest);
         self.slowest.sort_by_key(|s| std::cmp::Reverse(s.0));
         self.slowest.truncate(10);
@@ -148,6 +155,14 @@ fn infer_class(program: &Program<'_>, class: &ClassDef, out: &mut Totals) {
                         v.hint
                     ));
                 }
+            }
+        }
+        let unrepaired = common::unrepaired_array_accesses(ir, &table);
+        out.unrepaired_arrays += unrepaired.len() as u64;
+        for u in unrepaired {
+            if out.unrepaired_examples.len() < 10 {
+                out.unrepaired_examples
+                    .push(format!("{} {u}", common::method_name(program, ir)));
             }
         }
         out.budget += u64::from(table.budget_exhausted());
@@ -224,6 +239,13 @@ fn apk_infer_every_method() {
             total.budget
         );
         println!(
+            "  array accesses on a value typed as a non-array reference, unrepaired: {}",
+            total.unrepaired_arrays
+        );
+        for e in &total.unrepaired_examples {
+            println!("    {e}");
+        }
+        println!(
             "  ignored signatures: {} {:?}",
             total.ignored_signatures, total.ignored_by_reason
         );
@@ -250,5 +272,66 @@ fn apk_infer_every_method() {
         for (d, name) in &total.slowest {
             println!("    {d:.2?} {name}");
         }
+    }
+}
+
+/// The three hink methods whose check-casts R8 wrote into a parameter's register, which
+/// the parameter's `Object` range binds: `Lr3/l1;->e` and `Lv3/z2;->b` read `(byte[]) o`,
+/// `Lg1/c$a;->evaluate` two `c0.d$a[]` casts. Each cast keeps its array type and every
+/// array access reads an array (`docs/TYPES.md` §3, §4 repair 2), with the bindings given.
+#[test]
+#[ignore = "needs DEXRS_APKS naming the hink application; run by scripts/check.sh --apk"]
+fn apk_hink_casts_into_parameter_registers_stay_arrays() {
+    let Some(path) = dexrs_testkit::real_apks()
+        .into_iter()
+        .find(|p| p.to_string_lossy().contains("hink"))
+    else {
+        println!("skipped: DEXRS_APKS names no hink application");
+        return;
+    };
+    let artifact = common::open(&path);
+    let entries = common::entries(&artifact);
+    let program = common::program(&entries, common::android_set());
+    let s = program.symbols();
+    let wanted = [
+        ("Lr3/l1;", "Lr3/l1;->e(Ljava/lang/Object;)I", 1),
+        ("Lv3/z2;", "Lv3/z2;->b(Ljava/lang/Object;)I", 1),
+        (
+            "Lg1/c$a;",
+            "Lg1/c$a;->evaluate(FLjava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+            2,
+        ),
+    ];
+    for (class_desc, method, casts) in wanted {
+        let class = program
+            .classes()
+            .find(|c| s.type_desc(c.ty) == class_desc)
+            .unwrap_or_else(|| panic!("no class {class_desc}"));
+        let mut failed = 0;
+        let irs = common::lift_class(&program, class, &mut failed);
+        let sigs = UnitSignatures::of_irs(&program, irs.iter());
+        let ir = irs
+            .iter()
+            .find(|ir| common::method_name(&program, ir) == method)
+            .unwrap_or_else(|| panic!("no method {method}"));
+        let decl = DeclaredTypes::of_method(ir, &program, &sigs);
+        let table = infer(ir, &program, &decl, &sigs, &mut Fuel::new(FUEL));
+        let bound: Vec<String> = ir
+            .local_bindings
+            .iter()
+            .filter_map(|b| {
+                let i = ir.value(b.value)?.def.inst()?;
+                matches!(ir.inst(i)?.op, dexrs_ir::Op::CheckCast { .. })
+                    .then(|| table.value(b.value).java(s))
+            })
+            .collect();
+        assert_eq!(bound.len(), casts, "{method}: bound casts {bound:?}");
+        assert!(
+            bound.iter().all(|t| t.ends_with("[]")),
+            "{method}: {bound:?}"
+        );
+        let unrepaired = common::unrepaired_array_accesses(ir, &table);
+        assert!(unrepaired.is_empty(), "{method}: {unrepaired:?}");
+        println!("{method}: bound casts {bound:?}");
     }
 }

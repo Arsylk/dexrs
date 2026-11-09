@@ -1,4 +1,7 @@
-//! Type names: classes through the alias table, nesting, imports.
+//! Type names: classes through the alias table, nesting, imports, and the obscured root
+//! packages of `docs/DECOMPILE.md` §7 (JLS §6.4.2): a qualified name is printed only where
+//! its first segment names no type or variable in scope, and a type that cannot be named
+//! so is imported.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -28,10 +31,25 @@ const MAX_NESTING: usize = 32;
 impl Printer<'_> {
     /// Decides which referenced top-level types print by simple name and which need an
     /// import.
-    pub(super) fn decide_imports(&mut self, referenced: &BTreeSet<(String, String)>) {
-        if self.qualify_all {
-            return;
-        }
+    ///
+    /// First by name alone: per simple name at most one type, the unit's own top-level
+    /// class, else a type of the unit's package, else (unless the package has a type of
+    /// that name) `java.lang`'s, else the first imported; none when a type declared in the
+    /// unit, a member type or a type parameter has the name. Then the obscured packages of
+    /// `docs/DECOMPILE.md` §7 (JLS §6.4.2): a type whose package's first segment is the
+    /// simple name of a type in the unit's scope (anywhere in the unit), or of a field
+    /// where `field_obscured` says an expression names it, cannot print qualified, so it
+    /// takes its simple name when it is free, or when the type holding it prints qualified
+    /// through a free first segment instead; the names it brings into scope may obscure
+    /// further packages, so this repeats until nothing changes. What cannot be helped
+    /// prints as before and is listed in [`crate::JavaOutput::obscured`]. A unit printed
+    /// with every type qualified (`qualify_all`) takes only this second step: a qualified
+    /// name that cannot mean its type is not printed there either.
+    pub(super) fn decide_imports(
+        &mut self,
+        referenced: &BTreeSet<(String, String)>,
+        field_obscured: &BTreeSet<(String, String)>,
+    ) {
         let top = self.classes.get(&self.unit.top).map(|c| {
             self.aliases
                 .class_name(self.symbols, c.ty)
@@ -42,22 +60,31 @@ impl Printer<'_> {
         for (pkg, simple) in referenced {
             by_simple.entry(simple).or_default().push(pkg);
         }
-        for (simple, pkgs) in by_simple {
+        // The package each simple name prints for, and the names no other type may take.
+        let mut chosen: BTreeMap<String, String> = BTreeMap::new();
+        let mut locked: BTreeSet<String> = BTreeSet::new();
+        for (simple, pkgs) in &by_simple {
+            let simple = *simple;
             let shadowed = self.member_types.contains(simple) || self.type_params.contains(simple);
             let own = top.as_deref() == Some(simple);
             if own {
                 // The unit's own top-level class keeps its name unless something inside it
-                // hides it; every other type of that name prints qualified.
-                if !shadowed && pkgs.contains(&self.pkg.as_str()) {
-                    self.simple_types
-                        .insert((self.pkg.clone(), simple.to_owned()));
+                // hides it; every other type of that name prints qualified (JLS §7.5.1
+                // forbids importing it).
+                if !shadowed && pkgs.contains(&self.pkg.as_str()) && !self.qualify_all {
+                    chosen.insert(simple.to_owned(), self.pkg.clone());
                 }
+                locked.insert(simple.to_owned());
                 continue;
             }
             if shadowed || self.unit_names.contains(simple) {
+                locked.insert(simple.to_owned());
                 continue;
             }
-            let chosen = if pkgs.contains(&self.pkg.as_str()) {
+            if self.qualify_all {
+                continue;
+            }
+            let pick = if pkgs.contains(&self.pkg.as_str()) {
                 Some(self.pkg.as_str())
             } else if self.env.package_has(&self.pkg, simple) {
                 None
@@ -66,15 +93,97 @@ impl Printer<'_> {
             } else {
                 pkgs.first().copied()
             };
-            if let Some(pkg) = chosen {
-                if pkg != self.pkg && pkg != "java.lang" && !pkg.is_empty() {
-                    self.imports.push(format!("{pkg}.{simple}"));
-                }
-                self.simple_types
-                    .insert((pkg.to_owned(), simple.to_owned()));
+            if let Some(pkg) = pick {
+                chosen.insert(simple.to_owned(), pkg.to_owned());
+            }
+        }
+        self.obscured_imports(referenced, field_obscured, chosen, &locked);
+        for (pkg, simple) in &self.simple_types {
+            // `java.lang` is imported on demand, unless a type of the unit's package has the
+            // name, which only a single-type import shadows (JLS §6.4.1).
+            let implicit = pkg == &self.pkg
+                || pkg.is_empty()
+                || (pkg == "java.lang" && !self.env.package_has(&self.pkg, simple));
+            if !implicit {
+                self.imports.push(format!("{pkg}.{simple}"));
             }
         }
         self.imports.sort();
+    }
+
+    /// The obscured-package step of [`Printer::decide_imports`] over the decisions by name
+    /// (`chosen`, simple name to package; `locked`, names no other type may take); fills
+    /// `simple_types` and `simple_names`.
+    fn obscured_imports(
+        &mut self,
+        referenced: &BTreeSet<(String, String)>,
+        field_obscured: &BTreeSet<(String, String)>,
+        mut chosen: BTreeMap<String, String>,
+        locked: &BTreeSet<String>,
+    ) {
+        self.simple_names = chosen.keys().map(|s| s.as_str().into()).collect();
+        let must = |p: &Self, ty: &(String, String)| {
+            root_of(&ty.0).is_some_and(|r| p.type_named(r)) || field_obscured.contains(ty)
+        };
+        // Each round either gives a free name to a type that needs it or moves a name from a
+        // type that does not need it to one that does, which never moves back: the rounds
+        // are bounded by twice the number of names.
+        let rounds = referenced.len().saturating_mul(2).saturating_add(1);
+        for _ in 0..rounds {
+            let mut changed = false;
+            for ty in referenced {
+                let (pkg, simple) = ty;
+                if pkg.is_empty()
+                    || chosen.get(simple) == Some(pkg)
+                    || locked.contains(simple)
+                    || !must(self, ty)
+                {
+                    continue;
+                }
+                let take = match chosen.get(simple) {
+                    // A type of the unit's package or of `java.lang` with this name that the
+                    // unit does not name is shadowed by the import (JLS §6.4.1), harmlessly.
+                    None => true,
+                    // The type holding the name prints qualified instead, when its own first
+                    // segment is free and it does not need the name itself.
+                    Some(other) => {
+                        root_of(other).is_some_and(|r| !self.type_named(r))
+                            && !must(self, &(other.clone(), simple.clone()))
+                    }
+                };
+                if take {
+                    chosen.insert(simple.clone(), pkg.clone());
+                    self.simple_names.insert(simple.as_str().into());
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        self.simple_types = chosen.into_iter().map(|(s, p)| (p, s)).collect();
+    }
+
+    /// Whether a type named `name` is in scope somewhere in the unit, so that a qualified
+    /// name starting with `name` means that type, not a package (JLS §6.4.2, §6.5.4.1): a
+    /// class declared in the unit, a member type of one of its classes or their supertypes,
+    /// a type parameter, a type of the unit's package or of `java.lang`, or a type the unit
+    /// prints by its simple name. Over the whole unit, which at worst imports a type that
+    /// did not need it.
+    fn type_named(&self, name: &str) -> bool {
+        self.unit_names.contains(name)
+            || self.member_types.contains(name)
+            || self.type_params.contains(name)
+            || self.simple_names.contains(name)
+            || self.env.package_has(&self.pkg, name)
+            || self.env.package_has("java.lang", name)
+    }
+
+    /// Whether the qualified name of a type of `pkg` would not mean that type where it
+    /// prints now: its first segment names a type in the unit's scope or, where an
+    /// expression name may stand (`expr_ctx`), a field in scope.
+    fn root_obscured(&mut self, pkg: &str, expr_ctx: bool) -> bool {
+        root_of(pkg).is_some_and(|r| self.type_named(r) || (expr_ctx && self.obscured(r)))
     }
 
     /// Writes the package and import declarations.
@@ -222,8 +331,11 @@ impl Printer<'_> {
 
     /// Whether the name [`Printer::class_ref`] writes for `ty` in an expression context
     /// resolves to the class: no variable in scope has its simple name (when it prints
-    /// simple), and no step `Outer.Inner` of its qualified name names a field of `Outer`,
-    /// which javac would take instead of the member type (JLS §6.5.2).
+    /// simple), no step `Outer.Inner` of its qualified name names a field of `Outer`, which
+    /// javac would take instead of the member type (JLS §6.5.2), and the first segment of a
+    /// qualified top-level name names no type or variable in scope (JLS §6.4.2). Also true
+    /// where no form reaches the class, a cast included (a type obscures its qualified name
+    /// and it cannot print simply), so that the name prints as before and is listed.
     fn expr_name_resolves(&mut self, ty: TypeId, level: usize) -> bool {
         let name = self.aliases.class_name(self.symbols, ty);
         let simple = name.simple.into_owned();
@@ -234,8 +346,42 @@ impl Printer<'_> {
                     || (!self.is_field_of(outer, &simple)
                         && self.expr_name_resolves(outer, level + 1))
             }
-            // A top-level name a variable would obscure prints fully qualified.
-            _ => true,
+            _ => {
+                let pkg = name.package.into_owned();
+                self.note_expr_ref(&pkg, &simple);
+                if pkg.is_empty() {
+                    return !self.obscured(&simple);
+                }
+                // A top-level name a variable would obscure prints fully qualified.
+                let simple_ok = self.prints_simple(&pkg, &simple);
+                let resolves =
+                    (simple_ok && !self.obscured(&simple)) || !self.root_obscured(&pkg, true);
+                // A cast reaches the type where a variable is all that obscures it; where a
+                // type obscures its qualified name too, nothing does, and the name prints
+                // as before (listed by `top_level`).
+                let cast_reaches = simple_ok || root_of(&pkg).is_none_or(|r| !self.type_named(r));
+                resolves || !cast_reaches
+            }
+        }
+    }
+
+    /// Whether the top-level type `pkg.simple` prints by its simple name where no variable
+    /// obscures it.
+    fn prints_simple(&self, pkg: &str, simple: &str) -> bool {
+        self.simple_types
+            .contains(&(pkg.to_owned(), simple.to_owned()))
+    }
+
+    /// Dry run: records that `pkg.simple` is named where an expression name may stand while
+    /// a field in scope has the name of its package's first segment, so that the import
+    /// decision gives it its simple name if it can.
+    fn note_expr_ref(&mut self, pkg: &str, simple: &str) {
+        if self.emit() {
+            return;
+        }
+        if root_of(pkg).is_some_and(|r| self.obscured(r)) {
+            self.field_obscured
+                .insert((pkg.to_owned(), simple.to_owned()));
         }
     }
 
@@ -298,26 +444,29 @@ impl Printer<'_> {
         false
     }
 
-    /// Writes a top-level type by its simple name or fully qualified.
+    /// Writes a top-level type by its simple name or fully qualified. A qualified name whose
+    /// first segment is obscured where it prints (JLS §6.4.2) is what the import decision
+    /// could not avoid: it prints as before and is listed in [`crate::JavaOutput::obscured`].
     pub(super) fn top_level(&mut self, pkg: &str, simple: &str, expr_ctx: bool) {
         if !self.emit() {
             self.referenced.insert((pkg.to_owned(), simple.to_owned()));
             self.heads.insert(simple.into());
-            if let Some(root) = pkg.split('.').next() {
-                if !root.is_empty() {
-                    self.heads.insert(root.into());
-                }
+            if let Some(root) = root_of(pkg) {
+                self.heads.insert(root.into());
+            }
+            if expr_ctx {
+                self.note_expr_ref(pkg, simple);
             }
             return;
         }
-        let mut qualified = self.qualify_all
-            || !self
-                .simple_types
-                .contains(&(pkg.to_owned(), simple.to_owned()));
+        let mut qualified = !self.prints_simple(pkg, simple);
         if !qualified && expr_ctx && self.obscured(simple) {
             qualified = true;
         }
         if qualified && !pkg.is_empty() {
+            if self.root_obscured(pkg, expr_ctx) {
+                self.obscured_names.insert(format!("{pkg}.{simple}"));
+            }
             self.ident_path(pkg);
             self.out.w(".");
         }
@@ -384,6 +533,11 @@ impl Printer<'_> {
                 .is_some_and(|d| d == format!("Ljava/lang/{simple};"))
         })
     }
+}
+
+/// The first segment of a dotted package name, `None` for the unnamed package.
+fn root_of(pkg: &str) -> Option<&str> {
+    pkg.split('.').next().filter(|r| !r.is_empty())
 }
 
 /// The keyword of a primitive type.

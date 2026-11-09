@@ -292,6 +292,10 @@ fn const_uses(
             let Some(inst) = ir.inst(i) else { continue };
             let removed = l.removed.get(i.index()).copied().flatten();
             if let Op::Phi { args, dst } = inst.op {
+                // A phi of an absorbed handler block has no copies: it went with its handler.
+                if flags.handler_block(b) {
+                    continue;
+                }
                 for (k, &a) in ir.operands_of(args).iter().enumerate() {
                     if a == dst || !is_const(a) {
                         continue;

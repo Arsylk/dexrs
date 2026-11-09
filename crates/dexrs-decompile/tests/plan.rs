@@ -1,6 +1,6 @@
 //! The plan of `docs/DECOMPILE.md` §2: units (rules 1 to 3, rule 2 to a fixpoint), aliases
-//! by declaration and override group, the name environment, and the throws summaries with
-//! their call-graph fixpoint and precise rethrow.
+//! by declaration and override group, the name environment, the throws summaries with
+//! their call-graph fixpoint and precise rethrow, and the inner-class decisions (§8).
 //!
 //! `tests/data/plan.dex` is assembled from `tests/data/plan/*.smali` (the command is in
 //! `A.smali`).
@@ -111,6 +111,8 @@ mod tests {
                 common::class_named(program, "t/Eh$Ev"),
                 common::class_named(program, "t/Ev1"),
                 common::class_named(program, "t/Ev2"),
+                common::class_named(program, "t/Io$In"),
+                common::class_named(program, "t/Io$Leak"),
                 cy1.max(cy2),
             ];
             assert_eq!(plan.units().len(), program.class_count() - nested.len());
@@ -461,6 +463,123 @@ mod tests {
                 .class_name(s, s.lookup_type("Lt/Ev1;").unwrap());
             assert_eq!(alias.outer, s.lookup_type("Lt/Eh$Ev;"));
         });
+    }
+
+    /// The plan holds the program's inner-class decisions (`docs/DECOMPILE.md` §8): `t/Io$In`
+    /// (R8-renamed outer field `b`, stored from the parameter before `super()`, read through
+    /// `this` only) is inner with that field and parameter dropping; `t/Io$Leak`, whose outer
+    /// field `t/IoR` reads in another unit, is not, whatever its unit would decide. javac's
+    /// `Inner$In` is inner in all three builds of the inner fixture and the static
+    /// `Inner$Nested` is not.
+    #[test]
+    fn the_plan_decides_once_which_member_classes_are_inner() {
+        with_plan_dex(|program, plan| {
+            let s = program.symbols();
+            let table = plan.inner_table().unwrap();
+            let in_ = common::class_named(program, "t/Io$In");
+            let d = plan.inner(in_).unwrap();
+            let b = s.lookup_field_desc("Lt/Io$In;->b:Lt/Io;").unwrap();
+            assert_eq!(d.outer_field, Some(b));
+            let ctor = method(program, "Lt/Io$In;-><init>(Lt/Io;)V");
+            assert_eq!(d.dropped.get(&ctor), Some(&vec![(0, b)]));
+            assert!(
+                plan.inner(common::class_named(program, "t/Io$Leak"))
+                    .is_none()
+            );
+            assert!(
+                table
+                    .iter()
+                    .all(|(c, _)| c != common::class_named(program, "t/IoR"))
+            );
+            // In ClassId order, and the same whatever the thread count.
+            let one = rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .build()
+                .unwrap()
+                .install(|| dexrs_decompile::plan(program, &DecompileOptions::default()));
+            assert_eq!(one.inner_table(), Some(table));
+        });
+        for v in ["", ".release", ".r8"] {
+            common::with_fixture(
+                &format!("java-inner{v}.dex"),
+                Some(common::embedded()),
+                &DecompileOptions::default(),
+                |program, plan| {
+                    let inner = common::class_named(program, "fx/java/inner/Inner$In");
+                    let nested = common::class_named(program, "fx/java/inner/Inner$Nested");
+                    assert!(plan.inner(inner).is_some(), "Inner$In in java-inner{v}");
+                    assert!(
+                        plan.inner(nested).is_none(),
+                        "Inner$Nested in java-inner{v}"
+                    );
+                },
+            );
+        }
+    }
+
+    /// A static class `<name>` with one static method `m()V` that calls `calls`.
+    fn smali_class(name: &str, calls: &[&str]) -> (String, String) {
+        let body: String = calls
+            .iter()
+            .map(|c| ["    invoke-static {}, L", c, ";->m()V\n"].concat())
+            .collect::<Vec<_>>()
+            .concat();
+        (
+            format!("{}.smali", name.replace('/', "_")),
+            format!(
+                ".class public L{name};\n.super Ljava/lang/Object;\n\n\
+                 .method public static m()V\n    .registers 1\n{body}    return-void\n\
+                 .end method\n"
+            ),
+        )
+    }
+
+    /// The plan guarantees that a type whose root package is obscured can be imported
+    /// (`docs/DECOMPILE.md` §7, obscured packages): in `p.k`, whose own name obscures the
+    /// root package `k`, the referenced `k.d` must print by its simple name, which `q.d`
+    /// (also referenced) takes too, so `k.d` gets a class alias; `k.f` collides with `p.f`
+    /// of the unit's package and is renamed as well. `q.d` (its root `q` is free) and `k.e`
+    /// (no collision) keep their names, and so do the classes of `p`.
+    #[test]
+    fn a_type_under_an_obscured_root_package_whose_name_is_taken_gets_an_alias() {
+        let classes = [
+            smali_class("p/k", &["k/d", "q/d", "k/e", "k/f"]),
+            smali_class("p/f", &[]),
+            smali_class("k/d", &[]),
+            smali_class("k/e", &[]),
+            smali_class("k/f", &[]),
+            smali_class("q/d", &[]),
+        ];
+        let Some((_scratch, dex)) = common::smali::assemble("obscured", &classes) else {
+            return;
+        };
+        let artifact = common::open(&dex);
+        let entries = common::entries(&artifact);
+        let program = common::program(&entries, Some(common::embedded()));
+        let plan = dexrs_decompile::plan(&program, &DecompileOptions::default());
+        let s = program.symbols();
+        let name = |d: &str| {
+            let ty = s.lookup_type(d).unwrap();
+            let a = plan.aliases().class_name(s, ty);
+            format!("{}.{}", a.package, a.simple)
+        };
+        let kd = common::class_named(&program, "k/d");
+        let kf = common::class_named(&program, "k/f");
+        assert_eq!(name("Lk/d;"), format!("k.C{}", kd.0));
+        assert_eq!(name("Lk/f;"), format!("k.C{}", kf.0));
+        let alias = plan
+            .aliases()
+            .class(s.lookup_type("Lk/d;").unwrap())
+            .unwrap();
+        assert_eq!(alias.renamed_from.as_deref(), Some("k.d"));
+        for (d, kept) in [
+            ("Lq/d;", "q.d"),
+            ("Lk/e;", "k.e"),
+            ("Lp/k;", "p.k"),
+            ("Lp/f;", "p.f"),
+        ] {
+            assert_eq!(name(d), kept);
+        }
     }
 
     #[test]

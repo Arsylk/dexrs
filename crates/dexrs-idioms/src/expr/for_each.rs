@@ -12,7 +12,12 @@
 //! element is to `T` itself (the only conversion the enhanced for regenerates; a narrowing
 //! cast to another type, `Object o = (String) a[i];`, may throw and stays), otherwise a
 //! fresh variable of the element type replacing the one element read, which must then be
-//! evaluated first in the body's first statement (as the loop evaluates it first).
+//! evaluated first in the body's first statement (as the loop evaluates it first). When
+//! that read is a leading declaration's whole initialiser whose type the element type does
+//! not convert to (`Map.Entry e = it.next();` typed through the iterator's argument while
+//! the iterable is raw), the fresh variable is cast to the declaration's erasure, `for
+//! (Object o : c) { Map.Entry e = (Map.Entry) o; .. }` (a downcast, which the bytecode's
+//! `check-cast` performed); a cast that is no downcast leaves the loop alone.
 
 use dexrs_ast::{Body, Expr, ExprKind, JType, LocalDecl, LocalId, Stmt, UnitAst};
 use dexrs_ir::Fuel;
@@ -230,13 +235,68 @@ fn finish_loop(
             body.remove(0);
             Some((x, body))
         }
-        Element::Fresh | Element::FreshInDeclaration => {
+        Element::Fresh => {
             let v = cx.add_local(LocalDecl::var(elem_ty.clone()))?;
             let read = Expr::local(v, elem_ty.clone());
             replace_element(&mut body, is_elem, &read);
             Some((v, body))
         }
+        Element::FreshInDeclaration => {
+            // The declaration's own conversion: kept as a cast when the element type does
+            // not convert to the declared type (`T x = it.next();` typed through the
+            // iterator's argument, which the loop's element type may not carry).
+            let narrow = declaration_cast(cx, &body, is_elem, elem_ty)?;
+            let v = cx.add_local(LocalDecl::var(elem_ty.clone()))?;
+            let read = Expr::local(v, elem_ty.clone());
+            let read = match narrow {
+                Conversion::Cast(t) => crate::expr::util::cast(t, read),
+                Conversion::Fits => read,
+            };
+            replace_element(&mut body, is_elem, &read);
+            Some((v, body))
+        }
     }
+}
+
+/// How a variable of the loop's element type reads where the element was.
+enum Conversion {
+    /// As it is.
+    Fits,
+    /// Cast to this type.
+    Cast(JType),
+}
+
+/// The conversion the leading declaration `T x = <element>;` of `body` needs once a
+/// variable of the element type `elem_ty` replaces the element: none when the element is
+/// cast already or `elem_ty` converts to `T`, a cast to `T`'s erasure when that is a
+/// subtype of `elem_ty`'s (a downcast, which javac accepts and which the bytecode's
+/// `check-cast` performed), and no answer (the loop stays) otherwise.
+fn declaration_cast(
+    cx: &Cx<'_>,
+    body: &[Stmt],
+    is_elem: &dyn Fn(&Expr) -> bool,
+    elem_ty: &JType,
+) -> Option<Conversion> {
+    let Some(Stmt::Declare {
+        local,
+        init: Some(init),
+    }) = body.first()
+    else {
+        return Some(Conversion::Fits);
+    };
+    if !is_elem(init) {
+        return Some(Conversion::Fits);
+    }
+    let declared = cx.local_type(*local)?.clone();
+    let fits = cx.with_typer(|t| t.type_compatible(elem_ty, &declared, None, Ctx::Assign));
+    if fits == Subtype::Yes {
+        return Some(Conversion::Fits);
+    }
+    let erased = cx.erasure(&declared);
+    if !erased.is_reference() || cx.subtype(&erased, &cx.erasure(elem_ty)) != Subtype::Yes {
+        return None;
+    }
+    Some(Conversion::Cast(erased))
 }
 
 /// The array form at `stmts[k]` (a `for` loop); returns the index of the new loop.

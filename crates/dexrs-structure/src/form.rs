@@ -83,6 +83,9 @@ pub(crate) struct Former<'c, 'a, 'p> {
     /// The values read through their variables while the arms of an `if` are formed,
     /// innermost `if` last.
     read_log: Vec<Vec<ValueId>>,
+    /// Where each value is used, built when a variable without a debug type is declared
+    /// (`crate::view`).
+    uses: Option<crate::view::UseIndex>,
 }
 
 impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
@@ -100,6 +103,7 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
             group_var: HashMap::new(),
             copy_var: HashMap::new(),
             read_log: Vec::new(),
+            uses: None,
         };
         let params = f.cx.ir.params.clone();
         for v in params {
@@ -153,12 +157,38 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
             self.var_of.insert(v, l);
             return Ok(l);
         }
-        let mut decl = LocalDecl::var(self.jtype(v));
+        let ty = match self.view(&[v])? {
+            Some(t) => t,
+            None => self.jtype(v),
+        };
+        let mut decl = LocalDecl::var(ty);
         decl.values.push(v);
         decl.name_hint = self.name_hint(v);
         let l = self.add_local(decl)?;
         self.var_of.insert(v, l);
         Ok(l)
+    }
+
+    /// The interface a variable of `values` is declared with when its uses all name one
+    /// and nothing gives it a debug type (`crate::view`).
+    fn view(&mut self, values: &[ValueId]) -> Result<Option<JType>> {
+        // Only a variable of class values can take an interface type, and only in a
+        // method that calls an interface method: the index of uses is built for those.
+        if !values
+            .iter()
+            .any(|&v| matches!(self.cx.ty(v), dexrs_types::Type::Class { .. }))
+        {
+            return Ok(None);
+        }
+        if self.uses.is_none() {
+            self.uses = Some(crate::view::UseIndex::new(self.cx)?);
+        }
+        match &self.uses {
+            Some(index) if index.has_interface_calls() => {
+                crate::view::interface_view(self.cx, index, values)
+            }
+            _ => Ok(None),
+        }
     }
 
     /// The variable of group `g`, created on first use.
@@ -170,7 +200,11 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
             what: "a variable group outside the method",
             block: None,
         })?;
-        let mut decl = LocalDecl::var(group.ty);
+        let ty = match self.view(&group.values)? {
+            Some(t) => t,
+            None => group.ty,
+        };
+        let mut decl = LocalDecl::var(ty);
         decl.values = group.values;
         decl.name_hint = group.name;
         let l = self.add_local(decl)?;
@@ -776,8 +810,9 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
                 self.copies(l, &copies)
             }
             Item::Copies(e) => {
-                let copies = self.cx.edge_copies(*e)?;
+                let mut copies = self.cx.edge_copies(*e)?;
                 self.cx.ledger.copy(e.from, e.idx);
+                copies.retain(|c| !self.held_by_local_copy(e.from, c));
                 self.copies(l, &copies)
             }
             Item::If { cond, then, else_ } => self.if_item(l, cond, then, else_),
@@ -909,6 +944,65 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
 
     /// The local copy `k` (`docs/TYPES.md` §3.1a): the local's variable takes the value it
     /// binds, at the point it binds it.
+    /// Whether phi copy `c` on an edge out of block `b` assigns its variable the value a
+    /// local copy of `b` (`docs/TYPES.md` §3.1a) assigned it last, nothing of `b` after
+    /// that copy writing the variable: `int last = start; .. last = start;` before a loop
+    /// whose phi `last` starts from `start`. The copy is left out; it would only repeat
+    /// the assignment (and hide a `for` loop's initialiser from the idioms).
+    fn held_by_local_copy(&self, from: BlockId, pc: &PhiCopy) -> bool {
+        let vars = &self.cx.vars;
+        let Some(group) = vars.of_value(pc.dst) else {
+            return false;
+        };
+        if vars.of_value(pc.src) == Some(group) {
+            return false;
+        }
+        let ir = self.cx.ir;
+        let konst = ir
+            .value(pc.src)
+            .and_then(|v| v.def.inst())
+            .and_then(|i| ir.inst(i))
+            .is_some_and(|i| matches!(i.op, Op::Const { .. }));
+        if konst {
+            return false;
+        }
+        let Some(list) = vars.copy_at.get(&from) else {
+            return false;
+        };
+        let Some(&(at, which)) = list
+            .iter()
+            .rev()
+            .find(|&&(_, which)| vars.of_copy(which) == Some(group))
+        else {
+            return false;
+        };
+        let Some(copy) = self.cx.table.copies().get(which) else {
+            return false;
+        };
+        // The local copy prints (`Self::local_copy`): a name of its own, another variable
+        // than its value's.
+        let name = |l: dexrs_ir::LocalRangeId| match ir.local(l).map(|r| r.name) {
+            Some(dexrs_ir::VarName::Named(id)) => Some(id),
+            _ => None,
+        };
+        let own = name(copy.local);
+        if copy.value != pc.src
+            || own.is_none()
+            || self.cx.table.owner(copy.value).and_then(name) == own
+            || vars.of_value(copy.value) == Some(group)
+        {
+            return false;
+        }
+        // Nothing of the block writes the variable after the local copy.
+        ir.block(from).is_some_and(|blk| {
+            blk.insts.iter().skip(at).all(|&i| {
+                ir.inst(i)
+                    .and_then(|x| x.op.dst())
+                    .is_none_or(|d| vars.of_value(d) != Some(group))
+            })
+        })
+    }
+
     fn local_copy(&mut self, l: &mut List, k: usize) -> Result<()> {
         let Some(c) = self.cx.table.copies().get(k).cloned() else {
             return Ok(());

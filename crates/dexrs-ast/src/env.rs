@@ -4,12 +4,20 @@
 //! name could resolve to instead of the type it means: the top-level types of the class's
 //! package, the member types of the class and of all its supertypes (framework ones
 //! included), and the names of the fields visible in it (a field obscures a type of the
-//! same name where an expression name may stand, JLS §6.4.2). The plan fills it; the
-//! printer only queries the classes of the unit it prints and their packages, so the plan
-//! may fill it program-wide or per unit.
+//! same name where an expression name may stand, JLS §6.4.2). The same names decide
+//! whether a qualified type name can be printed at all: its first segment, the root of its
+//! package, means a type or variable of that name wherever one is in scope (JLS §6.4.2), so
+//! the printer asks [`NameEnv::package_has`] of the unit's package (and of `java.lang`) for
+//! the first segment of the package of every type it names, and [`NameEnv::has_field`] of
+//! the enclosing classes where an expression names one (`docs/DECOMPILE.md` §7, "Obscured
+//! packages"). The plan fills it; the printer only queries the classes of the unit it
+//! prints and their packages, so the plan may fill it program-wide or per unit.
 //!
 //! Fill contract, for the plan: `add_package_type(pkg, simple)` for every top-level class
-//! of every package that a printed unit belongs to (DEX-defined and framework). For the
+//! of every package that a printed unit belongs to (DEX-defined and framework); a plan that
+//! records a package only in part must still record, for each unit's package, its types
+//! named like a type the unit names, like a class of the unit, like a `java.lang` type,
+//! and like the first segment of the package of a type the unit names. For the
 //! classes: either, per type, its own member types (`add_member_type`), the fields it
 //! declares (`add_field_name`) and its direct supertypes (`add_supertypes`), so that the
 //! queries find what a class inherits by walking its supertypes, which lets one

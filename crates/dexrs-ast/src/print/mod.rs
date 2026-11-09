@@ -1,7 +1,8 @@
 //! The Java printer (`docs/DECOMPILE.md` §7).
 //!
 //! Printing runs twice over the unit: a dry run collects every top-level type the text
-//! names, the imports are decided from it, and the real run writes the text and the
+//! names (and those named in an expression where a field has the name of their root
+//! package), the imports are decided from it, and the real run writes the text and the
 //! source map. Both runs take the same paths, so what is collected is what is printed.
 
 mod decl;
@@ -46,7 +47,9 @@ const CLASS_COST: usize = 2;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PrintOptions {
     /// Units, named by their top-level class, whose every type prints fully qualified
-    /// (no imports); the recompilation oracle retries a unit whose imports fail with it.
+    /// (no imports), except a type whose qualified name would not mean it because its first
+    /// segment names a type or variable in scope (JLS §6.4.2), which is still imported; the
+    /// recompilation oracle retries a unit whose imports fail with it.
     pub qualify_all: BTreeSet<ClassId>,
 }
 
@@ -83,6 +86,14 @@ pub struct JavaOutput {
     /// cumulative limits, when local or anonymous classes place it inside deep code; finish
     /// drops such a method a tier and prints the unit again.
     pub too_deep: Vec<MemberKey>,
+    /// The qualified type names (`pkg.Simple`) the text holds although their first segment
+    /// is obscured where they print (JLS §6.4.2): a type of that name is in the unit's scope,
+    /// or, where an expression name stands, a field of that name is. javac reads such a name
+    /// as a member of that type or variable. The printer imports a type whose package is
+    /// obscured when its simple name is free or can be freed (`docs/DECOMPILE.md` §7); these
+    /// are the ones it could not, because another type the unit needs by its simple name has
+    /// the same simple name, which the plan's aliases are to prevent. Sorted, each once.
+    pub obscured: Vec<String>,
 }
 
 /// Prints `unit` as one Java compilation unit with its source map.
@@ -91,11 +102,12 @@ pub fn print_java(unit: &UnitAst, ctx: &PrintContext<'_>) -> JavaOutput {
     let mut dry = Printer::new(unit, ctx, false);
     dry.unit();
     let referenced = std::mem::take(&mut dry.referenced);
+    let field_obscured = std::mem::take(&mut dry.field_obscured);
     let mut heads = std::mem::take(&mut dry.heads);
     drop(dry);
 
     let mut p = Printer::new(unit, ctx, true);
-    p.decide_imports(&referenced);
+    p.decide_imports(&referenced, &field_obscured);
     heads.extend(p.unit_names.iter().cloned());
     heads.extend(p.type_params.iter().cloned());
     p.avoid = heads;
@@ -111,6 +123,7 @@ pub fn print_java(unit: &UnitAst, ctx: &PrintContext<'_>) -> JavaOutput {
         source_map,
         path,
         too_deep: std::mem::take(&mut p.too_deep).into_iter().collect(),
+        obscured: std::mem::take(&mut p.obscured_names).into_iter().collect(),
     }
 }
 
@@ -154,12 +167,19 @@ struct Printer<'a> {
     qualify_all: bool,
     /// Import decisions: the top-level types that print by simple name.
     simple_types: HashSet<(String, String)>,
+    /// The simple names of `simple_types`.
+    simple_names: HashSet<Box<str>>,
     /// The imports to write.
     imports: Vec<String>,
     /// Dry run: the top-level types named, as (package, simple name).
     referenced: BTreeSet<(String, String)>,
     /// Dry run: the first identifiers of every printed type name.
     heads: HashSet<Box<str>>,
+    /// Dry run: the top-level types named where an expression name may stand while a field
+    /// in scope has the name of their package's first segment.
+    field_obscured: BTreeSet<(String, String)>,
+    /// The qualified names printed although their first segment is obscured there.
+    obscured_names: BTreeSet<String>,
     /// The names locals avoid.
     avoid: HashSet<Box<str>>,
     /// The simple names of the unit's classes.
@@ -239,9 +259,12 @@ impl<'a> Printer<'a> {
             pkg,
             qualify_all: ctx.options.qualify_all.contains(&unit.top),
             simple_types: HashSet::new(),
+            simple_names: HashSet::new(),
             imports: Vec::new(),
             referenced: BTreeSet::new(),
             heads: HashSet::new(),
+            field_obscured: BTreeSet::new(),
+            obscured_names: BTreeSet::new(),
             avoid: HashSet::new(),
             unit_names,
             type_params,

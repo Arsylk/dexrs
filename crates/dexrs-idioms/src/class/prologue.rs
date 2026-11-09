@@ -79,8 +79,23 @@
 //! cannot), its result the argument's type (else the called constructor's parameter type,
 //! else its descriptor's), and it declares the `throws` the plan prints for the
 //! constructor; a constructor raising an exception it may not declare, or whose statements
-//! name a type variable, is left alone. A constructor is rewritten only when its whole
+//! name a type variable, is left alone. A prologue whose statements compute several
+//! arguments splits into consecutive groups, one per argument, in argument order
+//! (statements join a group when one reads what another writes; statements no argument
+//! reads join the group before them), when every argument without a group and the argument
+//! of every group but the last are free of effects: each group gets its own helper, called
+//! in its argument's place, so the groups still run in their order (Kotlin's `$default`
+//! constructors, which default one parameter after another). A constructor is rewritten only when its whole
 //! prologue goes; otherwise it is left alone and keeps its tier drop.
+//!
+//! A constructor with no constructor call on any path (it holds none and no `return`, and
+//! cannot complete normally: R8's `throw null` body of a constructor it proved is never
+//! called) gets an implicit `super()` first when its body does not use `this`, the
+//! superclass has an accessible constructor without parameters, the chain that constructor
+//! runs satisfies (i) (or is `java.lang.Object`'s own), and no class the object can have
+//! declares `finalize()`: running that chain first is unobservable, the object staying
+//! unreachable, so `private l() { throw null; }` behaves as the original. Otherwise the
+//! constructor keeps its tier drop.
 //!
 //! **Rewrite.** The moved statements follow the call in their order. A wrapped check
 //! leaves the body; its class gains the helper once per distinct check (named `dexrs$pre`,
@@ -153,8 +168,9 @@ struct Plan {
     moved: BTreeSet<usize>,
     /// A check that wraps an argument instead.
     pre: Option<Pre>,
-    /// A helper that computes an argument from the whole prologue instead.
-    arg: Option<ArgHelper>,
+    /// Helpers that compute arguments from the prologue instead, one per group of its
+    /// statements, in argument order.
+    args: Vec<ArgHelper>,
     /// What the verdict reports.
     what: &'static str,
 }
@@ -223,11 +239,46 @@ impl ClassPass for Prologue {
                 }
             }
         }
-        if candidates.is_empty() {
+        // Constructors with no constructor call on any path (R8's `throw null` body).
+        let mut bare: Vec<(usize, MethodId)> = Vec::new();
+        for (ci, c) in unit.classes.iter().enumerate() {
+            if c.kind != dexrs_ast::JClassKind::Class || c.hidden.is_some() {
+                continue;
+            }
+            for m in c.methods() {
+                if m.kind == MethodKind::Constructor
+                    && m.hidden.is_none()
+                    && util::has_code(m)
+                    && never_calls(&m.body.stmts)
+                {
+                    bare.push((ci, m.id));
+                }
+            }
+        }
+        if candidates.is_empty() && bare.is_empty() {
             return false;
         }
         let w = Where::new(unit);
         let mut chains = Chains::default();
+        let mut implicit: Vec<(MethodId, Option<MethodId>)> = Vec::new();
+        for (ci, id) in bare {
+            let Some(c) = unit.classes.get(ci) else {
+                continue;
+            };
+            let Some(m) = w.method(id).and_then(|pos| util::method_at(unit, pos)) else {
+                continue;
+            };
+            if fuel
+                .consume(walk::node_count(&m.body.stmts) as u64 + 1)
+                .is_err()
+            {
+                return false;
+            }
+            match implicit_super(facts, c.ty, m, &mut chains, fuel) {
+                Ok(sup) => implicit.push((id, sup)),
+                Err(why) => log.skipped(Self::NAME, MemberKey::Method(id), why),
+            }
+        }
         let mut plans: Vec<Plan> = Vec::new();
         for (ci, id) in candidates {
             let Some(c) = unit.classes.get(ci) else {
@@ -250,12 +301,14 @@ impl ClassPass for Prologue {
                 return false;
             }
         }
-        if plans.is_empty() {
+        if plans.is_empty() && implicit.is_empty() {
             return false;
         }
         let mut done: BTreeSet<usize> = BTreeSet::new();
+        let mut supered: BTreeSet<MethodId> = BTreeSet::new();
         let guard = util::guarded(unit, facts, fuel, |unit, exclude, _| {
             done.clear();
+            supered.clear();
             for (i, p) in plans.iter().enumerate() {
                 if exclude.contains(&MemberKey::Method(p.method)) {
                     continue;
@@ -264,10 +317,48 @@ impl ClassPass for Prologue {
                     done.insert(i);
                 }
             }
-            !done.is_empty()
+            for (id, sup) in &implicit {
+                if exclude.contains(&MemberKey::Method(*id)) {
+                    continue;
+                }
+                let Some(m) = w.method(*id).and_then(|pos| util::method_at_mut(unit, pos)) else {
+                    continue;
+                };
+                if never_calls(&m.body.stmts) {
+                    m.body.stmts.insert(
+                        0,
+                        Stmt::CtorCall {
+                            kind: CtorKind::Super,
+                            outer: None,
+                            ctor: *sup,
+                            args: Vec::new(),
+                            implicit: true,
+                        },
+                    );
+                    supered.insert(*id);
+                }
+            }
+            !done.is_empty() || !supered.is_empty()
         });
         if guard.gave_up {
             done.clear();
+            supered.clear();
+        }
+        for (id, _) in &implicit {
+            let key = MemberKey::Method(*id);
+            if supered.contains(id) {
+                log.fired(
+                    Self::NAME,
+                    key,
+                    "implicit super() before a body that only throws",
+                );
+            } else {
+                log.skipped(
+                    Self::NAME,
+                    key,
+                    "rewritten constructor fails the type check",
+                );
+            }
         }
         for (i, p) in plans.iter().enumerate() {
             let key = MemberKey::Method(p.method);
@@ -285,6 +376,66 @@ impl ClassPass for Prologue {
         }
         guard.changed
     }
+}
+
+/// Whether constructor body `stmts` reaches no constructor call on any path: it holds
+/// none, no `return`, and cannot complete normally (every path ends in a `throw`, as in
+/// R8's `throw null` body of a constructor it proved is never called).
+fn never_calls(stmts: &[Stmt]) -> bool {
+    let found = walk::find_stmts(stmts, |s| {
+        matches!(s, Stmt::CtorCall { .. } | Stmt::Return(_))
+    });
+    found.surely_none() && !dexrs_ast::can_complete_normally(stmts)
+}
+
+/// The superclass constructor an implicit `super()` before constructor `m` of class
+/// `class` (whose body reaches no constructor call) runs, `None` for `java.lang.Object`'s
+/// when the program names none: the body does not use `this`, the superclass has an
+/// accessible constructor without parameters, and the chain it runs satisfies condition
+/// (i) (program code that only stores parameters or constants, up to `java.lang.Object`,
+/// or `java.lang.Object` itself), with no finalizer on any class the object can have.
+/// Running that chain first is then unobservable: the object stays unreachable, and the
+/// body throws as before.
+fn implicit_super(
+    facts: &UnitFacts<'_>,
+    class: TypeId,
+    m: &MethodAst,
+    chains: &mut Chains,
+    fuel: &mut Fuel,
+) -> Result<Option<MethodId>, &'static str> {
+    const NO_CALL: &str = "constructor without a constructor call";
+    if util::stmts_use_this(&m.body.stmts) {
+        return Err("a constructor without a constructor call uses this");
+    }
+    let p = facts.program;
+    let symbols = facts.symbols();
+    let sup = p.class(class).and_then(|d| d.superclass).ok_or(NO_CALL)?;
+    if sup == p.object_type() {
+        no_finalizer(facts, class, chains, fuel)?;
+        return Ok(symbols.lookup_method_desc("Ljava/lang/Object;-><init>()V"));
+    }
+    let def = p
+        .class(sup)
+        .ok_or("a constructor without a constructor call of a framework subclass")?;
+    let proto = symbols.lookup_proto_desc("()V").ok_or(NO_CALL)?;
+    let ctor = symbols
+        .lookup_method(sup, "<init>", proto)
+        .filter(|x| p.method_def(*x).is_some())
+        .ok_or("a constructor without a constructor call, and no superclass constructor without parameters")?;
+    let access = util::method_access(facts, ctor).ok_or(NO_CALL)?;
+    let package = |t: TypeId| util::desc(facts, t).rsplit_once('/').map(|(a, _)| a);
+    let accessible = access.is_public()
+        || access.is_protected()
+        || (access.is_private() && facts.in_unit(def.id) && facts.type_in_unit(class))
+        || (!access.is_private() && package(sup) == package(class));
+    if !accessible {
+        return Err(
+            "a constructor without a constructor call, and no superclass constructor without parameters",
+        );
+    }
+    chain_pure(facts, ctor, true, chains, fuel)?;
+    no_finalizer(facts, class, chains, fuel)?;
+    Ok(Some(ctor))
 }
 
 /// The number of top-level statements before the constructor call of `stmts`, comments
@@ -456,7 +607,7 @@ fn plan(
             class,
             moved: all,
             pre: None,
-            arg: None,
+            args: Vec::new(),
             what: match (kind, pure_ok) {
                 (CtorKind::This, _) => "stores moved after this(..) (pure delegate chain)",
                 (CtorKind::Super, true) => "stores moved after the call (pure superclass chain)",
@@ -490,7 +641,7 @@ fn plan(
             class,
             moved: all,
             pre: None,
-            arg: None,
+            args: Vec::new(),
             what: if *kind == CtorKind::This {
                 "statements moved after this(..) (pure delegate chain)"
             } else {
@@ -549,7 +700,7 @@ fn plan(
                 arg: k,
                 helper,
             }),
-            arg: None,
+            args: Vec::new(),
             what: "parameter check wrapped in the call",
         });
     };
@@ -613,18 +764,22 @@ fn arg_plan(
         .iter()
         .position(|a| !util::is_pure_value(known, a) || reads_any(a, &written))
         .unwrap_or(0);
-    let Some(value) = args.get(k) else {
+    if args.get(k).is_none() {
         return Err(None);
-    };
-    if args
+    }
+    let one = !args
         .iter()
         .enumerate()
-        .any(|(j, a)| j != k && reads_any(a, &written))
-    {
-        return Err(Some(
+        .any(|(j, a)| j != k && reads_any(a, &written));
+    // Otherwise consecutive groups, each computing one argument in argument order (Kotlin's
+    // `$default` constructors default one parameter after another).
+    let groups: Vec<(usize, Vec<usize>)> = if one {
+        vec![(k, free.to_vec())]
+    } else {
+        split_groups(known, args, free, stmts).ok_or(Some(
             "statements before the call compute more than one argument",
-        ));
-    }
+        ))?
+    };
     // What the statements write is gone after the call: the declared variables, and the
     // parameters they assign.
     let after = stmts.get(at.saturating_add(1)..).unwrap_or_default();
@@ -640,6 +795,146 @@ fn arg_plan(
             "the constructor raises an exception it may not declare",
         ));
     }
+    let mut helpers: Vec<ArgHelper> = Vec::with_capacity(groups.len());
+    for (k, idx) in &groups {
+        helpers.push(group_helper(
+            facts, unit, c, m, chains, at, args, *k, idx, fuel,
+        )?);
+    }
+    Ok(Plan {
+        method: m.id,
+        class: c.ty,
+        moved: BTreeSet::new(),
+        pre: None,
+        args: helpers,
+        what: if groups.len() > 1 {
+            "arguments computed in helpers"
+        } else {
+            "argument computed in a helper"
+        },
+    })
+}
+
+/// The prologue statements `free` of a constructor whose call passes `args`, split into
+/// consecutive groups each computing one argument, when they split so. Statements join a
+/// group when one reads what another writes (directly or through others of the group), and
+/// the group computes the argument that reads what its statements write; a group no argument
+/// reads (statements run for their effects alone) joins the group before it, or the first
+/// one. Every group computes one argument, the groups follow each other in argument order,
+/// every argument without a group is free of effects, and so is the argument of every group
+/// but the last (it is evaluated, in its helper, before the later groups run). Then each
+/// group runs, in its helper, at its argument's place in the left-to-right evaluation, in
+/// the order the statements ran. `None` otherwise.
+fn split_groups(
+    known: &crate::plan::KnownTypes,
+    args: &[Expr],
+    free: &[usize],
+    stmts: &[Stmt],
+) -> Option<Vec<(usize, Vec<usize>)>> {
+    let body: Vec<&Stmt> = free.iter().map(|i| stmts.get(*i)).collect::<Option<_>>()?;
+    let writes: Vec<BTreeSet<LocalId>> = body
+        .iter()
+        .map(|s| written_locals(std::slice::from_ref(*s)))
+        .collect::<Option<_>>()?;
+    let n = body.len();
+    // Union-find over the statements: a statement joins the one whose writes it reads.
+    let mut parent: Vec<usize> = (0..n).collect();
+    for i in 0..n {
+        let w = writes.get(i)?;
+        if w.is_empty() {
+            continue;
+        }
+        for j in i + 1..n {
+            if stmts_read_any(std::slice::from_ref(*body.get(j)?), w) {
+                let (a, b) = (root(&parent, i), root(&parent, j));
+                if let Some(x) = parent.get_mut(b) {
+                    *x = a;
+                }
+            }
+        }
+    }
+    // The argument each group computes.
+    let mut computes: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+    for i in 0..n {
+        let w = writes.get(i)?;
+        let r = root(&parent, i);
+        let ks = computes.entry(r).or_default();
+        ks.extend((0..args.len()).filter(|k| args.get(*k).is_some_and(|a| reads_any(a, w))));
+    }
+    let mut owner: Vec<Option<usize>> = Vec::with_capacity(n);
+    for i in 0..n {
+        let r = root(&parent, i);
+        let ks = computes.get(&r)?;
+        if ks.len() > 1 {
+            return None;
+        }
+        owner.push(ks.iter().next().copied());
+    }
+    // Statements of no argument join the group before them (the first group when none is).
+    let first = owner.iter().flatten().next().copied()?;
+    let mut prev = first;
+    for o in &mut owner {
+        match o {
+            Some(k) => prev = *k,
+            None => *o = Some(prev),
+        }
+    }
+    let owner: Vec<usize> = owner.into_iter().collect::<Option<_>>()?;
+    if owner.windows(2).any(|w| matches!(w, [a, b] if a > b)) {
+        return None;
+    }
+    let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
+    for (i, k) in owner.iter().enumerate() {
+        match groups.last_mut() {
+            Some((g, idx)) if g == k => idx.push(*free.get(i)?),
+            _ => groups.push((*k, vec![*free.get(i)?])),
+        }
+    }
+    let last = groups.last().map(|g| g.0)?;
+    let ok = args
+        .iter()
+        .enumerate()
+        .all(|(k, a)| k == last || util::is_pure_value(known, a));
+    (groups.len() > 1 && ok).then_some(groups)
+}
+
+/// The representative of `i`'s set in union-find array `parent` (bounded by its length).
+fn root(parent: &[usize], mut i: usize) -> usize {
+    for _ in 0..parent.len() {
+        let p = parent.get(i).copied().unwrap_or(i);
+        if p == i {
+            break;
+        }
+        i = p;
+    }
+    i
+}
+
+/// The `dexrs$arg` helper of one group: the statements `idx` of constructor `m`, then
+/// `return args[k];`, taking the constructor parameters they use.
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "the form's conditions, in the order the contract states them"
+)]
+fn group_helper(
+    facts: &UnitFacts<'_>,
+    unit: &UnitAst,
+    c: &ClassAst,
+    m: &MethodAst,
+    chains: &mut Chains,
+    at: usize,
+    args: &[Expr],
+    k: usize,
+    idx: &[usize],
+    fuel: &mut Fuel,
+) -> Result<ArgHelper, Option<&'static str>> {
+    let stmts = &m.body.stmts;
+    let prologue: Vec<Stmt> = idx.iter().filter_map(|i| stmts.get(*i)).cloned().collect();
+    let written = written_locals(&prologue).ok_or(Some("code too deep to search"))?;
+    let Some(value) = args.get(k) else {
+        return Err(None);
+    };
     // The helper's code: the statements, then `return value;`.
     let mut code = prologue;
     code.push(Stmt::Return(Some(value.clone())));
@@ -835,18 +1130,11 @@ fn arg_plan(
     }
     h.body.stmts = code;
     let helper = name_helper(c, chains, h, ARG).map_err(Some)?;
-    Ok(Plan {
-        method: m.id,
-        class: c.ty,
-        moved: BTreeSet::new(),
-        pre: None,
-        arg: Some(ArgHelper {
-            stmts: free.iter().copied().collect(),
-            arg: k,
-            params: param_types,
-            helper,
-        }),
-        what: "argument computed in a helper",
+    Ok(ArgHelper {
+        stmts: idx.iter().copied().collect(),
+        arg: k,
+        params: param_types,
+        helper,
     })
 }
 
@@ -1517,7 +1805,7 @@ fn rewrite(unit: &mut UnitAst, p: &Plan, w: &Where) -> bool {
         return false;
     };
     // The planned shape, checked before anything changes.
-    if let Some(h) = &p.arg {
+    for h in &p.args {
         let arg_there = matches!(
             m.body.stmts.get(at),
             Some(Stmt::CtorCall { args, .. }) if h.arg < args.len()
@@ -1546,7 +1834,7 @@ fn rewrite(unit: &mut UnitAst, p: &Plan, w: &Where) -> bool {
     let mut moved: Vec<Stmt> = Vec::new();
     let pre_at = p.pre.as_ref().map(|x| x.stmt);
     for (i, s) in stmts.into_iter().enumerate() {
-        if pre_at == Some(i) || p.arg.as_ref().is_some_and(|a| a.stmts.contains(&i)) {
+        if pre_at == Some(i) || p.args.iter().any(|a| a.stmts.contains(&i)) {
             // The check, or the computation, goes into the helper.
         } else if p.moved.contains(&i) {
             moved.push(s);
@@ -1570,7 +1858,10 @@ fn rewrite(unit: &mut UnitAst, p: &Plan, w: &Where) -> bool {
             );
         }
     }
-    if let (Some(h), Stmt::CtorCall { args, .. }) = (&p.arg, &mut call) {
+    for h in &p.args {
+        let Stmt::CtorCall { args, .. } = &mut call else {
+            break;
+        };
         if let Some(a) = args.get_mut(h.arg) {
             let call_args = h
                 .params
@@ -1598,13 +1889,14 @@ fn rewrite(unit: &mut UnitAst, p: &Plan, w: &Where) -> bool {
     before.extend(moved);
     before.extend(after);
     m.body.stmts = before;
-    let helper = p
+    let helpers = p
         .pre
         .as_ref()
         .map(|x| &x.helper)
-        .or(p.arg.as_ref().map(|x| &x.helper));
-    if let Some(helper) = helper {
-        if let Some(c) = unit.classes.iter_mut().find(|c| c.ty == p.class) {
+        .into_iter()
+        .chain(p.args.iter().map(|x| &x.helper));
+    if let Some(c) = unit.classes.iter_mut().find(|c| c.ty == p.class) {
+        for helper in helpers {
             if c.synth_method(&helper.name).is_none() {
                 c.members.push(MemberAst::Synth(helper.clone()));
             }

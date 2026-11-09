@@ -50,7 +50,29 @@ struct Run {
 /// Builds every unit of the test program and runs the class passes (`full` false) or the
 /// whole idiom list with legalise (`full` true) over each.
 fn run(program: &Program<'_>, full: bool) -> Run {
-    let mut built = class_common::build(program, None);
+    run_built(program, class_common::build(program, None), full)
+}
+
+/// [`run`] under the pipeline's own plan (`dexrs_decompile::plan`: its alias table names
+/// R8-renamed enum constants after their `<clinit>` strings, and it holds the inner-class
+/// table), over the units whose top-level descriptor contains `only`.
+fn run_planned(program: &Program<'_>, full: bool, only: Option<&str>) -> Run {
+    let mut plan = dexrs_decompile::plan(program, &dexrs_decompile::DecompileOptions::default());
+    if plan.inner_table().is_none() {
+        // The table `plan()` attaches (docs/DECOMPILE.md §8, inner row), built the same way.
+        let lift = |m| class_common::lift_one(program, m);
+        let table = dexrs_idioms::inner_table(program, &plan, &lift);
+        plan = plan.with_inner(table);
+    }
+    run_built(
+        program,
+        class_common::build_with_plan(program, plan, only),
+        full,
+    )
+}
+
+/// [`run`] over units already built.
+fn run_built(program: &Program<'_>, mut built: class_common::Built, full: bool) -> Run {
     let lift = |m| class_common::lift_one(program, m);
     let mut out = Run {
         java: BTreeMap::new(),
@@ -224,7 +246,9 @@ fn the_plan_decides_once_which_member_classes_are_inner() {
         // decides. Local and anonymous classes are left to their unit.
         assert!(table.get(class_of(program, "Lr8/Outer$Leak;")).is_none());
         assert!(table.get(class_of(program, "Lr8/K$f$1;")).is_none());
-        // The passes with the table decide as without it here.
+        // The passes with the table decide as without it here, except for PO$In, which
+        // other units create and extend: without the table its unit refuses it, with the
+        // table every unit applies the decision (the test below).
         let without = run(program, false);
         built.plan = built.plan.clone().with_inner(table);
         let units = std::mem::take(&mut built.units);
@@ -236,6 +260,9 @@ fn the_plan_decides_once_which_member_classes_are_inner() {
                 .symbols()
                 .type_desc(program.class_by_id(unit.top).ty)
                 .to_owned();
+            if ["Lr8/PO;", "Lr8/PMaker;", "Lr8/PSub;"].contains(&top.as_str()) {
+                continue;
+            }
             assert_eq!(
                 class_common::java(program, &built.plan, &unit),
                 without.java[&top],
@@ -698,8 +725,22 @@ fn the_prologue_computes_an_argument_in_a_helper() {
             r.verdicts_of(PROLOGUE, m)
         );
         assert!(r.failure(m).contains("MissingCtorCall"), "{}", r.failure(m));
-        // Two arguments computed by the statements: no one helper returns both.
+        // Two arguments computed by consecutive groups of statements, in argument order:
+        // one helper per group, each running where its argument is evaluated.
         let m = "Lr8/Two;-><init>(Ljava/lang/String;)V";
+        assert!(
+            r.fired(PROLOGUE, m, "arguments computed in helpers"),
+            "{:?}",
+            r.verdicts_of(PROLOGUE, m)
+        );
+        let java = r.java("Lr8/Two;");
+        assert!(
+            java.contains("super(dexrs$arg(), dexrs$arg$2(str));"),
+            "{java}"
+        );
+        assert!(r.healthy(m), "{}", r.failure(m));
+        // The same statements interleaved: the groups do not follow each other.
+        let m = "Lr8/Two2;-><init>(Ljava/lang/String;)V";
         assert!(
             r.left(
                 PROLOGUE,
@@ -710,6 +751,17 @@ fn the_prologue_computes_an_argument_in_a_helper() {
             r.verdicts_of(PROLOGUE, m)
         );
         assert!(r.failure(m).contains("MissingCtorCall"), "{}", r.failure(m));
+        // Kotlin's `$default` constructor: each defaulted parameter in its own helper.
+        let m = "Lr8/KD;-><init>(Ljava/lang/String;JJILr8/KDM;)V";
+        assert!(
+            r.fired(PROLOGUE, m, "arguments computed in helpers"),
+            "{:?}",
+            r.verdicts_of(PROLOGUE, m)
+        );
+        let java = r.java("Lr8/KD;");
+        assert!(java.contains("this(str, dexrs$arg("), "{java}");
+        assert!(java.contains("), dexrs$arg$2("), "{java}");
+        assert!(r.healthy(m), "{}", r.failure(m));
     });
 }
 
@@ -932,5 +984,139 @@ fn the_whole_list_keeps_the_rewritten_constructors_healthy() {
         // Deterministic: a second run prints the same.
         let again = run(program, true);
         assert_eq!(again.java, r.java);
+    });
+}
+
+#[test]
+fn kotlin_enum_entries_keep_a_static_block_reading_values() {
+    class_common::with_fixture(&data(), "enum_entries", |program| {
+        let r = run_planned(program, false, Some("Lr8/N"));
+        assert!(r.regressions.is_empty(), "regressions: {:?}", r.regressions);
+        // kotlinc 1.9+ and R8 (mobywatel a2.n3): `d = b(); e = EE.a(d);` after the constants.
+        let java = r.java("Lr8/N3;");
+        assert!(
+            r.fired(ENUMS, "Lr8/N3;", "enum constants recovered"),
+            "{java}"
+        );
+        assert!(java.contains("Hidden,"), "{java}");
+        assert!(java.contains("HalfExpanded;"), "{java}");
+        assert!(java.contains("e = EE.a(values());"), "{java}");
+        assert!(!java.contains("UnsupportedOperationException"), "{java}");
+        assert!(!java.contains(" b()"), "$values() is hidden: {java}");
+        assert!(
+            r.healthy("Lr8/N3;-><clinit>()V"),
+            "{}",
+            r.failure("Lr8/N3;-><clinit>()V")
+        );
+        // d8 without R8: the array field read back and cast.
+        let java = r.java("Lr8/N4;");
+        assert!(
+            r.fired(ENUMS, "Lr8/N4;", "enum constants recovered"),
+            "{java}"
+        );
+        assert!(
+            java.contains("$ENTRIES = EE.a((Enum[]) values());"),
+            "{java}"
+        );
+        assert!(
+            r.healthy("Lr8/N4;-><clinit>()V"),
+            "{}",
+            r.failure("Lr8/N4;-><clinit>()V")
+        );
+        // R8 removed the unread `$ENTRIES` field: the call's result is discarded.
+        let java = r.java("Lr8/N6;");
+        assert!(
+            r.fired(ENUMS, "Lr8/N6;", "enum constants recovered"),
+            "{java}"
+        );
+        assert!(java.contains("EE.a(values());"), "{java}");
+        // A callee that does more with the array than keep it: values() is only a copy.
+        assert!(r.left(
+            ENUMS,
+            "Lr8/N5;",
+            "the constants' array is passed to code that may use it otherwise"
+        ));
+    });
+}
+
+#[test]
+fn units_creating_or_extending_an_inner_class_apply_the_plans_decision() {
+    class_common::with_fixture(&data(), "inner_across_units", |program| {
+        let r = run_planned(program, true, None);
+        assert!(r.regressions.is_empty(), "regressions: {:?}", r.regressions);
+        // PO$In is created by PMaker and extended by PSub, two other units: its own unit
+        // drops the outer parameter, field and store as the table says.
+        let java = r.java("Lr8/PO;");
+        assert!(java.contains("public In(int i) {"), "{java}");
+        assert!(java.contains("return PO.this.v + this.k;"), "{java}");
+        assert!(java.contains("return new In(2);"), "{java}");
+        assert!(r.healthy("Lr8/PO$In;-><init>(Lr8/PO;I)V"));
+        // The creation absorbs d8's null check of the qualifier.
+        let java = r.java("Lr8/PMaker;");
+        assert!(java.contains("return po.new In(7);"), "{java}");
+        assert!(!java.contains("requireNonNull"), "{java}");
+        // The subclass's constructor calls `o.super(..)` (JLS §8.8.7.1).
+        let java = r.java("Lr8/PSub;");
+        assert!(java.contains("po.super(3);"), "{java}");
+        assert!(!java.contains("requireNonNull"), "{java}");
+        assert!(
+            r.healthy("Lr8/PSub;-><init>(Lr8/PO;)V"),
+            "{}",
+            r.failure("Lr8/PSub;-><init>(Lr8/PO;)V")
+        );
+    });
+}
+
+#[test]
+fn a_constructor_that_only_throws_gets_an_implicit_super_call() {
+    with_class_passes("throw_null_ctor", |r| {
+        // R8's `throw null` body of a constructor nothing calls (mobywatel
+        // com.google.android.gms.dynamite.l): Object's constructor first is unobservable.
+        for (m, class) in [
+            ("Lr8/Thr;-><init>()V", "Lr8/Thr;"),
+            ("Lr8/ThrOk;-><init>()V", "Lr8/ThrOk;"),
+        ] {
+            assert!(
+                r.fired(
+                    PROLOGUE,
+                    m,
+                    "implicit super() before a body that only throws"
+                ),
+                "{m}: {:?}",
+                r.verdicts_of(PROLOGUE, m)
+            );
+            assert!(r.healthy(m), "{m}: {}", r.failure(m));
+            let java = r.java(class);
+            let name = class.trim_start_matches("Lr8/").trim_end_matches(';');
+            assert!(
+                java.contains(&format!("private {name}() {{\n        throw null;\n    }}")),
+                "{java}"
+            );
+        }
+        // A superclass chain that calls a method on this could see the object: left alone.
+        let m = "Lr8/ThrSub;-><init>()V";
+        assert!(
+            r.verdicts_of(PROLOGUE, m).iter().all(|(f, _)| !f),
+            "{:?}",
+            r.verdicts_of(PROLOGUE, m)
+        );
+        assert!(!r.healthy(m));
+    });
+}
+
+#[test]
+fn kotlin_entry_classes_print_as_constant_bodies() {
+    with_class_passes("enum_entry_classes", |r| {
+        // kotlinc's named entry classes (no ACC_ENUM; mobywatel a60.a): each only created by
+        // its constant, so it prints as that constant's body.
+        let java = r.java("Lr8/KE;");
+        assert!(
+            r.fired(ENUMS, "Lr8/KE;", "enum constants recovered"),
+            "{java}"
+        );
+        assert!(java.contains("ONE {"), "{java}");
+        assert!(java.contains("TWO {"), "{java}");
+        assert!(!java.contains("class KE$a"), "{java}");
+        assert!(!java.contains("UnsupportedOperationException"), "{java}");
     });
 }

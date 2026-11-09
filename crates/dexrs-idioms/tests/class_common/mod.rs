@@ -252,6 +252,25 @@ pub fn build(program: &Program<'_>, only: Option<&str>) -> Built {
     Built { plan, units }
 }
 
+/// Every unit of `plan` (the pipeline's own, from `dexrs_decompile::plan`, with its alias
+/// table: enum constants named after their `<clinit>` strings, renamed members), each
+/// method lifted, inferred and structured. `only`, when given, keeps the units whose
+/// top-level class descriptor contains it.
+pub fn build_with_plan(program: &Program<'_>, plan: Plan, only: Option<&str>) -> Built {
+    let units = plan
+        .unit_ids()
+        .filter_map(|id| {
+            let u = plan.unit(id)?;
+            let ty = program.class_by_id(u.top()).ty;
+            if only.is_some_and(|o| !program.symbols().type_desc(ty).contains(o)) {
+                return None;
+            }
+            Some(build_unit(program, id, u.top(), u.classes()))
+        })
+        .collect();
+    Built { plan, units }
+}
+
 /// The references declarations make, as the plan collects them (`docs/DECOMPILE.md` §2):
 /// prototypes, field types, superclasses and interfaces (annotations left out).
 pub fn decl_refs(program: &Program<'_>) -> DeclRefs {

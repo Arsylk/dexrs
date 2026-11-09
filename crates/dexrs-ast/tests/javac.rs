@@ -26,6 +26,8 @@ use dexrs_ast::{
     BodyErrorKind, Case, JType, JavaOutput, MemberKey, MethodKind, SpanId, Stmt, UnitAst, verify,
 };
 use dexrs_classfile::ClassFile;
+use dexrs_ir::InvokeKind;
+use dexrs_model::AccessFlags;
 
 const DIAG_DUMP: &str = include_str!("support/DiagDump.java");
 
@@ -374,5 +376,138 @@ fn compact_constructors_compile_to_the_original_declaration() {
         } else {
             assert_eq!(printed, "0x0001 params lo 0x0000,hi 0x0000", "{}", out.text);
         }
+    }
+}
+
+/// A public class `desc` with one static method `name()` returning `value` (an int or a
+/// string literal), as its own unit.
+fn holder(w: &mut World, desc: &str, name: &str, value: Option<i32>) -> UnitAst {
+    let mut c = w.class(desc, PUB);
+    let (proto, ty, e) = match value {
+        Some(v) => ("()I", JType::INT, common::int(v)),
+        None => (
+            "()Ljava/lang/String;",
+            w.j("Ljava/lang/String;"),
+            w.string(""),
+        ),
+    };
+    let m = w.m(desc, name, proto);
+    let mut mb = Mb::new(m, MethodKind::Static, PUB.with(STATIC), ty);
+    mb.push(common::ret(e));
+    c.members.push(mb.done());
+    UnitAst {
+        top: c.id,
+        classes: vec![c],
+    }
+}
+
+#[test]
+fn obscured_packages_compile_to_the_types_they_mean() {
+    // The hink shapes of `docs/DECOMPILE.md` §7 "Obscured packages" (JLS §6.4.2): class `k`
+    // of package `p` extends `k.d` and calls its static method, beside a class `d` of its
+    // own package whose static method returns another type, and calls `q.g.b()` with `q` a
+    // class of the package and a field `g` in scope; class `com.t.T` reads `v.d.T` with an
+    // int field `v` in scope. Each name must resolve to the type it means: the methods
+    // return different types, so a wrong resolution is a type error. Also with every type
+    // qualified, which still imports what no qualified name can reach.
+    if !java_available() {
+        println!("skipping: no `java` on PATH to run javac");
+        return;
+    }
+    let mut w = World::new();
+    for s in ["k", "d", "q"] {
+        w.env.add_package_type("p", s);
+    }
+    let mut units = vec![
+        holder(&mut w, "Lk/d;", "m", Some(1)),
+        holder(&mut w, "Lp/d;", "m", None),
+        holder(&mut w, "Lp/q;", "unused", Some(0)),
+        holder(&mut w, "Lq/g;", "b", Some(2)),
+    ];
+    // `v.d` with a static int field `T`.
+    let mut vd = w.class("Lv/d;", PUB);
+    let t = w.f("Lv/d;", "T", "I");
+    vd.members
+        .push(field(t, PUB.with(STATIC), JType::INT, Some(common::int(3))));
+    units.push(UnitAst {
+        top: vd.id,
+        classes: vec![vd],
+    });
+    // p.k extends k.d { p.d f; int g; int run() { .. } }
+    let mut k = w.class("Lp/k;", PUB);
+    k.superclass = Some(w.j("Lk/d;"));
+    let pd = w.j("Lp/d;");
+    let f = w.f("Lp/k;", "f", "Lp/d;");
+    k.members
+        .push(field(f, AccessFlags::NONE, pd.clone(), None));
+    let g = w.f("Lp/k;", "g", "I");
+    k.members
+        .push(field(g, AccessFlags::NONE, JType::INT, None));
+    let run = w.m("Lp/k;", "run", "()I");
+    let mut mb = Mb::new(run, MethodKind::Instance, AccessFlags::NONE, JType::INT);
+    let string = w.j("Ljava/lang/String;");
+    let s = mb.var(&mut w, string, Some("s"));
+    let pdm = w.call(
+        InvokeKind::Static,
+        None,
+        "Lp/d;",
+        "m",
+        "()Ljava/lang/String;",
+        vec![],
+    );
+    mb.push(common::decl(s, Some(pdm)));
+    let kdm = w.call(InvokeKind::Static, None, "Lk/d;", "m", "()I", vec![]);
+    let qgb = w.call(InvokeKind::Static, None, "Lq/g;", "b", "()I", vec![]);
+    mb.push(common::ret(common::bin(
+        dexrs_ast::JBinOp::Add,
+        kdm,
+        qgb,
+        JType::INT,
+    )));
+    k.members.push(mb.done());
+    units.push(UnitAst {
+        top: k.id,
+        classes: vec![k],
+    });
+    // com.t.T { int v; int read() { return v.d.T; } }
+    let mut tc = w.class("Lcom/t/T;", PUB);
+    let v = w.f("Lcom/t/T;", "v", "I");
+    tc.members
+        .push(field(v, AccessFlags::NONE, JType::INT, None));
+    let read = w.m("Lcom/t/T;", "read", "()I");
+    let mut mb = Mb::new(read, MethodKind::Instance, AccessFlags::NONE, JType::INT);
+    let vdt = w.sfield("Lv/d;", "T", "I");
+    mb.push(common::ret(vdt));
+    tc.members.push(mb.done());
+    units.push(UnitAst {
+        top: tc.id,
+        classes: vec![tc],
+    });
+    for qualified in [false, true] {
+        if qualified {
+            for u in &units {
+                w.opts.qualify_all.insert(u.top);
+            }
+        }
+        let outputs: Vec<JavaOutput> = units.iter().map(|u| w.print(u)).collect();
+        let k_text = &outputs[5].text;
+        assert!(k_text.contains("import k.d;"), "{k_text}");
+        assert!(k_text.contains("extends d {"), "{k_text}");
+        assert!(k_text.contains("((g) null).b()"), "{k_text}");
+        assert!(
+            outputs[6].text.contains("import v.d;"),
+            "{}",
+            outputs[6].text
+        );
+        for o in &outputs {
+            assert!(o.obscured.is_empty(), "{}: {:?}", o.path, o.obscured);
+        }
+        let dir = scratch(if qualified {
+            "obscured-qualified"
+        } else {
+            "obscured"
+        });
+        let (ok, diags) = compile(&dir, &outputs);
+        assert_clean("obscured packages", ok, &diags, &outputs);
     }
 }

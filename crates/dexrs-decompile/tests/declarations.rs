@@ -7,6 +7,12 @@
 //! `Signature`, `Exceptions`, `MethodParameters`, `AnnotationDefault`; runtime-visible
 //! annotations and parameter annotations by type and element values; and
 //! `PermittedSubclasses` only where the DEX carries `dalvik.annotation.PermittedSubclasses`.
+//! On the R8 variant, the access flags of a class, its `InnerClasses` entry, a field or a
+//! method that differ from the original's only by R8's widening (package-private or
+//! protected in the original, public in the recompiled class and in the DEX, which R8
+//! writes so even under `-keep`) are compared with the DEX's flags instead and listed under
+//! a separate "R8 widening" heading, not as differences: no decompiler can recover the
+//! original access from that input.
 //!
 //! Acceptance: no difference on classes that compile. The test prints every difference
 //! per set and variant and asserts only with `DEXRS_ORACLE_ASSERT` set, since the
@@ -25,7 +31,7 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::{Path, PathBuf};
 
-    use dexrs_classfile::{CfAnnotation, CfElementValue, ClassFile, CpValue};
+    use dexrs_classfile::{CfAnnotation, CfElementValue, ClassFile, CpValue, JvmAccess};
     use dexrs_decompile::DecompileOptions;
 
     use super::common::{self, oracle};
@@ -108,41 +114,126 @@ mod tests {
             .is_none_or(|i| i.inner_name.is_some() && i.outer_class.is_some())
     }
 
+    /// One compared declaration item: its access flags, when it has them, and the rest of
+    /// what is compared, apart, so that R8's widening of the flags alone can be told from
+    /// any other difference; `shown` is the whole line as the test prints it.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct Line {
+        access: Option<u16>,
+        rest: String,
+        shown: String,
+    }
+
+    impl Line {
+        /// A line without access flags.
+        fn plain(text: String) -> Self {
+            Self {
+                access: None,
+                rest: text.clone(),
+                shown: text,
+            }
+        }
+
+        /// A line of access flags `access` and the rest `rest`, shown as `shown`.
+        fn with_access(access: JvmAccess, rest: String, shown: String) -> Self {
+            Self {
+                access: Some(access.bits()),
+                rest,
+                shown,
+            }
+        }
+    }
+
+    /// The access flags' visibility bits: public, private, protected.
+    const VISIBILITY: u16 = 0x0007;
+
+    /// Whether flags `orig` (the original's) and `recompiled` differ only by R8's widening,
+    /// which `dex` (the variant's DEX flags of the same item) shows: the visibility alone
+    /// differs, the original's is package-private or protected, and both the recompiled
+    /// one's and the DEX's are public (`docs/DECOMPILE.md` §13.4).
+    fn r8_widened(orig: u16, recompiled: u16, dex: u32) -> bool {
+        orig & !VISIBILITY == recompiled & !VISIBILITY
+            && matches!(orig & VISIBILITY, 0x0000 | 0x0004)
+            && recompiled & VISIBILITY == 0x0001
+            && dex & u32::from(VISIBILITY) == 0x0001
+    }
+
+    /// The access flags the variant's DEX gives one class's compared items, by the keys
+    /// [`describe`] uses: `class access` (the `class_def` flags), `inner class` (the
+    /// `InnerClass` annotation's flags), `field <name>` and `method <name><descriptor>`.
+    type DexFlags = BTreeMap<String, u32>;
+
+    /// The DEX flags of every class of `program`, by binary name (dotted).
+    fn dex_flags(program: &dexrs_model::Program<'_>) -> BTreeMap<String, DexFlags> {
+        let s = program.symbols();
+        let mut out = BTreeMap::new();
+        for c in program.classes() {
+            let mut flags = DexFlags::new();
+            flags.insert("class access".to_owned(), c.access.bits());
+            if let Some(d) = program.class_decl(c.ty).filter(|d| d.nested) {
+                flags.insert("inner class".to_owned(), d.access.bits());
+            }
+            for f in &c.fields {
+                if let Some(name) = s.get_field(f.id).and_then(|x| s.get_string(x.name)) {
+                    flags
+                        .entry(format!("field {name}"))
+                        .or_insert(f.access.bits());
+                }
+            }
+            for m in &c.methods {
+                let desc = s.method_descriptor(m.id);
+                if let Some((_, name_desc)) = desc.split_once("->") {
+                    flags
+                        .entry(format!("method {name_desc}"))
+                        .or_insert(m.access.bits());
+                }
+            }
+            out.insert(common::binary(program, c.ty).replace('/', "."), flags);
+        }
+        out
+    }
+
     /// The declaration lines of a class, one per compared item, keyed so that two classes
     /// compare line by line.
-    fn describe(c: &ClassFile<'_>, permitted: bool) -> BTreeMap<String, String> {
+    fn describe(c: &ClassFile<'_>, permitted: bool) -> BTreeMap<String, Line> {
         let mut out = BTreeMap::new();
-        out.insert("class access".to_owned(), c.access().to_string());
+        out.insert(
+            "class access".to_owned(),
+            Line::with_access(c.access(), String::new(), c.access().to_string()),
+        );
         out.insert(
             "superclass".to_owned(),
-            opt(c.super_class().map(|s| s.name)),
+            Line::plain(opt(c.super_class().map(|s| s.name))),
         );
         out.insert(
             "interfaces".to_owned(),
-            c.interfaces()
-                .iter()
-                .map(|i| i.name.to_string())
-                .collect::<Vec<_>>()
-                .join(","),
+            Line::plain(
+                c.interfaces()
+                    .iter()
+                    .map(|i| i.name.to_string())
+                    .collect::<Vec<_>>()
+                    .join(","),
+            ),
         );
-        out.insert("signature".to_owned(), opt(c.signature()));
+        out.insert("signature".to_owned(), Line::plain(opt(c.signature())));
         out.insert(
             "inner class".to_owned(),
             c.own_inner_class().map_or_else(
-                || "-".to_owned(),
+                || Line::plain("-".to_owned()),
                 |i| {
-                    format!(
-                        "{} {} {}",
+                    let rest = format!(
+                        "{} {}",
                         opt(i.outer_class.map(|o| o.name)),
-                        opt(i.inner_name),
-                        i.access
-                    )
+                        opt(i.inner_name)
+                    );
+                    let shown = format!("{rest} {}", i.access);
+                    Line::with_access(i.access, rest, shown)
                 },
             ),
         );
         out.insert(
             "enclosing method".to_owned(),
-            c.enclosing_method().map_or_else(
+            Line::plain(c.enclosing_method().map_or_else(
                 || "-".to_owned(),
                 |e| {
                     format!(
@@ -151,12 +242,15 @@ mod tests {
                         opt(e.method.map(|m| format!("{}{}", m.name, m.descriptor)))
                     )
                 },
-            ),
+            )),
         );
-        out.insert("nest host".to_owned(), opt(c.nest_host().map(|n| n.name)));
+        out.insert(
+            "nest host".to_owned(),
+            Line::plain(opt(c.nest_host().map(|n| n.name))),
+        );
         out.insert(
             "annotations".to_owned(),
-            annotations(c.visible_annotations()).join(" "),
+            Line::plain(annotations(c.visible_annotations()).join(" ")),
         );
         if permitted {
             let mut p: Vec<String> = c
@@ -166,21 +260,24 @@ mod tests {
                 .map(|x| x.name.to_string())
                 .collect();
             p.sort();
-            out.insert("permitted subclasses".to_owned(), p.join(","));
+            out.insert("permitted subclasses".to_owned(), Line::plain(p.join(",")));
         }
         for f in c.fields() {
             if f.access.contains(dexrs_classfile::JvmAccess::SYNTHETIC) {
                 continue;
             }
+            let rest = format!(
+                "sig {} const {} {}",
+                opt(f.signature),
+                opt(f.constant_value.as_ref().map(|k| cp(&k.value))),
+                annotations(f.visible_annotations.as_deref()).join(" ")
+            );
             out.insert(
                 format!("field {}", f.name),
-                format!(
-                    "{} {} sig {} const {} {}",
-                    f.descriptor,
+                Line::with_access(
                     f.access,
-                    opt(f.signature),
-                    opt(f.constant_value.as_ref().map(|k| cp(&k.value))),
-                    annotations(f.visible_annotations.as_deref()).join(" ")
+                    format!("{} {rest}", f.descriptor),
+                    format!("{} {} {rest}", f.descriptor, f.access),
                 ),
             );
         }
@@ -209,18 +306,18 @@ mod tests {
                     .collect::<Vec<_>>()
                     .join("|")
             });
+            let rest = format!(
+                "sig {} throws {} params {} default {} {} {}",
+                opt(m.signature),
+                exceptions.join(","),
+                opt(params),
+                opt(m.annotation_default.as_ref().map(value)),
+                annotations(m.visible_annotations.as_deref()).join(" "),
+                opt(param_anns)
+            );
             out.insert(
                 format!("method {}{}", m.name, m.descriptor),
-                format!(
-                    "{} sig {} throws {} params {} default {} {} {}",
-                    m.access,
-                    opt(m.signature),
-                    exceptions.join(","),
-                    opt(params),
-                    opt(m.annotation_default.as_ref().map(value)),
-                    annotations(m.visible_annotations.as_deref()).join(" "),
-                    opt(param_anns)
-                ),
+                Line::with_access(m.access, rest.clone(), format!("{} {rest}", m.access)),
             );
         }
         out
@@ -235,32 +332,41 @@ mod tests {
         let mut total = 0usize;
         oracle::run_all(&inputs, scratch.path(), |variant, outcomes, originals| {
             println!("== variant {} ==", variant.name);
-            let mut variant_diffs = 0;
+            let (mut variant_diffs, mut variant_widened) = (0, 0);
             for o in outcomes {
-                // Classes that carry a PermittedSubclasses annotation in the DEX.
-                let permitted: BTreeSet<String> = common::with_fixture(
-                    &variant.dex(&o.set),
-                    common::class_set(),
-                    &DecompileOptions::default(),
-                    |program, _| {
-                        program
-                            .classes()
-                            .filter(|c| {
-                                has_annotation(
-                                    program,
-                                    c,
-                                    "Ldalvik/annotation/PermittedSubclasses;",
-                                )
-                            })
-                            .map(|c| common::binary(program, c.ty).replace('/', "."))
-                            .collect()
-                    },
-                );
+                // Classes that carry a PermittedSubclasses annotation in the DEX, and on
+                // the R8 variant the DEX's access flags.
+                let r8 = variant.name == "r8";
+                let (permitted, dex): (BTreeSet<String>, BTreeMap<String, DexFlags>) =
+                    common::with_fixture(
+                        &variant.dex(&o.set),
+                        common::class_set(),
+                        &DecompileOptions::default(),
+                        |program, _| {
+                            let permitted = program
+                                .classes()
+                                .filter(|c| {
+                                    has_annotation(
+                                        program,
+                                        c,
+                                        "Ldalvik/annotation/PermittedSubclasses;",
+                                    )
+                                })
+                                .map(|c| common::binary(program, c.ty).replace('/', "."))
+                                .collect();
+                            let dex = if r8 {
+                                dex_flags(program)
+                            } else {
+                                BTreeMap::new()
+                            };
+                            (permitted, dex)
+                        },
+                    );
                 let originals = class_files(&originals[&o.set]);
                 let recompiled = class_files(&o.final_classes);
                 let compiled: BTreeSet<&str> =
                     o.compiled_units.iter().map(String::as_str).collect();
-                let (mut compared, mut diffs) = (0, Vec::new());
+                let (mut compared, mut diffs, mut widened) = (0, Vec::new(), Vec::new());
                 for (name, path) in &originals {
                     let outer = name.split('$').next().unwrap_or(name);
                     if !compiled.contains(outer) {
@@ -283,12 +389,28 @@ mod tests {
                     let keys: BTreeSet<&String> = orig.keys().chain(recomp.keys()).collect();
                     for key in keys {
                         let (before, after) = (orig.get(key), recomp.get(key));
-                        if before != after {
-                            diffs.push(format!(
-                                "{name}: {key}: {} | {}",
-                                before.map_or("missing", String::as_str),
-                                after.map_or("missing", String::as_str)
-                            ));
+                        if before == after {
+                            continue;
+                        }
+                        let line = format!(
+                            "{name}: {key}: {} | {}",
+                            before.map_or("missing", |l| l.shown.as_str()),
+                            after.map_or("missing", |l| l.shown.as_str())
+                        );
+                        // R8 widened the access: compared with the DEX's flags instead.
+                        let dex_access = dex.get(name).and_then(|d| d.get(key.as_str()));
+                        let r8_widening = match (before, after, dex_access) {
+                            (Some(orig), Some(rec), Some(&dex_bits)) => {
+                                orig.rest == rec.rest
+                                    && matches!((orig.access, rec.access),
+                                        (Some(o), Some(r)) if r8_widened(o, r, dex_bits))
+                            }
+                            _ => false,
+                        };
+                        if r8_widening {
+                            widened.push(line);
+                        } else {
+                            diffs.push(line);
                         }
                     }
                 }
@@ -301,9 +423,19 @@ mod tests {
                 for d in &diffs {
                     println!("    {d}");
                 }
+                if !widened.is_empty() {
+                    println!("    R8 widening (compared with the DEX's flags, not differences):");
+                    for w in &widened {
+                        println!("      {w}");
+                    }
+                }
+                variant_widened += widened.len();
                 variant_diffs += diffs.len();
             }
-            println!("variant {}: {variant_diffs} differences", variant.name);
+            println!(
+                "variant {}: {variant_diffs} differences ({variant_widened} R8 widenings listed apart)",
+                variant.name
+            );
             total += variant_diffs;
         });
         if total > 0 {
@@ -313,6 +445,19 @@ mod tests {
             total == 0 || !common::assert_thresholds(),
             "{total} declaration differences"
         );
+    }
+
+    /// R8's widening is the visibility alone, from package-private or protected to public,
+    /// with the DEX public too (its flags carry DEX-only bits such as `ACC_CONSTRUCTOR`).
+    #[test]
+    fn r8_widening_is_the_visibility_alone() {
+        assert!(r8_widened(0x0000, 0x0001, 0x0001));
+        assert!(r8_widened(0x0008, 0x0009, 0x0009));
+        assert!(r8_widened(0x0004, 0x0001, 0x1_0001));
+        assert!(!r8_widened(0x0002, 0x0001, 0x0001), "private");
+        assert!(!r8_widened(0x0000, 0x0001, 0x0000), "the DEX is not public");
+        assert!(!r8_widened(0x0000, 0x0011, 0x0011), "final differs");
+        assert!(!r8_widened(0x0001, 0x0000, 0x0001), "narrowed");
     }
 
     /// Whether class `c` carries an annotation of type `t`.

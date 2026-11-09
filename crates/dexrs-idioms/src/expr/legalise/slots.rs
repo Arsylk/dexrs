@@ -23,8 +23,21 @@
 //! the typing cannot decide either test, when the slot's type names a type variable not in
 //! scope at the slot (another method's, or a class's in static code) or is not denotable (a
 //! captured wildcard, `null`, an intersection), or for a primitive.
+//!
+//! **Wildcard captures.** A slot typed by the capture of `? super X` takes a value of X:
+//! a value that surely does not convert to it is cast to X under the same rule (`a.f((T)
+//! closeable)`, `list.add((T) obj)`). A call whose receiver's type has a wildcard argument
+//! and one of whose arguments surely does not convert to its parameter, typed by the capture
+//! of `?` or `? extends X`, while it converts to the parameter's erasure, casts the receiver
+//! to its raw type (`((t2) t).j(t.i(x))`): each evaluation of the receiver captures anew,
+//! where the source captured once in a generic helper R8 inlined.
+//!
+//! **Inconvertible casts.** A reference cast javac rejects (two classes, neither an
+//! interface nor a subclass of the other, JLS §5.5) goes through `Object`, `(Number)
+//! (Object) x`, which performs the same `check-cast` (a Kotlin method declared to return
+//! `Void` that never returns, cast to the type its caller needs).
 
-use dexrs_ast::{Expr, ExprKind, JBinOp, JType, JUnOp, Literal, Stmt, UnitAst};
+use dexrs_ast::{Expr, ExprKind, JBinOp, JType, JTypeArg, JUnOp, Literal, Stmt, UnitAst};
 use dexrs_ir::Fuel;
 use dexrs_model::{InvokeKind, Prim, Subtype};
 
@@ -41,6 +54,14 @@ const fn int_family(p: Prim) -> bool {
 /// Makes the value in `slot` fit `target` in an assignment (`assign`) or invocation
 /// context; returns whether it changed it.
 pub(crate) fn fit(cx: &Cx<'_>, slot: &mut Expr, target: &JType, assign: bool) -> bool {
+    // The capture of `? super X` (`List<? super T>.add(x)`): a value of X converts to it,
+    // so a value that does not, cast to X as any generic slot would be.
+    if let JType::Wildcard(a) = target {
+        if let JTypeArg::Super(x) = &**a {
+            return unchecked(cx, slot, x, assign);
+        }
+        return false;
+    }
     let JType::Prim(t) = target else {
         return unchecked(cx, slot, target, assign);
     };
@@ -260,13 +281,69 @@ fn params(cx: &Cx<'_>, e: &Expr) -> Option<Vec<Option<JType>>> {
     )
 }
 
+/// Casts the receiver of call `e` to its raw type when the receiver's type is parameterised
+/// with a wildcard and an argument surely does not convert to its parameter, typed by the
+/// capture of that wildcard, while it converts to the parameter's erasure (`t2<?, ?> t;
+/// t.j(t.i(x))`: each evaluation of `t` captures anew, so the captures differ, where the
+/// source captured once in a generic helper R8 inlined, `getUnknownFieldsSerializedSize(
+/// UnknownFieldSchema<UT, UB>, T)` in protobuf): `((t2) t).j(((t2) t).i(x))`, which javac
+/// accepts with an unchecked warning, the raw receiver erasing the parameters.
+fn raw_receiver(cx: &Cx<'_>, e: &mut Expr) -> bool {
+    let ExprKind::Call {
+        recv: Some(r),
+        args,
+        ..
+    } = &e.kind
+    else {
+        return false;
+    };
+    if matches!(
+        r.kind,
+        ExprKind::This | ExprKind::Super | ExprKind::OuterSuper(_)
+    ) {
+        return false;
+    }
+    let Some(rt) = cx.sure_type(r) else {
+        return false;
+    };
+    let JType::Class { args: targs, .. } = &rt else {
+        return false;
+    };
+    if !targs.iter().any(|a| !matches!(a, JTypeArg::Type(_))) {
+        return false;
+    }
+    let Some(ps) = params(cx, e) else {
+        return false;
+    };
+    // A parameter typed by the capture of `?` or `? extends X` (a `? super X` one takes a
+    // cast to X instead, in `fit`) that the argument surely does not convert to while it
+    // converts to the parameter's erasure.
+    let clash = args.iter().zip(&ps).any(|(a, p)| {
+        let Some(p @ JType::Wildcard(w)) = p else {
+            return false;
+        };
+        !matches!(**w, JTypeArg::Super(_))
+            && cx.compatible(a, p, false) == Subtype::No
+            && cx.compatible(a, &cx.erasure(p), false) == Subtype::Yes
+    });
+    if !clash {
+        return false;
+    }
+    let raw = cx.erasure(&rt);
+    if let ExprKind::Call { recv: Some(r), .. } = &mut e.kind {
+        let old = walk::take_expr(r);
+        walk::replace_expr(r, cast(raw, old));
+    }
+    true
+}
+
 /// Fits the operand slots of expression `e`.
 fn rewrite_expr(cx: &Cx<'_>, e: &mut Expr) -> bool {
+    let mut changed = raw_receiver(cx, e);
     let call_params = match &e.kind {
         ExprKind::Call { .. } | ExprKind::New { .. } => params(cx, e),
         _ => None,
     };
-    let mut changed = false;
     match &mut e.kind {
         ExprKind::Assign {
             target,
@@ -310,9 +387,36 @@ fn rewrite_expr(cx: &Cx<'_>, e: &mut Expr) -> bool {
             changed |= boolean(cx, r);
         }
         ExprKind::Cond { c, .. } => changed |= boolean(cx, c),
+        ExprKind::Cast { ty, e: x } => changed |= through_object(cx, ty, x),
         _ => {}
     }
     changed
+}
+
+/// Makes the reference cast of `x` to `ty` go through `Object` when javac rejects it as
+/// inconvertible (JLS §5.5: two classes, neither an interface nor a subclass of the other),
+/// `(Number) (Object) x`: the bytecode's `check-cast` (R8 or kotlinc typed `x` by a method
+/// declared to return `Void` that never returns, for one) does exactly that check.
+fn through_object(cx: &Cx<'_>, ty: &JType, x: &mut Expr) -> bool {
+    let JType::Class { ty: t, .. } = ty else {
+        return false;
+    };
+    let Some(JType::Class { ty: c, .. }) = cx.sure_type(x) else {
+        return false;
+    };
+    let unrelated = cx.with_typer(|ty| {
+        ty.is_interface(*t) == Some(false)
+            && ty.is_interface(c) == Some(false)
+            && ty.program().is_subtype(c, *t) == Subtype::No
+            && ty.program().is_subtype(*t, c) == Subtype::No
+    });
+    if !unrelated {
+        return false;
+    }
+    let object = JType::class(cx.program().object_type());
+    let old = walk::take_expr(x);
+    walk::replace_expr(x, cast(object, old));
+    true
 }
 
 /// Fits the slots statements hold directly.

@@ -29,6 +29,7 @@ fn every_fixture_method_infers_deterministically() {
     let mut total = TypeCounts::default();
     let (mut methods, mut bound, mut agree, mut conflicts) = (0u64, 0u64, 0u64, 0u64);
     let mut constants = 0u64;
+    let mut unrepaired: Vec<String> = Vec::new();
     for f in dexrs_testkit::fixtures() {
         let artifact = common::open(&f.path);
         let entries = common::entries(&artifact);
@@ -54,6 +55,14 @@ fn every_fixture_method_infers_deterministically() {
                 let c = infer(ir, &program, &decl, &sigs2, &mut Fuel::new(10_000_000));
                 assert_eq!(a, c);
                 counts += a.counts();
+                // No array access reads a value typed as a non-array reference unrepaired.
+                for u in common::unrepaired_array_accesses(ir, &a) {
+                    unrepaired.push(format!(
+                        "{} {}: {u}",
+                        f.name,
+                        common::method_name(&program, ir)
+                    ));
+                }
                 // With the bindings, a bound value's type is its owner's declared type.
                 for (v, value) in ir.values.iter().enumerate() {
                     let v = dexrs_ir::ValueId(v as u32);
@@ -119,7 +128,76 @@ fn every_fixture_method_infers_deterministically() {
         "{methods} methods; with bindings, {agree} of {bound} bound values take their declared type, {conflicts} conflict with the bytecode, and {constants} bound constants take it; bottom {} holes {} widened {}",
         total.bottom, total.holes, total.widened
     );
+    assert!(
+        unrepaired.is_empty(),
+        "array accesses on non-arrays: {unrepaired:#?}"
+    );
     assert!(constants > 100, "{constants}");
     assert!(methods > 9000, "{methods}");
     assert_eq!(agree + conflicts, bound);
+}
+
+/// `Types.casts(Object o, Object p, Object q, Object r)` built by d8 `--release` and by
+/// R8: every check-cast reuses its parameter's register, and the parameter's `Object`
+/// range, which spans the method, binds it. With the bindings given, each cast keeps its
+/// own type (`int[] ints = (int[]) q;`), so nothing is repaired and `ints.length` reads an
+/// array.
+#[test]
+fn parameter_ranges_do_not_widen_the_casts_that_reuse_their_registers() {
+    let set = common::android_set();
+    for fixture in ["java-types.release", "java-types.r8"] {
+        let f = dexrs_testkit::fixtures()
+            .into_iter()
+            .find(|f| f.name == fixture)
+            .unwrap_or_else(|| panic!("no fixture {fixture}"));
+        let artifact = common::open(&f.path);
+        let entries = common::entries(&artifact);
+        let program = common::program(&entries, set);
+        let s = program.symbols();
+        let mut seen = false;
+        for class in program.classes() {
+            let mut failed = 0;
+            let irs = common::lift_class(&program, class, &mut failed);
+            let sigs = UnitSignatures::of_irs(&program, irs.iter());
+            for ir in irs.iter().filter(|ir| {
+                common::method_name(&program, ir).ends_with(
+                    "->casts(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)I",
+                )
+            }) {
+                seen = true;
+                let decl = DeclaredTypes::of_method(ir, &program, &sigs);
+                // The release builds keep parameter ranges, which bind the casts.
+                let bound_casts = ir
+                    .local_bindings
+                    .iter()
+                    .filter(|b| {
+                        matches!(ir.value(b.value).unwrap().def, Def::Inst(i)
+                            if matches!(ir.inst(i).unwrap().op, Op::CheckCast { .. }))
+                    })
+                    .count();
+                assert_eq!(bound_casts, 4, "{fixture}: the casts are bound");
+                let t = infer(ir, &program, &decl, &sigs, &mut Fuel::new(10_000_000));
+                let mut casts = Vec::new();
+                for inst in &ir.insts {
+                    if let Op::CheckCast { dst, .. } = inst.op {
+                        casts.push(t.value(dst).java(s));
+                    }
+                }
+                assert_eq!(
+                    casts,
+                    [
+                        "java.lang.String",
+                        "java.lang.CharSequence",
+                        "int[]",
+                        "java.lang.String[]"
+                    ],
+                    "{fixture}"
+                );
+                assert!(t.repairs().is_empty(), "{fixture}: {:?}", t.repairs());
+                assert!(common::unrepaired_array_accesses(ir, &t).is_empty());
+                println!("{fixture}: Types.casts types its casts {casts:?}");
+            }
+        }
+        assert!(seen, "{fixture}: no Types.casts");
+    }
 }

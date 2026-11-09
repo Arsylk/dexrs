@@ -5,7 +5,10 @@
 //!   local and anonymous classes and the synthetic classes of rule (2) are left to the
 //!   passes and to finish, which places what no pass placed.
 //! - **Modifiers.** A nested class takes its `InnerClass` flags; a member class with no
-//!   constructor taking its enclosing class first prints `static`.
+//!   constructor taking its enclosing class first prints `static`. The `ACC_ENUM` flag makes
+//!   an enum only of a class that extends `java.lang.Enum` (or a constant body of an enum):
+//!   R8's enum unboxing leaves it on the `InnerClass` flags of a holder of `int` constants or
+//!   of an ordinal switch map over `java.lang.Object`, which prints as an ordinary class.
 //! - **Members.** Static fields, instance fields, the static initialiser, then constructors
 //!   and methods in DEX order, then member classes.
 //! - **Static values.** A static field's `static_values` entry is its initialiser when it
@@ -26,6 +29,12 @@
 //! - **Members not printed.** A bridge javac regenerates is hidden (`plan::bridges`); one
 //!   that needs the class's generic header prints when that header falls back to its
 //!   erasure.
+//! - **Supertypes R8 left unimplemented.** The erased form R8 kept of a method a generic
+//!   supertype requires prints with the supertype's substituted types
+//!   ([`crate::supertypes`]).
+//! - **Stubs.** A record's canonical constructor stubbed at tier 3 or 4 keeps the compact
+//!   form when its `MethodParameters` mark every parameter `MANDATED` (javac's sign of a
+//!   compact constructor), since its throwing body is a valid compact body.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -88,6 +97,35 @@ pub(crate) fn method(cx: &Cx<'_, '_>, st: &MethodState) -> Option<MethodAst> {
     ))
 }
 
+/// The `MANDATED` flag of a `MethodParameters` entry (JVMS §4.7.24): javac sets it on
+/// every parameter of a compact canonical constructor.
+const ACC_MANDATED: u32 = 0x8000;
+
+/// Whether the stub of method `m` (tier 3 or 4) of class `info` keeps the compact form of a
+/// record's canonical constructor: it is the canonical constructor, has parameters, no
+/// type parameters and no `throws` clause, and the DEX `MethodParameters` (`params`) mark
+/// every parameter `MANDATED`, as javac does for a compact constructor only. The stub's
+/// body only throws, which a compact constructor may do (no explicit constructor call, no
+/// `return`, no component field written), so the flag survives a tier drop and the
+/// recompiled constructor keeps its `MANDATED` parameters (`docs/DECOMPILE.md` §11).
+fn compact_stub(
+    info: &ClassInfo<'_>,
+    m: &MethodAst,
+    params: Option<&[dexrs_model::ParamDecl]>,
+) -> bool {
+    m.kind == MethodKind::Constructor
+        && info
+            .record
+            .as_ref()
+            .is_some_and(|r| r.canonical == Some(m.id))
+        && m.type_params.is_empty()
+        && m.throws.is_empty()
+        && !m.params.is_empty()
+        && params.is_some_and(|ps| {
+            ps.len() == m.params.len() && ps.iter().all(|p| p.access.bits() & ACC_MANDATED != 0)
+        })
+}
+
 /// The source type of a `dexrs-types` type, `None` when it holds a hole.
 pub(crate) fn source_type(cx: &Cx<'_, '_>, t: &Type) -> Option<JType> {
     type_to_jtype(t, &cx.sigs)
@@ -122,6 +160,12 @@ fn class_ast(
     let s = p.symbols();
     let def = info.def;
     let mut access = info.decl.as_ref().map_or(def.access, |d| d.access);
+    if access.is_enum() && !extends_an_enum(cx, def) {
+        // R8's enum unboxing leaves the holder of an ordinal switch map (or the unboxed
+        // enum's int constants) with the `InnerClass` enum flag and `java.lang.Object` as
+        // superclass: an ordinary class, not an enum without constants.
+        access = access.without(AccessFlags::ENUM);
+    }
     if info.joined {
         access = access
             .without(AccessFlags::PRIVATE)
@@ -225,6 +269,18 @@ fn header(
         .map(|t| source_type(cx, t))
         .collect::<Option<_>>()?;
     Some((tps, sup, ifs))
+}
+
+/// Whether class `def` extends `java.lang.Enum` (an enum) or an `ACC_ENUM` class (a
+/// constant body): only those take the `ACC_ENUM` flag of their `class_def` or `InnerClass`
+/// annotation as an enum declaration.
+fn extends_an_enum(cx: &Cx<'_, '_>, def: &ClassDef) -> bool {
+    cx.is_enum_base(def.superclass)
+        || def.superclass.is_some_and(|sup| {
+            cx.program
+                .class_decl(sup)
+                .is_some_and(|d| d.access.is_enum())
+        })
 }
 
 /// Whether some constructor of the class takes its enclosing class as its first parameter.
@@ -460,8 +516,20 @@ fn method_ast(
     } else {
         cx.sigs.method(st.id).filter(|g| g.from_signature)
     };
-    let ret = generic
-        .and_then(|g| source_type(cx, &g.ret))
+    // The erased form R8 left of a method a generic supertype requires prints with the
+    // supertype's substituted types (`docs/DECOMPILE.md` §9).
+    let substituted = crate::supertypes::substituted(
+        p,
+        &cx.sigs,
+        def,
+        mdef,
+        generic_header,
+        &cx.opts.erase_class,
+    );
+    let ret = substituted
+        .as_ref()
+        .and_then(|x| x.ret.clone())
+        .or_else(|| generic.and_then(|g| source_type(cx, &g.ret)))
         .unwrap_or_else(|| erased_ret.clone());
     let kind = method_kind(p, st.id, access);
     let mut m = MethodAst::new(st.id, kind, access, ret);
@@ -500,12 +568,16 @@ fn method_ast(
         .as_ref()
         .and_then(|d| d.annotation_default.as_ref())
         .map(|v| values::element_value(p, v));
-    let types = param_types(cx, info, st.id);
+    let narrowed_ret = substituted.as_ref().and_then(|x| x.ret.clone());
+    let types = substituted.map_or_else(|| param_types(cx, info, st.id), |x| x.params);
     let params_decl = decl.as_ref().and_then(|d| d.parameters.clone());
     m.tier = st.tier;
     match (&st.structured, st.tier) {
         (Some(sb), Tier::Expression | Tier::Statement) if !m.has_no_body() => {
             m.body = sb.body.clone();
+            if let Some(r) = &narrowed_ret {
+                crate::supertypes::cast_returns(p, &mut m.body.stmts, r);
+            }
             m.params = (0..sb.params)
                 .filter_map(LocalId::from_index)
                 .map(|local| JParam {
@@ -537,6 +609,7 @@ fn method_ast(
             } else {
                 let shape = stubs::shape_of(cx, info, &m);
                 stubs::fill(cx, info, &mut m, &mut body, shape, st);
+                m.compact = compact_stub(info, &m, params_decl.as_deref());
             }
             m.body = body;
         }

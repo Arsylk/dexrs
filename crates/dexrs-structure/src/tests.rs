@@ -274,11 +274,22 @@ fn run(
     decl: &DeclaredTypes,
     tier: Tier,
 ) -> crate::Result<(Structured, String)> {
-    let sigs = UnitSignatures::new();
-    let table = dexrs_types::infer(ir, p, decl, &sigs, &mut Fuel::new(1_000_000));
+    run_with(p, ir, decl, tier, &UnitSignatures::new())
+}
+
+/// [`run`] with the generic declarations `sigs` (as the pipeline builds them for the
+/// method's unit).
+fn run_with(
+    p: &Program<'_>,
+    ir: &MethodIr,
+    decl: &DeclaredTypes,
+    tier: Tier,
+    sigs: &UnitSignatures,
+) -> crate::Result<(Structured, String)> {
+    let table = dexrs_types::infer(ir, p, decl, sigs, &mut Fuel::new(1_000_000));
     let types = Typing {
         table: &table,
-        sigs: &sigs,
+        sigs,
     };
     let s = structure_tier(
         ir,
@@ -4002,4 +4013,451 @@ fn a_rethrown_catch_parameter_bound_to_an_object_local_is_cast_to_its_caught_cla
     assert!(text.contains("catch (NumberFormatException e"), "{text}");
     assert!(text.contains("throw (NumberFormatException) e"), "{text}");
     assert!(!text.contains("(Throwable)"), "{text}");
+}
+
+// ---- try nesting: shadowed catch entries and `try` statements inside catch clauses ----
+
+const IAE: &str = "Ljava/lang/IllegalArgumentException;";
+
+/// `Exception` of type `t` at the start of handler block `h`.
+fn exception(b: &mut Build, h: BlockId, t: TypeId) -> ValueId {
+    b.op(h, TypeHint::Exact(t), |dst| Op::Exception { dst })
+}
+
+#[test]
+fn a_catch_list_missing_an_entry_its_superclass_entry_shadows_nests_in_it() {
+    // hink `SuggestionsAdapter.getDrawable`, with IllegalArgumentException for
+    // IOException and its subclass NumberFormatException for FileNotFoundException:
+    // try { parse(s); v = parse(s) [<any> -> hf]; try { parse(s) } catch (IAE) { parse(s) }
+    //       return v; } catch (NFE) { return -1; }
+    // with hf: `try { parse(s) } catch (IAE) { parse(s) } throw t`. d8 drops the NFE entry
+    // from the inner ranges that the IAE entry and the catch-all shadow, so `[IAE]`,
+    // `[<any>]` and the handlers' `[NFE]` code must nest as the source does.
+    let Some(p) = program_with_platform("java-trycatch.dex") else {
+        return;
+    };
+    let (nfe, iae) = (ty(&p, NFE), ty(&p, IAE));
+    let thr = ty(&p, "Ljava/lang/Throwable;");
+    assert_eq!(p.is_subtype(nfe, iae), dexrs_model::Subtype::Yes);
+    let (mut b, s, decl, _) = string_method(&p);
+    let parse = method(&p, PARSE);
+    let int = Some(TypeHint::Prim(Prim::Int));
+    let e = b.block();
+    let t = b.block();
+    let c = b.block();
+    let r = b.block();
+    let hi = b.block();
+    let hf = b.block();
+    let c2 = b.block();
+    let hi2 = b.block();
+    let rt = b.block();
+    let out = b.block();
+    b.call(e, parse, &[s], None);
+    b.goto(e, t);
+    let v = b.call(t, parse, &[s], int).unwrap();
+    b.goto(t, c);
+    b.call(c, parse, &[s], None);
+    b.goto(c, r);
+    b.ret(r, Some(v));
+    exception(&mut b, hi, iae);
+    b.call(hi, parse, &[s], None);
+    b.goto(hi, r);
+    let ex = exception(&mut b, hf, thr);
+    b.goto(hf, c2);
+    b.call(c2, parse, &[s], None);
+    b.goto(c2, rt);
+    exception(&mut b, hi2, iae);
+    b.call(hi2, parse, &[s], None);
+    b.goto(hi2, rt);
+    b.term(rt, Terminator::Throw(ex));
+    exception(&mut b, out, nfe);
+    let m1 = b.i32(out, -1);
+    b.ret(out, Some(m1));
+    for blk in [e, hi, hi2, rt] {
+        b.b.add_catch(blk, Some(nfe), out);
+    }
+    b.b.add_catch(t, None, hf);
+    b.b.add_catch(c, Some(iae), hi);
+    b.b.add_catch(c2, Some(iae), hi2);
+    let ir = b.finish();
+    let (_, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    // One clause per handler: nothing is split and duplicated (the catch-all is a
+    // `finally` whose copy on the normal exit is the second IAE statement).
+    assert_eq!(
+        text.matches("catch (NumberFormatException").count(),
+        1,
+        "{text}"
+    );
+    assert!(text.contains("finally {"), "{text}");
+    assert_eq!(
+        text.matches("catch (IllegalArgumentException").count(),
+        1,
+        "{text}"
+    );
+    // The NFE clause encloses all of the rest.
+    let outer = text.find("catch (NumberFormatException").unwrap();
+    assert!(
+        text.rfind("catch (IllegalArgumentException").unwrap() < outer,
+        "{text}"
+    );
+}
+
+#[test]
+fn a_catch_all_clause_holds_try_statements_of_its_own() {
+    // mobywatel `ab.g$c.u` (androidx SupportSQLiteOpenHelper): the try body returns, and
+    // the catch-all's code is two `try` statements of its own:
+    // try { return parse(s); } catch (Throwable t) {
+    //     try { parse(s); } catch (IAE e) { }
+    //     try { return parse(s); } catch (Throwable t2) { parse(s); throw t2; } }
+    let Some(p) = program_with_platform("java-trycatch.dex") else {
+        return;
+    };
+    let iae = ty(&p, IAE);
+    let thr = ty(&p, "Ljava/lang/Throwable;");
+    let (mut b, s, decl, _) = string_method(&p);
+    let parse = method(&p, PARSE);
+    let int = Some(TypeHint::Prim(Prim::Int));
+    let e = b.block();
+    let r1 = b.block();
+    let h1 = b.block();
+    let s1 = b.block();
+    let hi = b.block();
+    let t2 = b.block();
+    let r2 = b.block();
+    let h2 = b.block();
+    let v = b.call(e, parse, &[s], int).unwrap();
+    b.goto(e, r1);
+    b.ret(r1, Some(v));
+    exception(&mut b, h1, thr);
+    b.goto(h1, s1);
+    b.call(s1, parse, &[s], None);
+    b.goto(s1, t2);
+    exception(&mut b, hi, iae);
+    b.goto(hi, t2);
+    let w = b.call(t2, parse, &[s], int).unwrap();
+    b.goto(t2, r2);
+    b.ret(r2, Some(w));
+    let ex2 = exception(&mut b, h2, thr);
+    b.call(h2, parse, &[s], None);
+    b.term(h2, Terminator::Throw(ex2));
+    b.b.add_catch(e, None, h1);
+    b.b.add_catch(s1, Some(iae), hi);
+    b.b.add_catch(t2, None, h2);
+    let ir = b.finish();
+    let (_, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    assert_eq!(text.matches("catch (Throwable").count(), 2, "{text}");
+    assert_eq!(
+        text.matches("catch (IllegalArgumentException").count(),
+        1,
+        "{text}"
+    );
+    // Both inner statements lie inside the first catch-all's clause.
+    let first = text.find("catch (Throwable").unwrap();
+    assert!(
+        text.find("catch (IllegalArgumentException").unwrap() > first,
+        "{text}"
+    );
+    assert!(text.rfind("catch (Throwable").unwrap() > first, "{text}");
+}
+
+#[test]
+fn a_catch_clause_returning_after_releasing_the_lock_stays_in_the_synchronized_body() {
+    // mobywatel `wd.d.get` (Volley `DiskBasedCache`): `synchronized (o) { try { v =
+    // parse(s); } catch (IAE e) { parse(s); return -1; } return v; }`, where javac leaves
+    // the clause's `monitor-exit; return` out of the monitor handler's range: that block
+    // ends the body, it is not code of the chain outside the statement.
+    let Some(p) = program_with_platform("java-trycatch.dex") else {
+        return;
+    };
+    let iae = ty(&p, IAE);
+    let (mut b, o, s, decl, thr) = locked_method(&p);
+    let parse = method(&p, PARSE);
+    let int = Some(TypeHint::Prim(Prim::Int));
+    let e = b.block();
+    let body = b.block();
+    let exit = b.block();
+    let hc = b.block();
+    let hc2 = b.block();
+    let hm = b.block();
+    let hm2 = b.block();
+    let hm3 = b.block();
+    b.stmt(e, Op::MonitorEnter { obj: o });
+    b.goto(e, body);
+    let v = b.call(body, parse, &[s], int).unwrap();
+    b.goto(body, exit);
+    b.stmt(exit, Op::MonitorExit { obj: o });
+    b.ret(exit, Some(v));
+    exception(&mut b, hc, iae);
+    b.call(hc, parse, &[s], None);
+    b.goto(hc, hc2);
+    let m1 = b.i32(hc2, -1);
+    b.stmt(hc2, Op::MonitorExit { obj: o });
+    b.ret(hc2, Some(m1));
+    let ex = exception(&mut b, hm, thr);
+    b.goto(hm, hm2);
+    b.stmt(hm2, Op::MonitorExit { obj: o });
+    b.goto(hm2, hm3);
+    b.term(hm3, Terminator::Throw(ex));
+    b.b.add_catch(body, Some(iae), hc);
+    for blk in [body, exit, hc, hm2] {
+        b.b.add_catch(blk, None, hm);
+    }
+    let ir = b.finish();
+    let (_, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    assert!(!text.contains("monitor"), "{text}");
+    assert_eq!(text.matches("synchronized (obj) {").count(), 1, "{text}");
+    let sync = text.find("synchronized (obj) {").unwrap();
+    assert!(
+        text.find("catch (IllegalArgumentException").unwrap() > sync,
+        "{text}"
+    );
+}
+
+// ---- monitor handlers entered through several catch-all handlers ----
+
+#[test]
+fn catch_all_handlers_that_merge_into_one_monitor_exit_make_one_synchronized_block() {
+    // hink `r2.i.b(II)V` (Glide): R8 split the body's ranges between handlers h1 and h2,
+    // each `e = exception; goto J`; J merges them, `phi; goto K`, and K is `phi(J: e, L:
+    // l); monitor-exit o; goto T` with javac's loop handler L = `l = exception; goto K`
+    // covering K; T throws the phi.
+    let p = program("java-trycatch.dex");
+    let (mut b, o, s, decl, thr) = locked_method(&p);
+    let parse = method(&p, PARSE);
+    let int = Some(TypeHint::Prim(Prim::Int));
+    let e = b.block();
+    let b1 = b.block();
+    let b2 = b.block();
+    let exit = b.block();
+    let h1 = b.block();
+    let h2 = b.block();
+    let j = b.block();
+    let k = b.block();
+    let t = b.block();
+    let l = b.block();
+    b.stmt(e, Op::MonitorEnter { obj: o });
+    b.goto(e, b1);
+    let v = b.call(b1, parse, &[s], int).unwrap();
+    b.goto(b1, b2);
+    let w = b.call(b2, parse, &[s], int).unwrap();
+    b.goto(b2, exit);
+    let r = b.add(exit, v, w);
+    b.stmt(exit, Op::MonitorExit { obj: o });
+    b.ret(exit, Some(r));
+    let e1 = exception(&mut b, h1, thr);
+    b.goto(h1, j);
+    let e2 = exception(&mut b, h2, thr);
+    b.goto(h2, j);
+    let (pj, ij) = b.phi(j, TypeHint::Exact(thr));
+    b.goto(j, k);
+    let (pk, ik) = b.phi(k, TypeHint::Exact(thr));
+    b.stmt(k, Op::MonitorExit { obj: o });
+    b.goto(k, t);
+    b.term(t, Terminator::Throw(pk));
+    let el = exception(&mut b, l, thr);
+    b.goto(l, k);
+    b.b.add_catch(b1, None, h1);
+    b.b.add_catch(b2, None, h2);
+    b.b.add_catch(exit, None, h2);
+    b.b.add_catch(k, None, l);
+    b.phi_args(j, ij, &[(h1, e1), (h2, e2)]);
+    b.phi_args(k, ik, &[(j, pj), (l, el)]);
+    let ir = b.finish();
+    let (st, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    assert!(!text.contains("monitor"), "{text}");
+    assert_eq!(text.matches("synchronized (obj) {").count(), 1, "{text}");
+    assert!(!text.contains("catch"), "{text}");
+    for blk in [h1, h2, j, k, t, l] {
+        assert!(st.ledger.handler_blocks.contains(&blk), "{blk}: {text}");
+    }
+}
+
+#[test]
+fn a_merged_monitor_handler_releases_the_lock_through_phis() {
+    // mobywatel `h8.y0.W(J)V`: the merged handler's monitor-exit names the lock through
+    // phis R8 left in the handlers (`l = phi(o, ..)`), and one of the handlers covers
+    // the monitor-exit itself: `synchronized (o) { v = parse(s); w = parse(s); }`.
+    let p = program("java-trycatch.dex");
+    let (mut b, o, s, decl, thr) = locked_method(&p);
+    let parse = method(&p, PARSE);
+    let int = Some(TypeHint::Prim(Prim::Int));
+    let e = b.block();
+    let b1 = b.block();
+    let b2 = b.block();
+    let exit = b.block();
+    let h1 = b.block();
+    let h2 = b.block();
+    let k = b.block();
+    let t = b.block();
+    b.stmt(e, Op::MonitorEnter { obj: o });
+    b.goto(e, b1);
+    let v = b.call(b1, parse, &[s], int).unwrap();
+    b.goto(b1, b2);
+    let w = b.call(b2, parse, &[s], int).unwrap();
+    b.goto(b2, exit);
+    let r = b.add(exit, v, w);
+    b.stmt(exit, Op::MonitorExit { obj: o });
+    b.ret(exit, Some(r));
+    let e1 = exception(&mut b, h1, thr);
+    b.goto(h1, k);
+    // h2 keeps the lock's register in a phi over its predecessors, k among them.
+    let (lock2, il2) = b.phi(h2, TypeHint::Exact(ty(&p, "Ljava/lang/Object;")));
+    let e2 = exception(&mut b, h2, thr);
+    b.goto(h2, k);
+    let (lock, il) = b.phi(k, TypeHint::Exact(ty(&p, "Ljava/lang/Object;")));
+    let (ex, ie) = b.phi(k, TypeHint::Exact(thr));
+    b.stmt(k, Op::MonitorExit { obj: lock });
+    b.goto(k, t);
+    b.term(t, Terminator::Throw(ex));
+    b.b.add_catch(b1, None, h1);
+    b.b.add_catch(b2, None, h2);
+    b.b.add_catch(exit, None, h2);
+    b.b.add_catch(k, None, h2);
+    b.phi_args(h2, il2, &[(b2, o), (exit, o), (k, lock)]);
+    b.phi_args(k, il, &[(h1, o), (h2, lock2)]);
+    b.phi_args(k, ie, &[(h1, e1), (h2, e2)]);
+    let ir = b.finish();
+    let (st, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    assert!(!text.contains("monitor"), "{text}");
+    assert_eq!(text.matches("synchronized (obj) {").count(), 1, "{text}");
+    // The handlers' phis go with them: no copy of the lock is left in the body.
+    assert!(!text.contains("obj2"), "{text}");
+    for blk in [h1, h2, k, t] {
+        assert!(st.ledger.handler_blocks.contains(&blk), "{blk}: {text}");
+    }
+}
+
+// ---- declared types of variables without a debug type ----
+
+/// Records34.intervalLength without its local variable table (d8 `--release`): `v = new
+/// Interval(start, end); return v.isEmpty() ? -1 : v.length()`, the calls through the
+/// `Span` interface unless `virtual_length`, which calls `Interval.length` instead.
+fn interval_length(virtual_length: bool) -> String {
+    let p = program("java-records34.dex");
+    let m = method(&p, "Lfx/java/records34/Records34;->intervalLength(II)I");
+    let interval = ty(&p, "Lfx/java/records34/Records34$Interval;");
+    let init = method(&p, "Lfx/java/records34/Records34$Interval;-><init>(II)V");
+    let is_empty = method(&p, "Lfx/java/records34/Records34$Span;->isEmpty()Z");
+    let (length, kind) = if virtual_length {
+        (
+            method(&p, "Lfx/java/records34/Records34$Interval;->length()I"),
+            InvokeKind::Virtual,
+        )
+    } else {
+        (
+            method(&p, "Lfx/java/records34/Records34$Span;->length()I"),
+            InvokeKind::Interface,
+        )
+    };
+    let mut b = Build::new(m);
+    let start = b.param(TypeHint::Prim(Prim::Int));
+    let end = b.param(TypeHint::Prim(Prim::Int));
+    let e = b.block();
+    let empty = b.block();
+    let full = b.block();
+    let v = b.op(e, TypeHint::Exact(interval), |dst| Op::NewInstance {
+        dst,
+        ty: interval,
+    });
+    let args = b.args(&[v, start, end]);
+    b.stmt(
+        e,
+        Op::Invoke {
+            dst: None,
+            kind: InvokeKind::Direct,
+            target: InvokeTarget::Method(init),
+            args,
+        },
+    );
+    let args = b.args(&[v]);
+    let z = b.op(e, TypeHint::Prim(Prim::Boolean), |dst| Op::Invoke {
+        dst: Some(dst),
+        kind: InvokeKind::Interface,
+        target: InvokeTarget::Method(is_empty),
+        args,
+    });
+    b.branch(e, Cond::Eq, z, None, full, empty);
+    let m1 = b.i32(empty, -1);
+    b.ret(empty, Some(m1));
+    let args = b.args(&[v]);
+    let n = b.op(full, TypeHint::Prim(Prim::Int), |dst| Op::Invoke {
+        dst: Some(dst),
+        kind,
+        target: InvokeTarget::Method(length),
+        args,
+    });
+    b.ret(full, Some(n));
+    let ir = b.finish();
+    let decl = declared(m, vec![Type::Prim(Prim::Int); 2], Type::Prim(Prim::Int));
+    // The unit's generic declarations say that `Span` takes no type arguments.
+    let sigs = UnitSignatures::of_irs(&p, std::iter::once(&ir));
+    run_with(&p, &ir, &decl, Tier::Expression, &sigs).unwrap().1
+}
+
+#[test]
+fn a_variable_used_only_through_an_interface_is_declared_with_it() {
+    // PROFILE d8-release: `Interval v` would make javac call `Interval.length` with
+    // invoke-virtual where the original calls `Span.length` with invoke-interface.
+    let text = interval_length(false);
+    assert!(
+        text.contains("Records34$Span span = new Records34$Interval(i, i2);"),
+        "{text}"
+    );
+    assert!(text.contains("span.isEmpty()"), "{text}");
+}
+
+#[test]
+fn a_variable_a_class_method_is_called_on_keeps_its_class() {
+    let text = interval_length(true);
+    assert!(
+        text.contains("Records34$Interval interval = new Records34$Interval(i, i2);"),
+        "{text}"
+    );
+}
+
+// ---- phi copies a local copy already made ----
+
+#[test]
+fn a_phi_copy_of_the_value_a_local_copy_just_assigned_is_not_repeated() {
+    // java17 `Asserts.count`: `int last = start; for (int i = 0; i < n; i++) last = f(i);
+    // return last;` with local variable information (here `start` is `a`, `last` is
+    // `add`). `start`'s value is bound to `last` too (a local copy, `int last = start;`),
+    // and the loop's phi `last` starts from it: the phi copy on the loop's entry edge
+    // would print `last = start;` a second time, between `int i = 0;` and the loop.
+    let p = program("java-arith.dex");
+    let m = method(&p, INT_BINARY);
+    let (Some(a), Some(add)) = (whole_range(&p, "a", 0), whole_range(&p, "add", 1)) else {
+        return;
+    };
+    let mut b = Build::with_locals(m, vec![a, add]);
+    let int = TypeHint::Prim(Prim::Int);
+    let start = b.param(int);
+    let n = b.param(int);
+    let e = b.block();
+    let head = b.block();
+    let body = b.block();
+    let exit = b.block();
+    b.b.bind_local(dexrs_ir::LocalRangeId(0), start, CodeUnit(0));
+    let zero = b.i32(e, 0);
+    b.bind(1, e, start);
+    b.goto(e, head);
+    let (i, pi) = b.phi(head, TypeHint::Int32);
+    let (last, pl) = b.phi(head, TypeHint::Int32);
+    b.bind(1, head, last);
+    b.branch(head, Cond::Ge, i, Some(n), exit, body);
+    let next = b.call(body, m, &[i, i], Some(int)).unwrap();
+    b.bind(1, body, next);
+    let one = b.i32(body, 1);
+    let i2 = b.add(body, i, one);
+    b.goto(body, head);
+    b.phi_args(head, pi, &[(e, zero), (body, i2)]);
+    b.phi_args(head, pl, &[(e, start), (body, next)]);
+    b.ret(exit, Some(last));
+    let ir = b.finish();
+    let mut decl = declared(m, vec![Type::Prim(Prim::Int); 2], Type::Prim(Prim::Int));
+    decl.locals = vec![Some(Type::Prim(Prim::Int)); 2];
+    decl.bindings = ir.local_bindings.clone();
+    let (_, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    assert_eq!(text.matches("= a;").count(), 1, "{text}");
+    assert!(text.contains("int add = a;"), "{text}");
 }

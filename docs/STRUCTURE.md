@@ -122,7 +122,14 @@ Phase 4, Kotlin). This is the contract for both. Read `docs/IR.md`,
      between the arms of `c ? new A(x) : new A(y)`: when every use of `v`
      before its `<init>` is that `<init>`, and the `<init>`s lie on disjoint
      paths, each becomes its own `New` at its invoke (the allocation moves
-     to the invoke, as for a single `<init>`). Any other `NewInstance`
+     to the invoke, as for a single `<init>`). R8 removes a constructor call
+     it proves always throws, or whose object nothing uses, and keeps the
+     `NewInstance` for its class-initialisation effect: a `NewInstance` with
+     no `<init>` and no use of its value prints that effect exactly, as a
+     call of a synthesised `private static void dexrs$init(Class<?> c)`
+     (`Class.forName(c.getName(), true, c.getClassLoader())`, a
+     `ClassNotFoundException` rethrown as `NoClassDefFoundError`) with the
+     class literal. Any other `NewInstance`
      whose `<init>` is missing or lies on more than one path is a
      structuring failure (`docs/DECOMPILE.md` §11): no tier can print an
      uninitialised object. In a constructor, the `invoke-direct

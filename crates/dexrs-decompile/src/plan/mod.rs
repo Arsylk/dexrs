@@ -9,6 +9,8 @@
 pub(crate) mod aliases;
 pub(crate) mod bridges;
 pub(crate) mod env;
+pub(crate) mod inner;
+pub(crate) mod obscured;
 pub(crate) mod refs;
 pub(crate) mod throws;
 pub(crate) mod units;
@@ -24,8 +26,10 @@ use crate::options::DecompileOptions;
 ///
 /// The plan is a pure function of the program and the options' budgets: the units (rule
 /// (2) applied to a fixpoint), the alias table with its override groups, the name
-/// environment, the throws summaries with their call-graph fixpoint, and the framework
-/// class set's identity.
+/// environment, the throws summaries with their call-graph fixpoint, the framework class
+/// set's identity, and the inner-class decisions of the member classes (`docs/DECOMPILE.md`
+/// §8, [`Plan::inner`]), made once from each class's own constructors so that every unit
+/// that creates or extends a class applies the same one.
 #[must_use]
 pub fn plan(program: &Program<'_>, opts: &DecompileOptions) -> Plan {
     let decl_refs = refs::collect(program);
@@ -53,12 +57,14 @@ pub fn plan(program: &Program<'_>, opts: &DecompileOptions) -> Plan {
         framework,
         decl_refs,
     };
-    match Plan::new(program, parts) {
+    let plan = match Plan::new(program, parts) {
         Ok(plan) => plan,
         // The units are a partition of the classes by construction; should that ever not
         // hold, every class becomes its own unit rather than the plan failing.
         Err(_) => Plan::new(program, singletons(program)).unwrap_or_else(|_| empty_plan(program)),
-    }
+    };
+    let table = inner::table(program, &plan, opts.budgets.lift);
+    plan.with_inner(table)
 }
 
 /// The units of `program` (`docs/DECOMPILE.md` §2, "Units"), as [`plan`] computes them:

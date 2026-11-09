@@ -52,6 +52,7 @@ mod record_order;
 mod report;
 mod skeleton;
 mod stubs;
+mod supertypes;
 mod values;
 
 pub use driver::{UnitOutput, decompile_unit};

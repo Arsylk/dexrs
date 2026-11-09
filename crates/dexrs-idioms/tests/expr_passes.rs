@@ -1433,6 +1433,93 @@ fn for_each_over_arrays_and_iterables() {
     });
 }
 
+#[test]
+fn for_each_keeps_the_declarations_conversion_over_a_raw_iterable() {
+    // mobywatel b3.w.g: `Iterator<Integer> it = list.iterator(); while (it.hasNext()) {
+    // Integer x = it.next(); t += x.intValue(); }` over a raw `List`: the loop's element is
+    // an Object, so the declaration keeps the conversion as a cast, `Integer x = (Integer)
+    // obj;`, which the bytecode's check-cast performed.
+    with("java-loops", "Lfx/java/loops/Loops;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let list = h.program.symbols().lookup_type("Ljava/util/List;").unwrap();
+        let integer = h.class("Ljava/lang/Integer;");
+        let raw_list = JType::class(list);
+        let iter_t = JType::generic(
+            h.ty("Ljava/util/Iterator;"),
+            vec![JTypeArg::Type(integer.clone())],
+        );
+        let m = h.m("Lfx/java/loops/Loops;->total(Ljava/util/List;)I");
+        let iterator = h.m("Ljava/util/List;->iterator()Ljava/util/Iterator;");
+        let has_next = h.m("Ljava/util/Iterator;->hasNext()Z");
+        let next = h.m("Ljava/util/Iterator;->next()Ljava/lang/Object;");
+        let int_value = h.m("Ljava/lang/Integer;->intValue()I");
+        let stmts = vec![
+            declare(1, int(0)),
+            declare(
+                2,
+                call(
+                    iterator,
+                    InvokeKind::Interface,
+                    Some(local(0, raw_list.clone())),
+                    vec![],
+                    iter_t.clone(),
+                ),
+            ),
+            Stmt::While {
+                cond: call(
+                    has_next,
+                    InvokeKind::Interface,
+                    Some(local(2, iter_t.clone())),
+                    vec![],
+                    JType::BOOLEAN,
+                ),
+                body: vec![
+                    declare(
+                        3,
+                        call(
+                            next,
+                            InvokeKind::Interface,
+                            Some(local(2, iter_t.clone())),
+                            vec![],
+                            integer.clone(),
+                        ),
+                    ),
+                    assign(
+                        local(1, JType::INT),
+                        bin(
+                            JBinOp::Add,
+                            local(1, JType::INT),
+                            call(
+                                int_value,
+                                InvokeKind::Virtual,
+                                Some(local(3, integer.clone())),
+                                vec![],
+                                JType::INT,
+                            ),
+                            JType::INT,
+                        ),
+                    ),
+                ],
+                label: None,
+            },
+            Stmt::Return(Some(local(1, JType::INT))),
+        ];
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::INT,
+            vec![raw_list],
+            vec![JType::INT, iter_t, integer],
+            stmts,
+        );
+        assert!(run("for-each", &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(java.contains("for (Object "), "{java}");
+        assert!(java.contains(" = (Integer) obj;"), "{java}");
+    });
+}
+
 // ---------------------------------------------------------------------------------------
 // Generic casts
 
@@ -2041,6 +2128,133 @@ fn try_with_resources_keeps_declarations_between_the_resource_and_the_try() {
             }
         });
     }
+}
+
+#[test]
+fn legalise_casts_into_wildcard_captures_and_through_object() {
+    use dexrs_ast::{JTypeParam, JTypeVarOwner, MemberAst};
+    with("java-generics", "Lfx/java/generics/Generics;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let list = h.ty("Ljava/util/List;");
+        let object = h.class("Ljava/lang/Object;");
+        let number = h.class("Ljava/lang/Number;");
+        let integer = h.class("Ljava/lang/Integer;");
+        let objects = object.clone().array_of();
+        let to_array = h.m(
+            "Lfx/java/generics/Generics;->toArray(Ljava/util/List;[Ljava/lang/Object;)[Ljava/lang/Object;",
+        );
+        let add = h.m("Ljava/util/List;->add(Ljava/lang/Object;)Z");
+        let t = JType::TypeVar {
+            owner: JTypeVarOwner::Method(to_array),
+            index: 0,
+            name: "T".into(),
+        };
+        let with_t = |unit: &mut dexrs_ast::UnitAst| {
+            if let MemberAst::Method(m) = &mut unit.classes[0].members[0] {
+                m.type_params = vec![JTypeParam {
+                    name: "T".into(),
+                    bounds: vec![],
+                }];
+            }
+        };
+        // (a) hink v3.y0.c (AbstractMessageLite.addAll): an Object into `List<? super T>`
+        // takes a cast to T, which converts to the capture of `? super T`.
+        let super_t = JType::generic(list, vec![JTypeArg::Super(t.clone())]);
+        let mut unit = h.unit(
+            to_array,
+            MethodKind::Static,
+            objects.clone(),
+            vec![super_t.clone(), objects.clone()],
+            vec![object.clone()],
+            vec![
+                declare(2, index(local(1, objects.clone()), int(0), object.clone())),
+                Stmt::Expr(call(
+                    add,
+                    InvokeKind::Interface,
+                    Some(local(0, super_t.clone())),
+                    vec![local(2, object.clone())],
+                    JType::BOOLEAN,
+                )),
+                Stmt::Return(Some(local(1, objects.clone()))),
+            ],
+        );
+        with_t(&mut unit);
+        assert!(run(LEGALISE, &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(java.contains(".add((T) obj);"), "{java}");
+        assert!(!run(LEGALISE, &mut unit, &facts), "legalise is idempotent");
+        // (b) hink v3.k3.e (protobuf's inlined getUnknownFieldsSerializedSize): a value
+        // that converts only to the erasure of a parameter typed by the capture of a
+        // wildcard of the receiver casts the receiver to its raw type.
+        let extends_number = JType::generic(list, vec![JTypeArg::Extends(number)]);
+        let mut unit = h.unit(
+            to_array,
+            MethodKind::Static,
+            objects.clone(),
+            vec![extends_number.clone(), objects.clone()],
+            vec![integer.clone()],
+            vec![
+                declare(2, Expr::lit(Literal::Null, JType::Null)),
+                Stmt::Expr(call(
+                    add,
+                    InvokeKind::Interface,
+                    Some(local(0, extends_number.clone())),
+                    vec![local(2, integer.clone())],
+                    JType::BOOLEAN,
+                )),
+                Stmt::Return(Some(local(1, objects.clone()))),
+            ],
+        );
+        with_t(&mut unit);
+        assert!(run(LEGALISE, &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(java.contains("((List) list).add("), "{java}");
+        assert!(!run(LEGALISE, &mut unit, &facts), "legalise is idempotent");
+        // mobywatel androidx.compose.ui.node.g$f.c: a method declared to return Void (it
+        // never returns) cast to Number: javac rejects the cast between two unrelated
+        // classes, so it goes through Object, the same check-cast.
+        let void = h.class("Ljava/lang/Void;");
+        let number = h.class("Ljava/lang/Number;");
+        let mut unit = h.unit(
+            to_array,
+            MethodKind::Static,
+            objects.clone(),
+            vec![extends_number.clone(), objects.clone()],
+            vec![void.clone(), number.clone()],
+            vec![
+                declare(2, Expr::lit(Literal::Null, JType::Null)),
+                declare(3, cast(number, local(2, void))),
+                Stmt::Return(Some(local(1, objects.clone()))),
+            ],
+        );
+        with_t(&mut unit);
+        assert!(run(LEGALISE, &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(java.contains(" = (Number) (Object) "), "{java}");
+        assert!(!run(LEGALISE, &mut unit, &facts), "legalise is idempotent");
+        // A value that converts to the capture already is left alone.
+        let mut unit = h.unit(
+            to_array,
+            MethodKind::Static,
+            objects.clone(),
+            vec![super_t.clone(), objects.clone()],
+            vec![t.clone()],
+            vec![
+                declare(2, Expr::lit(Literal::Null, JType::Null)),
+                Stmt::Expr(call(
+                    add,
+                    InvokeKind::Interface,
+                    Some(local(0, super_t)),
+                    vec![local(2, t)],
+                    JType::BOOLEAN,
+                )),
+                Stmt::Return(Some(local(1, objects))),
+            ],
+        );
+        with_t(&mut unit);
+        assert!(!run(LEGALISE, &mut unit, &facts), "{}", h.java(&unit));
+    });
 }
 
 #[test]

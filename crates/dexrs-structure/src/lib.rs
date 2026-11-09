@@ -19,7 +19,10 @@
 //!    whose normal-exit `MonitorExit`s and handler are removed: the body is the code the
 //!    `MonitorEnter` reaches before a block releases the lock (R8 leaves the code between
 //!    them without catch edges where nothing can throw), a releasing block followed by
-//!    code that can throw being the statement's join. A last catch-all whose
+//!    code that can throw being the statement's join. Several catch-all handlers
+//!    `Exception e_i; goto J` that merge into one `phi(e_i); MonitorExit m; throw` (R8
+//!    splits the body's ranges) are one monitor handler, whose keys all belong to the
+//!    region. A last catch-all whose
 //!    code every normal exit of its `try` duplicates (`finally`) becomes the statement's
 //!    `finally` block, its copies removed (`finally`). A `MonitorEnter`/`MonitorExit` pair
 //!    of one block with nothing that can throw between them is a `synchronized` statement
@@ -92,6 +95,32 @@
 //! - A catch clause's code must throw to exactly the chain enclosing its `try`;
 //!   otherwise the method fails with [`Error::TryNesting`] rather than print a nesting
 //!   that catches, or lets escape, what the bytecode does not.
+//! - Catch lists are compared modulo shadowing: an entry an earlier entry catches all of
+//!   (a catch-all, the same class, or a superclass, by the program's hierarchy) is one d8
+//!   and R8 drop, so `[IOException]` nests in `[FileNotFoundException]` and `[<any>]` in
+//!   any chain. Nesting that the own entries' shadowing alone makes true (the whole tail
+//!   shadowed) is only a loose match, and a chain the handler's code names exactly (or
+//!   with the entries the own clauses shadow left out) is preferred to a longer one it
+//!   merely nests in.
+//! - When no build without it succeeds, a catch clause may hold `try` statements of its
+//!   own: the keys of its code whose first handler the clause's handler dominates stand
+//!   for the chain those statements lie in (their parents, outwards, not past a
+//!   `synchronized` key), the clause's chain is the one every remaining key nests in, a
+//!   key ending in a catch-all whose handler lies outside the clause must be named by it,
+//!   and a handler whose code throws nothing splits its key where the rest is the catch
+//!   list of some block. Builds without this rule come first, so that every method they
+//!   structure keeps its tree.
+//! - An uncovered block whose only instruction that can throw is a `MonitorExit` of a
+//!   lock the method takes, before a `return` or a jump, carries no catch key: it ends a
+//!   `synchronized` body (javac's `catch (E e) { ..; return; }` inside one).
+//! - A variable without a debug type is declared with the interface its uses name when
+//!   every use is the receiver of a method of that interface (the most specific one when
+//!   several), an argument, returned or stored value whose slot accepts it, or a
+//!   comparison, and its definitions are classes that implement it (`ArrayList` values
+//!   used through `List` declare `List`), so that javac calls the interface as the
+//!   original does.
+//! - A phi copy on an edge out of a block whose local copy already assigned the same
+//!   value to the variable, nothing after it writing the variable, is left out.
 //! - An `invoke-super` on anything but `this` keeps its receiver: Java has no form for
 //!   it, and `dexrs_ast::verify` rejects the call.
 //! - A `throw` whose operand the types repair with a cast (a debug local of a wider type
@@ -155,6 +184,7 @@ mod ledger;
 mod level;
 #[cfg(test)]
 mod tests;
+mod view;
 mod wait;
 
 use dexrs_ast::{Body, MethodKind, Tier};

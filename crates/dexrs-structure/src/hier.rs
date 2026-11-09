@@ -30,6 +30,14 @@
 //! inlines a synchronized method into another holding the lock) is formed first and its
 //! monitor operations are its own.
 //!
+//! Catch lists are compared modulo shadowing ([`shadows`]): d8 and R8 drop an entry that
+//! an earlier one catches all of (a catch-all, the same class, a superclass), so a range
+//! inside `try { .. } catch (IOException e)` that a `catch (FileNotFoundException e)`
+//! encloses lists only the `IOException` handler, and a `finally` handler's range lists
+//! nothing past its catch-all. A monitor handler may also be entered through several
+//! catch-all handlers that merge into its `monitor-exit` (R8 splits the body's ranges);
+//! their keys are all the region's.
+//!
 //! The collapsed regions form a tree: the root region holds the method's top-level nodes,
 //! a `Try` node holds its body and its clause regions, a `Sync` node its body. Each region
 //! is single-entry, and every edge between nodes enters a node at its entry block, so an
@@ -183,18 +191,46 @@ impl Keys {
 /// The longest catch list structured: a longer one fails with [`Error::TryNesting`].
 const MAX_CATCHES: usize = 256;
 
+/// Whether an earlier catch entry of type `own` shadows a later one of type `x`: a
+/// catch-all catches everything, and a class catches itself and its subclasses, so no
+/// exception ever reaches the later entry. d8 and R8 drop shadowed entries from a catch
+/// list: a range inside `try { .. } catch (IOException e)` that a `catch
+/// (FileNotFoundException e)` encloses lists only the `IOException` handler.
+/// `sub(x, o)` says whether class `x` is known to be a subtype of class `o`.
+fn shadows(
+    own: Option<TypeId>,
+    x: Option<TypeId>,
+    sub: &mut dyn FnMut(TypeId, TypeId) -> bool,
+) -> bool {
+    match (own, x) {
+        (None, _) => true,
+        (Some(o), Some(t)) => o == t || sub(t, o),
+        (Some(_), None) => false,
+    }
+}
+
 /// Whether a block whose catch list is `k` can sit directly in a position whose chain is
 /// `tail`, or inside a `try` there: `k` is `tail`, or `own ++ tail` with the entries of
-/// `tail` that `own` shadows left out, for a non-empty prefix `own` of `k`. With
-/// `strict`, `own` holds no catch-all (which would shadow everything, so any `tail`
-/// follows it vacuously). Entry `m` of the result answers this for `tail = list[m..]`,
-/// for every `m` in `0..=list.len()`; `work` counts the entries compared.
+/// `tail` that `own` shadows ([`shadows`]) left out, for a non-empty prefix `own` of `k`.
+/// With `strict`, `own` holds no catch-all (which would shadow everything, so any `tail`
+/// follows it vacuously), and `own` followed by nothing nests only in the empty tail.
+/// Entry `m` of the result answers this for `tail = list[m..]`,
+/// for every `m` in `0..=list.len()`; `work` counts the entries and subtype pairs
+/// compared.
 ///
 /// For one split of `k` into `own` and `rest`, the entries of `list[m..]` that `own`
 /// does not shadow must be exactly `rest`: the last `rest.len()` unshadowed entries of
 /// `list` must equal `rest`, and `m` must lie after the one before them and at or before
-/// the first of them. So each split costs one walk from the end of `list`.
-fn nest_suffixes(k: &[Catch], list: &[Catch], strict: bool, work: &mut u64) -> Vec<bool> {
+/// the first of them. So each split costs one walk from the end of `list`; whether an
+/// entry of `list` is shadowed is kept per entry and only tested against the own entries
+/// added since, as `own` grows by one entry per split.
+fn nest_suffixes(
+    k: &[Catch],
+    list: &[Catch],
+    strict: bool,
+    work: &mut u64,
+    sub: &mut dyn FnMut(TypeId, TypeId) -> bool,
+) -> Vec<bool> {
     let len = list.len();
     let first_all = k.iter().position(|c| c.ty.is_none());
     if !strict && first_all.is_some() {
@@ -218,11 +254,15 @@ fn nest_suffixes(k: &[Catch], list: &[Catch], strict: bool, work: &mut u64) -> V
         }
     }
     let splits = first_all.unwrap_or(k.len());
-    let mut own: BTreeSet<Option<TypeId>> = BTreeSet::new();
+    // The own entries so far (none is a catch-all), and per entry of `list` whether one of
+    // them shadows it and how many of them it was tested against.
+    let mut own: Vec<Option<TypeId>> = Vec::new();
+    let mut shadowed = vec![false; len];
+    let mut tested = vec![0usize; len];
     let mut found: Vec<usize> = Vec::new();
     for j in 1..=splits {
         let Some(c) = k.get(j - 1) else { break };
-        own.insert(c.ty);
+        own.push(c.ty);
         let rest = k.get(j..).unwrap_or(&[]);
         let r = rest.len();
         // The last r + 1 positions of `list` whose entries `own` does not shadow.
@@ -231,7 +271,18 @@ fn nest_suffixes(k: &[Catch], list: &[Catch], strict: bool, work: &mut u64) -> V
         while p > 0 && found.len() <= r {
             p -= 1;
             *work += 1;
-            if list.get(p).is_some_and(|x| !own.contains(&x.ty)) {
+            let Some(entry) = list.get(p) else { continue };
+            let (Some(sh), Some(seen)) = (shadowed.get_mut(p), tested.get_mut(p)) else {
+                continue;
+            };
+            while !*sh && *seen < own.len() {
+                if let Some(&earlier) = own.get(*seen) {
+                    *work += 1;
+                    *sh = shadows(earlier, entry.ty, sub);
+                }
+                *seen += 1;
+            }
+            if !*sh {
                 found.push(p);
             }
         }
@@ -253,7 +304,15 @@ fn nest_suffixes(k: &[Catch], list: &[Catch], strict: bool, work: &mut u64) -> V
         } else {
             found.get(r - 1).copied().unwrap_or(len)
         };
-        let lo = found.get(r).map_or(0, |&q| q + 1);
+        // With nothing left after `own`, `own` must shadow the whole tail; strictly only
+        // the empty one, since `own` shadowing a whole non-empty tail says no more about
+        // it than a catch-all would (`[CE, Exception]` follows any chain of `Exception`
+        // subclasses).
+        let lo = if strict && r == 0 {
+            len
+        } else {
+            found.get(r).map_or(0, |&q| q + 1)
+        };
         if lo <= hi {
             mark(lo, hi, &mut marks);
         }
@@ -268,9 +327,64 @@ fn nest_suffixes(k: &[Catch], list: &[Catch], strict: bool, work: &mut u64) -> V
     ok
 }
 
+/// Whether the code of a handler whose catch list is `q` names the chain `list[m..]`
+/// that encloses a `try` with the clauses `list[..m]`, for every `m` in `0..=list.len()`:
+/// `list[m..]` is `q` itself, or `q` without the entries `list[..m]` shadows
+/// ([`shadows`]) when something of `q` remains, or, with `full`, even when nothing does
+/// (a `finally` whose catch-all the own clauses shadow entirely). Kotlin nests `catch (e:
+/// CancellationException) { throw e }` inside a `try` that catches it too, so the inner
+/// clauses' code names the outer chain without its shadowed entry, and the inner catch
+/// list drops the entries its own clauses shadow. `work` counts the entries compared.
+fn named_suffixes(
+    q: &[Catch],
+    list: &[Catch],
+    full: bool,
+    work: &mut u64,
+    sub: &mut dyn FnMut(TypeId, TypeId) -> bool,
+) -> Vec<bool> {
+    let len = list.len();
+    let mut out = vec![false; len + 1];
+    // Which entries of `q` the own entries `list[..m]` shadow, and how many remain.
+    let mut shadowed = vec![false; q.len()];
+    let mut left = q.len();
+    for m in 0..=len {
+        if m > 0 {
+            if let Some(o) = list.get(m - 1) {
+                for (x, sh) in q.iter().zip(shadowed.iter_mut()) {
+                    *work += 1;
+                    if !*sh && shadows(o.ty, x.ty, sub) {
+                        *sh = true;
+                        left -= 1;
+                    }
+                }
+            }
+        }
+        let tail = list.get(m..).unwrap_or(&[]);
+        let literal = tail == q;
+        let restored = (left > 0 || full)
+            && left == tail.len()
+            && q.iter()
+                .zip(&shadowed)
+                .filter(|(_, sh)| !**sh)
+                .map(|(x, _)| x)
+                .eq(tail.iter());
+        *work += q.len() as u64 + 1;
+        if let Some(slot) = out.get_mut(m) {
+            *slot = literal || restored;
+        }
+    }
+    out
+}
+
 /// Whether `k` nests in `tail` ([`nest_suffixes`] for the whole of `tail`).
-fn nests_in(k: &[Catch], tail: &[Catch], strict: bool, work: &mut u64) -> bool {
-    nest_suffixes(k, tail, strict, work)
+fn nests_in(
+    k: &[Catch],
+    tail: &[Catch],
+    strict: bool,
+    work: &mut u64,
+    sub: &mut dyn FnMut(TypeId, TypeId) -> bool,
+) -> bool {
+    nest_suffixes(k, tail, strict, work, sub)
         .first()
         .copied()
         .unwrap_or(false)
@@ -280,12 +394,22 @@ fn nests_in(k: &[Catch], tail: &[Catch], strict: bool, work: &mut u64) -> bool {
 #[cfg(test)]
 pub(crate) mod reference {
     use dexrs_ir::Catch;
+    use dexrs_model::TypeId;
 
-    fn shadowed(c: &Catch, own: &[Catch]) -> bool {
-        own.iter().any(|o| o.ty.is_none() || o.ty == c.ty)
+    fn shadowed(c: &Catch, own: &[Catch], sub: &dyn Fn(TypeId, TypeId) -> bool) -> bool {
+        own.iter().any(|o| match (o.ty, c.ty) {
+            (None, _) => true,
+            (Some(a), Some(b)) => a == b || sub(b, a),
+            (Some(_), None) => false,
+        })
     }
 
-    pub(crate) fn nested(k: &[Catch], tail: &[Catch], strict: bool) -> bool {
+    pub(crate) fn nested(
+        k: &[Catch],
+        tail: &[Catch],
+        strict: bool,
+        sub: &dyn Fn(TypeId, TypeId) -> bool,
+    ) -> bool {
         if k == tail {
             return true;
         }
@@ -294,14 +418,22 @@ pub(crate) mod reference {
             if strict && own.iter().any(|c| c.ty.is_none()) {
                 return false;
             }
-            let mut filtered = tail.iter().filter(|c| !shadowed(c, own));
+            if strict && rest.is_empty() && !tail.is_empty() {
+                return false;
+            }
+            let mut filtered = tail.iter().filter(|c| !shadowed(c, own, sub));
             rest.iter().all(|r| filtered.next() == Some(r)) && filtered.next().is_none()
         })
     }
 
-    pub(crate) fn suffixes(k: &[Catch], list: &[Catch], strict: bool) -> Vec<bool> {
+    pub(crate) fn suffixes(
+        k: &[Catch],
+        list: &[Catch],
+        strict: bool,
+        sub: &dyn Fn(TypeId, TypeId) -> bool,
+    ) -> Vec<bool> {
         (0..=list.len())
-            .map(|m| nested(k, list.get(m..).unwrap_or(&[]), strict))
+            .map(|m| nested(k, list.get(m..).unwrap_or(&[]), strict, sub))
             .collect()
     }
 }
@@ -327,6 +459,9 @@ struct KeyPlan {
     escapes: bool,
     /// The monitor handler, when the key is a `synchronized` region's.
     monitor: Option<usize>,
+    /// Whether all of the key is its own clauses and the last one is a catch-all: nothing
+    /// escapes the body, and the parent is the chain the clauses' code lies in.
+    catch_all: bool,
 }
 
 struct Builder<'c, 'a, 'p> {
@@ -355,6 +490,30 @@ struct Builder<'c, 'a, 'p> {
     locks: Option<HashMap<ValueId, LockFacts>>,
     /// Whether a key's parent may come from its handlers' evidence.
     evidence_parents: bool,
+    /// Whether the keys of `try` statements inside a catch clause stand for the chain they
+    /// lie in ([`Self::lift`]) when the clause's own chain is chosen, and a key ending in a
+    /// catch-all whose handler lies outside a clause is that clause's chain rather than a
+    /// `try` inside it. Tried after the builds without it, which every method that they
+    /// structure keeps.
+    lift_nested: bool,
+    /// The keys below this one are catch lists of blocks of the method; the others are
+    /// chains interned while keys are split.
+    real_keys: KeyId,
+    /// Whether one caught class is known to be a subtype of another ([`shadows`]),
+    /// memoised per pair.
+    sub_memo: HashMap<(TypeId, TypeId), bool>,
+}
+
+/// Whether class `x` is known to be a subtype of class `o`, memoised in `memo`.
+fn subtype_memo(
+    program: &dexrs_model::Program<'_>,
+    memo: &mut HashMap<(TypeId, TypeId), bool>,
+    x: TypeId,
+    o: TypeId,
+) -> bool {
+    *memo
+        .entry((x, o))
+        .or_insert_with(|| program.is_subtype(x, o) == Subtype::Yes)
 }
 
 /// What the method does with one lock value, from one pass over its blocks.
@@ -402,10 +561,13 @@ pub(crate) fn build(cx: &mut Cx<'_, '_>) -> Result<Hier> {
     let mut demoted: Vec<(BlockId, &'static str)> = Vec::new();
     let mut first: Option<Error> = None;
     // The plain build of the stage before these rules comes last, so that no method
-    // these rules would fail is lost.
-    let mut tries: Vec<(bool, bool)> = Vec::new();
+    // these rules would fail is lost. Lifting the keys of `try` statements inside catch
+    // clauses comes after every build without it, so that each method those builds
+    // structure keeps its tree.
+    let mut tries: Vec<(bool, bool, bool)> = Vec::new();
+    let lifted = [(false, true, true), (true, true, true)];
     for _ in 0..8 {
-        match build_with(cx, &plain, false) {
+        match build_with(cx, &plain, false, false) {
             Err(Error::Monitor { handler, why })
                 if all_relaxed.contains(&handler) && plain.insert(handler) =>
             {
@@ -414,7 +576,12 @@ pub(crate) fn build(cx: &mut Cx<'_, '_>) -> Result<Hier> {
             }
             Err(e) if !matches!(e, Error::Budget) => {
                 first.get_or_insert(e);
-                tries = vec![(false, true), (true, false), (true, true)];
+                tries = vec![
+                    (false, true, false),
+                    (true, false, false),
+                    (true, true, false),
+                ];
+                tries.extend(lifted);
                 break;
             }
             Ok(h) => {
@@ -425,12 +592,13 @@ pub(crate) fn build(cx: &mut Cx<'_, '_>) -> Result<Hier> {
         }
     }
     if tries.is_empty() {
-        tries = vec![(true, false), (true, true)];
+        tries = vec![(true, false, false), (true, true, false)];
+        tries.extend(lifted);
     }
-    for (all, evidence) in tries {
+    for (all, evidence, lift) in tries {
         cx.ledger = saved.clone();
         let set = if all { &all_relaxed } else { &plain };
-        match build_with(cx, set, evidence) {
+        match build_with(cx, set, evidence, lift) {
             Err(e) if !matches!(e, Error::Budget) => {
                 first.get_or_insert(e);
             }
@@ -472,8 +640,15 @@ fn relaxed_handler(cx: &Cx<'_, '_>, h: BlockId) -> bool {
 }
 
 /// One build: the handlers in `plain` are ordinary catch-alls; with `evidence`, a key's
-/// parent chain may be the one its handlers' code names rather than the rest of the key.
-fn build_with(cx: &mut Cx<'_, '_>, plain: &BTreeSet<BlockId>, evidence: bool) -> Result<Hier> {
+/// parent chain may be the one its handlers' code names rather than the rest of the key;
+/// with `lift`, the keys of `try` statements inside a catch clause stand for the chain
+/// they lie in (`Builder::lift_nested`).
+fn build_with(
+    cx: &mut Cx<'_, '_>,
+    plain: &BTreeSet<BlockId>,
+    evidence: bool,
+    lift: bool,
+) -> Result<Hier> {
     let n = cx.ir.blocks.len();
     let mut b = Builder {
         cx,
@@ -491,9 +666,13 @@ fn build_with(cx: &mut Cx<'_, '_>, plain: &BTreeSet<BlockId>, evidence: bool) ->
         evidence: HashMap::new(),
         locks: None,
         evidence_parents: evidence,
+        lift_nested: lift,
+        real_keys: 0,
+        sub_memo: HashMap::new(),
     };
     b.init()?;
     b.find_monitors(plain)?;
+    b.real_keys = b.keys.lists.len();
     let plans = b.plan_keys()?;
     let order = b.order(&plans)?;
     for k in order {
@@ -517,8 +696,12 @@ impl Builder<'_, '_, '_> {
             let key = if block.catches.is_empty() {
                 // Uncovered code joins any region unless it holds something that can
                 // actually throw: d8 leaves out of its ranges what it proves cannot
-                // (a field of `this`, a string constant).
-                self.cx.may_throw_unsafe(blk).then_some(ROOT)
+                // (a field of `this`, a string constant). A block that only releases a
+                // lock before it returns or jumps is the end of a `synchronized` body
+                // (javac leaves `monitor-exit; return` out of the monitor handler's range,
+                // in a catch clause too); its `MonitorExit` goes with the statement, or
+                // stays raw and the method falls back.
+                (self.cx.may_throw_unsafe(blk) && !self.releases_only(blk)?).then_some(ROOT)
             } else if self.cx.may_throw(blk) {
                 Some(self.keys.intern(&block.catches))
             } else {
@@ -553,6 +736,25 @@ impl Builder<'_, '_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// Whether uncovered block `b` throws nothing but through a `MonitorExit` that
+    /// releases a lock some `MonitorEnter` of the method takes, as the end of a
+    /// `synchronized` body ([`Release::Tail`]) that returns or jumps.
+    fn releases_only(&self, b: BlockId) -> Result<bool> {
+        let block = self.cx.block(b)?;
+        if matches!(block.term, Terminator::Throw(_)) {
+            return Ok(false);
+        }
+        let Some((lock, _, Release::Tail)) = self.release_of(b)? else {
+            return Ok(false);
+        };
+        Ok(self
+            .cx
+            .ir
+            .insts
+            .iter()
+            .any(|x| matches!(x.op, Op::MonitorEnter { obj } if obj == lock)))
     }
 
     /// The blocks dominated by `h`, without the subtrees of the blocks `stop` names
@@ -614,7 +816,233 @@ impl Builder<'_, '_, '_> {
                 self.monitors.push(m);
             }
         }
+        self.merged_monitors(plain, &locked)
+    }
+
+    /// Finds the monitor handlers R8 enters through several catch-all handlers: each of
+    /// `e_i = exception; goto J` (R8 split the body's ranges, one handler each) leads,
+    /// through blocks that hold only phis, to one block `J` whose only instruction besides
+    /// phis is `MonitorExit m`, which (directly or after a jump) throws the phi of the
+    /// `e_i`; javac's `catch-all; goto J` handler may cover `J` itself, a loop. They are one
+    /// monitor handler, entered at every `e_i` (and the loop handler), whose blocks are all
+    /// of them.
+    fn merged_monitors(
+        &mut self,
+        plain: &BTreeSet<BlockId>,
+        locked: &BTreeSet<ValueId>,
+    ) -> Result<()> {
+        let ir = self.cx.ir;
+        // Each candidate handler with the block J its jumps reach, and the blocks between.
+        let mut by_exit: BTreeMap<BlockId, (Vec<BlockId>, BTreeSet<BlockId>)> = BTreeMap::new();
+        for h in self.handlers() {
+            self.cx.charge(4)?;
+            if plain.contains(&h) || self.monitor_by_handler.contains_key(&h) {
+                continue;
+            }
+            let entry = self.cx.block(h)?;
+            // Phis may come first (R8 keeps a register's value across the edge).
+            let only_exception = entry
+                .insts
+                .iter()
+                .filter_map(|&i| ir.inst(i))
+                .filter(|x| !x.op.is_phi())
+                .count()
+                == 1;
+            if entry
+                .preds
+                .iter()
+                .any(|p| p.edge != dexrs_ir::EdgeKind::Catch(None))
+                || !only_exception
+                || !entry.catches.is_empty()
+            {
+                continue;
+            }
+            let Terminator::Goto(mut cur) = entry.term else {
+                continue;
+            };
+            let mut between = BTreeSet::new();
+            let mut exit = None;
+            for _ in 0..4 {
+                let blk = self.cx.block(cur)?;
+                self.cx.charge(blk.insts.len() as u64 + 1)?;
+                let mut others = blk
+                    .insts
+                    .iter()
+                    .filter_map(|&i| ir.inst(i))
+                    .filter(|x| !x.op.is_phi());
+                match (others.next().map(|x| x.op), others.next(), blk.term) {
+                    (None, None, Terminator::Goto(next)) if blk.catches.is_empty() => {
+                        between.insert(cur);
+                        cur = next;
+                    }
+                    (Some(Op::MonitorExit { .. }), None, _) => {
+                        exit = Some(cur);
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+            let Some(j) = exit else { continue };
+            let slot = by_exit.entry(j).or_default();
+            slot.0.push(h);
+            slot.1.extend(between);
+        }
+        for (j, (group, between)) in by_exit {
+            if let Some(m) = self.merged_monitor(j, &group, &between, locked)? {
+                let idx = self.monitors.len();
+                for &blk in &m.blocks {
+                    if let Some(slot) = self.monitor_of.get_mut(blk.index()) {
+                        *slot = Some(idx);
+                    }
+                    if self.cx.exception_value(blk).is_some() {
+                        self.monitor_by_handler.insert(blk, idx);
+                    }
+                }
+                self.monitors.push(m);
+            }
+        }
         Ok(())
+    }
+
+    /// The values `v` stands for through the phis defined in `blocks`, in `out`; `false`
+    /// when the web of those phis is larger than the blocks can hold.
+    fn through_phis(
+        &mut self,
+        v: ValueId,
+        blocks: &BTreeSet<BlockId>,
+        out: &mut BTreeSet<ValueId>,
+    ) -> Result<bool> {
+        let ir = self.cx.ir;
+        let mut stack = vec![v];
+        let mut seen = BTreeSet::new();
+        let bound = 8 * blocks.len() + 16;
+        while let Some(x) = stack.pop() {
+            self.cx.charge(1)?;
+            if !seen.insert(x) {
+                continue;
+            }
+            if seen.len() > bound {
+                return Ok(false);
+            }
+            let def = ir
+                .value(x)
+                .and_then(|d| d.def.inst())
+                .and_then(|i| ir.inst(i));
+            match def {
+                Some(d) if d.op.is_phi() && blocks.contains(&d.block) => {
+                    if let Op::Phi { args, .. } = d.op {
+                        stack.extend(ir.operands_of(args).iter().copied());
+                    }
+                }
+                _ => {
+                    out.insert(x);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// The monitor handler of the catch-all handlers `group` that lead to block `j`
+    /// through `between` ([`Self::merged_monitors`]), when nothing else enters those
+    /// blocks and what `j` throws is one of the handlers' exceptions.
+    fn merged_monitor(
+        &mut self,
+        j: BlockId,
+        group: &[BlockId],
+        between: &BTreeSet<BlockId>,
+        locked: &BTreeSet<ValueId>,
+    ) -> Result<Option<MonitorHandler>> {
+        let ir = self.cx.ir;
+        let jb = self.cx.block(j)?;
+        let Some(Op::MonitorExit { obj: exit_lock }) = jb
+            .insts
+            .iter()
+            .filter_map(|&i| ir.inst(i))
+            .map(|x| x.op)
+            .find(|op| !op.is_phi())
+        else {
+            return Ok(None);
+        };
+        // javac's handler covering the monitor-exit: `e = exception; goto J`, or one of
+        // the handlers itself.
+        let mut lp: Option<BlockId> = None;
+        match jb.catches.as_slice() {
+            [] => {}
+            [c] if c.ty.is_none() && group.contains(&c.handler) => {}
+            [c] if c.ty.is_none() => {
+                let l = self.cx.block(c.handler)?;
+                let only_j = l.preds.iter().all(|p| p.block == j && p.edge.is_catch());
+                if l.insts.len() != 1 || l.term != Terminator::Goto(j) || !only_j {
+                    return Ok(None);
+                }
+                lp = Some(c.handler);
+            }
+            _ => return Ok(None),
+        }
+        // The throw, in J or in the block J jumps to.
+        let (rethrow, v) = match jb.term {
+            Terminator::Throw(v) => (j, v),
+            Terminator::Goto(t) => {
+                let tb = self.cx.block(t)?;
+                let single = tb.preds.len() == 1 && tb.preds.iter().all(|p| p.block == j);
+                match tb.term {
+                    Terminator::Throw(v) if single && tb.insts.is_empty() => (t, v),
+                    _ => return Ok(None),
+                }
+            }
+            _ => return Ok(None),
+        };
+        let mut blocks: Vec<BlockId> = group.to_vec();
+        blocks.sort_unstable();
+        blocks.extend(between.iter().copied());
+        blocks.push(j);
+        if rethrow != j {
+            blocks.push(rethrow);
+        }
+        blocks.extend(lp);
+        let inside: BTreeSet<BlockId> = blocks.iter().copied().collect();
+        // Nothing else enters the handler's blocks.
+        for &b in between.iter().chain([&j]) {
+            let blk = self.cx.block(b)?;
+            self.cx.charge(blk.preds.len() as u64 + 1)?;
+            if blk.preds.iter().any(|p| !inside.contains(&p.block)) {
+                return Ok(None);
+            }
+        }
+        // What is thrown is one of the handlers' exceptions, through the blocks' phis, and
+        // the lock released is one value through them (R8 merges a register that holds it).
+        let mut leaves = BTreeSet::new();
+        if !self.through_phis(v, &inside, &mut leaves)?
+            || leaves.iter().any(|&x| {
+                !ir.value(x)
+                    .and_then(|d| d.def.inst())
+                    .and_then(|i| ir.inst(i))
+                    .is_some_and(|d| d.op.is_exception() && inside.contains(&d.block))
+            })
+        {
+            return Ok(None);
+        }
+        let mut locks = BTreeSet::new();
+        if !self.through_phis(exit_lock, &inside, &mut locks)? {
+            return Ok(None);
+        }
+        let lock = match locks.into_iter().collect::<Vec<_>>().as_slice() {
+            [l] if locked.contains(l) => *l,
+            _ => return Ok(None),
+        };
+        let rb = self.cx.block(rethrow)?;
+        let catches: Vec<Catch> = rb
+            .catches
+            .iter()
+            .copied()
+            .filter(|c| Some(c.handler) != lp)
+            .collect();
+        let rethrow_key = self.keys.intern(&catches);
+        Ok(Some(MonitorHandler {
+            lock,
+            blocks,
+            rethrow_key,
+        }))
     }
 
     fn monitor_handler(
@@ -742,6 +1170,7 @@ impl Builder<'_, '_, '_> {
             k += 1;
         }
         plans.resize_with(self.keys.lists.len(), || None);
+        self.catch_all_parents(&mut plans, &evidence)?;
         self.evidence = evidence;
         Ok(plans)
     }
@@ -761,47 +1190,84 @@ impl Builder<'_, '_, '_> {
                 .unwrap_or(&empty)
         };
         // The shortest suffix chain each handler's evidence admits: a chain the handler's
-        // code names exactly, or nests in without a catch-all that would shadow
-        // everything, before one it nests in only vacuously. One table of the suffixes
-        // each evidence key nests in, per key and per handler.
+        // code names exactly (and every other key of its code nests in), then one it
+        // nests in without a catch-all or a whole tail of subclasses that would shadow
+        // everything, before one it nests in only vacuously. Since an inner catch list
+        // drops the entries its own entries shadow, a chain the code names may also nest
+        // in a longer one through an extra `try` the bytecode does not need; the chain
+        // named exactly wins. One table of the suffixes each evidence key nests in, per
+        // key and per handler.
         let mut work = 0u64;
-        let mut by_key: HashMap<KeyId, (Vec<bool>, Vec<bool>)> = HashMap::new();
-        let mut by_handler: HashMap<BlockId, (Vec<usize>, Vec<usize>)> = HashMap::new();
+        let mut by_key: HashMap<(KeyId, bool), [Vec<bool>; 3]> = HashMap::new();
+        let mut by_handler: HashMap<BlockId, [Vec<usize>; 3]> = HashMap::new();
         let mut need: Vec<Option<usize>> = Vec::with_capacity(len);
         for j in 0..len {
             let e = ev(j);
             if e.is_empty() {
-                need.push(None);
+                // A handler whose code throws nothing says nothing about the chain. With
+                // `lift_nested`, the rest of the list is the chain when some block lies in
+                // exactly that chain: the `try` is nested in another (a `catch` without
+                // code inside a clause that a `finally` covers), not one with its clauses.
+                let real = self.lift_nested.then(|| {
+                    (j + 1..len).find(|&m| {
+                        list.get(m..)
+                            .and_then(|t| self.keys.map.get(t))
+                            .is_some_and(|&q| q < self.real_keys)
+                    })
+                });
+                need.push(real.flatten());
                 continue;
             }
             let h = list.get(j).map_or(block, |c| c.handler);
             if let std::collections::hash_map::Entry::Vacant(slot) = by_handler.entry(h) {
                 let mut strict = vec![true; len + 1];
                 let mut loose = vec![true; len + 1];
+                let mut named = vec![false; len + 1];
                 for &q in e {
+                    // A key ending in a catch-all whose handler lies outside this clause is
+                    // not a `try` inside the clause (that `try`'s catch-all would be here
+                    // too): the clause's code lies in its chain, which the own clauses may
+                    // shadow entirely (a `finally` around a `try` with its own catch-all).
+                    let outside = self.lift_nested
+                        && self.keys.list(q).last().is_some_and(|c| c.ty.is_none())
+                        && !self.nested_in(q, h);
                     let keys = &self.keys;
-                    let (st, lo) = by_key.entry(q).or_insert_with(|| {
-                        let ql = keys.list(q);
-                        let st = nest_suffixes(ql, list, true, &mut work);
-                        let lo = nest_suffixes(ql, list, false, &mut work);
-                        (st, lo)
+                    let program = self.cx.program;
+                    let memo = &mut self.sub_memo;
+                    let mut sub = |x, o| subtype_memo(program, memo, x, o);
+                    let ql = keys.list(q);
+                    let [st, lo, na] = by_key.entry((q, outside)).or_insert_with(|| {
+                        if outside {
+                            let na = named_suffixes(ql, list, true, &mut work, &mut sub);
+                            return [na.clone(), na.clone(), na];
+                        }
+                        let st = nest_suffixes(ql, list, true, &mut work, &mut sub);
+                        let lo = nest_suffixes(ql, list, false, &mut work, &mut sub);
+                        let na = named_suffixes(ql, list, false, &mut work, &mut sub);
+                        [st, lo, na]
                     });
-                    work += 2 * (len as u64 + 1);
+                    work += 3 * (len as u64 + 1);
                     for (a, b) in strict.iter_mut().zip(st) {
                         *a &= *b;
                     }
                     for (a, b) in loose.iter_mut().zip(lo) {
                         *a &= *b;
                     }
+                    for (a, b) in named.iter_mut().zip(na) {
+                        *a |= *b;
+                    }
+                }
+                for (a, b) in named.iter_mut().zip(&strict) {
+                    *a &= *b;
                 }
                 self.cx.charge(work)?;
                 work = 0;
-                slot.insert((next_true(&strict), next_true(&loose)));
+                slot.insert([next_true(&named), next_true(&strict), next_true(&loose)]);
             }
             let at = |v: &Vec<usize>| v.get(j + 1).copied().filter(|&m| m <= len);
             let m = by_handler
                 .get(&h)
-                .and_then(|(st, lo)| at(st).or_else(|| at(lo)));
+                .and_then(|[na, st, lo]| at(na).or_else(|| at(st)).or_else(|| at(lo)));
             match m {
                 Some(m) => need.push(Some(m)),
                 None => {
@@ -843,35 +1309,10 @@ impl Builder<'_, '_, '_> {
         let ends_catch_all = own == len && list.last().is_some_and(|c| c.ty.is_none());
         let monitor = if own == len { last_monitor } else { None };
         let (parent, escapes) = if ends_catch_all {
-            // Nothing escapes the body; the handlers' code names the enclosing chain.
-            let mut q: Option<KeyId> = None;
-            for j in 0..own {
-                let e = ev(j);
-                if e.is_empty() {
-                    continue;
-                }
-                let mut work = 0u64;
-                let keys = &self.keys;
-                let outer = e.iter().copied().find(|&a| {
-                    e.iter()
-                        .all(|&b| nests_in(keys.list(b), keys.list(a), false, &mut work))
-                });
-                self.cx.charge(work)?;
-                let Some(outer) = outer else {
-                    return Err(Error::TryNesting {
-                        block,
-                        why: "a handler's code throws to unrelated chains",
-                    });
-                };
-                if q.is_some_and(|q| q != outer) {
-                    return Err(Error::TryNesting {
-                        block,
-                        why: "the handlers of one try throw to different chains",
-                    });
-                }
-                q = Some(outer);
-            }
-            (q.unwrap_or(ROOT), q.is_some())
+            // Nothing escapes the body; the handlers' code names the enclosing chain, once
+            // the keys of the `try` statements inside the clauses are known
+            // ([`Self::catch_all_parents`]).
+            (ROOT, false)
         } else {
             // The chain the own handlers' code names, when the rest of the list is that
             // chain without the entries the own clauses shadow (Kotlin nests
@@ -900,7 +1341,146 @@ impl Builder<'_, '_, '_> {
             parent,
             escapes,
             monitor,
+            catch_all: ends_catch_all,
         })
+    }
+
+    /// The first of `chains` that every one of them nests in ([`nests_in`], loosely).
+    fn outer_chain(&mut self, chains: &BTreeSet<KeyId>) -> Result<Option<KeyId>> {
+        let mut work = 0u64;
+        let keys = &self.keys;
+        let program = self.cx.program;
+        let memo = &mut self.sub_memo;
+        let mut sub = |x, o| subtype_memo(program, memo, x, o);
+        let outer = chains.iter().copied().find(|&a| {
+            chains
+                .iter()
+                .all(|&b| nests_in(keys.list(b), keys.list(a), false, &mut work, &mut sub))
+        });
+        self.cx.charge(work)?;
+        Ok(outer)
+    }
+
+    /// Whether key `q` is the key of a `try` inside the clause of handler `h`: its first
+    /// handler lies strictly below `h` in the dominator tree, so every block that reaches
+    /// it does too.
+    fn nested_in(&self, q: KeyId, h: BlockId) -> bool {
+        self.keys
+            .list(q)
+            .first()
+            .is_some_and(|c| c.handler != h && self.cx.dom.dominates(h, c.handler))
+    }
+
+    /// The chain the code of handler `h` lies in, as evidence key `e` says: `e` itself, or,
+    /// when `e` is the key of a `try` inside the clause ([`Self::nested_in`]), the chain
+    /// that `try` lies in, and so on outwards (not past a `synchronized` statement's key).
+    /// `None` when nothing escapes that `try`.
+    fn lift(&mut self, e: KeyId, h: BlockId, plans: &[Option<KeyPlan>]) -> Result<Option<KeyId>> {
+        let mut cur = e;
+        for _ in 0..plans.len() {
+            self.cx.charge(1)?;
+            if cur == ROOT || !self.nested_in(cur, h) {
+                return Ok(Some(cur));
+            }
+            match plans.get(cur).and_then(Option::as_ref) {
+                // A `synchronized` statement is the code its monitor-enter reaches, not the
+                // blocks its handler covers: those may be the tail of a clause it holds.
+                Some(p) if p.monitor.is_some() => return Ok(Some(cur)),
+                Some(p) if !p.escapes => return Ok(None),
+                Some(p) => cur = p.parent,
+                None => return Ok(Some(cur)),
+            }
+        }
+        Ok(Some(cur))
+    }
+
+    /// The enclosing chain of every key whose own clauses end with a catch-all (nothing
+    /// escapes its body): the chain its clauses' code lies in. A key of that code which
+    /// belongs to a `try` inside a clause stands for the chain that `try` lies in
+    /// ([`Self::lift`]), so a clause may hold `try` statements of its own; of the chains
+    /// that remain, every one must nest in the chosen one, which is then the parent, so
+    /// that the clause's own code lies directly in it and the rest in `try` statements
+    /// inside it. Inner keys are decided first (deepest handler first), again until
+    /// nothing changes.
+    fn catch_all_parents(
+        &mut self,
+        plans: &mut [Option<KeyPlan>],
+        evidence: &HashMap<BlockId, BTreeSet<KeyId>>,
+    ) -> Result<()> {
+        let mut order: Vec<(std::cmp::Reverse<u32>, KeyId)> = Vec::new();
+        for (k, p) in plans.iter().enumerate() {
+            if p.as_ref().is_some_and(|p| p.catch_all) {
+                let first = self.keys.list(k).first().map(|c| c.handler);
+                let depth = first.and_then(|h| self.cx.dom.depth(h)).unwrap_or(0);
+                order.push((std::cmp::Reverse(depth), k));
+            }
+        }
+        order.sort_unstable();
+        self.cx.charge(order.len() as u64 + 1)?;
+        for _ in 0..8 {
+            let mut changed = false;
+            for &(_, k) in &order {
+                let list = self.keys.list(k).to_vec();
+                let block = list.first().map_or(self.cx.ir.entry, |c| c.handler);
+                let own = plans.get(k).and_then(Option::as_ref).map_or(0, |p| p.own);
+                let unrelated = Error::TryNesting {
+                    block,
+                    why: "a handler's code throws to unrelated chains",
+                };
+                let mut q: Option<KeyId> = None;
+                if self.lift_nested {
+                    let mut chains: BTreeSet<KeyId> = BTreeSet::new();
+                    for c in list.iter().take(own) {
+                        let Some(e) = evidence.get(&c.handler) else {
+                            continue;
+                        };
+                        for &x in e {
+                            if let Some(x) = self.lift(x, c.handler, plans)? {
+                                chains.insert(x);
+                            }
+                        }
+                    }
+                    if !chains.is_empty() {
+                        q = Some(self.outer_chain(&chains)?.ok_or(unrelated)?);
+                    }
+                } else {
+                    // Each handler's code names its chain directly.
+                    for c in list.iter().take(own) {
+                        let Some(e) = evidence.get(&c.handler).filter(|e| !e.is_empty()) else {
+                            continue;
+                        };
+                        let outer = self.outer_chain(e)?.ok_or(Error::TryNesting {
+                            block,
+                            why: "a handler's code throws to unrelated chains",
+                        })?;
+                        if q.is_some_and(|q| q != outer) {
+                            return Err(Error::TryNesting {
+                                block,
+                                why: "the handlers of one try throw to different chains",
+                            });
+                        }
+                        q = Some(outer);
+                    }
+                }
+                let found = (q.unwrap_or(ROOT), q.is_some());
+                if found.0 == k {
+                    return Err(Error::TryNesting {
+                        block,
+                        why: "a try encloses itself",
+                    });
+                }
+                if let Some(p) = plans.get_mut(k).and_then(Option::as_mut) {
+                    if (p.parent, p.escapes) != found {
+                        (p.parent, p.escapes) = found;
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        Ok(())
     }
 
     /// The evidence key every own handler of `list` (its first `own` entries) with code
@@ -913,7 +1493,8 @@ impl Builder<'_, '_, '_> {
         tail: &[Catch],
         evidence: &HashMap<BlockId, BTreeSet<KeyId>>,
     ) -> Result<Option<KeyId>> {
-        let own_types: BTreeSet<Option<TypeId>> = list.iter().take(own).map(|c| c.ty).collect();
+        let own_types: Vec<Option<TypeId>> = list.iter().take(own).map(|c| c.ty).collect();
+        let program = self.cx.program;
         let mut common: Option<BTreeSet<KeyId>> = None;
         for c in list.iter().take(own) {
             let Some(ev) = evidence.get(&c.handler).filter(|e| !e.is_empty()) else {
@@ -922,8 +1503,13 @@ impl Builder<'_, '_, '_> {
             let mut ok = BTreeSet::new();
             for &q in ev {
                 let ql = self.keys.list(q);
-                self.cx.charge(ql.len() as u64 + 1)?;
-                let mut rest = ql.iter().filter(|x| !own_types.contains(&x.ty));
+                self.cx
+                    .charge((ql.len() as u64 + 1) * (own_types.len() as u64 + 1))?;
+                let memo = &mut self.sub_memo;
+                let mut sub = |x, o| subtype_memo(program, memo, x, o);
+                let mut rest = ql
+                    .iter()
+                    .filter(|x| !own_types.iter().any(|&o| shadows(o, x.ty, &mut sub)));
                 let same = tail.iter().all(|t| rest.next() == Some(t)) && rest.next().is_none();
                 if same {
                     ok.insert(q);
@@ -1355,7 +1941,7 @@ impl Builder<'_, '_, '_> {
             return Ok(());
         }
         if let Some(mon) = plan.monitor {
-            return self.collapse_sync(k, plan, mon, &members);
+            return self.collapse_sync(k, plan, plans, mon, &members);
         }
         let own: Vec<Catch> = self.keys.list(k).iter().take(plan.own).copied().collect();
         let chain: Vec<Catch> = self.keys.list(plan.parent).to_vec();
@@ -1829,6 +2415,7 @@ impl Builder<'_, '_, '_> {
         &mut self,
         k: KeyId,
         plan: &KeyPlan,
+        plans: &[Option<KeyPlan>],
         mon: usize,
         members: &[NodeId],
     ) -> Result<()> {
@@ -1882,7 +2469,24 @@ impl Builder<'_, '_, '_> {
                     inner.push(n);
                 }
             }
-            if !self.body_ok(&inner, k) {
+            // R8 splits the ranges of one body between several catch-all handlers that
+            // all lead to the monitor handler: their keys are this region's too.
+            let sibling = |q: KeyId| {
+                q == k
+                    || plans
+                        .get(q)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|p| p.monitor == Some(mon))
+            };
+            let ok = inner.iter().all(|&n| {
+                self.nodes.get(n).is_some_and(|node| {
+                    node.escape.is_none_or(sibling)
+                        && !(matches!(node.kind, NodeKind::Block(_))
+                            && self.cx.exception_value(node.entry).is_some())
+                        && !self.is_monitor_block(node.entry)
+                })
+            });
+            if !ok {
                 return Err(cycle("the body holds code that throws elsewhere"));
             }
             if split {
@@ -2271,38 +2875,81 @@ mod tests {
 
     #[test]
     fn the_suffix_tables_match_the_nesting_definition() {
-        let mut rng = Rng(0x2545_f491_4f6c_dd1d);
-        for _ in 0..20_000 {
-            let k = random_list(&mut rng, 4);
-            let list = random_list(&mut rng, 5);
-            // Often make k a real nesting of the list: own entries, then a suffix.
-            if rng.next(2) == 0 && !list.is_empty() {
-                let cut = rng.next(list.len() as u64 + 1) as usize;
-                let mut own = random_list(&mut rng, 2);
-                own.extend(list.get(cut..).unwrap_or(&[]).iter().copied());
-                let k2 = own;
+        // Without subtypes, and with classes 2 and 3 subclasses of class 1 (an inner
+        // `catch (IOException)` shadows an outer `catch (FileNotFoundException)`).
+        let none = |_: TypeId, _: TypeId| false;
+        let some = |x: TypeId, o: TypeId| o == TypeId(1) && x != o;
+        for (seed, sub) in [
+            (
+                0x2545_f491_4f6c_dd1d_u64,
+                &none as &dyn Fn(TypeId, TypeId) -> bool,
+            ),
+            (0x9e37_79b9_7f4a_7c15, &some),
+        ] {
+            let mut rng = Rng(seed);
+            let mut fast = |x, o| sub(x, o);
+            for _ in 0..20_000 {
+                let k = random_list(&mut rng, 4);
+                let list = random_list(&mut rng, 5);
+                // Often make k a real nesting of the list: own entries, then a suffix.
+                if rng.next(2) == 0 && !list.is_empty() {
+                    let cut = rng.next(list.len() as u64 + 1) as usize;
+                    let mut own = random_list(&mut rng, 2);
+                    own.extend(list.get(cut..).unwrap_or(&[]).iter().copied());
+                    let k2 = own;
+                    for strict in [true, false] {
+                        let mut work = 0;
+                        assert_eq!(
+                            nest_suffixes(&k2, &list, strict, &mut work, &mut fast),
+                            reference::suffixes(&k2, &list, strict, sub),
+                            "{k2:?} in {list:?} strict {strict}"
+                        );
+                    }
+                }
                 for strict in [true, false] {
                     let mut work = 0;
                     assert_eq!(
-                        nest_suffixes(&k2, &list, strict, &mut work),
-                        reference::suffixes(&k2, &list, strict),
-                        "{k2:?} in {list:?} strict {strict}"
+                        nest_suffixes(&k, &list, strict, &mut work, &mut fast),
+                        reference::suffixes(&k, &list, strict, sub),
+                        "{k:?} in {list:?} strict {strict}"
+                    );
+                    assert_eq!(
+                        nests_in(&k, &list, strict, &mut work, &mut fast),
+                        reference::nested(&k, &list, strict, sub)
                     );
                 }
             }
-            for strict in [true, false] {
-                let mut work = 0;
-                assert_eq!(
-                    nest_suffixes(&k, &list, strict, &mut work),
-                    reference::suffixes(&k, &list, strict),
-                    "{k:?} in {list:?} strict {strict}"
-                );
-                assert_eq!(
-                    nests_in(&k, &list, strict, &mut work),
-                    reference::nested(&k, &list, strict)
-                );
-            }
         }
+    }
+
+    #[test]
+    fn a_subclass_entry_dropped_under_its_superclass_still_nests() {
+        // [IOException B23] inside `try { .. } catch (FileNotFoundException)`: d8 drops the
+        // FNFE entry the IOException entry shadows (SuggestionsAdapter.getDrawable).
+        let (ioe, fnfe) = (TypeId(1), TypeId(2));
+        let mut sub = |x: TypeId, o: TypeId| x == fnfe && o == ioe;
+        let inner = [Catch {
+            ty: Some(ioe),
+            handler: BlockId(23),
+        }];
+        let outer = [Catch {
+            ty: Some(fnfe),
+            handler: BlockId(51),
+        }];
+        let mut work = 0;
+        assert!(nests_in(&inner, &outer, false, &mut work, &mut sub));
+        // Only vacuously: the inner entry shadows all of the outer chain.
+        assert!(!nests_in(&inner, &outer, true, &mut work, &mut sub));
+        // The other way round FNFE does not catch every IOException.
+        assert!(!nests_in(
+            &outer,
+            &[inner[0], outer[0]],
+            false,
+            &mut work,
+            &mut sub
+        ));
+        let mut none = |_: TypeId, _: TypeId| false;
+        assert!(!nests_in(&inner, &outer, false, &mut work, &mut none));
     }
 
     #[test]
@@ -2321,8 +2968,15 @@ mod tests {
             })
             .collect();
         let mut work = 0;
-        let ok = nest_suffixes(&k, &list, true, &mut work);
+        let mut calls = 0u64;
+        let mut sub = |_: TypeId, _: TypeId| {
+            calls += 1;
+            false
+        };
+        let ok = nest_suffixes(&k, &list, true, &mut work, &mut sub);
         assert_eq!(ok.len(), 257);
         assert!(work < 4 * 256 * 512, "{work}");
+        // Each entry of the list is tested against each own entry at most once.
+        assert!(calls <= 256 * 256, "{calls}");
     }
 }

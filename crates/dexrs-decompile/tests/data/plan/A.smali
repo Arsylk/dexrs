@@ -11,8 +11,9 @@
 # print in their scope (Fq, Frs, Fr); enum constants R8 renamed, named after the names their
 # <clinit> creates them with (En, read by EnUse); an enum constant body R8 moved out of its
 # nested enum and stripped of its annotations (Ev1, of Eh$Ev; Ev2 as kotlinc writes an entry
-# class, without ACC_ENUM), and ACC_ENUM classes whose
-# superclasses form a cycle (Cy1, Cy2).
+# class, without ACC_ENUM), ACC_ENUM classes whose superclasses form a cycle (Cy1, Cy2),
+# and member classes the plan's inner-class table makes inner or leaves out (Io$In,
+# Io$Leak, whose outer field IoR reads).
 
 .class public Lt/A;
 .super Ljava/lang/Object;

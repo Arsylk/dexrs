@@ -7,15 +7,25 @@
 //! **Condition.** The class is `ACC_ENUM`, extends `java.lang.Enum`, and its `<clinit>`
 //! starts with one store per `ACC_ENUM` field, in ordinal order (`A = new E("A", 0, ..)`,
 //! or R8's `E e = new E("A", 0, ..); A = e;`), each creating the enum or an `ACC_ENUM`
-//! anonymous subclass of the unit through constructors that only delegate down to a
+//! anonymous subclass of the unit (or any other subclass that only that creation names:
+//! R8's bodies stripped of their annotations, kotlinc's named entry classes without
+//! `ACC_ENUM`) through constructors that only delegate down to a
 //! constructor of the enum taking the name and ordinal first and passing them to
 //! `Enum(String, int)`; the name is the one the constant's field prints under (an R8-renamed
 //! field would change `name()`: left alone until the alias table names such fields), the
 //! ordinal its position, the other arguments need no variable of `<clinit>`. Then the array
 //! of the constants in order goes into a static field of type `E[]`, whatever its name
 //! (javac's `$VALUES`): directly, from a static method of the class returning it (javac's
-//! `$values()`, which only `<clinit>` calls), or through R8's local (`E[] a = new E[n];
-//! a[0] = A; ..; F = a;`). Every constructor of the enum is structured and uses the name and
+//! `$values()`, which only `<clinit>` calls, also through a local, `E[] a = $values(); F =
+//! a;`), or through R8's local (`E[] a = new E[n]; a[0] = A; ..; F = a;`). After it, kotlinc
+//! (1.9 and later) stores `$ENTRIES = EnumEntriesKt.enumEntries(a)` (R8: `e = wq.b.a(d)`):
+//! a statement `G = s(a);` storing into a static synthetic field of the class the result of
+//! a static call whose one argument is the array (its local or its field) stays in the
+//! static block with the array read as `values()`, when `s` only keeps it: on the lifted IR
+//! (bounded, charged to the fuel) `s` passes its parameter only to one constructor called on
+//! a new instance, which only stores it into a private final field of its own class (any
+//! other callee, one without code included, is a refusal: `values()` is a copy, the same
+//! constants in a new array). Every constructor of the enum is structured and uses the name and
 //! ordinal parameters only to pass them on. Members with the generated bodies of `values()`
 //! (`return (E[]) F.clone();`) and `valueOf(String)` (`return (E) Enum.valueOf(E.class,
 //! s);`) are recognised whatever their names; a member named so without that body would
@@ -46,7 +56,7 @@ use dexrs_ast::{
     Expr, ExprKind, HiddenReason, HideKind, JEnumConstant, JType, Literal, LocalId, MemberAst,
     MemberKey, MethodAst, Stmt, UnitAst,
 };
-use dexrs_ir::{Fuel, InvokeTarget};
+use dexrs_ir::{Def, Fuel, InvokeKind, InvokeTarget, MethodIr, Op, ValueId};
 use dexrs_model::{ClassId, FieldId, MethodId, TypeId};
 
 use super::util::{self, Where};
@@ -109,6 +119,9 @@ struct Plan {
     support: Vec<MethodId>,
     /// R8's locals holding a constant, read later: replaced by the constant's field.
     shared: BTreeMap<LocalId, FieldId>,
+    /// The local the array was built in, when kotlinc's `$ENTRIES` store still reads it:
+    /// replaced by `values()`.
+    array_local: Option<LocalId>,
 }
 
 impl ClassPass for Enums {
@@ -146,6 +159,8 @@ impl ClassPass for Enums {
         }
         let w = Where::new(unit);
         let uses = SupportUses::new(unit, &candidates);
+        // What each `$ENTRIES` callee does with the array, read once per run.
+        let mut kept: BTreeMap<MethodId, Result<(), &'static str>> = BTreeMap::new();
         let mut scratch = log.scratch();
         let guard = util::guarded(unit, facts, fuel, |unit, exclude, fuel| {
             scratch = log.scratch();
@@ -174,7 +189,7 @@ impl ClassPass for Enums {
                     scratch.skipped(Self::NAME, key, "rewritten enum fails the type check");
                     continue;
                 }
-                match plan(unit, facts, *ci, &w, &uses) {
+                match plan(unit, facts, *ci, &w, &uses, fuel, &mut kept) {
                     Ok(p) => {
                         rewrite(unit, facts, &p, &w);
                         changed = true;
@@ -253,12 +268,18 @@ impl SupportUses {
 }
 
 /// Proves the shape of the enum at `ci`; `w` and `uses` describe `unit`.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one proof of the enum's shape, in the order of docs/DECOMPILE.md §8"
+)]
 fn plan(
     unit: &UnitAst,
     facts: &UnitFacts<'_>,
     ci: usize,
     w: &Where,
     uses: &SupportUses,
+    fuel: &mut Fuel,
+    kept: &mut BTreeMap<MethodId, Result<(), &'static str>>,
 ) -> Result<Plan, &'static str> {
     let c = unit.classes.get(ci).ok_or("no class")?;
     let clinit = c
@@ -354,9 +375,37 @@ fn plan(
     let values_field = found.field;
     let mut support: Vec<MethodId> = found.source.into_iter().collect();
     i += found.used;
+    // kotlinc's `$ENTRIES = EnumEntriesKt.enumEntries($VALUES);` after the array store reads
+    // the array (its local or its field) as the argument of a call kept in the static block,
+    // which then passes `values()`, a copy: only when the callee just keeps it.
+    let later: &[Stmt] = clinit.body.stmts.get(i..).unwrap_or_default();
+    let is_array = |e: &Expr| {
+        let e = walk::strip_casts(e);
+        matches!(walk::as_field(e), Some((None, g)) if g == values_field)
+            || found.local.is_some_and(|a| walk::as_local(e) == Some(a))
+    };
+    let mut entries: BTreeSet<usize> = BTreeSet::new();
+    for (j, s) in later.iter().enumerate() {
+        if let Some(callee) = entries_store(facts, c, s, values_field, &enum_fields, &is_array) {
+            let r = if let Some(r) = kept.get(&callee) {
+                *r
+            } else {
+                let r = keeps_array(facts, callee, fuel);
+                kept.insert(callee, r);
+                r
+            };
+            r?;
+            entries.insert(j);
+        }
+    }
     if let Some(a) = found.local {
-        let later: Vec<Stmt> = clinit.body.stmts.iter().skip(i).cloned().collect();
-        if !util::surely_none(&later, |e| walk::as_local(e) == Some(a)) {
+        let other: Vec<Stmt> = later
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| !entries.contains(j))
+            .map(|(_, s)| s.clone())
+            .collect();
+        if !util::surely_none(&other, |e| walk::as_local(e) == Some(a)) {
             return Err("the constants' array is read again");
         }
     }
@@ -440,7 +489,15 @@ fn plan(
             .and_then(|pos| util::method_at(unit, pos))
             .ok_or("the constants' array is read by another class")?;
         let skip = if *m == clinit.id { i } else { 0 };
-        let code: Vec<Stmt> = body.body.stmts.iter().skip(skip).cloned().collect();
+        let code: Vec<Stmt> = body
+            .body
+            .stmts
+            .iter()
+            .skip(skip)
+            .enumerate()
+            .filter(|(j, _)| *m != clinit.id || !entries.contains(j))
+            .map(|(_, s)| s.clone())
+            .collect();
         if !only_read(facts, &code, values_field) {
             return Err("the constants' array is written or passed on");
         }
@@ -473,6 +530,7 @@ fn plan(
         renamed,
         support,
         shared,
+        array_local: found.local.filter(|_| !entries.is_empty()),
     })
 }
 
@@ -608,33 +666,11 @@ fn array_store(
     // `F = <array>` or `F = m()`.
     if let Some((t, v)) = walk::as_assignment(first) {
         let field = array_field(facts, c, t).ok_or(NO_STORE)?;
-        if let ExprKind::Call {
-            recv: None,
-            target: InvokeTarget::Method(m),
-            args,
-            ..
-        } = &util::strip_repairs(v).kind
-        {
-            if !args.is_empty() || util::method_class(facts, *m) != Some(c.ty) {
-                return Err("the constants' array from another method");
-            }
-            let vm = w
-                .method(*m)
-                .and_then(|pos| util::method_at(unit, pos))
-                .ok_or("the constants' array from another method")?;
-            if !vm.access.is_static() {
-                return Err("the constants' array from another method");
-            }
-            let [Stmt::Return(Some(e))] = vm.body.stmts.as_slice() else {
-                return Err("the constants' array method does more");
-            };
-            if !is_constant_array(e, order, &BTreeMap::new()) {
-                return Err("the constants' array is not the constants in order");
-            }
+        if let Some(m) = values_method(unit, facts, w, c, v, order)? {
             return Ok(ArrayStore {
                 field,
                 used: 1,
-                source: Some(*m),
+                source: Some(m),
                 local: None,
             });
         }
@@ -657,6 +693,7 @@ fn array_store(
         return Err(NO_STORE);
     };
     let mut used = 1;
+    let mut source = None;
     match &init.kind {
         ExprKind::NewArray { init: Some(_), .. } => {
             if !is_constant_array(init, order, shared) {
@@ -697,7 +734,9 @@ fn array_store(
                 used += 1;
             }
         }
-        _ => return Err(NO_STORE),
+        // kotlinc's `E[] a = $values(); $VALUES = a;` (R8: `a = b(); d = a;`), the local read
+        // again by the `$ENTRIES` store.
+        _ => source = Some(values_method(unit, facts, w, c, init, order)?.ok_or(NO_STORE)?),
     }
     let s = rest.get(used).ok_or(NO_STORE)?;
     let (t, v) = walk::as_assignment(s).ok_or(NO_STORE)?;
@@ -708,9 +747,208 @@ fn array_store(
     Ok(ArrayStore {
         field,
         used: used + 1,
-        source: None,
+        source,
         local: Some(*local),
     })
+}
+
+/// The static method of class `c` that `v` calls without arguments when its body returns
+/// the array of the constants `order` (javac's or kotlinc's `$values()`, any name); `None`
+/// when `v` is no static call.
+fn values_method(
+    unit: &UnitAst,
+    facts: &UnitFacts<'_>,
+    w: &Where,
+    c: &dexrs_ast::ClassAst,
+    v: &Expr,
+    order: &[FieldId],
+) -> Result<Option<MethodId>, &'static str> {
+    let ExprKind::Call {
+        recv: None,
+        target: InvokeTarget::Method(m),
+        args,
+        ..
+    } = &util::strip_repairs(v).kind
+    else {
+        return Ok(None);
+    };
+    if !args.is_empty() || util::method_class(facts, *m) != Some(c.ty) {
+        return Err("the constants' array from another method");
+    }
+    let vm = w
+        .method(*m)
+        .and_then(|pos| util::method_at(unit, pos))
+        .ok_or("the constants' array from another method")?;
+    if !vm.access.is_static() {
+        return Err("the constants' array from another method");
+    }
+    let [Stmt::Return(Some(e))] = vm.body.stmts.as_slice() else {
+        return Err("the constants' array method does more");
+    };
+    if !is_constant_array(e, order, &BTreeMap::new()) {
+        return Err("the constants' array is not the constants in order");
+    }
+    Ok(Some(*m))
+}
+
+/// The refusal when the callee of a `$ENTRIES` store may do more with the array than keep
+/// it.
+const PASSED_ON: &str = "the constants' array is passed to code that may use it otherwise";
+
+/// The static method `s` statement `st` calls when it is kotlinc's `$ENTRIES` store, `G =
+/// s(a);` (or `s(a);`, its result discarded): `G` a static synthetic field of class `c`
+/// other than the array field and the constants, and the one argument the array
+/// (`is_array`: its local or its field, casts aside).
+fn entries_store(
+    facts: &UnitFacts<'_>,
+    c: &dexrs_ast::ClassAst,
+    st: &Stmt,
+    values_field: FieldId,
+    constants: &BTreeSet<FieldId>,
+    is_array: &dyn Fn(&Expr) -> bool,
+) -> Option<MethodId> {
+    // `G = s(a);`, or `s(a);` with the result discarded (R8 removes an unread `$ENTRIES`).
+    let v = if let Some((t, v)) = walk::as_assignment(st) {
+        let (None, g) = walk::as_field(t)? else {
+            return None;
+        };
+        let decl = c.field(g)?;
+        if g == values_field
+            || constants.contains(&g)
+            || !decl.access.is_static()
+            || !decl.access.is_synthetic()
+        {
+            return None;
+        }
+        v
+    } else if let Stmt::Expr(e) = st {
+        e
+    } else {
+        return None;
+    };
+    let ExprKind::Call {
+        recv: None,
+        target: InvokeTarget::Method(s),
+        kind: InvokeKind::Static,
+        args,
+        ..
+    } = &walk::strip_casts(v).kind
+    else {
+        return None;
+    };
+    let [a] = args.as_slice() else {
+        return None;
+    };
+    (is_array(a) && facts.program.method_def(*s).is_some()).then_some(*s)
+}
+
+/// Whether static method `s` (kotlinc's `EnumEntriesKt.enumEntries(E[])`, renamed or not)
+/// only keeps the array it is given, so that `values()`, a copy of it, can stand for it:
+/// on its lifted IR (bounded, charged to `fuel`), its one parameter goes only, as a
+/// non-receiver argument, to one constructor called on a new instance, and that constructor
+/// uses its parameter only to store it into a private final field its own class declares.
+fn keeps_array(facts: &UnitFacts<'_>, s: MethodId, fuel: &mut Fuel) -> Result<(), &'static str> {
+    let ir = facts.ir(s).ok_or(PASSED_ON)?;
+    fuel.consume(ir.insts.len() as u64 + ir.blocks.len() as u64 + 1)
+        .map_err(|_| "budget")?;
+    let [p] = ir.params.as_slice() else {
+        return Err(PASSED_ON);
+    };
+    let mut target: Option<(MethodId, usize)> = None;
+    each_use(&ir, *p, &mut |op, vals| match op {
+        Op::Invoke {
+            kind: InvokeKind::Direct,
+            target: InvokeTarget::Method(t),
+            args,
+            dst: None,
+        } if target.is_none() && util::is_ctor(facts, *t) => {
+            let a = ir.operands_of(*args);
+            let at: Vec<usize> = (0..a.len())
+                .filter(|k| a.get(*k).is_some_and(|v| vals.contains(v)))
+                .collect();
+            let fresh = a.first().and_then(|r| ir.value(*r)).is_some_and(|r| {
+                matches!(r.def, Def::Inst(d)
+                    if matches!(ir.inst(d).map(|x| &x.op), Some(Op::NewInstance { .. })))
+            });
+            match at.as_slice() {
+                [k] if *k > 0 && fresh => {
+                    target = Some((*t, *k));
+                    true
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    })?;
+    let (ctor, k) = target.ok_or(PASSED_ON)?;
+    let class = util::method_class(facts, ctor).ok_or(PASSED_ON)?;
+    let cir = facts.ir(ctor).ok_or(PASSED_ON)?;
+    fuel.consume(cir.insts.len() as u64 + cir.blocks.len() as u64 + 1)
+        .map_err(|_| "budget")?;
+    let this = *cir.params.first().ok_or(PASSED_ON)?;
+    let q = *cir.params.get(k).ok_or(PASSED_ON)?;
+    let mut stored = false;
+    each_use(&cir, q, &mut |op, vals| match op {
+        Op::InstancePut {
+            obj, field, value, ..
+        } if *obj == this && vals.contains(value) && !vals.contains(obj) => {
+            let own = util::field_class(facts, *field) == Some(class);
+            let kept = facts
+                .program
+                .field_def(*field)
+                .and_then(|(d, i)| d.fields.get(i))
+                .is_some_and(|d| d.access.is_private() && d.access.is_final());
+            stored |= own && kept;
+            own && kept
+        }
+        _ => false,
+    })?;
+    if stored { Ok(()) } else { Err(PASSED_ON) }
+}
+
+/// Calls `ok` on every instruction of `ir` that uses value `v` or a cast of it (with the set
+/// of those values), and fails when `ok` refuses one, when a phi merges them, or when a
+/// terminator uses them. Casts of `v` are followed in instruction order.
+fn each_use(
+    ir: &MethodIr,
+    v: ValueId,
+    ok: &mut dyn FnMut(&Op, &BTreeSet<ValueId>) -> bool,
+) -> Result<(), &'static str> {
+    let mut vals: BTreeSet<ValueId> = BTreeSet::from([v]);
+    // A cast defined in a later block than one of its uses is not seen in order: two passes
+    // over the blocks find every cast first.
+    for _ in 0..2 {
+        for b in &ir.blocks {
+            for id in &b.insts {
+                let inst = ir.inst(*id).ok_or(PASSED_ON)?;
+                if let Op::CheckCast { dst, obj, .. } = &inst.op {
+                    if vals.contains(obj) {
+                        vals.insert(*dst);
+                    }
+                }
+            }
+        }
+    }
+    for b in &ir.blocks {
+        if b.term.uses().iter().flatten().any(|u| vals.contains(u)) {
+            return Err(PASSED_ON);
+        }
+        for id in &b.insts {
+            let inst = ir.inst(*id).ok_or(PASSED_ON)?;
+            if !ir.uses_of(inst).any(|u| vals.contains(&u)) {
+                continue;
+            }
+            match &inst.op {
+                Op::CheckCast { obj, .. } if vals.contains(obj) => {}
+                op => {
+                    if !ok(op, &vals) {
+                        return Err(PASSED_ON);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether every use of static field `f` in `stmts` reads the array without changing or
@@ -845,7 +1083,12 @@ fn chain(
                 .program
                 .class_decl(class.ty)
                 .is_some_and(|d| d.nested && d.simple_name.is_none());
-            if !def.access.is_enum() || def.superclass != Some(ty) || !anonymous {
+            // javac's ACC_ENUM anonymous body; or any other subclass of the enum (R8's
+            // stripped bodies, kotlinc's named entry classes) that only this constant's
+            // creation names.
+            if def.superclass != Some(ty)
+                || !(def.access.is_enum() && anonymous || only_created_by_clinit(facts, class, ty))
+            {
                 return Err("constant of another class");
             }
             match body {
@@ -922,6 +1165,62 @@ fn chain(
         args = mapped;
     }
     Err("constructor chain too long")
+}
+
+/// Whether subclass `s` of enum `ty` is named only where the enum's `<clinit>` creates it:
+/// its type by one `new-instance` there, its constructors only from there or from
+/// themselves, its other members only from its own code, and no declaration elsewhere (a
+/// field, a prototype, a superclass) names it. A constant body prints nowhere else, so
+/// nothing else may need its name.
+fn only_created_by_clinit(facts: &UnitFacts<'_>, s: &dexrs_ast::ClassAst, ty: TypeId) -> bool {
+    let p = facts.program;
+    let in_clinit = |m: MethodId| {
+        util::method_class(facts, m) == Some(ty) && util::method_name(facts, m) == Some("<clinit>")
+    };
+    let sites = p.xrefs_to_type(s.ty);
+    if sites.len() != 1 || !sites.iter().all(|x| in_clinit(x.method)) {
+        return false;
+    }
+    let own = |m: MethodId| util::method_class(facts, m) == Some(s.ty);
+    for m in s.methods() {
+        let ctor = m.kind == dexrs_ast::MethodKind::Constructor;
+        let ok = p
+            .xrefs_to_method(m.id)
+            .iter()
+            .all(|x| own(x.method) || ctor && in_clinit(x.method));
+        if !ok {
+            return false;
+        }
+    }
+    for f in s.fields() {
+        if !p.xrefs_to_field(f.id).iter().all(|x| own(x.method)) {
+            return false;
+        }
+    }
+    let (Some(sid), Some(eid)) = (p.class_id(s.ty), p.class_id(ty)) else {
+        return false;
+    };
+    // The enum itself names it in `<clinit>` (above) and its member-class list; none of its
+    // declarations may.
+    let Some(e) = p.class(ty) else {
+        return false;
+    };
+    let symbols = facts.symbols();
+    let names = |t: TypeId| symbols.element_type(t).unwrap_or(t) == s.ty;
+    let in_decls = e
+        .fields
+        .iter()
+        .any(|f| symbols.get_field(f.id).is_some_and(|x| names(x.ty)))
+        || e.methods.iter().any(|m| {
+            symbols
+                .get_method(m.id)
+                .and_then(|x| symbols.get_proto(x.proto))
+                .is_some_and(|pr| names(pr.ret) || pr.params.iter().any(|t| names(*t)))
+        });
+    !in_decls
+        && crate::refs::referring_classes(p, facts.plan.decl_refs(), RefKey::Class(s.ty))
+            .into_iter()
+            .all(|c| c == sid || c == eid)
 }
 
 /// A call of member `g` that javac generates for enum `t` (`values()`, `valueOf(arg)`),
@@ -1047,6 +1346,11 @@ fn rewrite(unit: &mut UnitAst, facts: &UnitFacts<'_>, p: &Plan, w: &Where) {
             })
             .collect();
         util::subst_locals(&mut m.body.stmts, &shared);
+        // kotlinc's `$ENTRIES` store passes `values()` instead of the array's local.
+        if let (Some(a), Some(t)) = (p.array_local, ty) {
+            let values = BTreeMap::from([(a, generated_call(t, Generated::Values, None))]);
+            util::subst_locals(&mut m.body.stmts, &values);
+        }
         if m.body.stmts.is_empty() {
             m.hidden = Some(HiddenReason::new(HideKind::EnumSupport));
         }

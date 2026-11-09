@@ -164,7 +164,11 @@ mod tests {
     /// after the names their `<clinit>` creates them with; `r3.g3`, a constant body R8 moved
     /// out of the enum `r3.f3` and stripped of its annotations, is in the enum's unit; the
     /// anonymous class `androidx.activity.result.d$a`, whose type R8 gave fields of
-    /// `androidx.fragment.app.z`, prints as a member class of `d`, which z names.
+    /// `androidx.fragment.app.z`, prints as a member class of `d`, which z names; a member
+    /// class of `androidx.recyclerview.widget.m` prints the `compare(c, c)` its
+    /// `Comparator<c>` requires instead of the erased form R8 kept; `r3.p0$e`, R8's ordinal
+    /// switch-map holder with an `InnerClass` enum flag over an `Object` superclass, prints
+    /// as an ordinary class.
     #[test]
     #[ignore = "needs DEXRS_APKS; run by scripts/check.sh --apk"]
     fn apk_hink_r8_enums_and_named_anonymous_classes() {
@@ -221,6 +225,218 @@ mod tests {
             "{}",
             out.text
         );
+        // androidx.recyclerview.widget.m's member class implements Comparator<c> with only
+        // the erased compare(Object, Object) R8 kept: it prints compare(c, c), whose bridge
+        // javac regenerates (DECOMPILE §9).
+        let sorted = common::class_named(&program, "androidx/recyclerview/widget/m");
+        let out =
+            dexrs_decompile::decompile_unit(&program, &plan, plan.unit_of(sorted).unwrap(), &opts);
+        assert!(
+            out.text.contains("public final int compare(c "),
+            "{}",
+            out.text
+        );
+        assert!(!out.text.contains("int compare(Object"), "{}", out.text);
+        // R8's ordinal switch-map holder r3.p0$e keeps its InnerClass enum flag over an
+        // Object superclass: an ordinary class, no enum class-level fallback.
+        let e = common::class_named(&program, "r3/p0$e");
+        let out = dexrs_decompile::decompile_unit(&program, &plan, plan.unit_of(e).unwrap(), &opts);
+        let report = out.classes.iter().find(|c| c.class == e).unwrap();
+        assert_eq!(report.fallback, None, "{}", out.text);
+        assert!(!out.text.contains("enum e"), "{}", out.text);
+    }
+
+    /// The plan's inner-class table (`docs/DECOMPILE.md` §8) on each application: how many
+    /// candidate member classes (named, not `static`, of a class, no interface, enum or
+    /// annotation, with one synthetic instance field typed as the enclosing class) the table
+    /// makes inner, and why it leaves the others out, by the first reason that applies: a
+    /// constructor does not lift, the outer field is read in a class neither the class nor
+    /// nested in it (R8 inlined code reading it elsewhere, hink's `a.b$b`), written outside
+    /// the constructors, or stored past a branch or after the constructor call (straight
+    /// entry code is all the table reads), or something else (the `MethodParameters` flags,
+    /// a read not through `this`). hink's `androidx.appcompat.view.menu.c$a`, which the
+    /// assessment found created from another unit, is in the table.
+    #[test]
+    #[ignore = "needs DEXRS_APKS; run by scripts/check.sh --apk"]
+    fn apk_inner_table() {
+        use dexrs_ir::{Fuel, InvokeKind, InvokeTarget, Op, Terminator};
+        use dexrs_model::{Enclosing, MethodId};
+
+        for path in dexrs_testkit::real_apks() {
+            println!("== {}", path.display());
+            let artifact = common::open(&path);
+            let entries = common::entries(&artifact);
+            let program = common::program(&entries, Some(common::embedded()));
+            let t = Instant::now();
+            let plan = dexrs_decompile::plan(&program, &DecompileOptions::default());
+            println!("plan {:.2}s", t.elapsed().as_secs_f64());
+            let table = plan.inner_table().unwrap();
+            let s = program.symbols();
+            let lift =
+                |m: MethodId| dexrs_lift::lift_method(&program, m, &mut Fuel::new(1 << 24)).ok();
+            let (mut candidates, mut inner) = (0usize, 0usize);
+            let mut omitted: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+            for def in program.classes() {
+                let Some(decl) = program.class_decl(def.ty) else {
+                    continue;
+                };
+                let Enclosing::Class(outer) = decl.enclosing else {
+                    continue;
+                };
+                if !decl.nested
+                    || decl.simple_name.is_none()
+                    || decl.access.is_static()
+                    || def.access.is_interface()
+                    || def.access.is_enum()
+                    || def.access.is_annotation()
+                {
+                    continue;
+                }
+                let fields: Vec<_> = def
+                    .fields
+                    .iter()
+                    .filter(|f| !f.is_static && f.access.is_synthetic())
+                    .filter(|f| s.get_field(f.id).is_some_and(|x| x.ty == outer))
+                    .map(|f| f.id)
+                    .collect();
+                let [field] = fields.as_slice() else {
+                    continue;
+                };
+                candidates += 1;
+                if table.get(def.id).is_some() {
+                    inner += 1;
+                    continue;
+                }
+                let ctors: Vec<MethodId> = def
+                    .methods
+                    .iter()
+                    .filter(|m| {
+                        m.is_direct
+                            && !m.access.is_static()
+                            && s.get_method(m.id).and_then(|x| s.get_string(x.name))
+                                == Some("<init>")
+                    })
+                    .map(|m| m.id)
+                    .collect();
+                let within = |c: dexrs_model::TypeId| {
+                    let mut at = c;
+                    for _ in 0..64 {
+                        if at == def.ty {
+                            return true;
+                        }
+                        at = match program.class_decl(at).map(|d| d.enclosing) {
+                            Some(Enclosing::Class(o)) => o,
+                            Some(Enclosing::Method(m)) => match s.get_method(m) {
+                                Some(x) => x.class,
+                                None => return false,
+                            },
+                            _ => return false,
+                        };
+                    }
+                    false
+                };
+                let sites = program.xrefs_to_field(*field);
+                let class_of = |m: MethodId| s.get_method(m).map(|x| x.class);
+                let irs: Vec<_> = ctors.iter().map(|&m| lift(m)).collect();
+                // Whether the entry code reaches the constructor call through jumps only.
+                let straight = |ir: &dexrs_ir::MethodIr| {
+                    let Some(this) = ir.params.first().copied() else {
+                        return false;
+                    };
+                    let mut b = ir.blocks.first();
+                    for _ in 0..64 {
+                        let Some(block) = b else { return false };
+                        let call = block.insts.iter().any(|id| {
+                            ir.inst(*id).is_some_and(|i| {
+                                matches!(&i.op, Op::Invoke {
+                                    kind: InvokeKind::Direct,
+                                    target: InvokeTarget::Method(t),
+                                    args, ..
+                                } if ir.operands_of(*args).first() == Some(&this)
+                                    && s.get_method(*t).and_then(|x| s.get_string(x.name))
+                                        == Some("<init>"))
+                            })
+                        });
+                        if call {
+                            return true;
+                        }
+                        let Terminator::Goto(next) = &block.term else {
+                            return false;
+                        };
+                        b = ir.blocks.get(next.index());
+                    }
+                    false
+                };
+                let why = if ctors.is_empty() {
+                    "no constructor"
+                } else if irs.iter().any(Option::is_none) {
+                    "a constructor does not lift"
+                } else if sites.iter().any(|x| {
+                    x.op.name().starts_with("iget")
+                        && class_of(x.method).is_some_and(|c| !within(c))
+                }) {
+                    "outer field read outside the class"
+                } else if sites
+                    .iter()
+                    .any(|x| x.op.name().starts_with("iput") && !ctors.contains(&x.method))
+                {
+                    "outer field written outside the constructors"
+                } else if irs.iter().flatten().any(|ir| !straight(ir)) {
+                    "a constructor branches before its constructor call"
+                } else if ctors.iter().any(|&m| {
+                    program
+                        .method_decl(m)
+                        .and_then(|d| d.parameters)
+                        .is_some_and(|ps| ps.first().is_some_and(|p| p.access.bits() & 0x9000 == 0))
+                }) {
+                    "MethodParameters do not mark the outer parameter synthetic or mandated"
+                } else if sites
+                    .iter()
+                    .filter(|x| x.op.name().starts_with("iget"))
+                    .any(|x| lift(x.method).is_none())
+                {
+                    "a method reading the outer field does not lift"
+                } else {
+                    "other (a store after the call, a read not through this)"
+                };
+                omitted
+                    .entry(why)
+                    .or_default()
+                    .push(common::binary(&program, def.ty));
+            }
+            println!(
+                "inner table: {} classes; candidates {candidates}, inner {inner}, omitted {}",
+                table.len(),
+                candidates - inner
+            );
+            for (why, list) in &omitted {
+                println!(
+                    "  {:6} {why}: {}",
+                    list.len(),
+                    list.iter().take(5).cloned().collect::<Vec<_>>().join(", ")
+                );
+            }
+            assert_eq!(table.len(), inner, "the table holds candidates only");
+            // Top-level classes renamed although their names are valid: mostly the
+            // obscured-package rule (DECOMPILE §7), plus qualified-name collisions.
+            let renamed = plan
+                .aliases()
+                .classes()
+                .filter(|(_, a)| {
+                    a.nesting == dexrs_ast::ClassNesting::TopLevel
+                        && a.renamed_from.as_deref().is_some_and(|r| {
+                            let simple = r.rsplit('.').next().unwrap_or(r);
+                            dexrs_ast::is_java_identifier(simple)
+                                && !dexrs_ast::is_reserved_word(simple)
+                        })
+                })
+                .count();
+            println!("top-level classes renamed from valid names: {renamed}");
+            if path.to_string_lossy().contains("hink") {
+                let c = common::class_named(&program, "androidx/appcompat/view/menu/c$a");
+                assert!(plan.inner(c).is_some(), "menu.c$a is inner");
+            }
+        }
     }
 
     /// Lists the classes printed through a class-level fallback (`docs/DECOMPILE.md` §11) by

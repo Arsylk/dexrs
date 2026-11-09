@@ -6,9 +6,11 @@
 //! `check-cast`, `instance-of` and `const-class`, string constants, catch-handler types, and
 //! the counts of `monitor-enter` and `throw`. Calls of static methods that only access one
 //! member (d8's accessors, and the same methods printed as ordinary ones) are followed to
-//! what they access on both sides, and synthetic classes, and classes only one of the two
-//! files defines (lambda, anonymous and helper classes printed under other names), are
-//! compared by kind, not by name. Both files are lifted (`dexrs-lift`) and the profiles
+//! what they access on both sides, and so are calls of a synthetic class's constructor
+//! (R8's `RecordTag` among them) that only calls its superclass's no-argument constructor,
+//! which R8 inlines in one build and not in the other; synthetic classes, and classes only
+//! one of the two files defines (lambda, anonymous and helper classes printed under other
+//! names), are compared by kind, not by name. Both files are lifted (`dexrs-lift`) and the profiles
 //! read from the IR; the catch-handler types come from the code items' handler lists.
 //!
 //! Acceptance: at least 95% of recompiled methods have equal profiles in each variant;
@@ -280,6 +282,7 @@ mod tests {
     fn profiles(l: &Lifted<'_>) -> BTreeMap<String, Vec<String>> {
         let s = l.program.symbols();
         let accessors = accessors(l);
+        let trivial = trivial_ctors(l);
         let mut out = BTreeMap::new();
         for c in l.program.classes() {
             for m in &c.methods {
@@ -298,6 +301,17 @@ mod tests {
                     } = &inst.op
                     {
                         if let Some(inner) = accessors.get(t) {
+                            p.push(inner.clone());
+                            continue;
+                        }
+                    }
+                    if let Op::Invoke {
+                        kind: InvokeKind::Direct,
+                        target: InvokeTarget::Method(t),
+                        ..
+                    } = &inst.op
+                    {
+                        if let Some(inner) = trivial.get(t) {
                             p.push(inner.clone());
                             continue;
                         }
@@ -360,6 +374,43 @@ mod tests {
             }
         }
         (all, synthetic)
+    }
+
+    /// Constructors of synthetic classes (and of R8's `com.android.tools.r8.RecordTag`, which
+    /// one build may mark synthetic and the other not) whose lifted code only calls the
+    /// superclass's no-argument constructor, with the profile entry of that call. R8 inlines
+    /// such a constructor into a record's in the original build (`Object.<init>` directly)
+    /// but not when it shrinks the recompiled classes (`RecordTag.<init>`); both are the
+    /// same code, so the call is followed to the superclass's on both sides alike.
+    fn trivial_ctors(l: &Lifted<'_>) -> BTreeMap<MethodId, String> {
+        let s = l.program.symbols();
+        let mut out = BTreeMap::new();
+        for c in l.program.classes() {
+            let desc = s.type_desc(c.ty);
+            if !(l.synthetic.contains(desc) || desc == "Lcom/android/tools/r8/RecordTag;") {
+                continue;
+            }
+            let Some(sup) = c.superclass else {
+                continue;
+            };
+            let super_init = format!("invoke-direct {}-><init>()V", l.type_text(sup));
+            for m in &c.methods {
+                if s.get_method(m.id).and_then(|x| s.get_string(x.name)) != Some("<init>") {
+                    continue;
+                }
+                let Some(ir) = l.irs.get(&m.id) else {
+                    continue;
+                };
+                let mut refs = Vec::new();
+                for inst in &ir.insts {
+                    l.entries(&inst.op, &mut refs);
+                }
+                if refs == [super_init.as_str()] {
+                    out.insert(m.id, super_init.clone());
+                }
+            }
+        }
+        out
     }
 
     /// Static methods whose lifted code makes one reference (a call or a field access):

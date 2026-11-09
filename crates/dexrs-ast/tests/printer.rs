@@ -2127,3 +2127,268 @@ fn supertypes_in_the_environment_hide_and_obscure() {
     assert!(t2.contains("\nimport com.other.Entry;\n"), "{t2}");
     assert!(t2.contains("return Util.m();"), "{t2}");
 }
+
+/// A unit `p.k` (a class `k` in package `p`, which also has classes `d` and `q`) whose one
+/// static method `int m()` is built by `f`, with `superclass`.
+fn obscuring_unit(
+    w: &mut World,
+    superclass: Option<&str>,
+    f: impl FnOnce(&mut World, &mut Mb, &mut dexrs_ast::ClassAst),
+) -> UnitAst {
+    for s in ["k", "d", "q"] {
+        w.env.add_package_type("p", s);
+    }
+    let mut c = w.class("Lp/k;", PUB);
+    c.superclass = superclass.map(|s| w.j(s));
+    let m = w.m("Lp/k;", "m", "()I");
+    let mut mb = Mb::new(m, MethodKind::Static, STATIC, JType::INT);
+    f(w, &mut mb, &mut c);
+    c.members.push(mb.done());
+    UnitAst {
+        top: c.id,
+        classes: vec![c],
+    }
+}
+
+#[test]
+fn obscured_root_packages_import_the_type() {
+    // hink's androidx/appcompat/view/menu/k.java: `class k extends k.d`, where `k.d` meant
+    // class `d` of package `k` but javac reads it as a member `d` of the class `k` itself
+    // (JLS §6.4.2), a cyclic inheritance. The type is imported and printed by its simple
+    // name, although the unit's package has a class `d` too: the unit does not name that
+    // one, and the import shadows it in this file (JLS §6.4.1).
+    let mut w = World::new();
+    let u = obscuring_unit(&mut w, Some("Lk/d;"), |w, mb, _| {
+        let call = w.call(InvokeKind::Static, None, "Lk/d;", "m", "()I", vec![]);
+        mb.push(ret(call));
+    });
+    let out = w.print(&u);
+    let t = &out.text;
+    assert!(t.contains("\nimport k.d;\n"), "{t}");
+    assert!(t.contains("public class k extends d {"), "{t}");
+    assert!(t.contains("return d.m();"), "{t}");
+    assert!(!t.contains("extends k.d") && !t.contains("k.d.m"), "{t}");
+    assert!(out.obscured.is_empty(), "{:?}", out.obscured);
+    // Without the class `k` in scope (another unit name), the package is free and nothing
+    // changes: `k.d` prints qualified as before, since `d` is a type of the package.
+    let mut w2 = World::new();
+    w2.env.add_package_type("p", "d");
+    let mut c = w2.class("Lp/other;", PUB);
+    c.superclass = Some(w2.j("Lk/d;"));
+    let u2 = UnitAst {
+        top: c.id,
+        classes: vec![c],
+    };
+    let t2 = w2.print(&u2).text;
+    assert!(t2.contains("public class other extends k.d {"), "{t2}");
+    assert!(!t2.contains("import"), "{t2}");
+}
+
+#[test]
+fn obscured_imports_shadow_the_package_type_which_prints_qualified() {
+    // The unit names its own package's `d` as well (hink's k.java has a field `public
+    // final d f;` of `androidx.appcompat.view.menu.d`): that one prints qualified through
+    // its free root `p`, and `k.d` takes the simple name.
+    let mut w = World::new();
+    let u = obscuring_unit(&mut w, Some("Lk/d;"), |w, mb, c| {
+        let f = w.f("Lp/k;", "f", "Lp/d;");
+        let pd = w.j("Lp/d;");
+        c.members
+            .push(field(f, AccessFlags::NONE, pd.clone(), None));
+        let x = mb.var(w, pd, Some("x"));
+        mb.push(decl(x, Some(null())));
+        mb.push(ret(int(0)));
+    });
+    let out = w.print(&u);
+    let t = &out.text;
+    assert!(t.contains("\nimport k.d;\n"), "{t}");
+    assert!(t.contains("public class k extends d {"), "{t}");
+    assert!(t.contains("    p.d f;"), "{t}");
+    assert!(t.contains("p.d x = null;"), "{t}");
+    assert!(out.obscured.is_empty(), "{:?}", out.obscured);
+}
+
+#[test]
+fn fields_obscure_root_packages_in_expressions() {
+    // hink's g7/l.java:687 `v.d.T` with an int field `v` in scope: javac reads `v` as the
+    // field ("int cannot be dereferenced"). In an expression the type is imported; in a
+    // type context a field obscures nothing (JLS §6.5.4.1), so a type of root `v` named
+    // only there, whose simple name a type of the unit's package takes, stays qualified.
+    let mut w = World::new();
+    w.env.add_package_type("com.t", "e");
+    let mut c = w.class(CLS, PUB);
+    let v = w.f(CLS, "v", "I");
+    c.members
+        .push(field(v, AccessFlags::NONE, JType::INT, None));
+    let m = w.m(CLS, "m", "()I");
+    let mut mb = Mb::new(m, MethodKind::Instance, AccessFlags::NONE, JType::INT);
+    let ve = w.j("Lv/e;");
+    let x = mb.var(&mut w, ve, Some("x"));
+    mb.push(decl(x, Some(null())));
+    let t_field = w.sfield("Lv/d;", "T", "I");
+    mb.push(ret(t_field));
+    c.members.push(mb.done());
+    let u = UnitAst {
+        top: c.id,
+        classes: vec![c],
+    };
+    let out = w.print(&u);
+    let t = &out.text;
+    assert!(t.contains("\nimport v.d;\n"), "{t}");
+    assert!(t.contains("return d.T;"), "{t}");
+    assert!(t.contains("v.e x = null;"), "{t}");
+    assert!(!t.contains("import v.e"), "{t}");
+    assert!(out.obscured.is_empty(), "{:?}", out.obscured);
+}
+
+#[test]
+fn an_imported_name_obscured_by_a_field_qualifies_through_a_cast() {
+    // hink's m5/n.java:166 `q.g.b(this.c)`, `q` a class in scope ("non-static variable g
+    // cannot be referenced from a static context"): `q.g` is imported, but the unit also has
+    // a field `g`, so neither `g.b(..)` nor `q.g.b(..)` names the class in an expression;
+    // the static call's qualifier becomes a cast, which names it as a type.
+    let mut w = World::new();
+    let u = obscuring_unit(&mut w, None, |w, mb, c| {
+        let g = w.f("Lp/k;", "g", "I");
+        c.members
+            .push(field(g, AccessFlags::NONE, JType::INT, None));
+        let call = w.call(InvokeKind::Static, None, "Lq/g;", "b", "()I", vec![]);
+        mb.push(ret(call));
+    });
+    let out = w.print(&u);
+    let t = &out.text;
+    assert!(t.contains("\nimport q.g;\n"), "{t}");
+    assert!(t.contains("return ((g) null).b();"), "{t}");
+    assert!(out.obscured.is_empty(), "{:?}", out.obscured);
+}
+
+#[test]
+fn obscured_types_sharing_a_simple_name() {
+    // `k.d` and `q.d` are both obscured (the class `k` and the package's class `q`): one
+    // simple name, one import; the other is printed as before and listed, for the plan's
+    // aliases to prevent. `r.d` under a free root prints qualified, as it always did.
+    let mut w = World::new();
+    let u = obscuring_unit(&mut w, None, |w, mb, _| {
+        for (k, desc) in ["Lk/d;", "Lq/d;", "Lr/d;"].into_iter().enumerate() {
+            let ty = w.j(desc);
+            let v = mb.var(w, ty, Some(&format!("v{k}")));
+            mb.push(decl(v, Some(null())));
+        }
+        mb.push(ret(int(0)));
+    });
+    let out = w.print(&u);
+    let t = &out.text;
+    assert!(t.contains("\nimport k.d;\n"), "{t}");
+    assert!(t.contains("d v0 = null;"), "{t}");
+    assert!(t.contains("q.d v1 = null;"), "{t}");
+    assert!(t.contains("r.d v2 = null;"), "{t}");
+    assert_eq!(out.obscured, ["q.d"]);
+    // A type under a free root that held the name gives it up and prints qualified: `a.e`
+    // sorts first and would be imported, `k.e` needs the name.
+    let mut w2 = World::new();
+    let u2 = obscuring_unit(&mut w2, None, |w, mb, _| {
+        for (k, desc) in ["La/e;", "Lk/e;"].into_iter().enumerate() {
+            let ty = w.j(desc);
+            let v = mb.var(w, ty, Some(&format!("v{k}")));
+            mb.push(decl(v, Some(null())));
+        }
+        mb.push(ret(int(0)));
+    });
+    let out2 = w2.print(&u2);
+    let t2 = &out2.text;
+    assert!(t2.contains("\nimport k.e;\n"), "{t2}");
+    assert!(!t2.contains("import a.e"), "{t2}");
+    assert!(t2.contains("a.e v0 = null;"), "{t2}");
+    assert!(t2.contains("e v1 = null;"), "{t2}");
+    assert!(out2.obscured.is_empty(), "{:?}", out2.obscured);
+}
+
+#[test]
+fn obscured_names_the_printer_cannot_free_are_listed() {
+    // hink's androidx/activity/ComponentActivity.java:431: the member class `b` implements
+    // `b.b` of package `b`; no import can bring in a second `b`. The unit's own top-level
+    // name and a member type's name cannot be imported either (JLS §7.5.1, §6.4.1).
+    let mut w = World::new();
+    let outer = "Lcom/t/ComponentActivity;";
+    let inner = "Lcom/t/ComponentActivity$b;";
+    w.nest(inner, outer, "b");
+    let mut c = w.class(outer, PUB);
+    let mut ic = w.class(inner, acc(&[PUB, STATIC, FINAL]));
+    ic.interfaces = vec![w.j("Lb/b;")];
+    let other_top = w.j("Lb/ComponentActivity;");
+    let f = w.f(outer, "x", "Lb/ComponentActivity;");
+    c.members.push(field(f, AccessFlags::NONE, other_top, None));
+    c.members.push(MemberAst::Class(ic.id));
+    let u = UnitAst {
+        top: c.id,
+        classes: vec![c, ic],
+    };
+    let out = w.print(&u);
+    let t = &out.text;
+    assert!(
+        t.contains("public static final class b implements b.b {"),
+        "{t}"
+    );
+    assert!(t.contains("b.ComponentActivity x;"), "{t}");
+    assert!(!t.contains("import b."), "{t}");
+    assert_eq!(out.obscured, ["b.ComponentActivity", "b.b"]);
+}
+
+#[test]
+fn imports_that_obscure_further_packages_repeat_until_stable() {
+    // Importing `k.d` brings the type name `d` into the file, which obscures the root
+    // package of `d.x.Y` in turn; and a qualified name inside a unit printed with every
+    // type qualified is still never one that cannot mean its type.
+    let mut w = World::new();
+    let u = obscuring_unit(&mut w, Some("Lk/d;"), |w, mb, _| {
+        let y = w.j("Ld/x/Y;");
+        let v = mb.var(w, y, Some("y"));
+        mb.push(decl(v, Some(null())));
+        let z = w.j("Lz/x/Z;");
+        let v2 = mb.var(w, z, Some("z"));
+        mb.push(decl(v2, Some(null())));
+        mb.push(ret(int(0)));
+    });
+    let out = w.print(&u);
+    let t = &out.text;
+    assert!(
+        t.contains("\nimport d.x.Y;\nimport k.d;\nimport z.x.Z;\n"),
+        "{t}"
+    );
+    assert!(t.contains("public class k extends d {"), "{t}");
+    assert!(t.contains("Y y = null;"), "{t}");
+    w.opts.qualify_all.insert(u.top);
+    let out = w.print(&u);
+    let t = &out.text;
+    assert!(t.contains("\nimport d.x.Y;\nimport k.d;\n\n"), "{t}");
+    assert!(t.contains("public class k extends d {"), "{t}");
+    assert!(t.contains("z.x.Z z2 = null;"), "{t}");
+    assert!(out.obscured.is_empty(), "{:?}", out.obscured);
+}
+
+#[test]
+fn static_qualifiers_no_import_can_free() {
+    // When the type cannot be imported: under a root only a field obscures, the qualifier
+    // becomes a cast, which names the type where the field does not reach (JLS §6.5.4.1);
+    // under a root a type obscures, nothing reaches it, and the qualified name prints as
+    // before and is listed.
+    let mut w = World::new();
+    let u = obscuring_unit(&mut w, None, |w, mb, c| {
+        // `d` is the name of a class of the package that the unit names (taken by `k.d`,
+        // which needs it too), `v` a field.
+        let v = w.f("Lp/k;", "v", "I");
+        c.members
+            .push(field(v, AccessFlags::NONE, JType::INT, None));
+        let kd = w.j("Lk/d;");
+        let x = mb.var(w, kd, Some("x"));
+        mb.push(decl(x, Some(null())));
+        let qd = w.call(InvokeKind::Static, None, "Lq/d;", "m", "()I", vec![]);
+        let vd = w.call(InvokeKind::Static, None, "Lv/d;", "m", "()I", vec![]);
+        mb.push(ret(b(JBinOp::Add, qd, vd)));
+    });
+    let out = w.print(&u);
+    let t = &out.text;
+    assert!(t.contains("\nimport k.d;\n"), "{t}");
+    assert!(t.contains("return q.d.m() + ((v.d) null).m();"), "{t}");
+    assert_eq!(out.obscured, ["q.d"]);
+}

@@ -49,6 +49,7 @@ pub(crate) fn compute(
     framework_classes(program, &mut t);
     let constants = enum_constant_names(program, lift_budget);
     fields(program, units, decl_refs, &constants, &mut t);
+    super::obscured::rename(program, units, decl_refs, &mut t);
     methods(program, bridges, &mut t);
     t
 }
@@ -162,7 +163,7 @@ fn last_segment(binary: &str) -> &str {
 
 /// The new name of class `c`: `C` and its id, with `_` and a number appended while the
 /// name is in `taken` (a class of the program may already be called that).
-fn class_rename(c: ClassId, taken: &BTreeSet<String>) -> String {
+pub(crate) fn class_rename(c: ClassId, taken: &BTreeSet<String>) -> String {
     let base = format!("C{}", c.0);
     if !taken.contains(&base) {
         return base;

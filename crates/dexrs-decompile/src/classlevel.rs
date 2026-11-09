@@ -835,7 +835,7 @@ fn interface_clinit(cx: &Cx<'_, '_>, ast: &mut UnitAst, id: ClassId, states: &mu
         if st.tier < Tier::Bytecode {
             st.tier = Tier::Bytecode;
             st.structured = None;
-            st.reasons.push(reason.to_owned());
+            st.note(reason.to_owned(), None);
         }
     }
     dexrs_idioms::hide::hide(

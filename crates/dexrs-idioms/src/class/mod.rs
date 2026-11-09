@@ -69,7 +69,7 @@ mod lambdas;
 mod outer;
 mod prologue;
 mod records;
-mod util;
+pub(crate) mod util;
 
 /// The class-structure passes, each a `&'static` value of a stateless pass type.
 #[must_use]

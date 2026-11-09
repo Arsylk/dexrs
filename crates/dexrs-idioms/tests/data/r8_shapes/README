@@ -57,3 +57,17 @@ Classes (package r8), used by tests/r8_shapes.rs:
 - E1, E2, E3, EUser: R8-shaped enums (renamed array field built in a local, removed or renamed
   values()/valueOf()), an enum whose array another method writes, and one whose constant
   fields R8 renamed.
+- N3, N4, N5, N6, EE, EB, EL (converge round 2): kotlinc's `$ENTRIES` enum shape, R8-renamed
+  (N3, mobywatel a2.n3: `d = b(); e = EE.a(d);`), as d8 leaves it (N4: the array field read
+  back and cast), through a callee that sorts the array (N5, refused: EB), and with the
+  call's result discarded (N6); EE and EL stand for kotlin.enums.EnumEntriesKt and
+  EnumEntriesList (R8's wq.b and wq.c).
+- KE, KE$a, KE$b: a Kotlin enum whose constants have bodies in kotlinc's named entry
+  classes (no ACC_ENUM; mobywatel a60.a).
+- PO, PO$In, PMaker, PSub: an inner class created (PMaker) and extended (PSub) from other
+  units, rewritten there from the plan's inner-class table (`po.new In(7)`, `po.super(3)`).
+- Thr, ThrBase, ThrOk, ThrSub: constructors R8 replaced by `throw null` (mobywatel
+  com.google.android.gms.dynamite.l): an implicit super() over Object and over a pure
+  superclass chain; ThrSub's chain calls a method on this and keeps its tier drop.
+- KD, KDM, Two2: a Kotlin `$default` constructor whose defaulted parameters take statements
+  (one dexrs$arg helper per group), and two argument computations interleaved (refused).

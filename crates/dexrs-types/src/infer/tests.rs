@@ -1396,6 +1396,358 @@ fn a_value_bound_by_several_locals_belongs_to_the_first() {
     assert_eq!(t.copies()[0].ty, Some(ids.class("Ljava/lang/Object;")));
 }
 
+/// `Types.casts(Object o, Object p, Object q, Object r)` as d8 `--release` and R8 build
+/// it: each check-cast writes its parameter's register, so the parameter's `Object`
+/// range, which spans the method, binds the cast as well. Returns the IR, the four casts,
+/// the array-length instructions and the bindings (parameter, then cast, per local).
+fn casts_ir(ids: &Ids<'_>) -> (MethodIr, [ValueId; 4], [InstId; 2], Vec<LocalBinding>) {
+    let m = ids.method(
+        "Lfx/java/types/Types;->casts(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)I",
+    );
+    let mut b = Build::new(m);
+    let e = b.block();
+    let obj = TypeHint::Exact(ids.ty("Ljava/lang/Object;"));
+    let params: Vec<ValueId> = (0..4).map(|_| b.param(obj)).collect();
+    let targets = [
+        "Ljava/lang/String;",
+        "Ljava/lang/CharSequence;",
+        "[I",
+        "[Ljava/lang/String;",
+    ];
+    let casts: Vec<ValueId> = params
+        .iter()
+        .zip(targets)
+        .map(|(&o, d)| {
+            let ty = ids.ty(d);
+            b.op(e, TypeHint::Exact(ty), |dst| Op::CheckCast {
+                dst,
+                obj: o,
+                ty,
+            })
+        })
+        .collect();
+    let int = TypeHint::Exact(ids.ty("I"));
+    let mut lengths = Vec::new();
+    let mut calls = Vec::new();
+    for (k, desc) in [
+        "Ljava/lang/String;->length()I",
+        "Ljava/lang/CharSequence;->length()I",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let args = b.args(&[casts[k]]);
+        let kind = if k == 0 {
+            InvokeKind::Virtual
+        } else {
+            InvokeKind::Interface
+        };
+        calls.push(b.op(e, int, |dst| Op::Invoke {
+            dst: Some(dst),
+            kind,
+            target: InvokeTarget::Method(ids.method(desc)),
+            args,
+        }));
+    }
+    let mut sum = b.op(e, TypeHint::Int32, |dst| Op::Binary {
+        dst,
+        op: BinOp::Add,
+        kind: NumKind::Int,
+        lhs: calls[0],
+        rhs: calls[1],
+    });
+    for &array in &casts[2..] {
+        let len = b.op(e, TypeHint::Prim(Prim::Int), |dst| Op::ArrayLength {
+            dst,
+            array,
+        });
+        lengths.push(len);
+        let prev = sum;
+        sum = b.op(e, TypeHint::Int32, |dst| Op::Binary {
+            dst,
+            op: BinOp::Add,
+            kind: NumKind::Int,
+            lhs: prev,
+            rhs: len,
+        });
+    }
+    b.term(e, Terminator::Return(Some(sum)));
+    let ir = b.finish();
+    let lengths: Vec<InstId> = lengths
+        .iter()
+        .map(|&v| ir.value(v).unwrap().def.inst().unwrap())
+        .collect();
+    let mut bindings = Vec::new();
+    for k in 0..4u32 {
+        bindings.push(LocalBinding {
+            local: LocalRangeId(k),
+            value: params[k as usize],
+            at: CodeUnit(0),
+        });
+        bindings.push(LocalBinding {
+            local: LocalRangeId(k),
+            value: casts[k as usize],
+            at: CodeUnit(2 * k + 2),
+        });
+    }
+    (
+        ir,
+        [casts[0], casts[1], casts[2], casts[3]],
+        [lengths[0], lengths[1]],
+        bindings,
+    )
+}
+
+#[test]
+fn a_parameter_range_does_not_widen_a_cast_that_reuses_its_register() {
+    let p = program("java-types.dex");
+    let ids = Ids { p: &p };
+    let (ir, casts, lengths, bindings) = casts_ir(&ids);
+    let object = ids.class("Ljava/lang/Object;");
+    let mut decl = declared(ir.method, vec![object.clone(); 4], prim(Prim::Int));
+    decl.locals = vec![Some(object.clone()); 4];
+    decl.bindings = bindings.clone();
+    let t = infer(&p, &ir, &decl);
+    let int_array = Type::Array(Box::new(prim(Prim::Int)));
+    let string = ids.class("Ljava/lang/String;");
+    assert_eq!(t.value(casts[0]), &string);
+    assert_eq!(t.value(casts[1]), &ids.class("Ljava/lang/CharSequence;"));
+    assert_eq!(t.value(casts[2]), &int_array);
+    assert_eq!(t.value(casts[3]), &Type::Array(Box::new(string)));
+    // `String s = (String) o; .. s.length() + .. + ints.length`: nothing to repair, and
+    // each cast keeps its owner (the parameter's range, which names it).
+    assert!(t.repairs().is_empty(), "{:?}", t.repairs());
+    for (k, &c) in casts.iter().enumerate() {
+        assert_eq!(t.owner(c), Some(LocalRangeId(k as u32)));
+        assert!(t.marks(c).is_empty(), "{:?}", t.marks(c));
+    }
+    // The same locals without the parameters bound are not parameter ranges: `Object k =
+    // (String) o;` keeps its declared type, and each use the declared type does not meet
+    // is cast (repair 2), the array accesses included: `((int[]) k).length`.
+    decl.bindings = bindings.into_iter().filter(|b| b.at.0 > 0).collect();
+    let t = infer(&p, &ir, &decl);
+    for &c in &casts {
+        assert_eq!(t.value(c), &object);
+        assert!(t.marks(c).contains(Marks::REPAIRED));
+    }
+    let r = t
+        .repair_at(site(lengths[0], 0))
+        .expect("a cast at array-length");
+    assert_eq!(r.kind, RepairKind::RefCast);
+    assert_eq!(r.conversion, Conversion::Cast(int_array));
+    let r = t
+        .repair_at(site(lengths[1], 0))
+        .expect("a cast at array-length");
+    assert_eq!(
+        r.conversion,
+        Conversion::Cast(Type::Array(Box::new(ids.class("Ljava/lang/String;"))))
+    );
+    assert_eq!(t.repairs().len(), 4, "{:?}", t.repairs());
+}
+
+#[test]
+fn a_parameter_range_keeps_a_declared_type_with_the_cast_erasure() {
+    // A cast to the erasure of the declared type is no new variable (`Class<?> c =
+    // (Class) o;` reusing `o`'s register): the declared type still applies, where a
+    // proper supertype (`Object`) does not.
+    let p = program("java-types.dex");
+    let ids = Ids { p: &p };
+    let m = ids.method("Lfx/java/types/Types;->instanceTests(Ljava/lang/Object;)I");
+    let mut b = Build::new(m);
+    let e = b.block();
+    let o = b.param(TypeHint::Exact(ids.ty("Ljava/lang/Object;")));
+    let class_ty = ids.ty("Ljava/lang/Class;");
+    let c = b.op(e, TypeHint::Exact(class_ty), |dst| Op::CheckCast {
+        dst,
+        obj: o,
+        ty: class_ty,
+    });
+    b.term(e, Terminator::Return(None));
+    let ir = b.finish();
+    let object = ids.class("Ljava/lang/Object;");
+    let wildcard = Type::Class {
+        ty: class_ty,
+        args: vec![crate::lattice::TypeArg::Wildcard(None)].into(),
+    };
+    let mut decl = declared(m, vec![object.clone()], prim(Prim::Int));
+    decl.bindings = vec![
+        LocalBinding {
+            local: LocalRangeId(0),
+            value: o,
+            at: CodeUnit(0),
+        },
+        LocalBinding {
+            local: LocalRangeId(0),
+            value: c,
+            at: CodeUnit(2),
+        },
+    ];
+    decl.locals = vec![Some(wildcard.clone())];
+    let t = infer(&p, &ir, &decl);
+    assert_eq!(t.value(c), &wildcard);
+    decl.locals = vec![Some(object)];
+    let t = infer(&p, &ir, &decl);
+    assert_eq!(t.value(c), &Type::class(class_ty));
+    assert_eq!(t.owner(c), Some(LocalRangeId(0)));
+}
+
+#[test]
+fn an_array_access_on_a_widened_value_is_cast_to_the_array_its_definition_proves() {
+    // R8 reuses a parameter's register for an allocation (or a field read, a call) that
+    // its `Object` range then binds: the value is an `Object` by its local, and each
+    // array access casts it back (repair 2), to what the definition proves or, for a
+    // byte access through a merge, to what the verifier proves.
+    let p = program("java-arrays.dex");
+    let ids = Ids { p: &p };
+    let m = ids.method("Lfx/java/arrays/Arrays;->lengthOfAny(Ljava/lang/Object;)I");
+    let mut b = Build::new(m);
+    let o = b.param(TypeHint::Exact(ids.ty("Ljava/lang/Object;")));
+    let (e, l, r, j) = diamond(&mut b);
+    let three = b.i32(e, 3);
+    let int_ty = ids.ty("[I");
+    let ints = b.op(e, TypeHint::Exact(int_ty), |dst| Op::NewArray {
+        dst,
+        ty: int_ty,
+        len: three,
+    });
+    let len = b.op(e, TypeHint::Prim(Prim::Int), |dst| Op::ArrayLength {
+        dst,
+        array: ints,
+    });
+    let zero = b.i32(e, 0);
+    let x = b.op(e, TypeHint::Int32, |dst| Op::ArrayGet {
+        dst,
+        kind: ElemKind::Int,
+        array: ints,
+        index: zero,
+    });
+    branch(&mut b, e, len, l, r);
+    let byte_ty = ids.ty("[B");
+    let left = b.op(l, TypeHint::Exact(byte_ty), |dst| Op::NewArray {
+        dst,
+        ty: byte_ty,
+        len: three,
+    });
+    let right = b.op(r, TypeHint::Exact(byte_ty), |dst| Op::NewArray {
+        dst,
+        ty: byte_ty,
+        len: three,
+    });
+    b.goto(l, j);
+    b.goto(r, j);
+    let (bytes, bi) = b.phi(j, TypeHint::Ref);
+    b.b.set_phi_args(bi, &[left, right]);
+    let one = b.i32(j, 1);
+    let y = b.op(j, TypeHint::Int32, |dst| Op::ArrayGet {
+        dst,
+        kind: ElemKind::Byte,
+        array: bytes,
+        index: one,
+    });
+    let sum = b.op(j, TypeHint::Int32, |dst| Op::Binary {
+        dst,
+        op: BinOp::Add,
+        kind: NumKind::Int,
+        lhs: x,
+        rhs: y,
+    });
+    b.term(j, Terminator::Return(Some(sum)));
+    let ir = b.finish();
+    let (len_i, get_i, byte_i) = (
+        ir.value(len).unwrap().def.inst().unwrap(),
+        ir.value(x).unwrap().def.inst().unwrap(),
+        ir.value(y).unwrap().def.inst().unwrap(),
+    );
+    let object = ids.class("Ljava/lang/Object;");
+    let mut decl = declared(m, vec![object.clone()], prim(Prim::Int));
+    decl.locals = vec![Some(object.clone())];
+    decl.bindings = [(o, 0), (ints, 3), (bytes, 3000)]
+        .into_iter()
+        .map(|(value, at)| LocalBinding {
+            local: LocalRangeId(0),
+            value,
+            at: CodeUnit(at),
+        })
+        .collect();
+    let t = infer(&p, &ir, &decl);
+    let int_array = Type::Array(Box::new(prim(Prim::Int)));
+    let byte_array = Type::Array(Box::new(prim(Prim::Byte)));
+    // Neither is a cast: the declared type applies.
+    assert_eq!(t.value(ints), &object);
+    assert_eq!(t.value(bytes), &object);
+    for (i, want) in [
+        (len_i, &int_array),
+        (get_i, &int_array),
+        (byte_i, &byte_array),
+    ] {
+        let r = t.repair_at(site(i, 0)).expect("a cast at the array access");
+        assert_eq!(r.kind, RepairKind::RefCast);
+        assert_eq!(r.conversion, Conversion::Cast(want.clone()));
+    }
+    assert!(t.marks(ints).contains(Marks::REPAIRED));
+    assert!(t.marks(bytes).contains(Marks::REPAIRED));
+    // The element follows the array the access is cast to.
+    assert_eq!(t.value(x), &prim(Prim::Int));
+    assert!(!t.marks(x).contains(Marks::DEFAULTED));
+    assert_eq!(t.value(y), &prim(Prim::Byte));
+    // Unbound, the same values are what their definitions give, and nothing is cast.
+    decl.bindings.clear();
+    let t = infer(&p, &ir, &decl);
+    assert_eq!(t.value(ints), &int_array);
+    assert_eq!(t.value(bytes), &byte_array);
+    assert!(t.repairs().is_empty(), "{:?}", t.repairs());
+}
+
+#[test]
+fn an_array_access_on_a_wider_array_is_not_cast() {
+    // `Object[] arr = new String[3]; arr[0] = o;` (javac accepts the store, ART checks it):
+    // the access reads any array, so neither the array nor the stored value is cast;
+    // `((String[]) arr)[0] = o` would not compile.
+    let p = program("java-arrays.dex");
+    let ids = Ids { p: &p };
+    let m = ids.method("Lfx/java/arrays/Arrays;->lengthOfAny(Ljava/lang/Object;)I");
+    let mut b = Build::new(m);
+    let o = b.param(TypeHint::Exact(ids.ty("Ljava/lang/Object;")));
+    let e = b.block();
+    let three = b.i32(e, 3);
+    let str_ty = ids.ty("[Ljava/lang/String;");
+    let arr = b.op(e, TypeHint::Exact(str_ty), |dst| Op::NewArray {
+        dst,
+        ty: str_ty,
+        len: three,
+    });
+    let zero = b.i32(e, 0);
+    let put = b.stmt(
+        e,
+        Op::ArrayPut {
+            kind: ElemKind::Object,
+            array: arr,
+            index: zero,
+            value: o,
+        },
+    );
+    let len = b.op(e, TypeHint::Prim(Prim::Int), |dst| Op::ArrayLength {
+        dst,
+        array: arr,
+    });
+    b.term(e, Terminator::Return(Some(len)));
+    let ir = b.finish();
+    let object = ids.class("Ljava/lang/Object;");
+    let object_array = Type::Array(Box::new(object.clone()));
+    let mut decl = declared(m, vec![object.clone()], prim(Prim::Int));
+    decl.locals = vec![Some(object_array.clone())];
+    decl.bindings = vec![LocalBinding {
+        local: LocalRangeId(0),
+        value: arr,
+        at: CodeUnit(3),
+    }];
+    let t = infer(&p, &ir, &decl);
+    assert_eq!(t.value(arr), &object_array);
+    assert!(t.repair_at(site(put, 0)).is_none());
+    assert!(t.repair_at(site(put, 2)).is_none());
+    assert!(t.repairs().is_empty(), "{:?}", t.repairs());
+}
+
 // ---- §4: defaults, widening, budget ----
 
 #[test]

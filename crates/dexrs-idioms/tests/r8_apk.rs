@@ -89,6 +89,8 @@ fn apk_r8_shapes_before_and_after() {
         // The interface `<clinit>` fallback hides the method it drops: counted over every
         // method with code, hidden or not.
         let mut interface_clinits = 0u64;
+        // The 'types' stubs by what the type check found, each method once.
+        let mut types: BTreeMap<String, Vec<String>> = BTreeMap::new();
         decompile_units(&program, &plan, &units, &opts, |out| {
             for m in &out.methods {
                 if m.has_code
@@ -111,6 +113,16 @@ fn apk_r8_shapes_before_and_after() {
                     .any(|d| d.contains("constructor without a constructor call"))
                 {
                     c.no_ctor_call += 1;
+                }
+                if let Some(d) = m
+                    .reasons
+                    .iter()
+                    .zip(&m.details)
+                    .find(|(r, _)| r.as_str() == "types")
+                    .map(|(_, d)| d)
+                {
+                    let short: String = d.split(" at statement").next().unwrap_or(d).into();
+                    types.entry(short).or_default().push(m.name.clone());
                 }
                 for (i, r) in m.reasons.iter().enumerate() {
                     let detail = m.details.get(i).filter(|_| r == "verify").map_or_else(
@@ -172,6 +184,13 @@ fn apk_r8_shapes_before_and_after() {
                 .map(|(_, n)| *n)
                 .sum();
             println!("   reason '{key}': {n}");
+        }
+        let mut by_kind: Vec<(&String, &Vec<String>)> = types.iter().collect();
+        by_kind.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(b.0)));
+        println!("   'types' methods by what the type check found:");
+        for (k, ms) in by_kind {
+            let e: Vec<&str> = ms.iter().take(EXAMPLES).map(String::as_str).collect();
+            println!("      {} {k} (e.g. {})", ms.len(), e.join(", "));
         }
         if let Some((_, s, k, e)) = BEFORE.iter().find(|b| b.0 == name) {
             println!(

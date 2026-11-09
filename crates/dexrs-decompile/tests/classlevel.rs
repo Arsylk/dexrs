@@ -517,16 +517,25 @@ mod tests {
         }
     }
 
+    /// R8's unboxed enum `Box$U` (the shape of hink's `r3.p0$e`, the holder of an ordinal
+    /// switch map) keeps the enum flag of its `InnerClass` annotation but extends
+    /// `java.lang.Object`: it prints as an ordinary class, without a class-level fallback.
     #[test]
     fn int_fields_of_an_unboxed_enum_are_no_constants() {
         with_dex(|program| {
             let out = unit(program, "t/Box", BTreeSet::new());
             assert_eq!(
                 fallback(program, &out, "t/Box$U"),
-                (Some("enum"), Some("none")),
+                (None, None),
                 "{}",
                 out.text
             );
+            assert!(
+                out.text.contains("public static final class U {"),
+                "{}",
+                out.text
+            );
+            assert!(!out.text.contains("enum"), "{}", out.text);
             assert!(
                 constants(program, &out, "t/Box$U").is_empty(),
                 "{}",

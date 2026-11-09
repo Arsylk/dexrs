@@ -22,7 +22,11 @@
 //! private helpers, and a canonical constructor that only stores its parameters in order
 //! with the record's own access are hidden, since javac regenerates them; a canonical
 //! constructor that stays names its parameters after the components (JLS §8.10.4) and keeps
-//! its superclass call, marked implicit (JLS §8.10.4). d8's helper classes are hidden once
+//! its superclass call, marked implicit (JLS §8.10.4). A canonical constructor javac compiled
+//! from a compact one (`MethodParameters` marks every parameter mandated, 0x8000) loses the
+//! component stores javac appended, `this.c = c;` in component order reading the
+//! parameter, and prints compact (`public Range { .. }`), when `dexrs_ast::verify_method`
+//! accepts the result; otherwise it stays explicit. d8's helper classes are hidden once
 //! nothing printed names them.
 
 #![allow(
@@ -751,6 +755,7 @@ fn rewrite(unit: &mut UnitAst, facts: &UnitFacts<'_>, p: &Plan) {
             });
         }
     }
+    make_compact(unit, facts, p);
     // d8's helper classes, once nothing printed names them.
     for h in &p.helpers {
         let Some(id) = facts.program.class_id(*h) else {
@@ -765,5 +770,72 @@ fn rewrite(unit: &mut UnitAst, facts: &UnitFacts<'_>, p: &Plan) {
             MemberKey::Class(id),
             HiddenReason::new(HideKind::RecordSupport),
         );
+    }
+}
+
+/// The `MethodParameters` flag of a parameter javac added implicitly (a compact canonical
+/// constructor's, JLS §8.10.4.2).
+const MANDATED: u32 = 0x8000;
+
+/// Makes the canonical constructor of the record of `p` compact (JLS §8.10.4.2) when javac
+/// compiled it from one: `MethodParameters` marks every parameter mandated, and its body
+/// ends with one store per component in component order, `this.c = c;`, reading the
+/// parameter (which the body may have reassigned). Those stores go and the constructor is
+/// marked [`compact`](MethodAst::compact), kept only when `dexrs_ast::verify_method`
+/// accepts it (no other use of a component field, no `return`, the `Record` call implicit).
+fn make_compact(unit: &mut UnitAst, facts: &UnitFacts<'_>, p: &Plan) {
+    if p.hide_canonical {
+        return;
+    }
+    let n = p.components.len();
+    let mandated = facts
+        .program
+        .method_decl(p.canonical)
+        .and_then(|d| d.parameters)
+        .is_some_and(|ps| ps.len() == n && ps.iter().all(|x| x.access.bits() & MANDATED != 0));
+    if !mandated {
+        return;
+    }
+    let w = Where::new(unit);
+    let Some(pos) = w.method(p.canonical) else {
+        return;
+    };
+    let Some(m) = util::method_at(unit, pos) else {
+        return;
+    };
+    let mut stmts = m.body.stmts.clone();
+    while matches!(stmts.last(), Some(Stmt::Return(None))) {
+        stmts.pop();
+    }
+    let Some(start) = stmts.len().checked_sub(n) else {
+        return;
+    };
+    let stores = stmts
+        .get(start..)
+        .unwrap_or_default()
+        .iter()
+        .zip(&p.components)
+        .zip(&m.params)
+        .all(|((s, f), param)| {
+            walk::as_assignment(s).is_some_and(|(t, v)| {
+                util::this_field(t) == Some(*f)
+                    && walk::as_local(util::strip_repairs(v)) == Some(param.local)
+            })
+        });
+    if !stores || m.params.len() != n {
+        return;
+    }
+    stmts.truncate(start);
+    let mut compact = m.clone();
+    compact.body.stmts = stmts;
+    compact.compact = true;
+    let Some(class) = unit.classes.get(p.class) else {
+        return;
+    };
+    if dexrs_ast::verify_method(class, &compact).is_err() {
+        return;
+    }
+    if let Some(m) = util::method_at_mut(unit, pos) {
+        *m = compact;
     }
 }

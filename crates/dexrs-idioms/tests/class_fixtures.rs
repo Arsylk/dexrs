@@ -438,3 +438,137 @@ fn class_passes_over_the_fixtures() {
         assert!(kotlin >= 15, "kotlin{v}: {kotlin} constructor prologues");
     }
 }
+
+/// javac's `assert` statements (java17's `Asserts` and its nested `Counter`, which reads the
+/// top-level class's status) print as `assert` in every variant, whatever the structurer made
+/// of the guard (nested `if`s, an `&&` it split, the throw moved out of a loop), with the
+/// `AssertionError` constructor javac picks for each message, and the synthetic field
+/// (renamed or not) hidden: the whole idiom list with legalise, as the pipeline runs it.
+#[test]
+fn asserts_print_as_assert_statements_in_every_variant() {
+    if class_common::class_set("asserts_print_as_assert_statements_in_every_variant").is_none() {
+        return;
+    }
+    for fixture in ["java-java17", "java-java17.release", "java-java17.r8"] {
+        class_common::with_fixture(fixture, "asserts", |program| {
+            let mut built = class_common::build(program, Some("Asserts"));
+            let lift = |m| class_common::lift_one(program, m);
+            let units = std::mem::take(&mut built.units);
+            let mut java = String::new();
+            for u in &units {
+                let facts = class_common::facts(program, &built, u, &lift);
+                let mut unit = u.unit.clone();
+                let before = class_common::health(&unit, &facts);
+                let mut fuel = Fuel::new(500_000_000);
+                let report = dexrs_idioms::run_idioms(
+                    &mut unit,
+                    &facts,
+                    dexrs_idioms::IdiomTarget::Java,
+                    &mut fuel,
+                );
+                assert!(!report.budget_exhausted, "{fixture}: budget");
+                let after = class_common::health(&unit, &facts);
+                let regressions = class_common::regressions(&before, &after);
+                assert!(regressions.is_empty(), "{fixture}: {regressions:?}");
+                for (m, r) in &after {
+                    let name = class_common::member_name(program, *m);
+                    assert!(r.is_ok(), "{fixture}: {name}: {r:?}");
+                }
+                java.push_str(&class_common::java(program, &built.plan, &unit));
+            }
+            // Names differ between the variants (the release and R8 builds have no debug
+            // information): the messages and operators tell the statements apart.
+            for line in [
+                " != 0 : \"divide by zero\";",
+                " > 0;",
+                " != 42 : ",
+                " >= 0L : ",
+                " != 113 : ",
+                " == null || !",
+                ".isEmpty() : new StringBuilder(\"empty \").append(",
+                ": \"negative index \" + ",
+                ": \"start \" + ",
+                " < Integer.MAX_VALUE;",
+            ] {
+                assert!(java.contains(line), "{fixture}: no `{line}` in\n{java}");
+            }
+            assert_eq!(java.matches("assert ").count(), 9, "{fixture}:\n{java}");
+            assert!(!java.contains("AssertionError"), "{fixture}:\n{java}");
+            assert!(
+                !java.contains("desiredAssertionStatus"),
+                "{fixture}:\n{java}"
+            );
+        });
+    }
+}
+
+/// A canonical constructor javac compiled from a compact one (`MethodParameters` marks its
+/// parameters mandated) prints compact, without the component stores javac appended, in
+/// every variant: java17's `Records$Range`, records34's `Records34$Interval` and records35's
+/// `Records35$Range`.
+#[test]
+fn compact_canonical_constructors_print_compact_in_every_variant() {
+    if class_common::class_set("compact_canonical_constructors_print_compact_in_every_variant")
+        .is_none()
+    {
+        return;
+    }
+    for (set, class, header) in [
+        // The harness prints binary names (no alias table): `public Range {` in an export.
+        ("java-java17", "Records", "public Records$Range {"),
+        ("java-records34", "Records34", "public Records34$Interval {"),
+        ("java-records35", "Records35", "public Records35$Range {"),
+    ] {
+        for v in ["", ".release", ".r8"] {
+            let fixture = format!("{set}{v}");
+            class_common::with_fixture(&fixture, "compact", |program| {
+                let mut built = class_common::build(program, Some(class));
+                let lift = |m| class_common::lift_one(program, m);
+                let units = std::mem::take(&mut built.units);
+                let mut java = String::new();
+                for u in &units {
+                    let facts = class_common::facts(program, &built, u, &lift);
+                    let mut unit = u.unit.clone();
+                    let before = class_common::health(&unit, &facts);
+                    let mut fuel = Fuel::new(500_000_000);
+                    dexrs_idioms::run_idioms(
+                        &mut unit,
+                        &facts,
+                        dexrs_idioms::IdiomTarget::Java,
+                        &mut fuel,
+                    );
+                    let after = class_common::health(&unit, &facts);
+                    let regressions = class_common::regressions(&before, &after);
+                    assert!(regressions.is_empty(), "{fixture}: {regressions:?}");
+                    for c in &unit.classes {
+                        for m in c.methods() {
+                            if m.compact {
+                                assert!(
+                                    dexrs_ast::verify_method(c, m).is_ok(),
+                                    "{fixture}: {}",
+                                    class_common::member_name(program, MemberKey::Method(m.id))
+                                );
+                            }
+                        }
+                    }
+                    java.push_str(&class_common::java(program, &built.plan, &unit));
+                }
+                let at = java
+                    .find(header)
+                    .unwrap_or_else(|| panic!("{fixture}: no `{header}` in\n{java}"));
+                // The body checks its arguments and stores nothing itself.
+                let body = &java[at..];
+                let end = body.find("\n        }").unwrap_or(body.len());
+                assert!(
+                    !body[..end].contains("this."),
+                    "{fixture}:\n{}",
+                    &body[..end]
+                );
+                assert!(
+                    body[..end].contains("throw new IllegalArgumentException"),
+                    "{fixture}"
+                );
+            });
+        }
+    }
+}

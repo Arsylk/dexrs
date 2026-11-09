@@ -4,7 +4,9 @@
 //! without constants, a static initialiser raising a checked exception, ignored signatures,
 //! a field obscuring a class inherited from an interface, the per-method time, tiny
 //! budgets, an anonymous class another unit names, which prints as a member class, and the
-//! incremental rebuild of a method that drops a tier.
+//! incremental rebuild of a method that drops a tier, a reason reported in two rounds listed
+//! once, a compact constructor that keeps its form through a forced rebuild, and the erased
+//! forms R8 left of methods a generic supertype requires.
 
 mod common;
 
@@ -291,45 +293,32 @@ mod tests {
 
     #[test]
     fn a_method_that_drops_is_rebuilt_alone() {
-        // Types.casts in the d8 release build fails `types` at the expression and the
-        // statement tier (the shape of mobywatel's ja.h0.t): the first round runs the
-        // idioms over the whole unit, the two after it rebuild only `casts`.
-        common::with_fixture(
-            "java-types.release.dex",
-            Some(common::embedded()),
-            &DecompileOptions::default(),
-            |program, plan| {
-                let opts = DecompileOptions::default();
-                let out = unit_of(program, plan, "fx/java/types/Types", &opts);
-                let casts = method(
-                    program,
-                    "Lfx/java/types/Types;->casts(Ljava/lang/Object;Ljava/lang/Object;\
-                     Ljava/lang/Object;Ljava/lang/Object;)I",
-                );
-                let r = out.methods.iter().find(|r| r.method == casts).unwrap();
-                assert_eq!(r.tier, Tier::Listing, "{r:?}");
-                assert_eq!(r.reasons, ["types", "types"], "{r:?}");
-                assert_eq!(
-                    (out.rounds.whole, out.rounds.incremental),
-                    (1, 2),
-                    "{:?}",
-                    out.rounds
-                );
-                // The other bodies keep what the whole round's passes made of them.
-                assert!(
-                    out.text
-                        .contains("return new Object[]{z, b, c, s, i, l, f, d};"),
-                    "{}",
-                    out.text
-                );
-                let structured = out
-                    .methods
-                    .iter()
-                    .filter(|r| r.method != casts && r.has_code)
-                    .all(|r| r.tier <= Tier::Statement);
-                assert!(structured, "{:?}", out.methods);
-            },
-        );
+        // t/Dup's constructor fails `verify` at the expression and the statement tier (no
+        // class pass changed it): the first round runs the idioms over the whole unit, the
+        // two after it rebuild only the constructor. (Until the types unit's array-operand
+        // repair, d8-release Types.casts showed this with `types`.)
+        with_finish_dex(|program| {
+            let opts = DecompileOptions::default();
+            let plan = dexrs_decompile::plan(program, &opts);
+            let out = unit_of(program, &plan, "t/Dup", &opts);
+            let ctor = method(program, "Lt/Dup;-><init>(I)V");
+            let r = out.methods.iter().find(|r| r.method == ctor).unwrap();
+            assert_eq!(r.tier, Tier::Listing, "{r:?}");
+            assert_eq!(
+                (out.rounds.whole, out.rounds.incremental),
+                (1, 2),
+                "{:?}",
+                out.rounds
+            );
+            // The other bodies keep what the whole round's passes made of them.
+            assert!(out.text.contains("return \"n=\" + i;"), "{}", out.text);
+            let structured = out
+                .methods
+                .iter()
+                .filter(|r| r.method != ctor && r.has_code)
+                .all(|r| r.tier <= Tier::Statement);
+            assert!(structured, "{:?}", out.methods);
+        });
     }
 
     #[test]
@@ -345,6 +334,116 @@ mod tests {
             for m in with_code {
                 assert_eq!(m.total_time(), m.time + m.shared);
             }
+        });
+    }
+
+    /// The java17 `Records$Range` compact constructor, forced to the bytecode tier: its stub
+    /// only throws, which a compact constructor may do, so it keeps the compact form (the
+    /// DEX `MethodParameters` mark both parameters `MANDATED`, as javac does for a compact
+    /// constructor only) and the recompiled constructor keeps them `MANDATED`.
+    #[test]
+    fn a_compact_constructor_keeps_its_flag_through_a_forced_rebuild() {
+        let Some(set) = common::class_set() else {
+            return;
+        };
+        common::with_fixture(
+            "java-java17.dex",
+            Some(set),
+            &DecompileOptions::default(),
+            |program, plan| {
+                let ctor = method(program, "Lfx/java/java17/Records$Range;-><init>(II)V");
+                let opts = DecompileOptions {
+                    force_fallback: BTreeSet::from([ctor]),
+                    ..DecompileOptions::default()
+                };
+                let out = unit_of(program, plan, "fx/java/java17/Records", &opts);
+                let m = out
+                    .ast
+                    .classes
+                    .iter()
+                    .flat_map(dexrs_ast::ClassAst::methods)
+                    .find(|m| m.id == ctor)
+                    .unwrap();
+                assert_eq!(m.tier, Tier::Bytecode);
+                assert!(m.compact, "{}", out.text);
+                assert!(out.text.contains("public Range {"), "{}", out.text);
+                let r = out.methods.iter().find(|r| r.method == ctor).unwrap();
+                assert_eq!(r.reasons, ["forced"]);
+            },
+        );
+    }
+
+    /// `t/Dup`'s constructor fails `verify` in the first round (a store before `super()` no
+    /// pass can move), is rebuilt at the statement tier and fails it again: it drops two
+    /// tiers for one reason, which its report lists once, with the first failure's detail.
+    #[test]
+    fn a_reason_is_listed_once_however_many_rounds_report_it() {
+        with_finish_dex(|program| {
+            let opts = DecompileOptions::default();
+            let plan = dexrs_decompile::plan(program, &opts);
+            let out = unit_of(program, &plan, "t/Dup", &opts);
+            let ctor = method(program, "Lt/Dup;-><init>(I)V");
+            let r = out.methods.iter().find(|m| m.method == ctor).unwrap();
+            assert!(r.tier >= Tier::Listing, "{r:?}");
+            assert_eq!(r.reasons, ["verify"], "{r:?}");
+            assert_eq!(r.details.len(), 1, "{r:?}");
+            assert!(
+                out.rounds.whole + out.rounds.incremental > 1,
+                "{:?}",
+                out.rounds
+            );
+        });
+    }
+
+    /// R8 merged a bridge into its target and kept the erased form (`docs/DECOMPILE.md` §9):
+    /// `t/Rb implements Comparator<Rv>` declares only `compare(Object, Object)`, which prints
+    /// as `compare(Rv, Rv)` so that javac regenerates the bridge (the leading casts are
+    /// no-ops), `t/RbIt implements Iterator<String>` prints `String next()`, and
+    /// `t/RbGet implements Supplier<String>` prints `String get()` casting the `Object` field
+    /// it returns. `t/RbBoth` keeps javac's pair: its bridge is hidden and its target prints
+    /// as declared.
+    #[test]
+    fn the_erased_form_r8_left_prints_with_the_supertype_s_types() {
+        with_finish_dex(|program| {
+            let opts = DecompileOptions::default();
+            let plan = dexrs_decompile::plan(program, &opts);
+            let out = unit_of(program, &plan, "t/Rb", &opts);
+            assert!(
+                out.text.contains("public final int compare(Rv "),
+                "{}",
+                out.text
+            );
+            assert!(!out.text.contains("compare(Object"), "{}", out.text);
+            let m = method(
+                program,
+                "Lt/Rb;->compare(Ljava/lang/Object;Ljava/lang/Object;)I",
+            );
+            let r = out.methods.iter().find(|r| r.method == m).unwrap();
+            assert!(r.tier <= Tier::Statement, "{r:?}");
+            let out = unit_of(program, &plan, "t/RbIt", &opts);
+            assert!(
+                out.text.contains("public final String next()"),
+                "{}",
+                out.text
+            );
+            // A narrowed return casts what the erased form returned.
+            let out = unit_of(program, &plan, "t/RbGet", &opts);
+            assert!(
+                out.text.contains("public final String get()")
+                    && out.text.contains("return (String) this.v;"),
+                "{}",
+                out.text
+            );
+            let m = method(program, "Lt/RbGet;->get()Ljava/lang/Object;");
+            let r = out.methods.iter().find(|r| r.method == m).unwrap();
+            assert!(r.tier <= Tier::Statement, "{r:?}");
+            let out = unit_of(program, &plan, "t/RbBoth", &opts);
+            assert!(
+                out.text.contains("public final int compare(Rv "),
+                "{}",
+                out.text
+            );
+            assert!(!out.text.contains("compare(Object"), "{}", out.text);
         });
     }
 

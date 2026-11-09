@@ -1,7 +1,8 @@
 # The sources of finish.dex, assembled with smali 3.0.10:
 #   java -cp "<jadx>/lib/*" com.android.tools.smali.smali.Main a -o ../finish.dex *.smali
 # (Ao, Ao$1, AoUse, Ap, Ap$1, Aq, Aq$1, AqUse: anonymous classes named outside their method
-# or not.)
+# or not. Dup, DupBase: a reason reported in two rounds. Rb, RbIt, RbGet, RbBoth, Rv: the
+# erased forms R8 left of methods a generic supertype requires.)
 # Cst: a primitive static final that <clinit> assigns (a fallback <clinit> must leave it
 # blank, not `= 0`, which javac would inline).
 .class public Lt/Cst;

@@ -1,6 +1,8 @@
 # Box$U: an enum R8 unboxed: its constants became int fields that keep ACC_ENUM, the class
 # lost its own ACC_ENUM flag and superclass but keeps the enum flag of its InnerClass
-# annotation (so it prints as an enum). The int fields are no constants.
+# annotation (as hink's r3.p0$e and v3.z1$f, R8's ordinal switch-map holders, do). Its
+# superclass is java.lang.Object, so it prints as an ordinary class: no enum, no class-level
+# fallback, and the int fields are no constants.
 .class public final Lt/Box$U;
 .super Ljava/lang/Object;
 .source "SourceFile"

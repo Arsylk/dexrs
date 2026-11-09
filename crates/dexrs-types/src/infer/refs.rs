@@ -385,7 +385,7 @@ impl Cx<'_, '_> {
     fn static_bound(&self, b: &RefBound) -> Option<Type> {
         match b {
             RefBound::Any => None,
-            RefBound::Fixed(t) => Some(self.sigs.erasure(self.program, t)),
+            RefBound::Fixed(t) | RefBound::Array(t) => Some(self.sigs.erasure(self.program, t)),
             RefBound::Param { method, index, .. } => {
                 let sym = self.symbols.get_method(*method)?;
                 let p = *self.symbols.get_proto(sym.proto)?.params.get(*index)?;
@@ -808,7 +808,7 @@ impl Cx<'_, '_> {
                 (&g.ty, g.declaring, *recv)
             }
             RefBound::Fixed(t) => return Some(t.clone()),
-            RefBound::Any | RefBound::Element(_) => return None,
+            RefBound::Any | RefBound::Element(_) | RefBound::Array(_) => return None,
         };
         let owner = TypeVarOwner::Class(declaring);
         let t = match recv {
@@ -1039,8 +1039,13 @@ impl Cx<'_, '_> {
     fn bound_type(&self, b: &RefBound, table: &TypeTable) -> Option<Type> {
         match b {
             RefBound::Any => None,
-            RefBound::Fixed(t) => Some(t.clone()),
-            RefBound::Element(a) => table.value(*a).component().cloned(),
+            RefBound::Fixed(t) | RefBound::Array(t) => Some(t.clone()),
+            // An array that is not typed as one is cast at the access to the array type its
+            // definition proves (repair 2): the element slot is that type's component.
+            RefBound::Element(a) => table.value(*a).component().cloned().or_else(|| {
+                self.proven_array(*a, Some(dexrs_ir::ElemKind::Object))
+                    .and_then(|t| t.component().cloned())
+            }),
             RefBound::Param {
                 method,
                 index,
@@ -1200,6 +1205,10 @@ impl Cx<'_, '_> {
             }
             let vt = table.value(u.value).clone();
             if matches!(vt, Type::Null | Type::Bottom | Type::Hole(_)) || !vt.is_reference() {
+                continue;
+            }
+            // An array access reads any array: only a non-array is cast.
+            if matches!(u.bound, RefBound::Array(_)) && matches!(vt, Type::Array(_)) {
                 continue;
             }
             let Some(bound) = self.bound_type(&u.bound, table) else {

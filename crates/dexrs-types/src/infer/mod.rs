@@ -115,6 +115,9 @@ enum RefBound {
     },
     /// The element type of an array value.
     Element(ValueId),
+    /// The array operand of an array access: any array the access reads, else (repair 2)
+    /// this array type, which the operand's definition or the access proves.
+    Array(Type),
 }
 
 /// A use of a reference: the value (or constant), the site and its bound.
@@ -614,6 +617,55 @@ impl<'c, 'a> Cx<'c, 'a> {
         }
         self.copies.sort_by_key(|c| (c.at, c.local, c.value));
         self.copies.dedup();
+        self.drop_stale_parameter_types();
+    }
+
+    /// A parameter's local does not type a cast it binds to a proper subtype of its
+    /// declared type: d8 `--release` and R8 keep a parameter's range over the whole method
+    /// and reuse its register for the cast's new variable (`int[] ints = (int[]) q;` binds
+    /// the cast to `Object q`). The value keeps its owner, so its name, and takes the cast's
+    /// type; a declared type with the cast's erasure (a type variable, a parameterization)
+    /// still applies, as an erasure cast needs it.
+    fn drop_stale_parameter_types(&mut self) {
+        let params = &self.ir.params;
+        if !self.charge_len(self.decl.bindings.len().saturating_add(self.nv)) {
+            return;
+        }
+        let mut param_locals: Vec<dexrs_ir::LocalRangeId> = self
+            .decl
+            .bindings
+            .iter()
+            .filter(|b| params.contains(&b.value))
+            .map(|b| b.local)
+            .collect();
+        if param_locals.is_empty() {
+            return;
+        }
+        param_locals.sort_unstable();
+        param_locals.dedup();
+        for v in 0..self.nv {
+            let value = ValueId(v as u32);
+            let Some(Some((local, Some(d)))) = self.owners.get(v) else {
+                continue;
+            };
+            if !d.is_reference() || param_locals.binary_search(local).is_err() {
+                continue;
+            }
+            let Some((_, Op::CheckCast { ty, .. })) = self.def_op(value) else {
+                continue;
+            };
+            let Some(target) = Type::of_descriptor(self.symbols, *ty) else {
+                continue;
+            };
+            let narrower = self.sigs.erasure(self.program, d) != target
+                && crate::sigs::erased_subtype(self.program, self.sigs, &target, d)
+                    == dexrs_model::Subtype::Yes;
+            if narrower {
+                if let Some(Some((_, ty))) = self.owners.get_mut(v) {
+                    *ty = None;
+                }
+            }
+        }
     }
 
     /// The declared type of the local that owns `v`.
@@ -866,7 +918,8 @@ impl<'c, 'a> Cx<'c, 'a> {
                 self.def_pin(dst.0, Candidates::REF);
             }
             Op::ArrayLength { dst, array } => {
-                self.use_ref(array, s(0), RefBound::Any);
+                let bound = self.array_bound(array, None);
+                self.use_ref(array, s(0), bound);
                 self.def_pin(dst.0, Candidates::I);
             }
             Op::NewArray { dst, len, .. } => {
@@ -887,9 +940,15 @@ impl<'c, 'a> Cx<'c, 'a> {
                     self.def_pin(d.0, Candidates::REF);
                 }
             }
-            Op::FillArrayData { array, .. } => self.use_ref(array, s(0), RefBound::Any),
-            Op::ArrayGet { array, index, .. } => {
-                self.use_ref(array, s(0), RefBound::Any);
+            Op::FillArrayData { array, .. } => {
+                let bound = self.array_bound(array, None);
+                self.use_ref(array, s(0), bound);
+            }
+            Op::ArrayGet {
+                kind, array, index, ..
+            } => {
+                let bound = self.array_bound(array, Some(kind));
+                self.use_ref(array, s(0), bound);
                 self.use_prim(index, s(1), Prim::Int);
                 self.arrays.push(i);
             }
@@ -899,7 +958,8 @@ impl<'c, 'a> Cx<'c, 'a> {
                 index,
                 value,
             } => {
-                self.use_ref(array, s(0), RefBound::Any);
+                let bound = self.array_bound(array, Some(kind));
+                self.use_ref(array, s(0), bound);
                 self.use_prim(index, s(1), Prim::Int);
                 if kind == ElemKind::Object {
                     self.use_ref(value, s(2), RefBound::Element(array));
@@ -957,6 +1017,50 @@ impl<'c, 'a> Cx<'c, 'a> {
                 self.use_ref(obj, s(0), RefBound::Any);
             }
         }
+    }
+
+    /// The array type the definition of `array` proves (its `Exact` hint: a cast, a field,
+    /// a call, an allocation), when an access of element kind `kind` (`None`: any array,
+    /// as `array-length` and `fill-array-data` take) can read it.
+    fn proven_array(&self, array: ValueId, kind: Option<ElemKind>) -> Option<Type> {
+        let TypeHint::Exact(t) = self.hint(array) else {
+            return None;
+        };
+        let a = Type::of_descriptor(self.symbols, t)?;
+        let c = a.component()?;
+        let fits = match kind {
+            None => true,
+            Some(ElemKind::Int) => matches!(c, Type::Prim(Prim::Int | Prim::Float)),
+            Some(ElemKind::Wide) => matches!(c, Type::Prim(Prim::Long | Prim::Double)),
+            Some(ElemKind::Object) => c.is_reference(),
+            Some(ElemKind::Boolean) => *c == Type::Prim(Prim::Boolean),
+            Some(ElemKind::Byte) => *c == Type::Prim(Prim::Byte),
+            Some(ElemKind::Char) => *c == Type::Prim(Prim::Char),
+            Some(ElemKind::Short) => *c == Type::Prim(Prim::Short),
+        };
+        fits.then_some(a)
+    }
+
+    /// What an array access of element kind `kind` requires of its array operand, for
+    /// repair 2 (`docs/TYPES.md` §4): an array; one that is not typed as an array is cast
+    /// to the array type the operand's definition proves, else, for an access that names
+    /// one primitive (`boolean`, `byte`, `char`, `short`), to that primitive's array, as
+    /// the verifier proves; else nothing is required. A value that a wider local's
+    /// declared type widened (an R8 or d8 `--release` parameter range over a reused
+    /// register) is cast back at the access: `((int[]) obj).length`. An operand typed as
+    /// another array is left alone (`Object[] a = new String[n]; a[i] = o;`).
+    fn array_bound(&self, array: ValueId, kind: Option<ElemKind>) -> RefBound {
+        if let Some(a) = self.proven_array(array, kind) {
+            return RefBound::Array(a);
+        }
+        let elem = match kind {
+            Some(ElemKind::Boolean) => Prim::Boolean,
+            Some(ElemKind::Byte) => Prim::Byte,
+            Some(ElemKind::Char) => Prim::Char,
+            Some(ElemKind::Short) => Prim::Short,
+            _ => return RefBound::Any,
+        };
+        RefBound::Array(Type::Array(Box::new(Type::Prim(elem))))
     }
 
     fn class_bound(&self, class: TypeId) -> RefBound {
@@ -1172,9 +1276,14 @@ impl<'c, 'a> Cx<'c, 'a> {
     }
 
     /// The candidates of the element an array access of `kind` reads or writes,
-    /// narrowed by what the reference plane knows of the array's type.
+    /// narrowed by what the reference plane knows of the array's type, or else by the
+    /// array type its definition proves (the type a repair casts it to).
     fn element_set(&self, kind: ElemKind, array: ValueId) -> Candidates {
-        let elem = self.refs.element(array);
+        let proven = self.proven_array(array, Some(kind));
+        let elem = self
+            .refs
+            .element(array)
+            .or_else(|| proven.as_ref().and_then(Type::component));
         let known = elem.map(Type::candidates);
         let by_kind = match kind {
             ElemKind::Int => Candidates::I.union(Candidates::F),

@@ -4,8 +4,9 @@
 //! The first round assembles the unit from the methods' tiers and runs the idiom fixpoint
 //! and then legalise over the whole unit. Every round then applies the class-level
 //! fallbacks of the classes the passes did not handle, places the classes no pass placed,
-//! derives hiding, and checks every printed body (`dexrs_ast::verify`,
-//! `dexrs_idioms::check_types`, every synthesised method and field initialiser). A failing
+//! derives hiding, and checks every printed body (`dexrs_ast::verify_method`, which also
+//! checks a compact constructor against its record class, `dexrs_idioms::check_types`,
+//! every synthesised method and field initialiser). A failing
 //! method drops one tier (a body that refers to a field whose stores a pass removed, or
 //! calls a method with fewer printed parameters than it passes, drops to the bytecode
 //! tier) and is rebuilt in the next round:
@@ -39,7 +40,7 @@ use std::time::{Duration, Instant};
 
 use dexrs_ast::{
     ClassNesting, ExprKind, HiddenReason, HideKind, JavaOutput, MemberAst, MemberKey, MethodKind,
-    PrintContext, Stmt, Tier, UnitAst, print_java, verify,
+    PrintContext, Stmt, Tier, UnitAst, print_java, verify, verify_method,
 };
 use dexrs_idioms::{
     FixpointReport, IdiomTarget, Pass, Scope, UnitFacts, UnitIndex, check_expr, check_synth,
@@ -754,8 +755,7 @@ fn drop_tier(
     if !st.has_code || st.tier == Tier::Bytecode {
         return false;
     }
-    st.reasons.push(reason);
-    st.details.extend(detail);
+    st.note(reason, detail);
     if to_bytecode {
         st.tier = Tier::Bytecode;
         st.structured = None;
@@ -768,7 +768,7 @@ fn drop_tier(
                 st.structured = Some(s);
             }
             Err(r) => {
-                st.reasons.push(r);
+                st.note(r, None);
                 st.tier = if cx.facts_ir(m).is_some() {
                     Tier::Listing
                 } else {
@@ -1415,6 +1415,18 @@ fn raises_in(stmts: &[Stmt]) -> bool {
     hit
 }
 
+/// The structural check of method `m` of class `c` (`dexrs_ast::verify_method`: its body,
+/// and a [`compact`](dexrs_ast::MethodAst::compact) flag only on the record's canonical
+/// constructor with a body a compact constructor may have), as the failure that drops it
+/// one tier.
+fn verify_failure(c: &dexrs_ast::ClassAst, m: &dexrs_ast::MethodAst) -> Option<Failure> {
+    let e = verify_method(c, m).err()?;
+    Some(Failure {
+        detail: Some(e.to_string()),
+        ..Failure::new(m.id, e.fallback_reason(), false)
+    })
+}
+
 /// Checks one member of class `c`.
 fn check_member(
     cx: &Cx<'_, '_>,
@@ -1430,11 +1442,8 @@ fn check_member(
             if m.hidden.is_some() || m.has_no_body() {
                 return;
             }
-            if let Err(e) = verify(&m.body, m.kind) {
-                out.push(Failure {
-                    detail: Some(e.to_string()),
-                    ..Failure::new(m.id, e.fallback_reason(), false)
-                });
+            if let Some(f) = verify_failure(c, m) {
+                out.push(f);
                 return;
             }
             let scope = Scope::for_method(facts, ast, c, m).with_index(index);
@@ -1493,5 +1502,78 @@ fn check_member(
             }
         }
         MemberAst::Class(_) => {}
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "test failures are the test's")]
+mod tests {
+    use dexrs_ast::{
+        ClassAst, CtorKind, JClassKind, JParam, JRecordComponent, JType, LocalDecl, MethodAst,
+        MethodKind, Stmt,
+    };
+    use dexrs_model::{AccessFlags, ClassId, FieldId, MethodId, TypeId};
+
+    use super::verify_failure;
+
+    /// `record Range(int lo, int hi)` with a constructor of `params` `int` parameters whose
+    /// body is an implicit `super()`.
+    fn record_and_ctor(params: usize) -> (ClassAst, MethodAst) {
+        let mut class = ClassAst::new(ClassId(0), TypeId(7), AccessFlags::FINAL);
+        class.kind = JClassKind::Record;
+        for f in [FieldId(1), FieldId(2)] {
+            class.record_components.push(JRecordComponent {
+                field: f,
+                ty: JType::INT,
+                varargs: false,
+                annotations: vec![],
+            });
+        }
+        let mut m = MethodAst::new(
+            MethodId(3),
+            MethodKind::Constructor,
+            AccessFlags::PUBLIC,
+            JType::VOID,
+        );
+        for _ in 0..params {
+            let local = m.body.add_local(LocalDecl::param(JType::INT)).unwrap();
+            m.params.push(JParam {
+                local,
+                annotations: vec![],
+            });
+        }
+        m.body.stmts = vec![Stmt::CtorCall {
+            kind: CtorKind::Super,
+            outer: None,
+            ctor: None,
+            args: vec![],
+            implicit: true,
+        }];
+        (class, m)
+    }
+
+    /// Finish checks a method with `verify_method`, which sees its class: a `compact` flag on
+    /// a constructor that is not the record's canonical one fails with that reason and drops
+    /// one tier (not straight to the bytecode tier), while the same body unflagged, and the
+    /// flag on the canonical constructor, pass.
+    #[test]
+    fn a_compact_flag_on_a_non_canonical_constructor_drops_a_tier() {
+        let (class, mut one) = record_and_ctor(1);
+        assert!(verify_failure(&class, &one).is_none());
+        one.compact = true;
+        let f = verify_failure(&class, &one).unwrap();
+        assert_eq!(f.method, MethodId(3));
+        assert_eq!(f.reason, "verify");
+        assert!(!f.to_bytecode);
+        assert!(
+            f.detail
+                .as_deref()
+                .is_some_and(|d| d.contains("compact constructor that is not the canonical")),
+            "{:?}",
+            f.detail
+        );
+        let (class, mut canonical) = record_and_ctor(2);
+        canonical.compact = true;
+        assert!(verify_failure(&class, &canonical).is_none());
     }
 }

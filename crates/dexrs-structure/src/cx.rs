@@ -244,7 +244,7 @@ impl<'a> Cx<'a, '_> {
         let mut out = Vec::new();
         let mut seen: std::collections::BTreeSet<BlockId> = std::collections::BTreeSet::new();
         for s in blk.succs.iter().filter(|s| s.edge.is_catch()) {
-            if !self.has_phis(s.block) || !seen.insert(s.block) {
+            if !self.has_phis(s.block) || self.absorbed(s.block) || !seen.insert(s.block) {
                 continue;
             }
             let pred = self.pred_index(b, s.edge, s.block)?;
@@ -258,8 +258,15 @@ impl<'a> Cx<'a, '_> {
         self.ir.block(b).is_some_and(|blk| {
             blk.succs
                 .iter()
-                .any(|s| s.edge.is_catch() && self.has_phis(s.block))
+                .any(|s| s.edge.is_catch() && self.has_phis(s.block) && !self.absorbed(s.block))
         })
+    }
+
+    /// Whether block `b` is a handler block a region absorbed (a monitor handler's, or a
+    /// `finally` copy or rethrow): it is never emitted, and neither are the copies into
+    /// its phis. Only asked of blocks with phis, which few handler blocks have.
+    fn absorbed(&self, b: BlockId) -> bool {
+        self.ledger.handler_blocks.contains(&b)
     }
 
     /// Whether the block has phis.

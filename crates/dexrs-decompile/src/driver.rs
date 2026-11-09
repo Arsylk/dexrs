@@ -110,9 +110,10 @@ pub(crate) struct MethodState {
     pub kind: MethodKind,
     pub has_code: bool,
     pub tier: Tier,
-    /// The fallback reasons, in the order the tiers were dropped.
+    /// The fallback reasons, each once ([`note`](Self::note)), in the order the tiers
+    /// first dropped for them.
     pub reasons: Vec<String>,
-    /// What each `verify` or `types` failure found, in the order the tiers were dropped.
+    /// What the first `verify` or `types` failure of each reason found, in that order.
     pub details: Vec<String>,
     /// The structured body at the current tier, for tiers 1 and 2.
     pub structured: Option<Structured>,
@@ -127,6 +128,20 @@ pub(crate) struct MethodState {
     pub ignored_signatures: Vec<String>,
     pub bottom: bool,
     pub forced: bool,
+}
+
+impl MethodState {
+    /// Records that the method dropped a tier for `reason`, with what the check found: a
+    /// reason already recorded is not listed again (a method that fails the same check in
+    /// two finish rounds drops two tiers for one reason), so the report's per-reason totals
+    /// count methods; a reason keeps the detail of its first failure.
+    pub(crate) fn note(&mut self, reason: String, detail: Option<String>) {
+        if self.reasons.contains(&reason) {
+            return;
+        }
+        self.reasons.push(reason);
+        self.details.extend(detail);
+    }
 }
 
 /// Everything the stages of one unit share.
@@ -288,7 +303,7 @@ pub fn decompile_unit(
         st.time = time;
         if let Some(reason) = failure {
             st.tier = Tier::Bytecode;
-            st.reasons.push(reason);
+            st.note(reason, None);
         }
         irs.push(ir);
     }
@@ -343,7 +358,9 @@ pub fn decompile_unit(
         };
         st.time += a.time;
         st.tier = a.tier;
-        st.reasons.extend(a.reasons);
+        for r in a.reasons {
+            st.note(r, None);
+        }
         st.structured = a.structured;
         st.bottom = a.bottom;
         facts.push(MethodFacts {
@@ -496,7 +513,9 @@ fn analyse(
             }
             Err(e) => {
                 let budget = e.reason() == "budget";
-                reasons.push(e.reason().to_owned());
+                if !reasons.iter().any(|r| r == e.reason()) {
+                    reasons.push(e.reason().to_owned());
+                }
                 // A structuring failure other than the budget ends at the listing tier:
                 // the statement tier uses the same region tree.
                 if !budget {

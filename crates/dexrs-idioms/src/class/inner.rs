@@ -35,7 +35,13 @@
 //! - the class is a nested, non-static class (not an enum, record or interface), every
 //!   constructor is structured, every constructor sets every such field, and what else
 //!   precedes the constructor call does not use `this` (beyond a store into a field);
-//! - every reference to its constructors and to the fields lies in the unit; the fields are
+//! - every reference to its constructors and to the fields lies in the unit, except that a
+//!   member class the plan's [`crate::InnerTable`] makes inner may be created and extended
+//!   in other units, which apply the table's decision themselves (`o.new In(..)`,
+//!   `o.super(..)`, absorbing d8's `Objects.requireNonNull(o)` before them; see
+//!   `apply_table`), and is inner exactly as the table says (a class whose constructors
+//!   only its own unit calls is decided by the unit alone, as without a table); the
+//!   fields are
 //!   written by those stores only and read through `this` in the class's own code (an outer
 //!   instance also through `C.this` from classes nested in it);
 //! - the outer argument of a local or anonymous class is `this` of the enclosing class or
@@ -122,6 +128,11 @@ struct Plan {
     field_types: BTreeMap<FieldId, JType>,
     /// The method a local class is declared in.
     site_method: Option<MethodId>,
+    /// A member class the plan's table makes inner and that other units create or extend:
+    /// they apply the table unconditionally, so this unit does too, outside the type-check
+    /// guard (a body that then fails the check drops a tier at finish, with the arity every
+    /// unit agrees on).
+    forced: bool,
 }
 
 /// How a synthetic field is read.
@@ -235,6 +246,9 @@ impl ClassPass for Inner {
         fuel: &mut Fuel,
         log: &mut Log,
     ) -> bool {
+        // The plan's decisions about member classes of other units, applied to this unit's
+        // creations and subclass constructor calls first, whatever this unit's own classes.
+        let applied = apply_table(unit, facts, fuel, log);
         let candidates: Vec<(usize, Nesting)> = unit
             .classes
             .iter()
@@ -242,7 +256,7 @@ impl ClassPass for Inner {
             .filter_map(|(i, c)| candidate(facts, c).map(|n| (i, n)))
             .collect();
         if candidates.is_empty() || fuel.consume(util::unit_size(unit)).is_err() {
-            return false;
+            return applied;
         }
         // One walk collects what every candidate's conditions read; each class is then
         // proved on the code as it is, and the accepted ones rewritten together.
@@ -268,14 +282,18 @@ impl ClassPass for Inner {
                 Err(why) => log.skipped(Self::NAME, key, why),
             }
             if fuel.is_exhausted() {
-                return false;
+                return applied;
             }
         }
         drop(scans);
-        if plans.is_empty() {
-            return false;
-        }
         let w = &index.w;
+        // The table's classes other units create or extend: applied whatever the type check
+        // says, as those units apply it.
+        let (forced, plans): (Vec<Plan>, Vec<Plan>) = plans.into_iter().partition(|p| p.forced);
+        let forced_applied = apply_forced(unit, facts, &forced, w, log);
+        if plans.is_empty() {
+            return applied || forced_applied;
+        }
         // The plans a member's failing check implicates: the class it belongs to, or the
         // classes it creates or declares.
         let implicated = |p: &Plan, k: &MemberKey| -> bool {
@@ -390,7 +408,194 @@ impl ClassPass for Inner {
                 );
             }
         }
-        guard.changed
+        guard.changed || applied || forced_applied
+    }
+}
+
+/// Rewrites the classes of `forced` (member classes the plan's table makes inner, created or
+/// extended in other units) and their sites in this unit, outside the type-check guard;
+/// returns whether it rewrote one.
+fn apply_forced(
+    unit: &mut UnitAst,
+    facts: &UnitFacts<'_>,
+    forced: &[Plan],
+    w: &Where,
+    log: &mut Log,
+) -> bool {
+    let mut done: Vec<Plan> = Vec::new();
+    for p in forced {
+        let key = MemberKey::Class(p.id);
+        if rewrite_class(unit, facts, p, w).is_some() {
+            done.push(p.clone());
+            log.fired(Inner::NAME, key, "inner class (the plan's table)");
+        } else {
+            log.skipped(Inner::NAME, key, "captured value could not be extracted");
+        }
+    }
+    if done.is_empty() {
+        return false;
+    }
+    let mut checked: BTreeMap<MethodId, BTreeSet<LocalId>> = BTreeMap::new();
+    for (l, owner) in rewrite_sites(unit, facts, &done) {
+        if let Owner::Method(m) = owner {
+            checked.entry(m).or_default().insert(l);
+        }
+    }
+    for (m, ls) in &checked {
+        if let Some(m) = w.method(*m).and_then(|pos| util::method_at_mut(unit, pos)) {
+            absorb_null_checks(&mut m.body.stmts, ls, facts);
+        }
+    }
+    true
+}
+
+/// Applies the plan's inner-class decisions ([`crate::InnerTable`]) to this unit's code that
+/// creates or extends a member class printed in another unit: `new C(o, args)` becomes
+/// `o.new C(args)` (or `new C(args)` when `o` is the instance Java passes implicitly), and a
+/// subclass's `super(o, args)` becomes `o.super(args)` (or `super(args)` for `Outer.this`),
+/// each dropping the arguments the decision lists for that constructor, and absorbing the
+/// `Objects.requireNonNull(o)` d8 puts right before them. Unconditional, so that every unit
+/// agrees with the class's own unit, which drops the parameters as the table says. A
+/// creation whose arguments before the outer one have effects (they would run after it) is
+/// left alone, as is a decision with captures (no member class has one).
+fn apply_table(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel, log: &mut Log) -> bool {
+    let Some(table) = facts.plan.inner_table() else {
+        return false;
+    };
+    if table.is_empty() || fuel.consume(util::unit_size(unit)).is_err() {
+        return false;
+    }
+    // Constructor -> (enclosing class of its class, dropped positions, outer position).
+    let decision = |x: MethodId| -> Option<(Option<TypeId>, Vec<usize>, usize)> {
+        let cty = util::method_class(facts, x)?;
+        let cid = facts.program.class_id(cty)?;
+        if facts.in_unit(cid) {
+            return None;
+        }
+        let d = table.get(cid)?;
+        if !d.captures.is_empty() {
+            return None;
+        }
+        let drops = d.dropped.get(&x)?;
+        let f = d.outer_field?;
+        let at = drops.iter().find(|(_, g)| *g == f).map(|(p, _)| *p)?;
+        Some((
+            util::outer_class(facts, cty),
+            drops.iter().map(|(p, _)| *p).collect(),
+            at,
+        ))
+    };
+    let mut qualified: BTreeMap<MethodId, BTreeSet<LocalId>> = BTreeMap::new();
+    let mut sites: Vec<MethodId> = Vec::new();
+    let (mut changed, _) = util::rewrite_unit_exprs(unit, &mut |class, owner, e| {
+        let ExprKind::New {
+            ctor: Some(x),
+            args,
+            outer,
+            body: None,
+            ..
+        } = &mut e.kind
+        else {
+            return false;
+        };
+        let Some((enclosing, drop, at)) = decision(*x) else {
+            return false;
+        };
+        if outer.is_some()
+            || args.len() != util::param_types(facts, *x).len()
+            || !args.iter().take(at).all(walk::is_pure)
+        {
+            return false;
+        }
+        let Some(o) = args.get(at).cloned() else {
+            return false;
+        };
+        util::drop_args(args, &drop);
+        if !implicit_outer(&o, class, enclosing) {
+            if let (Some(l), Owner::Method(m)) = (walk::as_local(&o), owner) {
+                qualified.entry(m).or_default().insert(l);
+            }
+            *outer = Some(Box::new(qualifier(o, enclosing)));
+        }
+        if let Owner::Method(m) = owner {
+            sites.push(m);
+        }
+        true
+    });
+    util::for_each_code_mut(unit, &mut |_, _, owner, code| {
+        let util::CodeMut::Body(body) = code else {
+            return;
+        };
+        for s in &mut body.stmts {
+            let Stmt::CtorCall {
+                ctor: Some(x),
+                args,
+                outer,
+                kind: dexrs_ast::CtorKind::Super,
+                ..
+            } = s
+            else {
+                continue;
+            };
+            let Some((enclosing, drop, at)) = decision(*x) else {
+                continue;
+            };
+            if outer.is_some()
+                || args.len() != util::param_types(facts, *x).len()
+                || !args.iter().take(at).all(walk::is_pure)
+            {
+                continue;
+            }
+            let Some(o) = args.get(at).cloned() else {
+                continue;
+            };
+            util::drop_args(args, &drop);
+            let implicit = matches!(o.kind, ExprKind::OuterThis(t) if Some(t) == enclosing);
+            if !implicit {
+                if let (Some(l), Owner::Method(m)) = (walk::as_local(&o), owner) {
+                    qualified.entry(m).or_default().insert(l);
+                }
+                *outer = Some(qualifier(o, enclosing));
+            }
+            if let Owner::Method(m) = owner {
+                sites.push(m);
+            }
+            changed = true;
+        }
+    });
+    let w = Where::new(unit);
+    for (m, ls) in &qualified {
+        if let Some(m) = w.method(*m).and_then(|pos| util::method_at_mut(unit, pos)) {
+            absorb_null_checks(&mut m.body.stmts, ls, facts);
+        }
+    }
+    sites.sort_unstable();
+    sites.dedup();
+    for m in sites {
+        log.fired(
+            Inner::NAME,
+            MemberKey::Method(m),
+            "creates or extends an inner class of another unit",
+        );
+    }
+    changed
+}
+
+/// The qualifier `o` of a qualified creation or superclass constructor call: a `null`
+/// literal is cast to the enclosing class (javac rejects `null.new In()`).
+fn qualifier(o: Expr, enclosing: Option<TypeId>) -> Expr {
+    match (&o.kind, enclosing) {
+        (ExprKind::Lit(dexrs_ast::Literal::Null), Some(t)) => {
+            let ty = JType::class(t);
+            Expr::synth(
+                ExprKind::Cast {
+                    ty: ty.clone(),
+                    e: Box::new(o),
+                },
+                ty,
+            )
+        }
+        _ => o,
     }
 }
 
@@ -596,11 +801,24 @@ fn plan(
                         d.dropped.get(&m.id) == Some(&mine)
                     })
             });
-            if !agrees {
+            // A class whose constructors only this unit calls is created and extended
+            // nowhere else: the unit decides alone, as without a table.
+            let only_here = ctors
+                .iter()
+                .all(|m| facts.all_refs_in_unit(RefKey::Method(m.id)));
+            if !agrees && !only_here {
                 return Err("the plan decides otherwise whether the class is inner");
             }
         }
     }
+    // A member class the plan's table makes inner is created and extended in other units
+    // as the table says (`apply_table`), so their references need not lie in this unit.
+    let table_decides = nesting == Nesting::Member
+        && facts.plan.inner_table().is_some_and(|t| {
+            t.get(c.id).is_some_and(|d| {
+                d.fields().collect::<BTreeSet<FieldId>>() == fields.keys().copied().collect()
+            })
+        });
     let ctor_ids: Vec<MethodId> = ctors.iter().map(|m| m.id).collect();
     let sites: Vec<&(usize, Owner, Expr)> = ctor_ids
         .iter()
@@ -620,7 +838,7 @@ fn plan(
     }
     // References: all in the unit.
     for m in &ctors {
-        if !facts.all_refs_in_unit(RefKey::Method(m.id)) {
+        if !table_decides && !facts.all_refs_in_unit(RefKey::Method(m.id)) {
             return Err("constructor called from another unit");
         }
     }
@@ -817,6 +1035,10 @@ fn plan(
         extract,
         field_types,
         site_method: None,
+        forced: table_decides
+            && ctors
+                .iter()
+                .any(|m| !facts.all_refs_in_unit(RefKey::Method(m.id))),
     };
     // A local class must be placeable; check it on the code as it is. So must an anonymous
     // class with captures: it reads variables of the method creating it, so it goes where
@@ -1978,8 +2200,11 @@ fn null_check_of(s: &Stmt, facts: &UnitFacts<'_>) -> Option<LocalId> {
     None
 }
 
-/// Whether the first thing `s` evaluates is `x.new In(..)`.
+/// Whether the first thing `s` evaluates is `x.new In(..)`, or `s` is `x.super(..)`.
 fn starts_with_qualified_new(s: &Stmt, x: LocalId) -> bool {
+    if let Stmt::CtorCall { outer: Some(o), .. } = s {
+        return walk::as_local(o) == Some(x);
+    }
     let (Stmt::Return(Some(e))
     | Stmt::Expr(e)
     | Stmt::Throw(e)

@@ -21,11 +21,13 @@ pub struct MethodReport {
     pub name: String,
     /// The tier it prints at.
     pub tier: Tier,
-    /// The fallback reasons, in the order its tiers dropped (`forced`, `budget`,
-    /// `type Bottom`, `structure: <kind>`, `verify`, `types`, `no Java form: <node>`, ...).
+    /// The fallback reasons, each once, in the order its tiers first dropped for them
+    /// (`forced`, `budget`, `type Bottom`, `structure: <kind>`, `verify`, `types`,
+    /// `no Java form: <node>`, ...): a method that fails one check in two rounds lists it
+    /// once, so totals over reasons count methods.
     pub reasons: Vec<String>,
-    /// What each `verify` or `types` failure found (the check's message with the statement
-    /// and provenance), in the order its tiers dropped.
+    /// What the first `verify` or `types` failure of each reason found (the check's message
+    /// with the statement and provenance), in that order.
     pub details: Vec<String>,
     /// The passes that changed it.
     pub passes: Vec<&'static str>,
