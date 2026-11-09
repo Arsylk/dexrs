@@ -21,14 +21,27 @@ pub struct MethodIr {
     pub meta: MethodMeta,                  // registers, ins, outs, code units, debug tables, try ranges
     pub local_bindings: Vec<LocalBinding>, // the values the debug locals hold (§6)
     pub locals_ended: u32,                 // local ranges a write ended early (§6)
+    pub texts: Vec<Box<[u16]>>,            // TextId indexes this; empty unless the deobfuscation stage made the IR
+    pub externs: Vec<ExternMethod>,        // ExternId indexes this; likewise
 }
+
+pub struct ExternMethod { pub class: TypeId, pub name: Box<str>, pub descriptor: Box<str> }
 
 pub struct LocalBinding { pub local: LocalRangeId, pub value: ValueId, pub at: CodeUnit }
 ```
 
 Ids are `u32` newtypes: `BlockId`, `InstId`, `ValueId`, `SwitchId`,
-`ArrayDataId`, and `LocalRangeId`, which indexes `meta.locals` (the debug
-info's local variable ranges). `CallSiteId` and `MethodHandleId` are
+`ArrayDataId`, `LocalRangeId`, which indexes `meta.locals` (the debug
+info's local variable ranges), and `TextId` and `ExternId`, which index the
+two tables only the deobfuscation stage fills (`docs/DEOBF.md` §2): a string
+the program's pool does not hold, as UTF-16 code units with lone surrogates
+kept, and a framework method that has no `MethodId` (its class has a
+`TypeId`; the method resolves from that class with that descriptor by JVM
+method resolution over the class set, `Program::resolve_framework_method`).
+A lifted IR has both tables empty. `MethodIr::const_string(&self, symbols,
+v: ValueId)` returns the UTF-16 code units of a `String` or `Text` constant
+alike, and every IR reader of string constants goes through it
+(`docs/DEOBF.md` §2.2). `CallSiteId` and `MethodHandleId` are
 `dexrs_model::ids` types that `dexrs-ir` re-exports, as it does
 `InvokeKind`. There are no pointers and no `Rc`. Everything a pass needs to
 look up is an index into one of the vectors above or into a side table. An IR instruction is an `Inst`; the decoder's `dexrs_insn::Insn` is a different
@@ -72,7 +85,7 @@ moves rename, move-result folds into the producing invoke or
 filled-new-array, nops vanish.
 
 ```
-Const        { dst, value: ConstValue }            // I32(i32) | I64(i64) | String(StringId) | Class(TypeId) | MethodHandle(..) | MethodType(ProtoId)
+Const        { dst, value: ConstValue }            // I32(i32) | I64(i64) | String(StringId) | Text(TextId) | Class(TypeId) | MethodHandle(..) | MethodType(ProtoId)
 Phi          { dst, args: Operands }               // one arg per predecessor, same order as block.preds
 Exception    { dst }                               // first non-phi insn of a handler block; the caught value
 Unary        { dst, op: UnOp, src }                // Neg/Not per kind, every conversion (I2L, I2F, ..., I2B, I2C, I2S)
@@ -99,7 +112,11 @@ MonitorExit  { obj }
 `ElemKind` is the Dalvik access width: `Int | Wide | Object | Boolean | Byte
 | Char | Short`. `InvokeKind` is `Virtual | Super | Direct | Static |
 Interface | Polymorphic | Custom`; `InvokeTarget` is `Method(MethodId)`,
-`Polymorphic { method: MethodId, proto: ProtoId }` or `CallSite(CallSiteId)`.
+`Polymorphic { method: MethodId, proto: ProtoId }`, `CallSite(CallSiteId)` or
+`Extern(ExternId)` (deobfuscation stage only). `ConstValue::Text` and
+`InvokeTarget::Extern` keep both enums `Copy`. Every consumer handles the two
+variants explicitly: a `Text` constant is a `java.lang.String` constant like
+`String`, an `Extern` call is a call of the class-set method its entry names.
 `dst` of an invoke is `Some` only when a `move-result*` consumed the result.
 
 ### Wide values
@@ -239,11 +256,15 @@ lifting (instruction count bounds `insts` and `values`, block splits bound
    matches that type, at a code unit inside the range (`start <= at <
    end`); the bindings strictly ascend by `(local, at, value)`, and
    `locals_ended` does not exceed the number of ranges.
+9. Every `TextId` and `ExternId` an instruction uses indexes its table; an
+   `Extern` entry's class is a valid `TypeId`.
 
 `verify` checks the invariants that need no symbols. `verify_with(&ir,
 &symbols)` adds the width checks that need prototypes and field types:
-invoke arguments and results, returned values, parameters, values hinted
-`Exact`, and bound values against their local's declared type. The first error wins and names the block, instruction,
+invoke arguments and results (an `Extern` call's from its descriptor),
+returned values, parameters, values hinted `Exact`, and bound values against
+their local's declared type. A `Text` constant is hinted
+`Exact(java.lang.String)`. The first error wins and names the block, instruction,
 value and invariant.
 
 `verify` is run by the lifter's tests on every method of every fixture and
@@ -269,6 +290,11 @@ B3 @0010  preds: B1(catch Ljava/lang/Exception;) B2(catch Ljava/lang/Exception;)
   v10 = exception          ; Ljava/lang/Exception;
   ...
 ```
+
+A `Text` constant prints as `const text "<escaped UTF-16>"` (the escapes of
+`dexrs_ast::JString`) and an `Extern` call names its entry as
+`extern Lclass;->name(descriptor)`, so a cleaned IR prints as completely as a
+lifted one.
 
 After the blocks come the array payloads, the try ranges, the line table,
 the local variables (one line each, headed by their `LocalRangeId`), one

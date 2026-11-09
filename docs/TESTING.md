@@ -48,6 +48,12 @@ Fixture sets:
   `equals`, `hashCode` and `toString` and no `dalvik.annotation.Record`. With
   it, all three `records34` builds keep the `java.lang.Record` superclass, the
   `dalvik.annotation.Record` annotation and the `ObjectMethods` call sites.
+- `deobf/` (plugin phase): the Java sources of `jadx-string-decrypt`'s test
+  samples (`overhaul`, `opaque`, `seedpool`, `scratch`, `stringfog`,
+  `crypto`), each with an oracle-only `stubs/` directory that is compiled for
+  running the originals and never dexed, built like the Java sets (d8
+  `--debug`, d8 `--release`, R8 keep-all) at `--min-api 21`, and a
+  `manifest.tsv` of expected folds (`docs/DEOBF.md` §13).
 - `kotlin/`: idioms the Kotlin passes must recover (properties, data classes,
   lambdas, when, safe calls, string templates, coroutines, sealed classes,
   companions, extension functions, inline classes, default arguments,
@@ -355,7 +361,9 @@ which git ignores. Every command reads one JSON document and writes one;
   only after a day. `platform_class_set_or_skip(test)` skips without a JDK,
   without `ct.sym` release 17 or without the SDK's `android.jar`.
 - `JsonValue` reads and writes the tools' JSON, strings as UTF-16 units so
-  that lone surrogates survive; `ScratchDir` is a temporary directory removed
+  that lone surrogates survive (in the plugin phase it moves to the new leaf
+  crate `dexrs-json`, which `dexrs-testkit` and `dexrs-plugin` re-export,
+  `docs/PLUGINS.md` §2); `ScratchDir` is a temporary directory removed
   on drop (kept when `DEXRS_KEEP_SCRATCH` is set); `copy_tree` copies one.
 
 ### Self-tests (`crates/dexrs-testkit/tests/javacheck.rs`)
@@ -436,3 +444,58 @@ Every test skips with its reason when no JDK 17 is present.
   one. `Use.use(Registry, int)`'s 14 tuples give exactly the 6 differences of
   tuples 8 to 13, and as many with the sides swapped (the guard added in R);
   no call is original-diverges in any of the four sets.
+
+## Plugin phase oracles
+
+`docs/DEOBF.md` §13 is the contract; `docs/PLUGINS.md` §7 lists the plugin
+tests. The pieces:
+
+- **`tools/jdkhelper`**: the JVM helper of `docs/DEOBF.md` §3.4, Java over
+  `java.base` only, built by its `build.sh` like `tools/javacheck` and by
+  `dexrs-testkit` into a directory named by the hash of its sources and the
+  JDK. `self-test` checks the framing, every whitelist refusal (`Cipher.init`
+  outside decrypt and unwrap modes, `SecureRandom`, a transformation outside
+  Android's table for the requested API range, a non-public member, the
+  `hashCode` of `BigInteger`), the regex subset and read budget, the size
+  caps, the Unicode stability lists per method and the round trip of lone
+  surrogates. The client in `dexrs` is tested against a fake helper, a child
+  that crashes, hangs, sends a malformed frame or an oversized length:
+  restarts, the three retries, the fatal failure and the answer every later
+  request gets.
+- **`javacheck probe`**: a new command. It reads the `root` and `value` of
+  each fold record (`docs/DEOBF.md` §12.2), which the test writes from the
+  plan's records (`stage_records`, `docs/PLUGINS.md` §3.3), and, for each,
+  invokes the call, reads the static field element or reads the singleton's
+  field in a fresh loader over the original classes, after
+  `Class.forName(name, true, loader)`, and reports the projection of
+  `docs/DECOMPILE.md` §13.3 next to the folded value; an `unknown` argument
+  is passed as `null` or zero; the test writes no record whose root is
+  `Other`, has an opaque receiver, or has an `unknown` argument with
+  `receiver: true`. `exec` and `probe` accept
+  JVM options for the child (`jvm_options`), which the deobfuscation tests
+  use for `-Dfile.encoding=UTF-8 -Dsun.jnu.encoding=UTF-8` and the two
+  locales (`en_US`, `tr_TR`). They also accept `stubs`, a list of class
+  directories or JARs appended to every loader the child makes: O1, O2 and R
+  for `exec`, the probe's fresh loader for `probe`, and the reflection-only
+  loader. Stub classes are never subjects and never counted.
+- **Manifest** (`fixtures/src/deobf/manifest.tsv`): one row per assertion of
+  the plugin's six fixture tests, `set class method kind text`, kind
+  `folds-to`, `keeps` or `does-not-contain`; method `*` for a row the plugin
+  asserted on a whole class; text a literal or a regex, matched outside
+  comments. It has a `helper` column for rows that need the JVM helper, an
+  `r8-folded` column for rows R8 folds on its own, a `facts` column (the §3.6
+  rows the fold rests on), a `stage` column (the first ROADMAP stage whose
+  scope holds every feature the row's fold uses, written with the DEOBF
+  sections it uses, such as `4b §10.6`, so that a review can check it) and a
+  `mode` column
+  (`default`, `device-ranges` or `appended-key-cipher`, the options the row
+  runs with). Rows that differ from the plugin's expectations give the
+  plugin's text and say why (`docs/DEOBF.md` §13.2).
+- **Stub sets**: `stubs/` (AOSP behaviour) and, for the assumption mode,
+  `stubs-low/` and `stubs-high/` returning each end of every modelled range
+  (`docs/DEOBF.md` §11.1, §13.4). One run gives the same stub set to the
+  original and the recompiled side.
+- **Without a JDK** the probe, execution and helper rows skip with their
+  reason, as every Phase 3 oracle does, and the crackme test reports its
+  counts without asserting (`docs/DEOBF.md` §13.4); the other manifest rows,
+  neutrality and determinism run everywhere.

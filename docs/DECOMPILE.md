@@ -20,6 +20,7 @@ setting, and every javac rule cited was confirmed with that javac.
 plan                once per program      dexrs-decompile   units, aliases, name environment, throws (§2)
 per unit, in parallel over units:
   lift              each method with code dexrs-lift        code item -> MethodIr (SSA, local bindings)
+  deobf             when a stage is on    plugin stage      ir_of: the cleaned MethodIr the plan computed (docs/DEOBF.md)
   signatures        once per unit         dexrs-types       UnitSignatures from the unit's IRs (callees, fields, classes)
   for each method with code, in parallel:
     infer                                 dexrs-types       MethodIr -> TypeTable
@@ -40,20 +41,39 @@ idioms) runs under a deterministic fuel budget (`dexrs_ir::Fuel`, counted in
 work units, not time). `structure` takes the output target (Java now, Kotlin
 in Phase 4), and so does every cache key.
 
+With an IR stage enabled (`docs/PLUGINS.md` §4.1), the plan computes the
+stage's whole-program facts and runs it over every method with code before
+it decides units and aliases (`docs/DEOBF.md` §1.3). `ir_of(m)` is then the
+stage's cleaned IR, or the lifted IR where the stage left the method alone,
+and every step that reasons about the code that prints (signatures, infer,
+structure, restructure, `MethodFacts::ir`, `lift_other`, the throws
+summaries, the inner table, enum and record order) reads `ir_of`; the listing
+tier prints the lifted IR (`docs/DEOBF.md` §1.2). Without a stage `ir_of` is
+the lifted IR and nothing changes. Plugins attach only through the hooks of
+`docs/PLUGINS.md`.
+
 ## 2. The plan
 
 `Plan` is a `dexrs-idioms` type: the passes read it, and it holds the alias
 table (`dexrs_ast::AliasTable`) and the name environment
 (`dexrs_ast::NameEnv`) that the printer reads. `dexrs-decompile` computes it
-with `plan(program: &Program<'_>, opts: &DecompileOptions) -> Plan`, which
+with `plan(program: &Program<'_>, opts: &DecompileOptions, hooks: &Hooks<'_>)
+-> Plan` (§12; `Hooks::none()` without plugins), which
 requires a finished program with its reverse-reference index built
-(`program.build_xrefs()`).
+(`program.build_xrefs()`). With hooks, the plan is a pure function of the
+program, the options, the enabled plugins with their versions, the registered
+replacement pipelines with their versions and the JVM helper's identity, and
+it records all of these (`docs/PLUGINS.md` §3.2).
 
 - **References.** "Every reference to X lies in unit U" counts instruction
   sites from the index (with the method-handle targets of §4), method
   prototypes, field types, superclasses and interfaces that name X, and the
   annotation references (annotation types, `Class` and enum element values)
-  that the plan collects itself from every annotation set.
+  that the plan collects itself from every annotation set. With an IR stage,
+  it also counts the references the cleaned IRs make that the lifted IRs do
+  not, added as declaration references from the referring class, each member
+  reference also under its class's key; references a fold removed are not
+  subtracted (`docs/DEOBF.md` §1.4).
 - **Units.** A unit is one top-level class and everything printed inside it.
   (1) A class whose `dalvik/annotation/EnclosingClass` or `EnclosingMethod`
   annotation names a defined class joins that class's unit, transitively.
@@ -115,6 +135,26 @@ requires a finished program with its reverse-reference index built
   reference agrees; its declaration prints `/* renamed from: <escaped
   original> */`. A pass that folds a renamed member hides it under its alias.
   Export writes a renamed class under its new name.
+- **Proposed names and short names.** A name provider (`docs/PLUGINS.md`
+  §4.3) may propose the base name of a class, field or method to which this
+  table would give a derived name (never an enum constant), subject to every rule
+  of this table as if it were the original name: a proposal one of them would
+  rename is ignored. The table checks it against every name already decided
+  and every original name of the rule's scope, in key order, and resolves a
+  collision with the base followed by the key's number, then the derived
+  name. A method name is refused when it equals the printed name of any
+  method in the group's classes, their supertypes, their subtypes, and every
+  supertype of those subtypes (framework included in each), when that method
+  has the same parameter count or is a variable-arity method with no more
+  fixed parameters than that count (JLS §15.12.2 tries fixed arity first). The
+  option `rename_short` (`--rename-short`, off by default) also renames
+  classes, fields and methods whose names are shorter than 3 or longer than
+  64 code units, with the exclusions of `docs/PLUGINS.md` §6.2 (framework
+  groups, constructors, enum constants, native methods and their classes,
+  fields of serializable classes, names equal to a string some `const-string`
+  loads or the stage folded). With
+  the smart-naming plugin the plan then names verified accessors
+  `get<Field>`/`set<Field>` (`docs/PLUGINS.md` §6.4).
 - **Name environment.** For every class: the classes of its package, the
   member types of the class and of all its supertypes (framework ones
   included), and the simple names they hide (§7). The plan holds the
@@ -156,7 +196,9 @@ requires a finished program with its reverse-reference index built
   that list; any other method prints its computed set reduced to its maximal
   elements. An override that would add an exception its overridden method
   does not declare is reported, and legalise handles the throwing statement
-  (§8). `--class` pays the cost of the summaries too.
+  (§8). `--class` pays the cost of the summaries too. With an IR stage the
+  summaries read `ir_of` instead of a fresh lift, so a de-indirected call
+  contributes its target's exceptions (`docs/DEOBF.md` §1.2).
 - **Framework.** Whether a class set is loaded, and which; the report shows
   it.
 
@@ -275,13 +317,32 @@ or `docs/ARCHITECTURE.md` §4.4 by the unit that implements it.
   member classes), `method_decl(m)` (access, signature text, throws,
   parameter names and flags, annotation default), `field_decl(f)` (access,
   signature text, constant value), and `framework_methods(ty, name)`, which
-  returns an overload set with descriptors as text and interns nothing.
+  returns an overload set with descriptors as text and interns nothing, and
+  `resolve_framework_method(ty, name, descriptor)` (plugin phase,
+  `docs/DEOBF.md` §2.1), which finds the declaration by JVM method resolution
+  over the class set.
 - **Model: call sites and method handles.** `Program::call_site(CallSiteId)
   -> Result<CallSiteSym>` (bootstrap handle, name, `ProtoId`, extra arguments
   as program values) and `method_handle(MethodHandleId) ->
   Result<MethodHandleSym { kind, target: Method(MethodId) | Field(FieldId)
   }>`, decoded on demand through `DexMap`. The reverse-reference index also
   files method-handle targets under the method or field they name.
+- **Plugin phase.** `MethodIr` gains `texts` (UTF-16 strings, referenced
+  by `ConstValue::Text`) and `externs` (framework methods without a
+  `MethodId`, referenced by `InvokeTarget::Extern`), which only the
+  deobfuscation stage creates (`docs/IR.md` §1, `docs/DEOBF.md` §2). The AST
+  gains `ExprKind::ExternCall { class, name, descriptor, kind, recv, args,
+  type_args }`, printed like a call of a class-set method and never renamed,
+  and `MethodAst::notes`, comment lines printed before the declaration.
+  `InvokeTarget::Extern` never reaches the AST: structure turns it into
+  `ExternCall`, and `dexrs_ast::verify` rejects a `Call` whose target is
+  `Extern` (the AST has no table to resolve it against). Every consumer of
+  the new variants, and every reader of a string constant, is listed in
+  `docs/DEOBF.md` §2.2.
+  `LocalDecl::name_hint` becomes `Option<NameHint>` with
+  `NameHint::{Dex(StringId), Proposed(Box<str>)}` (§7), and `LocalDecl` gains
+  `origin: Option<MethodId>`, the method whose IR a moved local's values index
+  (`docs/PLUGINS.md` §4.3).
 - **Smali: one method.** `dexrs-smali` gains `Printer::write_method(&mut
   self, class: ClassDefIdx, method: MethodIdx, out: &mut dyn fmt::Write) ->
   Result<()>` (the first definition of `method` in the class data), used by
@@ -326,7 +387,16 @@ method carries `hidden: Option<HiddenReason>`.
   only when that field is not referenced by its simple name in the local's
   scope, and it avoids the simple names of types and root packages used in
   its scope. Locals are named from debug info when bound, otherwise from
-  their type (`str`, `list`, `i`, `obj`, `arr`).
+  their type (`str`, `list`, `i`, `obj`, `arr`). A name a local name
+  provider proposed (`NameHint::Proposed`, `docs/PLUGINS.md` §4.3) comes
+  before the type, and is ignored when it is not a Java identifier or is a
+  restricted identifier; the rules above apply to it as to any base.
+  Numbering, asked for by `PrintOptions::number_duplicates` or by a plugin
+  (`Hooks::number_duplicates`, `docs/PLUGINS.md` §4.3), numbers a base that
+  several locals of the method take from 1 (`str1`, `str2`) instead of
+  leaving the first plain
+  (`str`, `str2`); either way each local takes the next number whose name is
+  free.
 - **Imports.** A simple name is imported only if no type declared in the
   compilation unit, no member type of any of its classes or their
   supertypes, and no type of the same package has that name (name
@@ -381,7 +451,9 @@ method carries `hidden: Option<HiddenReason>`.
   inside arithmetic.
 - **Comments.** All comment text the printer emits has every backslash
   doubled, so that no `\u` in it is eligible as a Unicode escape (JLS §3.3),
-  and every `*/` written as `* /`.
+  and every `*/` written as `* /`. A method's `notes` (the deobfuscation
+  record, `docs/DEOBF.md` §12.2) print as one block comment before its
+  declaration, under the same rule, with newlines written `\n`.
 - **Layout.** Four spaces, braces on the same line, one statement per line, a
   blank line between members.
 - **Source map.** For every printed declaration and every expression with
@@ -464,6 +536,24 @@ structurer (`docs/STRUCTURE.md` §2, step 1), where the monitor and exception
 edges are. The idioms never recover monitor operations: those the structurer
 could not place reach them only as raw `Stmt::Monitor` nodes, which they
 leave for finish.
+
+**Passes from plugins.** The driver's list is `pass_list(target)` followed by
+the caller's passes (`docs/PLUGINS.md` §4.2), in name order, in the
+whole-unit fixpoint and, for `Body`-scoped passes, in finish's incremental
+rebuild. A `Class`-scoped plugin pass counts as a class pass for finish's
+choice between incremental and whole-unit rounds. A plugin pass may not take
+the name of a row of the table or `legalise`, and meets the same checks as
+every pass (§10).
+
+**Legalise and printed names.** Legalise's overload sets and its field-hiding
+check look members up by their printed names (`AliasTable::method_name`,
+`field_name`), not by their DEX names: a method renamed by the alias table is
+checked against every method of the same printed name and parameter count in
+its class, its supertypes, its subtypes and their supertypes, variable-arity
+methods included, framework classes included, and a field against the
+fields its printed name hides. With the derived names of §2
+(`m<id>`, `f<id>`) the two lookups agree; with proposed names (§2, "Proposed
+names and short names") only the printed one is right.
 
 ## 9. Skeleton: class assembly
 
@@ -583,7 +673,8 @@ failure, a raw node left after the idioms (reason `no Java form: <node>`),
 or an exhausted budget in infer, structure or the idioms (reason `budget`)
 drops a method one tier at a time.
 
-- **Bodies of tiers 3 and 4.** Tier 3 prints the method's IR listing and tier
+- **Bodies of tiers 3 and 4.** Tier 3 prints the method's lifted IR listing
+  (also when an IR stage cleaned it, `docs/DEOBF.md` §1.2) and tier
   4 its smali (`Printer::write_method`; when that fails, the error and the
   code item's code units in hex) inside a comment, followed by a body that
   keeps the class compilable. A method throws `new
@@ -632,10 +723,33 @@ drops a method one tier at a time.
 
 ```rust
 pub fn embedded_framework() -> Result<ClassSet>;
-pub fn plan(program: &Program<'_>, opts: &DecompileOptions) -> Plan;
-pub fn decompile_unit(program: &Program<'_>, plan: &Plan, unit: UnitId, opts: &DecompileOptions) -> UnitOutput;
-pub fn export(program: &Program<'_>, plan: &Plan, out_dir: &Path, opts: &DecompileOptions) -> ExportReport; // rayon over units
+pub fn plan(program: &Program<'_>, opts: &DecompileOptions, hooks: &Hooks<'_>) -> Plan;
+pub fn decompile_unit(program: &Program<'_>, plan: &Plan, unit: UnitId, opts: &DecompileOptions, hooks: &Hooks<'_>) -> Result<UnitOutput, DecompileError>;
+pub fn decompile_units<E: From<DecompileError>>(program: &Program<'_>, plan: &Plan, units: &[UnitId], opts: &DecompileOptions, hooks: &Hooks<'_>, each: impl FnMut(UnitOutput) -> Result<(), E>) -> Result<(), E>;
+pub fn export(program: &Program<'_>, plan: &Plan, out_dir: &Path, opts: &DecompileOptions, hooks: &Hooks<'_>) -> ExportReport; // rayon over units
 ```
+
+`Hooks` is `dexrs-plugin`'s set of enabled plugin hooks (`docs/PLUGINS.md`
+§3); `Hooks::none()` gives the Phase 3 pipeline, and all four functions
+take it (`dexrs decompile` calls `decompile_units`). `decompile_unit` and
+`decompile_units` return `DecompileError::HooksMismatch` when the hooks'
+plugins, options, pipelines or helper identity differ from what the plan
+recorded, and `DecompileError::Stage` when the plan holds a fatal JVM helper
+failure or `ir_of` returns a `JdkFailure` (a lift failure inside `ir_of` is a
+method's fallback reason, as today); `export` checks both before writing
+anything and records either as its report's first error (`docs/PLUGINS.md`
+§3.2, §3.3, `docs/DEOBF.md` §3.4). With `Hooks::none()` neither can occur.
+`DecompileError` is a new enum of `dexrs-decompile` beside its `Error`:
+`HooksMismatch`, and `Stage(Box<str>)`, the message of the plan's fatal
+failure or of the `JdkFailure` that `ir_of` returned (`JdkFailure`
+implements `Display`).
+`DecompileOptions` gains `plugins: PluginOptions` (the enabled plugins and
+their options, `docs/PLUGINS.md` §5), `rename_short: bool` (§2) and
+`keep_stage_irs: usize` (how many cleaned IRs the plan keeps, 0 for all,
+`docs/DEOBF.md` §1.3; it changes memory use, not output); `Budgets` gains
+`deobf` and `deobf_plan`; `PrintOptions` gains `number_duplicates` (§7);
+`MethodReport` gains `deobf: Option<Box<str>>`, the stage's outcome for the
+method (`docs/DEOBF.md` §1.1), which is not one of its fallback `reasons`.
 
 `UnitOutput { ast: UnitAst, text: String, source_map, methods: Vec<MethodReport> }`.
 
@@ -651,7 +765,26 @@ whose paths coincide, exactly or by case on a case-insensitive output
 directory, are written as `<stem>$unit<N>.java`, decided before writing. `dexrs classset` builds class sets (§3). Output is byte-identical
 whatever the thread count.
 
+`decompile` and `export` also take `--plugins <id,..>`, `-P
+<plugin>.<option>=<value>` (repeatable), `--rename-short`, `--jdk <java>`
+(the `java` that runs the JVM helper, default the one on `PATH` or under
+`$JAVACHECK_JAVA_HOME`) and `--no-jdk-helper`. A usage error in them exits
+with status 2 (`docs/PLUGINS.md` §5). When `string-decrypt` is enabled, the
+helper's handshake happens once, before the plan (`docs/DEOBF.md` §3.4). `report.json` then also lists the
+enabled plugins with their versions and options, the helper's identity or
+absence, the registered pipelines with their versions, and the stage's
+section (the `StageReport` of `docs/DEOBF.md` §12.3). The cache key covers
+the plugins with their versions and options, the helper's identity or
+absence and the pipelines with their versions (`docs/ARCHITECTURE.md`
+§4.10).
+
 ## 13. Oracles and acceptance
+
+The oracles below judge the Phase 3 pipeline and run with `Hooks::none()`.
+The deobfuscation stage has its own oracle (`docs/DEOBF.md` §13) and the
+plugins their own tests (`docs/PLUGINS.md` §7); with no plugin enabled, a
+build that contains the plugin crates exports byte-identically to one that
+does not.
 
 ### 13.1 Corpus and variants
 

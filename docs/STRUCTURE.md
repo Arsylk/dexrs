@@ -312,6 +312,7 @@ ExprKind ::= Lit(Literal) | Local(LocalId) | This | Super | OuterThis(TypeId) | 
           | Unary { op: JUnOp, e } | Binary { op: JBinOp, l, r } | Assign { target, op: Option<JBinOp>, value } | Cond { c, t, e }
           | Cast { ty, e } | InstanceOf { e, ty } | Lambda { params, body } | MethodRef { .. } | ClassLit(JType)
           | SynthCall { class: TypeId, name, recv, type_args, args }   // a call to a synthesised member (below)
+          | ExternCall { class: TypeId, name, descriptor, kind, recv, args, type_args }   // plugin phase: a framework method without a MethodId (docs/DEOBF.md §2.2)
           | raw, no Java form: CallSite { site: CallSiteId, args } | MethodHandleConst(MethodHandleId) | MethodTypeConst(ProtoId)
           | Kotlin only (Phase 4): SafeCall, Elvis, NotNull, StringTemplate, When, IfExpr, TryExpr, Range, In, Is
 Stmt    ::= Expr(Expr) | Declare { local: LocalId, init: Option<Expr> } | If { cond, then, else_ }
@@ -321,8 +322,15 @@ Stmt    ::= Expr(Expr) | Declare { local: LocalId, init: Option<Expr> } | If { c
           | LocalClass(ClassId) | Return(Option<Expr>) | Throw(Expr) | Break(label) | Continue(label)
           | Labeled { label, stmt } | Nested(Body) | Comment(String) | Assert { cond: Expr, message: Option<Expr> }
           | raw, no Java form: Monitor { enter: bool, obj }
-Body    { stmts: [Stmt], locals: [LocalDecl { name_hint: Option<StringId>, ty: JType, values: [ValueId], is_final }] }
+Body    { stmts: [Stmt], locals: [LocalDecl { name_hint: Option<NameHint>, ty: JType, values: [ValueId], is_final, origin: Option<MethodId> }] }
+NameHint ::= Dex(StringId) | Proposed(Box<str>)                // plugin phase (docs/PLUGINS.md §4.3)
+                                                               // origin (plugin phase): the method whose IR `values` index, set when an idiom moved the local from another body
 ```
+
+In the plugin phase (`docs/DEOBF.md` §2.2) structure turns an
+`InvokeTarget::Extern` call into `ExternCall` and a `ConstValue::Text` into
+`Literal::Str`, and `MethodAst` gains `notes: Vec<Box<str>>`, comment lines
+printed before the method's declaration (`docs/DECOMPILE.md` §4, §7).
 
 Calls and field nodes carry ids; the printers add names through the alias
 table. The printer omits an implicit `CtorCall` (a no-argument `super()`, an

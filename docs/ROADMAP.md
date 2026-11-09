@@ -122,3 +122,122 @@ pipeline keeps room for these hooks, and none may hard-wire what they need to re
   de-indirection, cleanup), under the same type-check guard and fuel.
 - **Evaluation**: whole-program facts the evaluator needs (static fields written only in `<clinit>`,
   call graph, constant tables) come from `dexrs-model` and the plan, not from re-scans.
+
+### Plugin phase: decisions (2026-11-09)
+
+The plugin phase runs after Phase 3 and before Phase 4 (Kotlin). Its contracts are `docs/PLUGINS.md`
+(plugin API, hook points, registration, options, smart naming) and `docs/DEOBF.md` (the constant
+deobfuscator ported from `jadx-string-decrypt`). Fixed before the design round:
+- **Where folding happens.** A deobfuscation stage between lift and infer turns a `MethodIr` into a new,
+  cleaned `MethodIr` (constants folded, opaque branches removed, dead feeder code dropped). The lifted IR
+  is kept for the listing tier and for every other consumer that wants it; the stage is pure,
+  deterministic and fuel-bounded like every other; `infer` and `structure` take whichever IR the driver
+  hands them and cannot tell. The IR is still never changed in place.
+- **JDK emulation boundary.** The dependency allowlist does not change. Rust evaluates, exactly as the JDK
+  specifies, what is small and fully specified: `String`/`StringBuilder` operations that need no Unicode
+  tables (UTF-16 code units), the charsets UTF-8, UTF-16/BE/LE, ISO-8859-1 and US-ASCII, integer and
+  floating arithmetic and the exactly specified `Math` operations, radix parsing and formatting of the
+  boxed types, `java.util.Base64` and `android.util.Base64`, `java.util.Random`, `Arrays` copies and
+  fills, and SHA-2 `MessageDigest` through `sha2`. Everything else on the plugin's JDK whitelist
+  (`javax.crypto` `Cipher`/`Mac`/key and parameter specs, other `MessageDigest` algorithms,
+  `BigInteger`/`BigDecimal`, Unicode-table `Character`/`String` methods, transcendental `Math`) goes to an
+  optional JVM helper process built like `tools/javacheck`; without a JDK those calls are simply not
+  folded. `android.*` behaviour the JVM cannot run is emulated in Rust or not folded.
+- **Its oracle.** A folded value must equal what running the original code produces: a fixture set built
+  from the jadx plugin's test samples (Java sources under its `src/test/resources/test-samples`) with d8
+  and R8, and an exec-style oracle that compares each folded constant with the original's result.
+- **Its first stage** also implements `.orchestration/phase3/backlog.md` (the rules decided but not built,
+  the remaining stubs), since it touches the same pass registry and alias table as the hook points.
+
+### Plugin phase: stages and acceptance (design round, 2026-11-09)
+
+The decisions above stand. The design (`docs/PLUGINS.md`, `docs/DEOBF.md`) splits the phase into stages,
+each committed with its acceptance green. Stage 1 lands every change that more than one later stage
+needs, so that stages 2, 3 and 4a touch disjoint files (`dexrs-naming` with the provider call sites;
+`dexrs-deobf`, `tools/javacheck` and the deobf fixtures; `dexrs` and `tools/jdkhelper`) apart from the
+module lists of `dexrs-testkit`, to which stage 3 adds its probe driver and stage 4a its helper build as
+separate new modules, and may run in parallel after it.
+1. **Hooks and backlog.** `dexrs-json` (moved from `dexrs-testkit`) and `dexrs-plugin`; `Hooks` through
+   `plan`, `decompile_unit`, `decompile_units` and `export`, with `HookSet::finish` and `DecompileError`;
+   plugin passes with `PassScope`; `NameHint` and `LocalDecl::origin`, numbering
+   (`PrintOptions::number_duplicates` and `Hooks::number_duplicates`), legalise by printed names,
+   `rename_short`; plugin options, `keep_stage_irs` and the CLI flags; the IR's `texts` and `externs` and
+   the AST's `ExternCall`, with every consumer's handling of them (`docs/DEOBF.md` §2.2,
+   `resolve_framework_method`, `MethodIr::const_string` and the `Extern` key of `UnitSignatures`
+   included); `StagePlan`, `StageRun` and `ir_of`; the plan order of `docs/DEOBF.md` §1.3 with the added
+   references (§1.4); the plumbing that carries records, notes and the stage's `StageReport` into
+   `MethodReport`, `MethodAst::notes` and `report.json`, and `stage_records`; the two plugin crates as
+   skeletons (`Plugin` with id, version and option schema, no hooks), registered in the workspace and
+   behind the `dexrs` features `string-decrypt` and `smart-naming`, and the neutrality build of
+   `docs/PLUGINS.md` §7 in `scripts/check.sh`; and `.orchestration/phase3/backlog.md` (its own items; the
+   P3 and P4 items of `.orchestration/phase3/reports/assess-3.json`, which the backlog names as the work
+   after it, are not part of this stage, and (e) bounds their counts).
+   Acceptance:
+   - every Phase 3 item still green with `Hooks::none()`; the hook tests of `docs/PLUGINS.md` §7; the
+     `--rename-short` tests of §7 without a plugin; a printer test of numbering on and off and of a
+     `Proposed` hint (taken before the type table, refused when not a Java identifier or a restricted
+     identifier); the neutrality build of §7 green with the skeleton crates;
+   - a test-only `IrStage` that replaces every `const-string` with a `Text` constant of the same content
+     exports every Java fixture set and variant with `.java` and `.java.map` byte-identical to
+     `Hooks::none()`, and `report.json` without timings (`ExportReport::to_json(false)`) identical
+     outside the stage's section and the plugin entries of `docs/DECOMPILE.md` §12; every cleaned IR
+     passes `verify_with`. Hand-built IRs with `Extern` calls of declared and inherited framework
+     methods print, pass `check_types` and recompile;
+   - the same export with `keep_stage_irs` 1, so that `ir_of` recomputes every cleaned IR but one, is
+     byte-identical to the export with 0; a plan used with hooks whose plugins, options, pipelines or
+     helper identity differ makes `decompile_unit` and `decompile_units` return `HooksMismatch` and
+     `export` write no file; a test-only stage whose `clean` returns `Fatal` on one method makes
+     `plan.stage().fatal()` report it, `decompile_unit` return `DecompileError::Stage` and `export`
+     write no file;
+   - for the backlog: (a) a fixture or smali test for each rule decided but not built
+     (`dexrs$super$m` helpers for invoke-super from a static method, interface `<clinit>` helpers,
+     `super(defaults); throw null;` for constructors R8 proved uncalled, the synthesised private
+     constructor, the structure half of `dexrs$init`), each recompiling under `docs/DECOMPILE.md` §13.2
+     and passing §13.3 with no difference; (b) a test in which an interface member type hides a simple
+     name through `NameEnv::add_interface`, and `report.json` listing the units whose printer reported
+     an obscured name (`JavaOutput::obscured`); (c) `inner.rs` refusing to place a local or anonymous
+     class the aliases name as a member, and (apk) hink's `androidx.activity.result.d$a.<init>` no
+     longer stubbed; (d) `tests/apk.rs` reporting the per-method budget without asserting it; (e) (apk)
+     the stub counts the backlog lists (hink "constructor without a constructor call", mobywatel's,
+     mobywatel enum fallbacks, "types", irreducible methods) and hink's javac files with errors,
+     reported next to their values at `483f091`, none higher.
+   The build-with-and-without neutrality of `docs/PLUGINS.md` §7 runs from stage 1 on, over the skeleton
+   crates, and stays part of the acceptance of stage 2 for `dexrs-naming` and of stage 3 for
+   `dexrs-deobf` as each crate gains its hooks.
+2. **Smart naming** (`dexrs-naming`, and the provider call sites in the plan and finish). Acceptance: the
+   neutrality, determinism, naming and proposal tests of `docs/PLUGINS.md` §7.
+3. **Deobfuscation core** (`dexrs-deobf`; no change to `dexrs-decompile`): facts §4.1 to §4.7, with
+   the class-init helpers, dex static values and pools they use (§10.4, §10.5, §10.7), with every
+   reflective lookup and invocation counted as unresolved until stage 4b adds §8.1's resolution to
+   them (sound; no fixture static is poisoned by it), the evaluator (§5), the Rust part of the JDK
+   boundary (§3.1 to §3.3, §3.5), folds (§6), the removal rule and the sweeps of §7 other than reflective
+   scaffolding and out-param calls, opaque branches (§7.4), options, comments and the report (§12);
+   `javacheck probe`, `stubs` and `jvm_options` with their self-tests (`docs/TESTING.md`), the deobf
+   fixture build and `manifest.tsv`. Acceptance: the deobf fixtures built; every manifest row with
+   `stage` 3, mode `default` and no `helper` flag; probes on every variant with no difference; execution
+   equivalence on every variant with no difference that the same export with the stage off does not also
+   show (those are listed, with their methods, as Phase 3 defects); the robustness test of
+   `docs/DEOBF.md` §13.2; the neutrality and determinism tests of `docs/PLUGINS.md` §7 for
+   `dexrs-deobf`; every row of `docs/DEOBF.md` §3.6 assigned to stage 3 confirmed against its source,
+   with the files and tags recorded, or its rule on that row's fallback.
+4. **Helper, reflection and protectors**, in two parts:
+   - 4a. `tools/jdkhelper`, its client in `dexrs`, the handshake and the failure handling
+     (`docs/DEOBF.md` §3.4). Acceptance: the helper self-test of `docs/TESTING.md`, and the restart,
+     retry and fatal-failure tests against a fake helper (a child that crashes, hangs, or sends a
+     malformed frame); every row of `docs/DEOBF.md` §3.6 assigned to stage 4a confirmed or its rule on
+     the row's fallback, as for stage 3.
+   - 4b. Junk and parity statics (§4.8), reflective resolution and evaluation and de-indirection (§8),
+     forwarder inlining (§9), the commercial-protector features stage 3 does not build (§10.1, §10.6,
+     and §10.3 through §4.8), the evaluator's helper calls (§3.4: requests for whitelisted members
+     through `JdkOracle`, the three evaluations of a `Math` transcendental, the regex and Unicode-table
+     conditions), the assumption modes (§11), the pipeline hook with an in-process host; needs 3 and
+     4a. Acceptance: every manifest row (`helper` rows with a JDK, `device-ranges` rows in that mode); probes and execution equivalence as in stage 3,
+     each under both locales (`docs/DEOBF.md` §13.3), with the JVM helper on and off; the robustness
+     test; the crackme's properties (with a JDK), the assumption-mode checks of `docs/DEOBF.md` §13.4,
+     the pipeline tests of `docs/PLUGINS.md` §7; every row of `docs/DEOBF.md` §3.6 assigned to stage 4b
+     confirmed or its rule on the row's fallback.
+- Real applications (apk), at the end of stage 2 with `smart-naming` and `--rename-short`, and at the end
+  of stages 3 and 4b with `string-decrypt`: no panic; the methods at tier 1 or 2 with the plugin number at
+  least those without it, less 0.5% of the methods with code; every method that drops is listed with its
+  reason; export time with and without the plugin is reported; with `string-decrypt`, the stage
+  section's `during(D)` enlargements and its `clinit-order` refusals are reported.

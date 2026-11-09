@@ -27,8 +27,9 @@ changing the code.
    graph, no global state, no `unsafe` outside the memory-map wrapper, public
    APIs documented, every phase shipped with tests.
 
-Non-goals: rebuilding or patching APKs, ODEX/VDEX/CDEX, executing code,
-resource decoding beyond the binary manifest.
+Non-goals: rebuilding or patching APKs, ODEX/VDEX/CDEX, executing
+application code outside the deobfuscation stage's fuel-bounded evaluator
+(`docs/DEOBF.md`), resource decoding beyond the binary manifest.
 
 ## 2. Crate graph
 
@@ -36,9 +37,16 @@ All crates live under `crates/`. Arrows point at dependencies. A crate may only
 depend on crates below it in this list.
 
 ```
-dexrs              (bin)   CLI: info, dump, disasm, xrefs, classset, decompile, export
+dexrs              (bin)   CLI: info, dump, disasm, xrefs, classset, decompile, export;
+                           wires the enabled plugins, owns the JVM helper client
+                           and the replacement-pipeline host
+dexrs-deobf                plugin `string-decrypt`: the deobfuscation stage (docs/DEOBF.md)
+dexrs-naming               plugin `smart-naming`: name proposals (docs/PLUGINS.md §6)
 dexrs-decompile            program plan, per-unit driver, class assembly, fallback tiers, cache
-dexrs-verify               re-lowering verifier: AST -> SSA, compare with lifted SSA
+dexrs-plugin               plugin API: hook traits, option schema, records, their JSON
+                           encodings (docs/PLUGINS.md)
+dexrs-verify               re-lowering verifier: AST -> SSA, compare with the SSA the method
+                           was structured from (`ir_of`, docs/DEOBF.md §1.2)
 dexrs-kotlin               kotlin.Metadata decoder + Kotlin recovery passes
 dexrs-idioms               javac, d8 and R8 idiom recovery: AST-to-AST passes
 dexrs-structure            region structuring, expression formation, SSA -> AST
@@ -53,6 +61,8 @@ dexrs-container            APK/ZIP reading, multidex enumeration, mmap, hashing
 dexrs-format               zero-copy DEX file reader: every table and item
 dexrs-insn                 Dalvik instruction set: opcode table, formats, decoder
 dexrs-classfile            JVM class-file declarations reader (framework knowledge)
+dexrs-json                 JSON reader and writer, strings as UTF-16 code units, no
+                           dependencies (docs/PLUGINS.md §2)
 dexrs-testkit     (dev)    fixture discovery, env-gated real-APK tests, helpers
 ```
 
@@ -79,6 +89,12 @@ Hard rules:
 - `dexrs-types` never names a `dexrs-kotlin` type. Kotlin facts reach type
   inference as `KotlinDecl` values in `dexrs-types` vocabulary, which
   `dexrs-kotlin` builds from its metadata (Phase 4).
+- Plugin crates (`dexrs-deobf`, `dexrs-naming`) depend on `dexrs-plugin`
+  and the crates below it, never on `dexrs-decompile` or on each other;
+  `dexrs-decompile` and `dexrs-idioms` never name a plugin crate or type. The
+  `dexrs` binary enables plugin crates through one cargo feature each
+  (`docs/PLUGINS.md` §5). The JVM helper (`tools/jdkhelper`) is a separate
+  process the binary starts; no library crate starts or holds a process.
 - Dev-dependencies are exempt from the order: a crate's tests may use any
   workspace crate (the differential tests of `dexrs-insn` open files through
   `dexrs-format` and `dexrs-container`).
@@ -146,7 +162,15 @@ internal invariants only.
   over units, methods and classes). Library types are
   `Send + Sync` and free of interior mutability, apart from write-once caches
   (`std::sync::OnceLock`) of a value computed from immutable input, such as
-  the SHA-256 of an artifact or of a DEX file's bytes.
+  the SHA-256 of an artifact or of a DEX file's bytes. The stateful objects
+  outside these rules are the JVM helper client and the replacement-pipeline
+  host of the `dexrs` crate (`docs/DEOBF.md` §3.4, `docs/PLUGINS.md` §4.4):
+  each a child process or channel behind a lock, with a per-run cache of
+  replies. Every helper reply is a pure function of its request and the
+  helper's identity, and every reply charges the same fuel whether it was
+  cached, so the locks and the caches change timing, never results (a
+  pipeline's replies are deterministic only if the pipeline is, PLUGINS
+  §4.4).
 - `unsafe` is confined to the one function in `dexrs-container` that maps a
   file. All other crates carry `#![forbid(unsafe_code)]`.
 
@@ -321,17 +345,29 @@ Compose boilerplate, R8 inversions (outlines, merged classes, enum unboxing).
 The verifier re-lowers a whole unit (field initialisers back into
 constructors and `<clinit>`, lambda and anonymous bodies back into their
 methods) and checks, for each original `MethodId`, that the re-lowered IR is
-isomorphic (modulo names) to the lifted IR after the same canonicalisation,
+isomorphic (modulo names) to the IR the method was structured from (`ir_of`:
+the lifted IR unless an IR stage cleaned it, `docs/DEOBF.md` §1.2) after the
+same canonicalisation,
 grouping AST nodes by the method their provenance names. The driver computes
 the program plan once, runs the pipeline per unit (a top-level class and
 everything printed inside it) in parallel, and per method inside a unit,
 applies fallback tiers per method (expression, statement, IR listing,
 bytecode listing), and keeps a content-addressed cache keyed by the hashes of
 every input artifact and of the class set, the unit, the output target, the
-options and the tool version. `docs/DECOMPILE.md` is the contract for the pipeline,
-framework knowledge (`dexrs-classfile` and the class set of `android.jar`),
-the idiom passes of `dexrs-idioms`, class assembly, and the recompilation and
-execution oracles.
+options (the enabled plugins and their options included), each enabled
+plugin's version, the JVM helper's identity or absence, the registered
+replacement pipelines with their versions, and the tool version.
+`docs/DECOMPILE.md` is the contract for the pipeline, framework knowledge
+(`dexrs-classfile` and the class set of `android.jar`), the idiom passes of
+`dexrs-idioms`, class assembly, and the recompilation and execution oracles.
+
+### 4.11 Plugins
+
+Compile-time plugin crates attach through the hooks of `docs/PLUGINS.md`: an
+IR stage between lift and infer, idiom passes, name providers and
+replacement pipelines. The first two are the deobfuscation stage
+(`docs/DEOBF.md`) and smart naming. A plugin compiled in but not enabled
+changes no output.
 
 ## 5. Phase plan
 

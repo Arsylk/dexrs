@@ -89,6 +89,8 @@ under the primitive widening order or `SubtypeOf` for references;
 | field put, invoke argument, return | `WidensTo(declared)`, the declared type taken generically (§3.2); an int-family operand that fails it for a byte, char or short slot takes repair 5 (§4) instead of conflicting |
 | invoke result, field get | `Exact(declared)`, taken generically (§3.2) |
 | `NewInstance`, `NewArray`, `FilledNewArray`, `Const Class/String/MethodHandle/MethodType` | `Exact` |
+| `Const Text` (plugin phase) | `Exact(java.lang.String)` |
+| `Extern` invoke (plugin phase) | arguments `WidensTo` and result `Exact` of the declaration `Program::resolve_framework_method` finds for the entry's class, name and descriptor, generic signature included (`docs/DEOBF.md` §2.2) |
 | `CheckCast` | result `Exact(target)`, except erasure casts (§3.2) |
 | `InstanceOf`, `ArrayLength` | result `boolean` / `int`; operand a reference, for `ArrayLength` (and `fill-array-data`) an array (§4, repair 2) |
 | `Phi` | `Join(dst, args…)` |
