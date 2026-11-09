@@ -4,9 +4,9 @@
 use dexrs_ast::{
     Case, CaseLabel, CatchClause, ClassNesting, CtorKind, Expr, ExprKind, HiddenReason, HideKind,
     JAnnotation, JAnnotationElement, JBinOp, JClassKind, JElementValue, JEnumConstant,
-    JRecordComponent, JRefQualifier, JType, JTypeArg, JTypeParam, JTypeVarOwner, JUnOp, LabelId,
-    LambdaBody, Literal, LocalDecl, LocalRole, MemberAst, MemberKey, MethodKind, Stmt, Tier,
-    TryResource, UnitAst,
+    JEnumConstantNamed, JRecordComponent, JRefQualifier, JType, JTypeArg, JTypeParam,
+    JTypeVarOwner, JUnOp, LabelId, LambdaBody, Literal, LocalDecl, LocalRole, MemberAst, MemberKey,
+    MethodKind, Stmt, Tier, TryResource, UnitAst,
 };
 use dexrs_ir::{InvokeKind, InvokeTarget};
 use dexrs_model::{AccessFlags, MethodId};
@@ -1282,6 +1282,19 @@ pub fn kinds(w: &mut World) -> UnitAst {
             comments: vec![],
         });
     }
+    // AMBER, between GREEN and BLUE, has no field (R8 removed it: nothing reads it).
+    let a = w.string("a");
+    ec.named_enum_constants.push((
+        2,
+        JEnumConstantNamed {
+            name: "AMBER".into(),
+            args: vec![a],
+            body: None,
+            locals: vec![],
+            annotations: vec![],
+            comments: vec![],
+        },
+    ));
     let cfield = w.f(color, "c", "Ljava/lang/String;");
     ec.members
         .push(field(cfield, acc(&[PRIV, FINAL]), string.clone(), None));

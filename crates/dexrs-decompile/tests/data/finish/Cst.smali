@@ -2,7 +2,9 @@
 #   java -cp "<jadx>/lib/*" com.android.tools.smali.smali.Main a -o ../finish.dex *.smali
 # (Ao, Ao$1, AoUse, Ap, Ap$1, Aq, Aq$1, AqUse: anonymous classes named outside their method
 # or not. Dup, DupBase: a reason reported in two rounds. Rb, RbIt, RbGet, RbBoth, Rv: the
-# erased forms R8 left of methods a generic supertype requires.)
+# erased forms R8 left of methods a generic supertype requires. Fo, Fo$In, FoNew: a stubbed
+# constructor of a class the inner table holds and another unit creates. Ini, IniT: the
+# class-initialisation helper dexrs$init.)
 # Cst: a primitive static final that <clinit> assigns (a fallback <clinit> must leave it
 # blank, not `= 0`, which javac would inline).
 .class public Lt/Cst;

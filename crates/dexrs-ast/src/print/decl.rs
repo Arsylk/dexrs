@@ -13,8 +13,8 @@ use crate::stmt::Body;
 use crate::stmt::LocalDecl;
 use crate::ty::JType;
 use crate::unit::{
-    ClassAst, FieldAst, JAnnotation, JClassKind, JElementValue, JEnumConstant, JParam, JTypeParam,
-    MemberAst, MemberKey, MethodAst, MethodKind, SynthMethodAst, Tier,
+    ClassAst, FieldAst, JAnnotation, JClassKind, JElementValue, JEnumConstantRef, JParam,
+    JTypeParam, MemberAst, MemberKey, MethodAst, MethodKind, SynthMethodAst, Tier,
 };
 
 /// Where a class declaration prints.
@@ -161,8 +161,8 @@ impl<'a> Printer<'a> {
         self.out.indent += 1;
         let mut first = true;
         if c.kind == JClassKind::Enum && !anonymous {
-            let n = c.enum_constants.len();
-            for (i, k) in c.enum_constants.iter().enumerate() {
+            let n = c.enum_constant_count();
+            for (i, k) in c.enum_constants_in_order().enumerate() {
                 self.enum_constant(k);
                 if i + 1 < n {
                     self.out.w(",");
@@ -353,29 +353,46 @@ impl<'a> Printer<'a> {
         self.member = outer_member;
     }
 
-    fn enum_constant(&mut self, k: &'a JEnumConstant) {
-        let outer_member = self.member.replace(MemberKey::Field(k.field));
+    /// Prints one enum constant. A constant named by its field prints under the field's
+    /// name, its declaration spanning the field; a constant no field names prints under its
+    /// own name with no declaration span (there is no id to give it), so what is printed for
+    /// it outside its arguments' expressions attributes to the enum, as does a nesting
+    /// marker in its arguments.
+    fn enum_constant(&mut self, k: JEnumConstantRef<'a>) {
+        let field = k.field();
+        let outer_member = match field {
+            Some(f) => self.member.replace(MemberKey::Field(f)),
+            None => self.member,
+        };
         let start = self.out.start();
-        for text in &k.comments {
+        for text in k.comments() {
             self.comment_lines(text);
         }
-        for a in &k.annotations {
+        for a in k.annotations() {
             self.annotation(a);
             self.out.nl();
         }
-        let name = self.aliases.field_name(self.symbols, k.field);
-        self.ident(name);
-        if !k.args.is_empty() {
-            let exprs: Vec<&Expr> = k.args.iter().collect();
-            self.push_code(&k.locals, &[], &[], &exprs, true, &[]);
-            self.args(&k.args);
+        match k {
+            JEnumConstantRef::Field(x) => {
+                let name = self.aliases.field_name(self.symbols, x.field);
+                self.ident(name);
+            }
+            JEnumConstantRef::Named(x) => self.ident(&x.name),
+        }
+        let args = k.args();
+        if !args.is_empty() {
+            let exprs: Vec<&Expr> = args.iter().collect();
+            self.push_code(k.locals(), &[], &[], &exprs, true, &[]);
+            self.args(args);
             self.frames.pop();
         }
-        if let Some(body) = k.body.and_then(|id| self.classes.get(&id).copied()) {
+        if let Some(body) = k.body().and_then(|id| self.classes.get(&id).copied()) {
             self.out.w(" ");
             self.anonymous_body(body);
         }
-        self.out.span(start, SpanId::Field(k.field));
+        if let Some(f) = field {
+            self.out.span(start, SpanId::Field(f));
+        }
         self.member = outer_member;
     }
 

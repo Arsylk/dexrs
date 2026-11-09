@@ -15,9 +15,10 @@ mod common;
 use common::*;
 use dexrs_ast::{
     BodyErrorKind, Case, CaseLabel, ClassAlias, ClassNesting, CtorKind, Expr, ExprKind,
-    HiddenReason, HideKind, JBinOp, JRefQualifier, JType, JTypeArg, JUnOp, LabelId, LambdaBody,
-    Literal, LocalDecl, LocalId, LocalRole, MAX_DEPTH, MAX_TYPE_DEPTH, MemberAst, MemberKey,
-    MethodKind, SourceMap, SpanId, Stmt, Tier, UnitAst, verify,
+    HiddenReason, HideKind, JBinOp, JEnumConstant, JEnumConstantNamed, JRefQualifier, JType,
+    JTypeArg, JUnOp, LabelId, LambdaBody, Literal, LocalDecl, LocalId, LocalRole, MAX_DEPTH,
+    MAX_TYPE_DEPTH, MemberAst, MemberKey, MethodKind, Provenance, SourceMap, SpanId, Stmt, Tier,
+    UnitAst, verify, verify_enum_constant,
 };
 use dexrs_ir::{InvokeKind, InvokeTarget};
 use dexrs_model::{AccessFlags, CodeUnit};
@@ -2391,4 +2392,161 @@ fn static_qualifiers_no_import_can_free() {
     assert!(t.contains("\nimport k.d;\n"), "{t}");
     assert!(t.contains("return q.d.m() + ((v.d) null).m();"), "{t}");
     assert_eq!(out.obscured, ["q.d"]);
+}
+
+/// An enum `com.t.E` whose constants are the field constants `fields` (each passing the
+/// int given) and the constants `named` that no field names, at their ordinals; `<clinit>`
+/// is the provenance of the arguments.
+fn enum_unit(
+    w: &mut World,
+    fields: &[(&str, i32)],
+    named: &[(usize, &str, Option<i32>)],
+) -> (UnitAst, dexrs_model::MethodId) {
+    let e = "Lcom/t/E;";
+    let mut ec = w.class(e, acc(&[PUB, FINAL, AccessFlags::ENUM]));
+    let clinit = w.m(e, "<clinit>", "()V");
+    for (i, (name, v)) in fields.iter().enumerate() {
+        let f = w.f(e, name, e);
+        ec.enum_constants.push(JEnumConstant {
+            field: f,
+            args: vec![at(int(*v), clinit, 0x10 * u32::try_from(i).unwrap())],
+            body: None,
+            locals: vec![],
+            annotations: vec![],
+            comments: vec![],
+        });
+    }
+    for (i, (ordinal, name, v)) in named.iter().enumerate() {
+        ec.named_enum_constants.push((
+            *ordinal,
+            JEnumConstantNamed {
+                name: (*name).into(),
+                args: v
+                    .map(|v| at(int(v), clinit, 0x100 + u32::try_from(i).unwrap()))
+                    .into_iter()
+                    .collect(),
+                body: None,
+                locals: vec![],
+                annotations: vec![],
+                comments: vec![format!("dex-rs: no field names {name}").into()],
+            },
+        ));
+    }
+    (
+        UnitAst {
+            top: ec.id,
+            classes: vec![ec],
+        },
+        clinit,
+    )
+}
+
+#[test]
+fn enum_constants_no_field_names_print_by_name_in_ordinal_order() {
+    // hink j1.u: R8 removed the field of a constant nothing reads (SOFTWARE: `<clinit>`
+    // creates it and puts it in the constants array, but stores it in no field). It prints
+    // under the name `<clinit>` passes, at its ordinal: here between two field constants,
+    // and one more at the end.
+    let mut w = World::new();
+    let (u, clinit) = enum_unit(
+        &mut w,
+        &[("AUTOMATIC", 0), ("HARDWARE", 2)],
+        &[(1, "SOFTWARE", Some(1)), (3, "LEGACY", None)],
+    );
+    for k in u.classes[0].enum_constants_in_order() {
+        assert_eq!(verify_enum_constant(k), Ok(()));
+    }
+    let out = w.print(&u);
+    let t = &out.text;
+    assert!(
+        t.contains(
+            "public enum E {\n    AUTOMATIC(0),\n    /* dex-rs: no field names SOFTWARE */\n    \
+             SOFTWARE(1),\n    HARDWARE(2),\n    /* dex-rs: no field names LEGACY */\n    \
+             LEGACY\n}"
+        ),
+        "{t}"
+    );
+    // Source map: a field constant's declaration spans its field; one no field names has
+    // no declaration span, so its name attributes to the enum and its argument to the
+    // provenance of the argument.
+    let map = &out.source_map;
+    let c = &u.classes[0];
+    for k in &c.enum_constants {
+        let span = map.spans_of(SpanId::Field(k.field)).next().unwrap();
+        let name = w.aliases.field_name(&w.sym, k.field);
+        assert!(t[span.start as usize..].starts_with(name), "{span:?}");
+    }
+    let field_spans = map
+        .spans
+        .iter()
+        .filter(|s| matches!(s.id, SpanId::Field(_)))
+        .count();
+    assert_eq!(field_spans, 2);
+    for name in ["SOFTWARE(", "LEGACY\n"] {
+        let pos = u32::try_from(t.find(name).unwrap()).unwrap();
+        assert_eq!(map.attribute(pos), Some(MemberKey::Class(c.id)), "{name}");
+        assert!(
+            map.innermost(pos, |id| matches!(id, SpanId::Field(_)))
+                .is_none()
+        );
+    }
+    let arg = u32::try_from(t.find("SOFTWARE(1)").unwrap() + "SOFTWARE(".len()).unwrap();
+    assert_eq!(map.attribute(arg), Some(MemberKey::Method(clinit)));
+    assert_eq!(
+        map.innermost(arg, |id| matches!(id, SpanId::Expr(_)))
+            .map(|s| s.id),
+        Some(SpanId::Expr(Provenance {
+            method: clinit,
+            at: CodeUnit(0x100),
+        }))
+    );
+}
+
+#[test]
+fn enum_constants_no_field_names_at_the_edges() {
+    // First, only named ones, and ordinals past the end (appended in list order).
+    let mut w = World::new();
+    let (u, _) = enum_unit(&mut w, &[("B", 2)], &[(0, "A", Some(1))]);
+    let t = w.print(&u).text;
+    assert!(t.contains("    A(1),\n    B(2)\n}"), "{t}");
+    let mut w = World::new();
+    let (u, _) = enum_unit(&mut w, &[], &[(0, "A", None), (1, "B", None)]);
+    let t = w.print(&u).text;
+    assert!(t.contains("    A,\n"), "{t}");
+    assert!(t.contains("    B\n}"), "{t}");
+    let mut w = World::new();
+    let (u, _) = enum_unit(&mut w, &[("A", 1)], &[(7, "Y", None), (5, "Z", None)]);
+    let t = w.print(&u).text;
+    let (a, y, z) = (
+        t.find("A(1),").unwrap(),
+        t.find("    Y,").unwrap(),
+        t.find("    Z\n").unwrap(),
+    );
+    assert!(a < y && y < z, "{t}");
+}
+
+#[test]
+fn enum_constants_no_field_names_obscure_types_like_fields() {
+    // A constant is a field in Java even when the DEX has none: inside the enum, a type of
+    // its simple name in an expression context is obscured (JLS §6.4.2) and prints
+    // qualified, as it does for a field constant.
+    let with_constant = |named: bool| {
+        let mut w = World::new();
+        let (mut u, _) = enum_unit(&mut w, &[("A", 0)], &[]);
+        if named {
+            let (v, _) = enum_unit(&mut w, &[("A", 0)], &[(1, "B", Some(1))]);
+            u.classes[0].named_enum_constants = v.classes[0].named_enum_constants.clone();
+        }
+        let m = w.m("Lcom/t/E;", "use", "()I");
+        let mut mb = Mb::new(m, MethodKind::Static, STATIC, JType::INT);
+        let call = w.call(InvokeKind::Static, None, "Lcom/t/B;", "m", "()I", vec![]);
+        mb.push(ret(call));
+        u.classes[0].members.push(mb.done());
+        w.print(&u).text
+    };
+    let plain = with_constant(false);
+    assert!(plain.contains("return B.m();"), "{plain}");
+    let named = with_constant(true);
+    assert!(named.contains("    B(1);\n"), "{named}");
+    assert!(named.contains("return com.t.B.m();"), "{named}");
 }

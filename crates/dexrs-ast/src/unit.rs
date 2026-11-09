@@ -146,8 +146,19 @@ pub struct ClassAst {
     pub non_sealed: bool,
     /// Its annotations.
     pub annotations: Vec<JAnnotation>,
-    /// The constants of an enum, in order.
+    /// The constants of an enum named by their `ACC_ENUM` field, in order. With
+    /// [`named_enum_constants`](Self::named_enum_constants) they make the enum's constants,
+    /// which [`enum_constants_in_order`](Self::enum_constants_in_order) lists in ordinal
+    /// order.
     pub enum_constants: Vec<JEnumConstant>,
+    /// The constants of an enum that no field names (R8 removed the `ACC_ENUM` field of a
+    /// constant nothing reads: `<clinit>` creates it and puts it in the constants array but
+    /// stores it in no field), each with its ordinal: the position it takes among all the
+    /// constants, the field constants of [`enum_constants`](Self::enum_constants) filling
+    /// the other positions in their order. Sorted by ordinal, each ordinal at most once and
+    /// smaller than the number of constants of both lists; the printer orders whatever it
+    /// gets deterministically ([`enum_constants_in_order`](Self::enum_constants_in_order)).
+    pub named_enum_constants: Vec<(usize, JEnumConstantNamed)>,
     /// The components of a record, in order.
     pub record_components: Vec<JRecordComponent>,
     /// Its members in print order.
@@ -174,11 +185,71 @@ impl ClassAst {
             non_sealed: false,
             annotations: Vec::new(),
             enum_constants: Vec::new(),
+            named_enum_constants: Vec::new(),
             record_components: Vec::new(),
             members: Vec::new(),
             hidden: None,
             comments: Vec::new(),
         }
+    }
+
+    /// The number of enum constants, of both kinds.
+    #[must_use]
+    pub fn enum_constant_count(&self) -> usize {
+        self.enum_constants
+            .len()
+            .saturating_add(self.named_enum_constants.len())
+    }
+
+    /// Every enum constant, those named by a field
+    /// ([`enum_constants`](Self::enum_constants)) and those named only by their name
+    /// ([`named_enum_constants`](Self::named_enum_constants)), in ordinal order: the order
+    /// the printer declares them in, so the `n`th item has ordinal `n`.
+    ///
+    /// The lists merge so: before each item, a named constant whose ordinal is at most the
+    /// number of items given so far comes next (in the order of its list), else the next
+    /// field constant, else the remaining named constants in the order of their list. For
+    /// lists as [`named_enum_constants`](Self::named_enum_constants) requires, each named
+    /// constant lands at its ordinal; for others, every constant is still given exactly
+    /// once: an ordinal past the end appends, and a repeated or decreasing one comes right
+    /// after the one before it.
+    pub fn enum_constants_in_order(&self) -> impl Iterator<Item = JEnumConstantRef<'_>> {
+        let mut fields = self.enum_constants.iter();
+        let mut named = self.named_enum_constants.iter().peekable();
+        let mut given: usize = 0;
+        std::iter::from_fn(move || {
+            let next = if named.peek().is_some_and(|(at, _)| *at <= given) {
+                named.next().map(|(_, k)| JEnumConstantRef::Named(k))
+            } else {
+                fields
+                    .next()
+                    .map(JEnumConstantRef::Field)
+                    .or_else(|| named.next().map(|(_, k)| JEnumConstantRef::Named(k)))
+            };
+            given = given.saturating_add(1);
+            next
+        })
+    }
+
+    /// Every enum constant mutably, in the order of
+    /// [`enum_constants_in_order`](Self::enum_constants_in_order); for passes that rewrite
+    /// the constants' arguments.
+    pub fn enum_constants_in_order_mut(&mut self) -> impl Iterator<Item = JEnumConstantMut<'_>> {
+        let mut fields = self.enum_constants.iter_mut();
+        let mut named = self.named_enum_constants.iter_mut().peekable();
+        let mut given: usize = 0;
+        std::iter::from_fn(move || {
+            let next = if named.peek().is_some_and(|(at, _)| *at <= given) {
+                named.next().map(|(_, k)| JEnumConstantMut::Named(k))
+            } else {
+                fields
+                    .next()
+                    .map(JEnumConstantMut::Field)
+                    .or_else(|| named.next().map(|(_, k)| JEnumConstantMut::Named(k)))
+            };
+            given = given.saturating_add(1);
+            next
+        })
     }
 
     /// The fields among the members, in order.
@@ -629,6 +700,147 @@ pub struct JEnumConstant {
     pub comments: Vec<Box<str>>,
 }
 
+/// One constant of an enum that no field names, printed under [`name`](Self::name)
+/// ([`ClassAst::named_enum_constants`]). Java declares a field for every constant, so the
+/// recompiled enum has one the DEX lacks.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct JEnumConstantNamed {
+    /// The constant's name: the name its `<clinit>` passes to the constructor, which
+    /// `name()`, `toString()` and `valueOf` use. The pass that builds the constant makes it
+    /// a legal identifier unique among the enum's printed field and constant names; the
+    /// printer writes it as it is.
+    pub name: Box<str>,
+    /// The constructor arguments after the name and ordinal.
+    pub args: Vec<Expr>,
+    /// The constant's class body (an anonymous class of the unit).
+    pub body: Option<ClassId>,
+    /// The local table of the arguments.
+    pub locals: Vec<LocalDecl>,
+    /// Its annotations.
+    pub annotations: Vec<JAnnotation>,
+    /// Comments printed before the constant.
+    pub comments: Vec<Box<str>>,
+}
+
+/// One enum constant of either kind, borrowed ([`ClassAst::enum_constants_in_order`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum JEnumConstantRef<'a> {
+    /// A constant named by its `ACC_ENUM` field.
+    Field(&'a JEnumConstant),
+    /// A constant no field names.
+    Named(&'a JEnumConstantNamed),
+}
+
+impl<'a> JEnumConstantRef<'a> {
+    /// The constant's field; `None` for a constant no field names.
+    #[must_use]
+    pub const fn field(self) -> Option<FieldId> {
+        match self {
+            Self::Field(k) => Some(k.field),
+            Self::Named(_) => None,
+        }
+    }
+
+    /// The name of a constant no field names; `None` for one a field names (its name is the
+    /// field's printed name, from the alias table).
+    #[must_use]
+    pub fn name(self) -> Option<&'a str> {
+        match self {
+            Self::Field(_) => None,
+            Self::Named(k) => Some(&k.name),
+        }
+    }
+
+    /// The constructor arguments after the name and ordinal.
+    #[must_use]
+    pub fn args(self) -> &'a [Expr] {
+        match self {
+            Self::Field(k) => &k.args,
+            Self::Named(k) => &k.args,
+        }
+    }
+
+    /// The local table of the arguments.
+    #[must_use]
+    pub fn locals(self) -> &'a [LocalDecl] {
+        match self {
+            Self::Field(k) => &k.locals,
+            Self::Named(k) => &k.locals,
+        }
+    }
+
+    /// The constant's class body.
+    #[must_use]
+    pub const fn body(self) -> Option<ClassId> {
+        match self {
+            Self::Field(k) => k.body,
+            Self::Named(k) => k.body,
+        }
+    }
+
+    /// Its annotations.
+    #[must_use]
+    pub fn annotations(self) -> &'a [JAnnotation] {
+        match self {
+            Self::Field(k) => &k.annotations,
+            Self::Named(k) => &k.annotations,
+        }
+    }
+
+    /// The comments printed before the constant.
+    #[must_use]
+    pub fn comments(self) -> &'a [Box<str>] {
+        match self {
+            Self::Field(k) => &k.comments,
+            Self::Named(k) => &k.comments,
+        }
+    }
+}
+
+/// One enum constant of either kind, mutably ([`ClassAst::enum_constants_in_order_mut`]).
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub enum JEnumConstantMut<'a> {
+    /// A constant named by its `ACC_ENUM` field.
+    Field(&'a mut JEnumConstant),
+    /// A constant no field names.
+    Named(&'a mut JEnumConstantNamed),
+}
+
+impl JEnumConstantMut<'_> {
+    /// The constant, immutably.
+    #[must_use]
+    pub fn to_ref(&self) -> JEnumConstantRef<'_> {
+        match self {
+            Self::Field(k) => JEnumConstantRef::Field(k),
+            Self::Named(k) => JEnumConstantRef::Named(k),
+        }
+    }
+
+    /// The constructor arguments with their local table, the arguments mutably.
+    pub fn args_mut(&mut self) -> (&mut Vec<Expr>, &[LocalDecl]) {
+        match self {
+            Self::Field(k) => (&mut k.args, &k.locals),
+            Self::Named(k) => (&mut k.args, &k.locals),
+        }
+    }
+
+    /// The local table of the arguments, mutably (a pass that adds a lambda parameter).
+    pub fn locals_mut(&mut self) -> &mut Vec<LocalDecl> {
+        match self {
+            Self::Field(k) => &mut k.locals,
+            Self::Named(k) => &mut k.locals,
+        }
+    }
+
+    /// The comments printed before the constant, mutably.
+    pub fn comments_mut(&mut self) -> &mut Vec<Box<str>> {
+        match self {
+            Self::Field(k) => &mut k.comments,
+            Self::Named(k) => &mut k.comments,
+        }
+    }
+}
+
 /// One component of a record.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct JRecordComponent {
@@ -782,5 +994,109 @@ mod tests {
             JClassKind::from_access(AccessFlags::FINAL),
             JClassKind::Class
         );
+    }
+
+    fn by_field(f: u32) -> JEnumConstant {
+        JEnumConstant {
+            field: FieldId(f),
+            args: Vec::new(),
+            body: None,
+            locals: Vec::new(),
+            annotations: Vec::new(),
+            comments: Vec::new(),
+        }
+    }
+
+    fn named(name: &str) -> JEnumConstantNamed {
+        JEnumConstantNamed {
+            name: name.into(),
+            args: Vec::new(),
+            body: None,
+            locals: Vec::new(),
+            annotations: Vec::new(),
+            comments: Vec::new(),
+        }
+    }
+
+    /// An enum with field constants `fields` and named constants `named` at their ordinals,
+    /// listed in ordinal order as `F<field>` and the names.
+    fn order(fields: &[u32], named_at: &[(usize, &str)]) -> Vec<String> {
+        let mut c = ClassAst::new(ClassId(0), TypeId(0), AccessFlags::ENUM);
+        c.enum_constants = fields.iter().map(|f| by_field(*f)).collect();
+        c.named_enum_constants = named_at.iter().map(|(at, n)| (*at, named(n))).collect();
+        assert_eq!(c.enum_constant_count(), fields.len() + named_at.len());
+        let out: Vec<String> = c
+            .enum_constants_in_order()
+            .map(|k| match k {
+                JEnumConstantRef::Field(x) => format!("F{}", x.field.0),
+                JEnumConstantRef::Named(x) => x.name.to_string(),
+            })
+            .collect();
+        let out_mut: Vec<String> = c
+            .enum_constants_in_order_mut()
+            .map(|k| match k.to_ref() {
+                JEnumConstantRef::Field(x) => format!("F{}", x.field.0),
+                JEnumConstantRef::Named(x) => x.name.to_string(),
+            })
+            .collect();
+        assert_eq!(out, out_mut, "both iterators give one order");
+        out
+    }
+
+    #[test]
+    fn enum_constants_merge_in_ordinal_order() {
+        // hink j1.u: AUTOMATIC and HARDWARE in fields, SOFTWARE in none.
+        assert_eq!(order(&[1, 2], &[(2, "SOFTWARE")]), ["F1", "F2", "SOFTWARE"]);
+        // Between two field constants, first, and only named ones.
+        assert_eq!(order(&[1, 2], &[(1, "B")]), ["F1", "B", "F2"]);
+        assert_eq!(order(&[1, 2], &[(0, "A")]), ["A", "F1", "F2"]);
+        assert_eq!(
+            order(&[1, 2], &[(0, "A"), (2, "C"), (4, "E")]),
+            ["A", "F1", "C", "F2", "E"]
+        );
+        assert_eq!(order(&[], &[(0, "A"), (1, "B")]), ["A", "B"]);
+        assert_eq!(order(&[1, 2], &[]), ["F1", "F2"]);
+        assert!(order(&[], &[]).is_empty());
+    }
+
+    #[test]
+    fn enum_constants_merge_every_constant_once_whatever_the_ordinals() {
+        // Past the end: appended, in list order.
+        assert_eq!(order(&[1], &[(9, "X"), (7, "Y")]), ["F1", "X", "Y"]);
+        // Repeated or decreasing: right after the one before.
+        assert_eq!(
+            order(&[1, 2], &[(1, "X"), (1, "Y")]),
+            ["F1", "X", "Y", "F2"]
+        );
+        assert_eq!(
+            order(&[1, 2, 3], &[(2, "X"), (0, "Y")]),
+            ["F1", "F2", "X", "Y", "F3"]
+        );
+    }
+
+    #[test]
+    fn enum_constant_views_reach_both_kinds() {
+        let mut c = ClassAst::new(ClassId(0), TypeId(0), AccessFlags::ENUM);
+        c.enum_constants.push(by_field(1));
+        c.named_enum_constants.push((1, named("B")));
+        let one = Expr::lit(Literal::Int(1), JType::INT);
+        for mut k in c.enum_constants_in_order_mut() {
+            k.args_mut().0.push(one.clone());
+            k.locals_mut().push(LocalDecl::var(JType::INT));
+            k.comments_mut().push("c".into());
+        }
+        let ks: Vec<JEnumConstantRef<'_>> = c.enum_constants_in_order().collect();
+        assert_eq!(ks.len(), 2);
+        assert_eq!(ks[0].field(), Some(FieldId(1)));
+        assert_eq!(ks[0].name(), None);
+        assert_eq!(ks[1].field(), None);
+        assert_eq!(ks[1].name(), Some("B"));
+        for k in ks {
+            assert_eq!(k.args(), std::slice::from_ref(&one));
+            assert_eq!(k.locals().len(), 1);
+            assert_eq!(k.comments(), ["c".into()]);
+            assert!(k.annotations().is_empty());
+            assert_eq!(k.body(), None);
+        }
     }
 }

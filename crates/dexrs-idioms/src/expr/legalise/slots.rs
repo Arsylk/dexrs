@@ -32,6 +32,12 @@
 //! to its raw type (`((t2) t).j(t.i(x))`): each evaluation of the receiver captures anew,
 //! where the source captured once in a generic helper R8 inlined.
 //!
+//! **Casts the bytecode performs.** A value whose type is a proper supertype of its class
+//! slot's (not parameterised), where the instruction it stands for has its result
+//! check-cast to that class in the bytecode, takes that cast back: type inference dropped
+//! the check-cast as redundant while the declaration that made it so prints raw
+//! (`Iterator it; Map.Entry entry = it.next();`).
+//!
 //! **Inconvertible casts.** A reference cast javac rejects (two classes, neither an
 //! interface nor a subclass of the other, JLS §5.5) goes through `Object`, `(Number)
 //! (Object) x`, which performs the same `check-cast` (a Kotlin method declared to return
@@ -63,7 +69,7 @@ pub(crate) fn fit(cx: &Cx<'_>, slot: &mut Expr, target: &JType, assign: bool) ->
         return false;
     }
     let JType::Prim(t) = target else {
-        return unchecked(cx, slot, target, assign);
+        return unchecked(cx, slot, target, assign) || checked_downcast(cx, slot, target, assign);
     };
     let t = *t;
     if matches!(
@@ -157,6 +163,60 @@ fn unchecked(cx: &Cx<'_>, slot: &mut Expr, target: &JType, assign: bool) -> bool
     true
 }
 
+/// Casts the reference value in `slot` down to class type `target` (not parameterised) when
+/// it surely does not fit `target`, its own type is a proper supertype of `target`, and the
+/// bytecode itself casts it there: the value stands for an instruction (its provenance)
+/// whose result a `check-cast` to `target` (or a subtype) takes. Type inference let the
+/// check-cast go as redundant while the declaration that would make it so prints raw
+/// (`Iterator it; Map.Entry entry = it.next();`, mobywatel i.m.<init>), so the cast is
+/// the one the original performs: no new check, no other behaviour. Returns whether it
+/// changed `slot`.
+fn checked_downcast(cx: &Cx<'_>, slot: &mut Expr, target: &JType, assign: bool) -> bool {
+    let JType::Class { ty: want, args, .. } = target else {
+        return false;
+    };
+    if !args.is_empty() {
+        return false;
+    }
+    let bare = crate::class::util::strip_repairs(slot);
+    let Some(prov) = bare.prov else {
+        return false;
+    };
+    let v = cx.typed(slot);
+    let JType::Class { ty: have, .. } = v.ty else {
+        return false;
+    };
+    if !v.sure || have == *want || cx.compatible(slot, target, assign) != Subtype::No {
+        return false;
+    }
+    if cx.program().is_subtype(*want, have) != Subtype::Yes {
+        return false;
+    }
+    // The instruction the value stands for, and a check-cast of its result to the slot's
+    // class.
+    let Some(ir) = cx.facts.ir(prov.method) else {
+        return false;
+    };
+    let Some(dst) = ir
+        .insts
+        .iter()
+        .find(|i| i.at == prov.at && i.op.dst().is_some())
+        .and_then(|i| i.op.dst())
+    else {
+        return false;
+    };
+    let cast_there = ir.insts.iter().any(|i| {
+        matches!(i.op, dexrs_ir::Op::CheckCast { obj, ty, .. }
+            if obj == dst && (ty == *want || cx.program().is_subtype(ty, *want) == Subtype::Yes))
+    });
+    if !cast_there {
+        return false;
+    }
+    let old = walk::take_expr(slot);
+    walk::replace_expr(slot, cast(target.clone(), old));
+    true
+}
+
 /// Whether `t` is a type variable, a parameterised class type, or an array of either.
 fn generic(t: &JType) -> bool {
     match t.element() {
@@ -204,7 +264,8 @@ fn has_type_args(t: &JType, depth: usize) -> bool {
 }
 
 /// Whether every type variable `t` names is in scope in the code `cx` rewrites: one of the
-/// method's own, or one of its class's outside static code.
+/// method's own, or one of its class's outside static code, or one of a lexically enclosing
+/// class or method's ([`enclosing_owns`]).
 fn vars_in_scope(cx: &Cx<'_>, t: &JType, depth: usize) -> bool {
     if depth > walk::WALK_DEPTH {
         return false;
@@ -212,14 +273,11 @@ fn vars_in_scope(cx: &Cx<'_>, t: &JType, depth: usize) -> bool {
     match t {
         JType::Prim(_) | JType::Null => true,
         JType::TypeVar { owner, .. } => match owner {
-            dexrs_ast::JTypeVarOwner::Method(m) => cx.method().is_some_and(|x| x.id == *m),
+            dexrs_ast::JTypeVarOwner::Method(m) => {
+                cx.method().is_some_and(|x| x.id == *m) || enclosing_owns(cx, *owner)
+            }
             dexrs_ast::JTypeVarOwner::Class(c) => {
-                let static_code = match cx.owner {
-                    crate::expr::cx::Owner::Method(m) => m.access.is_static(),
-                    crate::expr::cx::Owner::Field(f) => f.access.is_static(),
-                    crate::expr::cx::Owner::EnumConstant => true,
-                };
-                *c == cx.class.ty && !static_code
+                (*c == cx.class.ty && !static_code(cx)) || enclosing_owns(cx, *owner)
             }
             dexrs_ast::JTypeVarOwner::Synth => false,
         },
@@ -235,6 +293,91 @@ fn vars_in_scope(cx: &Cx<'_>, t: &JType, depth: usize) -> bool {
         JType::Wildcard(a) => a.ty().is_none_or(|x| vars_in_scope(cx, x, depth + 1)),
         JType::Intersection(parts) => parts.iter().all(|p| vars_in_scope(cx, p, depth + 1)),
     }
+}
+
+/// Whether the code `cx` rewrites is static: a static method or field initialiser, or an
+/// enum constant's arguments.
+fn static_code(cx: &Cx<'_>) -> bool {
+    match cx.owner {
+        crate::expr::cx::Owner::Method(m) => m.access.is_static(),
+        crate::expr::cx::Owner::Field(f) => f.access.is_static(),
+        crate::expr::cx::Owner::EnumConstant => true,
+    }
+}
+
+/// The most enclosing classes and methods [`enclosing_owns`] follows.
+const NESTING: usize = 64;
+
+/// Whether type variables of `owner` (a class or a method) are in scope in the code `cx`
+/// rewrites through lexical nesting (JLS §6.3): outside static code, from an inner class
+/// (printed without `static`) those of its enclosing class, and from a local or anonymous
+/// class declared in a method's body (a local class declaration or an anonymous creation
+/// there) those of that method and, when the method is not static, of its class; and so on
+/// outwards. Bounded by [`NESTING`] steps.
+fn enclosing_owns(cx: &Cx<'_>, owner: dexrs_ast::JTypeVarOwner) -> bool {
+    use dexrs_ast::JTypeVarOwner;
+    use dexrs_model::Enclosing;
+    if static_code(cx) {
+        return false;
+    }
+    let program = cx.program();
+    let mut cur = cx.class.ty;
+    for _ in 0..NESTING {
+        let Some(decl) = program.class_decl(cur) else {
+            return false;
+        };
+        match decl.enclosing {
+            Enclosing::Class(outer) => {
+                // A class printed `static` (or not printed in this unit) closes the scope.
+                let inner = cx.index.class(cur).is_some_and(|c| {
+                    !c.access.is_static() && c.kind == dexrs_ast::JClassKind::Class
+                });
+                if !inner {
+                    return false;
+                }
+                if owner == JTypeVarOwner::Class(outer) {
+                    return true;
+                }
+                cur = outer;
+            }
+            Enclosing::Method(m) => {
+                // Only where the class is declared in that method's body.
+                let Some((mc, body)) = cx.index.method(m) else {
+                    return false;
+                };
+                let Some(cid) = program.class_id(cur) else {
+                    return false;
+                };
+                let declared = !walk::find_stmts(
+                    &body.body.stmts,
+                    |s| matches!(s, Stmt::LocalClass(id) if *id == cid),
+                )
+                .items
+                .is_empty()
+                    || !walk::find_exprs(
+                        &body.body.stmts,
+                        |e| matches!(&e.kind, ExprKind::New { body: Some(id), .. } if *id == cid),
+                    )
+                    .items
+                    .is_empty();
+                if !declared {
+                    return false;
+                }
+                if owner == JTypeVarOwner::Method(m) {
+                    return true;
+                }
+                if body.access.is_static() {
+                    return false;
+                }
+                if owner == JTypeVarOwner::Class(mc.ty) {
+                    return true;
+                }
+                cur = mc.ty;
+            }
+            Enclosing::None => return false,
+        }
+    }
+    false
 }
 
 /// Fits a boolean operand slot.
@@ -495,7 +638,10 @@ pub(crate) fn run(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) ->
         let cx: &Cx<'_> = cx;
         let mut changed = walk::rewrite_expr_tree(e, |x| rewrite_expr(cx, x)).changed;
         if let Some(t) = target {
-            changed |= fit(cx, e, t, true);
+            // A field initialiser is an assignment context; an enum constant's argument
+            // an invocation context (no implicit narrowing of an `int` constant).
+            let assign = !matches!(cx.owner, crate::expr::cx::Owner::EnumConstant);
+            changed |= fit(cx, e, t, assign);
         }
         changed
     });

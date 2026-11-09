@@ -4,7 +4,9 @@
 //! The first round assembles the unit from the methods' tiers and runs the idiom fixpoint
 //! and then legalise over the whole unit. Every round then applies the class-level
 //! fallbacks of the classes the passes did not handle, places the classes no pass placed,
-//! derives hiding, and checks every printed body (`dexrs_ast::verify_method`, which also
+//! derives hiding, declares the class-initialisation helper `dexrs$init` in the classes
+//! whose printed code calls it and removes it from the others (a call no class can declare
+//! fails its method, [`crate::init_helper`]), and checks every printed body (`dexrs_ast::verify_method`, which also
 //! checks a compact constructor against its record class, `dexrs_idioms::check_types`,
 //! every synthesised method and field initialiser). A failing
 //! method drops one tier (a body that refers to a field whose stores a pass removed, or
@@ -246,6 +248,13 @@ pub(crate) fn run(
         derive_hiding(cx, &mut ast, &mut failures);
         place(cx, &mut ast);
         renamed_constants(cx, &mut ast);
+        // The class-initialisation helper of what printed code calls it (STRUCTURE §2
+        // step 5), declared or removed again in every round.
+        failures.extend(
+            crate::init_helper::declare(cx.program.symbols(), &mut ast)
+                .into_iter()
+                .map(|m| Failure::new(m, crate::init_helper::UNDECLARABLE, false)),
+        );
         if failures.is_empty() || last {
             failures.extend(check(cx, &facts, &ast, &mut own));
             failures.extend(static_init_exceptions(cx, &ast));

@@ -14,7 +14,8 @@
 //!   of its own class through `this(..)`) with its parameters or constants, without
 //!   branching: no other call, no read, no computation, `this` passed nowhere. They are read
 //!   through the lifted IR the facts give (the unit's own, or `lift_other`), charged to the
-//!   fuel; a framework constructor other than `java.lang.Object`'s counts as unknown.
+//!   fuel; a framework constructor other than `java.lang.Object`'s counts as unknown, even a
+//!   listed one (below).
 //! - *(ii) no override, and a chain that keeps `this` to itself*: neither the class nor any
 //!   program subclass declares a method that overrides a method of the superclass chain or
 //!   of an interface it implements (the model's `overridden_by`); every supertype of those
@@ -35,8 +36,13 @@
 //!   constructors of the chain the `super(..)` call runs, up to `java.lang.Object`, use
 //!   `this` only as the object of reads and stores of their own class's fields and as the
 //!   receiver of the next constructor's call, whatever else they compute, call or branch
-//!   on, with no call on `this` and no framework constructor; and no class the object can be
-//!   an instance of (the class, its superclasses and its program subclasses) declares
+//!   on, with no call on `this` and no framework constructor other than one the plan's
+//!   table of framework constructors that keep `this` to themselves lists
+//!   ([`crate::ThisKeepingCtors`], read along their whole chain from their source, with no
+//!   `finalize()` on it: such a constructor counts as a program constructor that uses `this`
+//!   only to store its own fields and call the next constructor, and ends the chain as
+//!   `java.lang.Object`'s does); and no class the object can be an instance of (the class,
+//!   its superclasses and its program subclasses) declares
 //!   `finalize()`. Nothing but the chain's own code can then reach the object until the call
 //!   returns, and if the chain throws the object is never reachable (a finalizer aside), so
 //!   stores into the class's own fields are unobservable until then, whatever the class
@@ -85,8 +91,23 @@
 //! reads join the group before them), when every argument without a group and the argument
 //! of every group but the last are free of effects: each group gets its own helper, called
 //! in its argument's place, so the groups still run in their order (Kotlin's `$default`
-//! constructors, which default one parameter after another). A constructor is rewritten only when its whole
-//! prologue goes; otherwise it is left alone and keeps its tier drop.
+//! constructors, which default one parameter after another). A declaration of a value that
+//! reads the same anywhere (a literal, or a static final field: d8 keeps a Kotlin
+//! `INSTANCE` in one register for several computations) joins no group: it is copied into
+//! every group that reads it, or its value goes into the arguments that read it, when its
+//! first read stays where it was (every statement before it runs before, every one after
+//! it after, the arguments before it free of effects); a later read gives the same value
+//! (the field's class initialised by the first). A constructor is rewritten only when its
+//! whole prologue goes; otherwise it is left alone and keeps its tier drop.
+//!
+//! Two shapes come before the conditions above. A prologue that is one declaration `T x =
+//! e;` of a value reading an enclosing instance (`Outer.this`, which the inner-classes pass
+//! reads the dropped outer parameter as) and otherwise not `this`, with `x` read once as a
+//! whole argument of the call after arguments free of effects, puts `e` in that argument
+//! (JLS §8.8.7.1 allows `Outer.this` there): the ping runnable's `super("..", new Object[]{g.this.f,
+//! ..})`. And a store into a field the plan's inner-class table drops, for a class other
+//! units create or extend, stays where it is: those units drop the outer argument, and only
+//! before the call does the inner-classes pass see the outer parameter it drops.
 //!
 //! A constructor with no constructor call on any path (it holds none and no `return`, and
 //! cannot complete normally: R8's `throw null` body of a constructor it proved is never
@@ -171,6 +192,13 @@ struct Plan {
     /// Helpers that compute arguments from the prologue instead, one per group of its
     /// statements, in argument order.
     args: Vec<ArgHelper>,
+    /// A declaration whose value, which reads an enclosing instance, goes in its one use,
+    /// an argument of the call: (statement index, argument index).
+    inline: Option<(usize, usize)>,
+    /// Declarations of a value that reads the same anywhere (a literal, a static final
+    /// field) that only arguments read: their value goes into those arguments, by statement
+    /// index.
+    shared: BTreeMap<usize, (LocalId, Expr)>,
     /// What the verdict reports.
     what: &'static str,
 }
@@ -491,6 +519,24 @@ fn plan(
     if args.iter().chain(outer.as_ref()).any(util::expr_uses_this) {
         return Err("constructor call arguments use this");
     }
+    // An inner class's argument computed from its enclosing instance: in the call.
+    if let Some(p) = inline_outer(facts, m, at, args, outer.as_ref()) {
+        return Ok(p);
+    }
+    // The outer-instance fields of a class the plan's inner-class table makes inner and
+    // other units create or extend: those units drop the outer argument, so the store is
+    // the inner-classes pass's to drop, never to move (once moved, that pass no longer
+    // sees the class's outer parameter).
+    let table_fields: BTreeSet<FieldId> = facts
+        .plan
+        .inner(c.id)
+        .filter(|d| {
+            d.dropped
+                .keys()
+                .any(|x| !facts.all_refs_in_unit(crate::plan::RefKey::Method(*x)))
+        })
+        .map(|d| d.fields().collect())
+        .unwrap_or_default();
     // Classify the prologue.
     let mut kinds: Vec<(usize, Kind)> = Vec::new();
     for (i, s) in stmts.iter().enumerate().take(at) {
@@ -498,6 +544,9 @@ fn plan(
             continue;
         }
         if let Some(f) = own_store(facts, class, m, s) {
+            if table_fields.contains(&f) {
+                return Err("a store the plan's inner-class table drops");
+            }
             kinds.push((i, Kind::Store(f)));
         } else if !util::stmts_use_this(std::slice::from_ref(s)) {
             kinds.push((i, Kind::Free));
@@ -608,11 +657,16 @@ fn plan(
             moved: all,
             pre: None,
             args: Vec::new(),
+            inline: None,
+            shared: BTreeMap::new(),
             what: match (kind, pure_ok) {
                 (CtorKind::This, _) => "stores moved after this(..) (pure delegate chain)",
                 (CtorKind::Super, true) => "stores moved after the call (pure superclass chain)",
                 (CtorKind::Super, false) if unshadowed => {
                     "stores moved after the call (no override)"
+                }
+                (CtorKind::Super, false) if sealed == Ok(true) => {
+                    "stores moved after the call (listed framework constructor keeps this to itself)"
                 }
                 (CtorKind::Super, false) => {
                     "stores moved after the call (chain keeps this to itself)"
@@ -642,6 +696,8 @@ fn plan(
             moved: all,
             pre: None,
             args: Vec::new(),
+            inline: None,
+            shared: BTreeMap::new(),
             what: if *kind == CtorKind::This {
                 "statements moved after this(..) (pure delegate chain)"
             } else {
@@ -701,6 +757,8 @@ fn plan(
                 helper,
             }),
             args: Vec::new(),
+            inline: None,
+            shared: BTreeMap::new(),
             what: "parameter check wrapped in the call",
         });
     };
@@ -724,6 +782,84 @@ fn plan(
         (true, false) if !qualifier_ok => "statements before a qualified superclass call",
         (true, false) => "the call's arguments depend on the statements before it",
         (true, true) => "statements before the call",
+    })
+}
+
+/// The plan of constructor `m` (its call at top-level statement `at`, passing `args` with
+/// qualifier `outer`) whose prologue is one declaration `T x = e;` of a value that reads an
+/// enclosing instance (`Outer.this`, which the inner-classes pass reads the dropped outer
+/// parameter as) and otherwise does not use `this`, when `x` is read once, as a whole
+/// argument of the call, after arguments free of effects: `e` goes in that argument's
+/// place (JLS §8.8.7.1 allows `Outer.this` in the arguments, as the outer parameter it
+/// stands for), evaluated at the same point (d8 computes such an argument in statements
+/// before the call: the HTTP/2 ping runnable's `super("OkHttp %s ping %08x%08x", new Object[]{g.this.f, ..})`).
+fn inline_outer(
+    facts: &UnitFacts<'_>,
+    m: &MethodAst,
+    at: usize,
+    args: &[Expr],
+    outer: Option<&Expr>,
+) -> Option<Plan> {
+    let known = facts.plan.known();
+    let mut prologue = m
+        .body
+        .stmts
+        .iter()
+        .enumerate()
+        .take(at)
+        .filter(|(_, s)| !matches!(s, Stmt::Comment(_)));
+    let (
+        i,
+        Stmt::Declare {
+            local: x,
+            init: Some(_),
+        },
+    ) = prologue.next()?
+    else {
+        return None;
+    };
+    if prologue.next().is_some() {
+        return None;
+    }
+    // `this` only as an enclosing instance, at least once.
+    let (mut enclosing, mut other, mut local_class) = (false, false, false);
+    let w = walk::for_each_node(
+        std::slice::from_ref(m.body.stmts.get(i)?),
+        &mut |s| local_class |= matches!(s, Stmt::LocalClass(_)),
+        &mut |n| match &n.kind {
+            ExprKind::OuterThis(_) => enclosing = true,
+            _ => other |= util::names_this(n),
+        },
+    );
+    if w.truncated || other || local_class || !enclosing {
+        return None;
+    }
+    let k = args.iter().position(|a| walk::as_local(a) == Some(*x))?;
+    if !args
+        .iter()
+        .take(k)
+        .chain(outer)
+        .all(|a| util::is_pure_value(known, a))
+    {
+        return None;
+    }
+    // `x` is read there alone.
+    let mut reads = 0usize;
+    let w = walk::for_each_expr(&m.body.stmts, &mut |n| {
+        reads += usize::from(walk::as_local(n) == Some(*x));
+    });
+    if w.truncated || reads != 1 {
+        return None;
+    }
+    Some(Plan {
+        method: m.id,
+        class: util::method_class(facts, m.id)?,
+        moved: BTreeSet::new(),
+        pre: None,
+        args: Vec::new(),
+        inline: Some((i, k)),
+        shared: BTreeMap::new(),
+        what: "an argument reading the enclosing instance computed in the call",
     })
 }
 
@@ -757,6 +893,32 @@ fn arg_plan(
     if args.is_empty() || free.is_empty() {
         return Err(None);
     }
+    // Declarations of a value that reads the same anywhere (a literal, a static final field:
+    // d8 keeps a Kotlin `INSTANCE` in one register, mobywatel androidx.lifecycle.w0) that
+    // only arguments read: the value goes into those arguments.
+    let after = stmts.get(at.saturating_add(1)..).unwrap_or_default();
+    let (shared, args_owned) = shared_args(facts, free, stmts, args, after)?;
+    let orig: &[Expr] = args;
+    let args: &[Expr] = &args_owned;
+    let free_owned: Vec<usize> = free
+        .iter()
+        .copied()
+        .filter(|i| !shared.contains_key(i))
+        .collect();
+    let free: &[usize] = &free_owned;
+    if free.is_empty() {
+        // Only shared values: each is read where its first reader was.
+        return shared_order(known, &shared, &[], orig, args).map(|()| Plan {
+            method: m.id,
+            class: c.ty,
+            moved: BTreeSet::new(),
+            pre: None,
+            args: Vec::new(),
+            inline: None,
+            shared,
+            what: "values read the same anywhere moved into the arguments",
+        });
+    }
     let prologue: Vec<Stmt> = free.iter().filter_map(|i| stmts.get(*i)).cloned().collect();
     let written = written_locals(&prologue).ok_or(Some("code too deep to search"))?;
     // The argument the statements compute.
@@ -776,13 +938,13 @@ fn arg_plan(
     let groups: Vec<(usize, Vec<usize>)> = if one {
         vec![(k, free.to_vec())]
     } else {
-        split_groups(known, args, free, stmts).ok_or(Some(
+        split_groups(facts, args, free, stmts).ok_or(Some(
             "statements before the call compute more than one argument",
         ))?
     };
+    shared_order(known, &shared, &groups, orig, args)?;
     // What the statements write is gone after the call: the declared variables, and the
-    // parameters they assign.
-    let after = stmts.get(at.saturating_add(1)..).unwrap_or_default();
+    // parameters they assign (`shared_args` kept the shared values read there).
     if stmts_read_any(after, &written) {
         return Err(Some("a value computed before the call is used after it"));
     }
@@ -807,12 +969,101 @@ fn arg_plan(
         moved: BTreeSet::new(),
         pre: None,
         args: helpers,
+        inline: None,
+        shared,
         what: if groups.len() > 1 {
             "arguments computed in helpers"
         } else {
             "argument computed in a helper"
         },
     })
+}
+
+/// The prologue declarations among `free` whose value reads the same anywhere
+/// ([`shared_value`]) and that only the call's arguments `args` read (no other statement
+/// reads or writes the variable, before the call or in `after`, the statements after it),
+/// by statement index with the variable and the value; and the arguments with those values
+/// in place of the variables.
+#[allow(
+    clippy::type_complexity,
+    reason = "the declarations and the arguments they change"
+)]
+fn shared_args(
+    facts: &UnitFacts<'_>,
+    free: &[usize],
+    stmts: &[Stmt],
+    args: &[Expr],
+    after: &[Stmt],
+) -> Result<(BTreeMap<usize, (LocalId, Expr)>, Vec<Expr>), Option<&'static str>> {
+    let mut shared: BTreeMap<usize, (LocalId, Expr)> = BTreeMap::new();
+    for i in free {
+        let Some(
+            s @ Stmt::Declare {
+                local,
+                init: Some(e),
+            },
+        ) = stmts.get(*i)
+        else {
+            continue;
+        };
+        if !shared_value(facts, s) {
+            continue;
+        }
+        let one = BTreeSet::from([*local]);
+        let by_args = args.iter().any(|a| reads_any(a, &one));
+        let by_stmts = free.iter().filter(|j| *j != i).any(|j| {
+            stmts.get(*j).is_none_or(|t| {
+                let t = std::slice::from_ref(t);
+                stmts_read_any(t, &one) || written_locals(t).is_none_or(|w| w.contains(local))
+            })
+        });
+        if by_args && !by_stmts && !stmts_read_any(after, &one) {
+            shared.insert(*i, (*local, e.clone()));
+        }
+    }
+    let subst: BTreeMap<LocalId, Expr> = shared.values().cloned().collect();
+    let mut out = args.to_vec();
+    for a in &mut out {
+        if !util::subst_locals_expr(a, &subst) {
+            return Err(Some("code too deep to search"));
+        }
+    }
+    Ok((shared, out))
+}
+
+/// Whether the values `shared` moves into the call's arguments `orig` (`args` once they are
+/// in place) are read first where they were: every statement before a declaration runs
+/// before the first argument reading its variable (the statements of the groups `groups` of
+/// the arguments up to that one, in their helpers), every statement after it later, and the
+/// arguments before that one are free of effects (they ran after the value was read).
+fn shared_order(
+    known: &crate::plan::KnownTypes,
+    shared: &BTreeMap<usize, (LocalId, Expr)>,
+    groups: &[(usize, Vec<usize>)],
+    orig: &[Expr],
+    args: &[Expr],
+) -> Result<(), Option<&'static str>> {
+    const ORDER: &str = "a value read the same anywhere would be read out of order";
+    for (si, (l, _)) in shared {
+        let one = BTreeSet::from([*l]);
+        let r = orig
+            .iter()
+            .position(|a| reads_any(a, &one))
+            .ok_or(Some(ORDER))?;
+        let before_ok = groups
+            .iter()
+            .filter(|(k, _)| *k <= r)
+            .all(|(_, idx)| idx.iter().all(|j| j < si));
+        let after_ok = groups
+            .iter()
+            .filter(|(k, _)| *k > r)
+            .all(|(_, idx)| idx.iter().all(|j| j > si));
+        let pure_before = args.iter().take(r).all(|a| util::is_pure_value(known, a));
+        if !before_ok || !after_ok || !pure_before {
+            return Err(Some(ORDER));
+        }
+    }
+    Ok(())
 }
 
 /// The prologue statements `free` of a constructor whose call passes `args`, split into
@@ -825,26 +1076,54 @@ fn arg_plan(
 /// but the last (it is evaluated, in its helper, before the later groups run). Then each
 /// group runs, in its helper, at its argument's place in the left-to-right evaluation, in
 /// the order the statements ran. `None` otherwise.
+///
+/// A declaration of a literal or of a read of a static final field ([`shared_value`]: d8
+/// keeps a Kotlin `INSTANCE` or a constant in one register for several computations,
+/// mobywatel androidx.lifecycle.w0.<init>(y0)) joins no group by itself: it is copied into
+/// every group whose statements read it, when no argument reads it directly and its first
+/// copy runs where it ran (every statement before it in an earlier group or before it in
+/// that group, every statement after it later). The later copies read the same value again:
+/// a literal, or a final static field of a class the first copy initialised.
 fn split_groups(
-    known: &crate::plan::KnownTypes,
+    facts: &UnitFacts<'_>,
     args: &[Expr],
     free: &[usize],
     stmts: &[Stmt],
 ) -> Option<Vec<(usize, Vec<usize>)>> {
+    let known = facts.plan.known();
     let body: Vec<&Stmt> = free.iter().map(|i| stmts.get(*i)).collect::<Option<_>>()?;
     let writes: Vec<BTreeSet<LocalId>> = body
         .iter()
         .map(|s| written_locals(std::slice::from_ref(*s)))
         .collect::<Option<_>>()?;
     let n = body.len();
-    // Union-find over the statements: a statement joins the one whose writes it reads.
+    // The shared values: read by another statement, by no argument.
+    let shared: Vec<bool> = (0..n)
+        .map(|i| {
+            let (Some(s), Some(w)) = (body.get(i), writes.get(i)) else {
+                return false;
+            };
+            shared_value(facts, s)
+                && !args.iter().any(|a| reads_any(a, w))
+                && (0..n).any(|j| {
+                    j != i
+                        && body
+                            .get(j)
+                            .is_some_and(|t| stmts_read_any(std::slice::from_ref(*t), w))
+                })
+        })
+        .collect();
+    // Union-find over the other statements: a statement joins the one whose writes it reads.
     let mut parent: Vec<usize> = (0..n).collect();
     for i in 0..n {
         let w = writes.get(i)?;
-        if w.is_empty() {
+        if w.is_empty() || shared.get(i).copied().unwrap_or(false) {
             continue;
         }
         for j in i + 1..n {
+            if shared.get(j).copied().unwrap_or(false) {
+                continue;
+            }
             if stmts_read_any(std::slice::from_ref(*body.get(j)?), w) {
                 let (a, b) = (root(&parent, i), root(&parent, j));
                 if let Some(x) = parent.get_mut(b) {
@@ -855,7 +1134,7 @@ fn split_groups(
     }
     // The argument each group computes.
     let mut computes: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
-    for i in 0..n {
+    for i in (0..n).filter(|i| !shared.get(*i).copied().unwrap_or(false)) {
         let w = writes.get(i)?;
         let r = root(&parent, i);
         let ks = computes.entry(r).or_default();
@@ -863,6 +1142,10 @@ fn split_groups(
     }
     let mut owner: Vec<Option<usize>> = Vec::with_capacity(n);
     for i in 0..n {
+        if shared.get(i).copied().unwrap_or(false) {
+            owner.push(None);
+            continue;
+        }
         let r = root(&parent, i);
         let ks = computes.get(&r)?;
         if ks.len() > 1 {
@@ -873,21 +1156,65 @@ fn split_groups(
     // Statements of no argument join the group before them (the first group when none is).
     let first = owner.iter().flatten().next().copied()?;
     let mut prev = first;
-    for o in &mut owner {
-        match o {
-            Some(k) => prev = *k,
-            None => *o = Some(prev),
+    let mut own: Vec<Option<usize>> = Vec::with_capacity(n);
+    for (i, o) in owner.iter().enumerate() {
+        if shared.get(i).copied().unwrap_or(false) {
+            own.push(None);
+            continue;
         }
+        let k = o.unwrap_or(prev);
+        prev = k;
+        own.push(Some(k));
     }
-    let owner: Vec<usize> = owner.into_iter().collect::<Option<_>>()?;
-    if owner.windows(2).any(|w| matches!(w, [a, b] if a > b)) {
+    let placed: Vec<usize> = own.iter().flatten().copied().collect();
+    if placed.windows(2).any(|w| matches!(w, [a, b] if a > b)) {
         return None;
     }
     let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
-    for (i, k) in owner.iter().enumerate() {
+    for (i, k) in own.iter().enumerate() {
+        let Some(k) = k else {
+            continue;
+        };
         match groups.last_mut() {
             Some((g, idx)) if g == k => idx.push(*free.get(i)?),
             _ => groups.push((*k, vec![*free.get(i)?])),
+        }
+    }
+    // Each shared value into every group that reads it, its first copy in place.
+    for (i, sh) in shared.iter().enumerate() {
+        if !*sh {
+            continue;
+        }
+        let at = *free.get(i)?;
+        let w = writes.get(i)?;
+        let readers: Vec<usize> = groups
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, idx))| {
+                idx.iter().any(|j| {
+                    stmts
+                        .get(*j)
+                        .is_some_and(|t| stmts_read_any(std::slice::from_ref(t), w))
+                })
+            })
+            .map(|(g, _)| g)
+            .collect();
+        let first = *readers.first()?;
+        let before_ok = groups
+            .iter()
+            .take(first)
+            .all(|(_, idx)| idx.iter().all(|j| *j < at));
+        let after_ok = groups
+            .iter()
+            .skip(first + 1)
+            .all(|(_, idx)| idx.iter().all(|j| *j > at));
+        if !before_ok || !after_ok {
+            return None;
+        }
+        for g in readers {
+            let idx = &mut groups.get_mut(g)?.1;
+            let pos = idx.partition_point(|j| *j < at);
+            idx.insert(pos, at);
         }
     }
     let last = groups.last().map(|g| g.0)?;
@@ -896,6 +1223,23 @@ fn split_groups(
         .enumerate()
         .all(|(k, a)| k == last || util::is_pure_value(known, a));
     (groups.len() > 1 && ok).then_some(groups)
+}
+
+/// Whether statement `s` declares a value that reads the same wherever it is copied: a
+/// literal, or a read of a static final field (of the program or the framework; written
+/// only by its class's initialiser, which the first read runs).
+fn shared_value(facts: &UnitFacts<'_>, s: &Stmt) -> bool {
+    let Stmt::Declare { init: Some(e), .. } = s else {
+        return false;
+    };
+    match &strip_repairs(e).kind {
+        ExprKind::Lit(_) => true,
+        ExprKind::Field { obj: None, field } => facts
+            .program
+            .field_decl(*field)
+            .is_some_and(|d| d.access.is_static() && d.access.is_final()),
+        _ => false,
+    }
 }
 
 /// The representative of `i`'s set in union-find array `parent` (bounded by its length).
@@ -1334,23 +1678,28 @@ const CHAIN_BOUND: usize = 256;
 
 /// One constructor of a chain: the fields it stores into, the constructor it calls
 /// (`None` for `java.lang.Object`'s, and for a framework constructor ending a chain read
-/// not strictly), and the calls it makes on `this` (read not strictly: the caller's class,
-/// the method referenced and the invoke kind).
+/// not strictly), the calls it makes on `this` (read not strictly: the caller's class,
+/// the method referenced and the invoke kind), whether it is a framework constructor that
+/// may run anything, and whether it is one the plan lists as keeping `this` to itself.
 #[derive(Clone, Debug)]
 struct Link {
     fields: BTreeSet<FieldId>,
     next: Option<MethodId>,
     calls: Vec<(TypeId, MethodId, InvokeKind)>,
     framework: bool,
+    listed: bool,
 }
 
 /// What a chain holds: the fields its constructors store, the calls they make on `this`,
-/// and whether a framework constructor ends it.
+/// whether a framework constructor ends it, and whether a listed one does
+/// ([`crate::ThisKeepingCtors`]: it counts as a program constructor keeping `this` to
+/// itself).
 #[derive(Debug, Default)]
 struct Walked {
     fields: BTreeSet<FieldId>,
     calls: Vec<(TypeId, MethodId, InvokeKind)>,
     framework_end: bool,
+    listed_end: bool,
 }
 
 /// Whether the chain of constructors that a call of `ctor` runs is pure (condition (i)):
@@ -1378,6 +1727,7 @@ fn chain_pure(
         out.fields.extend(l.fields);
         out.calls.extend(l.calls);
         out.framework_end |= l.framework;
+        out.listed_end |= l.listed;
         match l.next {
             None => return Ok(out),
             Some(n) => cur = n,
@@ -1393,7 +1743,8 @@ fn chain_pure(
 /// and stores of fields its class declares (a store of `this` itself excluded), as the
 /// receiver of the one next-constructor call, and as the receiver of virtual or private
 /// calls (recorded, for [`contained`] to check), whatever else the code computes; a
-/// framework constructor ends the chain.
+/// framework constructor ends the chain, as one that may run anything unless the plan lists
+/// it as keeping `this` to itself ([`listed`]).
 fn link(
     facts: &UnitFacts<'_>,
     ctor: MethodId,
@@ -1401,18 +1752,20 @@ fn link(
     fuel: &mut Fuel,
 ) -> Result<Link, &'static str> {
     let class = util::method_class(facts, ctor).ok_or("an unknown constructor")?;
-    let end = |framework| Link {
+    let end = |framework, listed| Link {
         fields: BTreeSet::new(),
         next: None,
         calls: Vec::new(),
         framework,
+        listed,
     };
     if class == facts.program.object_type() {
-        return Ok(end(false));
+        return Ok(end(false, false));
     }
     if facts.program.class(class).is_none() {
         return if !strict && facts.program.is_framework(class) {
-            Ok(end(true))
+            let keeps = listed(facts, class, ctor);
+            Ok(end(!keeps, keeps))
         } else {
             Err("a framework constructor in the superclass chain")
         };
@@ -1515,7 +1868,22 @@ fn link(
         next: Some(next),
         calls,
         framework: false,
+        listed: false,
     })
+}
+
+/// Whether constructor `ctor` of framework class `class` is one the plan's table lists as
+/// keeping `this` to itself ([`crate::ThisKeepingCtors`]), by class and prototype descriptor.
+fn listed(facts: &UnitFacts<'_>, class: TypeId, ctor: MethodId) -> bool {
+    let symbols = facts.symbols();
+    let Some(sym) = symbols.get_method(ctor) else {
+        return false;
+    };
+    util::method_name(facts, ctor) == Some("<init>")
+        && facts.plan.this_keeping_ctors().contains(
+            util::desc(facts, class),
+            &symbols.proto_descriptor(sym.proto),
+        )
 }
 
 /// Whether the chain a `super(..)` call of `ctor` runs keeps `this` to itself (the second
@@ -1639,8 +2007,11 @@ fn keeps_this(
 
 /// Whether the chain a `super(..)` call of `ctor` from class `class` runs keeps `this` to
 /// itself entirely (condition (iii), for stores): its constructors, read not strictly
-/// ([`link`]), make no call on `this` and reach `java.lang.Object` through program classes,
-/// and no class the object can be an instance of declares `finalize()` ([`no_finalizer`]).
+/// ([`link`]), make no call on `this` and reach `java.lang.Object` through program classes
+/// or end at a framework constructor the plan lists as keeping `this` to itself (which
+/// counts as a program constructor doing so up to `java.lang.Object`), and no class the
+/// object can be an instance of declares `finalize()` ([`no_finalizer`]). `Ok(true)` when a
+/// listed framework constructor ends the chain.
 /// Then no code but the chain's own can reach the object until the call returns (the chain
 /// passes `this` nowhere, and reads and writes only fields of its own classes, never the
 /// fields `class` declares), and if the chain throws the object is never reachable at all;
@@ -1652,7 +2023,7 @@ fn sealed(
     ctor: MethodId,
     chains: &mut Chains,
     fuel: &mut Fuel,
-) -> Result<(), &'static str> {
+) -> Result<bool, &'static str> {
     let w = chain_pure(facts, ctor, false, chains, fuel)?;
     if !w.calls.is_empty() {
         return Err("a superclass constructor calls a method on this");
@@ -1660,13 +2031,15 @@ fn sealed(
     if w.framework_end {
         return Err("a framework constructor in the superclass chain");
     }
-    no_finalizer(facts, class, chains, fuel)
+    no_finalizer(facts, class, chains, fuel)?;
+    Ok(w.listed_end)
 }
 
 /// Whether no class an instance of `class` can have, `class` itself, its superclasses and
 /// its program subclasses, declares an instance method `finalize()V` (`java.lang.Object`'s
-/// does nothing; a framework superclass, which [`sealed`] excludes, is not read). Cached
-/// per class; bounded by [`BOUND`] subclasses.
+/// does nothing; a framework superclass is not read: [`sealed`] excludes every one but a
+/// listed constructor's class, whose chain the table certifies free of `finalize()`).
+/// Cached per class; bounded by [`BOUND`] subclasses.
 fn no_finalizer(
     facts: &UnitFacts<'_>,
     class: TypeId,
@@ -1814,6 +2187,21 @@ fn rewrite(unit: &mut UnitAst, p: &Plan, w: &Where) -> bool {
             return false;
         }
     }
+    if p.shared.keys().any(|i| *i >= at) {
+        return false;
+    }
+    if let Some((i, k)) = p.inline {
+        let there = matches!(
+            m.body.stmts.get(at),
+            Some(Stmt::CtorCall { args, .. }) if k < args.len()
+        ) && matches!(
+            m.body.stmts.get(i),
+            Some(Stmt::Declare { init: Some(_), .. })
+        );
+        if i >= at || !there {
+            return false;
+        }
+    }
     if let Some(pre) = &p.pre {
         let arg_there = matches!(
             m.body.stmts.get(at),
@@ -1833,13 +2221,25 @@ fn rewrite(unit: &mut UnitAst, p: &Plan, w: &Where) -> bool {
     let mut before: Vec<Stmt> = Vec::with_capacity(stmts.len() + after.len() + 1);
     let mut moved: Vec<Stmt> = Vec::new();
     let pre_at = p.pre.as_ref().map(|x| x.stmt);
+    let mut inlined: Option<Expr> = None;
     for (i, s) in stmts.into_iter().enumerate() {
         if pre_at == Some(i) || p.args.iter().any(|a| a.stmts.contains(&i)) {
             // The check, or the computation, goes into the helper.
+        } else if p.shared.contains_key(&i) {
+            // Its value goes into the arguments that read it.
+        } else if p.inline.is_some_and(|(j, _)| j == i) {
+            if let Stmt::Declare { init: Some(e), .. } = s {
+                inlined = Some(e);
+            }
         } else if p.moved.contains(&i) {
             moved.push(s);
         } else {
             before.push(s);
+        }
+    }
+    if let (Some((_, k)), Some(e), Stmt::CtorCall { args, .. }) = (p.inline, inlined, &mut call) {
+        if let Some(a) = args.get_mut(k) {
+            *a = e;
         }
     }
     if let (Some(pre), Stmt::CtorCall { args, .. }) = (&p.pre, &mut call) {
@@ -1883,6 +2283,12 @@ fn rewrite(unit: &mut UnitAst, p: &Plan, w: &Where) -> bool {
             );
             // The value's own nodes keep their provenance in the helper.
             *a = new;
+        }
+    }
+    if let Stmt::CtorCall { args, .. } = &mut call {
+        let subst: BTreeMap<LocalId, Expr> = p.shared.values().cloned().collect();
+        for a in args.iter_mut() {
+            util::subst_locals_expr(a, &subst);
         }
     }
     before.push(call);

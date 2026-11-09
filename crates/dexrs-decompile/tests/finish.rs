@@ -5,8 +5,9 @@
 //! a field obscuring a class inherited from an interface, the per-method time, tiny
 //! budgets, an anonymous class another unit names, which prints as a member class, and the
 //! incremental rebuild of a method that drops a tier, a reason reported in two rounds listed
-//! once, a compact constructor that keeps its form through a forced rebuild, and the erased
-//! forms R8 left of methods a generic supertype requires.
+//! once, a compact constructor that keeps its form through a forced rebuild, the erased
+//! forms R8 left of methods a generic supertype requires, and the stubbed constructor of a
+//! class the inner table holds (with `tests/data/plan.dex` for one only its unit creates).
 
 mod common;
 
@@ -445,6 +446,68 @@ mod tests {
             );
             assert!(!out.text.contains("compare(Object"), "{}", out.text);
         });
+    }
+
+    /// A constructor of a class the plan's inner table holds and another unit creates,
+    /// stubbed at the bytecode tier (forced; the listing tier takes the same stub), leaves out
+    /// the outer parameter the table drops, as the creating unit's `fo.new In(3)` does, and
+    /// the class stays non-static: both units compile together.
+    #[test]
+    fn a_stubbed_inner_constructor_takes_what_other_units_pass() {
+        with_finish_dex(|program| {
+            let ctor = method(program, "Lt/Fo$In;-><init>(Lt/Fo;I)V");
+            let opts = DecompileOptions {
+                force_fallback: BTreeSet::from([ctor]),
+                ..DecompileOptions::default()
+            };
+            let plan = dexrs_decompile::plan(program, &opts);
+            let inner = common::class_named(program, "t/Fo$In");
+            assert!(plan.inner(inner).is_some(), "Fo$In is in the table");
+            let fo = unit_of(program, &plan, "t/Fo", &opts);
+            let r = fo.methods.iter().find(|m| m.method == ctor).unwrap();
+            assert_eq!(r.tier, Tier::Bytecode, "{r:?}");
+            assert!(fo.text.contains("public final class In {"), "{}", fo.text);
+            assert!(fo.text.contains("public In(int i) {"), "{}", fo.text);
+            assert!(!fo.text.contains("In(Fo "), "{}", fo.text);
+            let user = unit_of(program, &plan, "t/FoNew", &opts);
+            assert!(user.text.contains(".new In(3)"), "{}", user.text);
+            if let Some(r) = common::javac(
+                "inner-stub",
+                &[(&fo.path, &fo.text), (&user.path, &user.text)],
+            ) {
+                r.unwrap_or_else(|e| panic!("javac rejects:\n{}\n{}\n{e}", fo.text, user.text));
+            }
+        });
+    }
+
+    /// A class the table holds that only its own unit creates (plan.dex's Io$In, created in
+    /// Io.make) keeps the outer parameter in its stubbed constructor: the inner-classes pass
+    /// leaves the creation in Io.make passing it, and the unit compiles.
+    #[test]
+    fn a_stubbed_inner_constructor_only_its_unit_calls_keeps_its_parameters() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/plan.dex");
+        let artifact = common::open(&path);
+        let entries = common::entries(&artifact);
+        let program = common::program(&entries, Some(common::embedded()));
+        let ctor = method(&program, "Lt/Io$In;-><init>(Lt/Io;)V");
+        let opts = DecompileOptions {
+            force_fallback: BTreeSet::from([ctor]),
+            ..DecompileOptions::default()
+        };
+        let plan = dexrs_decompile::plan(&program, &opts);
+        assert!(
+            plan.inner(common::class_named(&program, "t/Io$In"))
+                .is_some()
+        );
+        let io = unit_of(&program, &plan, "t/Io", &opts);
+        assert!(io.text.contains("public In(Io io) {"), "{}", io.text);
+        assert!(io.text.contains("new In(this)"), "{}", io.text);
+        let make = method(&program, "Lt/Io;->make()Lt/Io$In;");
+        let r = io.methods.iter().find(|m| m.method == make).unwrap();
+        assert_eq!(r.tier, Tier::Expression, "{r:?}");
+        if let Some(r) = common::javac("inner-stub-own", &[(&io.path, &io.text)]) {
+            r.unwrap_or_else(|e| panic!("javac rejects:\n{}\n{e}", io.text));
+        }
     }
 
     #[test]

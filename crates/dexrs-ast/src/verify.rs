@@ -33,6 +33,9 @@
 //!   printer counts them, and every type the body prints (local types included) at most
 //!   [`MAX_TYPE_DEPTH`](crate::MAX_TYPE_DEPTH).
 //!
+//! [`verify_enum_constant`] checks an enum constant's arguments, of a constant named by a
+//! field or not, the same way, as static code over the constant's local table.
+//!
 //! Scopes follow the printer: a `for` initialiser's variables count as declared in the
 //! enclosing block (the printer declares them before the loop when they are used after
 //! it), each case group is its own scope (the printer braces a group that declares a
@@ -46,9 +49,9 @@ use dexrs_model::FieldId;
 
 use crate::expr::{Expr, ExprKind, JRefQualifier, LambdaBody, LocalId, Provenance};
 use crate::literal::Literal;
-use crate::stmt::{Body, CaseLabel, LabelId, LocalRole, Stmt};
+use crate::stmt::{Body, CaseLabel, LabelId, LocalDecl, LocalRole, Stmt};
 use crate::ty::JType;
-use crate::unit::{ClassAst, MethodAst, MethodKind};
+use crate::unit::{ClassAst, JEnumConstantRef, MethodAst, MethodKind};
 use crate::{MAX_DEPTH, MAX_TYPE_DEPTH};
 
 /// A failed structural check: what is wrong and where.
@@ -244,33 +247,33 @@ pub fn verify_method(class: &ClassAst, m: &MethodAst) -> Result<(), BodyError> {
     check(&m.body, m.kind, Some(components))
 }
 
+/// Checks the arguments of enum constant `constant`, of either kind, as [`verify`] checks
+/// the expressions of a body: over the constant's own local table, as static code (an enum
+/// constant's arguments are evaluated in the enum's static initialiser, JLS §8.9.1, so
+/// `this`, `super` and `Outer.this` are rejected), with the lambda bodies in them checked
+/// as statements. A constant without arguments passes. The statement an error names is
+/// numbered from 0 in pre-order over the statements of the lambda bodies in the arguments,
+/// in order (0 for an error outside them).
+///
+/// The constant's name and position are not checked here: a constant named by its field
+/// prints under the field's alias, and the pass that builds a
+/// [`JEnumConstantNamed`](crate::JEnumConstantNamed) checks its name against the alias
+/// table.
+pub fn verify_enum_constant(constant: JEnumConstantRef<'_>) -> Result<(), BodyError> {
+    let mut c = Checker::new(constant.locals(), MethodKind::Static, None)?;
+    for a in constant.args() {
+        c.expr(a)?;
+    }
+    Ok(())
+}
+
 /// [`verify`], with the record component fields when the body is a compact constructor's.
 fn check(
     body: &Body,
     kind: MethodKind,
     compact: Option<HashSet<FieldId>>,
 ) -> Result<(), BodyError> {
-    let mut c = Checker {
-        body,
-        is_static: kind.is_static(),
-        kind,
-        compact,
-        state: vec![Decl::Undeclared; body.locals.len()],
-        scopes: vec![Vec::new()],
-        labels: Vec::new(),
-        loops: 0,
-        breakables: 0,
-        lambda_depth: 0,
-        in_ctor_args: false,
-        cur: 0,
-        next: 0,
-        depth: 0,
-        prov: None,
-    };
-    // Every local's type prints, in a declaration, a parameter list or a lambda.
-    for d in &body.locals {
-        c.check_ty(&d.ty)?;
-    }
+    let mut c = Checker::new(&body.locals, kind, compact)?;
     let first = body
         .stmts
         .iter()
@@ -299,7 +302,8 @@ enum Decl {
 }
 
 struct Checker<'a> {
-    body: &'a Body,
+    /// The local table of the code being checked.
+    locals: &'a [LocalDecl],
     is_static: bool,
     kind: MethodKind,
     /// In a compact constructor, the record component fields.
@@ -321,6 +325,38 @@ struct Checker<'a> {
 }
 
 type Check = Result<(), BodyError>;
+
+impl<'a> Checker<'a> {
+    /// A checker for code of kind `kind` with local table `locals`, after checking that
+    /// every local's type prints (in a declaration, a parameter list or a lambda).
+    fn new(
+        locals: &'a [LocalDecl],
+        kind: MethodKind,
+        compact: Option<HashSet<FieldId>>,
+    ) -> Result<Self, BodyError> {
+        let c = Checker {
+            locals,
+            is_static: kind.is_static(),
+            kind,
+            compact,
+            state: vec![Decl::Undeclared; locals.len()],
+            scopes: vec![Vec::new()],
+            labels: Vec::new(),
+            loops: 0,
+            breakables: 0,
+            lambda_depth: 0,
+            in_ctor_args: false,
+            cur: 0,
+            next: 0,
+            depth: 0,
+            prov: None,
+        };
+        for d in locals {
+            c.check_ty(&d.ty)?;
+        }
+        Ok(c)
+    }
+}
 
 impl Checker<'_> {
     fn fail(&self, kind: BodyErrorKind) -> BodyError {
@@ -367,7 +403,7 @@ impl Checker<'_> {
     }
 
     fn declare(&mut self, l: LocalId) -> Check {
-        let Some(decl) = self.body.local(l) else {
+        let Some(decl) = self.locals.get(l.index()) else {
             return Err(self.fail(BodyErrorKind::UnknownLocal(l)));
         };
         if decl.role != LocalRole::Var {
@@ -387,7 +423,7 @@ impl Checker<'_> {
     }
 
     fn use_local(&self, l: LocalId) -> Check {
-        let Some(decl) = self.body.local(l) else {
+        let Some(decl) = self.locals.get(l.index()) else {
             return Err(self.fail(BodyErrorKind::UnknownLocal(l)));
         };
         if decl.role != LocalRole::Var {
@@ -1805,6 +1841,130 @@ mod tests {
         }
         assert!(many.fits_depth(2));
         assert!(!many.fits_depth(1));
+    }
+
+    /// The two kinds of an enum constant with arguments `args` and local table `locals`,
+    /// checked by [`verify_enum_constant`]: their results, which must agree.
+    fn constant_result(args: Vec<Expr>, locals: Vec<LocalDecl>) -> Result<(), BodyError> {
+        let field = crate::JEnumConstant {
+            field: FieldId(1),
+            args: args.clone(),
+            body: None,
+            locals: locals.clone(),
+            annotations: Vec::new(),
+            comments: Vec::new(),
+        };
+        let named = crate::JEnumConstantNamed {
+            name: "SOFTWARE".into(),
+            args,
+            body: None,
+            locals,
+            annotations: Vec::new(),
+            comments: Vec::new(),
+        };
+        let a = verify_enum_constant(JEnumConstantRef::Field(&field));
+        let b = verify_enum_constant(JEnumConstantRef::Named(&named));
+        assert_eq!(a, b, "both kinds of constant check alike");
+        a
+    }
+
+    #[test]
+    fn enum_constant_arguments_are_checked_as_static_code() {
+        let kind = |args: Vec<Expr>, locals: Vec<LocalDecl>| {
+            constant_result(args, locals).err().map(|e| e.kind)
+        };
+        // No arguments, and plain values.
+        assert_eq!(kind(vec![], vec![]), None);
+        assert_eq!(
+            kind(vec![one(), Expr::lit(Literal::Null, JType::Null)], vec![]),
+            None
+        );
+        // The arguments run in the static initialiser: no `this`.
+        let this = Expr::synth(ExprKind::This, JType::Null);
+        assert_eq!(
+            kind(vec![one(), this], vec![]),
+            Some(BodyErrorKind::ThisInStaticContext)
+        );
+        // A lambda declares its parameters; a variable nothing declares fails.
+        let x = LocalId(0);
+        let lambda = |body: LambdaBody| {
+            Expr::synth(
+                ExprKind::Lambda {
+                    params: vec![x],
+                    typed_params: false,
+                    body,
+                },
+                JType::Null,
+            )
+        };
+        let int_var = || vec![LocalDecl::var(JType::INT)];
+        assert_eq!(
+            kind(vec![lambda(LambdaBody::Expr(Box::new(read(x))))], int_var()),
+            None
+        );
+        assert_eq!(
+            kind(vec![read(x)], int_var()),
+            Some(BodyErrorKind::UndeclaredLocal(x))
+        );
+        assert_eq!(
+            kind(vec![read(x)], vec![]),
+            Some(BodyErrorKind::UnknownLocal(x))
+        );
+        // Statements of a lambda body are checked, and numbered from 0.
+        let prov = Provenance {
+            method: dexrs_model::MethodId(3),
+            at: dexrs_model::CodeUnit(0x12),
+        };
+        let block = lambda(LambdaBody::Block(vec![
+            Stmt::Expr(read(x)),
+            Stmt::Break(None),
+        ]));
+        let e = constant_result(vec![block], int_var()).unwrap_err();
+        assert_eq!(
+            (e.kind, e.stmt, e.prov),
+            (BodyErrorKind::BreakOutsideLoop, 1, None)
+        );
+        // An error in an expression names the innermost provenance.
+        let this = Expr::synth(ExprKind::This, JType::Null);
+        let e = constant_result(vec![one(), this.with_prov(Some(prov))], vec![]).unwrap_err();
+        assert_eq!(
+            (e.kind, e.stmt, e.prov),
+            (BodyErrorKind::ThisInStaticContext, 0, Some(prov))
+        );
+        // Raw nodes, depth and the local table's types.
+        let raw = Expr::synth(
+            ExprKind::MethodHandleConst(dexrs_model::MethodHandleId {
+                dex: dexrs_model::DexId(0),
+                index: dexrs_model::MethodHandleIdx(0),
+            }),
+            JType::Null,
+        );
+        assert_eq!(
+            kind(vec![raw], vec![]),
+            Some(BodyErrorKind::RawNode("const-method-handle"))
+        );
+        let mut deep = one();
+        for _ in 0..=MAX_DEPTH {
+            deep = Expr::synth(
+                ExprKind::Unary {
+                    op: crate::expr::JUnOp::Neg,
+                    e: Box::new(deep),
+                },
+                JType::INT,
+            );
+        }
+        assert_eq!(kind(vec![deep], vec![]), Some(BodyErrorKind::TooDeep));
+        let mut too_deep = JType::class(dexrs_model::TypeId(2));
+        for _ in 0..MAX_TYPE_DEPTH {
+            too_deep = JType::generic(
+                dexrs_model::TypeId(1),
+                vec![crate::ty::JTypeArg::Type(too_deep)],
+            );
+        }
+        assert_eq!(
+            kind(vec![], vec![LocalDecl::var(too_deep)]),
+            Some(BodyErrorKind::TypeTooDeep)
+        );
     }
 
     #[test]

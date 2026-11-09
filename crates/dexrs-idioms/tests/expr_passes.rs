@@ -2548,3 +2548,110 @@ fn legalise_casts_a_null_receiver() {
         assert!(!run(LEGALISE, &mut unit, &facts), "legalise is idempotent");
     });
 }
+
+#[test]
+fn legalise_casts_to_a_type_variable_of_an_enclosing_class() {
+    use dexrs_ast::JTypeVarOwner;
+    // mobywatel f3.s$b.J: an inner class's code passes an Object where its enclosing
+    // class's T goes (`obj2 = p3.B(obj10, this)` with p3 a captured `p<? super T, ..>`):
+    // the enclosing class's type variables are in scope in an inner class, so the
+    // unchecked cast to T applies as for the class's own.
+    with(
+        "java-generics",
+        "Lfx/java/generics/Generics$Box$Ref;",
+        |h| {
+            let lift = lift(h.program);
+            let facts = h.facts(&lift);
+            let object = h.class("Ljava/lang/Object;");
+            let t = JType::TypeVar {
+                owner: JTypeVarOwner::Class(h.ty("Lfx/java/generics/Generics$Box;")),
+                index: 0,
+                name: "T".into(),
+            };
+            let deref = h.m("Lfx/java/generics/Generics$Box$Ref;->deref()Ljava/lang/Object;");
+            let body = vec![Stmt::Return(Some(local(0, object.clone())))];
+            let mut unit = h.unit(
+                deref,
+                MethodKind::Instance,
+                t.clone(),
+                vec![object.clone()],
+                vec![],
+                body.clone(),
+            );
+            assert!(run(LEGALISE, &mut unit, &facts));
+            let java = h.java(&unit);
+            assert!(java.contains("return (T) obj;"), "{java}");
+            assert!(!run(LEGALISE, &mut unit, &facts), "legalise is idempotent");
+            // Static code of the inner class has no enclosing instance: T is out of scope
+            // and the value is left alone (no cast javac would reject).
+            let mut unit = h.unit(deref, MethodKind::Static, t, vec![object], vec![], body);
+            assert!(!run(LEGALISE, &mut unit, &facts));
+        },
+    );
+}
+
+#[test]
+fn legalise_restores_a_check_cast_the_bytecode_performs() {
+    // mobywatel i.m.<init> and PRN.c.j: `Map$Entry entry = it.next();` with `it` declared
+    // raw, where type inference let the bytecode's check-cast go as redundant (it typed the
+    // iterator generically). The value stands for the `next()` invoke whose result the
+    // bytecode check-casts to the slot's class: that cast comes back. Loops.total's
+    // `for (Integer x : list)` has the same invoke and check-cast.
+    with("java-loops", "Lfx/java/loops/Loops;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let total = h.m("Lfx/java/loops/Loops;->total(Ljava/util/List;)I");
+        let next = h.m("Ljava/util/Iterator;->next()Ljava/lang/Object;");
+        let iterator = h.class("Ljava/util/Iterator;");
+        let integer = h.class("Ljava/lang/Integer;");
+        let object = h.class("Ljava/lang/Object;");
+        let ir = expr_common::lift_one(h.program, total).expect("lifts");
+        let at_of = |callee: MethodId| {
+            ir.insts
+                .iter()
+                .find(|i| {
+                    matches!(i.op, dexrs_ir::Op::Invoke { target: dexrs_ir::InvokeTarget::Method(m), .. } if m == callee)
+                })
+                .map(|i| i.at)
+                .expect("the invoke")
+        };
+        let body = |at| {
+            let mut value = call(
+                next,
+                InvokeKind::Interface,
+                Some(local(0, iterator.clone())),
+                vec![],
+                object.clone(),
+            );
+            value.prov = Some(dexrs_ast::Provenance { method: total, at });
+            vec![declare(1, value), Stmt::Return(Some(int(0)))]
+        };
+        let mut unit = h.unit(
+            total,
+            MethodKind::Static,
+            JType::INT,
+            vec![iterator.clone()],
+            vec![integer.clone()],
+            body(at_of(next)),
+        );
+        assert!(run(LEGALISE, &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(
+            java.contains("Integer num = (Integer) it.next();"),
+            "{java}"
+        );
+        assert!(!run(LEGALISE, &mut unit, &facts), "legalise is idempotent");
+        // The same value standing for an instruction whose result nothing casts (the
+        // `iterator()` invoke): no cast is invented.
+        let iterator_m = h.m("Ljava/util/List;->iterator()Ljava/util/Iterator;");
+        let mut unit = h.unit(
+            total,
+            MethodKind::Static,
+            JType::INT,
+            vec![iterator.clone()],
+            vec![integer],
+            body(at_of(iterator_m)),
+        );
+        assert!(!run(LEGALISE, &mut unit, &facts));
+    });
+}

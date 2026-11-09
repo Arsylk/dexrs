@@ -116,6 +116,56 @@ pub fn class_named(program: &Program<'_>, name: &str) -> dexrs_model::ClassId {
         .unwrap_or_else(|| panic!("{name} is not defined"))
 }
 
+/// Compiles `sources` (each a path under the source root, `t/A.java`, and its text)
+/// together with the JDK's javac, `--release 17`, against `android.jar` when the SDK has it:
+/// `None`, with the reason printed, without a JDK; else javac's diagnostics when it rejects
+/// them.
+pub fn javac(name: &str, sources: &[(&str, &str)]) -> Option<Result<(), String>> {
+    let jdk = match dexrs_testkit::jdk() {
+        Ok(jdk) => jdk,
+        Err(why) => {
+            eprintln!("{name}: skipped the javac check: {why}");
+            return None;
+        }
+    };
+    let scratch = dexrs_testkit::ScratchDir::new(&format!("decompile-{name}"));
+    let mut files = Vec::new();
+    for (path, text) in sources {
+        let file = scratch.join("src").join(path);
+        std::fs::create_dir_all(file.parent().expect("a source file has a directory"))
+            .expect("create a source directory");
+        std::fs::write(&file, text).expect("write a source file");
+        files.push(file);
+    }
+    let mut cmd = std::process::Command::new(&jdk.javac);
+    cmd.args([
+        "--release",
+        "17",
+        "-nowarn",
+        "-proc:none",
+        "-encoding",
+        "UTF-8",
+    ]);
+    if let Ok(android) = dexrs_testkit::android_jar() {
+        cmd.arg("-cp").arg(android);
+    }
+    let out = cmd
+        .arg("-d")
+        .arg(scratch.join("classes"))
+        .args(&files)
+        .output()
+        .expect("run javac");
+    Some(if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ))
+    })
+}
+
 /// Whether the environment asks the oracles to assert their acceptance thresholds
 /// (`DEXRS_ORACLE_ASSERT` set): without it they print their numbers and pass, because the
 /// thresholds are met only once the idiom passes converge.

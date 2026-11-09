@@ -17,7 +17,10 @@
 //! has no name, whatever its flags (kotlinc marks lambda classes made in static code
 //! `static`), or it has an `EnclosingMethod` annotation without an `InnerClass` one.
 //!
-//! **Rewrite.** Those parameters, fields and stores are dropped; reads of the fields become
+//! **Rewrite.** Those parameters, fields and stores are dropped (with a null check of the
+//! outer parameter before the call, `Objects.requireNonNull(o)` or `o.getClass()`: Java
+//! checks the qualifier of `o.new In(..)` and `o.super(..)` at the creation, and
+//! `Outer.this` is never null); reads of the fields become
 //! `Outer.this` and the captured variable (a [`LocalRole::Captured`] entry of the reading
 //! method's table naming the variable of the method that creates the class); creation sites
 //! become `new In(..)`, or `expr.new In(..)` absorbing the `Objects.requireNonNull(expr)`
@@ -1756,15 +1759,25 @@ fn rewrite_class(
                         };
                         subst.insert(l, value);
                     }
+                    // The outer instance's parameters: a null check of one before the call
+                    // (`Objects.requireNonNull(p)`, `p.getClass()`) is what Java does at the
+                    // creation (`o.new In(..)`, `o.super(..)` check `o`; `Outer.this` is
+                    // never null), so it goes with the store.
+                    let outer_params: Vec<LocalId> = mine
+                        .iter()
+                        .filter(|(f, _)| matches!(p.fields.get(f), Some(Synthetic::Outer(_))))
+                        .filter_map(|(_, pos)| m.params.get(*pos).map(|x| x.local))
+                        .collect();
                     // Drop the stores (other statements before the call stay, for the
                     // constructor-prologue pass), and the arguments of a this(..) call.
                     if let Some(at) = util::ctor_call_at(&m.body.stmts) {
                         let mut kept = Vec::new();
                         for (i, s) in std::mem::take(&mut m.body.stmts).into_iter().enumerate() {
                             let dropped = i < at
-                                && walk::as_assignment(&s)
+                                && (walk::as_assignment(&s)
                                     .and_then(|(t, _)| util::this_field(t))
-                                    .is_some_and(|f| p.fields.contains_key(&f));
+                                    .is_some_and(|f| p.fields.contains_key(&f))
+                                    || outer_params.iter().any(|l| is_null_check(&s, *l, facts)));
                             if !dropped {
                                 kept.push(s);
                             }

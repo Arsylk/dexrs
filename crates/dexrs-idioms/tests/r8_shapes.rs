@@ -246,9 +246,9 @@ fn the_plan_decides_once_which_member_classes_are_inner() {
         // decides. Local and anonymous classes are left to their unit.
         assert!(table.get(class_of(program, "Lr8/Outer$Leak;")).is_none());
         assert!(table.get(class_of(program, "Lr8/K$f$1;")).is_none());
-        // The passes with the table decide as without it here, except for PO$In, which
-        // other units create and extend: without the table its unit refuses it, with the
-        // table every unit applies the decision (the test below).
+        // The passes with the table decide as without it here, except for PO$In, Ok$P,
+        // Jg$D and Gk$A, which other units create or extend: without the table their units
+        // decide alone, with the table every unit applies the decision (the tests below).
         let without = run(program, false);
         built.plan = built.plan.clone().with_inner(table);
         let units = std::mem::take(&mut built.units);
@@ -260,7 +260,19 @@ fn the_plan_decides_once_which_member_classes_are_inner() {
                 .symbols()
                 .type_desc(program.class_by_id(unit.top).ty)
                 .to_owned();
-            if ["Lr8/PO;", "Lr8/PMaker;", "Lr8/PSub;"].contains(&top.as_str()) {
+            if [
+                "Lr8/PO;",
+                "Lr8/PMaker;",
+                "Lr8/PSub;",
+                "Lr8/Ok;",
+                "Lr8/OkMaker;",
+                "Lr8/Jg;",
+                "Lr8/JgUser;",
+                "Lr8/Gk;",
+                "Lr8/GkUser;",
+            ]
+            .contains(&top.as_str())
+            {
                 continue;
             }
             assert_eq!(
@@ -900,6 +912,67 @@ fn the_prologue_moves_stores_past_a_chain_that_keeps_this_to_itself() {
 }
 
 #[test]
+fn the_prologue_moves_stores_past_a_listed_framework_constructor() {
+    with_class_passes("prologue_listed", |r| {
+        // AnimF (hink androidx.recyclerview.widget.f) stores its captures before
+        // AnimatorListenerAdapter(), which the table lists as keeping this to itself, and
+        // overrides onAnimationEnd: (ii) fails, but the chain up to Object keeps this to
+        // itself, so the stores follow super() (condition (iii) with the listed constructor
+        // counting as program code).
+        let m = "Lr8/AnimF;-><init>(Ljava/util/ArrayList;Ljava/lang/Object;Landroid/view/ViewPropertyAnimator;Landroid/view/View;)V";
+        assert!(
+            r.fired(
+                PROLOGUE,
+                m,
+                "stores moved after the call (listed framework constructor keeps this to itself)"
+            ),
+            "{:?}",
+            r.verdicts_of(PROLOGUE, m)
+        );
+        // The super() call comes first, implicit (the constructors pass marks it so).
+        let java = r.java("Lr8/AnimF;");
+        assert!(
+            java.contains(
+                "View view) {\n        this.d = arrayList;\n        this.a = obj;\n        this.b = viewPropertyAnimator;\n        this.c = view;\n    }"
+            ),
+            "{java}"
+        );
+        assert!(r.healthy(m), "{}", r.failure(m));
+        // Two listed constructors in a row: AbstractSet() runs AbstractCollection().
+        let m = "Lr8/SetOf;-><init>(Ljava/util/List;)V";
+        assert!(
+            r.fired(
+                PROLOGUE,
+                m,
+                "stores moved after the call (listed framework constructor keeps this to itself)"
+            ),
+            "{:?}",
+            r.verdicts_of(PROLOGUE, m)
+        );
+        assert!(
+            r.java("Lr8/SetOf;")
+                .contains("(List list) {\n        this.items = list;\n    }"),
+            "{}",
+            r.java("Lr8/SetOf;")
+        );
+        assert!(r.healthy(m), "{}", r.failure(m));
+        // RuntimeException(String) is not listed (Throwable calls fillInStackTrace() on
+        // this): the store stays and the constructor keeps its drop.
+        let m = "Lr8/Fail;-><init>(Ljava/lang/String;I)V";
+        assert!(
+            r.left(
+                PROLOGUE,
+                m,
+                "framework superclass constructor, and the class overrides a supertype's method"
+            ),
+            "{:?}",
+            r.verdicts_of(PROLOGUE, m)
+        );
+        assert!(r.failure(m).contains("MissingCtorCall"), "{}", r.failure(m));
+    });
+}
+
+#[test]
 fn r8_lambda_groups_fold_case_by_case() {
     with_class_passes("lambda_groups", |r| {
         // LG merges three lambdas of Supplier: the class id each creation passes selects a
@@ -1118,5 +1191,214 @@ fn kotlin_entry_classes_print_as_constant_bodies() {
         assert!(java.contains("TWO {"), "{java}");
         assert!(!java.contains("class KE$a"), "{java}");
         assert!(!java.contains("UnsupportedOperationException"), "{java}");
+    });
+}
+
+#[test]
+fn d8_hoisted_enum_arguments_print_in_the_constants() {
+    class_common::with_fixture(&data(), "enum_hoisted", |program| {
+        // mobywatel androidx.datastore.preferences.protobuf.b0 (JavaType): d8 hoists the
+        // boxed defaults and the primitive class literals into registers before the
+        // constants that use them (`Integer num = Integer.valueOf(0); Class<Integer> cls =
+        // Integer.TYPE;`) and reuses `cls` for ENUM; the values go back into the arguments.
+        let r = run_planned(program, true, Some("Lr8/JT"));
+        assert!(r.regressions.is_empty(), "regressions: {:?}", r.regressions);
+        let java = r.java("Lr8/JT;");
+        for want in [
+            "VOID(Void.class, Void.class, null),",
+            "INT(int.class, Integer.class, 0),",
+            "LONG(long.class, Long.class, 0L),",
+            "BOOLEAN(boolean.class, Boolean.class, Boolean.FALSE),",
+            "BYTE_STRING(BS.class, BS.class, BS.b),",
+            "ENUM(int.class, Integer.class, null),",
+            "MESSAGE(Object.class, Object.class, null);",
+        ] {
+            assert!(java.contains(want), "{want}: {java}");
+        }
+        assert!(!java.contains("static {"), "{java}");
+        assert!(!java.contains("UnsupportedOperationException"), "{java}");
+        assert!(
+            r.healthy("Lr8/JT;-><init>(Ljava/lang/String;ILjava/lang/Class;Ljava/lang/Class;Ljava/lang/Object;)V"),
+            "{java}"
+        );
+        // The class passes alone: the enum is recovered, the hoisted values in place.
+        let r = run_planned(program, false, Some("Lr8/"));
+        assert!(r.fired(ENUMS, "Lr8/JT;", "enum constants recovered"));
+        // FT (protobuf FieldType) reads JT's constant INT into a register before its first
+        // constant and reuses it: both constants read it.
+        let java = r.java("Lr8/FT;");
+        assert!(
+            r.fired(ENUMS, "Lr8/FT;", "enum constants recovered"),
+            "{java}"
+        );
+        assert!(java.contains("A(JT.INT),"), "{java}");
+        assert!(java.contains("B(JT.INT);"), "{java}");
+        // FT2 first reads it in its second constant: JT's initialiser would run later.
+        assert!(
+            r.left(
+                ENUMS,
+                "Lr8/FT2;",
+                "a hoisted constant argument would initialise its class elsewhere"
+            ),
+            "{:?}",
+            r.verdicts_of(ENUMS, "Lr8/FT2;")
+        );
+        // JT2 stores its hoisted Integer.TYPE again after the constants: refused.
+        assert!(
+            r.left(
+                ENUMS,
+                "Lr8/JT2;",
+                "a hoisted constant argument is read after the constants"
+            ),
+            "{:?}",
+            r.verdicts_of(ENUMS, "Lr8/JT2;")
+        );
+    });
+}
+
+#[test]
+fn enum_constants_through_kotlin_default_constructors_and_literal_names() {
+    class_common::with_fixture(&data(), "enum_defaults", |program| {
+        let r = run_planned(program, false, Some("Lr8/"));
+        assert!(r.regressions.is_empty(), "regressions: {:?}", r.regressions);
+        // mobywatel ct.a: two constants go through Kotlin's `$default` constructor, whose
+        // arguments `(mask & 1) == 0 ? z : false` are a constant choice for the literal mask
+        // each constant passes; the synthetic constructor, called by nothing else, is hidden.
+        let java = r.java("Lr8/KDE;");
+        assert!(
+            r.fired(ENUMS, "Lr8/KDE;", "enum constants recovered"),
+            "{java}"
+        );
+        for want in [
+            "NO_ARGUMENTS(false, false),",
+            "UNLESS_EMPTY(true, false),",
+            "ALWAYS_PARENTHESIZED(true, true);",
+        ] {
+            assert!(java.contains(want), "{want}: {java}");
+        }
+        assert!(!java.contains("KDM"), "{java}");
+        assert!(!java.contains("static {"), "{java}");
+        assert!(r.healthy("Lr8/KDE;-><init>(Ljava/lang/String;IZZ)V"));
+        // mobywatel oss_licenses.n3: R8 put the one constant's name and ordinal into its
+        // constructor as literals; they are the constant's, so the constant prints as usual.
+        let java = r.java("Lr8/One;");
+        assert!(
+            r.fired(ENUMS, "Lr8/One;", "enum constants recovered"),
+            "{java}"
+        );
+        assert!(java.contains("    INSTANCE;"), "{java}");
+        assert!(!java.contains("super("), "{java}");
+        // A literal name other than the constant's would change name(): refused.
+        assert!(
+            r.left(ENUMS, "Lr8/One2;", "constructor uses the name or ordinal"),
+            "{:?}",
+            r.verdicts_of(ENUMS, "Lr8/One2;")
+        );
+    });
+}
+
+#[test]
+fn a_table_held_inner_class_drops_its_outer_parameter_in_its_own_unit() {
+    class_common::with_fixture(&data(), "inner_forced", |program| {
+        let r = run_planned(program, true, Some("Lr8/"));
+        assert!(r.regressions.is_empty(), "regressions: {:?}", r.regressions);
+        // hink r7.g$d (OkHttp's PingRunnable): another unit creates it as `ok.new P(..)`;
+        // its constructor reads the outer instance inside the arguments of super(..),
+        // which d8 computed in statements before the call: `Ok.this` there, as Java allows.
+        let java = r.java("Lr8/Ok;");
+        assert!(
+            java.contains(
+                "public P(boolean z, int i, int i2) {\n            super(\"OkHttp %s ping %08x%08x\", new Object[]{Ok.this.f, i, i2});"
+            ),
+            "{java}"
+        );
+        assert!(!java.contains("Ok g;"), "{java}");
+        assert!(
+            r.java("Lr8/OkMaker;")
+                .contains("return ok.new P(true, i, i2);"),
+            "{}",
+            r.java("Lr8/OkMaker;")
+        );
+        let m = "Lr8/Ok$P;-><init>(Lr8/Ok;ZII)V";
+        assert!(r.healthy(m), "{}", r.failure(m));
+        // mobywatel jg.c$d: `Objects.requireNonNull(outer)` before the store goes with it
+        // (`jg.new D()` checks jg at the creation).
+        let java = r.java("Lr8/Jg;");
+        assert!(java.contains("public D() {\n        }"), "{java}");
+        assert!(!java.contains("requireNonNull"), "{java}");
+        assert!(
+            r.java("Lr8/JgUser;").contains("return jg.new D();"),
+            "{}",
+            r.java("Lr8/JgUser;")
+        );
+        let m = "Lr8/Jg$D;-><init>(Lr8/Jg;)V";
+        assert!(r.healthy(m), "{}", r.failure(m));
+        // mobywatel u0.k2$a: a generic inner class of a generic class, created elsewhere,
+        // whose own inner class (u0.k2$a$a) reads its outer field through its own: the
+        // store stays before Object() for this pass (the prologue pass leaves a store the
+        // table drops), which drops it once B reads `A.this.d`.
+        let java = r.java("Lr8/Gk;");
+        assert!(java.contains("public A(String str) {"), "{java}");
+        assert!(java.contains("return Gk.this.s;"), "{java}");
+        assert!(java.contains("public final class B {"), "{java}");
+        assert!(!java.contains("A.this.d"), "{java}");
+        assert!(!java.contains("Gk<S> d;"), "{java}");
+        assert!(
+            r.java("Lr8/GkUser;").contains("return gk.new A(str);"),
+            "{}",
+            r.java("Lr8/GkUser;")
+        );
+        for m in [
+            "Lr8/Gk$A;-><init>(Lr8/Gk;Ljava/lang/String;)V",
+            "Lr8/Gk$A;->s()Ljava/lang/Object;",
+            "Lr8/Gk$A$B;->t()Ljava/lang/Object;",
+        ] {
+            assert!(r.healthy(m), "{m}: {}", r.failure(m));
+        }
+    });
+}
+
+#[test]
+fn the_prologue_reads_a_shared_static_final_value_where_it_is_used() {
+    with_class_passes("prologue_shared", |r| {
+        // mobywatel androidx.lifecycle.w0.<init>(y0): d8 reads the Kotlin object J7.a once
+        // into a register two argument computations use. The read goes into each argument
+        // (a static final field: the second read gives the same value, its class already
+        // initialised by the first, which runs where the original did), and the one
+        // statement left computes the first argument in a helper.
+        let m = "Lr8/W0;-><init>(Ljava/util/List;)V";
+        assert!(
+            r.fired(PROLOGUE, m, "argument computed in a helper"),
+            "{:?}",
+            r.verdicts_of(PROLOGUE, m)
+        );
+        let java = r.java("Lr8/W0;");
+        assert!(
+            java.contains("this(dexrs$arg(list), J7.a.d(list), J7.a.c(list));"),
+            "{java}"
+        );
+        assert!(r.healthy(m), "{}", r.failure(m));
+        // A copy constructor reading its parameter's fields between `new` copies (mobywatel
+        // cc.i0): the structurer keeps every value in its argument, so no prologue is left.
+        let java = r.java("Lr8/CP;");
+        assert!(
+            java.contains("this(cp.a, new ArrayList(cp.b), new ArrayList(cp.c));"),
+            "{java}"
+        );
+        assert!(r.healthy("Lr8/CP;-><init>(Lr8/CP;)V"));
+        // A shared value the code after the call reads again stays a variable (mobywatel
+        // MaterialToolbar): moving it into the argument alone would leave that read without
+        // its declaration.
+        let m = "Lr8/MT;-><init>()V";
+        assert!(
+            r.left(
+                PROLOGUE,
+                m,
+                "a value computed before the call is used after it"
+            ),
+            "{:?}",
+            r.verdicts_of(PROLOGUE, m)
+        );
+        assert!(r.failure(m).contains("MissingCtorCall"), "{}", r.failure(m));
     });
 }

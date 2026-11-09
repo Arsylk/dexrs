@@ -497,7 +497,8 @@ impl Printer<'_> {
     }
 
     /// Whether class `ty` declares or inherits a field named `name`: from the name
-    /// environment, or the class's own declarations when it is in the unit.
+    /// environment, or the class's own declarations when it is in the unit, its enum
+    /// constants that no field names included.
     fn is_field_of(&mut self, ty: TypeId, name: &str) -> bool {
         if self.env.has_field(ty, name) {
             return true;
@@ -506,11 +507,13 @@ impl Printer<'_> {
             return false;
         };
         let (symbols, aliases) = (self.symbols, self.aliases);
+        // A constant no field names declares a field in Java all the same.
         self.field_names
             .entry(c.id)
             .or_insert_with(|| {
                 c.fields()
                     .map(|x| aliases.field_name(symbols, x.id).into())
+                    .chain(c.named_enum_constants.iter().map(|(_, k)| k.name.clone()))
                     .collect()
             })
             .contains(name)

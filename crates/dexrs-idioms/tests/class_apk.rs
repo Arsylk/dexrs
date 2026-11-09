@@ -192,9 +192,21 @@ fn apk_class_passes_over_real_applications() {
                                         c.field(f).is_some_and(|x| x.hidden.is_some())
                                     });
                                     if elsewhere && !done {
-                                        desync.push(class_common::member_name(
-                                            &program,
-                                            dexrs_ast::MemberKey::Class(c.id),
+                                        // With what the inner-classes pass said of it.
+                                        let key = dexrs_ast::MemberKey::Class(c.id);
+                                        let mut why: Vec<&str> = verdicts
+                                            .iter()
+                                            .filter(|v| {
+                                                v.pass == "inner and local classes"
+                                                    && v.subject == key
+                                            })
+                                            .map(|v| v.reason)
+                                            .collect();
+                                        why.dedup();
+                                        desync.push(format!(
+                                            "{} ({})",
+                                            class_common::member_name(&program, key),
+                                            why.join(", ")
                                         ));
                                     }
                                 }

@@ -1,7 +1,7 @@
 //! Prints the Java the whole pipeline (`dexrs_decompile`, with the embedded framework class
 //! set) gives the unit of one class of an application, with the fallback reasons and
 //! details of its methods, for debugging the idioms on real code. Ignored by default: set
-//! `DEXRS_UNIT_DUMP=<application or DEX path>:<class descriptor>`.
+//! `DEXRS_UNIT_DUMP=<application or DEX path>:<class descriptor>[,<class descriptor>..]`.
 
 #![allow(
     clippy::unwrap_used,
@@ -44,14 +44,18 @@ fn dump_unit() {
     program.build_xrefs();
     let opts = DecompileOptions::default();
     let plan = dexrs_decompile::plan(&program, &opts);
-    let ty = program.symbols().lookup_type(class).expect("class type");
-    let id = program.class_id(ty).expect("defined class");
-    let unit = plan.unit_of(id).expect("unit");
-    let out = decompile_unit(&program, &plan, unit, &opts);
-    println!("{}", out.text);
-    for m in &out.methods {
-        if !m.reasons.is_empty() {
-            println!("{} {:?}: {:?} {:?}", m.name, m.tier, m.reasons, m.details);
+    // Several classes, comma-separated, share the one load of the program.
+    for class in class.split(',') {
+        let ty = program.symbols().lookup_type(class).expect("class type");
+        let id = program.class_id(ty).expect("defined class");
+        let unit = plan.unit_of(id).expect("unit");
+        let out = decompile_unit(&program, &plan, unit, &opts);
+        println!("===== {class}");
+        println!("{}", out.text);
+        for m in &out.methods {
+            if !m.reasons.is_empty() {
+                println!("{} {:?}: {:?} {:?}", m.name, m.tier, m.reasons, m.details);
+            }
         }
     }
 }

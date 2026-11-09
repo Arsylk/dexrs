@@ -7,8 +7,10 @@
 //!   units ([`UnitPlan`], [`UnitId`]), the alias table and name environment the printer
 //!   reads, the throws table ([`MethodThrows`]), the references declarations make
 //!   ([`DeclRefs`]), the framework identity ([`FrameworkInfo`]), the types Java's rules
-//!   name ([`KnownTypes`]) and, once [`Plan::with_inner`] gives it, the inner-class
-//!   decisions ([`InnerTable`], [`InnerDecision`], computed by [`inner_table()`]).
+//!   name ([`KnownTypes`]), once [`Plan::with_inner`] gives it, the inner-class
+//!   decisions ([`InnerTable`], [`InnerDecision`], computed by [`inner_table()`]), and the
+//!   framework constructors that keep `this` to themselves ([`ThisKeepingCtors`], the
+//!   built-in [`FRAMEWORK_CTORS`] unless [`Plan::with_this_keeping_ctors`] replaces them).
 //! - **The pass framework**: what a pass reads ([`UnitFacts`], [`MethodFacts`]), the
 //!   [`Pass`] trait, the pass lists in table order ([`common_passes`], [`pass_list`],
 //!   [`COMMON_ORDER`], [`IdiomTarget`]), the fixpoint driver ([`run_fixpoint`], at most
@@ -65,6 +67,7 @@ pub use check::{
     TypeError, TypeErrorKind, check_expr, check_expr_with_fuel, check_synth, check_types,
     check_types_with_fuel,
 };
+pub use class::framework_ctors::{FRAMEWORK_CTORS, ThisKeepingCtor, ThisKeepingCtors};
 pub use driver::{
     COMMON_ORDER, FixpointReport, IdiomTarget, JAVA_ORDER, LEGALISE, MAX_ROUNDS, Pass, PassRun,
     common_passes, legalise_pass, pass_list, run_fixpoint, run_idioms, run_legalise, target_passes,

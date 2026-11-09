@@ -71,3 +71,33 @@ Classes (package r8), used by tests/r8_shapes.rs:
   superclass chain; ThrSub's chain calls a method on this and keeps its tier drop.
 - KD, KDM, Two2: a Kotlin `$default` constructor whose defaulted parameters take statements
   (one dexrs$arg helper per group), and two argument computations interleaved (refused).
+- AnimF, SetOf, Fail (converge round 3): the constructor-prologue row's table of framework
+  constructors that keep `this` to themselves: AnimF (hink androidx.recyclerview.widget.f)
+  stores its captures before AnimatorListenerAdapter() and overrides onAnimationEnd, SetOf
+  stores before AbstractSet() (whose chain runs AbstractCollection()), both moved after
+  super(); Fail stores before RuntimeException(String), which the table leaves out, and
+  keeps its drop.
+- JT, JT2, BS: d8's hoisted enum arguments (mobywatel androidx.datastore.preferences
+  .protobuf.b0, protobuf's JavaType: boxed defaults and primitive class literals in
+  registers before the constants, reused through moves; BS stands for its ByteString), and
+  JT2, whose hoisted value <clinit> reads again after the constants (refused).
+- KDE, One, One2: an enum whose constants go through Kotlin's `$default` constructor
+  (mobywatel ct.a: the mask makes each argument a constant choice), an enum whose
+  constructor passes its one constant's name and ordinal as literals (mobywatel
+  oss_licenses.n3), and the same with another name (refused).
+- NR, Ok, Ok$P, OkMaker: OkHttp's PingRunnable (hink r7.g$d): an inner class another unit
+  creates (`ok.new P(..)`) whose constructor reads the outer instance in the arguments of
+  super(..), computed in statements before the call.
+- Jg, Jg$D, JgUser: an inner class checking its outer parameter before storing it
+  (mobywatel jg.c$d), created from another unit.
+- Gk, Gk$A, Gk$A$B, GkUser: a generic inner class of a generic class created from another
+  unit (mobywatel u0.k2$a), whose own inner class reads its outer field through its own
+  (u0.k2$a$a).
+- J7, W0, CP: a constructor reading a Kotlin object's INSTANCE once for two argument
+  computations (mobywatel androidx.lifecycle.w0.<init>(y0)), and a copy constructor reading
+  its parameter's fields between `new` copies (mobywatel cc.i0).
+- MTB, MT: a constant computed before super(..) and read again after it (mobywatel
+  MaterialToolbar): it stays a variable.
+- FT, FT2: a static final field of another program class hoisted before the first
+  constant and reused (mobywatel protobuf FieldType, s1$b and u), and the same read first
+  used by the second constant (refused).

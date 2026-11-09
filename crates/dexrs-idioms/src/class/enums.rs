@@ -11,9 +11,23 @@
 //! R8's bodies stripped of their annotations, kotlinc's named entry classes without
 //! `ACC_ENUM`) through constructors that only delegate down to a
 //! constructor of the enum taking the name and ordinal first and passing them to
-//! `Enum(String, int)`; the name is the one the constant's field prints under (an R8-renamed
-//! field would change `name()`: left alone until the alias table names such fields), the
-//! ordinal its position, the other arguments need no variable of `<clinit>`. Then the array
+//! `Enum(String, int)` (or, R8's propagation into an enum's one constant, passing that
+//! constant's own name and ordinal as literals); the name is the one the constant's field
+//! prints under (an R8-renamed field would change `name()`: left alone until the alias
+//! table names such fields), the ordinal its position, the other arguments need no
+//! variable of `<clinit>`. A delegating constructor's argument may compute from its
+//! parameters (Kotlin's `$default` constructor: `(mask & 1) == 0 ? z : false`) when every
+//! argument of the creation is pure and the computation over them is a constant choice
+//! (`int` and `boolean` operators on literals); the constant then passes the chosen value,
+//! and an enum's synthetic constructor only `<clinit>` calls is hidden. Before and between
+//! the constants, d8's hoisted argument values (`Integer num = Integer.valueOf(0); Class
+//! cls = Integer.TYPE;`, reused through register copies) are declarations of a literal, a
+//! class literal, a boxing call of a literal or a static final field of a framework class,
+//! or a static final field of another program class when the next constant reads every
+//! such pending value first and in their order (its class's initialiser runs where it ran),
+//! read in the constants' arguments in place of their variables (a constant may also reach
+//! its field through copies, `T l = new ..; T l2 = l; F = l2;`); none may be read after the
+//! constants. Then the array
 //! of the constants in order goes into a static field of type `E[]`, whatever its name
 //! (javac's `$VALUES`): directly, from a static method of the class returning it (javac's
 //! `$values()`, which only `<clinit>` calls, also through a local, `E[] a = $values(); F =
@@ -307,10 +321,29 @@ fn plan(
     // stored through a local.
     let mut constants: Vec<Constant> = Vec::new();
     let mut shared: BTreeMap<LocalId, FieldId> = BTreeMap::new();
+    // d8's hoisted argument values (`Integer num = Integer.valueOf(0); Class<Integer> cls =
+    // Integer.TYPE;` before or between the constants, reused through registers): each local
+    // with its pure, this-free value, substituted into the constants' arguments.
+    let mut hoisted: BTreeMap<LocalId, Expr> = BTreeMap::new();
+    // Hoisted reads of a static final field of another program class not yet read by a
+    // constant: the next constant must read them all, in their order (their class's
+    // initialiser then runs where it ran).
+    let mut pending: Vec<LocalId> = Vec::new();
+    // The enum's constructors the constants reach, and its synthetic ones they delegate
+    // through (Kotlin's `$default` constructor).
+    let mut reached: BTreeSet<MethodId> = BTreeSet::new();
+    let mut delegates: BTreeSet<MethodId> = BTreeSet::new();
     let mut local_uses: Option<Option<Vec<walk::LocalUses>>> = None;
+    let mut final_local = |l: LocalId| {
+        let counted = local_uses.get_or_insert_with(|| {
+            let (u, w) = walk::local_uses(&clinit.body);
+            (!w.truncated).then_some(u)
+        });
+        util::effectively_final_in(counted.as_deref(), &clinit.body, l)
+    };
     let mut i = 0;
     while let Some(s) = stmts.get(i) {
-        // `F = new ..;` or `T l = new ..; F = l;`
+        // `F = new ..;` or `T l = new ..; [T l2 = l; ..] F = lk;`
         let (field, new, used) = if let Some((t, v)) = walk::as_assignment(s) {
             let Some((None, f)) = walk::as_field(t) else {
                 break;
@@ -324,29 +357,82 @@ fn plan(
             init: Some(v),
         } = s
         {
-            let Some((t, r)) = stmts.get(i + 1).and_then(|n| walk::as_assignment(n)) else {
-                break;
-            };
-            let Some((None, f)) = walk::as_field(t) else {
-                break;
-            };
-            if walk::as_local(r) != Some(*local) || !enum_fields.contains(&f) {
-                break;
+            // Copies of the constant being built (`T l2 = l;`), then the store of the last.
+            let mut copies: Vec<LocalId> = vec![*local];
+            let mut j = i + 1;
+            while let Some(Stmt::Declare {
+                local: c2,
+                init: Some(x),
+            }) = stmts.get(j)
+            {
+                if walk::as_local(util::strip_repairs(x)) != copies.last().copied() {
+                    break;
+                }
+                copies.push(*c2);
+                j += 1;
             }
-            let counted = local_uses.get_or_insert_with(|| {
-                let (u, w) = walk::local_uses(&clinit.body);
-                (!w.truncated).then_some(u)
-            });
-            if !util::effectively_final_in(counted.as_deref(), &clinit.body, *local) {
-                return Err("constant variable assigned twice");
+            let store = stmts
+                .get(j)
+                .and_then(|n| walk::as_assignment(n))
+                .and_then(|(t, r)| match walk::as_field(t) {
+                    Some((None, f)) if enum_fields.contains(&f) => Some((f, r)),
+                    _ => None,
+                })
+                .filter(|(_, r)| walk::as_local(util::strip_repairs(r)) == copies.last().copied());
+            let Some((f, _)) = store else {
+                // Not a constant: a hoisted argument value, or the end of the constants.
+                let mut value = v.clone();
+                if !util::subst_locals_expr(&mut value, &hoisted) {
+                    return Err("code too deep to search");
+                }
+                let program_read =
+                    !hoisted_value(facts, &value) && program_static_final(facts, c.ty, &value);
+                if !hoisted_value(facts, &value) && !program_read {
+                    break;
+                }
+                if !final_local(*local) {
+                    return Err("constant variable assigned twice");
+                }
+                if program_read {
+                    pending.push(*local);
+                }
+                hoisted.insert(*local, value);
+                i += 1;
+                continue;
+            };
+            for l in &copies {
+                if !final_local(*l) {
+                    return Err("constant variable assigned twice");
+                }
+                shared.insert(*l, f);
             }
-            shared.insert(*local, f);
-            (f, v, 2)
+            (f, v, j + 1 - i)
         } else {
             break;
         };
         let k = constants.len();
-        let (name, ordinal, args, body) = chain(unit, facts, w, c.ty, new)?;
+        if !pending.is_empty() {
+            // The pending reads, in the order the arguments evaluate them.
+            let mut order: Vec<LocalId> = Vec::new();
+            let w = walk::for_each_expr_in(new, &mut |x| {
+                if let Some(l) = walk::as_local(x) {
+                    if pending.contains(&l) && !order.contains(&l) {
+                        order.push(l);
+                    }
+                }
+            });
+            if w.truncated || order != pending {
+                return Err("a hoisted constant argument would initialise its class elsewhere");
+            }
+            pending.clear();
+        }
+        let mut new = new.clone();
+        if !util::subst_locals_expr(&mut new, &hoisted) {
+            return Err("code too deep to search");
+        }
+        let (name, ordinal, args, body, through) =
+            chain(unit, facts, w, c.ty, &new, &mut delegates)?;
+        reached.insert(through);
         // The constant prints under its field's name, which must be the name `name()`
         // returns (R8 renames the fields; the alias table would have to name them).
         if facts.plan.aliases().field_name(facts.symbols(), field) != name.as_str() {
@@ -366,6 +452,15 @@ fn plan(
     }
     if constants.len() != enum_fields.len() {
         return Err("not every enum field built in order");
+    }
+    // The hoisted values leave `<clinit>` with the constants: nothing after them reads one.
+    if !hoisted.is_empty() {
+        let after: Vec<Stmt> = clinit.body.stmts.get(i..).unwrap_or_default().to_vec();
+        if !util::surely_none(&after, |e| {
+            walk::as_local(e).is_some_and(|l| hoisted.contains_key(&l))
+        }) {
+            return Err("a hoisted constant argument is read after the constants");
+        }
     }
     // The array of the constants into one static field, whatever its name (R8 renames
     // javac's `$VALUES` and may inline `$values()`).
@@ -456,12 +551,32 @@ fn plan(
             }
         }
     }
+    // The synthetic constructors the constants delegate through, which nothing else calls,
+    // are the compiler's (Kotlin's `$default`): hidden once the constants pass their values.
+    for d in &delegates {
+        let only_clinit = facts
+            .program
+            .xrefs_to_method(*d)
+            .iter()
+            .all(|x| x.method == clinit.id);
+        if only_clinit && !support.contains(d) {
+            support.push(*d);
+        }
+    }
     // Every constructor: name and ordinal only passed on.
     for m in util::ctors(c) {
+        if support.contains(&m.id) {
+            continue;
+        }
         if !util::has_code(m) {
             return Err("a constructor is not structured");
         }
-        ctor_drop(m, facts).ok_or("a constructor uses the name or ordinal")?;
+        let (_, _, fixed) = ctor_drop(m, facts).ok_or("a constructor uses the name or ordinal")?;
+        // One that passes literals is right only for the constant that passes the same
+        // (`chain` checked it): no other may call it.
+        if fixed.is_some() && !reached.contains(&m.id) {
+            return Err("a constructor uses the name or ordinal");
+        }
     }
     // The array's own method is called by `<clinit>` alone; the array is read only by the
     // enum's code, where `values()` can stand for it (a copy, so only reads qualify).
@@ -532,6 +647,80 @@ fn plan(
         shared,
         array_local: found.local.filter(|_| !entries.is_empty()),
     })
+}
+
+/// Whether `e`, the value of a local `<clinit>` declares before or between the constants, is
+/// one d8 hoists out of the constants' arguments and that may be read at each use instead:
+/// pure and free of `this`, with no effect whose order matters. A literal, a class literal
+/// (a primitive one included), a boxing call of a literal (`Integer.valueOf(0)`, which
+/// javac compiles `0` in an `Object` slot to), or a read of a static final field of a
+/// framework class (`Integer.TYPE`, `Boolean.FALSE`: initialised by the platform, never
+/// written again). A static field of a program class is not: its class's initialiser would
+/// run at another point.
+fn hoisted_value(facts: &UnitFacts<'_>, e: &Expr) -> bool {
+    let e = util::strip_repairs(e);
+    match &e.kind {
+        ExprKind::Lit(_) | ExprKind::ClassLit(_) => true,
+        ExprKind::Field { obj: None, field } => {
+            let Some(class) = util::field_class(facts, *field) else {
+                return false;
+            };
+            facts.program.class(class).is_none()
+                && facts.program.is_framework(class)
+                && facts
+                    .program
+                    .field_decl(*field)
+                    .is_some_and(|d| d.access.is_static() && d.access.is_final())
+        }
+        ExprKind::Call {
+            recv: None,
+            target: InvokeTarget::Method(m),
+            args,
+            ..
+        } => {
+            let [a] = args.as_slice() else {
+                return false;
+            };
+            let known = facts.plan.known();
+            let Some(prim) = util::method_class(facts, *m).and_then(|t| known.unbox(t)) else {
+                return false;
+            };
+            let Some(box_ty) = known.box_of(prim) else {
+                return false;
+            };
+            let desc = format!(
+                "({}){}",
+                char::from(prim.descriptor()),
+                facts.symbols().type_desc(box_ty)
+            );
+            util::method_name(facts, *m) == Some("valueOf")
+                && facts
+                    .symbols()
+                    .get_method(*m)
+                    .is_some_and(|s| facts.symbols().proto_descriptor(s.proto) == desc)
+                && matches!(util::strip_repairs(a).kind, ExprKind::Lit(_))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `e` reads a static final field of a program class other than enum `ty`: a value
+/// d8 hoists out of the constants' arguments (protobuf's field types reading its Java types'
+/// constants) that reads the same at every use once its class is initialised; the first
+/// read must stay where it was (the caller checks the next constant reads it first).
+fn program_static_final(facts: &UnitFacts<'_>, ty: TypeId, e: &Expr) -> bool {
+    let ExprKind::Field { obj: None, field } = &util::strip_repairs(e).kind else {
+        return false;
+    };
+    let Some(class) = util::field_class(facts, *field) else {
+        return false;
+    };
+    class != ty
+        && facts.program.class(class).is_some()
+        && facts
+            .program
+            .field_decl(*field)
+            .is_some_and(|d| d.access.is_static() && d.access.is_final())
 }
 
 /// Whether `e` reads something an enum constant's arguments cannot: a variable, `this`,
@@ -996,8 +1185,18 @@ fn only_read(facts: &UnitFacts<'_>, stmts: &[Stmt], f: FieldId) -> bool {
 }
 
 /// The first two parameters of enum constructor `m` (name and ordinal), when they are used
-/// only as the first two arguments of its constructor call.
-fn ctor_drop(m: &MethodAst, facts: &UnitFacts<'_>) -> Option<(LocalId, LocalId)> {
+/// only as the first two arguments of its constructor call; or, with the name and ordinal it
+/// passes instead, when it ignores them and its `Enum(String, int)` call passes a string and
+/// an int literal (R8 propagates the one constant's name and ordinal into its constructor,
+/// mobywatel's `oss_licenses.n3`: [`chain`] then requires the constant to pass the same).
+#[allow(
+    clippy::type_complexity,
+    reason = "the parameters and the literals they stand for"
+)]
+fn ctor_drop(
+    m: &MethodAst,
+    facts: &UnitFacts<'_>,
+) -> Option<(LocalId, LocalId, Option<(String, i64)>)> {
     let name = m.params.first()?.local;
     let ordinal = m.params.get(1)?.local;
     let at = util::ctor_call_at(&m.body.stmts)?;
@@ -1011,9 +1210,18 @@ fn ctor_drop(m: &MethodAst, facts: &UnitFacts<'_>) -> Option<(LocalId, LocalId)>
     else {
         return None;
     };
+    let fixed = match (args.first().map(|a| &a.kind), args.get(1).map(|a| &a.kind)) {
+        (Some(ExprKind::Lit(Literal::Str(n))), Some(ExprKind::Lit(Literal::Int(o))))
+            if *kind == dexrs_ast::CtorKind::Super =>
+        {
+            Some((n.to_string_lossy(), i64::from(*o)))
+        }
+        _ => None,
+    };
     if args.len() < 2
-        || args.first().and_then(walk::as_local) != Some(name)
-        || args.get(1).and_then(walk::as_local) != Some(ordinal)
+        || fixed.is_none()
+            && (args.first().and_then(walk::as_local) != Some(name)
+                || args.get(1).and_then(walk::as_local) != Some(ordinal))
     {
         return None;
     }
@@ -1029,19 +1237,21 @@ fn ctor_drop(m: &MethodAst, facts: &UnitFacts<'_>) -> Option<(LocalId, LocalId)>
             return None;
         }
     }
-    // Used nowhere else.
+    // Used nowhere else (nowhere at all when the call passes literals).
     let mut uses = 0usize;
     let w = walk::for_each_expr(&m.body.stmts, &mut |e| {
         if matches!(walk::as_local(e), Some(l) if l == name || l == ordinal) {
             uses += 1;
         }
     });
-    (!w.truncated && uses == 2).then_some((name, ordinal))
+    let want = if fixed.is_some() { 0 } else { 2 };
+    (!w.truncated && uses == want).then_some((name, ordinal, fixed))
 }
 
 /// Follows the constructor chain of the creation `new_expr` down to the constructor of
 /// enum `ty` that takes the name and ordinal first: the name, the ordinal, the arguments
-/// after them, and the anonymous subclass created, if any.
+/// after them, the anonymous subclass created, if any, and that constructor. The enum's own
+/// synthetic constructors it delegates through join `delegates`.
 #[allow(clippy::type_complexity, reason = "one tuple of the chain's results")]
 fn chain(
     unit: &UnitAst,
@@ -1049,7 +1259,8 @@ fn chain(
     w: &Where,
     ty: TypeId,
     new_expr: &Expr,
-) -> Result<(String, i64, Vec<Expr>, Option<(usize, ClassId)>), &'static str> {
+    delegates: &mut BTreeSet<MethodId>,
+) -> Result<(String, i64, Vec<Expr>, Option<(usize, ClassId)>, MethodId), &'static str> {
     let ExprKind::New {
         ctor: Some(first),
         args,
@@ -1107,13 +1318,21 @@ fn chain(
             let ExprKind::Lit(Literal::Int(ordinal)) = o.kind else {
                 return Err("ordinal is no literal");
             };
-            ctor_drop(m, facts).ok_or("constructor uses the name or ordinal")?;
+            let (_, _, fixed) =
+                ctor_drop(m, facts).ok_or("constructor uses the name or ordinal")?;
+            if fixed.is_some_and(|(n, o)| n != name.to_string_lossy() || o != i64::from(ordinal)) {
+                return Err("constructor uses the name or ordinal");
+            }
             return Ok((
                 name.to_string_lossy(),
                 i64::from(ordinal),
                 args.split_off(2),
                 body,
+                m.id,
             ));
+        }
+        if class.ty == ty && m.hidden.is_none() {
+            delegates.insert(m.id);
         }
         // Delegation only: the call is the whole body.
         let stmts: Vec<&Stmt> = m
@@ -1142,21 +1361,32 @@ fn chain(
         let mut mapped = Vec::with_capacity(next_args.len());
         for a in next_args {
             let mut a = a.clone();
-            let only_params_or_literals = {
-                let mut ok = true;
-                walk::for_each_expr_in(&a, &mut |x| {
-                    ok &= match &x.kind {
-                        ExprKind::Local(l) => subst.contains_key(l),
-                        ExprKind::Lit(_) | ExprKind::Cast { .. } => true,
-                        _ => false,
-                    };
-                });
-                ok
-            };
-            if !only_params_or_literals {
+            // Parameters and literals pass on as they are; a computation over them (Kotlin's
+            // `$default` constructor: `(mask & 1) == 0 ? z : false`) passes on when the
+            // constant's arguments make it a constant choice, which the constant then
+            // passes directly. Every argument of the creation must then be pure: the
+            // folded call evaluates only the ones it keeps.
+            let mut computed = false;
+            let mut ok = true;
+            walk::for_each_expr_in(&a, &mut |x| match &x.kind {
+                ExprKind::Local(l) => ok &= subst.contains_key(l),
+                ExprKind::Lit(_) | ExprKind::Cast { .. } => {}
+                ExprKind::Binary { .. } | ExprKind::Unary { .. } | ExprKind::Cond { .. } => {
+                    computed = true;
+                }
+                _ => ok = false,
+            });
+            if !ok {
                 return Err("delegation computes an argument");
             }
             util::subst_locals_expr(&mut a, &subst);
+            if computed {
+                let known = facts.plan.known();
+                if !args.iter().all(|x| util::is_pure_value(known, x)) {
+                    return Err("delegation computes an argument");
+                }
+                a = fold_choice(&a, 0).ok_or("delegation computes an argument")?;
+            }
             mapped.push(a);
         }
         // A tag argument for an access constructor (d8's null, R8's int) is dropped by the
@@ -1165,6 +1395,92 @@ fn chain(
         args = mapped;
     }
     Err("constructor chain too long")
+}
+
+/// The value argument `e` of a delegating constructor call stands for once its parameters
+/// are replaced by the constant's arguments: `e` itself when it computes nothing, the
+/// branch a constant condition chooses (`(3 & 1) == 0 ? z : false` is `false`), or the
+/// literal a constant `int`/`boolean` computation gives; `None` when it computes something
+/// that depends on more than literals. Bounded by the walk depth.
+fn fold_choice(e: &Expr, depth: usize) -> Option<Expr> {
+    if depth > walk::WALK_DEPTH {
+        return None;
+    }
+    match &e.kind {
+        ExprKind::Cond { c, t, e: f } => {
+            let Literal::Bool(b) = fold_lit(c, depth + 1)? else {
+                return None;
+            };
+            fold_choice(if b { t } else { f }, depth + 1)
+        }
+        ExprKind::Binary { .. } | ExprKind::Unary { .. } => {
+            let lit = fold_lit(e, depth + 1)?;
+            Some(Expr::synth(ExprKind::Lit(lit), e.ty.clone()))
+        }
+        ExprKind::Cast { ty, e: x } => {
+            let inner = fold_choice(x, depth + 1)?;
+            let mut out = e.clone();
+            out.kind = ExprKind::Cast {
+                ty: ty.clone(),
+                e: Box::new(inner),
+            };
+            Some(out)
+        }
+        _ => Some(e.clone()),
+    }
+}
+
+/// The `int` or `boolean` literal a computation over literals gives: the bitwise and
+/// comparison operators of Kotlin's default masks, `!`, and the conditional operators;
+/// `None` for anything else (or an overflow).
+fn fold_lit(e: &Expr, depth: usize) -> Option<Literal> {
+    use dexrs_ast::{JBinOp, JUnOp};
+    if depth > walk::WALK_DEPTH {
+        return None;
+    }
+    match &e.kind {
+        ExprKind::Lit(l @ (Literal::Int(_) | Literal::Bool(_))) => Some(l.clone()),
+        ExprKind::Unary {
+            op: JUnOp::Not,
+            e: x,
+        } => match fold_lit(x, depth + 1)? {
+            Literal::Bool(b) => Some(Literal::Bool(!b)),
+            _ => None,
+        },
+        ExprKind::Binary { op, l, r } => {
+            let (a, b) = (fold_lit(l, depth + 1)?, fold_lit(r, depth + 1)?);
+            match (a, b) {
+                (Literal::Int(a), Literal::Int(b)) => Some(match op {
+                    JBinOp::And => Literal::Int(a & b),
+                    JBinOp::Or => Literal::Int(a | b),
+                    JBinOp::Xor => Literal::Int(a ^ b),
+                    JBinOp::Add => Literal::Int(a.checked_add(b)?),
+                    JBinOp::Sub => Literal::Int(a.checked_sub(b)?),
+                    JBinOp::Eq => Literal::Bool(a == b),
+                    JBinOp::Ne => Literal::Bool(a != b),
+                    JBinOp::Lt => Literal::Bool(a < b),
+                    JBinOp::Le => Literal::Bool(a <= b),
+                    JBinOp::Gt => Literal::Bool(a > b),
+                    JBinOp::Ge => Literal::Bool(a >= b),
+                    _ => return None,
+                }),
+                (Literal::Bool(a), Literal::Bool(b)) => Some(Literal::Bool(match op {
+                    JBinOp::CondAnd | JBinOp::And => a && b,
+                    JBinOp::CondOr | JBinOp::Or => a || b,
+                    JBinOp::Xor | JBinOp::Ne => a != b,
+                    JBinOp::Eq => a == b,
+                    _ => return None,
+                })),
+                _ => None,
+            }
+        }
+        ExprKind::Cond { c, t, e: f } => match fold_lit(c, depth + 1)? {
+            Literal::Bool(true) => fold_lit(t, depth + 1),
+            Literal::Bool(false) => fold_lit(f, depth + 1),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Whether subclass `s` of enum `ty` is named only where the enum's `<clinit>` creates it:

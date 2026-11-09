@@ -296,8 +296,9 @@ enum InitSlot {
 }
 
 /// Runs `f` over a copy of every field initialiser and enum constant argument of `unit`,
-/// with the type the expression must fit (the field's type; `None` for an enum constant's
-/// argument), and writes back the changed ones.
+/// with the type the expression must fit (the field's type; for an enum constant's argument
+/// the parameter's type when one constructor of the enum, not hidden, takes as many
+/// arguments, else `None`), and writes back the changed ones.
 pub(crate) fn rewrite_inits(
     unit: &mut UnitAst,
     facts: &UnitFacts<'_>,
@@ -342,7 +343,22 @@ pub(crate) fn rewrite_inits(
                 }
             }
             for (ki, k) in class.enum_constants.iter().enumerate() {
+                // The constructor the constant calls, when the arity names one: its
+                // parameters' types are the slots of the arguments.
+                let mut same_arity = class.methods().filter(|m| {
+                    m.kind == dexrs_ast::MethodKind::Constructor
+                        && m.hidden.is_none()
+                        && m.params.len() == k.args.len()
+                });
+                let ctor = match (same_arity.next(), same_arity.next()) {
+                    (Some(m), None) => Some(m),
+                    _ => None,
+                };
                 for (ai, a) in k.args.iter().enumerate() {
+                    let target: Option<JType> = ctor.and_then(|m| {
+                        let p = m.params.get(ai)?;
+                        m.body.local(p.local).map(|d| d.ty.clone())
+                    });
                     let mut cx = Cx {
                         facts,
                         unit: shared,
@@ -356,7 +372,7 @@ pub(crate) fn rewrite_inits(
                         out: &out,
                     };
                     let mut e = a.clone();
-                    if f(&mut cx, &mut e, None)
+                    if f(&mut cx, &mut e, target.as_ref())
                         && fits_depth(cx.body_depth, walk::expr_nesting_of(&e, walk::WALK_DEPTH))
                     {
                         changes.push((

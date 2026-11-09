@@ -13,6 +13,7 @@ use std::fmt;
 use dexrs_ast::{AliasTable, NameEnv};
 use dexrs_model::{ClassId, FieldId, MethodId, Prim, Program, Symbols, TypeId};
 
+use crate::class::framework_ctors::ThisKeepingCtors;
 use crate::error::{Error, Result};
 
 /// A unit of the plan: its index in [`Plan::units`], which lists the units in the order of
@@ -343,6 +344,7 @@ pub struct Plan {
     decl_refs: DeclRefs,
     known: KnownTypes,
     inner: Option<InnerTable>,
+    this_keeping: ThisKeepingCtors,
 }
 
 impl Plan {
@@ -437,6 +439,7 @@ impl Plan {
             decl_refs,
             known: KnownTypes::of(program.symbols()),
             inner: None,
+            this_keeping: ThisKeepingCtors::builtin(),
         })
     }
 
@@ -448,6 +451,22 @@ impl Plan {
     pub fn with_inner(mut self, table: InnerTable) -> Self {
         self.inner = Some(table);
         self
+    }
+
+    /// The plan with `table` as the framework constructors that keep `this` to themselves
+    /// (`docs/DECOMPILE.md` §8, constructor-prologue row); without it (the default) the
+    /// built-in table, [`ThisKeepingCtors::builtin`]. A plugin crate extends the built-in
+    /// table with its own checked entries and hands it here.
+    #[must_use]
+    pub fn with_this_keeping_ctors(mut self, table: ThisKeepingCtors) -> Self {
+        self.this_keeping = table;
+        self
+    }
+
+    /// The framework constructors that keep `this` to themselves.
+    #[must_use]
+    pub const fn this_keeping_ctors(&self) -> &ThisKeepingCtors {
+        &self.this_keeping
     }
 
     /// The plan's decision that `class` is inner, `None` when the plan holds no table or

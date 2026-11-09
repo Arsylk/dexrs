@@ -947,7 +947,7 @@ pub(crate) fn stmts_use_this(stmts: &[Stmt]) -> bool {
 }
 
 /// Whether expression `x` itself (not its operands) names the object under construction.
-fn names_this(x: &Expr) -> bool {
+pub(crate) fn names_this(x: &Expr) -> bool {
     match &x.kind {
         ExprKind::This
         | ExprKind::Super

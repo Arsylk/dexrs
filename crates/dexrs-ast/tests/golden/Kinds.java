@@ -27,6 +27,7 @@ public final class Kinds {
                 return "G";
             }
         },
+        AMBER("a"),
         BLUE("b");
 
         private final String c;

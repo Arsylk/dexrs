@@ -34,7 +34,13 @@
 //!   ([`crate::supertypes`]).
 //! - **Stubs.** A record's canonical constructor stubbed at tier 3 or 4 keeps the compact
 //!   form when its `MethodParameters` mark every parameter `MANDATED` (javac's sign of a
-//!   compact constructor), since its throwing body is a valid compact body.
+//!   compact constructor), since its throwing body is a valid compact body. A stubbed
+//!   constructor of a class the plan's inner table makes inner and that another unit
+//!   creates or extends leaves out the parameters the table drops (the outer instance and
+//!   the captures), as that unit's `o.new C(..)` and `o.super(..)` do (`docs/DECOMPILE.md`
+//!   §8); such a class always prints non-static. One only its own unit refers to keeps
+//!   them, as its creation sites do when the inner-classes pass refuses a stubbed
+//!   constructor.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -42,7 +48,7 @@ use dexrs_ast::{
     Body, ClassAst, ClassNesting, FieldAst, HiddenReason, HideKind, JParam, JType, JTypeParam,
     LocalDecl, LocalId, MemberAst, MemberKey, MethodAst, MethodKind, Tier, UnitAst,
 };
-use dexrs_idioms::type_to_jtype;
+use dexrs_idioms::{RefKey, referring_classes, type_to_jtype};
 use dexrs_ir::Op;
 use dexrs_model::{AccessFlags, ClassDef, FieldId, MethodId, Resolution, TypeId};
 use dexrs_types::{Type, TypeParam};
@@ -174,6 +180,7 @@ fn class_ast(
     } else if info.declared == ClassNesting::Member
         && !access.is_static()
         && !takes_outer_first(cx, info)
+        && !inner_elsewhere(cx, info)
     {
         access = access.with(AccessFlags::STATIC);
     }
@@ -297,6 +304,50 @@ fn takes_outer_first(cx: &Cx<'_, '_>, info: &ClassInfo<'_>) -> bool {
                     == Some(outer)
         })
     })
+}
+
+/// Whether the plan's inner table makes class `info` inner and some constructor of it is
+/// referred to outside the unit (another unit creates or extends it): the units that do
+/// apply the table's decision unconditionally (`o.new C(..)`, `o.super(..)`, `docs/DECOMPILE.md`
+/// §8), so the class must print inner, and a constructor stubbed at tier 3 or 4 must take the
+/// parameters they pass. This is the inner-classes pass's own test for applying the table
+/// whatever its other conditions say.
+fn inner_elsewhere(cx: &Cx<'_, '_>, info: &ClassInfo<'_>) -> bool {
+    if cx.plan.inner(info.def.id).is_none() {
+        return false;
+    }
+    let s = cx.program.symbols();
+    info.def
+        .methods
+        .iter()
+        .filter(|m| s.get_method(m.id).and_then(|x| s.get_string(x.name)) == Some("<init>"))
+        .any(|m| {
+            referring_classes(cx.program, cx.plan.decl_refs(), RefKey::Method(m.id))
+                .into_iter()
+                .any(|c| cx.plan.unit_of(c) != Some(cx.unit))
+        })
+}
+
+/// The parameter positions (`this` not counted) that the tier 3 or 4 stub of constructor
+/// `m` of class `info` leaves out: the outer instance and the captures the plan's inner
+/// table drops for it ([`dexrs_idioms::InnerDecision::dropped`]), when other units create or
+/// extend the class ([`inner_elsewhere`]) and so call it without them. A class referred to
+/// only in its own unit keeps them: that unit decides it alone, and the inner-classes pass
+/// leaves the creation sites of a class with a stubbed constructor passing them. The stub's
+/// body reads no parameter, and the class's synthetic fields stay as the passes left them.
+fn stub_dropped(cx: &Cx<'_, '_>, info: &ClassInfo<'_>, m: MethodId) -> BTreeSet<usize> {
+    let Some(dropped) = cx
+        .plan
+        .inner(info.def.id)
+        .and_then(|d| d.dropped.get(&m))
+        .filter(|d| !d.is_empty())
+    else {
+        return BTreeSet::new();
+    };
+    if !inner_elsewhere(cx, info) {
+        return BTreeSet::new();
+    }
+    dropped.iter().map(|&(i, _)| i).collect()
 }
 
 /// The classes a `PermittedSubclasses` annotation lists.
@@ -572,6 +623,10 @@ fn method_ast(
     let types = substituted.map_or_else(|| param_types(cx, info, st.id), |x| x.params);
     let params_decl = decl.as_ref().and_then(|d| d.parameters.clone());
     m.tier = st.tier;
+    // The descriptor position of each printed parameter, and the descriptor's arity: a
+    // stubbed constructor of an inner class leaves out what the plan's table drops.
+    let mut positions: Vec<usize> = Vec::new();
+    let mut arity = types.len();
     match (&st.structured, st.tier) {
         (Some(sb), Tier::Expression | Tier::Statement) if !m.has_no_body() => {
             m.body = sb.body.clone();
@@ -593,15 +648,26 @@ fn method_ast(
                     l.ty = t.clone();
                 }
             }
+            positions = (0..m.params.len()).collect();
+            arity = m.params.len();
         }
         _ => {
             let mut body = Body::new();
-            for t in &types {
+            let dropped = if m.kind == MethodKind::Constructor && !m.has_no_body() {
+                stub_dropped(cx, info, st.id)
+            } else {
+                BTreeSet::new()
+            };
+            for (j, t) in types.iter().enumerate() {
+                if dropped.contains(&j) {
+                    continue;
+                }
                 if let Some(local) = body.add_local(LocalDecl::param(t.clone())) {
                     m.params.push(JParam {
                         local,
                         annotations: Vec::new(),
                     });
+                    positions.push(j);
                 }
             }
             if m.has_no_body() {
@@ -614,12 +680,12 @@ fn method_ast(
             m.body = body;
         }
     }
-    // MethodParameters names and `final`, where the body has none of its own.
+    // MethodParameters names and `final`, where the body has none of its own, aligned with
+    // the descriptor's parameters at the end.
     if let Some(params) = params_decl {
-        let n = m.params.len();
-        let offset = params.len().saturating_sub(n);
+        let offset = params.len().saturating_sub(arity);
         for (j, jp) in m.params.iter().enumerate() {
-            let Some(pd) = params.get(j + offset) else {
+            let Some(pd) = positions.get(j).and_then(|&p| params.get(p + offset)) else {
                 continue;
             };
             if let Some(l) = m.body.local_mut(jp.local) {
@@ -634,10 +700,13 @@ fn method_ast(
     }
     if !info.erased {
         if let Some(lists) = info.anns.params.get(&st.id) {
-            let n = m.params.len();
-            let offset = n.saturating_sub(lists.len());
+            let offset = arity.saturating_sub(lists.len());
             for (j, jp) in m.params.iter_mut().enumerate() {
-                if let Some(list) = j.checked_sub(offset).and_then(|k| lists.get(k)) {
+                let list = positions
+                    .get(j)
+                    .and_then(|p| p.checked_sub(offset))
+                    .and_then(|k| lists.get(k));
+                if let Some(list) = list {
                     jp.annotations = annotations::printable(p, list, def.ty);
                 }
             }

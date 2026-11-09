@@ -12,7 +12,13 @@
 //!   [`UnitAst::index`] ([`UnitAstIndex`]) and [`UnitSlots`] find classes and members by id
 //!   in constant time, where the lookups of [`UnitAst`] scan.
 //! - [`verify()`] is the structural check of a body, [`verify_method`] that of a method in
-//!   its class (a compact constructor); [`BodyError`] says what failed and where.
+//!   its class (a compact constructor), [`verify_enum_constant`] that of an enum constant's
+//!   arguments; [`BodyError`] says what failed and where.
+//! - An enum's constants are those named by their `ACC_ENUM` field ([`JEnumConstant`]) and
+//!   those no field names ([`JEnumConstantNamed`], a constant whose field R8 removed), each
+//!   of the latter with its ordinal; [`ClassAst::enum_constants_in_order`] (and its `_mut`
+//!   form) gives both kinds in ordinal order as [`JEnumConstantRef`] ([`JEnumConstantMut`]),
+//!   for the printer and for passes that walk the constants' arguments.
 //! - [`print_java`] prints a unit as one Java compilation unit with its [`SourceMap`],
 //!   taking names from the [`AliasTable`], deciding imports through the [`NameEnv`], under
 //!   [`PrintOptions`]. The name environment answers for a class from the names recorded
@@ -68,6 +74,12 @@
 //!   fresh variable named `unused` (with a suffix). A `for` initialiser that is not one
 //!   declaration or a list of expression statements, or whose variables are used after
 //!   the loop, prints before the `for`.
+//! - **Enum constants.** The constants print in the order of
+//!   [`ClassAst::enum_constants_in_order`]. One named by its field prints under the field's
+//!   name and its declaration spans the field; one no field names prints under its
+//!   [`name`](JEnumConstantNamed::name), records no declaration span (no id names it, so a
+//!   diagnostic on it outside its arguments' expressions attributes to the enum), and is
+//!   in scope as a field of the enum where a type of that name would be obscured.
 //! - **Records.** The parameters of a record's canonical constructor
 //!   ([`ClassAst::is_canonical_constructor`]) print with the components' names, whatever
 //!   their hints, as Java requires (JLS §8.10.4.1). A canonical constructor marked
@@ -136,10 +148,11 @@ pub use stmt::{
 pub use ty::{JType, JTypeArg, JTypeVarOwner};
 pub use unit::{
     ClassAst, FieldAst, HiddenReason, HideKind, JAnnotation, JAnnotationElement, JClassKind,
-    JElementValue, JEnumConstant, JParam, JRecordComponent, JTypeParam, MemberAst, MemberKey,
-    MethodAst, MethodKind, SynthMethodAst, Tier, UnitAst,
+    JElementValue, JEnumConstant, JEnumConstantMut, JEnumConstantNamed, JEnumConstantRef, JParam,
+    JRecordComponent, JTypeParam, MemberAst, MemberKey, MethodAst, MethodKind, SynthMethodAst,
+    Tier, UnitAst,
 };
-pub use verify::{BodyError, BodyErrorKind, verify, verify_method};
+pub use verify::{BodyError, BodyErrorKind, verify, verify_enum_constant, verify_method};
 
 /// The deepest nesting of statements and expressions within one body that [`verify()`]
 /// accepts and the printer prints. Deeper code would exhaust the stack of the printer, of

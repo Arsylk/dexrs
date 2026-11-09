@@ -44,6 +44,7 @@ mod enum_order;
 mod error;
 mod export;
 mod finish;
+mod init_helper;
 mod json;
 mod names;
 mod options;
