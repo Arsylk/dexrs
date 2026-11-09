@@ -11,7 +11,8 @@
 //! a class alias `C<id>`, unique program-wide.
 //!
 //! Per unit, from the alias table as the earlier rules left it (fields named like a root
-//! package used in their scope are renamed already, so only types obscure here):
+//! package used in their scope are renamed already, except enum constants, whose names
+//! `name()` returns; the caller names the roots those obscure in each unit):
 //!
 //! - the types it **references**: by instruction (the class an instruction names, the class
 //!   of a member it names, the return type of a method it calls and the type of a field it
@@ -21,13 +22,23 @@
 //! - the simple names in its **scope**: its classes, the member types of its classes and of
 //!   all their supertypes (framework ones included), and the top-level types of its
 //!   package;
-//! - a root package is **obscured** when it is one of those names or the simple name of a
-//!   type the unit references (the printer may import it);
+//! - a root package is **obscured** when it is one of those names, the simple name of a
+//!   type the unit references (the printer may import it), or the name of an enum constant
+//!   of the unit;
 //! - every referenced type of another package under an obscured root must be imported; one
-//!   whose simple name is in the scope or is that of another referenced type is renamed.
+//!   whose simple name is in the scope or is that of another referenced type is renamed;
+//! - a referenced type of the unit's own package whose simple name a member type in scope
+//!   shadows prints qualified, so under an obscured root it is renamed too (package `j0`
+//!   holding an interface `j0.j0`, a class of `j0` with a member type `a` naming `j0.a`).
 //!
 //! The units are read in parallel, the renamed classes merged and named in `ClassId` order;
-//! a framework class cannot be renamed and is left as it is.
+//! a framework class cannot be renamed and is left as it is. A unit whose enum constant
+//! obscures a root under which such a framework class would need the rename is reported
+//! back, so that the constant is renamed instead.
+//!
+//! Each unit pays for its references and the member types its classes see; the top-level
+//! types of its package are looked up, never copied, so a program repackaged into one
+//! package costs linear time.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -56,14 +67,26 @@ struct Printed {
     package: Box<str>,
 }
 
+/// What [`rename`] did.
+#[derive(Debug, Default)]
+pub(crate) struct Renamed {
+    /// How many classes it renamed.
+    pub count: usize,
+    /// The units (by top-level class) and roots of `variables` that the renames could not
+    /// make printable: a framework type under the root would need a new name.
+    pub unresolved: BTreeSet<(ClassId, String)>,
+}
+
 /// Renames the classes that obscured root packages make unprintable (module docs) in `t`.
-/// Returns how many classes it renamed.
+/// `variables` lists, per unit (by top-level class), the root packages that enum constants
+/// of the unit obscure.
 pub(crate) fn rename(
     program: &Program<'_>,
     units: &Units,
     decl_refs: &DeclRefs,
+    variables: &BTreeMap<ClassId, BTreeSet<String>>,
     t: &mut AliasTable,
-) -> usize {
+) -> Renamed {
     let s = program.symbols();
     // The top-level class of every member class, and the printed member types of each
     // class, by the alias table (framework member classes included).
@@ -234,23 +257,32 @@ pub(crate) fn rename(
         }
     }
     let units: Vec<(&ClassId, &Vec<ClassId>)> = classes_of.iter().collect();
-    let renamed: BTreeSet<ClassId> = units
+    let none = BTreeSet::new();
+    let found: Vec<Colliding> = units
         .par_iter()
-        .flat_map_iter(|&(top, classes)| {
+        .map(|&(top, classes)| {
             let refs = refs_of.get(top).map_or(&[][..], Vec::as_slice);
             colliding(
                 program,
                 *top,
                 classes,
                 refs,
+                variables.get(top).unwrap_or(&none),
                 &printed,
                 &members_of,
                 &package_types,
             )
         })
         .collect();
+    let mut out = Renamed::default();
+    let mut renamed: BTreeSet<ClassId> = BTreeSet::new();
+    for (&(top, _), c) in units.iter().zip(found) {
+        renamed.extend(c.classes);
+        out.unresolved
+            .extend(c.unresolved.into_iter().map(|r| (*top, r.into())));
+    }
     if renamed.is_empty() {
-        return 0;
+        return out;
     }
     // New names, unique program-wide: no printed simple name of any class nor any root
     // package (a class named like a root package would obscure it in its turn).
@@ -278,83 +310,118 @@ pub(crate) fn rename(
             ClassAlias::top_level(&p.package, &name).renamed(&original),
         ));
     }
-    let n = aliases.len();
+    out.count = aliases.len();
     for (ty, a) in aliases {
         t.set_class(ty, a);
     }
-    n
+    out
+}
+
+/// A referenced type and its printed identity.
+type Referenced = (TypeId, Printed);
+
+/// What [`colliding`] found in one unit.
+#[derive(Default)]
+struct Colliding {
+    /// The program classes to rename.
+    classes: Vec<ClassId>,
+    /// The roots of the unit's enum constants under which a framework class would need a
+    /// new name.
+    unresolved: BTreeSet<Box<str>>,
 }
 
 /// The program classes unit `top` (of classes `classes`, referencing the top-level types
-/// `refs`) needs renamed: the referenced top-level types of other packages whose root
-/// package the unit obscures and whose simple name is in the unit's scope or is that of
-/// another referenced type.
+/// `refs`, its enum constants obscuring the roots `variables`) needs renamed: the
+/// referenced top-level types of other packages whose root package the unit obscures and
+/// whose simple name is in the unit's scope or is that of another referenced type, and the
+/// referenced types of its own package that a member type in scope shadows, under an
+/// obscured root. A framework type that would need the rename under a root of `variables`
+/// is reported instead.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the unit, and the program-wide indexes every unit reads"
+)]
 fn colliding(
     program: &Program<'_>,
     top: ClassId,
     classes: &[ClassId],
     refs: &[TypeId],
+    variables: &BTreeSet<String>,
     printed: &(dyn Fn(TypeId) -> Printed + Sync),
     members_of: &HashMap<TypeId, Vec<Box<str>>>,
     package_types: &HashMap<Box<str>, HashSet<Box<str>>>,
-) -> Vec<ClassId> {
+) -> Colliding {
     let Some(top_ty) = program.get_class_by_id(top).map(|d| d.ty) else {
-        return Vec::new();
+        return Colliding::default();
     };
     let package = printed(top_ty).package;
     let own: BTreeSet<TypeId> = classes
         .iter()
         .filter_map(|&c| program.get_class_by_id(c).map(|d| d.ty))
         .collect();
-    // The referenced types of other packages, by simple name; their roots.
-    let foreign: Vec<(TypeId, Printed)> = refs
+    // The referenced types, of other packages and of the unit's own.
+    let (foreign, same): (Vec<Referenced>, Vec<Referenced>) = refs
         .iter()
         .filter(|ty| !own.contains(ty))
         .map(|&ty| (ty, printed(ty)))
-        .filter(|(_, p)| p.package != package)
-        .collect();
-    if foreign.is_empty() {
-        return Vec::new();
+        .partition(|(_, p)| p.package != package);
+    if foreign.is_empty() && same.is_empty() {
+        return Colliding::default();
     }
     let mut by_simple: HashMap<&str, usize> = HashMap::new();
     for (_, p) in &foreign {
         *by_simple.entry(&p.simple).or_default() += 1;
     }
-    // A root no type name of the unit can obscure needs nothing more.
+    let members = member_names(program, &own, members_of);
+    let package_has = package_types.get(package.as_ref());
+    let in_scope = |n: &str| package_has.is_some_and(|p| p.contains(n)) || members.contains(n);
+    // A type of the unit's package prints qualified where a member type shadows it.
+    let shadowed: Vec<&Referenced> = same
+        .iter()
+        .filter(|(_, p)| p.root.is_some() && members.contains(p.simple.as_ref()))
+        .collect();
+    // A root no name of the unit can obscure needs nothing more.
     let roots: HashSet<&str> = foreign
         .iter()
+        .chain(shadowed.iter().copied())
         .filter_map(|(_, p)| p.root.as_deref())
         .collect();
-    let scope = scope_names(program, &own, &package, members_of, package_types);
     let obscured: HashSet<&str> = roots
         .into_iter()
-        .filter(|r| scope.contains(*r) || by_simple.contains_key(r))
+        .filter(|r| in_scope(r) || by_simple.contains_key(r) || variables.contains(*r))
         .collect();
     if obscured.is_empty() {
-        return Vec::new();
+        return Colliding::default();
     }
-    foreign
-        .iter()
-        .filter(|(_, p)| p.root.as_deref().is_some_and(|r| obscured.contains(r)))
-        .filter(|(_, p)| {
-            scope.contains(p.simple.as_ref())
-                || by_simple.get(p.simple.as_ref()).is_some_and(|&n| n > 1)
-        })
-        .filter_map(|(ty, _)| program.class_id(*ty))
-        .collect()
+    let under = |p: &Printed| p.root.as_deref().is_some_and(|r| obscured.contains(r));
+    let foreign_hits = foreign.iter().filter(|(_, p)| {
+        under(p)
+            && (in_scope(p.simple.as_ref())
+                || by_simple.get(p.simple.as_ref()).is_some_and(|&n| n > 1))
+    });
+    let same_hits = shadowed.into_iter().filter(|(_, p)| under(p));
+    let mut out = Colliding::default();
+    for (ty, p) in foreign_hits.chain(same_hits) {
+        match program.class_id(*ty) {
+            Some(c) => out.classes.push(c),
+            None => {
+                if let Some(r) = p.root.as_deref().filter(|r| variables.contains(*r)) {
+                    out.unresolved.insert(r.into());
+                }
+            }
+        }
+    }
+    out
 }
 
-/// The simple names in scope in a unit of classes `own` and printed package `package`: its
-/// classes, the member types of its classes and all their supertypes, and the top-level
-/// types of its package.
-fn scope_names(
+/// The simple names of the member types of the classes `own` and of all their supertypes
+/// (framework ones included).
+fn member_names<'m>(
     program: &Program<'_>,
     own: &BTreeSet<TypeId>,
-    package: &str,
-    members_of: &HashMap<TypeId, Vec<Box<str>>>,
-    package_types: &HashMap<Box<str>, HashSet<Box<str>>>,
-) -> HashSet<Box<str>> {
-    let mut out: HashSet<Box<str>> = package_types.get(package).cloned().unwrap_or_default();
+    members_of: &'m HashMap<TypeId, Vec<Box<str>>>,
+) -> HashSet<&'m str> {
+    let mut out: HashSet<&'m str> = HashSet::new();
     let mut seen: HashSet<TypeId> = HashSet::new();
     let mut stack: Vec<TypeId> = own.iter().copied().collect();
     while let Some(ty) = stack.pop() {
@@ -365,7 +432,7 @@ fn scope_names(
             continue;
         }
         if let Some(m) = members_of.get(&ty) {
-            out.extend(m.iter().cloned());
+            out.extend(m.iter().map(AsRef::as_ref));
         }
         if let Some(d) = program.class_decl(ty) {
             stack.extend(d.superclass);

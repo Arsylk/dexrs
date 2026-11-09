@@ -19,11 +19,23 @@
 //! `ArrayList<l>`), and a method it overrides has a generic signature without
 //! type parameters of its own whose parameter types, substituted with the type arguments
 //! through which the class sees the overridden method's class, erase to other types than
-//! the method's descriptor (or whose return type does), while the class declares no other
-//! method of that name with those erased parameter types (a bridge beside its target, or an
-//! overload). The overridden method's signature comes from the declarations view, framework
-//! methods included; a signature naming a type variable of an enclosing class, a parameter
-//! type that does not print, or a class view that is raw leaves the method as it is.
+//! the method's descriptor (or whose return type does, or whose return type is a type
+//! variable the descriptor's `Object` stands for), while neither the class nor any of its
+//! supertypes declares another method of that name with those erased parameter types (a
+//! bridge beside its target, an overload, or an inherited implementation: kotlinc's bridge
+//! `compare(Object, Object)` calling the `compare(String, String)` an open superclass
+//! declares, which the narrowed form would override and so call itself). The return type
+//! then prints substituted whenever it differs from the descriptor's (`V put(K, V)`, not
+//! `Object put(K, V)`, which javac rejects against `Map<K, V>`'s). The overridden method's
+//! signature comes from the declarations view, framework methods included; a signature
+//! naming a type variable of an enclosing class, a parameter type that does not print, or a
+//! class view that is raw leaves the method as it is.
+//!
+//! The casts [`cast_returns`] adds are the price of the narrowed return javac requires: a
+//! value the erased form returns unchecked is cast to the narrowed class, which can throw
+//! only where the original program held a value of another class under the supertype's type
+//! argument (heap pollution through a raw or unchecked path). A type variable takes an
+//! unchecked cast, which never throws.
 
 use std::collections::BTreeSet;
 
@@ -38,7 +50,7 @@ use dexrs_types::{Type, TypeArg, TypeVar, TypeVarOwner, UnitSignatures, Variance
 pub(crate) struct Substituted {
     /// The parameter types.
     pub params: Vec<JType>,
-    /// The return type, when its erasure differs from the descriptor's.
+    /// The return type, when it differs from the descriptor's.
     pub ret: Option<JType>,
 }
 
@@ -93,14 +105,20 @@ pub(crate) fn substituted(
         }
         let erased: Vec<Type> = params.iter().map(|t| sigs.erasure(program, t)).collect();
         let params_differ = erased != own_params;
-        let ret_differs = match (&ret, &own_ret) {
-            (Some(r), Some(own)) => {
-                matches!(own, Type::Class { .. } | Type::Array(_))
-                    && sigs.erasure(program, r) != *own
+        // The substituted return, when the descriptor's is a reference type it differs from:
+        // by erasure (a narrowed class), or only as a type (`V` standing for `Object`).
+        let ret_new = match (&ret, &own_ret) {
+            (Some(r), Some(own)) if matches!(own, Type::Class { .. } | Type::Array(_)) => {
+                (r != own).then_some(r)
             }
-            _ => false,
+            _ => None,
         };
-        if !params_differ && !ret_differs {
+        let ret_differs =
+            ret_new.is_some_and(|r| own_ret.as_ref() != Some(&sigs.erasure(program, r)));
+        // A type variable (or an array of one) the descriptor's erasure stands for: the
+        // erased return does not override the supertype's (JLS §8.4.8.3).
+        let ret_var = ret_new.is_some_and(is_type_var);
+        if !params_differ && !ret_differs && !ret_var {
             continue;
         }
         // The supertype's types only narrow the method's: each erases to a subtype of the
@@ -118,17 +136,21 @@ pub(crate) fn substituted(
         if !narrows {
             continue;
         }
-        if params_differ && declares(s, class, def.id, sym.name, &erased) {
+        if params_differ
+            && (declares(s, class, def.id, sym.name, &erased)
+                || inherits(program, class.ty, name, &erased))
+        {
             continue;
         }
         let params: Vec<JType> = params
             .iter()
             .map(|t| dexrs_idioms::type_to_jtype(t, sigs))
             .collect::<Option<_>>()?;
-        let ret = if ret_differs {
-            Some(dexrs_idioms::type_to_jtype(ret.as_ref()?, sigs)?)
-        } else {
-            None
+        let ret = match ret_new.map(|r| dexrs_idioms::type_to_jtype(r, sigs)) {
+            Some(Some(r)) => Some(r),
+            // A return that must change and does not print leaves the method as it is.
+            Some(None) if ret_differs || ret_var => return None,
+            Some(None) | None => None,
         };
         return Some(Substituted { params, ret });
     }
@@ -177,14 +199,19 @@ fn cast_in(program: &Program<'_>, stmts: &mut [Stmt], ret: &JType, depth: usize)
 
 /// Whether a value of type `from` needs a cast to be returned as `to`: both are classes and
 /// `from`'s is not `to`'s or a subclass of it, both are arrays whose components need one,
-/// or `to` is an array or a type variable and `from` is `java.lang.Object` (for a type
-/// variable an unchecked cast, legal whatever its bound).
+/// `to` is an array and `from` is `java.lang.Object`, or `to` is a type variable and `from`
+/// is a class, an array or another type variable (an unchecked cast, legal whatever its
+/// bound, which never throws).
 fn needs_cast(program: &Program<'_>, from: &JType, to: &JType) -> bool {
     match (from, to) {
         (JType::Array(a), JType::Array(b)) => needs_cast(program, a, b),
-        (_, JType::TypeVar { .. } | JType::Array(_)) => {
-            from.class_id() == Some(program.object_type())
+        (_, JType::TypeVar { .. }) => {
+            matches!(
+                from,
+                JType::Class { .. } | JType::Array(_) | JType::TypeVar { .. }
+            ) && from != to
         }
+        (_, JType::Array(_)) => from.class_id() == Some(program.object_type()),
         _ => match (from.class_id(), to.class_id()) {
             (Some(a), Some(b)) => a != b && program.is_subtype(a, b) != dexrs_model::Subtype::Yes,
             _ => false,
@@ -340,4 +367,93 @@ fn declares(
                     })
             })
     })
+}
+
+/// Whether `t` is a type variable or an array of one.
+fn is_type_var(t: &Type) -> bool {
+    match t {
+        Type::TypeVar(_) => true,
+        Type::Array(e) => is_type_var(e),
+        _ => false,
+    }
+}
+
+/// How many supertypes [`inherits`] visits at most; past it the method counts as inherited,
+/// which leaves it in its erased form.
+const MAX_INHERITED_WALK: usize = 4096;
+
+/// Whether a proper supertype of class `ty` (a superclass or an interface, of the program or
+/// the framework) declares an instance method named `name` that is neither private nor a
+/// constructor and whose parameters erase to `params`: a method taking the substituted form
+/// would override it.
+pub(crate) fn inherits(program: &Program<'_>, ty: TypeId, name: &str, params: &[Type]) -> bool {
+    let s = program.symbols();
+    let mut queue: Vec<TypeId> = Vec::new();
+    let mut seen: BTreeSet<TypeId> = BTreeSet::from([ty]);
+    let push = |t: TypeId, queue: &mut Vec<TypeId>, seen: &mut BTreeSet<TypeId>| {
+        if let Some(d) = program.class_decl(t) {
+            for sup in d.superclass.into_iter().chain(d.interfaces.iter().copied()) {
+                if seen.insert(sup) {
+                    queue.push(sup);
+                }
+            }
+        }
+    };
+    push(ty, &mut queue, &mut seen);
+    let mut visited = 0usize;
+    while let Some(t) = queue.pop() {
+        visited += 1;
+        if visited > MAX_INHERITED_WALK {
+            return true;
+        }
+        let found = if let Some(def) = program.class(t) {
+            def.methods.iter().any(|m| {
+                !m.access.is_static()
+                    && !m.access.is_private()
+                    && !m.access.is_constructor()
+                    && s.get_method(m.id).is_some_and(|x| {
+                        s.get_string(x.name) == Some(name)
+                            && s.get_proto(x.proto).is_some_and(|p| {
+                                p.params.len() == params.len()
+                                    && p.params.iter().zip(params).all(|(&a, b)| {
+                                        Type::of_descriptor(s, a).as_ref() == Some(b)
+                                    })
+                            })
+                    })
+            })
+        } else {
+            program.framework_methods(t, name).iter().any(|f| {
+                !f.decl.access.is_static()
+                    && !f.decl.access.is_private()
+                    && !f.decl.access.is_constructor()
+                    && descriptor_params(s, &f.descriptor).is_some_and(|p| p == params)
+            })
+        };
+        if found {
+            return true;
+        }
+        push(t, &mut queue, &mut seen);
+    }
+    false
+}
+
+/// The parameter types of method descriptor `d`, `None` when one is not interned.
+fn descriptor_params(s: &Symbols, d: &str) -> Option<Vec<Type>> {
+    let inner = d.strip_prefix('(')?.split_once(')')?.0;
+    let mut out = Vec::new();
+    let mut rest = inner;
+    while !rest.is_empty() {
+        let dims = rest.len() - rest.trim_start_matches('[').len();
+        let after = rest.get(dims..)?;
+        let len = if after.starts_with('L') {
+            after.find(';')?.checked_add(1)?
+        } else {
+            1
+        };
+        let end = dims.checked_add(len)?;
+        let one = rest.get(..end)?;
+        out.push(Type::of_descriptor(s, s.lookup_type(one)?)?);
+        rest = rest.get(end..)?;
+    }
+    Some(out)
 }

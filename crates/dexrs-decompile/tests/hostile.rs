@@ -1,5 +1,6 @@
 //! Generated hostile inputs (`docs/DECOMPILE.md` §1: every stage is bounded): shapes that
-//! made the plan or a unit's finish exponential or quadratic, each built with smali at test
+//! made the plan or a unit's finish exponential or quadratic (among them a program
+//! repackaged into one package), each built with smali at test
 //! time and run against a time bound far above what linear work needs and far below what
 //! the old behaviour took. The bounds are for a debug build on a loaded machine; the
 //! measured times are printed. The class-level fallback's order analyses (§11) are among
@@ -148,6 +149,42 @@ mod tests {
             assert!(out.text.contains("class a1 implements I"), "{}", out.text);
             assert!(t < Duration::from_secs(30), "plan took {t:?}");
         });
+    }
+
+    /// `n` classes in the unnamed package (R8's `-repackageclasses ''`), each with one empty
+    /// static method.
+    fn one_package(n: usize) -> Vec<(String, String)> {
+        (0..n)
+            .map(|i| {
+                let c = format!(
+                    ".class public LX{i};\n.super Ljava/lang/Object;\n\n\
+                     .method public static m()V\n    .registers 0\n    return-void\n.end method\n"
+                );
+                class(&format!("X{i}"), &c)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_program_in_one_package_is_planned_in_linear_time() {
+        // The obscured-package rule copied the top-level type names of a unit's package for
+        // every unit referencing another package: quadratic in the size of one package, a
+        // release build took 1.5-2.4 s at 16,000 classes and 8-10 s at 32,000.
+        // Quadratic, a debug build took 2.5 s at 16,000 classes and 9 s at 32,000.
+        let mut times = Vec::new();
+        for n in [16_000, 32_000] {
+            let tag = format!("one-package-{n}");
+            with_generated(&tag, &one_package(n), |_, plan, t| {
+                assert_eq!(plan.units().len(), n);
+                times.push(t);
+            });
+        }
+        if let [small, large] = times[..] {
+            assert!(
+                large < small.saturating_mul(5) / 2 + Duration::from_secs(1),
+                "plan took {small:?} for 16,000 classes and {large:?} for 32,000"
+            );
+        }
     }
 
     /// A chain of `n` classes, each nested in the previous through `EnclosingClass`.

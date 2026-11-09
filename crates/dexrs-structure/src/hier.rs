@@ -22,13 +22,17 @@
 //! so the `if` before an early exit and the exit itself carry no catch edge. The body is
 //! every node the code after the `MonitorEnter` reaches by normal edges up to the blocks
 //! that release the lock: blocks whose first instruction that can throw is `MonitorExit`
-//! of the lock. A releasing block after which nothing can throw ends the body inside the
-//! statement (its `return`, `throw` or jump stays there); one followed by code that can
-//! throw is the statement's join, after it. Either way its `MonitorExit` is removed. The
-//! nodes the handler covers must all lie in a body, and every other node of a body must
-//! be one through which nothing escapes; a region nested in it on the same lock (R8
-//! inlines a synchronized method into another holding the lock) is formed first and its
-//! monitor operations are its own.
+//! of the lock. A releasing block after which no instruction can throw ends the body
+//! inside the statement (its `return`, `throw` or jump stays there); one followed by code
+//! that can throw is the statement's join, after it. Either way its `MonitorExit` is
+//! removed. A releasing block that ends in `throw` must throw to exactly the chain the
+//! statement's exceptions escape with, the monitor handler's rethrow's: the printed
+//! `throw` leaves the statement and goes on with that chain, so any other catch list
+//! (another handler, or the monitor handler itself, which would release the lock a second
+//! time) fails the region. The nodes the handler covers must all lie in a body, and every
+//! other node of a body must be one through which nothing escapes; a region nested in it
+//! on the same lock (R8 inlines a synchronized method into another holding the lock) is
+//! formed first and its monitor operations are its own.
 //!
 //! Catch lists are compared modulo shadowing ([`shadows`]): d8 and R8 drop an entry that
 //! an earlier one catches all of (a catch-all, the same class, a superclass), so a range
@@ -36,7 +40,8 @@
 //! encloses lists only the `IOException` handler, and a `finally` handler's range lists
 //! nothing past its catch-all. A monitor handler may also be entered through several
 //! catch-all handlers that merge into its `monitor-exit` (R8 splits the body's ranges);
-//! their keys are all the region's.
+//! their keys are all the region's. A rethrow that the monitor handler itself covers (one
+//! catch-all into it, or into one of the merged handlers) names no enclosing chain.
 //!
 //! The collapsed regions form a tree: the root region holds the method's top-level nodes,
 //! a `Try` node holds its body and its clause regions, a `Sync` node its body. Each region
@@ -185,6 +190,62 @@ impl Keys {
 
     fn list(&self, k: KeyId) -> &[Catch] {
         self.lists.get(k).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// The suffixes of a set of catch lists, as a trie read from the end of a list: a
+/// non-empty suffix is its first entry followed by a shorter suffix, so one walk from the
+/// end of any list finds every suffix of it that is one of the set, in time linear in its
+/// length.
+struct SuffixKeys {
+    /// The suffix made of an entry followed by the suffix with the given id; id 0 is the
+    /// empty suffix.
+    cons: HashMap<(Catch, usize), usize>,
+    /// Whether each suffix is a whole list of the set.
+    whole: Vec<bool>,
+}
+
+impl SuffixKeys {
+    /// The suffixes of `lists`; the empty list is always one of the set.
+    fn new<'l>(lists: impl Iterator<Item = &'l [Catch]>) -> Self {
+        let mut s = Self {
+            cons: HashMap::new(),
+            whole: vec![true],
+        };
+        for list in lists {
+            let mut cur = 0;
+            for &c in list.iter().rev() {
+                let fresh = s.whole.len();
+                cur = *s.cons.entry((c, cur)).or_insert(fresh);
+                if cur == fresh {
+                    s.whole.push(false);
+                }
+            }
+            if let Some(w) = s.whole.get_mut(cur) {
+                *w = true;
+            }
+        }
+        s
+    }
+
+    /// For each position `m` in `0..=list.len()`, whether `list[m..]` is a list of the set.
+    fn of(&self, list: &[Catch]) -> Vec<bool> {
+        let mut out = vec![false; list.len() + 1];
+        let mut cur = 0;
+        if let Some(slot) = out.get_mut(list.len()) {
+            *slot = self.whole.first().copied().unwrap_or(false);
+        }
+        for (m, c) in list.iter().enumerate().rev() {
+            // No longer suffix is in the set once a shorter one is not a suffix of one.
+            let Some(&next) = self.cons.get(&(*c, cur)) else {
+                break;
+            };
+            cur = next;
+            if let Some(slot) = out.get_mut(m) {
+                *slot = self.whole.get(cur).copied().unwrap_or(false);
+            }
+        }
+        out
     }
 }
 
@@ -499,6 +560,9 @@ struct Builder<'c, 'a, 'p> {
     /// The keys below this one are catch lists of blocks of the method; the others are
     /// chains interned while keys are split.
     real_keys: KeyId,
+    /// The suffixes of the keys below `real_keys`, built when a lifting build first asks
+    /// which suffixes of a list are such keys.
+    real_suffixes: Option<SuffixKeys>,
     /// Whether one caught class is known to be a subtype of another ([`shadows`]),
     /// memoised per pair.
     sub_memo: HashMap<(TypeId, TypeId), bool>,
@@ -536,8 +600,9 @@ struct LockFacts {
 /// R8 moves constants and arithmetic before the exit).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Release {
-    /// Nothing after the `MonitorExit` can throw: the block ends a `synchronized` body
-    /// inside it, its `return`, `throw` or jump inside the statement.
+    /// No instruction after the `MonitorExit` can throw: the block ends a `synchronized`
+    /// body inside it, its `return`, `throw` or jump inside the statement (a `throw` only
+    /// when its catch list is the chain the statement escapes with).
     Tail,
     /// Code that can throw follows the `MonitorExit` (javac and R8 leave the code after
     /// the statement in the block that releases): the block is the statement's join and
@@ -551,6 +616,17 @@ enum Release {
 /// with that handler taken as an ordinary catch-all.
 pub(crate) fn build(cx: &mut Cx<'_, '_>) -> Result<Hier> {
     let saved = cx.ledger.clone();
+    // The values some MonitorEnter locks, once for every build.
+    cx.charge(cx.ir.insts.len() as u64 + 1)?;
+    let locked: BTreeSet<ValueId> = cx
+        .ir
+        .insts
+        .iter()
+        .filter_map(|inst| match inst.op {
+            Op::MonitorEnter { obj } => Some(obj),
+            _ => None,
+        })
+        .collect();
     let all_relaxed: BTreeSet<BlockId> = cx
         .ir
         .block_ids()
@@ -567,7 +643,7 @@ pub(crate) fn build(cx: &mut Cx<'_, '_>) -> Result<Hier> {
     let mut tries: Vec<(bool, bool, bool)> = Vec::new();
     let lifted = [(false, true, true), (true, true, true)];
     for _ in 0..8 {
-        match build_with(cx, &plain, false, false) {
+        match build_with(cx, &locked, &plain, false, false) {
             Err(Error::Monitor { handler, why })
                 if all_relaxed.contains(&handler) && plain.insert(handler) =>
             {
@@ -598,7 +674,7 @@ pub(crate) fn build(cx: &mut Cx<'_, '_>) -> Result<Hier> {
     for (all, evidence, lift) in tries {
         cx.ledger = saved.clone();
         let set = if all { &all_relaxed } else { &plain };
-        match build_with(cx, set, evidence, lift) {
+        match build_with(cx, &locked, set, evidence, lift) {
             Err(e) if !matches!(e, Error::Budget) => {
                 first.get_or_insert(e);
             }
@@ -639,12 +715,14 @@ fn relaxed_handler(cx: &Cx<'_, '_>, h: BlockId) -> bool {
     true
 }
 
-/// One build: the handlers in `plain` are ordinary catch-alls; with `evidence`, a key's
-/// parent chain may be the one its handlers' code names rather than the rest of the key;
-/// with `lift`, the keys of `try` statements inside a catch clause stand for the chain
-/// they lie in (`Builder::lift_nested`).
+/// One build: `locked` holds the values some `MonitorEnter` locks; the handlers in `plain`
+/// are ordinary catch-alls; with `evidence`, a key's parent chain may be the one its
+/// handlers' code names rather than the rest of the key; with `lift`, the keys of `try`
+/// statements inside a catch clause stand for the chain they lie in
+/// (`Builder::lift_nested`).
 fn build_with(
     cx: &mut Cx<'_, '_>,
+    locked: &BTreeSet<ValueId>,
     plain: &BTreeSet<BlockId>,
     evidence: bool,
     lift: bool,
@@ -668,10 +746,11 @@ fn build_with(
         evidence_parents: evidence,
         lift_nested: lift,
         real_keys: 0,
+        real_suffixes: None,
         sub_memo: HashMap::new(),
     };
-    b.init()?;
-    b.find_monitors(plain)?;
+    b.init(locked)?;
+    b.find_monitors(plain, locked)?;
     b.real_keys = b.keys.lists.len();
     let plans = b.plan_keys()?;
     let order = b.order(&plans)?;
@@ -682,7 +761,7 @@ fn build_with(
 }
 
 impl Builder<'_, '_, '_> {
-    fn init(&mut self) -> Result<()> {
+    fn init(&mut self, locked: &BTreeSet<ValueId>) -> Result<()> {
         for blk in self.cx.ir.block_ids() {
             self.cx.charge(1)?;
             let block = self.cx.block(blk)?;
@@ -701,7 +780,7 @@ impl Builder<'_, '_, '_> {
                 // (javac leaves `monitor-exit; return` out of the monitor handler's range,
                 // in a catch clause too); its `MonitorExit` goes with the statement, or
                 // stays raw and the method falls back.
-                (self.cx.may_throw_unsafe(blk) && !self.releases_only(blk)?).then_some(ROOT)
+                (self.cx.may_throw_unsafe(blk) && !self.releases_only(blk, locked)?).then_some(ROOT)
             } else if self.cx.may_throw(blk) {
                 Some(self.keys.intern(&block.catches))
             } else {
@@ -739,22 +818,18 @@ impl Builder<'_, '_, '_> {
     }
 
     /// Whether uncovered block `b` throws nothing but through a `MonitorExit` that
-    /// releases a lock some `MonitorEnter` of the method takes, as the end of a
-    /// `synchronized` body ([`Release::Tail`]) that returns or jumps.
-    fn releases_only(&self, b: BlockId) -> Result<bool> {
+    /// releases a lock some `MonitorEnter` of the method takes (one of `locked`), as the
+    /// end of a `synchronized` body ([`Release::Tail`]) that returns or jumps.
+    fn releases_only(&mut self, b: BlockId, locked: &BTreeSet<ValueId>) -> Result<bool> {
         let block = self.cx.block(b)?;
         if matches!(block.term, Terminator::Throw(_)) {
             return Ok(false);
         }
+        self.cx.charge(block.insts.len() as u64 + 1)?;
         let Some((lock, _, Release::Tail)) = self.release_of(b)? else {
             return Ok(false);
         };
-        Ok(self
-            .cx
-            .ir
-            .insts
-            .iter()
-            .any(|x| matches!(x.op, Op::MonitorEnter { obj } if obj == lock)))
+        Ok(locked.contains(&lock))
     }
 
     /// The blocks dominated by `h`, without the subtrees of the blocks `stop` names
@@ -785,27 +860,20 @@ impl Builder<'_, '_, '_> {
             .collect()
     }
 
-    /// Finds the catch-all handlers of the form `Exception e; MonitorExit m; throw e`
-    /// whose `MonitorExit` the handler itself covers.
-    fn find_monitors(&mut self, plain: &BTreeSet<BlockId>) -> Result<()> {
-        // The values some MonitorEnter locks.
-        let locked: BTreeSet<ValueId> = self
-            .cx
-            .ir
-            .insts
-            .iter()
-            .filter_map(|inst| match inst.op {
-                Op::MonitorEnter { obj } => Some(obj),
-                _ => None,
-            })
-            .collect();
-        self.cx.charge(self.cx.ir.insts.len() as u64)?;
+    /// Finds the catch-all handlers of the form `Exception e; MonitorExit m; throw e` on a
+    /// lock of `locked` (the values some `MonitorEnter` locks), other than those in
+    /// `plain`, and the monitor handlers entered through several catch-all handlers.
+    fn find_monitors(
+        &mut self,
+        plain: &BTreeSet<BlockId>,
+        locked: &BTreeSet<ValueId>,
+    ) -> Result<()> {
         for h in self.handlers() {
             self.cx.charge(4)?;
             if plain.contains(&h) {
                 continue;
             }
-            if let Some(m) = self.monitor_handler(h, &locked)? {
+            if let Some(m) = self.monitor_handler(h, locked)? {
                 let idx = self.monitors.len();
                 for &blk in &m.blocks {
                     if let Some(slot) = self.monitor_of.get_mut(blk.index()) {
@@ -816,7 +884,7 @@ impl Builder<'_, '_, '_> {
                 self.monitors.push(m);
             }
         }
-        self.merged_monitors(plain, &locked)
+        self.merged_monitors(plain, locked)
     }
 
     /// Finds the monitor handlers R8 enters through several catch-all handlers: each of
@@ -1030,14 +1098,16 @@ impl Builder<'_, '_, '_> {
             [l] if locked.contains(l) => *l,
             _ => return Ok(None),
         };
+        // A rethrow that a catch-all of the handler's own covers (javac's loop handler, or
+        // one of the group) names no chain, as for a single monitor handler covering its
+        // rethrow; covered by its own handler and anything else, it is no monitor handler.
         let rb = self.cx.block(rethrow)?;
-        let catches: Vec<Catch> = rb
-            .catches
-            .iter()
-            .copied()
-            .filter(|c| Some(c.handler) != lp)
-            .collect();
-        let rethrow_key = self.keys.intern(&catches);
+        let own = |c: &Catch| Some(c.handler) == lp || group.contains(&c.handler);
+        let rethrow_key = match rb.catches.as_slice() {
+            [c] if c.ty.is_none() && own(c) => ROOT,
+            cs if cs.iter().any(own) => return Ok(None),
+            cs => self.keys.intern(cs),
+        };
         Ok(Some(MonitorHandler {
             lock,
             blocks,
@@ -1201,6 +1271,8 @@ impl Builder<'_, '_, '_> {
         let mut by_key: HashMap<(KeyId, bool), [Vec<bool>; 3]> = HashMap::new();
         let mut by_handler: HashMap<BlockId, [Vec<usize>; 3]> = HashMap::new();
         let mut need: Vec<Option<usize>> = Vec::with_capacity(len);
+        // For each position, the first later one whose suffix is a block's catch list.
+        let mut next_real: Option<Vec<usize>> = None;
         for j in 0..len {
             let e = ev(j);
             if e.is_empty() {
@@ -1208,14 +1280,17 @@ impl Builder<'_, '_, '_> {
                 // `lift_nested`, the rest of the list is the chain when some block lies in
                 // exactly that chain: the `try` is nested in another (a `catch` without
                 // code inside a clause that a `finally` covers), not one with its clauses.
-                let real = self.lift_nested.then(|| {
-                    (j + 1..len).find(|&m| {
-                        list.get(m..)
-                            .and_then(|t| self.keys.map.get(t))
-                            .is_some_and(|&q| q < self.real_keys)
-                    })
-                });
-                need.push(real.flatten());
+                let mut real = None;
+                if self.lift_nested {
+                    if next_real.is_none() {
+                        next_real = Some(self.next_real_suffix(list)?);
+                    }
+                    real = next_real
+                        .as_ref()
+                        .and_then(|v| v.get(j + 1).copied())
+                        .filter(|&m| m < len);
+                }
+                need.push(real);
                 continue;
             }
             let h = list.get(j).map_or(block, |c| c.handler);
@@ -1343,6 +1418,26 @@ impl Builder<'_, '_, '_> {
             monitor,
             catch_all: ends_catch_all,
         })
+    }
+
+    /// For each position `m` of `list`, the first position at or after `m` whose suffix
+    /// is the catch list of a block of the method (a key below `real_keys`), not counting
+    /// the empty suffix; `list.len()` when there is none. One walk from the end of the
+    /// list over the suffixes of those keys, built once per build.
+    fn next_real_suffix(&mut self, list: &[Catch]) -> Result<Vec<usize>> {
+        if self.real_suffixes.is_none() {
+            let lists = self.keys.lists.get(1..self.real_keys).unwrap_or(&[]);
+            let work: u64 = lists.iter().map(|l| l.len() as u64 + 1).sum();
+            self.cx.charge(work + 1)?;
+            self.real_suffixes = Some(SuffixKeys::new(lists.iter().map(Vec::as_slice)));
+        }
+        self.cx.charge(list.len() as u64 + 1)?;
+        let real = self
+            .real_suffixes
+            .as_ref()
+            .map(|s| s.of(list))
+            .unwrap_or_default();
+        Ok(next_true(real.get(..list.len()).unwrap_or(&[])))
     }
 
     /// The first of `chains` that every one of them nests in ([`nests_in`], loosely).
@@ -2462,9 +2557,9 @@ impl Builder<'_, '_, '_> {
                 if split && n == e {
                     continue;
                 }
-                // A releasing block's code before its `MonitorExit` cannot throw and its
+                // A releasing block's code before its `MonitorExit` cannot throw, and its
                 // code after it is printed inside the statement only when nothing there
-                // can throw either: whatever key it carries, nothing escapes it.
+                // can throw but a final `throw`, whose chain `check_sync_exits` checks.
                 if self.release_at(lock, n).is_none() {
                     inner.push(n);
                 }
@@ -2500,9 +2595,10 @@ impl Builder<'_, '_, '_> {
                 }
             }
             let set: BTreeSet<NodeId> = body.iter().copied().collect();
+            let escape = plan.escapes.then_some(plan.parent);
             let exits = self
-                .check_sync_exits(&body, &joins, lock, enter)?
-                .ok_or(cycle("a way out of the body does not release the lock"))?;
+                .check_sync_exits(&body, &joins, lock, enter, escape)?
+                .map_err(cycle)?;
             assigned.extend(set.iter().copied());
             self.cx.remove(enter, Removal::MonitorEnter);
             for x in exits {
@@ -2521,7 +2617,7 @@ impl Builder<'_, '_, '_> {
                 }),
                 entry: s,
                 succs: Vec::new(),
-                escape: plan.escapes.then_some(plan.parent),
+                escape,
             };
             self.install(node, e, &set, &[region.as_slice()])?;
             formed += 1;
@@ -2753,14 +2849,21 @@ impl Builder<'_, '_, '_> {
     /// leaving the body comes from a [`Release::Tail`] block or enters one of the region's
     /// joins, each `return` follows a release, a releasing block's edges all leave the
     /// body for code after it, and no other `MonitorExit` or `MonitorEnter` of the lock
-    /// lies in the body. Returns the releasing blocks' and the joins' `MonitorExit`s.
+    /// lies in the body. A releasing block that ends in `throw` must throw to `escape`,
+    /// the chain the statement's exceptions propagate with: in Java its `throw` leaves the
+    /// statement, releasing the lock, and goes on with that chain, while in the bytecode it
+    /// goes where the block's catch list sends it (another handler, or the monitor handler,
+    /// which would release the lock a second time). Returns the releasing blocks' and the
+    /// joins' `MonitorExit`s, or why the body does not match.
     fn check_sync_exits(
         &mut self,
         body: &[NodeId],
         joins: &[NodeId],
         lock: ValueId,
         enter: InstId,
-    ) -> Result<Option<Vec<InstId>>> {
+        escape: Option<KeyId>,
+    ) -> Result<std::result::Result<Vec<InstId>, &'static str>> {
+        let unreleased = "a way out of the body does not release the lock";
         let mut blocks = Vec::new();
         for &n in body {
             self.blocks_of(n, &mut blocks);
@@ -2790,8 +2893,12 @@ impl Builder<'_, '_, '_> {
                     continue;
                 }
                 match self.cx.inst(i)?.op {
-                    Op::MonitorExit { obj } if obj == lock && Some(i) != first => return Ok(None),
-                    Op::MonitorEnter { obj } if obj == lock && i != enter => return Ok(None),
+                    Op::MonitorExit { obj } if obj == lock && Some(i) != first => {
+                        return Ok(Err(unreleased));
+                    }
+                    Op::MonitorEnter { obj } if obj == lock && i != enter => {
+                        return Ok(Err(unreleased));
+                    }
                     _ => {}
                 }
             }
@@ -2808,18 +2915,24 @@ impl Builder<'_, '_, '_> {
                 }
             }
             match rel {
-                Some((i, Release::Tail)) if !stays && !joined => exits.push(i),
+                Some((i, Release::Tail)) if !stays && !joined => {
+                    let key = self.block_key.get(b.index()).copied().flatten();
+                    if matches!(block.term, Terminator::Throw(_)) && key != escape {
+                        return Ok(Err("a throw after the release leaves by another chain"));
+                    }
+                    exits.push(i);
+                }
                 None if !leaves => {}
-                _ => return Ok(None),
+                _ => return Ok(Err(unreleased)),
             }
         }
         for j in &join_blocks {
             match releases.get(j) {
                 Some(&(i, Release::Join)) if !self.cx.removed(i) => exits.push(i),
-                _ => return Ok(None),
+                _ => return Ok(Err(unreleased)),
             }
         }
-        Ok(Some(exits))
+        Ok(Ok(exits))
     }
 
     fn finish(self) -> Result<Hier> {
@@ -2917,6 +3030,36 @@ mod tests {
                         nests_in(&k, &list, strict, &mut work, &mut fast),
                         reference::nested(&k, &list, strict, sub)
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_suffix_trie_finds_exactly_the_suffixes_that_are_lists_of_the_set() {
+        let mut rng = Rng(0x5851_f42d_4c95_7f2d);
+        for _ in 0..2_000 {
+            let set: Vec<Vec<Catch>> = (0..rng.next(6)).map(|_| random_list(&mut rng, 4)).collect();
+            let trie = SuffixKeys::new(set.iter().map(Vec::as_slice));
+            for _ in 0..8 {
+                // Often a list that ends like one of the set.
+                let mut list = random_list(&mut rng, 3);
+                if let Some(s) = set.get(rng.next(set.len() as u64 + 1) as usize) {
+                    let cut = rng.next(s.len() as u64 + 1) as usize;
+                    list.extend(s.get(cut..).unwrap_or(&[]).iter().copied());
+                }
+                let want: Vec<bool> = (0..=list.len())
+                    .map(|m| {
+                        let t = &list[m..];
+                        t.is_empty() || set.iter().any(|s| s.as_slice() == t)
+                    })
+                    .collect();
+                assert_eq!(trie.of(&list), want, "{list:?} in {set:?}");
+                // The first later suffix of the set, without the empty one.
+                let next = next_true(&want[..list.len()]);
+                for j in 0..list.len() {
+                    let brute = (j + 1..list.len()).find(|&m| want[m]);
+                    assert_eq!(Some(next[j + 1]).filter(|&m| m < list.len()), brute);
                 }
             }
         }

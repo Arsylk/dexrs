@@ -23,7 +23,8 @@ use std::process::Command;
 
 use common::{Mb, PUB, STATIC, World, field};
 use dexrs_ast::{
-    BodyErrorKind, Case, JType, JavaOutput, MemberKey, MethodKind, SpanId, Stmt, UnitAst, verify,
+    BodyErrorKind, Case, JClassKind, JType, JavaOutput, MemberAst, MemberKey, MethodKind, SpanId,
+    Stmt, UnitAst, verify,
 };
 use dexrs_classfile::ClassFile;
 use dexrs_ir::InvokeKind;
@@ -35,6 +36,8 @@ const DIAG_DUMP: &str = include_str!("support/DiagDump.java");
 struct Diag {
     kind: String,
     code: String,
+    /// The path of the file.
+    file: String,
     start: i64,
     pos: i64,
     message: String,
@@ -95,6 +98,7 @@ fn compile_files(dir: &Path, files: &[PathBuf], options: &[&str]) -> (bool, Vec<
             diags.push(Diag {
                 kind: f[0].to_owned(),
                 code: f[1].to_owned(),
+                file: f[2].to_owned(),
                 start: f[3].parse().unwrap(),
                 pos: f[4].parse().unwrap(),
                 message: f[6].to_owned(),
@@ -401,6 +405,33 @@ fn holder(w: &mut World, desc: &str, name: &str, value: Option<i32>) -> UnitAst 
     }
 }
 
+/// A public interface `desc` with a static method `method()` returning `value` and a
+/// constant `int F = 5`, as its own unit; the name environment records it as an interface.
+fn interface_holder(w: &mut World, desc: &str, method: &str, value: i32) -> UnitAst {
+    let ty = w.t(desc);
+    w.env.add_interface(ty);
+    let mut c = w.class(
+        desc,
+        PUB.with(AccessFlags::INTERFACE).with(AccessFlags::ABSTRACT),
+    );
+    c.kind = JClassKind::Interface;
+    let m = w.m(desc, method, "()I");
+    let mut mb = Mb::new(m, MethodKind::Static, PUB.with(STATIC), JType::INT);
+    mb.push(common::ret(common::int(value)));
+    c.members.push(mb.done());
+    let f = w.f(desc, "F", "I");
+    c.members.push(field(
+        f,
+        PUB.with(STATIC).with(AccessFlags::FINAL),
+        JType::INT,
+        Some(common::int(5)),
+    ));
+    UnitAst {
+        top: c.id,
+        classes: vec![c],
+    }
+}
+
 #[test]
 fn obscured_packages_compile_to_the_types_they_mean() {
     // The hink shapes of `docs/DECOMPILE.md` §7 "Obscured packages" (JLS §6.4.2): class `k`
@@ -424,6 +455,11 @@ fn obscured_packages_compile_to_the_types_they_mean() {
         holder(&mut w, "Lp/q;", "unused", Some(0)),
         holder(&mut w, "Lq/g;", "b", Some(2)),
     ];
+    // Interfaces `q.h`, whose constant reads through a cast where a field `h` obscures its
+    // name (a static field of an interface may, JLS §15.11.1), and `q.i`, whose static
+    // method is called by the imported name.
+    units.push(interface_holder(&mut w, "Lq/h;", "unused", 0));
+    units.push(interface_holder(&mut w, "Lq/i;", "c", 4));
     // `v.d` with a static int field `T`.
     let mut vd = w.class("Lv/d;", PUB);
     let t = w.f("Lv/d;", "T", "I");
@@ -443,6 +479,9 @@ fn obscured_packages_compile_to_the_types_they_mean() {
     let g = w.f("Lp/k;", "g", "I");
     k.members
         .push(field(g, AccessFlags::NONE, JType::INT, None));
+    let h = w.f("Lp/k;", "h", "I");
+    k.members
+        .push(field(h, AccessFlags::NONE, JType::INT, None));
     let run = w.m("Lp/k;", "run", "()I");
     let mut mb = Mb::new(run, MethodKind::Instance, AccessFlags::NONE, JType::INT);
     let string = w.j("Ljava/lang/String;");
@@ -458,12 +497,13 @@ fn obscured_packages_compile_to_the_types_they_mean() {
     mb.push(common::decl(s, Some(pdm)));
     let kdm = w.call(InvokeKind::Static, None, "Lk/d;", "m", "()I", vec![]);
     let qgb = w.call(InvokeKind::Static, None, "Lq/g;", "b", "()I", vec![]);
-    mb.push(common::ret(common::bin(
-        dexrs_ast::JBinOp::Add,
-        kdm,
-        qgb,
-        JType::INT,
-    )));
+    let qhf = w.sfield("Lq/h;", "F", "I");
+    let qic = w.call(InvokeKind::Static, None, "Lq/i;", "c", "()I", vec![]);
+    let sum = [kdm, qgb, qhf, qic]
+        .into_iter()
+        .reduce(|a, b| common::bin(dexrs_ast::JBinOp::Add, a, b, JType::INT))
+        .unwrap();
+    mb.push(common::ret(sum));
     k.members.push(mb.done());
     units.push(UnitAst {
         top: k.id,
@@ -490,14 +530,17 @@ fn obscured_packages_compile_to_the_types_they_mean() {
             }
         }
         let outputs: Vec<JavaOutput> = units.iter().map(|u| w.print(u)).collect();
-        let k_text = &outputs[5].text;
+        let k_text = &outputs[7].text;
         assert!(k_text.contains("import k.d;"), "{k_text}");
         assert!(k_text.contains("extends d {"), "{k_text}");
-        assert!(k_text.contains("((g) null).b()"), "{k_text}");
         assert!(
-            outputs[6].text.contains("import v.d;"),
+            k_text.contains("return d.m() + ((g) null).b() + ((h) null).F + i.c();"),
+            "{k_text}"
+        );
+        assert!(
+            outputs[8].text.contains("import v.d;"),
             "{}",
-            outputs[6].text
+            outputs[8].text
         );
         for o in &outputs {
             assert!(o.obscured.is_empty(), "{}: {:?}", o.path, o.obscured);
@@ -510,4 +553,215 @@ fn obscured_packages_compile_to_the_types_they_mean() {
         let (ok, diags) = compile(&dir, &outputs);
         assert_clean("obscured packages", ok, &diags, &outputs);
     }
+}
+
+/// The errors of `diags`, each with the path of the unit of `outputs` it is in and the member
+/// that unit's source map attributes it to.
+fn errors_by_member<'o>(
+    outputs: &'o [JavaOutput],
+    diags: &[Diag],
+) -> Vec<(&'o str, Option<MemberKey>, String)> {
+    diags
+        .iter()
+        .filter(|d| d.kind == "ERROR")
+        .map(|d| {
+            let o = outputs
+                .iter()
+                .find(|o| Path::new(&d.file).ends_with(&o.path))
+                .unwrap_or_else(|| panic!("{d:?} in no printed unit"));
+            let member = o.source_map.attribute(u32::try_from(d.pos).unwrap());
+            (o.path.as_str(), member, d.message.clone())
+        })
+        .collect()
+}
+
+#[test]
+fn obscured_names_print_as_markers_javac_rejects() {
+    // assess-3's gap (a), the hink j0/C2653.java case: package `a` holds classes `a.a`, `a.e`
+    // and `a.k`; unit `a.k` has a member class `e` and calls the static `int m()` of `a.e`.
+    // `e` names the member class, so `a.e` must print qualified, and its first segment `a`
+    // names the class `a.a`: javac reads `a.e.m()` as a call on `a.a`'s static field `e`,
+    // whose type has an instance `int m()` returning 42, and compiled the old text without
+    // an error (the program then printed 42 instead of 1). The printer now writes a marker
+    // javac rejects and lists `a.e`. With `q.g` an interface whose name a field obscures, a
+    // static call of it cannot take the cast either (JLS §15.12.3). Every error falls in the
+    // method that names them; the other units compile.
+    if !java_available() {
+        println!("skipping: no `java` on PATH to run javac");
+        return;
+    }
+    let mut w = World::new();
+    for s in ["a", "e", "k"] {
+        w.env.add_package_type("a", s);
+    }
+    w.env.add_package_type("p", "q");
+    let mut units = vec![
+        holder(&mut w, "La/e;", "m", Some(1)),
+        interface_holder(&mut w, "Lq/g;", "b", 2),
+        holder(&mut w, "Lp/q;", "unused", Some(0)),
+    ];
+    // x.W { public int m() { return 42; } }
+    let mut wc = w.class("Lx/W;", PUB);
+    let wm = w.m("Lx/W;", "m", "()I");
+    let mut mb = Mb::new(wm, MethodKind::Instance, PUB, JType::INT);
+    mb.push(common::ret(common::int(42)));
+    wc.members.push(mb.done());
+    units.push(UnitAst {
+        top: wc.id,
+        classes: vec![wc],
+    });
+    // a.a { public static x.W e; }
+    let mut ac = w.class("La/a;", PUB);
+    let wt = w.j("Lx/W;");
+    let ae = w.f("La/a;", "e", "Lx/W;");
+    ac.members.push(field(ae, PUB.with(STATIC), wt, None));
+    units.push(UnitAst {
+        top: ac.id,
+        classes: vec![ac],
+    });
+    // a.k { static class e {} static int run() { return a.e.m(); } }
+    w.nest("La/k$e;", "La/k;", "e");
+    let mut k = w.class("La/k;", PUB);
+    let ke = w.class("La/k$e;", PUB.with(STATIC));
+    k.members.push(MemberAst::Class(ke.id));
+    let run = w.m("La/k;", "run", "()I");
+    let mut mb = Mb::new(run, MethodKind::Static, STATIC, JType::INT);
+    let call = w.call(InvokeKind::Static, None, "La/e;", "m", "()I", vec![]);
+    mb.push(common::ret(call));
+    k.members.push(mb.done());
+    units.push(UnitAst {
+        top: k.id,
+        classes: vec![k, ke],
+    });
+    // p.k { int g; static int call() { return q.g.b(); } }, `q` a class of package `p`.
+    let mut pk = w.class("Lp/k;", PUB);
+    let g = w.f("Lp/k;", "g", "I");
+    pk.members
+        .push(field(g, AccessFlags::NONE, JType::INT, None));
+    let call_m = w.m("Lp/k;", "call", "()I");
+    let mut mb = Mb::new(call_m, MethodKind::Static, STATIC, JType::INT);
+    let qgb = w.call(InvokeKind::Static, None, "Lq/g;", "b", "()I", vec![]);
+    mb.push(common::ret(qgb));
+    pk.members.push(mb.done());
+    units.push(UnitAst {
+        top: pk.id,
+        classes: vec![pk],
+    });
+    let outputs: Vec<JavaOutput> = units.iter().map(|u| w.print(u)).collect();
+    let ak = &outputs[5];
+    assert!(
+        ak.text.contains(
+            "return /* dex-rs: class a.e is obscured by the name a */ dexrs$obscured.m();"
+        ),
+        "{}",
+        ak.text
+    );
+    assert_eq!(ak.obscured, ["a.e"]);
+    let pk = &outputs[6];
+    assert!(
+        pk.text.contains(
+            "return /* dex-rs: class q.g is obscured by a field and takes no cast */ \
+             dexrs$obscured.b();"
+        ),
+        "{}",
+        pk.text
+    );
+    assert_eq!(pk.obscured, ["q.g"]);
+    for o in outputs.iter().take(5) {
+        assert!(o.obscured.is_empty(), "{}: {:?}", o.path, o.obscured);
+    }
+    let dir = scratch("obscured-markers");
+    let (ok, diags) = compile(&dir, &outputs);
+    assert!(!ok, "the markers compiled");
+    let errors = errors_by_member(&outputs, &diags);
+    assert!(!errors.is_empty());
+    let mut hit = (false, false);
+    for (path, member, message) in &errors {
+        assert!(message.contains("dexrs$obscured"), "{path}: {message}");
+        match *path {
+            "a/k.java" => {
+                assert_eq!(*member, Some(MemberKey::Method(run)), "{message}");
+                hit.0 = true;
+            }
+            "p/k.java" => {
+                assert_eq!(*member, Some(MemberKey::Method(call_m)), "{message}");
+                hit.1 = true;
+            }
+            _ => panic!("{path}: {message}"),
+        }
+    }
+    assert_eq!(hit, (true, true), "{errors:?}");
+}
+
+#[test]
+fn qualify_all_compiles_where_the_own_class_names_its_package() {
+    // Unit `a.a` (R8's class `a` of package `a`) with a static field `a` of type `x.y` and a
+    // member class whose static method declares an `a.a` and calls its static `m()`: printed
+    // with every type qualified, the class still prints by its simple name (`a.a` would
+    // mean its member `a`), and javac compiles it.
+    if !java_available() {
+        println!("skipping: no `java` on PATH to run javac");
+        return;
+    }
+    let mut w = World::new();
+    w.env.add_package_type("a", "a");
+    let xy = holder(&mut w, "Lx/y;", "unused", Some(0));
+    let top = "La/a;";
+    let inner = "La/a$b;";
+    w.nest(inner, top, "b");
+    let mut c = w.class(top, PUB);
+    let xy_ty = w.j("Lx/y;");
+    let fa = w.f(top, "a", "Lx/y;");
+    c.members.push(field(fa, STATIC, xy_ty, None));
+    let m = w.m(top, "m", "()I");
+    let mut mb = Mb::new(m, MethodKind::Static, STATIC, JType::INT);
+    mb.push(common::ret(common::int(1)));
+    c.members.push(mb.done());
+    let mut bc = w.class(inner, STATIC);
+    let n = w.m(inner, "n", "()I");
+    let mut mb = Mb::new(n, MethodKind::Static, STATIC, JType::INT);
+    let a_ty = w.j(top);
+    let v = mb.var(&mut w, a_ty, Some("v"));
+    mb.push(common::decl(v, Some(common::null())));
+    let call = w.call(InvokeKind::Static, None, top, "m", "()I", vec![]);
+    mb.push(common::ret(call));
+    bc.members.push(mb.done());
+    c.members.push(MemberAst::Class(bc.id));
+    let units = [
+        xy,
+        UnitAst {
+            top: c.id,
+            classes: vec![c, bc],
+        },
+    ];
+    for u in &units {
+        w.opts.qualify_all.insert(u.top);
+    }
+    let outputs: Vec<JavaOutput> = units.iter().map(|u| w.print(u)).collect();
+    let t = &outputs[1].text;
+    assert!(t.contains("static x.y a;"), "{t}");
+    assert!(t.contains("a v = null;"), "{t}");
+    assert!(t.contains("return ((a) null).m();"), "{t}");
+    assert!(outputs[1].obscured.is_empty(), "{:?}", outputs[1].obscured);
+    let dir = scratch("qualify-all-own");
+    let (ok, diags) = compile(&dir, &outputs);
+    assert_clean("qualify_all own class", ok, &diags, &outputs);
+}
+
+#[test]
+fn canonical_constructors_compile_with_the_components_types() {
+    // `record R(List<String> a, int... xs)` whose canonical constructor's locals are typed
+    // `List` and `int[]`: printed with those, javac rejects the constructor ("invalid
+    // canonical constructor in record R: type and arity must match that of the
+    // corresponding record component"); printed with the components' types it compiles.
+    if !java_available() {
+        println!("skipping: no `java` on PATH to run javac");
+        return;
+    }
+    let mut w = World::new();
+    let u = common::units::generic_record(&mut w);
+    let out = w.print(&u);
+    let dir = scratch("generic-record");
+    let (ok, diags) = compile(&dir, std::slice::from_ref(&out));
+    assert_clean("generic record", ok, &diags, std::slice::from_ref(&out));
 }

@@ -582,6 +582,318 @@ mod tests {
         }
     }
 
+    /// Runs `f` on the program (with the embedded framework) and plan of the smali
+    /// `classes`, assembled at test time; nothing when smali cannot run.
+    fn with_smali(name: &str, classes: &[(String, String)], f: impl FnOnce(&Program<'_>, &Plan)) {
+        let Some((_scratch, dex)) = common::smali::assemble(name, classes) else {
+            return;
+        };
+        let artifact = common::open(&dex);
+        let entries = common::entries(&artifact);
+        let program = common::program(&entries, Some(common::embedded()));
+        let plan = dexrs_decompile::plan(&program, &DecompileOptions::default());
+        f(&program, &plan);
+    }
+
+    /// The units holding the classes `names` (binary names), decompiled, as (path, text).
+    fn decompiled(program: &Program<'_>, plan: &Plan, names: &[&str]) -> Vec<(String, String)> {
+        let opts = DecompileOptions::default();
+        let mut units: Vec<dexrs_idioms::UnitId> = names
+            .iter()
+            .map(|n| plan.unit_of(common::class_named(program, n)).unwrap())
+            .collect();
+        units.sort_unstable();
+        units.dedup();
+        units
+            .into_iter()
+            .map(|u| {
+                let out = dexrs_decompile::decompile_unit(program, plan, u, &opts);
+                (out.path.clone(), out.text)
+            })
+            .collect()
+    }
+
+    /// Compiles `units` together with javac, failing with their text when it rejects them.
+    fn compiles(name: &str, units: &[(String, String)]) {
+        let sources: Vec<(&str, &str)> = units
+            .iter()
+            .map(|(p, t)| (p.as_str(), t.as_str()))
+            .collect();
+        if let Some(r) = common::javac(name, &sources) {
+            let all: Vec<&str> = units.iter().map(|(_, t)| t.as_str()).collect();
+            r.unwrap_or_else(|e| panic!("javac rejects:\n{}\n{e}", all.join("\n")));
+        }
+    }
+
+    /// `pkg/Lang`, an enum in javac's shape whose `<clinit>` creates its constants with the
+    /// names `"java"` (in the field R8 renamed `a`) and `"kotlinx"`.
+    fn lang_enum() -> (String, String) {
+        let text = r#".class public final enum Lpkg/Lang;
+.super Ljava/lang/Enum;
+.source "SourceFile"
+
+.annotation system Ldalvik/annotation/Signature;
+    value = {
+        "Ljava/lang/Enum<",
+        "Lpkg/Lang;",
+        ">;"
+    }
+.end annotation
+
+.field private static final synthetic $VALUES:[Lpkg/Lang;
+.field public static final enum a:Lpkg/Lang;
+.field public static final enum kotlinx:Lpkg/Lang;
+
+.method static constructor <clinit>()V
+    .registers 4
+    new-instance v0, Lpkg/Lang;
+    const-string v1, "java"
+    const/4 v2, 0x0
+    invoke-direct {v0, v1, v2}, Lpkg/Lang;-><init>(Ljava/lang/String;I)V
+    sput-object v0, Lpkg/Lang;->a:Lpkg/Lang;
+    new-instance v0, Lpkg/Lang;
+    const-string v1, "kotlinx"
+    const/4 v2, 0x1
+    invoke-direct {v0, v1, v2}, Lpkg/Lang;-><init>(Ljava/lang/String;I)V
+    sput-object v0, Lpkg/Lang;->kotlinx:Lpkg/Lang;
+    const/4 v0, 0x2
+    new-array v0, v0, [Lpkg/Lang;
+    sget-object v1, Lpkg/Lang;->a:Lpkg/Lang;
+    const/4 v2, 0x0
+    aput-object v1, v0, v2
+    sget-object v1, Lpkg/Lang;->kotlinx:Lpkg/Lang;
+    const/4 v2, 0x1
+    aput-object v1, v0, v2
+    sput-object v0, Lpkg/Lang;->$VALUES:[Lpkg/Lang;
+    return-void
+.end method
+
+.method private constructor <init>(Ljava/lang/String;I)V
+    .registers 3
+    invoke-direct {p0, p1, p2}, Ljava/lang/Enum;-><init>(Ljava/lang/String;I)V
+    return-void
+.end method
+
+.method public static valueOf(Ljava/lang/String;)Lpkg/Lang;
+    .registers 2
+    const-class v0, Lpkg/Lang;
+    invoke-static {v0, p0}, Ljava/lang/Enum;->valueOf(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/Enum;
+    move-result-object v0
+    check-cast v0, Lpkg/Lang;
+    return-object v0
+.end method
+
+.method public static values()[Lpkg/Lang;
+    .registers 1
+    sget-object v0, Lpkg/Lang;->$VALUES:[Lpkg/Lang;
+    invoke-virtual {v0}, [Lpkg/Lang;->clone()Ljava/lang/Object;
+    move-result-object v0
+    check-cast v0, [Lpkg/Lang;
+    return-object v0
+.end method
+"#;
+        ("pkg_Lang.smali".to_owned(), text.to_owned())
+    }
+
+    /// An enum constant keeps the name its `<clinit>` creates it with (`docs/DECOMPILE.md`
+    /// §2), which `name()`, `toString()` and `valueOf` return, even when that name is a root
+    /// package used in its scope (`java`: `java.lang.Enum` is its superclass): the
+    /// obscured-package rule handles the types under the root instead. `kotlinx/Use.f()`
+    /// returns `Lang.a.name()`, which is `"java"` in the original and must stay so: both
+    /// units print without a class-level fallback, compile, and `f()` returns `java`.
+    #[test]
+    fn an_enum_constant_named_like_a_root_package_keeps_its_name() {
+        let use_class = (
+            "kotlinx_Use.smali".to_owned(),
+            ".class public Lkotlinx/Use;\n.super Ljava/lang/Object;\n\n\
+             .method public constructor <init>()V\n    .registers 1\n    \
+             invoke-direct {p0}, Ljava/lang/Object;-><init>()V\n    return-void\n.end method\n\n\
+             .method public static f()Ljava/lang/String;\n    .registers 1\n    \
+             sget-object v0, Lpkg/Lang;->a:Lpkg/Lang;\n    \
+             invoke-virtual {v0}, Lpkg/Lang;->name()Ljava/lang/String;\n    \
+             move-result-object v0\n    return-object v0\n.end method\n"
+                .to_owned(),
+        );
+        let classes = [lang_enum(), use_class];
+        with_smali("enum-root-name", &classes, |program, plan| {
+            let s = program.symbols();
+            let field = |name: &str| {
+                let lang = s.lookup_type("Lpkg/Lang;").unwrap();
+                let def = program.class(lang).unwrap();
+                def.fields
+                    .iter()
+                    .map(|f| f.id)
+                    .find(|&f| s.get_field(f).and_then(|x| s.get_string(x.name)) == Some(name))
+                    .unwrap()
+            };
+            assert_eq!(plan.aliases().field_name(s, field("a")), "java");
+            assert_eq!(plan.aliases().field_name(s, field("kotlinx")), "kotlinx");
+            let units = decompiled(program, plan, &["pkg/Lang", "kotlinx/Use"]);
+            let text: Vec<&str> = units.iter().map(|(_, t)| t.as_str()).collect();
+            let all = text.join("\n");
+            assert!(all.contains("    java,"), "{all}");
+            assert!(!all.contains("class-level fallback"), "{all}");
+            assert!(all.contains("Lang.java.name()"), "{all}");
+            let mut sources = units.clone();
+            sources.push((
+                "m/Main.java".to_owned(),
+                "package m;\npublic class Main {\n    public static void main(String[] a) {\n        \
+                 System.out.print(kotlinx.Use.f() + \",\" + pkg.Lang.valueOf(\"java\").ordinal());\n    }\n}\n"
+                    .to_owned(),
+            ));
+            let sources: Vec<(&str, &str)> = sources
+                .iter()
+                .map(|(p, t)| (p.as_str(), t.as_str()))
+                .collect();
+            if let Some(r) = common::java_run("enum-root-name", &sources, "m.Main") {
+                assert_eq!(r.unwrap_or_else(|e| panic!("{all}\n{e}")), "java,0");
+            }
+        });
+    }
+
+    /// A static class `<name>` with one static method `m()V` that calls `calls`, and the
+    /// annotation lines `annotations`.
+    fn smali_class_with(name: &str, calls: &[&str], annotations: &str) -> (String, String) {
+        let (file, text) = smali_class(name, calls);
+        let text = text.replacen(
+            ".super Ljava/lang/Object;\n",
+            &format!(".super Ljava/lang/Object;\n{annotations}"),
+            1,
+        );
+        (file, text)
+    }
+
+    /// A type of the unit's own package that a member type in scope shadows prints
+    /// qualified, so under an obscured root it gets an alias too (`docs/DECOMPILE.md` §7): in
+    /// package `k`, the class `k.k` obscures the root `k`, and `k.u`, whose member class `a`
+    /// shadows `k.a`, can name `k.a` neither as `a` nor as `k.a`. `k.a` is renamed; `k.k`,
+    /// `k.u` and its member keep their names, and the units compile.
+    #[test]
+    fn a_same_package_type_a_member_shadows_under_an_obscured_root_gets_an_alias() {
+        let member = ".annotation system Ldalvik/annotation/EnclosingClass;\n    value = Lk/u;\n\
+                      .end annotation\n.annotation system Ldalvik/annotation/InnerClass;\n    \
+                      accessFlags = 0x9\n    name = \"a\"\n.end annotation\n";
+        let outer = ".annotation system Ldalvik/annotation/MemberClasses;\n    value = {\n        \
+                     Lk/u$a;\n    }\n.end annotation\n";
+        let classes = [
+            smali_class("k/k", &[]),
+            smali_class("k/a", &[]),
+            smali_class_with("k/u", &["k/a", "k/u$a", "k/k"], outer),
+            smali_class_with("k/u$a", &[], member),
+        ];
+        with_smali("obscured-same-package", &classes, |program, plan| {
+            let s = program.symbols();
+            let name = |d: &str| {
+                let a = plan.aliases().class_name(s, s.lookup_type(d).unwrap());
+                format!("{}.{}", a.package, a.simple)
+            };
+            let ka = common::class_named(program, "k/a");
+            assert_eq!(name("Lk/a;"), format!("k.C{}", ka.0));
+            assert_eq!(name("Lk/k;"), "k.k");
+            assert_eq!(name("Lk/u;"), "k.u");
+            let units = decompiled(program, plan, &["k/u", "k/a", "k/k"]);
+            compiles("obscured-same-package", &units);
+        });
+    }
+
+    /// The name environment of a unit records a type of its package named like the first
+    /// segment of a type it names (`docs/DECOMPILE.md` §2, "Name environment"): `p.x` names
+    /// `k.d` and not `p.k`, whose name obscures the root `k` in package `p`, so the printer
+    /// imports `k.d` instead of writing `k.d`, which javac would read as a member of `p.k`;
+    /// also when it prints `p.x` with every type qualified (`qualify_all`, the
+    /// recompilation oracle's retry), where only a type whose qualified name cannot mean it
+    /// is imported.
+    #[test]
+    fn a_package_type_named_like_a_root_of_a_named_type_is_in_the_unit_s_environment() {
+        let classes = [
+            smali_class("p/x", &["k/d"]),
+            smali_class("p/k", &[]),
+            smali_class("k/d", &[]),
+        ];
+        with_smali("env-root-segment", &classes, |program, plan| {
+            let mut units = decompiled(program, plan, &["p/x", "p/k", "k/d"]);
+            let x_class = common::class_named(program, "p/x");
+            let qualified = DecompileOptions {
+                print: dexrs_ast::PrintOptions {
+                    qualify_all: std::collections::BTreeSet::from([x_class]),
+                },
+                ..DecompileOptions::default()
+            };
+            let x_unit = plan.unit_of(x_class).unwrap();
+            let x = dexrs_decompile::decompile_unit(program, plan, x_unit, &qualified);
+            for text in units
+                .iter()
+                .filter(|(p, _)| p.ends_with("p/x.java"))
+                .map(|(_, t)| t.as_str())
+                .chain([x.text.as_str()])
+            {
+                assert!(text.contains("import k.d;"), "{text}");
+                assert!(!text.contains("k.d.m()"), "{text}");
+            }
+            compiles("env-root-segment", &units);
+            units.retain(|(p, _)| !p.ends_with("p/x.java"));
+            units.push((x.path.clone(), x.text));
+            compiles("env-root-segment-qualified", &units);
+        });
+    }
+
+    /// `e/E` is an abstract enum whose constant `A` is an instance of `e/Foo`, a subclass
+    /// without `ACC_ENUM` or enclosing annotations that `e/Bar` creates too: it is no
+    /// constant body (`docs/DECOMPILE.md` §2 admits `ACC_ENUM` bodies) and stays its own
+    /// unit. `e/F`'s entry class `e/Ent`, which only `F`'s `<clinit>` creates (kotlinc's
+    /// entry classes have no `ACC_ENUM`), joins `F`'s unit.
+    #[test]
+    fn a_subclass_of_an_enum_created_elsewhere_is_no_constant_body() {
+        let enum_class = |name: &str, body: &str| {
+            (
+                format!("e_{name}.smali"),
+                format!(
+                    ".class public abstract enum Le/{name};\n.super Ljava/lang/Enum;\n\n\
+                     .field public static final enum A:Le/{name};\n\n\
+                     .method static constructor <clinit>()V\n    .registers 3\n    \
+                     new-instance v0, Le/{body};\n    const-string v1, \"A\"\n    const/4 v2, 0x0\n    \
+                     invoke-direct {{v0, v1, v2}}, Le/{body};-><init>(Ljava/lang/String;I)V\n    \
+                     sput-object v0, Le/{name};->A:Le/{name};\n    return-void\n.end method\n\n\
+                     .method protected constructor <init>(Ljava/lang/String;I)V\n    .registers 3\n    \
+                     invoke-direct {{p0, p1, p2}}, Ljava/lang/Enum;-><init>(Ljava/lang/String;I)V\n    \
+                     return-void\n.end method\n"
+                ),
+            )
+        };
+        let body = |name: &str, sup: &str| {
+            (
+                format!("e_{name}.smali"),
+                format!(
+                    ".class public final Le/{name};\n.super Le/{sup};\n\n\
+                     .method public constructor <init>(Ljava/lang/String;I)V\n    .registers 3\n    \
+                     invoke-direct {{p0, p1, p2}}, Le/{sup};-><init>(Ljava/lang/String;I)V\n    \
+                     return-void\n.end method\n"
+                ),
+            )
+        };
+        let bar = (
+            "e_Bar.smali".to_owned(),
+            ".class public Le/Bar;\n.super Ljava/lang/Object;\n\n\
+             .method public static g()Le/E;\n    .registers 3\n    new-instance v0, Le/Foo;\n    \
+             const-string v1, \"B\"\n    const/4 v2, 0x1\n    \
+             invoke-direct {v0, v1, v2}, Le/Foo;-><init>(Ljava/lang/String;I)V\n    \
+             return-object v0\n.end method\n"
+                .to_owned(),
+        );
+        let classes = [
+            enum_class("E", "Foo"),
+            body("Foo", "E"),
+            bar,
+            enum_class("F", "Ent"),
+            body("Ent", "F"),
+        ];
+        with_smali("enum-body-elsewhere", &classes, |program, plan| {
+            let unit = |n: &str| plan.unit_of(common::class_named(program, n)).unwrap();
+            assert_ne!(unit("e/Foo"), unit("e/E"));
+            assert_eq!(unit("e/Ent"), unit("e/F"));
+        });
+    }
+
     #[test]
     fn the_plan_reports_its_framework() {
         with_plan_dex(|_, plan| {

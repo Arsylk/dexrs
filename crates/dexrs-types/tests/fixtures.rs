@@ -30,6 +30,7 @@ fn every_fixture_method_infers_deterministically() {
     let (mut methods, mut bound, mut agree, mut conflicts) = (0u64, 0u64, 0u64, 0u64);
     let mut constants = 0u64;
     let mut unrepaired: Vec<String> = Vec::new();
+    let mut failing_stores: Vec<String> = Vec::new();
     for f in dexrs_testkit::fixtures() {
         let artifact = common::open(&f.path);
         let entries = common::entries(&artifact);
@@ -58,6 +59,15 @@ fn every_fixture_method_infers_deterministically() {
                 // No array access reads a value typed as a non-array reference unrepaired.
                 for u in common::unrepaired_array_accesses(ir, &a) {
                     unrepaired.push(format!(
+                        "{} {}: {u}",
+                        f.name,
+                        common::method_name(&program, ir)
+                    ));
+                }
+                // No store into an array of references narrows its value with a cast that
+                // can fail (the store check stays the bytecode's).
+                for u in common::failing_store_casts(&program, &sigs, ir, &a) {
+                    failing_stores.push(format!(
                         "{} {}: {u}",
                         f.name,
                         common::method_name(&program, ir)
@@ -131,6 +141,10 @@ fn every_fixture_method_infers_deterministically() {
     assert!(
         unrepaired.is_empty(),
         "array accesses on non-arrays: {unrepaired:#?}"
+    );
+    assert!(
+        failing_stores.is_empty(),
+        "stores that cast their value: {failing_stores:#?}"
     );
     assert!(constants > 100, "{constants}");
     assert!(methods > 9000, "{methods}");

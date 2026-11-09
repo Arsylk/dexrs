@@ -19,10 +19,11 @@
 //!    whose normal-exit `MonitorExit`s and handler are removed: the body is the code the
 //!    `MonitorEnter` reaches before a block releases the lock (R8 leaves the code between
 //!    them without catch edges where nothing can throw), a releasing block followed by
-//!    code that can throw being the statement's join. Several catch-all handlers
-//!    `Exception e_i; goto J` that merge into one `phi(e_i); MonitorExit m; throw` (R8
-//!    splits the body's ranges) are one monitor handler, whose keys all belong to the
-//!    region. A last catch-all whose
+//!    code that can throw being the statement's join; a releasing block that ends in
+//!    `throw` must throw to exactly the chain the statement escapes with. Several
+//!    catch-all handlers `Exception e_i; goto J` that merge into one `phi(e_i);
+//!    MonitorExit m; throw` (R8 splits the body's ranges) are one monitor handler, whose
+//!    keys all belong to the region. A last catch-all whose
 //!    code every normal exit of its `try` duplicates (`finally`) becomes the statement's
 //!    `finally` block, its copies removed (`finally`). A `MonitorEnter`/`MonitorExit` pair
 //!    of one block with nothing that can throw between them is a `synchronized` statement
@@ -140,7 +141,11 @@
 //! work grows faster than its input times the nesting depth:
 //!
 //! - catch lists are at most 256 entries ([`Error::TryNesting`] beyond); whether one
-//!   nests in another is decided by one walk per split of it, not per suffix;
+//!   nests in another is decided by one walk per split of it, not per suffix, and which
+//!   suffixes of a list are catch lists of blocks by one walk from its end over a trie of
+//!   those lists' suffixes;
+//! - the values the method locks are collected once for all builds of the region tree,
+//!   so a block that releases a lock is classified in time linear in its instructions;
 //! - a multiple-entry cycle is split only while the copies keep the region within four
 //!   times its nodes plus 64 ([`Error::Irreducible`] otherwise, before copying);
 //! - the layout lays a sequence of statements out by iteration (the node placed last

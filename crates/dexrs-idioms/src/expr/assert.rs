@@ -423,7 +423,7 @@ fn guard(cx: &Cx<'_>, g: &Guards<'_>, s: &Stmt, terminal: Terminal<'_>) -> Optio
                     JType::BOOLEAN,
                 );
             }
-            negate(all)
+            negate(all, &|x| floating(cx, x))
         }
     };
     Some(Stmt::Assert { cond, message })
@@ -694,12 +694,19 @@ fn lists_mut(s: &mut Stmt) -> Vec<&mut [Stmt]> {
     }
 }
 
+/// Whether comparison operand `x` may be floating: `float`, `double`, a box of either (a
+/// comparison unboxes it: the boxing pass took the `doubleValue()` call away), or a type
+/// variable or wildcard, whose bound may be one.
+fn floating(cx: &Cx<'_>, x: &Expr) -> bool {
+    matches!(cx.unboxed(&x.ty), Some(Prim::Float | Prim::Double))
+        || matches!(x.ty, JType::TypeVar { .. } | JType::Wildcard(_))
+}
+
 /// The negation of condition `e`: integer and reference comparisons flip their operator, a
-/// floating comparison is wrapped in `!(..)` (which keeps NaN's result), `!x` is `x`, and
-/// `&&` and `||` follow De Morgan.
-fn negate(e: Expr) -> Expr {
+/// comparison of an operand `float` says may be floating is wrapped in `!(..)` (which keeps
+/// NaN's result), `!x` is `x`, and `&&` and `||` follow De Morgan.
+fn negate(e: Expr, float: &dyn Fn(&Expr) -> bool) -> Expr {
     let Expr { kind, ty, prov } = e;
-    let float = |x: &Expr| matches!(x.ty, JType::Prim(Prim::Float | Prim::Double));
     match kind {
         ExprKind::Unary { op: JUnOp::Not, e } if prov.is_none() || e.prov.is_none() => {
             let mut inner = *e;
@@ -731,8 +738,8 @@ fn negate(e: Expr) -> Expr {
             Expr::new(
                 ExprKind::Binary {
                     op,
-                    l: Box::new(negate(*l)),
-                    r: Box::new(negate(*r)),
+                    l: Box::new(negate(*l, float)),
+                    r: Box::new(negate(*r, float)),
                 },
                 ty,
                 prov,
@@ -809,16 +816,22 @@ mod tests {
         )
     }
 
+    /// The operand test of the pass for primitives, and boxes of `Double` named by type 9.
+    fn float(x: &Expr) -> bool {
+        matches!(x.ty, JType::Prim(Prim::Float | Prim::Double))
+            || x.ty.class_id() == Some(TypeId(9))
+    }
+
     #[test]
     fn negation_flips_comparisons_and_follows_de_morgan() {
-        let e = negate(cmp(JBinOp::Eq, local(0), int(0)));
+        let e = negate(cmp(JBinOp::Eq, local(0), int(0)), &float);
         assert!(matches!(e.kind, ExprKind::Binary { op: JBinOp::Ne, .. }));
         let both = cmp(
             JBinOp::CondAnd,
             cmp(JBinOp::Ne, local(0), int(1)),
             cmp(JBinOp::Lt, local(1), int(2)),
         );
-        let ExprKind::Binary { op, l, r } = negate(both).kind else {
+        let ExprKind::Binary { op, l, r } = negate(both, &float).kind else {
             panic!("not a binary");
         };
         assert_eq!(op, JBinOp::CondOr);
@@ -826,7 +839,12 @@ mod tests {
         assert!(matches!(r.kind, ExprKind::Binary { op: JBinOp::Ge, .. }));
         // A floating comparison keeps NaN's answer under `!`.
         let f = Expr::local(dexrs_ast::LocalId(3), JType::FLOAT);
-        let e = negate(cmp(JBinOp::Lt, f.clone(), f));
+        let e = negate(cmp(JBinOp::Lt, f.clone(), f), &float);
+        assert!(matches!(e.kind, ExprKind::Unary { op: JUnOp::Not, .. }));
+        // So does a comparison of boxed operands the boxing pass left unboxed implicitly:
+        // `!(a > b)` of two `Double`s is true for NaN, `a <= b` false.
+        let boxed = Expr::local(dexrs_ast::LocalId(4), JType::class(TypeId(9)));
+        let e = negate(cmp(JBinOp::Gt, boxed.clone(), boxed), &float);
         assert!(matches!(e.kind, ExprKind::Unary { op: JUnOp::Not, .. }));
     }
 

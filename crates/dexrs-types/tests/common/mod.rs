@@ -307,3 +307,49 @@ pub fn unrepaired_array_accesses(ir: &MethodIr, table: &dexrs_types::TypeTable) 
     }
     out
 }
+
+/// The `aput-object` stores of `ir` whose stored value `table` casts with a cast that can
+/// fail at run time: a cast whose erasure the value's own erasure is not provably a
+/// subtype of. Such a cast would throw `ClassCastException` where the bytecode's store
+/// check throws `ArrayStoreException` (`docs/TYPES.md` §4, repair 2 at a covariant store):
+/// a value that does not fit is stored through the array cast to `Object[]` instead. An
+/// unchecked cast (to a raw type or a type variable the value's erasure meets) is not
+/// counted.
+pub fn failing_store_casts(
+    program: &Program<'_>,
+    sigs: &UnitSignatures,
+    ir: &MethodIr,
+    table: &dexrs_types::TypeTable,
+) -> Vec<String> {
+    use dexrs_ir::{ElemKind, Op};
+    use dexrs_types::Conversion;
+    let mut out = Vec::new();
+    for (i, inst) in ir.insts.iter().enumerate() {
+        let Op::ArrayPut {
+            kind: ElemKind::Object,
+            value,
+            ..
+        } = inst.op
+        else {
+            continue;
+        };
+        let site = UseSite {
+            at: UseAt::Inst(dexrs_ir::InstId(i as u32)),
+            slot: 2,
+        };
+        let Some(Conversion::Cast(cast)) = table.repair_at(site).map(|r| &r.conversion) else {
+            continue;
+        };
+        let vt = table.const_use(site).unwrap_or_else(|| table.value(value));
+        let target = sigs.erasure(program, cast);
+        if erased_subtype(program, sigs, vt, &target) != Subtype::Yes {
+            out.push(format!(
+                "aput-object v{} ({}) cast {}",
+                value.0,
+                inst.at.0,
+                cast.java(program.symbols())
+            ));
+        }
+    }
+    out
+}

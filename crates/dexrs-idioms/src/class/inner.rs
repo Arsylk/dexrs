@@ -71,7 +71,7 @@ use dexrs_ast::{
     MethodAst, Provenance, Stmt, UnitAst,
 };
 use dexrs_ir::{Fuel, InvokeTarget};
-use dexrs_model::{ClassId, Enclosing, FieldId, MethodId, TypeId};
+use dexrs_model::{ClassId, Enclosing, FieldId, MethodId, Subtype, TypeId};
 
 use super::util::{self, Owner, Where, strip_repairs};
 use super::{ClassPass, Log};
@@ -514,7 +514,7 @@ fn apply_table(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel, log: 
             return false;
         };
         util::drop_args(args, &drop);
-        if !implicit_outer(&o, class, enclosing) {
+        if !implicit_outer(facts, &o, class, enclosing) {
             if let (Some(l), Owner::Method(m)) = (walk::as_local(&o), owner) {
                 qualified.entry(m).or_default().insert(l);
             }
@@ -525,7 +525,7 @@ fn apply_table(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel, log: 
         }
         true
     });
-    util::for_each_code_mut(unit, &mut |_, _, owner, code| {
+    util::for_each_code_mut(unit, &mut |_, class, owner, code| {
         let util::CodeMut::Body(body) = code else {
             return;
         };
@@ -553,8 +553,7 @@ fn apply_table(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel, log: 
                 continue;
             };
             util::drop_args(args, &drop);
-            let implicit = matches!(o.kind, ExprKind::OuterThis(t) if Some(t) == enclosing);
-            if !implicit {
+            if !implicit_super_outer(facts, &o, class, enclosing) {
                 if let (Some(l), Owner::Method(m)) = (walk::as_local(&o), owner) {
                     qualified.entry(m).or_default().insert(l);
                 }
@@ -1916,7 +1915,9 @@ fn rewrite_sites(
             let drop: Vec<usize> = mine.values().copied().collect();
             util::drop_args(args, &drop);
             if let Some(o) = o {
-                if p.nesting == Nesting::Member && !implicit_outer(&o, class, found.map(|x| x.1)) {
+                if p.nesting == Nesting::Member
+                    && !implicit_outer(facts, &o, class, found.map(|x| x.1))
+                {
                     if let Some(l) = walk::as_local(&o) {
                         qualified.push((l, owner));
                     }
@@ -1928,7 +1929,7 @@ fn rewrite_sites(
         _ => false,
     });
     // super(..) of subclasses.
-    util::for_each_code_mut(unit, &mut |_, _, _, code| {
+    util::for_each_code_mut(unit, &mut |_, class, _, code| {
         let util::CodeMut::Body(body) = code else {
             return;
         };
@@ -1960,9 +1961,7 @@ fn rewrite_sites(
             let drop: Vec<usize> = mine.values().copied().collect();
             util::drop_args(args, &drop);
             if let Some(o) = o {
-                let implicit =
-                    matches!(o.kind, ExprKind::OuterThis(t) if Some(t) == found.map(|x| x.1));
-                if !implicit {
+                if !implicit_super_outer(facts, &o, class, found.map(|x| x.1)) {
                     *outer = Some(o);
                 }
             }
@@ -2048,7 +2047,8 @@ fn place_locals(
     placed
 }
 
-/// The captured local of field `f` in method `m`'s table, added on first use.
+/// The captured local of field `f` in method `m`'s table, added on first use, typed by the
+/// field (legalise retypes it as the variable it names, `docs/DECOMPILE.md` §8).
 fn captured_local(
     m: &mut MethodAst,
     mine: &mut BTreeMap<FieldId, LocalId>,
@@ -2069,13 +2069,54 @@ fn captured_local(
 }
 
 /// Whether `o`, the outer argument of a creation in code of class `site`, is the instance
-/// Java passes implicitly to an unqualified `new In(..)` of an inner class of `outer`.
-fn implicit_outer(o: &Expr, site: TypeId, outer: Option<TypeId>) -> bool {
+/// Java passes implicitly to an unqualified `new In(..)` of an inner member class of
+/// `outer` (JLS §15.9.2: the instance of the innermost lexically enclosing class, the site
+/// class included, of which `In` is a member, inheritance counted): `this` in `outer`
+/// itself, or `Outer.this` when no class from `site` out to `outer` may have `In` as a
+/// member ([`unshadowed`]). Otherwise the creation stays qualified, `Outer.this.new In(..)`.
+fn implicit_outer(facts: &UnitFacts<'_>, o: &Expr, site: TypeId, outer: Option<TypeId>) -> bool {
     match o.kind {
         ExprKind::This => Some(site) == outer,
-        ExprKind::OuterThis(t) => Some(t) == outer,
+        ExprKind::OuterThis(t) => Some(t) == outer && unshadowed(facts, site, t),
         _ => false,
     }
+}
+
+/// Whether `o`, the outer argument of a `super(..)` call in a constructor of class `class`
+/// to a constructor of an inner member class of `outer`, is the instance an unqualified
+/// call passes (JLS §8.8.7.1, the same rule as a creation's): `Outer.this` when no class
+/// from `class` out to `outer` may have the superclass as a member ([`unshadowed`]).
+fn implicit_super_outer(
+    facts: &UnitFacts<'_>,
+    o: &Expr,
+    class: TypeId,
+    outer: Option<TypeId>,
+) -> bool {
+    matches!(o.kind, ExprKind::OuterThis(t) if Some(t) == outer && unshadowed(facts, class, t))
+}
+
+/// The most lexically enclosing classes [`unshadowed`] walks.
+const NESTING_BOUND: usize = 64;
+
+/// Whether no class on the lexical path from `from` (included) out to `t` (excluded) is,
+/// or may be, a subclass of `t`: such a class inherits `t`'s member classes, so that an
+/// unqualified creation of one binds that class's instance. `false` when the path does not
+/// reach `t` within [`NESTING_BOUND`] classes.
+fn unshadowed(facts: &UnitFacts<'_>, from: TypeId, t: TypeId) -> bool {
+    let mut k = from;
+    for _ in 0..NESTING_BOUND {
+        if k == t {
+            return true;
+        }
+        if facts.program.is_subtype(k, t) != Subtype::No {
+            return false;
+        }
+        let Some(next) = util::outer_class(facts, k) else {
+            return false;
+        };
+        k = next;
+    }
+    false
 }
 
 /// Declares a fresh variable `l` with the captured argument of the creation site `prov`
@@ -2180,7 +2221,7 @@ pub(crate) fn is_null_check(s: &Stmt, x: LocalId, facts: &UnitFacts<'_>) -> bool
 
 /// The variable `x` when `s` is `Objects.requireNonNull(x);` (or `x.getClass();`) as a
 /// statement.
-fn null_check_of(s: &Stmt, facts: &UnitFacts<'_>) -> Option<LocalId> {
+pub(crate) fn null_check_of(s: &Stmt, facts: &UnitFacts<'_>) -> Option<LocalId> {
     let Stmt::Expr(e) = s else {
         return None;
     };

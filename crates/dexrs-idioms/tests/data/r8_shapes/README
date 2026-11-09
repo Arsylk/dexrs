@@ -101,3 +101,19 @@ Classes (package r8), used by tests/r8_shapes.rs:
 - FT, FT2: a static final field of another program class hoisted before the first
   constant and reused (mobywatel protobuf FieldType, s1$b and u), and the same read first
   used by the second constant (refused).
+- Bnd, BndA to BndF (fix round 4): bound method references over a capture. R8 inlines a
+  lambda's body into its lambda class (`() -> s.trim()`, `s.length()` with its result
+  unused, left as `s.getClass()`, `t -> s.concat(t)` over a Function, and the void
+  `() -> t.start()`), with no null check before the creation: they print as lambdas, since
+  `s::trim` would throw at the creation (JLS §15.13.3). BndB is javac's `s::trim`, with
+  Objects.requireNonNull(s) right before the creation: the reference prints and absorbs the
+  check. BndD's receiver is a static field read at the creation: left alone.
+- Ou, Ou$C, Ou$Sub, Ou$Mid (fix round 4): an inner class C created over `Ou.this` without a
+  null check (Kotlin's `this@Ou.C()`) in Sub, which extends Ou and so inherits C (the
+  creation stays `Ou.this.new C()`), and in Mid, which does not (`new C()`).
+- Rn (fix round 4): a class declaring its own `dexrs$arg(String)` whose constructor earns a
+  dexrs$arg helper: the helper takes the next free name, dexrs$arg$2.
+
+tests/data/long_prologue.dex (fix round 4) is not built from this directory: its smali is
+written by tests/data/long_prologue/gen.py (constructors whose prologue holds 6000 statements,
+for the constructor-prologue pass's linear-work and budget tests).

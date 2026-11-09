@@ -247,6 +247,7 @@ pub(crate) fn run(
         );
         derive_hiding(cx, &mut ast, &mut failures);
         place(cx, &mut ast);
+        failures.extend(named_outside_placed(cx, &ast, states));
         renamed_constants(cx, &mut ast);
         // The class-initialisation helper of what printed code calls it (STRUCTURE §2
         // step 5), declared or removed again in every round.
@@ -862,8 +863,17 @@ fn print(cx: &Cx<'_, '_>, ast: &UnitAst) -> JavaOutput {
 /// its code reads an enclosing instance), with a comment. Their state is explicit (outer
 /// instances and captures are constructor parameters stored in fields), so either place
 /// keeps the code's meaning.
+///
+/// A class counts as placed when some code of the unit places it, reachable from the
+/// top-level class yet or not ([`placed_anywhere`]): a pass may have placed it in a class
+/// that this round moves (a local class inside an anonymous class named outside its
+/// enclosing class, which becomes a member here), and placing it again would declare it
+/// twice. A class placed only in code that stays unreachable after the moves (dead classes
+/// creating each other) is moved too, one at a time, until the top-level class reaches it.
 fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
-    let placed: BTreeSet<ClassId> = printed_classes(ast).into_iter().collect();
+    let anywhere = placed_anywhere(ast);
+    let mut placed: BTreeSet<ClassId> = printed_classes(ast).into_iter().collect();
+    placed.extend(anywhere.iter().copied());
     // The classes by type and by id, and the member classes each lists: one index per
     // round instead of a scan per moved class.
     let by_type: BTreeMap<dexrs_model::TypeId, usize> = ast
@@ -889,6 +899,33 @@ fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
     let top_ty = cx.program.get_class_by_id(cx.top).map(|d| d.ty);
     let mut moves: Vec<(ClassId, dexrs_model::TypeId, &'static str)> = Vec::new();
     let mut locals: Vec<(ClassId, MethodId)> = Vec::new();
+    // Where a class no code places goes: the class it is a member of, a note, and the
+    // method it goes into as a local class when nothing else names it.
+    let target = |info: &crate::driver::ClassInfo<'_>| {
+        let (outer, note) = if info.joined {
+            (top_ty, "synthetic class of the unit, printed as a member")
+        } else {
+            match info.declared {
+                ClassNesting::Local => (info.outer, "local class placed as a member by dex-rs"),
+                ClassNesting::Anonymous => {
+                    (info.outer, "anonymous class placed as a member by dex-rs")
+                }
+                ClassNesting::Member | ClassNesting::TopLevel => (info.outer, ""),
+            }
+        };
+        let outer = outer.or(top_ty)?;
+        let local = if !info.joined
+            && matches!(info.nesting, ClassNesting::Local | ClassNesting::Anonymous)
+        {
+            match info.decl.as_ref().map(|d| d.enclosing) {
+                Some(Enclosing::Method(m)) => Some(m),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        Some((outer, note, local))
+    };
     for info in &cx.classes {
         let id = info.def.id;
         if id == cx.top || placed.contains(&id) {
@@ -901,52 +938,73 @@ fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
         {
             continue;
         }
-        let (outer, note) = if info.joined {
-            (top_ty, "synthetic class of the unit, printed as a member")
-        } else {
-            match info.declared {
-                ClassNesting::Local => (info.outer, "local class placed as a member by dex-rs"),
-                ClassNesting::Anonymous => {
-                    (info.outer, "anonymous class placed as a member by dex-rs")
-                }
-                ClassNesting::Member | ClassNesting::TopLevel => (info.outer, ""),
-            }
-        };
-        let Some(outer) = outer.or(top_ty) else {
+        let Some((outer, note, local)) = target(info) else {
             continue;
         };
-        if !info.joined && matches!(info.nesting, ClassNesting::Local | ClassNesting::Anonymous) {
-            if let Some(Enclosing::Method(m)) = info.decl.as_ref().map(|d| d.enclosing) {
-                locals.push((id, m));
-            }
+        if let Some(m) = local {
+            locals.push((id, m));
         }
         moves.push((id, outer, note));
     }
-    for (id, outer, note) in moves {
-        // A class whose code a pass gave `Outer.this` (the inner-classes pass removed its
-        // explicit outer instance) needs one: it prints as an inner member class.
-        let inner = by_id
-            .get(&id)
-            .and_then(|&i| ast.classes.get(i))
-            .is_some_and(needs_outer_instance);
-        if let Some(c) = by_id.get(&id).and_then(|&i| ast.classes.get_mut(i)) {
-            c.access = c.access.without(AccessFlags::PRIVATE);
-            c.access = if inner {
-                c.access.without(AccessFlags::STATIC)
-            } else {
-                c.access.with(AccessFlags::STATIC)
-            };
-            if !note.is_empty() {
-                c.comments.push(note.into());
-            }
-        }
-        if let Some(&o) = by_type.get(&outer) {
-            if members_of.entry(o).or_default().insert(id) {
-                if let Some(c) = ast.classes.get_mut(o) {
-                    c.members.push(MemberAst::Class(id));
+    let mut move_member =
+        |ast: &mut UnitAst, id: ClassId, outer: dexrs_model::TypeId, note: &str| {
+            // A class whose code a pass gave `Outer.this` (the inner-classes pass removed its
+            // explicit outer instance) needs one: it prints as an inner member class.
+            let inner = by_id
+                .get(&id)
+                .and_then(|&i| ast.classes.get(i))
+                .is_some_and(needs_outer_instance);
+            if let Some(c) = by_id.get(&id).and_then(|&i| ast.classes.get_mut(i)) {
+                c.access = c.access.without(AccessFlags::PRIVATE);
+                c.access = if inner {
+                    c.access.without(AccessFlags::STATIC)
+                } else {
+                    c.access.with(AccessFlags::STATIC)
+                };
+                if !note.is_empty() {
+                    c.comments.push(note.into());
                 }
             }
+            if let Some(&o) = by_type.get(&outer) {
+                if members_of.entry(o).or_default().insert(id) {
+                    if let Some(c) = ast.classes.get_mut(o) {
+                        c.members.push(MemberAst::Class(id));
+                    }
+                }
+            }
+        };
+    let mut moved: BTreeSet<ClassId> = BTreeSet::new();
+    for (id, outer, note) in moves {
+        move_member(ast, id, outer, note);
+        moved.insert(id);
+    }
+    // Classes placed only in code nothing reaches: moved one at a time, smallest first,
+    // each move possibly reaching others.
+    let mut reach: Option<BTreeSet<ClassId>> = None;
+    for &id in &anywhere {
+        if moved.contains(&id) || id == cx.top {
+            continue;
         }
+        let reached = reach.get_or_insert_with(|| printed_classes(ast).into_iter().collect());
+        if reached.contains(&id) {
+            continue;
+        }
+        let Some((outer, note, local)) = cx.info(id).and_then(&target) else {
+            continue;
+        };
+        if by_id
+            .get(&id)
+            .and_then(|&i| ast.classes.get(i))
+            .is_none_or(|c| c.hidden.is_some())
+        {
+            continue;
+        }
+        move_member(ast, id, outer, note);
+        moved.insert(id);
+        if let Some(m) = local {
+            locals.push((id, m));
+        }
+        reach = None;
     }
     // Into their methods, where nothing else names them.
     let mut names: BTreeMap<MethodId, BTreeSet<String>> = BTreeMap::new();
@@ -999,6 +1057,121 @@ fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
             }
         }
     }
+}
+
+/// The reason a constructor drops for when a pass placed its class in a method although
+/// the class is named outside its enclosing class.
+pub(crate) const NAMED_OUTSIDE: &str = "no Java form: class named outside its enclosing class";
+
+/// The failures that keep a class the alias table makes a member out of a method body
+/// (`docs/DECOMPILE.md` §9, §10 step 3): a local or anonymous class that code outside its
+/// enclosing class names (another unit's field type, a cast) can only be a member, which
+/// those references print as `Outer.Name`, but a pass may still have placed it as a local
+/// class or at its creation site, folding the captures that a member class keeps as
+/// constructor parameters. Each such class's first constructor that still has a body (tier
+/// 1 or 2) drops a tier, so that the class passes, which take a class only when all its
+/// constructors are structured, leave it as it is; finish then places it as a member,
+/// its captures explicit and its code unchanged.
+fn named_outside_placed(cx: &Cx<'_, '_>, ast: &UnitAst, states: &[MethodState]) -> Vec<Failure> {
+    let named: BTreeSet<ClassId> = cx
+        .classes
+        .iter()
+        .filter(|i| {
+            i.nesting == ClassNesting::Member
+                && matches!(i.declared, ClassNesting::Local | ClassNesting::Anonymous)
+        })
+        .map(|i| i.def.id)
+        .collect();
+    if named.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for id in placed_in_bodies(ast, false) {
+        if !named.contains(&id) {
+            continue;
+        }
+        let ctor = states
+            .iter()
+            .filter(|st| {
+                st.class == id
+                    && st.kind == MethodKind::Constructor
+                    && st.has_code
+                    && st.tier <= Tier::Statement
+            })
+            .map(|st| st.id)
+            .min();
+        if let Some(m) = ctor {
+            out.push(Failure::new(m, NAMED_OUTSIDE, false));
+        }
+    }
+    out
+}
+
+/// The classes some code of the unit places, whether the top-level class reaches that code
+/// or not: the member classes of every class that is not hidden, and what
+/// [`placed_in_bodies`] finds, enum constants' bodies included.
+fn placed_anywhere(ast: &UnitAst) -> BTreeSet<ClassId> {
+    let mut out = placed_in_bodies(ast, true);
+    for c in ast.classes.iter().filter(|c| c.hidden.is_none()) {
+        for m in &c.members {
+            if let MemberAst::Class(x) = m {
+                out.insert(*x);
+            }
+        }
+    }
+    out
+}
+
+/// The classes the code of the unit declares in a body, reachable from the top-level class
+/// or not: the local class declarations and anonymous class bodies in the printed methods,
+/// synthesised methods and field initialisers of every class that is not hidden, and in
+/// its enum constants' arguments; with `constants`, the enum constants' bodies too.
+fn placed_in_bodies(ast: &UnitAst, constants: bool) -> BTreeSet<ClassId> {
+    fn in_body(stmts: &[Stmt], out: &mut BTreeSet<ClassId>) {
+        walk::for_each_stmt(stmts, &mut |s| {
+            if let Stmt::LocalClass(c) = s {
+                out.insert(*c);
+            }
+        });
+        walk::for_each_expr(stmts, &mut |e| {
+            if let ExprKind::New { body: Some(c), .. } = &e.kind {
+                out.insert(*c);
+            }
+        });
+    }
+    fn in_expr(e: &dexrs_ast::Expr, out: &mut BTreeSet<ClassId>) {
+        walk::for_each_expr_in(e, &mut |x| {
+            if let ExprKind::New { body: Some(c), .. } = &x.kind {
+                out.insert(*c);
+            }
+        });
+    }
+    let mut out = BTreeSet::new();
+    for c in ast.classes.iter().filter(|c| c.hidden.is_none()) {
+        for m in &c.members {
+            match m {
+                MemberAst::Method(x) if x.hidden.is_none() => in_body(&x.body.stmts, &mut out),
+                MemberAst::Synth(x) => in_body(&x.body.stmts, &mut out),
+                MemberAst::Field(f) if f.hidden.is_none() => {
+                    if let Some(init) = &f.init {
+                        in_expr(init, &mut out);
+                    }
+                }
+                MemberAst::Method(_) | MemberAst::Field(_) | MemberAst::Class(_) => {}
+            }
+        }
+        for k in &c.enum_constants {
+            if constants {
+                if let Some(b) = k.body {
+                    out.insert(b);
+                }
+            }
+            for a in &k.args {
+                in_expr(a, &mut out);
+            }
+        }
+    }
+    out
 }
 
 /// Gives every enum constant whose field the plan renamed (an R8-renamed field named

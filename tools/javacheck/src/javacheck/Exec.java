@@ -926,9 +926,11 @@ final class Exec {
                     sr.vmError = timedOut ? null : "the child exited";
                     tr.sides[side] = sr;
                 }
-                if (side < 2 || originalBuildFailed(tr)) {
-                    // The original failed, or could not build the tuple's receiver or arguments:
-                    // the tuple is not in its domain, so R's failure on it is not asked about.
+                if (side < 2) {
+                    // The original timed out, exhausted the VM or died: R is not asked about
+                    // the tuple. An original that reported build-failed (set code threw while
+                    // building the receiver or an argument) did complete, so R's failure on
+                    // that tuple takes the branch below: re-run, then compared.
                     sub.counts.originalDiverges++;
                 } else {
                     rFailures++;
@@ -1037,25 +1039,6 @@ final class Exec {
             }
         }
 
-        /**
-         * Whether O1 or O2 could not build the tuple's receiver or arguments (the outcome {@code
-         * build-failed}). The original never runs such a tuple, so it is outside the original's
-         * domain: it counts as original-diverges, and R is not compared on it, nor asked to fail
-         * the same way.
-         */
-        static boolean originalBuildFailed(TupleResult tr) {
-            return buildFailed(tr.sides[0]) || buildFailed(tr.sides[1]);
-        }
-
-        /** Whether one side's observation is the outcome {@code build-failed}. */
-        static boolean buildFailed(SideResult s) {
-            if (s == null || s.obs == null) {
-                return false;
-            }
-            Object outcome = s.obs.get("outcome");
-            return outcome instanceof Map<?, ?> && ((Map<?, ?>) outcome).containsKey("build-failed");
-        }
-
         /** A re-run whose original side failed: the tuple counts as original-diverges. */
         private static TupleResult fillOriginalFailure(TupleResult tr) {
             for (int i = 0; i < 3; i++) {
@@ -1071,14 +1054,18 @@ final class Exec {
         /**
          * Classifies one tuple whose three sides are known (a missing side counts as a failure).
          * Returns whether it counted a recompiled-side failure as a difference. {@code
-         * rerunSkipped} marks such a failure counted without a re-run.
+         * rerunSkipped} marks such a failure counted without a re-run. Only an original that
+         * timed out, exhausted the VM or died diverges; {@code build-failed} is an outcome like
+         * any other, on every side: building a receiver or a set-class argument runs the set's
+         * constructors and static initialisers, whose behaviour is the recompiled code's to
+         * reproduce.
          */
-        private boolean classify(Subject sub, int t, TupleResult tr, boolean tainted, boolean afterRerun,
+        boolean classify(Subject sub, int t, TupleResult tr, boolean tainted, boolean afterRerun,
                 boolean rerunSkipped, List<Object> differences) {
             SideResult o1 = tr.sides[0];
             SideResult o2 = tr.sides[1];
             SideResult r = tr.sides[2];
-            if (o1 == null || o2 == null || o1.failed() || o2.failed() || originalBuildFailed(tr)) {
+            if (o1 == null || o2 == null || o1.failed() || o2.failed()) {
                 sub.counts.originalDiverges++;
                 return false;
             }

@@ -1776,7 +1776,8 @@ fn fields_obscure_class_names_in_expressions() {
         top: bc.id,
         classes: vec![bc, ac, qc, zc, lc],
     };
-    let t = w.print(&u).text;
+    let out = w.print(&u);
+    let t = &out.text;
     assert!(
         t.contains("return ((a) null).m() + ((a) null).f + q.m() + ((c) null).m();"),
         "{t}"
@@ -1784,10 +1785,11 @@ fn fields_obscure_class_names_in_expressions() {
     assert!(t.contains("return b.q.m();"), "{t}");
     // A method reference has no such form: the plan must rename, and the text says so.
     assert!(
-        t.contains("/* dex-rs: class a is obscured by a field */ dexrs$obscured::g"),
+        t.contains("/* dex-rs: class com.t.b.a is obscured by a field */ dexrs$obscured::g"),
         "{t}"
     );
     assert!(t.contains("Supplier mk = a::new;"), "{t}");
+    assert_eq!(out.obscured, ["com.t.b.a"]);
 }
 
 fn b_(op: JBinOp, l: Expr, r: Expr) -> Expr {
@@ -2266,8 +2268,9 @@ fn an_imported_name_obscured_by_a_field_qualifies_through_a_cast() {
 #[test]
 fn obscured_types_sharing_a_simple_name() {
     // `k.d` and `q.d` are both obscured (the class `k` and the package's class `q`): one
-    // simple name, one import; the other is printed as before and listed, for the plan's
-    // aliases to prevent. `r.d` under a free root prints qualified, as it always did.
+    // simple name, one import; the other is listed, for the plan's aliases to prevent, and
+    // prints as a marker javac rejects, never as `q.d`, which javac would read as a member
+    // of the class `q`. `r.d` under a free root prints qualified, as it always did.
     let mut w = World::new();
     let u = obscuring_unit(&mut w, None, |w, mb, _| {
         for (k, desc) in ["Lk/d;", "Lq/d;", "Lr/d;"].into_iter().enumerate() {
@@ -2281,7 +2284,11 @@ fn obscured_types_sharing_a_simple_name() {
     let t = &out.text;
     assert!(t.contains("\nimport k.d;\n"), "{t}");
     assert!(t.contains("d v0 = null;"), "{t}");
-    assert!(t.contains("q.d v1 = null;"), "{t}");
+    assert!(
+        t.contains("/* dex-rs: class q.d is obscured by the name q */ dexrs$obscured v1 = null;"),
+        "{t}"
+    );
+    assert!(!t.contains("q.d v1"), "{t}");
     assert!(t.contains("r.d v2 = null;"), "{t}");
     assert_eq!(out.obscured, ["q.d"]);
     // A type under a free root that held the name gives it up and prints qualified: `a.e`
@@ -2308,7 +2315,9 @@ fn obscured_types_sharing_a_simple_name() {
 fn obscured_names_the_printer_cannot_free_are_listed() {
     // hink's androidx/activity/ComponentActivity.java:431: the member class `b` implements
     // `b.b` of package `b`; no import can bring in a second `b`. The unit's own top-level
-    // name and a member type's name cannot be imported either (JLS §7.5.1, §6.4.1).
+    // name and a member type's name cannot be imported either (JLS §7.5.1, §6.4.1). Both
+    // print as markers javac rejects: `b.b` there is the member class `b`'s own member `b`
+    // (javac reported a cyclic inheritance), never the interface of package `b`.
     let mut w = World::new();
     let outer = "Lcom/t/ComponentActivity;";
     let inner = "Lcom/t/ComponentActivity$b;";
@@ -2327,10 +2336,23 @@ fn obscured_names_the_printer_cannot_free_are_listed() {
     let out = w.print(&u);
     let t = &out.text;
     assert!(
-        t.contains("public static final class b implements b.b {"),
+        t.contains(
+            "public static final class b implements \
+             /* dex-rs: class b.b is obscured by the name b */ dexrs$obscured {"
+        ),
         "{t}"
     );
-    assert!(t.contains("b.ComponentActivity x;"), "{t}");
+    assert!(
+        t.contains(
+            "    /* dex-rs: class b.ComponentActivity is obscured by the name b */ \
+             dexrs$obscured x;"
+        ),
+        "{t}"
+    );
+    assert!(
+        !t.contains("b.ComponentActivity x") && !t.contains("b.b {"),
+        "{t}"
+    );
     assert!(!t.contains("import b."), "{t}");
     assert_eq!(out.obscured, ["b.ComponentActivity", "b.b"]);
 }
@@ -2371,8 +2393,9 @@ fn imports_that_obscure_further_packages_repeat_until_stable() {
 fn static_qualifiers_no_import_can_free() {
     // When the type cannot be imported: under a root only a field obscures, the qualifier
     // becomes a cast, which names the type where the field does not reach (JLS §6.5.4.1);
-    // under a root a type obscures, nothing reaches it, and the qualified name prints as
-    // before and is listed.
+    // under a root a type obscures, nothing reaches it, and a marker javac rejects prints
+    // in its place and the type is listed (`q.d.m()` would call a static member `d` of the
+    // class `q`: hink's j0/C2653.java case).
     let mut w = World::new();
     let u = obscuring_unit(&mut w, None, |w, mb, c| {
         // `d` is the name of a class of the package that the unit names (taken by `k.d`,
@@ -2390,7 +2413,13 @@ fn static_qualifiers_no_import_can_free() {
     let out = w.print(&u);
     let t = &out.text;
     assert!(t.contains("\nimport k.d;\n"), "{t}");
-    assert!(t.contains("return q.d.m() + ((v.d) null).m();"), "{t}");
+    assert!(
+        t.contains(
+            "return /* dex-rs: class q.d is obscured by the name q */ dexrs$obscured.m() \
+             + ((v.d) null).m();"
+        ),
+        "{t}"
+    );
     assert_eq!(out.obscured, ["q.d"]);
 }
 
@@ -2549,4 +2578,223 @@ fn enum_constants_no_field_names_obscure_types_like_fields() {
     let named = with_constant(true);
     assert!(named.contains("    B(1);\n"), "{named}");
     assert!(named.contains("return com.t.B.m();"), "{named}");
+}
+
+#[test]
+fn static_interface_methods_take_no_cast() {
+    // hink's m5/n.java shape (`q.g.b()`, `q` a class of the package, a field `g` in scope)
+    // with `q.g` an interface. For a class the qualifier becomes a cast; a static method of
+    // an interface is invoked only through the interface's name (JLS §15.12.3: javac reports
+    // "illegal static interface method call"), and no name reaches it here, so a marker
+    // prints and the interface is listed. A static field of an interface still reads
+    // through the cast. The plan records interfaces in the name environment.
+    let build = |w: &mut World| {
+        obscuring_unit(w, None, |w, mb, c| {
+            let g = w.f("Lp/k;", "g", "I");
+            c.members
+                .push(field(g, AccessFlags::NONE, JType::INT, None));
+            let call = w.call(InvokeKind::Static, None, "Lq/g;", "b", "()I", vec![]);
+            let read = w.sfield("Lq/g;", "F", "I");
+            mb.push(ret(b(JBinOp::Add, call, read)));
+        })
+    };
+    let mut w = World::new();
+    let g = w.t("Lq/g;");
+    w.env.add_interface(g);
+    let u = build(&mut w);
+    let out = w.print(&u);
+    let t = &out.text;
+    assert!(t.contains("\nimport q.g;\n"), "{t}");
+    assert!(
+        t.contains(
+            "return /* dex-rs: class q.g is obscured by a field and takes no cast */ \
+             dexrs$obscured.b() + ((g) null).F;"
+        ),
+        "{t}"
+    );
+    assert!(!t.contains("((g) null).b()"), "{t}");
+    assert_eq!(out.obscured, ["q.g"]);
+    // A type the environment does not record as an interface prints as a class.
+    let mut w = World::new();
+    let u = build(&mut w);
+    let out = w.print(&u);
+    assert!(
+        out.text.contains("return ((g) null).b() + ((g) null).F;"),
+        "{}",
+        out.text
+    );
+    assert!(out.obscured.is_empty(), "{:?}", out.obscured);
+}
+
+#[test]
+fn static_methods_of_the_units_interfaces_take_no_cast() {
+    // A member interface `I` of `p.k`, which declares a field `I` too: `I.m()` and `k.I.m()`
+    // both start with the field (JLS §6.5.2), and a cast cannot qualify the static method
+    // of an interface. The printer knows the unit's own interfaces by their kind.
+    let mut w = World::new();
+    let outer = "Lp/k;";
+    let inner = "Lp/k$I;";
+    w.nest(inner, outer, "I");
+    let mut c = w.class(outer, PUB);
+    let mut ic = w.class(
+        inner,
+        acc(&[PUB, STATIC, AccessFlags::INTERFACE, AccessFlags::ABSTRACT]),
+    );
+    ic.kind = dexrs_ast::JClassKind::Interface;
+    let im = w.m(inner, "m", "()I");
+    let mut mb = Mb::new(im, MethodKind::Static, PUB.with(STATIC), JType::INT);
+    mb.push(ret(int(1)));
+    ic.members.push(mb.done());
+    let f = w.f(inner, "F", "I");
+    ic.members.push(field(
+        f,
+        acc(&[PUB, STATIC, FINAL]),
+        JType::INT,
+        Some(int(2)),
+    ));
+    let i_field = w.f(outer, "I", "I");
+    c.members
+        .push(field(i_field, AccessFlags::NONE, JType::INT, None));
+    c.members.push(MemberAst::Class(ic.id));
+    let run = w.m(outer, "run", "()I");
+    let mut mb = Mb::new(run, MethodKind::Static, STATIC, JType::INT);
+    let call = w.call(InvokeKind::Static, None, inner, "m", "()I", vec![]);
+    let read = w.sfield(inner, "F", "I");
+    mb.push(ret(b(JBinOp::Add, call, read)));
+    c.members.push(mb.done());
+    let u = UnitAst {
+        top: c.id,
+        classes: vec![c, ic],
+    };
+    let out = w.print(&u);
+    let t = &out.text;
+    assert!(
+        t.contains(
+            "return /* dex-rs: class p.k.I is obscured by a field and takes no cast */ \
+             dexrs$obscured.m() + ((I) null).F;"
+        ),
+        "{t}"
+    );
+    assert_eq!(out.obscured, ["p.k.I"]);
+}
+
+#[test]
+fn qualify_all_keeps_the_own_class_named_like_its_package() {
+    // Unit `a.a`, R8's class `a` of package `a`, with a static field `a`: inside it `a.a`
+    // means the class's member `a` (JLS §6.4.2), so the class prints by its simple name,
+    // `((a) null).m()` where the field obscures it in an expression, also when every type
+    // prints qualified (the recompilation oracle's retry). A type of another package still
+    // prints qualified there.
+    let mut w = World::new();
+    w.env.add_package_type("a", "a");
+    let top = "La/a;";
+    let inner = "La/a$b;";
+    w.nest(inner, top, "b");
+    let mut c = w.class(top, PUB);
+    let xy = w.j("Lx/y;");
+    let fa = w.f(top, "a", "Lx/y;");
+    c.members.push(field(fa, STATIC, xy, None));
+    let m = w.m(top, "m", "()I");
+    let mut mb = Mb::new(m, MethodKind::Static, STATIC, JType::INT);
+    mb.push(ret(int(1)));
+    c.members.push(mb.done());
+    let mut bc = w.class(inner, STATIC);
+    let n = w.m(inner, "n", "()I");
+    let mut mb = Mb::new(n, MethodKind::Static, STATIC, JType::INT);
+    let a_ty = w.j(top);
+    let v = mb.var(&mut w, a_ty, Some("v"));
+    mb.push(decl(v, Some(null())));
+    let call = w.call(InvokeKind::Static, None, top, "m", "()I", vec![]);
+    mb.push(ret(call));
+    bc.members.push(mb.done());
+    c.members.push(MemberAst::Class(bc.id));
+    let u = UnitAst {
+        top: c.id,
+        classes: vec![c, bc],
+    };
+    for qualified in [false, true] {
+        if qualified {
+            w.opts.qualify_all.insert(u.top);
+        }
+        let out = w.print(&u);
+        let t = &out.text;
+        assert!(t.contains("a v = null;"), "{t}");
+        assert!(t.contains("return ((a) null).m();"), "{t}");
+        assert!(!t.contains("a.a"), "{t}");
+        let xy_decl = if qualified {
+            "static x.y a;"
+        } else {
+            "static y a;"
+        };
+        assert!(t.contains(xy_decl), "{t}");
+        assert!(out.obscured.is_empty(), "{:?}", out.obscured);
+    }
+}
+
+#[test]
+fn canonical_constructors_declare_the_components_types() {
+    // `record R(List<String> a, int... xs)` whose canonical constructor's locals are typed
+    // `List` and `int[]` (the constructor lost its Signature, the fields kept theirs): the
+    // parameters print with the components' types and arity, which Java requires (JLS
+    // §8.10.4.1; javac: "invalid canonical constructor in record R").
+    let mut w = World::new();
+    let u = common::units::generic_record(&mut w);
+    let t = w.print(&u).text;
+    assert!(
+        t.contains("public record R(List<String> a, int... xs) {"),
+        "{t}"
+    );
+    assert!(
+        t.contains("    public R(List<String> a, int... xs) {\n"),
+        "{t}"
+    );
+    assert!(t.contains("this.a = a;\n        this.xs = xs;"), "{t}");
+}
+
+#[test]
+fn compact_constructors_keep_parameter_annotations_their_components_lack() {
+    // The compact form prints no parameters, and javac gives its implicit parameters the
+    // components' annotations only. A parameter annotation its component lacks (javac put
+    // a PARAMETER-only annotation there, which the component's field cannot carry) keeps
+    // the explicit form, which prints it; on the component too, the compact form stays.
+    let mut w = World::new();
+    let note = dexrs_ast::JAnnotation {
+        ty: w.t("Ljava/lang/Deprecated;"),
+        elements: vec![],
+    };
+    let mut u = common::units::records(&mut w, true);
+    let rc = u.classes.get_mut(1).unwrap();
+    let m = rc
+        .members
+        .iter_mut()
+        .find_map(|m| match m {
+            MemberAst::Method(m) if m.kind == MethodKind::Constructor => Some(m),
+            _ => None,
+        })
+        .unwrap();
+    m.params[0].annotations.push(note.clone());
+    let rc = u.classes.get(1).unwrap();
+    let m = rc.methods().find(|m| m.compact).unwrap();
+    assert!(!rc.can_be_compact(m));
+    assert_eq!(
+        dexrs_ast::verify_method(rc, m).map_err(|e| e.kind),
+        Err(BodyErrorKind::CompactNotCanonical)
+    );
+    let t = w.print(&u).text;
+    assert!(
+        t.contains("public Range(@Deprecated int lo, int hi) {"),
+        "{t}"
+    );
+    u.classes.get_mut(1).unwrap().record_components[0]
+        .annotations
+        .push(note);
+    let rc = u.classes.get(1).unwrap();
+    let m = rc.methods().find(|m| m.compact).unwrap();
+    assert_eq!(dexrs_ast::verify_method(rc, m), Ok(()));
+    let t = w.print(&u).text;
+    assert!(
+        t.contains("public record Range(@Deprecated int lo, int hi) {"),
+        "{t}"
+    );
+    assert!(t.contains("        public Range {\n"), "{t}");
 }

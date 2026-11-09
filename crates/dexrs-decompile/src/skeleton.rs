@@ -26,9 +26,9 @@
 //!   `PermittedSubclasses`. An erased annotation type keeps its elements' `default`
 //!   values (no annotation) and its `@Retention`, `@Target`, `@Documented` and
 //!   `@Inherited`, which other units' uses depend on.
-//! - **Members not printed.** A bridge javac regenerates is hidden (`plan::bridges`); one
-//!   that needs the class's generic header prints when that header falls back to its
-//!   erasure.
+//! - **Members not printed.** A bridge javac regenerates is hidden (`plan::bridges`), also
+//!   one forwarding to a method the class inherits; one that needs the class's generic
+//!   header prints when that header falls back to its erasure.
 //! - **Supertypes R8 left unimplemented.** The erased form R8 kept of a method a generic
 //!   supertype requires prints with the supertype's substituted types
 //!   ([`crate::supertypes`]).
@@ -716,10 +716,14 @@ fn method_ast(
         // A bridge javac regenerates only through the generic header prints when the
         // header fell back to its erasure.
         if generic_header || !r.needs_generic_header {
-            m.hidden = Some(HiddenReason::absorbed(
-                HideKind::Bridge,
-                MemberKey::Method(r.target),
-            ));
+            // javac writes it beside its target, or, for a target the class inherits, in
+            // the class itself.
+            let by = if r.inherited {
+                MemberKey::Class(def.id)
+            } else {
+                MemberKey::Method(r.target)
+            };
+            m.hidden = Some(HiddenReason::absorbed(HideKind::Bridge, by));
         }
     }
     m

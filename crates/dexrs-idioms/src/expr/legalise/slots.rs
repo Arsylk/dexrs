@@ -33,10 +33,11 @@
 //! where the source captured once in a generic helper R8 inlined.
 //!
 //! **Casts the bytecode performs.** A value whose type is a proper supertype of its class
-//! slot's (not parameterised), where the instruction it stands for has its result
-//! check-cast to that class in the bytecode, takes that cast back: type inference dropped
-//! the check-cast as redundant while the declaration that made it so prints raw
-//! (`Iterator it; Map.Entry entry = it.next();`).
+//! slot's (not parameterised), where the instruction it stands for has its result used once,
+//! by a check-cast to that class in the bytecode, takes that cast back: type inference
+//! dropped the check-cast as redundant while the declaration that made it so prints raw
+//! (`Iterator it; Map.Entry entry = it.next();`). The one use makes the cast lie on every
+//! path from the value to the slot; a result also used elsewhere gets no cast.
 //!
 //! **Inconvertible casts.** A reference cast javac rejects (two classes, neither an
 //! interface nor a subclass of the other, JLS §5.5) goes through `Object`, `(Number)
@@ -165,8 +166,9 @@ fn unchecked(cx: &Cx<'_>, slot: &mut Expr, target: &JType, assign: bool) -> bool
 
 /// Casts the reference value in `slot` down to class type `target` (not parameterised) when
 /// it surely does not fit `target`, its own type is a proper supertype of `target`, and the
-/// bytecode itself casts it there: the value stands for an instruction (its provenance)
-/// whose result a `check-cast` to `target` (or a subtype) takes. Type inference let the
+/// bytecode itself casts it there: the value stands for an instruction (its provenance, a
+/// phi or an exception never) whose result has one use, a `check-cast` to `target` (or a
+/// subtype), so that the cast lies on every path to the slot. Type inference let the
 /// check-cast go as redundant while the declaration that would make it so prints raw
 /// (`Iterator it; Map.Entry entry = it.next();`, mobywatel i.m.<init>), so the cast is
 /// the one the original performs: no new check, no other behaviour. Returns whether it
@@ -192,29 +194,53 @@ fn checked_downcast(cx: &Cx<'_>, slot: &mut Expr, target: &JType, assign: bool) 
     if cx.program().is_subtype(*want, have) != Subtype::Yes {
         return false;
     }
-    // The instruction the value stands for, and a check-cast of its result to the slot's
-    // class.
+    // The instruction the value stands for (a phi or an exception carries the start of its
+    // block, the code unit of the block's first instruction: never one of those).
     let Some(ir) = cx.facts.ir(prov.method) else {
         return false;
     };
     let Some(dst) = ir
         .insts
         .iter()
-        .find(|i| i.at == prov.at && i.op.dst().is_some())
+        .find(|i| i.at == prov.at && !i.op.is_phi() && !i.op.is_exception() && i.op.dst().is_some())
         .and_then(|i| i.op.dst())
     else {
         return false;
     };
-    let cast_there = ir.insts.iter().any(|i| {
-        matches!(i.op, dexrs_ir::Op::CheckCast { obj, ty, .. }
-            if obj == dst && (ty == *want || cx.program().is_subtype(ty, *want) == Subtype::Yes))
-    });
-    if !cast_there {
+    // Its result goes nowhere but into one check-cast to the slot's class (or a subclass):
+    // every path from it to the slot passes the cast, which the slot then reads.
+    if !only_use_casts(cx, &ir, dst, *want) {
         return false;
     }
     let old = walk::take_expr(slot);
     walk::replace_expr(slot, cast(target.clone(), old));
     true
+}
+
+/// Whether value `v` of method `ir` has exactly one use, a check-cast to class `want` or a
+/// subclass of it.
+fn only_use_casts(
+    cx: &Cx<'_>,
+    ir: &dexrs_ir::MethodIr,
+    v: dexrs_ir::ValueId,
+    want: dexrs_model::TypeId,
+) -> bool {
+    let mut uses = 0usize;
+    let mut cast = false;
+    for i in &ir.insts {
+        let n = ir.uses_of(i).filter(|u| *u == v).count();
+        if n == 0 {
+            continue;
+        }
+        uses = uses.saturating_add(n);
+        if let dexrs_ir::Op::CheckCast { obj, ty, .. } = i.op {
+            cast |= obj == v && (ty == want || cx.program().is_subtype(ty, want) == Subtype::Yes);
+        }
+    }
+    for b in &ir.blocks {
+        uses = uses.saturating_add(b.term.uses().iter().flatten().filter(|u| **u == v).count());
+    }
+    uses == 1 && cast
 }
 
 /// Whether `t` is a type variable, a parameterised class type, or an array of either.

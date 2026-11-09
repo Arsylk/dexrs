@@ -2655,3 +2655,177 @@ fn legalise_restores_a_check_cast_the_bytecode_performs() {
         assert!(!run(LEGALISE, &mut unit, &facts));
     });
 }
+
+#[test]
+fn a_captured_variable_takes_the_type_of_the_variable_it_names() {
+    // `<T> m(List<T> l, Object o)` with `l.add((T) o)` in an anonymous and a local class:
+    // javac's `val$l` field is a raw List, but the printed name binds to the parameter,
+    // typed List<T>, so the argument needs the unchecked cast javac asks for.
+    // (Wherever the parameter prints generic: d8's release build keeps no local variable
+    // table, and the parameter may print raw there, the captured variable with it.)
+    for release in [false, true] {
+        with_review(release, "Ly/Captures;", |_, _, java| {
+            for name in ["anonymous", "local"] {
+                let text = method_text(java, name);
+                let generic = text.contains("(List<T> ");
+                assert!(release || generic, "{name}: {java}");
+                assert_eq!(
+                    text.contains(".add((T) "),
+                    generic,
+                    "{release} {name}: {java}"
+                );
+                assert!(!text.contains("val$"), "{release} {name}: {java}");
+            }
+        });
+    }
+}
+
+#[test]
+fn legalise_restores_no_check_cast_another_path_skips() {
+    // Captures.mixed: `Object o = it.next();` is check-cast to String on one path and used
+    // uncast (`o.hashCode()`) on the other. A value standing for that `next()` in a String
+    // slot gets no cast: the bytecode does not cast it on every path to the slot.
+    expr_common::with_data("review_shapes", "expr_passes", |program| {
+        let h = Hand::new(program, "Ly/Captures;", BTreeMap::new());
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let mixed = h.m("Ly/Captures;->mixed(Ljava/util/Iterator;Z)I");
+        let next = h.m("Ljava/util/Iterator;->next()Ljava/lang/Object;");
+        let iterator = h.class("Ljava/util/Iterator;");
+        let object = h.class("Ljava/lang/Object;");
+        let ir = expr_common::lift_one(h.program, mixed).expect("lifts");
+        let at = ir
+            .insts
+            .iter()
+            .find(|i| {
+                matches!(i.op, dexrs_ir::Op::Invoke { target: dexrs_ir::InvokeTarget::Method(m), .. } if m == next)
+            })
+            .map(|i| i.at)
+            .expect("the invoke");
+        // The bytecode does check-cast that result, on one path.
+        let dst = ir
+            .insts
+            .iter()
+            .find(|i| i.at == at && !i.op.is_phi() && i.op.dst().is_some())
+            .and_then(|i| i.op.dst())
+            .expect("the invoke's result");
+        assert!(
+            ir.insts
+                .iter()
+                .any(|i| matches!(i.op, dexrs_ir::Op::CheckCast { obj, .. } if obj == dst))
+        );
+        let mut value = call(
+            next,
+            InvokeKind::Interface,
+            Some(local(0, iterator.clone())),
+            vec![],
+            object,
+        );
+        value.prov = Some(dexrs_ast::Provenance { method: mixed, at });
+        let mut unit = h.unit(
+            mixed,
+            MethodKind::Static,
+            JType::INT,
+            vec![iterator, JType::BOOLEAN],
+            vec![h.string()],
+            vec![declare(2, value), Stmt::Return(Some(int(0)))],
+        );
+        run(LEGALISE, &mut unit, &facts);
+        let java = h.java(&unit);
+        assert!(!java.contains("(String)"), "{java}");
+    });
+}
+
+#[test]
+fn assert_keeps_nans_answer_for_boxed_floating_operands() {
+    // `assert !(a > b);` over two Double values: the boxing pass took Java's implicit
+    // `doubleValue()` away, so the comparison reaches the negation with Double operands.
+    // Its complement `a <= b` is false for NaN where `!(a > b)` is true: it stays wrapped.
+    with("java-java17", "Lfx/java/java17/Asserts;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let m = h.m("Lfx/java/java17/Asserts;->positive(I)I");
+        let disabled = h.f("Lfx/java/java17/Asserts;->$assertionsDisabled:Z");
+        let error = h.class("Ljava/lang/AssertionError;");
+        let ctor = h.m("Ljava/lang/AssertionError;-><init>()V");
+        let flag = Expr::synth(
+            ExprKind::Field {
+                obj: None,
+                field: disabled,
+            },
+            JType::BOOLEAN,
+        );
+        let not_disabled = Expr::synth(
+            ExprKind::Unary {
+                op: dexrs_ast::JUnOp::Not,
+                e: Box::new(flag),
+            },
+            JType::BOOLEAN,
+        );
+        let guard = |ty: JType| {
+            let fails = bin(
+                JBinOp::Gt,
+                local(0, ty.clone()),
+                local(1, ty),
+                JType::BOOLEAN,
+            );
+            Stmt::If {
+                cond: bin(JBinOp::CondAnd, not_disabled.clone(), fails, JType::BOOLEAN),
+                then: vec![Stmt::Throw(new_obj(error.clone(), ctor, vec![]))],
+                else_: vec![],
+            }
+        };
+        // The class's assertion field, its `<clinit>` store folded into its initialiser:
+        // `$assertionsDisabled = !Asserts.class.desiredAssertionStatus()`.
+        let status = h.m("Ljava/lang/Class;->desiredAssertionStatus()Z");
+        let top = h.class("Lfx/java/java17/Asserts;");
+        let init = Expr::synth(
+            ExprKind::Unary {
+                op: dexrs_ast::JUnOp::Not,
+                e: Box::new(call(
+                    status,
+                    InvokeKind::Virtual,
+                    Some(Expr::synth(
+                        ExprKind::ClassLit(top),
+                        h.class("Ljava/lang/Class;"),
+                    )),
+                    vec![],
+                    JType::BOOLEAN,
+                )),
+            },
+            JType::BOOLEAN,
+        );
+        let unit_of = |ty: JType| {
+            let mut unit = h.unit(
+                m,
+                MethodKind::Static,
+                JType::INT,
+                vec![ty.clone(), ty.clone()],
+                vec![],
+                vec![guard(ty), Stmt::Return(Some(int(0)))],
+            );
+            let mut f = dexrs_ast::FieldAst::new(
+                disabled,
+                dexrs_model::AccessFlags(
+                    dexrs_model::AccessFlags::STATIC.0
+                        | dexrs_model::AccessFlags::FINAL.0
+                        | dexrs_model::AccessFlags::SYNTHETIC.0,
+                ),
+                JType::BOOLEAN,
+            );
+            f.init = Some(init.clone());
+            unit.classes[0].members.push(dexrs_ast::MemberAst::Field(f));
+            unit
+        };
+        let mut unit = unit_of(h.class("Ljava/lang/Double;"));
+        assert!(run("assert", &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(java.contains("assert !("), "{java}");
+        assert!(!java.contains("<="), "{java}");
+        // Integer operands have no NaN: the comparison flips.
+        let mut unit = unit_of(h.class("Ljava/lang/Integer;"));
+        assert!(run("assert", &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(java.contains(" <= "), "{java}");
+    });
+}

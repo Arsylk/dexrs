@@ -16,3 +16,6 @@ y/Overloads.java  a generic overload, a private method called through a subclass
                   through d8's -$$Nest$m accessor), and a receiver whose class declares
                   more overloads (legalise, boxing)
 y/Resources.java  try-with-resources whose body assigns a variable read after it
+y/Captures.java   an anonymous and a local class capturing a List<T> parameter of a generic
+                  method (inner classes pass, legalise), and a value check-cast on one path
+                  and used uncast on another (legalise's restored check-cast)

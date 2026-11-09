@@ -4,7 +4,9 @@
 # or not. Dup, DupBase: a reason reported in two rounds. Rb, RbIt, RbGet, RbBoth, Rv: the
 # erased forms R8 left of methods a generic supertype requires. Fo, Fo$In, FoNew: a stubbed
 # constructor of a class the inner table holds and another unit creates. Ini, IniT: the
-# class-initialisation helper dexrs$init.)
+# class-initialisation helper dexrs$init. Zb, Zc, Zd, Ze, Zf: bridges to an inherited
+# method. Rm: a narrowed method returning a type variable. Pb, Pb$1, Pb$1$1, PbUse, Pc, Pc$1,
+# PcUse: anonymous classes named outside their methods, with and without captures.)
 # Cst: a primitive static final that <clinit> assigns (a fallback <clinit> must leave it
 # blank, not `= 0`, which javac would inline).
 .class public Lt/Cst;

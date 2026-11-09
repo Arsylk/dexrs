@@ -11,7 +11,9 @@
 //! body becomes `try { body } catch (E1 | E2 e) { throw dexrs$sneaky(e); }` over the
 //! maximal undeclarable types: the exception leaves the method exactly as before. The
 //! helper is a synthesised member (`dexrs_ast::SynthMethodAst`) whose name the alias table
-//! never assigns; a class gets it once. A static initialiser may declare nothing, so the
+//! never assigns; a class gets it once. A class that declares a method printed under that
+//! name itself (dex-rs output compiled and decompiled again) is left alone: its methods keep
+//! their tier drop. A static initialiser may declare nothing, so the
 //! plan makes everything it raises undeclarable: its block is wrapped the same way, `static
 //! { try { body } catch (E1 | E2 e) { throw dexrs$sneaky(e); } }`, after the
 //! field-initialisers pass has taken the stores it could (legalise runs after the
@@ -106,6 +108,7 @@ fn wrap(cx: &mut Cx<'_>, stmts: &mut Vec<Stmt>, runtime: TypeId) -> bool {
         m.kind,
         MethodKind::Instance | MethodKind::Static | MethodKind::StaticInit
     ) || wrapped(stmts)
+        || crate::class::util::declares_method_named(cx.facts, cx.class, SNEAKY)
     {
         return false;
     }

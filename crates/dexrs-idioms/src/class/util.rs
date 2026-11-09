@@ -29,6 +29,20 @@ pub(crate) fn method_name<'p>(facts: &UnitFacts<'p>, m: MethodId) -> Option<&'p 
     facts.symbols().get_string(s.name)
 }
 
+/// Whether class `c` declares a method printed (under its alias, or its own name) as
+/// `name`: a synthesised helper must not take that name.
+pub(crate) fn declares_method_named(facts: &UnitFacts<'_>, c: &ClassAst, name: &str) -> bool {
+    c.methods().filter(|m| m.hidden.is_none()).any(|m| {
+        facts
+            .plan
+            .aliases()
+            .method(m.id)
+            .map(|a| &*a.name)
+            .or_else(|| method_name(facts, m.id))
+            == Some(name)
+    })
+}
+
 /// The name of field `f`.
 pub(crate) fn field_name<'p>(facts: &UnitFacts<'p>, f: FieldId) -> Option<&'p str> {
     let s = facts.symbols().get_field(f)?;

@@ -48,10 +48,42 @@ pub(crate) fn compute(
     classes(program, units, decl_refs, &mut t);
     framework_classes(program, &mut t);
     let constants = enum_constant_names(program, lift_budget);
-    fields(program, units, decl_refs, &constants, &mut t);
-    super::obscured::rename(program, units, decl_refs, &mut t);
+    let kept = fields(program, units, decl_refs, &constants, &mut t);
+    // The enum constants named like a root package obscure it in their units; the classes
+    // under it are renamed instead where that makes them printable.
+    let unit_top = |c: ClassId| units.top.get(c.index()).copied().unwrap_or(c);
+    let mut variables: BTreeMap<ClassId, BTreeSet<String>> = BTreeMap::new();
+    for (_, class, root) in &kept.constants {
+        variables
+            .entry(unit_top(*class))
+            .or_default()
+            .insert(root.clone());
+    }
+    let obscured = super::obscured::rename(program, units, decl_refs, &variables, &mut t);
+    let mut renamed = kept.renamed;
+    let s = program.symbols();
+    for (f, class, root) in kept.constants {
+        if obscured.unresolved.contains(&(unit_top(class), root)) {
+            let original = s
+                .get_field(f)
+                .and_then(|x| s.get_string(x.name))
+                .unwrap_or("");
+            t.rename_field(f, &format!("f{}", f.0), original);
+            renamed.insert(f);
+        }
+    }
+    resolve_renamed_fields(program, &renamed, &mut t);
     methods(program, bridges, &mut t);
     t
+}
+
+/// What [`fields`] leaves for the obscured-package rule.
+struct KeptFields {
+    /// The fields renamed at their declarations.
+    renamed: BTreeSet<FieldId>,
+    /// The enum constants printed under the name of a root package used in their scope,
+    /// with their classes and that root: they keep the name, which `name()` returns.
+    constants: Vec<(FieldId, ClassId, String)>,
 }
 
 /// Whether `name` can be an enum constant's alias: a valid name that is no restricted
@@ -607,23 +639,28 @@ fn root_packages(program: &Program<'_>) -> BTreeSet<String> {
     out
 }
 
-/// Field renames at their declarations and under every id resolving to them: an enum
-/// constant whose `<clinit>` creates it with another name (`constants`) takes that name;
-/// then two fields of one class with one name (a constant's claimed name counts first),
-/// names that are no valid identifiers, `$assertionsDisabled` and `val$<name>`, and a field
-/// named like a root package that a qualified name in the field's scope starts with
-/// ([`root_scopes`]) get `f` and their id.
+/// Field renames at their declarations: an enum constant whose `<clinit>` creates it with
+/// another name (`constants`) takes that name; then two fields of one class with one name
+/// (a constant's claimed name counts first), names that are no valid identifiers,
+/// `$assertionsDisabled` and `val$<name>`, and a field named like a root package that a
+/// qualified name in the field's scope starts with ([`root_scopes`]) get `f` and their id.
+/// An enum constant (a static `ACC_ENUM` field of an `ACC_ENUM` class) named like a root
+/// package keeps its name, which `name()`, `toString()` and `valueOf` return: it is listed
+/// for the obscured-package rule, which renames the classes under the root instead, or
+/// reports that it cannot. [`resolve_renamed_fields`] then renames the ids resolving to the
+/// renamed declarations.
 fn fields(
     program: &Program<'_>,
     units: &Units,
     decl_refs: &DeclRefs,
     constants: &BTreeMap<FieldId, String>,
     t: &mut AliasTable,
-) {
+) -> KeptFields {
     let s = program.symbols();
     let roots = root_packages(program);
     // Fields named like a root package, by root: renamed only where the root is used.
     let mut by_root: Vec<(FieldId, TypeId, String)> = Vec::new();
+    let mut kept: Vec<(FieldId, ClassId, String)> = Vec::new();
     let mut renamed: BTreeSet<FieldId> = BTreeSet::new();
     for c in program.classes() {
         let mut ids: BTreeSet<FieldId> = BTreeSet::new();
@@ -669,7 +706,15 @@ fn fields(
                 name
             };
             if roots.contains(printed) {
-                by_root.push((f, c.ty, printed.to_owned()));
+                let constant = c.access.is_enum()
+                    && c.fields
+                        .iter()
+                        .any(|d| d.id == f && d.access.is_static() && d.access.is_enum());
+                if constant {
+                    kept.push((f, c.id, printed.to_owned()));
+                } else {
+                    by_root.push((f, c.ty, printed.to_owned()));
+                }
             }
         }
     }
@@ -690,9 +735,19 @@ fn fields(
             }
         }
     }
+    KeptFields {
+        renamed,
+        constants: kept,
+    }
+}
+
+/// Renames every field id that resolves to a declaration of `renamed` (one naming it
+/// through a subclass, say) after it.
+fn resolve_renamed_fields(program: &Program<'_>, renamed: &BTreeSet<FieldId>, t: &mut AliasTable) {
     if renamed.is_empty() {
         return;
     }
+    let s = program.symbols();
     for f in s.field_ids() {
         if renamed.contains(&f) || program.field_def(f).is_some() {
             continue;

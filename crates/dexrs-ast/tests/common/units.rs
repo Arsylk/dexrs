@@ -1934,6 +1934,66 @@ pub fn records(w: &mut World, compact: bool) -> UnitAst {
     }
 }
 
+/// `record R(List<String> a, int... xs)` of package `fx.rec`, whose explicit canonical
+/// constructor has the parameter types the descriptor gives, `List` and `int[]`, and is not
+/// marked variable-arity: a constructor that lost its `Signature` beside fields that kept
+/// theirs. Java requires the components' types and arity on its parameters.
+pub fn generic_record(w: &mut World) -> UnitAst {
+    let r = "Lfx/rec/R;";
+    let string = string_ty(w);
+    let list_of_string = generic(w, "Ljava/util/List;", vec![string]);
+    let raw_list = w.j("Ljava/util/List;");
+    let ints = JType::INT.array_of();
+    let mut rc = w.class(r, acc(&[PUB, FINAL]));
+    rc.kind = JClassKind::Record;
+    rc.superclass = Some(w.j("Ljava/lang/Record;"));
+    let a_f = w.f(r, "a", "Ljava/util/List;");
+    let xs_f = w.f(r, "xs", "[I");
+    for (f, ty, varargs) in [(a_f, &list_of_string, false), (xs_f, &ints, true)] {
+        rc.record_components.push(JRecordComponent {
+            field: f,
+            ty: ty.clone(),
+            varargs,
+            annotations: vec![],
+        });
+        let mut fa = dexrs_ast::FieldAst::new(f, acc(&[PRIV, FINAL]), ty.clone());
+        fa.hidden = Some(HiddenReason::new(HideKind::RecordSupport));
+        rc.members.push(MemberAst::Field(fa));
+    }
+    let ctor = w.m(r, "<init>", "(Ljava/util/List;[I)V");
+    let mut mb = Mb::new(ctor, MethodKind::Constructor, PUB, JType::VOID);
+    let mut params = Vec::new();
+    for ty in [&raw_list, &ints] {
+        let l = mb.m.body.add_local(LocalDecl::param(ty.clone())).unwrap();
+        mb.m.params.push(dexrs_ast::JParam {
+            local: l,
+            annotations: vec![],
+        });
+        params.push((l, ty.clone()));
+    }
+    let record_init = w.m("Ljava/lang/Record;", "<init>", "()V");
+    mb.push(Stmt::CtorCall {
+        kind: CtorKind::Super,
+        outer: None,
+        ctor: Some(record_init),
+        args: vec![],
+        implicit: true,
+    });
+    let r_ty = w.j(r);
+    for ((f, desc), (l, ty)) in [("a", "Ljava/util/List;"), ("xs", "[I")]
+        .into_iter()
+        .zip(params)
+    {
+        let target = w.ifield(this(&r_ty), r, f, desc);
+        mb.push(expr(assign(target, local(l, &ty))));
+    }
+    rc.members.push(mb.done());
+    UnitAst {
+        top: rc.id,
+        classes: vec![rc],
+    }
+}
+
 pub fn all(w: &mut World) -> Vec<(&'static str, UnitAst)> {
     vec![
         ("Basics", basics(w)),

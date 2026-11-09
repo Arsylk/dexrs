@@ -40,7 +40,17 @@
 //! **Conditions.** A synthetic implementation method has no other caller
 //! (`$deserializeLambda$` does not count, and is always hidden); a method reference needs no
 //! condition on its target's callers; captured values are effectively final variables,
-//! literals, or `this` of the implementation's class as its receiver. Where nothing gives
+//! literals, or `this` of the implementation's class as its receiver. A bound reference
+//! `x::m` evaluates `x` and throws `NullPointerException` at the creation when it is null
+//! (JLS §15.13.3), where the lambda class only stored it: it prints only when `x` is known
+//! not to be null there (`this`, an enclosing instance, a creation, a literal other than
+//! `null`, or a variable that `Objects.requireNonNull(x);` or `x.getClass();` right before
+//! the statement checks, javac's own check, which the reference then absorbs when the
+//! statement first evaluates it); over any other effectively final variable it prints as
+//! the lambda making the call, `(a..) -> x.m(a..)`, its parameters typed as `m`'s, and over
+//! anything else the site is left alone (a lambda would move the receiver's evaluation).
+//! A variable checked on every path some other way (already dereferenced) is not
+//! recognised: it gets the lambda. Where nothing gives
 //! the lambda a target type (a `return`, a variable, a field, an argument or a cast of the
 //! functional interface), it is cast to the interface, which must then not be generic; a
 //! serializable or marker lambda is always cast to the intersection.
@@ -94,8 +104,13 @@ enum Target {
         receiver: Option<ArgPos>,
         captured: Vec<ArgPos>,
     },
-    /// A method reference.
-    Ref { qualifier: Qual, method: MethodId },
+    /// A method reference; `kind` is how a call of `method` invokes it, for the lambda a
+    /// bound reference prints as when its receiver may be null.
+    Ref {
+        qualifier: Qual,
+        method: MethodId,
+        kind: InvokeKind,
+    },
 }
 
 /// What precedes `::`.
@@ -284,9 +299,14 @@ impl ClassPass for Lambdas {
                         log: &mut scratch,
                         finals: final_locals(&m.body),
                         next_label: util::next_label(&m.body.stmts),
+                        checked: None,
+                        absorb: false,
                     };
                     let mut stmts = std::mem::take(&mut m.body.stmts);
                     cx.stmts(&mut stmts, &mut m.body.locals, 0);
+                    if cx.absorb {
+                        absorb_ref_checks(&mut stmts, facts);
+                    }
                     m.body.stmts = stmts;
                 }
             }
@@ -553,9 +573,18 @@ fn call_site_spec(
             (MethodHandleKind::InvokeConstructor, 0) => Qual::New(class),
             _ => return Err("method reference shape"),
         };
+        let kind = match handle.kind {
+            MethodHandleKind::InvokeStatic => InvokeKind::Static,
+            MethodHandleKind::InvokeInterface => InvokeKind::Interface,
+            MethodHandleKind::InvokeDirect | MethodHandleKind::InvokeConstructor => {
+                InvokeKind::Direct
+            }
+            _ => InvokeKind::Virtual,
+        };
         Target::Ref {
             qualifier,
             method: t,
+            kind,
         }
     };
     Ok(Some(Spec {
@@ -956,7 +985,7 @@ fn body_target(
             .map(Operand::Param)
     };
     let mut forwarders = Vec::new();
-    let (target, is_new, ops) = call_operands(unwrap(e, facts), &operand)?;
+    let (target, is_new, ops, kind) = call_operands(unwrap(e, facts), &operand)?;
     // A static synthetic forwarder of the unit: compose with its one call.
     let follow = !is_new
         && util::method_access(facts, target).is_some_and(|a| a.is_static() && a.is_synthetic())
@@ -968,12 +997,12 @@ fn body_target(
     } else {
         None
     };
-    let (target, is_new, ops) = match composed {
+    let (target, is_new, ops, kind) = match composed {
         Some(x) => {
             forwarders.push(target);
             x
         }
-        None => (target, is_new, ops),
+        None => (target, is_new, ops, kind),
     };
     let nparams = sam.params.len();
     let params_in_order = |ops: &[Operand]| {
@@ -1026,6 +1055,7 @@ fn body_target(
         Target::Ref {
             qualifier: Qual::New(class),
             method: target,
+            kind,
         }
     } else if util::method_access(facts, target).is_some_and(AccessFlags::is_static) {
         if !params_in_order(&ops) {
@@ -1034,12 +1064,14 @@ fn body_target(
         Target::Ref {
             qualifier: Qual::Type(class),
             method: target,
+            kind,
         }
     } else {
         match ops.split_first() {
             Some((Operand::Cap(p), rest)) if params_in_order(rest) => Target::Ref {
                 qualifier: Qual::Bound(*p),
                 method: target,
+                kind,
             },
             Some((Operand::Param(0), rest))
                 if rest
@@ -1051,6 +1083,7 @@ fn body_target(
                 Target::Ref {
                     qualifier: Qual::Type(class),
                     method: target,
+                    kind,
                 }
             }
             _ => return Err("method reference shape"),
@@ -1059,8 +1092,9 @@ fn body_target(
     Ok((t, forwarders, target))
 }
 
-/// A call or creation's target, whether it is a creation, and its operands.
-type CallShape = (MethodId, bool, Vec<Operand>);
+/// A call or creation's target, whether it is a creation, its operands, and how it is
+/// invoked (`Direct` for a creation).
+type CallShape = (MethodId, bool, Vec<Operand>, InvokeKind);
 
 /// The one call of static synthetic forwarder `fw` of the unit, its operands mapped through
 /// `ops` (the operands the lambda class passes it): `Ok(None)` when its call cannot print as
@@ -1211,11 +1245,12 @@ fn is_impl_like(w: &Where, unit: &UnitAst, m: MethodId) -> bool {
     !one_call
 }
 
-/// The target and operands of the call or creation `e`, each through `operand`.
+/// The target and operands of the call or creation `e`, each through `operand`, and how
+/// it is invoked.
 fn call_operands(
     e: &Expr,
     operand: &dyn Fn(&Expr) -> Option<Operand>,
-) -> Result<(MethodId, bool, Vec<Operand>), &'static str> {
+) -> Result<CallShape, &'static str> {
     match &e.kind {
         ExprKind::Call {
             recv,
@@ -1231,7 +1266,7 @@ fn call_operands(
             for a in args {
                 ops.push(operand(a).ok_or("argument is no capture or parameter")?);
             }
-            Ok((*t, false, ops))
+            Ok((*t, false, ops, *kind))
         }
         ExprKind::New {
             ctor: Some(t),
@@ -1244,7 +1279,7 @@ fn call_operands(
             for a in args {
                 ops.push(operand(a).ok_or("argument is no capture or parameter")?);
             }
-            Ok((*t, true, ops))
+            Ok((*t, true, ops, InvokeKind::Direct))
         }
         _ => Err("method does not call one method"),
     }
@@ -1304,6 +1339,13 @@ struct Cx<'a, 'p> {
     finals: Vec<bool>,
     /// The next label number free in the method: an inlined body's labels start there.
     next_label: u32,
+    /// The variable the statement before the one being rewritten checks for null
+    /// (`Objects.requireNonNull(x);`, `x.getClass();`), when the statement being rewritten
+    /// keeps its value: it is not null there.
+    checked: Option<LocalId>,
+    /// Whether a bound method reference over such a checked variable was built: the check
+    /// right before a statement that first evaluates it is then absorbed.
+    absorb: bool,
 }
 
 impl Cx<'_, '_> {
@@ -1311,9 +1353,17 @@ impl Cx<'_, '_> {
         if depth > walk::WALK_DEPTH {
             return;
         }
+        // A nested list sees only the checks of its own statements.
+        let saved = self.checked.take();
+        let mut prev: Option<LocalId> = None;
         for s in stmts.iter_mut() {
+            self.checked = prev.filter(|x| {
+                self.finals.get(x.index()).copied().unwrap_or(false) || !writes_local(s, *x)
+            });
+            prev = super::inner::null_check_of(s, self.facts);
             self.stmt(s, locals, depth + 1);
         }
+        self.checked = saved;
     }
 
     fn stmt(&mut self, s: &mut Stmt, locals: &mut Vec<LocalDecl>, depth: usize) {
@@ -1538,21 +1588,56 @@ impl Cx<'_, '_> {
                 _ => false,
             }
         };
+        let mut what = match spec.target {
+            Target::Inline { .. } => "lambda",
+            Target::Ref { .. } => "method reference",
+        };
         let new = match &spec.target {
-            Target::Ref { qualifier, method } => {
-                let q = match qualifier {
-                    Qual::Type(t) | Qual::New(t) => JRefQualifier::Type(JType::class(*t)),
-                    Qual::Bound(p) => JRefQualifier::Expr(Box::new(value(*p)?.clone())),
-                };
-                Expr::synth(
-                    ExprKind::MethodRef {
-                        qualifier: q,
-                        method: Some(*method),
-                        type_args: Vec::new(),
-                    },
-                    iface_ty.clone(),
-                )
+            Target::Ref {
+                qualifier: Qual::Bound(p),
+                method,
+                kind,
+            } => {
+                // `x::m` evaluates `x` and throws NullPointerException at the creation when
+                // it is null (JLS §15.13.3), where the lambda class only stored it: the
+                // reference prints only over a receiver known not to be null, and the
+                // lambda making the call over any other effectively final variable.
+                let v = value(*p)?;
+                match self.receiver(v) {
+                    Receiver::NonNull => {
+                        method_ref(JRefQualifier::Expr(Box::new(v.clone())), *method, &iface_ty)
+                    }
+                    Receiver::Checked => {
+                        self.absorb = true;
+                        method_ref(JRefQualifier::Expr(Box::new(v.clone())), *method, &iface_ty)
+                    }
+                    Receiver::Final => {
+                        let Some(l) = self.call_lambda(v, *method, *kind, &iface_ty, locals) else {
+                            self.log.skipped(
+                                Lambdas::NAME,
+                                subject,
+                                "a type of the referenced method is unknown",
+                            );
+                            return None;
+                        };
+                        what = "lambda (the bound receiver may be null)";
+                        l
+                    }
+                    Receiver::Other => {
+                        self.log.skipped(
+                            Lambdas::NAME,
+                            subject,
+                            "bound receiver may be null and is no final variable",
+                        );
+                        return None;
+                    }
+                }
             }
+            Target::Ref {
+                qualifier: Qual::Type(t) | Qual::New(t),
+                method,
+                ..
+            } => method_ref(JRefQualifier::Type(JType::class(*t)), *method, &iface_ty),
             Target::Inline {
                 imp,
                 receiver,
@@ -1602,14 +1687,7 @@ impl Cx<'_, '_> {
             self.done.classes.push((c, self.owner));
             self.done.forwarders.extend(spec.forwarders.iter().copied());
         }
-        self.log.fired(
-            Lambdas::NAME,
-            subject,
-            match spec.target {
-                Target::Inline { .. } => "lambda",
-                Target::Ref { .. } => "method reference",
-            },
-        );
+        self.log.fired(Lambdas::NAME, subject, what);
         // The cast the context needs.
         let cast_ty = if spec.extra.is_empty() {
             (!slot_ok).then(|| iface_ty.clone())
@@ -1629,6 +1707,174 @@ impl Cx<'_, '_> {
             None => new,
         })
     }
+}
+
+/// What the receiver of a bound method reference is at the creation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Receiver {
+    /// Never `null`: `this`, an enclosing instance, a creation, a literal other than `null`.
+    NonNull,
+    /// A variable the statement right before checks for null (javac's
+    /// `Objects.requireNonNull(x)` before `x::m`).
+    Checked,
+    /// Another effectively final variable: the lambda making the call reads it.
+    Final,
+    /// Anything else: reading it in a lambda would move its evaluation.
+    Other,
+}
+
+impl Cx<'_, '_> {
+    /// What the bound receiver `v`, the creation's argument, is.
+    fn receiver(&self, v: &Expr) -> Receiver {
+        // A cast keeps `null`, and throws where the reference would evaluate it.
+        match &walk::strip_casts(v).kind {
+            ExprKind::This
+            | ExprKind::OuterThis(_)
+            | ExprKind::New { .. }
+            | ExprKind::NewArray { .. }
+            | ExprKind::ArrayLit(_)
+            | ExprKind::ClassLit(_)
+            | ExprKind::Lambda { .. }
+            | ExprKind::MethodRef { .. } => Receiver::NonNull,
+            ExprKind::Lit(l) if *l != Literal::Null => Receiver::NonNull,
+            ExprKind::Local(l) if self.checked == Some(*l) => Receiver::Checked,
+            _ => match &v.kind {
+                ExprKind::Local(l) if self.finals.get(l.index()).copied().unwrap_or(true) => {
+                    Receiver::Final
+                }
+                _ => Receiver::Other,
+            },
+        }
+    }
+
+    /// The lambda `(a..) -> v.method(a..)` (`method` invoked as `kind`), its parameters
+    /// typed as `method`'s and added to `locals`; `None` when a type is unknown.
+    fn call_lambda(
+        &self,
+        v: &Expr,
+        method: MethodId,
+        kind: InvokeKind,
+        iface_ty: &JType,
+        locals: &mut Vec<LocalDecl>,
+    ) -> Option<Expr> {
+        let types = self.param_slots(method);
+        if types.iter().any(|t| matches!(t, JType::Null)) {
+            return None;
+        }
+        let symbols = self.facts.symbols();
+        let ret_id = util::return_type(self.facts, method)?;
+        let ret = if symbols.prim(ret_id) == Some(Prim::Void) {
+            JType::VOID
+        } else {
+            dexrs_types::Type::of_descriptor(symbols, ret_id)
+                .and_then(|t| crate::type_to_jtype(&t, self.facts.sigs))?
+        };
+        let mut params = Vec::with_capacity(types.len());
+        let mut args = Vec::with_capacity(types.len());
+        for t in types {
+            let id = LocalId::from_index(locals.len())?;
+            locals.push(LocalDecl::var(t.clone()));
+            params.push(id);
+            args.push(Expr::local(id, t));
+        }
+        let call = Expr::synth(
+            ExprKind::Call {
+                recv: Some(Box::new(v.clone())),
+                target: InvokeTarget::Method(method),
+                kind,
+                type_args: Vec::new(),
+                args,
+            },
+            ret,
+        );
+        Some(Expr::synth(
+            ExprKind::Lambda {
+                params,
+                typed_params: false,
+                body: LambdaBody::Expr(Box::new(call)),
+            },
+            iface_ty.clone(),
+        ))
+    }
+}
+
+/// The method reference `q::method`, of type `iface_ty`.
+fn method_ref(q: JRefQualifier, method: MethodId, iface_ty: &JType) -> Expr {
+    Expr::synth(
+        ExprKind::MethodRef {
+            qualifier: q,
+            method: Some(method),
+            type_args: Vec::new(),
+        },
+        iface_ty.clone(),
+    )
+}
+
+/// Whether statement `s` declares or assigns `x` (a walk too deep counts as writing).
+fn writes_local(s: &Stmt, x: LocalId) -> bool {
+    let mut declared = false;
+    let mut assigned = false;
+    let w = walk::for_each_node(
+        std::slice::from_ref(s),
+        &mut |st| {
+            if let Stmt::Declare { local, .. } = st {
+                declared |= *local == x;
+            }
+        },
+        &mut |e| {
+            let target = match &e.kind {
+                ExprKind::Assign { target, .. } => Some(target),
+                ExprKind::Unary { op, e: t } if op.is_increment() => Some(t),
+                _ => None,
+            };
+            assigned |= target.and_then(|t| walk::as_local(t)) == Some(x);
+        },
+    );
+    declared || assigned || w.truncated
+}
+
+/// Removes `Objects.requireNonNull(x);` (or `x.getClass();`) where it stands right before a
+/// statement whose first evaluation is the method reference `x::m`, which checks `x` at the
+/// same point (JLS §15.13.3), in one walk.
+fn absorb_ref_checks(stmts: &mut Vec<Stmt>, facts: &UnitFacts<'_>) {
+    walk::rewrite_stmt_lists(stmts, |list| {
+        let drop: Vec<bool> = (0..list.len())
+            .map(|i| {
+                list.get(i)
+                    .and_then(|s| super::inner::null_check_of(s, facts))
+                    .is_some_and(|x| list.get(i + 1).is_some_and(|s| starts_with_ref(s, x)))
+            })
+            .collect();
+        if !drop.contains(&true) {
+            return false;
+        }
+        let mut k = 0;
+        list.retain(|_| {
+            let keep = !drop.get(k).copied().unwrap_or(false);
+            k += 1;
+            keep
+        });
+        true
+    });
+}
+
+/// Whether the first thing statement `s` evaluates is the method reference `x::m`.
+fn starts_with_ref(s: &Stmt, x: LocalId) -> bool {
+    let (Stmt::Return(Some(e)) | Stmt::Expr(e) | Stmt::Declare { init: Some(e), .. }) = s else {
+        return false;
+    };
+    let e = match &e.kind {
+        ExprKind::Assign {
+            target,
+            value,
+            op: None,
+        } if walk::as_local(target).is_some() => value,
+        _ => e,
+    };
+    matches!(
+        &walk::strip_casts(e).kind,
+        ExprKind::MethodRef { qualifier: JRefQualifier::Expr(q), .. } if walk::as_local(q) == Some(x)
+    )
 }
 
 /// Imports implementation method `m` into a table: its locals other than the leading

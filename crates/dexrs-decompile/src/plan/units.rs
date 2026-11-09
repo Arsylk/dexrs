@@ -3,11 +3,11 @@
 //!
 //! (1) A class whose `EnclosingClass` or `EnclosingMethod` annotation names a defined class
 //! joins that class's unit, transitively; so does a class without such an annotation whose
-//! superclass is an `ACC_ENUM` class of the program: a constant body R8 moved out of its
-//! enum and stripped of its annotations joins its enum's unit (javac marks its bodies
-//! `ACC_ENUM`, kotlinc's enum entry classes are not; Java can declare a subclass of an enum
-//! only as a constant body). A cycle of either relation is cut at its smallest class, which
-//! becomes a top. (2) A synthetic class
+//! superclass is an `ACC_ENUM` class of the program, when it is `ACC_ENUM` itself or only
+//! the enum's code creates it: a constant body R8 moved out of its enum and stripped of its
+//! annotations joins its enum's unit (javac marks its bodies `ACC_ENUM`; kotlinc's enum
+//! entry classes are not, but only their enum's `<clinit>` creates them). A cycle of either
+//! relation is cut at its smallest class, which becomes a top. (2) A synthetic class
 //! with no enclosing annotation
 //! joins a unit when every reference to it, other than those of its own unit, lies in that
 //! unit; the rule is applied in `ClassId` order until no class moves. (3) Every other
@@ -21,7 +21,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dexrs_idioms::{DeclRefs, RefKey, UnitParts, referring_classes};
-use dexrs_model::{ClassId, Enclosing, Program};
+use dexrs_model::{ClassId, Enclosing, MethodId, Program, TypeId};
 use rayon::prelude::*;
 
 /// What a class's unit membership rests on.
@@ -86,14 +86,42 @@ pub(crate) fn enclosing_class(program: &Program<'_>, c: ClassId) -> Option<Class
 /// The enum whose constant body class `c` is when no enclosing annotation places it: the
 /// superclass of `c`, when that is an `ACC_ENUM` class of the program other than `c` (R8
 /// moves constant bodies out of their enum and strips their `EnclosingClass` and
-/// `InnerClass` annotations). `DECOMPILE.md` §2 names `ACC_ENUM` bodies; kotlinc's enum
-/// entry classes lack the flag, and Java can declare any subclass of an enum only as a
-/// constant body, so the flag of `c` is not required.
+/// `InnerClass` annotations) and `c` is `ACC_ENUM` itself (`DECOMPILE.md` §2: javac marks
+/// constant bodies so) or every creation of `c` lies in the enum's code (kotlinc's enum
+/// entry classes lack the flag, and only the enum's `<clinit>` creates them; a subclass
+/// created anywhere else is no constant body and stays its own unit).
 pub(crate) fn enum_of_body(program: &Program<'_>, c: ClassId) -> Option<ClassId> {
     let def = program.get_class_by_id(c)?;
     let sup = program.class_id(def.superclass?)?;
     let enum_def = program.get_class_by_id(sup)?;
-    (sup != c && enum_def.access.is_enum()).then_some(sup)
+    if sup == c || !enum_def.access.is_enum() {
+        return None;
+    }
+    (def.access.is_enum() || created_only_by(program, def, enum_def.ty)).then_some(sup)
+}
+
+/// Whether every call of a constructor of class `def` other than its own `this(..)` calls
+/// lies in a method of class `enum_ty` (its static initialiser, or a static method R8 moved
+/// the creations into).
+fn created_only_by(program: &Program<'_>, def: &dexrs_model::ClassDef, enum_ty: TypeId) -> bool {
+    let s = program.symbols();
+    let name = |m: MethodId| {
+        s.get_method(m)
+            .and_then(|x| Some((x.class, s.get_string(x.name)?)))
+    };
+    def.methods.iter().all(|m| {
+        if name(m.id).is_none_or(|(_, n)| n != "<init>") {
+            return true;
+        }
+        program
+            .xrefs_to_method(m.id)
+            .iter()
+            .all(|site| match name(site.method) {
+                Some((class, "<init>")) if class == def.ty => true,
+                Some((class, _)) => class == enum_ty,
+                None => false,
+            })
+    })
 }
 
 /// Computes each class's membership and top-level class.

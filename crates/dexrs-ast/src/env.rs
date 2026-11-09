@@ -28,6 +28,14 @@
 //!
 //! The walk starts at the class, visits each type once (hierarchies may be cyclic in the
 //! input) and stops after [`MAX_SUPERTYPE_WALK`] types.
+//!
+//! One fact is not a name: which types are interfaces ([`NameEnv::add_interface`]). Where
+//! no name reaches the class of a static member, the printer qualifies it through a cast,
+//! `((X) null).m()`, which JLS §15.12.3 forbids for a static method of an interface. The
+//! printer knows the kind of the unit's own classes; for every other type it asks
+//! [`NameEnv::is_interface`], and a type the plan did not record prints as a class. The
+//! plan records every interface of the program and of the framework, or, per unit, those
+//! whose static methods the unit calls.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -44,6 +52,7 @@ pub struct NameEnv {
     member_types: BTreeMap<TypeId, BTreeSet<Box<str>>>,
     fields: BTreeMap<TypeId, BTreeSet<Box<str>>>,
     supertypes: BTreeMap<TypeId, Vec<TypeId>>,
+    interfaces: BTreeSet<TypeId>,
 }
 
 impl NameEnv {
@@ -55,7 +64,20 @@ impl NameEnv {
             member_types: BTreeMap::new(),
             fields: BTreeMap::new(),
             supertypes: BTreeMap::new(),
+            interfaces: BTreeSet::new(),
         }
+    }
+
+    /// Records `ty` as an interface (an annotation type included).
+    pub fn add_interface(&mut self, ty: TypeId) {
+        self.interfaces.insert(ty);
+    }
+
+    /// Whether `ty` was recorded as an interface ([`NameEnv::add_interface`]); false for a
+    /// type the plan did not record.
+    #[must_use]
+    pub fn is_interface(&self, ty: TypeId) -> bool {
+        self.interfaces.contains(&ty)
     }
 
     /// Records `supers` as direct supertypes of `ty` (superclass and interfaces, framework
@@ -274,6 +296,9 @@ mod tests {
         assert!(env.has_field(c, "count"));
         assert_eq!(env.member_types(c).collect::<Vec<_>>(), ["Entry"]);
         assert_eq!(env.package_types("com.x").collect::<Vec<_>>(), ["Util"]);
+        assert!(!env.is_interface(c));
+        env.add_interface(c);
+        assert!(env.is_interface(c) && !env.is_interface(TypeId(2)));
     }
 
     /// `Sub extends Base implements Iface`, `Base extends Root`: names recorded only on the

@@ -212,6 +212,8 @@ mod tests {
         );
         assert_eq!(plan.unit_of(g3), plan.unit_of(f3));
         let d = s.lookup_type("Landroidx/activity/result/d;").unwrap();
+        // Its alias makes the anonymous class d$a, which androidx.fragment.app.z names, a
+        // member of d.
         let anonymous =
             aliases.class_name(s, s.lookup_type("Landroidx/activity/result/d$a;").unwrap());
         assert_eq!(anonymous.nesting, dexrs_ast::ClassNesting::Member);
@@ -225,6 +227,34 @@ mod tests {
             "{}",
             out.text
         );
+        // d's unit declares d$a as that member, never as a local class of the method that
+        // creates it (whose captures a member cannot read).
+        let da = common::class_named(&program, "androidx/activity/result/d$a");
+        let d_id = program.class_id(d).unwrap();
+        let out =
+            dexrs_decompile::decompile_unit(&program, &plan, plan.unit_of(d_id).unwrap(), &opts);
+        let outer = out.ast.classes.iter().find(|c| c.id == d_id).unwrap();
+        assert!(
+            outer
+                .members
+                .iter()
+                .any(|m| matches!(m, dexrs_ast::MemberAst::Class(x) if *x == da)),
+            "{}",
+            out.text
+        );
+        let local = out
+            .ast
+            .classes
+            .iter()
+            .flat_map(dexrs_ast::ClassAst::methods)
+            .any(|m| {
+                let mut hit = false;
+                dexrs_idioms::walk::for_each_stmt(&m.body.stmts, &mut |st| {
+                    hit |= matches!(st, dexrs_ast::Stmt::LocalClass(x) if *x == da);
+                });
+                hit
+            });
+        assert!(!local, "{}", out.text);
         // androidx.recyclerview.widget.m's member class implements Comparator<c> with only
         // the erased compare(Object, Object) R8 kept: it prints compare(c, c), whose bridge
         // javac regenerates (DECOMPILE §9).

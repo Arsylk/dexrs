@@ -22,8 +22,11 @@
 //!   Rust side's own timeout kills a run that takes too long.
 //! - `exec` offers the original only what it can receive: no `Proxy` of an interface the
 //!   original seals (java17's `Shapes.describe(Shapes$Shape)` against its unsealed
-//!   recompilation, and a functional value applied to such a parameter), and a tuple whose
-//!   receiver or arguments the original cannot build is original-diverges, not compared.
+//!   recompilation, and a functional value applied to such a parameter).
+//! - `exec` compares a receiver or an argument the original cannot build (`build-failed`)
+//!   like any other outcome: a recompiled constructor that no longer guards
+//!   re-instantiation is a difference in either direction, and the same failure on both
+//!   sides is an executed call without one.
 //!
 //! Every test skips, saying why, when the machine has no JDK 17 or newer.
 
@@ -1336,14 +1339,15 @@ fn exec_reports_unloadable_classes_missing_members_and_keeps_its_time_bounds() {
 /// A sealed one-method interface, a method taking it, and a functional value whose method
 /// takes it. The JDK refuses to proxy a sealed interface, so the original can never receive
 /// a `Proxy` of `S`; below min-api 34 the DEX does not record the sealing, and the
-/// decompiled `S` ([`SEALED_R`]) is an ordinary interface.
+/// decompiled `S` (`unsealed(SEALED)`) is an ordinary interface.
 const SEALED: &str = "package sl;\n\npublic class Sealed {\n    public sealed interface S permits Impl {\n        int value();\n    }\n\n    public static final class Impl implements S {\n        public int value() {\n            return 1;\n        }\n    }\n\n    public interface Handler {\n        String handle(S s);\n    }\n\n    public static String describe(S s) {\n        return s == null ? \"null\" : \"value \" + s.value();\n    }\n\n    public static Handler handler() {\n        return s -> s == null ? \"none\" : \"some \" + s.value();\n    }\n}\n";
 /// A class whose original constructor throws when it builds a second instance in one loader:
 /// the original cannot build the second `Fragile` argument of [`PAIR`]'s tuples. The
-/// recompiled copy ([`FRAGILE_R`]) never throws.
-const FRAGILE: &str = "package sl;\n\npublic class Fragile {\n    static int built;\n\n    public Fragile() {\n        if (++built > 1) {\n            throw new IllegalStateException(\"built twice\");\n        }\n    }\n}\n";
-const FRAGILE_R: &str = "package sl;\n\npublic class Fragile {\n    static int built;\n\n    public Fragile() {\n        ++built;\n    }\n}\n";
-const PAIR: &str = "package sl;\n\npublic class Pair {\n    public static int both(Fragile a, Fragile b) {\n        return (a == null ? 0 : 1) + (b == null ? 0 : 2);\n    }\n}\n";
+/// recompiled copy [`FRAGILE_R`] lost the guard (what a dropped `throw` or a wrong condition
+/// in a constructor prologue looks like) and never throws.
+const FRAGILE: &str = "package fg;\n\npublic class Fragile {\n    static int built;\n\n    public Fragile() {\n        if (++built > 1) {\n            throw new IllegalStateException(\"built twice\");\n        }\n    }\n}\n";
+const FRAGILE_R: &str = "package fg;\n\npublic class Fragile {\n    static int built;\n\n    public Fragile() {\n        ++built;\n    }\n}\n";
+const PAIR: &str = "package fg;\n\npublic class Pair {\n    public static int both(Fragile a, Fragile b) {\n        return (a == null ? 0 : 1) + (b == null ? 0 : 2);\n    }\n}\n";
 
 fn unsealed(source: &str) -> String {
     source
@@ -1369,21 +1373,13 @@ fn exec_offers_the_original_only_what_it_can_receive() {
     javac(
         tool,
         &["--release", "17"],
-        &[
-            write(&dir.join("o/sl/Sealed.java"), SEALED),
-            write(&dir.join("o/sl/Fragile.java"), FRAGILE),
-            write(&dir.join("o/sl/Pair.java"), PAIR),
-        ],
+        &[write(&dir.join("o/sl/Sealed.java"), SEALED)],
         &orig,
     );
     javac(
         tool,
         &["--release", "17"],
-        &[
-            write(&dir.join("r/sl/Sealed.java"), &sealed_r),
-            write(&dir.join("r/sl/Fragile.java"), FRAGILE_R),
-            write(&dir.join("r/sl/Pair.java"), PAIR),
-        ],
+        &[write(&dir.join("r/sl/Sealed.java"), &sealed_r)],
         &rec,
     );
     // The fixture that showed it: java17's Shapes, compiled with the fixture command, against
@@ -1476,14 +1472,7 @@ fn exec_offers_the_original_only_what_it_can_receive() {
     // although R's S is not sealed.
     let handler = subject(s, "sl.Sealed", "handler");
     assert_eq!(num(handler, "executed"), 1, "{}", handler.to_json());
-    // Pair.both(Fragile, Fragile): (null, null), (null, new), (new, null), (new, new). The
-    // original builds one Fragile per loader, so it cannot build the last two tuples: they
-    // are original-diverges, not compared with R, which builds them.
-    let both = subject(s, "sl.Pair", "both");
-    assert_eq!(num(both, "tuples"), 4, "{}", both.to_json());
-    assert_eq!(num(both, "executed"), 2, "{}", both.to_json());
-    assert_eq!(num(both, "original_diverges"), 2, "{}", both.to_json());
-    assert_eq!(num(both, "differences"), 0, "{}", both.to_json());
+    assert_eq!(num(c, "original_diverges"), 0, "{}", c.to_json());
 
     let s = set(&result, "java17");
     let c = s.get("counts").unwrap();
@@ -1503,4 +1492,182 @@ fn exec_offers_the_original_only_what_it_can_receive() {
     );
     assert_eq!(num(describe, "executed"), 1, "{}", describe.to_json());
     assert_eq!(num(c, "subjects_executed"), num(c, "callable"));
+}
+
+/// A registry that refuses a second instance per loader, and a method taking one: the
+/// original builds `Use.use`'s first `Registry` argument and fails on every later one.
+const REGISTRY: &str = "package sg;\n\npublic class Registry {\n    static Registry instance;\n\n    public Registry() {\n        if (instance != null) {\n            throw new IllegalStateException(\"one registry per process\");\n        }\n        instance = this;\n    }\n\n    public int id() {\n        return 1;\n    }\n}\n";
+const USE: &str = "package sg;\n\npublic class Use {\n    public static int use(Registry a, int x) {\n        return a == null ? x : x + a.id();\n    }\n}\n";
+
+/// [`REGISTRY`] with its guard turned off, as a wrong condition in a constructor would.
+fn unguarded(registry: &str) -> String {
+    let guard = "if (instance != null) {";
+    assert_eq!(registry.matches(guard).count(), 1, "{registry}");
+    registry.replace(guard, "if (false) {")
+}
+
+/// The differences of a set, each checked to be on subject `class.name` with an `outcome`
+/// component whose original is `original` (`build-failed` or `returned`) and whose recompiled
+/// side is `recompiled`, besides at most the state of arguments the original built; returns
+/// their tuple indices.
+fn outcome_differences(
+    set: &JsonValue,
+    class: &str,
+    name: &str,
+    original: &str,
+    recompiled: &str,
+) -> Vec<u64> {
+    let mut tuples = Vec::new();
+    for d in set.get("differences").unwrap().items() {
+        let subj = d.get("subject").unwrap();
+        assert_eq!(
+            (text(subj, "class").as_str(), text(subj, "name").as_str()),
+            (class, name),
+            "{}",
+            d.to_pretty()
+        );
+        let comps = d.get("components").unwrap().items();
+        assert_eq!(text(&comps[0], "component"), "outcome", "{}", d.to_pretty());
+        assert!(
+            comps[0].get("original").unwrap().get(original).is_some(),
+            "{}",
+            d.to_pretty()
+        );
+        assert!(
+            comps[0]
+                .get("recompiled")
+                .unwrap()
+                .get(recompiled)
+                .is_some(),
+            "{}",
+            d.to_pretty()
+        );
+        for comp in &comps[1..] {
+            assert!(
+                text(comp, "component").starts_with("argument "),
+                "{}",
+                d.to_pretty()
+            );
+        }
+        tuples.push(num(d, "tuple"));
+    }
+    tuples
+}
+
+#[test]
+fn exec_compares_what_the_original_cannot_build() {
+    let Some(tool) = javacheck_or_skip("exec_compares_what_the_original_cannot_build") else {
+        return;
+    };
+    let dir = ScratchDir::new("javacheck-build-failed");
+    let compile = |out: &str, files: &[(&str, &str)]| {
+        let sources: Vec<PathBuf> = files
+            .iter()
+            .map(|(name, text)| write(&dir.join(format!("{out}-src")).join(name), text))
+            .collect();
+        let classes = dir.join(out);
+        javac(tool, &["--release", "17"], &sources, &classes);
+        classes
+    };
+    let fragile = compile(
+        "fragile",
+        &[("fg/Fragile.java", FRAGILE), ("fg/Pair.java", PAIR)],
+    );
+    let fragile_r = compile(
+        "fragile-r",
+        &[("fg/Fragile.java", FRAGILE_R), ("fg/Pair.java", PAIR)],
+    );
+    let registry = compile(
+        "sg",
+        &[("sg/Registry.java", REGISTRY), ("sg/Use.java", USE)],
+    );
+    let registry_r = compile(
+        "sg-r",
+        &[
+            ("sg/Registry.java", &unguarded(REGISTRY)),
+            ("sg/Use.java", USE),
+        ],
+    );
+    let entry = |name: &str, o: &Path, r: &Path| {
+        JsonValue::object([
+            ("name", JsonValue::str(name)),
+            ("original", JsonValue::strs([path_str(o)])),
+            ("recompiled", JsonValue::strs([path_str(r)])),
+        ])
+    };
+    let result = run_within(
+        tool,
+        "exec",
+        &JsonValue::object([
+            ("variant", JsonValue::str("build-failed")),
+            (
+                "sets",
+                JsonValue::Array(vec![
+                    entry("fragile", &fragile, &fragile_r),
+                    entry("fragile-same", &fragile, &fragile),
+                    entry("registry", &registry, &registry_r),
+                    entry("registry-swapped", &registry_r, &registry),
+                ]),
+            ),
+        ]),
+        600,
+    );
+
+    // Pair.both(Fragile, Fragile): (null, null), (null, new), (new, null), (new, new). The
+    // original builds one Fragile per loader and throws on the next, so tuples 2 and 3 are
+    // build-failed in the original; R, whose constructor lost the guard, returns. Both are
+    // executed and both are differences.
+    let s = set(&result, "fragile");
+    let c = s.get("counts").unwrap();
+    println!("guard dropped in R (Fragile): {}", c.to_json());
+    let both = subject(s, "fg.Pair", "both");
+    assert_eq!(num(both, "tuples"), 4, "{}", both.to_json());
+    assert_eq!(num(both, "executed"), 4, "{}", both.to_json());
+    assert_eq!(num(both, "original_diverges"), 0, "{}", both.to_json());
+    assert_eq!(num(both, "differences"), 2, "{}", both.to_json());
+    assert_eq!(
+        outcome_differences(s, "fg.Pair", "both", "build-failed", "returned"),
+        [2, 3]
+    );
+    assert_eq!(num(c, "differences"), 2, "{}", c.to_json());
+    assert_eq!(num(c, "original_diverges"), 0, "{}", c.to_json());
+
+    // The same classes on both sides: the original's build failures are executed calls that R
+    // reproduces, not exclusions.
+    let s = set(&result, "fragile-same");
+    let c = s.get("counts").unwrap();
+    println!("identical copies (Fragile): {}", c.to_json());
+    let both = subject(s, "fg.Pair", "both");
+    assert_eq!(num(both, "executed"), 4, "{}", both.to_json());
+    assert_eq!(num(c, "differences"), 0, "{}", s.to_json());
+    assert_eq!(num(c, "original_diverges"), 0, "{}", c.to_json());
+    assert_eq!(num(c, "calls"), num(c, "executed"), "{}", c.to_json());
+
+    // Use.use(Registry, int): seven ints with null, then seven with a new Registry, of which
+    // the original builds the first and refuses the other six.
+    let s = set(&result, "registry");
+    let c = s.get("counts").unwrap();
+    println!("guard dropped in R (Registry): {}", c.to_json());
+    let use_ = subject(s, "sg.Use", "use");
+    assert_eq!(num(use_, "tuples"), 14, "{}", use_.to_json());
+    assert_eq!(num(use_, "executed"), 14, "{}", use_.to_json());
+    assert_eq!(num(use_, "original_diverges"), 0, "{}", use_.to_json());
+    assert_eq!(
+        outcome_differences(s, "sg.Use", "use", "build-failed", "returned"),
+        (8..14).collect::<Vec<u64>>()
+    );
+    assert_eq!(num(c, "differences"), 6, "{}", c.to_json());
+    assert_eq!(num(c, "original_diverges"), 0, "{}", c.to_json());
+    assert_eq!(num(c, "calls"), num(c, "executed"), "{}", c.to_json());
+
+    // The other direction: the original lacks the guard and R refuses.
+    let s = set(&result, "registry-swapped");
+    let c = s.get("counts").unwrap();
+    println!("guard added in R (Registry): {}", c.to_json());
+    assert_eq!(
+        outcome_differences(s, "sg.Use", "use", "returned", "build-failed"),
+        (8..14).collect::<Vec<u64>>()
+    );
+    assert_eq!(num(c, "differences"), 6, "{}", c.to_json());
+    assert_eq!(num(c, "original_diverges"), 0, "{}", c.to_json());
 }

@@ -85,16 +85,16 @@ under the primitive widening order or `SubtypeOf` for references;
 | `If` with `rhs` | both operands `WidensTo(int)`, both `boolean` (`==`/`!=` only), or both references (`==`/`!=` only) |
 | `If` with `rhs: None` | operand `WidensTo(int)`, `boolean` (`eqz` prints `!x`, `nez` prints `x`), or a reference (`== null`, `!= null`) |
 | `Switch` key | `WidensTo(int)` |
-| `ArrayGet`/`ArrayPut` | ElemKind Int: array `Array(e)` with `e ∈ {int, float}`; Wide: `e ∈ {long, double}`; Object: `e` a reference; Boolean, Byte, Char, Short: exactly that; the value equals `e` for gets, `WidensTo(e)` for puts (repair 5 for a narrow element); the index `WidensTo(int)` |
+| `ArrayGet`/`ArrayPut` | the array operand is a use that requires an array (§4, repair 2); ElemKind Int: array `Array(e)` with `e ∈ {int, float}`; Wide: `e ∈ {long, double}`; Object: `e` a reference; Boolean, Byte, Char, Short: exactly that; the value equals `e` for gets and `WidensTo(e)` for primitive puts (repair 5 for a narrow element); an object put is covariant: ART checks the stored value against the array's run-time component and throws `ArrayStoreException`, so the value is never narrowed by a cast that can fail (repair 2 casts the array to `Object[]` instead); the index `WidensTo(int)` |
 | field put, invoke argument, return | `WidensTo(declared)`, the declared type taken generically (§3.2); an int-family operand that fails it for a byte, char or short slot takes repair 5 (§4) instead of conflicting |
 | invoke result, field get | `Exact(declared)`, taken generically (§3.2) |
 | `NewInstance`, `NewArray`, `FilledNewArray`, `Const Class/String/MethodHandle/MethodType` | `Exact` |
 | `CheckCast` | result `Exact(target)`, except erasure casts (§3.2) |
-| `InstanceOf`, `ArrayLength` | result `boolean` / `int`; operand a reference |
+| `InstanceOf`, `ArrayLength` | result `boolean` / `int`; operand a reference, for `ArrayLength` (and `fill-array-data`) an array (§4, repair 2) |
 | `Phi` | `Join(dst, args…)` |
 | `MonitorEnter/Exit`, `Throw` | a reference / `SubtypeOf(Throwable)` |
 | `Exception` | as `docs/IR.md` §2 hints it |
-| local binding (`docs/DECOMPILE.md` §4) | `Declared(value, type)` from the value's owning local (below): strong but not infallible; a declared type that conflicts with an `Exact` loses and the method is marked |
+| local binding (`docs/DECOMPILE.md` §4) | `Declared(value, type)` from the value's owning local (below): strong but not infallible; a declared type that conflicts with an `Exact` loses and the method is marked; a stale parameter range's declared type gives way to a proper subtype that the value's own definition gives (§3.1b) |
 
 ### 3.1 Constants
 
@@ -114,6 +114,25 @@ that acquires it first (the smallest binding `at`, `docs/DECOMPILE.md` §4;
 ties: the lowest local index), which gives the `Declared` constraint; every
 other such local becomes a copy of the value at its binding's `at`, typed by
 that local's declared type (`docs/STRUCTURE.md` §2, step 6).
+
+### 3.1b Stale parameter ranges
+
+A parameter's range is the local that owns a parameter value from code unit 0
+(a local that binds a parameter value later, `Object k = o;`, is not one).
+When every local of the method that declares a type is a parameter's range
+(d8 `--release` and R8 keep only those; javac leaves synthetic bridges and
+lambda bodies so), the ranges are stale: they span the method and bind
+whatever reuses a parameter's register (`int[] ints = (int[]) q;` binds the
+cast to `Object q`). Such a range's declared type does not apply to a value
+it binds, other than the parameter itself, whose own type (what its
+definition gives: a cast, call, field read, allocation, array read, phi join
+or string, class or method constant; not widened, not `null`) is a proper
+subtype of the declared type: the value keeps the range as its owner, so its
+name, and takes its own type. A type with the declared type's erasure (a type
+variable, a parameterization: `Class<?> c = (Class) o;`) does not stand
+against it. Where other locals are declared (a d8 `--debug` build) the ranges
+are accurate, a value a parameter's range binds is the parameter reassigned
+in the source (`o = (String) o;`), and the declared type applies as usual.
 
 ### 3.2 Generics
 
@@ -176,7 +195,19 @@ a cast or a split expresses it, and the repair is recorded in the
    slot's (JLS 4.5.1, 4.10.2), the cast is to the slot's raw type, an
    unchecked conversion javac accepts where a cast to the parameterized type
    is inconvertible (Kotlin passes `Continuation<? super Unit>` where
-   `Continuation<Object>` is declared);
+   `Continuation<Object>` is declared). At an array access (`array-length`,
+   `aget`, `aput`, `fill-array-data`), an operand typed as a non-array
+   reference is cast to the array type its definition proves (its `Exact`
+   hint), else, for a `boolean`, `byte`, `char` or `short` access, to that
+   primitive's array, which the verifier proves (`((int[]) obj).length`); an
+   operand typed as some array is not cast. At an `aput-object`, the stored
+   value is cast only where the cast cannot fail at run time (the value's
+   erasure is a subtype of the cast's: a raw type, or a type variable whose
+   erasure it meets, `a[i] = (T) o` for an unbounded `T`); a value that does
+   not provably fit the array's component is stored as it is and the array
+   operand is cast to `Object[]` instead (`((Object[]) arr)[i] = v;`), so the
+   store keeps ART's `ArrayStoreException` where `(C) v` would throw
+   `ClassCastException`;
 3. a boolean used where an `int` is required prints `(x ? 1 : 0)`, where a
    byte, short or char is required `(byte) (x ? 1 : 0)` (and so on), and an
    int-family value used where a `boolean` is required prints `x != 0`;

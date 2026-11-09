@@ -47,21 +47,61 @@ Phase 4, Kotlin). This is the contract for both. Read `docs/IR.md`,
      whose body is `monitor-exit m; throw e` and which covers itself this way
      is a *monitor handler*, and that edge its *monitor edge*; the structurer
      discards any natural loop that `dexrs_ir::Loops` reports whose only back
-     edge is a monitor edge. The blocks from
-     `MonitorEnter m` to the `MonitorExit m` on every normal exit, protected
-     by that handler, become `Synchronized { lock: m, body }`; those
-     `MonitorExit`s and the handler are removed. When the method is
-     `ACC_DECLARED_SYNCHRONIZED` and the block covers the whole body and locks
-     `this` (or the class literal in a static method), the block is dropped
-     and the modifier printed. R8 changes the shape: the monitor handler of a
-     body may not cover itself (it covers only the throwing part), and the
-     handler of a body that cannot throw is removed. A monitor handler that
-     does not cover itself still makes a `Synchronized` region (the build
-     retries without it when its region fails), and so does a `MonitorEnter
-     m` / `MonitorExit m` pair in one block with nothing between them that
-     can throw. A handler-less region over several blocks is not recognised. Monitor
-     operations that match no such region become raw `Stmt::Monitor` nodes,
-     which force a fallback tier.
+     edge is a monitor edge. The body of `Synchronized { lock: m, body }` is
+     the code that runs while the lock is held: the blocks the `MonitorEnter
+     m` reaches by normal edges up to the blocks that release the lock, a
+     releasing block being one whose first instruction that can throw is
+     `MonitorExit m` (instructions that cannot throw may precede it; R8 trims
+     the handler's ranges to the code that can throw, so the code between the
+     enter and an early exit may carry no catch edge). A releasing block
+     after which no instruction can throw ends the body inside the statement,
+     with its `return`, jump or `throw`; one followed by code that can throw
+     is the statement's join, after it. Those `MonitorExit`s and the handler
+     are removed. The region is formed only when the body has one entry and
+     no edge leads back to the enter; every block the handler covers lies in
+     some body (each belongs to the nearest enter on the lock that dominates
+     it, so several regions may share a handler); every other block of the
+     body throws nothing or throws to the monitor handler (or to a handler
+     merged with it, below); every way out of the body passes a release (an
+     edge leaving it comes from a releasing block or enters a join, and every
+     `return` follows a release); no other `MonitorEnter m` or `MonitorExit
+     m` lies in it, except those of a region on the same lock nested in it
+     (R8 inlines a synchronized method into one that holds the lock; the
+     inner region is formed first); and a releasing block that ends in
+     `throw` has exactly the catch list the statement's exceptions escape
+     with, the monitor handler's rethrow's. In Java that `throw` leaves the
+     statement, releasing the lock once, and propagates with that chain; in
+     the bytecode it goes where the block's catch list sends it, so a block
+     covered otherwise (by another handler, or by the monitor handler itself,
+     which would release the lock a second time) fails the region. An
+     uncovered block whose only instruction that can throw is a `MonitorExit`
+     of a lock some `MonitorEnter` of the method takes, before a `return` or
+     a jump, belongs to no catch chain (javac leaves `monitor-exit; return`
+     out of the handler's range, inside a catch clause too). When the method
+     is `ACC_DECLARED_SYNCHRONIZED` and the block covers the whole body and
+     locks `this` (or the class literal in a static method), the block is
+     dropped and the modifier printed. R8 changes the shape: the monitor
+     handler of a body may not cover itself (it covers only the throwing
+     part), and the handler of a body that cannot throw is removed. A monitor
+     handler that does not cover itself still makes a `Synchronized` region
+     (the build retries without it when its region fails), and so does a
+     `MonitorEnter m` / `MonitorExit m` pair in one block with nothing
+     between them that can throw. A handler-less region over several blocks
+     is not recognised. A monitor handler may also be entered through several
+     catch-all handlers `e_i = exception; goto J` that merge, through blocks
+     holding only phis, into one block `J` whose only instruction besides
+     phis is `MonitorExit m` and which throws (itself, or by a jump to a
+     block that only throws) the value the phis make of the `e_i`; R8 splits
+     the body's ranges. javac's loop handler `l = exception; goto J`, or one
+     of the handlers, may cover `J`, and the lock may reach `J` through those
+     blocks' phis. They are one monitor handler whose keys all belong to the
+     region; all its blocks, phis included, are removed, and no copy into
+     their phis is emitted. A rethrow covered by a single catch-all into the
+     monitor handler itself (or into one of its merged handlers, or the loop
+     handler) names no enclosing chain; covered by that and anything else,
+     the handler is not a monitor handler. Monitor operations that match no
+     such region become raw `Stmt::Monitor` nodes, which force a fallback
+     tier.
    - *finally.* A catch-all handler whose body is duplicated on every exit of
      the try (matched by provenance and the shape of the instruction
      sequence) and that ends by rethrowing its exception becomes `Try {
@@ -79,17 +119,42 @@ Phase 4, Kotlin). This is the contract for both. Read `docs/IR.md`,
      `try { try { B } catch .. } finally { F }` prints as `try { B } catch ..
      finally { F }` (JLS §14.20.2).
    - *try.* Every other try range becomes a try region with its handlers as
-     catch clauses, in handler order; ranges nest or are disjoint after the
-     lifter's splitting. A catch clause's parameter is the handler's
-     `Exception` value itself and is never copied to another local (javac's
-     precise rethrow depends on it). When code outside the clause reads that
-     value (Kotlin's `use`: an enclosing handler reads the inner clause's
-     exception), the clause's first statement assigns it to a separate
-     escape variable, which those reads use. A catch clause's own code must
-     throw to exactly its try's enclosing chain of handlers; a shape where it
-     does not (and the other try nestings no Java nesting expresses without
-     duplicating a handler) is a structuring failure with reason
-     `structure: try nesting`.
+     catch clauses, in handler order. A catch clause's parameter is the
+     handler's `Exception` value itself and is never copied to another local
+     (javac's precise rethrow depends on it). When code outside the clause
+     reads that value (Kotlin's `use`: an enclosing handler reads the inner
+     clause's exception), the clause's first statement assigns it to a
+     separate escape variable, which those reads use. Each block that can
+     throw is keyed by its catch list. A key splits into its own entries,
+     printed as the catch clauses of one `try`, and its parent, the chain of
+     the enclosing statements; the split is the one the handlers' own code
+     names (javac covers a catch clause by the enclosing ranges only). Catch
+     lists are compared modulo shadowing: d8 and R8 drop a catch entry that
+     an earlier entry of the same list catches entirely (a catch-all, the
+     same class, or a superclass by the program's hierarchy), so a range
+     whose list lacks an entry of the enclosing chain that one of its own
+     entries shadows still lies inside that chain (`[IOException]` inside
+     `catch (FileNotFoundException)`, `[<any>]` inside any chain). Of the
+     chains a handler's code admits, the one it names, exactly or without the
+     entries the own clauses shadow, is preferred to one it only nests in,
+     and nesting that only the own entries' shadowing of the whole tail makes
+     true comes last. Keys are collapsed innermost first into single-entry
+     regions; a key whose blocks form no single region is split into several
+     `try` statements, each with its own copy of the clauses. Every block of
+     a `try` body throws to exactly its key or not at all, and every block of
+     a catch clause throws to exactly the chain enclosing its `try` or not at
+     all; otherwise the printed nesting would catch, or let escape, what the
+     bytecode does not. A catch clause may hold `try` statements of its own:
+     when no build without this rule succeeds, the keys of the clause's code
+     whose first handler the clause's handler dominates stand for the chain
+     those statements lie in (their parents outwards, not past a
+     `synchronized` key), the clause's chain is the one every remaining key
+     nests in, a key ending in a catch-all whose handler lies outside the
+     clause must be named by it, and a handler whose code throws nothing
+     splits its key where the rest is the catch list of some block. Builds
+     without this rule come first, so every method they structure keeps its
+     tree. A shape that no such nesting expresses without duplicating a
+     handler is a structuring failure with reason `structure: try nesting`.
 2. **Loops.** From the loop forest (back edges on the dominator tree). Each
    loop is a region with a header; exits are refined: a single exit that
    post-dominates the body becomes the loop condition (`while`), a condition
@@ -160,7 +225,14 @@ Phase 4, Kotlin). This is the contract for both. Read `docs/IR.md`,
      `a > b ? 1 : a == b ? 0 : -1` for `cmpl` (`Long.compare` needs a
      method id the program may not intern).
    - *Repairs* recorded by type inference (casts, `x != 0`, `(b ? 1 : 0)`,
-     split variables) are applied here.
+     split variables) are applied here, with one exception: a `throw` whose
+     operand the types repair with a cast (a debug local of a wider type
+     binds it) casts to the operand's own class (what its definitions
+     allocate, cast to, return, read or catch; the nearest common superclass
+     for a phi), not to the use type `Throwable`, and has no cast when the
+     printed operand's own static type already is a subclass of `Throwable`:
+     javac checks a `throw` by its operand's static type (JLS §11.2.2). A
+     catch parameter keeps a cast to its caught class.
 6. **Variables (out of SSA).**
    - Phi webs whose live ranges do not interfere are coalesced into one
      variable, together with the values one debug local binds, and only when
@@ -193,6 +265,15 @@ Phase 4, Kotlin). This is the contract for both. Read `docs/IR.md`,
      `while` or `do-while`, and a switch case entered both by its label and
      by fallthrough is not entered by fallthrough when its switch edge
      carries copies (the shared tail is duplicated, step 3).
+   - A variable without a debug type is declared with the most specific
+     interface I its uses name when every use is the receiver of a method of
+     I, an argument, returned or stored value whose slot accepts I (a slot
+     erased to Object only when its generic type is Object), or a comparison,
+     and its definitions are classes that implement I; I takes the type
+     arguments the definition's type sees it with, and overloads are left to
+     legalise. A phi copy on an edge out of a block whose local copy already
+     assigned the variable that value, with nothing after it in the block
+     writing the variable, is left out.
    - A variable is declared where Java's definite-assignment rules (JLS
      chapter 16) let every use see it assigned, not merely at the lowest
      common dominator: a definition inside a try never makes a variable
@@ -273,6 +354,28 @@ compatibility is checked by `dexrs_idioms::check_types`, which needs
 `java_type` (`docs/DECOMPILE.md` §8). Finish runs both after legalise; a
 body that fails is reported with reason `verify`, `types`, or, for a raw
 node, `no Java form: <node>` (`docs/DECOMPILE.md` §10, §11).
+
+Finish runs `dexrs_ast::verify_method(&ClassAst, &MethodAst)`. It applies
+`verify` to the body (an abstract or native method has none) and adds the
+checks only the class allows. A method marked `compact`
+(`MethodAst::compact`, printed as the compact canonical constructor `public R
+{ .. }`) must be the record's canonical constructor
+(`ClassAst::is_canonical_constructor`: the components' types in order,
+compared without type arguments) with a body, no type parameters, no `throws`
+clause, and no parameter annotation its component lacks
+(`ClassAst::can_be_compact`). Its body must not call a constructor
+explicitly, return outside a lambda, assign a component field, or read one
+through `this` (JLS §8.10.4.2); a violation is `CompactNotCanonical`,
+`CtorCallInCompact`, `ReturnInCompact` or `ComponentInCompact`.
+`dexrs_ast::verify_enum_constant(JEnumConstantRef)` checks an enum constant's
+arguments as static code. An enum's constants are `ClassAst::enum_constants`
+(`JEnumConstant`, named by their `ACC_ENUM` field) and
+`ClassAst::named_enum_constants` (`(ordinal, JEnumConstantNamed)`: a constant
+whose field R8 removed, printed under its `name`).
+`ClassAst::enum_constants_in_order` (and `_mut`) yields both kinds in ordinal
+order as `JEnumConstantRef` (`JEnumConstantMut`). `UnitAst::index()`
+(`UnitAstIndex`) and `UnitSlots` find classes and members by id in constant
+time.
 
 ## 4. Fallback tiers and the completeness check
 

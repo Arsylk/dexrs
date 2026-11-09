@@ -4,6 +4,10 @@
 //!
 //! The clauses, in the order they run on a unit:
 //!
+//! 0. **Captured types** ([`captured`]): a variable an anonymous or local class captures
+//!    takes, in the class's code, the declared type of the variable it names where the
+//!    synthetic field held only its erasure (`List` for a `List<T>`), so that the slots
+//!    clause casts what javac needs (`l.add((T) o)`).
 //! 1. **Undeclarable exceptions** ([`sneaky`]): a method whose plan lists checked
 //!    exceptions an override may not declare
 //!    ([`MethodThrows::undeclarable`](crate::MethodThrows::undeclarable)) wraps its body in
@@ -48,6 +52,7 @@ use crate::driver::Pass;
 use crate::facts::UnitFacts;
 
 mod calls;
+mod captured;
 mod captures;
 mod catches;
 mod fields;
@@ -65,7 +70,8 @@ impl Pass for Legalise {
     }
 
     fn run(&self, unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
-        let mut changed = sneaky::run(unit, facts, fuel);
+        let mut changed = captured::run(unit, facts, fuel);
+        changed |= sneaky::run(unit, facts, fuel);
         changed |= slots::run(unit, facts, fuel);
         changed |= calls::run(unit, facts, fuel);
         changed |= nulls::run(unit, facts, fuel);

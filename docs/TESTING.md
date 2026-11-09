@@ -301,9 +301,11 @@ which git ignores. Every command reads one JSON document and writes one;
   standard output and error, as loader-neutral projections. Components that
   differ between O1 and O2 are left out. The domain holds only what the
   original can receive: a sealed interface (sealed in the original, whatever
-  R declares) gets no `Proxy`, which the JDK refuses to build, and a tuple
-  whose receiver or arguments O1 or O2 cannot build counts as
-  original-diverges, not compared with R. A timeout or `VirtualMachineError`
+  R declares) gets no `Proxy`, which the JDK refuses to build. A receiver or
+  argument that cannot be built (`build-failed`, thrown by the set's own
+  constructors or static initialisers) is an outcome compared like any other,
+  on the original side as on R; only an original that times out, exhausts the
+  VM or dies is original-diverges. A timeout or `VirtualMachineError`
   restarts the child; a recompiled-side failure is re-run with ten times the
   deadline and four times the memory until one persists, and a subject's
   fourth such failure abandons its remaining tuples, so a recompiled method
@@ -360,7 +362,7 @@ which git ignores. Every command reads one JSON document and writes one;
 
 Every test skips with its reason when no JDK 17 is present.
 
-- `javacheck_self_test_passes`: 134 checks, and the exit statuses of a usage
+- `javacheck_self_test_passes`: 141 checks, and the exit statuses of a usage
   and an input error.
 - `parse_reports_syntax_errors_with_utf16_positions`: a syntax error after a
   character outside the BMP is reported at its UTF-16 offset, line and
@@ -422,10 +424,15 @@ Every test skips with its reason when no JDK 17 is present.
 - `exec_offers_the_original_only_what_it_can_receive`: java17's `Shapes`
   against the same source without its sealing (what dex-rs prints from a
   min-api 26 DEX), and a scratch set whose original seals a one-method
-  interface `S` that R does not, with a method taking `S`, a returned lambda
-  whose method takes `S`, and a constructor that throws in the original when
-  it builds a second instance. `describe(S)` and `Shapes.describe(Shape)` get
-  the domain `{null}` and no difference; the lambda is applied to the
-  original's domain of `S` on every side; of `Pair.both(Fragile, Fragile)`'s
-  four tuples the two the original cannot build are original-diverges, the
-  other two executed, with no difference.
+  interface `S` that R does not, with a method taking `S` and a returned
+  lambda whose method takes `S`. `describe(S)` and `Shapes.describe(Shape)`
+  get the domain `{null}` and no difference; the lambda is applied to the
+  original's domain of `S` on every side; nothing diverges.
+- `exec_compares_what_the_original_cannot_build`: constructors that refuse a
+  second instance per loader (`Fragile`, `Registry`) against copies whose
+  guard is gone. Of `Pair.both(Fragile, Fragile)`'s four tuples the two the
+  original cannot build are executed and are differences (`build-failed`
+  against `returned`); with identical copies all four are executed without
+  one. `Use.use(Registry, int)`'s 14 tuples give exactly the 6 differences of
+  tuples 8 to 13, and as many with the sides swapped (the guard added in R);
+  no call is original-diverges in any of the four sets.

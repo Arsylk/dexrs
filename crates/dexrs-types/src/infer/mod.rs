@@ -113,7 +113,9 @@ enum RefBound {
         field: dexrs_model::FieldId,
         recv: Option<ValueId>,
     },
-    /// The element type of an array value.
+    /// The element type of an array value, for the value an `aput-object` stores. The
+    /// store is covariant: a value that does not provably fit is not cast, the array is
+    /// (to `Object[]`), so the run-time store check stays the bytecode's.
     Element(ValueId),
     /// The array operand of an array access: any array the access reads, else (repair 2)
     /// this array type, which the operand's definition or the access proves.
@@ -168,6 +170,9 @@ struct Cx<'c, 'a> {
     arrays: Vec<InstId>,
     /// The owning local of each value and its declared type.
     owners: Vec<Option<(dexrs_ir::LocalRangeId, Option<Type>)>>,
+    /// The values owned by a stale parameter range other than the parameter itself, whose
+    /// declared type gives way to a narrower type of their own ([`Self::own_type_wins`]).
+    stale_owned: Vec<bool>,
     copies: Vec<LocalCopy>,
     /// The type-variable owners in scope in this method.
     scope: Vec<TypeVarOwner>,
@@ -220,6 +225,7 @@ impl<'c, 'a> Cx<'c, 'a> {
             declared_conflict: vec![false; nv],
             arrays: Vec::new(),
             owners: vec![None; nv],
+            stale_owned: vec![false; nv],
             copies: Vec::new(),
             scope: Vec::new(),
             zero: Vec::new(),
@@ -617,25 +623,35 @@ impl<'c, 'a> Cx<'c, 'a> {
         }
         self.copies.sort_by_key(|c| (c.at, c.local, c.value));
         self.copies.dedup();
-        self.drop_stale_parameter_types();
+        self.mark_stale_parameter_ranges(&first);
     }
 
-    /// A parameter's local does not type a cast it binds to a proper subtype of its
-    /// declared type: d8 `--release` and R8 keep a parameter's range over the whole method
-    /// and reuse its register for the cast's new variable (`int[] ints = (int[]) q;` binds
-    /// the cast to `Object q`). The value keeps its owner, so its name, and takes the cast's
-    /// type; a declared type with the cast's erasure (a type variable, a parameterization)
-    /// still applies, as an erasure cast needs it.
-    fn drop_stale_parameter_types(&mut self) {
+    /// Marks the values whose owner is a stale parameter range ([`Self::stale_owned`]).
+    ///
+    /// A parameter's range is the local that owns a parameter value from code unit 0; a
+    /// local that binds a parameter value later (`Object k = o;`) is not one. The ranges
+    /// are stale when the debug info keeps nothing else: every local that declares a type
+    /// is a parameter's range, as d8 `--release` and R8 leave it (and javac leaves
+    /// synthetic bridges and lambda bodies). Their ranges span the method and bind
+    /// whatever later reuses the parameter's register (`int[] ints = (int[]) q;` binds the
+    /// cast to `Object q`). Where other locals are declared (a d8 `--debug` build), the
+    /// ranges are accurate and a value they bind is the parameter reassigned in the
+    /// source (`o = (String) o;`), so the declared type keeps its usual strength.
+    fn mark_stale_parameter_ranges(&mut self, first: &[Option<LocalBinding>]) {
         let params = &self.ir.params;
-        if !self.charge_len(self.decl.bindings.len().saturating_add(self.nv)) {
+        let n = self
+            .decl
+            .locals
+            .len()
+            .saturating_add(params.len())
+            .saturating_add(self.nv);
+        if !self.charge_len(n) {
             return;
         }
-        let mut param_locals: Vec<dexrs_ir::LocalRangeId> = self
-            .decl
-            .bindings
+        let mut param_locals: Vec<dexrs_ir::LocalRangeId> = params
             .iter()
-            .filter(|b| params.contains(&b.value))
+            .filter_map(|p| first.get(p.index())?.as_ref())
+            .filter(|b| b.at.0 == 0)
             .map(|b| b.local)
             .collect();
         if param_locals.is_empty() {
@@ -643,26 +659,24 @@ impl<'c, 'a> Cx<'c, 'a> {
         }
         param_locals.sort_unstable();
         param_locals.dedup();
+        let only_parameters = self.decl.locals.iter().enumerate().all(|(k, t)| {
+            t.is_none()
+                || dexrs_ir::LocalRangeId::from_index(k)
+                    .is_some_and(|l| param_locals.binary_search(&l).is_ok())
+        });
+        if !only_parameters {
+            return;
+        }
         for v in 0..self.nv {
-            let value = ValueId(v as u32);
             let Some(Some((local, Some(d)))) = self.owners.get(v) else {
                 continue;
             };
-            if !d.is_reference() || param_locals.binary_search(local).is_err() {
-                continue;
-            }
-            let Some((_, Op::CheckCast { ty, .. })) = self.def_op(value) else {
-                continue;
-            };
-            let Some(target) = Type::of_descriptor(self.symbols, *ty) else {
-                continue;
-            };
-            let narrower = self.sigs.erasure(self.program, d) != target
-                && crate::sigs::erased_subtype(self.program, self.sigs, &target, d)
-                    == dexrs_model::Subtype::Yes;
-            if narrower {
-                if let Some(Some((_, ty))) = self.owners.get_mut(v) {
-                    *ty = None;
+            let stale = d.is_reference()
+                && param_locals.binary_search(local).is_ok()
+                && !params.contains(&ValueId(v as u32));
+            if stale {
+                if let Some(s) = self.stale_owned.get_mut(v) {
+                    *s = true;
                 }
             }
         }
@@ -671,6 +685,23 @@ impl<'c, 'a> Cx<'c, 'a> {
     /// The declared type of the local that owns `v`.
     fn declared(&self, v: ValueId) -> Option<&Type> {
         self.owners.get(v.index())?.as_ref()?.1.as_ref()
+    }
+
+    /// Whether `own`, the type `v`'s definition gives it, stands against `d`, the declared
+    /// type of `v`'s owner (`docs/TYPES.md` §3, the local-binding row): `v` is owned by a
+    /// stale parameter range ([`Self::mark_stale_parameter_ranges`]) and `own` is a proper
+    /// subtype of `d` (a cast, call, field read, allocation, array read, phi or constant
+    /// that reuses the parameter's register). The value keeps its owner, so its name, and
+    /// takes its own type. A type with `d`'s erasure (a type variable, a parameterization:
+    /// `Class<?> c = (Class) o;`) does not stand: the declared type is what the erasure
+    /// stood for. Neither does a widened type, a hole or `null`.
+    fn own_type_wins(&self, v: ValueId, own: &Type, d: &Type) -> bool {
+        self.stale_owned.get(v.index()).copied().unwrap_or(false)
+            && own.is_reference()
+            && !matches!(own, Type::Null)
+            && self.sigs.erasure(self.program, own) != self.sigs.erasure(self.program, d)
+            && crate::sigs::erased_subtype(self.program, self.sigs, own, d)
+                == dexrs_model::Subtype::Yes
     }
 
     // ---- constraint generation (docs/TYPES.md §3) ----
@@ -1046,9 +1077,11 @@ impl<'c, 'a> Cx<'c, 'a> {
     /// to the array type the operand's definition proves, else, for an access that names
     /// one primitive (`boolean`, `byte`, `char`, `short`), to that primitive's array, as
     /// the verifier proves; else nothing is required. A value that a wider local's
-    /// declared type widened (an R8 or d8 `--release` parameter range over a reused
-    /// register) is cast back at the access: `((int[]) obj).length`. An operand typed as
-    /// another array is left alone (`Object[] a = new String[n]; a[i] = o;`).
+    /// declared type widened (`Object k = new int[3];` where the declared type applies, a
+    /// stale parameter range's giving way to the definition's own type instead) is cast
+    /// back at the access: `((int[]) k).length`. An operand typed as another array is left
+    /// alone (`Object[] a = new String[n]; a[i] = o;`); a store whose value does not fit the
+    /// cast's component casts the array to `Object[]` instead (`store_covariantly`).
     fn array_bound(&self, array: ValueId, kind: Option<ElemKind>) -> RefBound {
         if let Some(a) = self.proven_array(array, kind) {
             return RefBound::Array(a);
@@ -1791,9 +1824,17 @@ impl<'c, 'a> Cx<'c, 'a> {
 
     /// The type of a constant value: the declared type of the local that owns it when
     /// every use agrees with it, else the type its uses agree on (with the defaulted flag
-    /// when they do not agree or there are none).
+    /// when they do not agree or there are none). A stale parameter range does not type a
+    /// string, class or method constant that reuses its register: the constant keeps its
+    /// own type ([`Self::own_type_wins`]).
     fn const_value_type(&self, c: ValueId, table: &TypeTable) -> (Type, bool) {
-        if let Some(d) = self.declared(c) {
+        let declared = self.declared(c).filter(|d| {
+            !self
+                .refs
+                .get(c)
+                .is_some_and(|own| self.own_type_wins(c, own, d))
+        });
+        if let Some(d) = declared {
             let fits = self
                 .uses(c)
                 .iter()

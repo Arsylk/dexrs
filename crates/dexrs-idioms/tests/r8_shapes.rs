@@ -1007,6 +1007,62 @@ fn r8_lambda_groups_fold_case_by_case() {
 }
 
 #[test]
+fn a_bound_reference_prints_only_over_a_receiver_known_not_null() {
+    // R8 inlines a lambda's body into its lambda class, which then calls a method on its
+    // capture: `x::m` would throw at the creation when x is null (JLS §15.13.3), where the
+    // lambda class only stores it, so it prints as the lambda making the call.
+    with_class_passes("bound_references", |r| {
+        let java = r.java("Lr8/Bnd;");
+        assert!(java.contains("return () -> str.trim();"), "{java}");
+        assert!(java.contains("return () -> str.getClass();"), "{java}");
+        // With a parameter: the lambda takes the interface's (`Function.apply`).
+        assert!(java.contains("return str2 -> str.concat(str2);"), "{java}");
+        // A void method: the lambda's body is the call.
+        assert!(java.contains("return () -> thread.start();"), "{java}");
+        assert!(!java.contains("str::getClass"), "{java}");
+        // javac's `s::trim` checks s first: the reference prints, and absorbs the check.
+        assert!(java.contains("return str::trim;"), "{java}");
+        assert!(!java.contains("requireNonNull"), "{java}");
+        assert!(r.fired(
+            LAMBDAS,
+            "Lr8/Bnd;->make(Ljava/lang/String;)Ljava/util/function/Supplier;",
+            "lambda (the bound receiver may be null)"
+        ));
+        assert!(r.fired(
+            LAMBDAS,
+            "Lr8/Bnd;->checked(Ljava/lang/String;)Ljava/util/function/Supplier;",
+            "method reference"
+        ));
+        // A receiver read from a field at the creation stays where it is read: the class is
+        // left alone.
+        assert!(r.left(
+            LAMBDAS,
+            "Lr8/Bnd;->field()Ljava/util/function/Supplier;",
+            "bound receiver may be null and is no final variable"
+        ));
+        assert!(java.contains("BndD(s);"), "{java}");
+        for m in [
+            "Lr8/Bnd;->make(Ljava/lang/String;)Ljava/util/function/Supplier;",
+            "Lr8/Bnd;->checked(Ljava/lang/String;)Ljava/util/function/Supplier;",
+            "Lr8/Bnd;->run(Ljava/lang/String;)Ljava/lang/Runnable;",
+            "Lr8/Bnd;->concat(Ljava/lang/String;)Ljava/util/function/Function;",
+            "Lr8/Bnd;->start(Ljava/lang/Thread;)Ljava/lang/Runnable;",
+        ] {
+            assert!(r.healthy(m), "{m}: {}", r.failure(m));
+        }
+        for c in [
+            "Lr8/BndA;",
+            "Lr8/BndB;",
+            "Lr8/BndC;",
+            "Lr8/BndE;",
+            "Lr8/BndF;",
+        ] {
+            assert!(r.fired(LAMBDAS, c, "lambda class hidden"), "{c}");
+        }
+    });
+}
+
+#[test]
 fn enums_are_recognised_by_their_static_initialiser() {
     with_class_passes("enums_by_shape", |r| {
         // R8 renamed the array field, inlined $values() into a local, renamed values() (which
@@ -1400,5 +1456,120 @@ fn the_prologue_reads_a_shared_static_final_value_where_it_is_used() {
             r.verdicts_of(PROLOGUE, m)
         );
         assert!(r.failure(m).contains("MissingCtorCall"), "{}", r.failure(m));
+    });
+}
+
+#[test]
+fn an_enclosing_instance_another_class_would_shadow_stays_qualified() {
+    // JLS §15.9.2: an unqualified `new C()` binds the innermost lexically enclosing class of
+    // which C is a member, inheritance counted. Sub extends Ou, so inherits C: its creation
+    // over `Ou.this` (Kotlin's `this@Ou.C()`, which has no null check) stays qualified, where
+    // `new C()` would attach the C to the Sub.
+    class_common::with_fixture(&data(), "implicit_outer", |program| {
+        let r = run_planned(program, false, Some("Lr8/Ou"));
+        assert!(r.regressions.is_empty(), "regressions: {:?}", r.regressions);
+        let java = r.java("Lr8/Ou;");
+        assert!(java.contains("return Ou.this.new C();"), "{java}");
+        // Mid inherits nothing from Ou: the creation binds Ou.this unqualified.
+        assert!(java.contains("return new C();"), "{java}");
+        for m in [
+            "Lr8/Ou$Sub;->make()Lr8/Ou$C;",
+            "Lr8/Ou$Mid;->make()Lr8/Ou$C;",
+        ] {
+            assert!(r.healthy(m), "{m}: {}", r.failure(m));
+        }
+    });
+}
+
+/// `tests/data/long_prologue.dex`, written by `tests/data/long_prologue/gen.py`.
+fn long_prologue() -> String {
+    format!(
+        "{}/tests/data/long_prologue.dex",
+        env!("CARGO_MANIFEST_DIR")
+    )
+}
+
+#[test]
+fn a_long_prologue_is_walked_once() {
+    // 6000 reads of a Kotlin object's INSTANCE, each passed twice, before super(..) (H: one
+    // argument computed; H2: two, each group reading INSTANCE values the others share). The
+    // pass used to compare statements pairwise (the review measured 20 s at 16000 in a
+    // release build); each statement's reads and writes now come from one walk, and every
+    // later step is a lookup. This test runs in about a second.
+    class_common::with_fixture(&long_prologue(), "long_prologue", |program| {
+        let r = run(program, false);
+        assert!(r.regressions.is_empty(), "regressions: {:?}", r.regressions);
+        assert!(r.fired(
+            PROLOGUE,
+            "Lq/H;-><init>(I)V",
+            "argument computed in a helper"
+        ));
+        assert!(r.fired(
+            PROLOGUE,
+            "Lq/H2;-><init>(I)V",
+            "arguments computed in helpers"
+        ));
+        let java = r.java("Lq/H;");
+        assert!(java.contains("super(dexrs$arg(i), Kt.mk(i));"), "{java}");
+        for m in ["Lq/H;-><init>(I)V", "Lq/H2;-><init>(I)V"] {
+            assert!(r.healthy(m), "{m}: {}", r.failure(m));
+        }
+    });
+}
+
+#[test]
+fn a_long_prologue_runs_out_of_fuel_rather_than_time() {
+    // The pass charges every statement it walks: with the fuel for the constructor's first
+    // look and not for the walk of its statements it stops at the budget, changing nothing.
+    class_common::with_fixture(&long_prologue(), "long_prologue_budget", |program| {
+        let built = class_common::build(program, Some("Lq/H;"));
+        let u = built
+            .units
+            .iter()
+            .find(|u| {
+                program
+                    .symbols()
+                    .type_desc(program.class_by_id(u.unit.top).ty)
+                    == "Lq/H;"
+            })
+            .expect("the unit of H");
+        let lift = |m| class_common::lift_one(program, m);
+        let facts = class_common::facts(program, &built, u, &lift);
+        let nodes: u64 = u.unit.classes[0]
+            .methods()
+            .map(|m| dexrs_idioms::walk::node_count(&m.body.stmts) as u64)
+            .sum();
+        let prologue = dexrs_idioms::class::passes()
+            .into_iter()
+            .find(|p| p.name() == PROLOGUE)
+            .expect("the pass");
+        let before = class_common::java(program, &built.plan, &u.unit);
+        let mut unit = u.unit.clone();
+        let mut fuel = Fuel::new(nodes + nodes / 2);
+        assert!(!prologue.run(&mut unit, &facts, &mut fuel));
+        assert!(fuel.is_exhausted());
+        assert_eq!(class_common::java(program, &built.plan, &unit), before);
+        // With the fuel it needs, it fires.
+        let mut unit = u.unit.clone();
+        assert!(prologue.run(&mut unit, &facts, &mut Fuel::new(nodes * 64)));
+    });
+}
+
+#[test]
+fn a_helper_takes_no_name_a_declared_method_prints_under() {
+    // Rn declares its own `dexrs$arg(String)` (dex-rs output compiled and decompiled
+    // again): the helper its constructor earns is named dexrs$arg$2, not a second
+    // dexrs$arg(String) javac would reject.
+    with_class_passes("helper_names", |r| {
+        let m = "Lr8/Rn;-><init>(Ljava/lang/String;)V";
+        assert!(r.fired(PROLOGUE, m, "argument computed in a helper"));
+        let java = r.java("Lr8/Rn;");
+        assert!(java.contains("super(dexrs$arg$2(str));"), "{java}");
+        assert_eq!(
+            java.matches("static String dexrs$arg(").count(),
+            1,
+            "{java}"
+        );
+        assert!(r.healthy(m), "{}", r.failure(m));
     });
 }

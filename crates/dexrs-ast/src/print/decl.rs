@@ -14,7 +14,8 @@ use crate::stmt::LocalDecl;
 use crate::ty::JType;
 use crate::unit::{
     ClassAst, FieldAst, JAnnotation, JClassKind, JElementValue, JEnumConstantRef, JParam,
-    JTypeParam, MemberAst, MemberKey, MethodAst, MethodKind, SynthMethodAst, Tier,
+    JRecordComponent, JTypeParam, MemberAst, MemberKey, MethodAst, MethodKind, SynthMethodAst,
+    Tier,
 };
 
 /// Where a class declaration prints.
@@ -488,7 +489,7 @@ impl<'a> Printer<'a> {
             // A compact constructor declares its parameters implicitly, from the record
             // header, and has no `throws` clause (`can_be_compact`).
             if !compact {
-                self.params(m);
+                self.params(c, m);
             }
             if !m.throws.is_empty() {
                 self.out.w(" throws ");
@@ -554,13 +555,27 @@ impl<'a> Printer<'a> {
         }
     }
 
-    fn params(&mut self, m: &'a MethodAst) {
-        self.param_list(&m.params, &m.body, m.access.is_varargs());
+    /// Writes the parameter list of method `m` of class `c`. A record's canonical
+    /// constructor declares each parameter with its component's type, type arguments and
+    /// variable arity included, as Java requires (JLS §8.10.4.1); its locals may differ in
+    /// type arguments ([`ClassAst::is_canonical_constructor`] compares erasures), for
+    /// instance when the constructor lost its `Signature` and the field kept its own.
+    fn params(&mut self, c: &'a ClassAst, m: &'a MethodAst) {
+        let components = c
+            .is_canonical_constructor(m)
+            .then_some(c.record_components.as_slice());
+        self.param_list(&m.params, &m.body, m.access.is_varargs(), components);
     }
 
     /// Writes `(T a, U... b)` for `params`, whose types and `final` come from `body`'s
-    /// local table.
-    fn param_list(&mut self, params: &'a [JParam], body: &'a Body, varargs: bool) {
+    /// local table, or, given `components`, the types and variable arity from those.
+    fn param_list(
+        &mut self,
+        params: &'a [JParam],
+        body: &'a Body,
+        varargs: bool,
+        components: Option<&'a [JRecordComponent]>,
+    ) {
         self.out.w("(");
         let n = params.len();
         for (i, p) in params.iter().enumerate() {
@@ -575,9 +590,12 @@ impl<'a> Printer<'a> {
             if decl.is_some_and(|d| d.is_final) {
                 self.out.w("final ");
             }
-            let ty = decl.map_or(&JType::Null, |d| &d.ty);
+            let (ty, var) = match components.and_then(|cs| cs.get(i)) {
+                Some(comp) => (&comp.ty, comp.varargs),
+                None => (decl.map_or(&JType::Null, |d| &d.ty), varargs && i + 1 == n),
+            };
             match ty {
-                JType::Array(elem) if varargs && i + 1 == n => {
+                JType::Array(elem) if var => {
                     self.ty(elem, TyMode::Decl);
                     self.out.w("...");
                 }
@@ -625,7 +643,7 @@ impl<'a> Printer<'a> {
         self.ty(&m.ret, TyMode::Decl);
         self.out.w(" ");
         self.ident(&m.name);
-        self.param_list(&m.params, &m.body, a.is_varargs());
+        self.param_list(&m.params, &m.body, a.is_varargs(), None);
         if !m.throws.is_empty() {
             self.out.w(" throws ");
             for (i, t) in m.throws.iter().enumerate() {

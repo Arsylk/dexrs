@@ -1,10 +1,14 @@
 //! Bridge methods javac regenerates (`docs/DECOMPILE.md` §9, "Members not printed").
 //!
 //! A bridge is hidden when it is not static and javac regenerates it from the printed
-//! declarations. It must override a method of a supertype, and its class must declare the
-//! method it forwards to: a non-bridge instance method of the same name and parameter
-//! count. javac then writes the bridge again when that method overrides the bridged one in
-//! the printed source:
+//! declarations. It must override a method of a supertype and forward to a non-bridge
+//! instance method of the same name and parameter count with another descriptor: one its
+//! class declares, or else one its class inherits from a superclass (kotlinc's bridge
+//! `compare(Object, Object)` in `class C : B(), Comparator<String>` calling the
+//! `compare(String, String)` that the open class `B` declares; javac writes that bridge
+//! itself, with `invoke-super`, for `class C extends B implements Comparator<String>`).
+//! javac then writes the bridge again when that method overrides the bridged one in the
+//! printed source:
 //!
 //! - with the same parameter types (a covariant return), always: the printed parameter
 //!   types are the descriptor's, generic or not;
@@ -22,7 +26,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use dexrs_model::{ClassDef, ClassId, MethodDef, MethodId, Overridden, Program, Subtype, TypeId};
+use dexrs_model::{
+    ClassDef, ClassId, InvokeKind, MethodDef, MethodId, Overridden, Program, Subtype, TypeId,
+};
 use rayon::prelude::*;
 
 /// How many supertypes the walk from a bridge's class to a bridged method's class visits
@@ -68,11 +74,14 @@ impl Bridges {
 /// A bridge javac regenerates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Regenerated {
-    /// The method it forwards to.
+    /// The method it forwards to: its declaration when the program defines it.
     pub target: MethodId,
     /// Whether the target has other parameter types, so javac regenerates the bridge only
     /// through the class's generic header.
     pub needs_generic_header: bool,
+    /// Whether the target is a method the class inherits from a superclass, not one it
+    /// declares.
+    pub inherited: bool,
 }
 
 /// The method that bridge `m` of `class` forwards to, when javac regenerates the bridge
@@ -106,13 +115,21 @@ pub(crate) fn regenerated(
         })
         .map(|t| t.id)
         .collect();
-    if candidates.is_empty() {
-        return None;
-    }
-    let target = program
-        .callees(m.id)
-        .find(|(_, callee, _)| candidates.contains(callee))
-        .map(|(_, callee, _)| callee)?;
+    let own = if candidates.is_empty() {
+        None
+    } else {
+        program
+            .callees(m.id)
+            .find(|(_, callee, _)| candidates.contains(callee))
+            .map(|(_, callee, _)| callee)
+    };
+    let (target, inherited) = match own {
+        Some(t) => (t, false),
+        None => (
+            inherited_target(program, class, m.id, sym, params.len())?,
+            true,
+        ),
+    };
     let over = program.overridden_by(m.id);
     if over.is_empty() {
         return None;
@@ -125,6 +142,7 @@ pub(crate) fn regenerated(
         return Some(Regenerated {
             target,
             needs_generic_header: false,
+            inherited,
         });
     }
     // Every class between `class` and each bridged method's class prints generically.
@@ -140,6 +158,54 @@ pub(crate) fn regenerated(
     Some(Regenerated {
         target,
         needs_generic_header: true,
+        inherited,
+    })
+}
+
+/// The method bridge `bridge` of class `class` (symbol `sym`, `arity` parameters) forwards
+/// to when its class does not declare it: the first method it calls through `invoke-virtual`
+/// or `invoke-super` with the bridge's name and arity and another descriptor that resolves
+/// to an instance method of a proper superclass (of the program or the framework) that is
+/// neither private, abstract nor a bridge. The declaration's id when the program defines
+/// it, else the reference's.
+fn inherited_target(
+    program: &Program<'_>,
+    class: &ClassDef,
+    bridge: MethodId,
+    sym: &dexrs_model::MethodSym,
+    arity: usize,
+) -> Option<MethodId> {
+    let s = program.symbols();
+    program.callees(bridge).find_map(|(_, callee, kind)| {
+        if !matches!(kind, InvokeKind::Virtual | InvokeKind::Super) {
+            return None;
+        }
+        let cs = s.get_method(callee)?;
+        if cs.name != sym.name
+            || cs.proto == sym.proto
+            || s.get_proto(cs.proto)?.params.len() != arity
+        {
+            return None;
+        }
+        let (declaring, decl) = program.resolve_method_decl(callee, kind)?;
+        let a = decl.access;
+        if declaring == class.ty
+            || a.is_static()
+            || a.is_private()
+            || a.is_abstract()
+            || a.is_bridge()
+            || a.is_constructor()
+            || program
+                .class_decl(declaring)
+                .is_none_or(|d| d.access.is_interface())
+            || program.is_subtype(class.ty, declaring) != Subtype::Yes
+        {
+            return None;
+        }
+        let def = program
+            .resolve_method_def(callee, kind)
+            .and_then(|(c, i)| program.get_class_by_id(c)?.methods.get(i).map(|d| d.id));
+        Some(def.unwrap_or(callee))
     })
 }
 

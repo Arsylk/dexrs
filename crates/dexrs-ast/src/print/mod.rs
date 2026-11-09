@@ -48,8 +48,9 @@ const CLASS_COST: usize = 2;
 pub struct PrintOptions {
     /// Units, named by their top-level class, whose every type prints fully qualified
     /// (no imports), except a type whose qualified name would not mean it because its first
-    /// segment names a type or variable in scope (JLS §6.4.2), which is still imported; the
-    /// recompilation oracle retries a unit whose imports fail with it.
+    /// segment names a type or variable in scope (JLS §6.4.2), which is still imported, or,
+    /// the unit's own top-level class, printed by its simple name; the recompilation oracle
+    /// retries a unit whose imports fail with it.
     pub qualify_all: BTreeSet<ClassId>,
 }
 
@@ -86,13 +87,19 @@ pub struct JavaOutput {
     /// cumulative limits, when local or anonymous classes place it inside deep code; finish
     /// drops such a method a tier and prints the unit again.
     pub too_deep: Vec<MemberKey>,
-    /// The qualified type names (`pkg.Simple`) the text holds although their first segment
-    /// is obscured where they print (JLS §6.4.2): a type of that name is in the unit's scope,
-    /// or, where an expression name stands, a field of that name is. javac reads such a name
-    /// as a member of that type or variable. The printer imports a type whose package is
-    /// obscured when its simple name is free or can be freed (`docs/DECOMPILE.md` §7); these
-    /// are the ones it could not, because another type the unit needs by its simple name has
-    /// the same simple name, which the plan's aliases are to prevent. Sorted, each once.
+    /// The classes the text could not name somewhere (`pkg.Outer.Inner`; a local class by
+    /// its simple name), sorted, each once. Where no name means the class (JLS §6.4.2: a
+    /// variable in scope has its simple name, and its qualified name starts with the name
+    /// of a type or variable in scope, or it has none), the printer writes a marker javac
+    /// rejects, `/* dex-rs: class <name> is obscured .. */ dexrs$obscured`, never a name
+    /// javac would read as another type or variable. The printer imports a type whose
+    /// package is obscured when its simple name is free or can be freed, and qualifies a
+    /// static member through a cast where only a field obscures its class
+    /// (`docs/DECOMPILE.md` §7); these are what neither could help: two types the unit
+    /// needs by one simple name, a name a member type or the unit's own class holds, a
+    /// static method of an interface whose name a field obscures (no cast reaches it, JLS
+    /// §15.12.3), a method reference or annotation value naming a class a field obscures.
+    /// The plan's aliases are to prevent them; a unit that lists one does not compile.
     pub obscured: Vec<String>,
 }
 
@@ -107,7 +114,7 @@ pub fn print_java(unit: &UnitAst, ctx: &PrintContext<'_>) -> JavaOutput {
     drop(dry);
 
     let mut p = Printer::new(unit, ctx, true);
-    p.decide_imports(&referenced, &field_obscured);
+    let _ = p.decide_imports(&referenced, &field_obscured);
     heads.extend(p.unit_names.iter().cloned());
     heads.extend(p.type_params.iter().cloned());
     p.avoid = heads;
@@ -191,6 +198,10 @@ struct Printer<'a> {
     /// The simple names of the unit's local classes; a local class in scope shadows a member
     /// type of that name (JLS §6.4.1), so such member types always print qualified.
     local_names: HashSet<Box<str>>,
+    /// The simple name of the unit's top-level class, in scope in the whole file.
+    top_simple: Option<Box<str>>,
+    /// The simple names of the unit's member classes, by enclosing class.
+    unit_members: HashMap<TypeId, HashSet<Box<str>>>,
     frames: Vec<Frame<'a>>,
     /// Classes being printed, against a class printed inside itself.
     printing: HashSet<ClassId>,
@@ -221,14 +232,28 @@ impl<'a> Printer<'a> {
         let pkg = top_ty.map_or_else(String::new, |t| {
             ctx.aliases.class_name(ctx.symbols, t).package.into_owned()
         });
+        let top_simple = top_ty.map(|t| {
+            ctx.aliases
+                .class_name(ctx.symbols, t)
+                .simple
+                .as_ref()
+                .into()
+        });
         let mut unit_names = HashSet::new();
         let mut type_params = HashSet::new();
         let mut member_types = HashSet::new();
         let mut local_names = HashSet::new();
+        let mut unit_members: HashMap<TypeId, HashSet<Box<str>>> = HashMap::new();
         for c in &unit.classes {
             let name = ctx.aliases.class_name(ctx.symbols, c.ty);
             if name.nesting == ClassNesting::Local {
                 local_names.insert(name.simple.as_ref().into());
+            }
+            if let (ClassNesting::Member, Some(outer)) = (name.nesting, name.outer) {
+                unit_members
+                    .entry(outer)
+                    .or_default()
+                    .insert(name.simple.as_ref().into());
             }
             unit_names.insert(name.simple.into());
             for tp in &c.type_params {
@@ -270,6 +295,8 @@ impl<'a> Printer<'a> {
             type_params,
             member_types,
             local_names,
+            top_simple,
+            unit_members,
             frames: Vec::new(),
             printing: HashSet::new(),
             pending_labels: Vec::new(),

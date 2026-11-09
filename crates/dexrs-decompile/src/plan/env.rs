@@ -80,11 +80,13 @@ pub(crate) fn compute(program: &Program<'_>, aliases: &AliasTable) -> NameEnv {
 ///   gets those of its inherited field names that equal one of its own member types' names:
 ///   the printer asks whether `Outer.Inner` would read a field `Inner` of `Outer`.
 /// - The unit's package gets those of its top-level types whose simple name is the name of
-///   a `java.lang` type, of a type the unit names, or of a class of the unit: a type of the
-///   package shadows a `java.lang` type, which the printer would otherwise write by its
-///   simple name; for a type of another package that a single-type import brings in,
-///   the import shadows the package's type in that file (JLS §6.4.1), so only the names the
-///   unit prints matter.
+///   a `java.lang` type, of a type the unit names, of the first segment of the package of
+///   a type the unit names, or of a class of the unit: a type of the package shadows a
+///   `java.lang` type, which the printer would otherwise write by its simple name, and
+///   obscures a package of its name (JLS §6.4.2: in package `p` holding a class `k`, the
+///   qualified name `k.d` of class `d` of package `k` means a member of `p.k`); for a type
+///   of another package that a single-type import brings in, the import shadows the
+///   package's type in that file (JLS §6.4.1), so only the names the unit prints matter.
 pub(crate) fn for_unit(
     program: &Program<'_>,
     aliases: &AliasTable,
@@ -100,7 +102,13 @@ pub(crate) fn for_unit(
     // Packages.
     let mut names: BTreeSet<String> = base.package_types(JAVA_LANG).map(str::to_owned).collect();
     for &t in classes.iter().chain(referenced) {
-        names.insert(aliases.class_name(s, t).simple.into_owned());
+        let a = aliases.class_name(s, t);
+        // The first segment of its package: a type of the unit's package of that name
+        // obscures the qualified name (JLS §6.4.2), which the printer must then avoid.
+        if let Some(root) = a.package.split('.').next().filter(|r| !r.is_empty()) {
+            names.insert(root.to_owned());
+        }
+        names.insert(a.simple.into_owned());
     }
     for n in &names {
         if base.package_has(package, n) {

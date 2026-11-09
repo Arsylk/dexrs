@@ -166,6 +166,71 @@ pub fn javac(name: &str, sources: &[(&str, &str)]) -> Option<Result<(), String>>
     })
 }
 
+/// Compiles `sources` as [`javac`] does (without `android.jar`, so that they run on the
+/// JDK) and runs class `main` (a binary name with dots) with the JDK's `java`: `None`, with
+/// the reason printed, without a JDK; else what the run printed on its standard output, or
+/// javac's diagnostics or the run's error output when either fails.
+pub fn java_run(
+    name: &str,
+    sources: &[(&str, &str)],
+    main: &str,
+) -> Option<Result<String, String>> {
+    let jdk = match dexrs_testkit::jdk() {
+        Ok(jdk) => jdk,
+        Err(why) => {
+            eprintln!("{name}: skipped the run: {why}");
+            return None;
+        }
+    };
+    let scratch = dexrs_testkit::ScratchDir::new(&format!("decompile-run-{name}"));
+    let mut files = Vec::new();
+    for (path, text) in sources {
+        let file = scratch.join("src").join(path);
+        std::fs::create_dir_all(file.parent().expect("a source file has a directory"))
+            .expect("create a source directory");
+        std::fs::write(&file, text).expect("write a source file");
+        files.push(file);
+    }
+    let classes = scratch.join("classes");
+    let out = std::process::Command::new(&jdk.javac)
+        .args([
+            "--release",
+            "17",
+            "-nowarn",
+            "-proc:none",
+            "-encoding",
+            "UTF-8",
+        ])
+        .arg("-d")
+        .arg(&classes)
+        .args(&files)
+        .output()
+        .expect("run javac");
+    if !out.status.success() {
+        return Some(Err(format!(
+            "javac: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )));
+    }
+    let run = std::process::Command::new(&jdk.java)
+        .arg("-Xss1m")
+        .arg("-cp")
+        .arg(&classes)
+        .arg(main)
+        .output()
+        .expect("run java");
+    Some(if run.status.success() {
+        Ok(String::from_utf8_lossy(&run.stdout).into_owned())
+    } else {
+        Err(format!(
+            "java: {}{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        ))
+    })
+}
+
 /// Whether the environment asks the oracles to assert their acceptance thresholds
 /// (`DEXRS_ORACLE_ASSERT` set): without it they print their numbers and pass, because the
 /// thresholds are met only once the idiom passes converge.

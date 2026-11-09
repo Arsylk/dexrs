@@ -62,13 +62,16 @@ requires a finished program with its reverse-reference index built
   `Outer$N` (synthetic, final, source file `D8$$SyntheticClass`), its
   constructor tag classes `Outer-IA` (referenced only from prototypes) and
   `$$ExternalSyntheticLambdaN` classes *(no fixture)* find their unit. Rule (2) is applied
-  repeatedly in `ClassId` order until no class moves. An `ACC_ENUM` class
-  whose superclass is an `ACC_ENUM` program class (a constant body R8 moved
-  out of its enum and stripped of its annotations) joins its superclass's
-  unit. (3) Every other class,
-  including a class with no reference at all, is its own unit and prints as a
-  top-level class under its binary name. A pass may fold or hide a class or
-  member only when every reference to it lies in the pass's unit.
+  repeatedly in `ClassId` order until no class moves. A class without
+  enclosing annotations whose superclass is an `ACC_ENUM` program class joins
+  its superclass's unit when it is `ACC_ENUM` itself or when every call of
+  its constructors, other than its own `this(..)`, lies in a method of that
+  enum (kotlinc's enum entry classes lack the flag, and only their enum's
+  `<clinit>` creates them); any other subclass is its own unit. (3) Every
+  other class, including a class with no reference at all, is its own unit
+  and prints as a top-level class under its binary name. A pass may fold or
+  hide a class or member only when every reference to it lies in the pass's
+  unit.
 - **Aliases.** One program-wide table gives the printed name of every class,
   field and method; the printer takes every name from it. It renames names
   that are not Java identifiers or are keywords (JLS §3.8, §3.9); two fields
@@ -93,7 +96,14 @@ requires a finished program with its reverse-reference index built
   `<clinit>` assigns `new E("NAME", ordinal, ..)` with a literal `NAME` that is
   a legal identifier gets `NAME` as its alias (R8 renames the field but keeps
   the string, which `name()`, `toString()` and `valueOf` return; collisions
-  resolve like any other alias collision). Keys: classes by `TypeId`; fields by their resolved
+  resolve like any other alias collision). An enum constant (a static
+  `ACC_ENUM` field of an `ACC_ENUM` class), under its claimed name or its
+  own, is exempt from the root-package field rule: `name()`, `toString()` and
+  `valueOf` return that name. Its name obscures the root package in its unit
+  for §7, whose aliases rename the program types under the root that could
+  not be imported; only when a framework type under it would need a new name
+  is the constant renamed after all (`f<id>`), and its `name()` then differs
+  from what prints. Keys: classes by `TypeId`; fields by their resolved
   declaration (`resolve_field`); methods by override group: the connected
   components, built with union-find, of the `overridden_by` relation over
   every declared method, plus a link, for every class C, between each
@@ -111,9 +121,16 @@ requires a finished program with its reverse-reference index built
   program-wide part (the top-level types of every package that defines a
   class, those of `java.lang`, and each class's own member types); each
   unit completes it before printing with what that unit needs (the types of
-  its package that shadow a `java.lang` type, that it prints or that it
-  defines, and the outer classes of the member types it prints), since a
-  single-type import shadows a same-package type in its file (JLS §6.4.1).
+  its package that shadow a `java.lang` type, that it prints, that it
+  defines, or that are named like the first segment of the package of a type
+  it prints, and the outer classes of the member types it prints), since a
+  single-type import shadows a same-package type in its file (JLS §6.4.1). A
+  query about a class sees the names recorded for it and for every supertype
+  its walk reaches (`NameEnv::add_supertypes`; each type once, at most
+  `MAX_SUPERTYPE_WALK` = 4096), so the plan may record inherited names on
+  each class or once on the declaring type. The environment also records
+  which types are interfaces (`NameEnv::add_interface`): every interface the
+  unit names or declares.
 - **Throws.** The plan lifts every method with code once, in parallel, with
   hints only, and keeps a per-method summary: the checked types each `throw`
   can raise and the handlers that cover it. A program-wide fixpoint over the
@@ -292,8 +309,10 @@ are validated the same way.
 `docs/STRUCTURE.md` §3 defines the AST: typed expressions (`JType`, with the
 operators `JUnOp` and `JBinOp`, defined in `dexrs-ast`), locals by
 `LocalId`, member references by id, provenance `(MethodId, CodeUnit)`, raw
-nodes for operations with no Java form, and the structural check
-`dexrs_ast::verify(&Body, MethodKind)`. `dexrs-ast` also defines
+nodes for operations with no Java form, and the structural checks
+`dexrs_ast::verify(&Body, MethodKind)`, `verify_method(&ClassAst,
+&MethodAst)` (the body, and a compact constructor against its record) and
+`verify_enum_constant` (`docs/STRUCTURE.md` §3). `dexrs-ast` also defines
 `AliasTable`, `NameEnv`, `Tier` and `PrintOptions`. A `UnitAst` holds every
 class of a unit with its declarations and members; each class, field and
 method carries `hidden: Option<HiddenReason>`.
@@ -315,8 +334,11 @@ method carries `hidden: Option<HiddenReason>`.
   `java.lang` name prints as `java.lang.X`. A nested type prints as
   `Outer.Inner` from the `InnerClasses` relation, framework types included.
   `PrintOptions::qualify_all: BTreeSet<ClassId>` prints every type of the
-  listed units (named by their top-level class) fully qualified; the oracle
-  uses it to retry a unit whose imports fail.
+  listed units (named by their top-level class) fully qualified and without
+  imports, except where a qualified name cannot mean its type (obscured
+  packages, below). Such a type is still imported, and the unit's own
+  top-level class prints by its simple name. The oracle uses it to retry a
+  unit whose imports fail.
 - **Obscured packages (JLS §6.4.2).** A qualified name whose first segment is
   the simple name of a variable or a type in scope where it prints resolves to
   that variable or type, so it is never printed: such a type is imported
@@ -324,8 +346,21 @@ method carries `hidden: Option<HiddenReason>`.
   that this is possible: a type referenced from a unit in which its root
   package is obscured, and whose simple name is also that of another type in
   the unit's scope or of another such type of the unit, gets an alias (§2),
-  in `ClassId` order, unique program-wide. Obfuscated applications hit this
-  constantly (a class `k` beside a root package `k`).
+  in `ClassId` order, unique program-wide. A referenced type of the unit's
+  own package counts too when a member type in scope shadows its simple name
+  (it must print qualified); an enum constant of the unit named like a root
+  package obscures that root like a type (§2). Obfuscated applications hit
+  this constantly (a class `k` beside a root package `k`). Where a field
+  obscures a class's simple name in an expression, the qualifier of a static
+  member prints as a cast, `((X) null).f`, except for a static method of an
+  interface, which only the type name may qualify (JLS §15.12.3). The printer
+  knows the unit's own interfaces and asks the name environment about the
+  others. Wherever no name reaches a class, the printer writes a marker javac
+  rejects, `/* dex-rs: class <name> is obscured .. */ dexrs$obscured`, never
+  a name javac would read as another type or variable, and lists the class in
+  `JavaOutput::obscured`. That covers a missing alias, a method reference or
+  annotation value naming a class a field obscures, and an interface's static
+  method. Finish reports a unit that lists one.
 - **Literals.** Exact values: Java escapes for chars and strings (printable
   non-ASCII characters as they are; the file is UTF-8 and javac is given
   `-encoding UTF-8`), `L`, `f` and `d` suffixes, `Float.NaN` and
@@ -336,7 +371,11 @@ method carries `hidden: Option<HiddenReason>`.
   as `Iface.super.m(..)`. An enum switch label prints the constant's simple
   name. A case group that declares a local prints as a braced block. A `for`
   initialiser variable read after the loop is declared before the `for`. No
-  statement follows one that cannot complete normally (JLS §14.22).
+  statement follows one that cannot complete normally (JLS §14.22). A
+  record's canonical constructor declares its parameters with the components'
+  names, types and variable arity (JLS §8.10.4.1). One marked compact prints
+  in compact form only when each parameter annotation is also on its
+  component.
 - **Precedence.** Parentheses exactly where Java's precedence and
   associativity require them, plus around mixed `&&`/`||` and around shifts
   inside arithmetic.
@@ -468,22 +507,31 @@ and the structured bodies.
   it a sealed hierarchy prints as an ordinary one); interfaces with default, static and private methods;
   `@interface`; `enum`; `record`; constant fields with their initial values.
 - **Members not printed.** A bridge method is hidden when it is not static
-  and javac regenerates it from the printed declarations; otherwise it
-  prints. Every other synthetic member prints with a `/* synthetic */`
-  comment unless a pass hid it.
+  and javac regenerates it from the printed declarations, including a bridge
+  that forwards to an instance method the class inherits from a superclass
+  (javac writes it in the class, with `invoke-super`); otherwise it prints.
+  Every other synthetic member prints with a `/* synthetic */` comment unless
+  a pass hid it.
 
 **Supertypes R8 left unimplemented.** R8 merges a bridge into its target and
 keeps only the erased form (`compareTo(Object)`, `Object next()`), while the
 class's `Signature` still names the generic supertype (`implements
 Comparable<g>`). When a printed generic supertype requires a method whose
 substituted erasure the class does not declare while the class declares the
-erased form, that implementation prints with the substituted parameter and
-return types (`public int compareTo(g o)`, its leading cast becoming a no-op),
-so that javac regenerates the bridge; when that is not possible the supertype
-prints raw and the signature is reported ignored. An abstract method of a
-supertype that a concrete class lacks (R8 removes an implementation it proves
-uncalled) gets an implementation that throws `new AbstractMethodError()`,
-marked in the report, which is what calling it on the original does.
+erased form, and while neither the class nor a supertype declares another
+method of that name with the substituted erased parameter types (the narrowed
+method would override an inherited one), that implementation prints with the
+substituted parameter and return types (`public int compareTo(g o)`, its
+leading cast becoming a no-op), so that javac regenerates the bridge; when
+that is not possible the supertype prints raw and the signature is reported
+ignored. The return type prints substituted whenever it differs from the
+descriptor's, a type variable included (an unchecked cast); a value returned
+that is not of a narrowed class return type is cast to it, which can throw
+only where the original held a value of another class under the type argument
+(heap pollution). An abstract method of a supertype that a concrete class
+lacks (R8 removes an implementation it proves uncalled) gets an
+implementation that throws `new AbstractMethodError()`, marked in the report,
+which is what calling it on the original does.
 
 **Classes R8 left without a constructor.** R8 removes every constructor of a
 class it proves never instantiated. When the superclass has no constructor
@@ -499,22 +547,28 @@ constructors out of the declarations comparison.
 
 After the idiom fixpoint and legalise, per unit:
 
-1. Every method body is checked with `dexrs_ast::verify` (scope, labels, a
-   `CtorCall` only as the first statement of a constructor body and present,
-   possibly implicit, in every tier 1 and 2 constructor; no raw node) and
-   `dexrs_idioms::check_types`. A failing method drops one
-   tier and is rebuilt from its IR. A rebuilt body passes through the
-   `COMMON` idioms and legalise again before it is checked, and keeps the
-   removals that class-level passes (field initialisers, inner classes,
-   enums) applied to its method; when it cannot keep them, those passes are
-   undone for its class and the class is run through the fixpoint again.
-   This repeats until every method passes or reaches the bytecode tier.
+1. Every method is checked with `dexrs_ast::verify_method` (its body as
+   `dexrs_ast::verify` checks it: scope, labels, a `CtorCall` only as the
+   first statement of a constructor body and present, possibly implicit, in
+   every tier 1 and 2 constructor; no raw node; a `compact` flag only on a
+   record's canonical constructor that `ClassAst::can_be_compact` accepts)
+   and `dexrs_idioms::check_types`. A failing method drops one tier and is
+   rebuilt from its IR. A rebuilt body passes through the `COMMON` idioms and
+   legalise again before it is checked, and keeps the removals that
+   class-level passes (field initialisers, inner classes, enums) applied to
+   its method; when it cannot keep them, those passes are undone for its
+   class and the class is run through the fixpoint again. This repeats until
+   every method passes or reaches the bytecode tier.
 2. Hiding is derived, not commanded: a member or class a pass marked hidden
    is printed after all if a final body (any tier) still refers to it. If a
    final body refers to a field whose stores a pass removed, or calls a
    constructor whose parameters a pass removed, that body drops to the
    bytecode tier instead.
-3. Local and anonymous classes no pass placed are placed (§9, nesting).
+3. Local and anonymous classes no pass placed are placed (§9, nesting). A
+   local or anonymous class the alias table makes a member that a pass still
+   placed in a method drops its first constructor at tier 1 or 2 one tier
+   (reason `no Java form: class named outside its enclosing class`) until the
+   class passes leave it explicit; finish then places it as a member.
 4. Each method's report records its tier, the reasons for any fallback, and
    the passes that changed it.
 
@@ -553,10 +607,10 @@ drops a method one tier at a time.
   `fields` per class in `class_fallbacks`), each passing cast default arguments to
   an accessible constructor; `values()`, `valueOf(String)`, `$values()`,
   `$VALUES` and the constant-building part of `<clinit>` are always hidden; a
-  constant whose field `<clinit>` assigns an instance of an `ACC_ENUM`
-  subclass prints as `NAME(defaults) { .. }` holding that subclass's fields
-  and its methods other than constructors (a constant body cannot declare
-  one), each at its own tier or as a throwing stub; no `ACC_ENUM` subclass of
+  constant whose field `<clinit>` assigns an instance of a subclass in the
+  enum's unit prints as `NAME(defaults) { .. }` holding that subclass's
+  fields and its methods other than constructors (a constant body cannot
+  declare one), each at its own tier or as a throwing stub; no subclass of
   the enum is ever printed as a class, whether or not a constant was matched
   to it; when `<clinit>` cannot be read, every constant of an enum with
   abstract methods gets a body stubbing each of them. A record prints its
@@ -708,24 +762,23 @@ compares what it observes.
   every constant, by name. Functional and one-method interfaces: {null, a
   `Proxy` returning a fixed value, one throwing `IllegalStateException`}; a
   sealed interface (sealed in the original, which the DEX below API 34 does not
-  record) gets no `Proxy`, its domain being {null}. A tuple whose receiver or
-  arguments the original side cannot build counts as original-diverges and is
-  neither compared nor re-run. Set
-  classes: {null} plus instances built in each loader with each constructor
-  whose parameters are in the domain, using the first tuple of that
-  constructor's domain, in which every set-class value is null. Receivers:
-  those instances, and every constant for enum instance methods. Tuples: the
-  full product up to 512, otherwise a deterministic all-pairs cover with every
-  value at least once in every position; a subject has at most 2048 tuples,
-  and past that every domain is cut to its first L values (base values first,
-  then the method's constants), L the largest cut that fits. A set may add drivers under
+  record) gets no `Proxy`, its domain being {null}. Set classes: {null} plus
+  instances built in each loader with each constructor whose parameters are
+  in the domain, using the first tuple of that constructor's domain, in which
+  every set-class value is null. Receivers: those instances, and every
+  constant for enum instance methods. Tuples: the full product up to 512,
+  otherwise a deterministic all-pairs cover with every value at least once in
+  every position; a subject has at most 2048 tuples, and past that every
+  domain is cut to its first L values (base values first, then the method's
+  constants), L the largest cut that fits. A set may add drivers under
   `fixtures/src/java/<set>/harness/`, compiled once against the original
   classes and loaded unchanged in every loader.
 - **Observation.** Per call: the result or the thrown exception; the
   post-call state of every array or set-class argument, of the receiver, and
   of the static fields of the declaring class and its nested classes; and
   `System.out` and `System.err` written during the call. Arguments are built
-  fresh per call and side.
+  fresh per call and side. A receiver or argument that cannot be built is an
+  outcome (`build-failed`), compared like any other.
 - **Projection.** Values compare through a loader-neutral projection: null;
   primitives and boxes as (type, value), floating values through
   `floatToIntBits`/`doubleToLongBits` (keeping -0.0, canonicalising NaN);

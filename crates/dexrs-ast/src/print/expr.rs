@@ -454,7 +454,7 @@ impl<'a> Printer<'a> {
             let simple = class.is_some_and(|c| self.is_current(c)) && (plain_target || !init);
             if !simple {
                 if let Some(c) = class {
-                    self.static_qualifier(c);
+                    self.static_qualifier(c, false);
                 }
             }
         }
@@ -480,7 +480,7 @@ impl<'a> Printer<'a> {
             }
             None => {
                 if !own {
-                    self.static_qualifier(class);
+                    self.static_qualifier(class, true);
                 }
             }
         }
@@ -530,7 +530,7 @@ impl<'a> Printer<'a> {
             None => {
                 if !own {
                     if let Some(c) = class {
-                        self.static_qualifier(c);
+                        self.static_qualifier(c, true);
                     }
                 }
             }

@@ -329,8 +329,9 @@ impl ClassAst {
     /// Whether `m` is the canonical constructor of this class (JLS §8.10.4): the class is a
     /// record and `m` a constructor whose parameters have, in order, the types of the
     /// record components, compared without type arguments ([`JType::raw`]). Java requires
-    /// such a constructor's parameters to carry the components' names, so the printer
-    /// names them after the components' fields.
+    /// such a constructor's parameters to carry the components' names and types, type
+    /// arguments included, so the printer declares them with the components' names and
+    /// types.
     #[must_use]
     pub fn is_canonical_constructor(&self, m: &MethodAst) -> bool {
         self.kind == JClassKind::Record
@@ -346,13 +347,21 @@ impl ClassAst {
     /// Whether `m` can print as a compact canonical constructor (JLS §8.10.4.2): it is the
     /// canonical constructor ([`is_canonical_constructor`](Self::is_canonical_constructor))
     /// with a body, no type parameters and no `throws` clause (Java allows neither on a
-    /// canonical constructor, and the compact form has no place to write them).
+    /// canonical constructor, and the compact form has no place to write them), and every
+    /// annotation of a parameter is one its record component carries too. The compact form
+    /// prints no parameters: javac gives them the components' annotations, so an
+    /// annotation only the parameter carries (one whose target excludes the component's
+    /// field and accessor) would be lost.
     #[must_use]
     pub fn can_be_compact(&self, m: &MethodAst) -> bool {
         self.is_canonical_constructor(m)
             && !m.has_no_body()
             && m.type_params.is_empty()
             && m.throws.is_empty()
+            && m.params
+                .iter()
+                .zip(&self.record_components)
+                .all(|(p, c)| p.annotations.iter().all(|a| c.annotations.contains(a)))
     }
 }
 

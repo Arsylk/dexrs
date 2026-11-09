@@ -53,7 +53,11 @@
 //!   type of the unit's package has it, no type parameter of the unit has it, and it is the
 //!   first by package of the referenced types with that name (a `java.lang` type wins and
 //!   needs no import). A type of the unit's package or `java.lang` needs no import under
-//!   the same conditions. Everything else prints fully qualified. A member type of a class
+//!   the same conditions. Everything else prints fully qualified, except a type whose
+//!   qualified name cannot mean it (see Obscuring), which is imported where its simple name
+//!   is free or can be freed, under [`PrintOptions::qualify_all`] too, and the unit's own
+//!   class, which prints by its simple name there when its package's first segment names a
+//!   type in scope (JLS §7.5.1 forbids only importing it). A member type of a class
 //!   lexically enclosing the code prints by its simple name when nothing between hides it
 //!   (a member type of a class between, a type parameter, or a local class of the unit with
 //!   that name); other member types print `Outer.Inner`. A class's own member types are not
@@ -65,8 +69,15 @@
 //!   fully qualified and a member type `Outer.X`; the qualifier of a static member whose
 //!   class no such name reaches (`Outer` declares a field `X`, or a local class is obscured)
 //!   prints as a cast, `((X) null).m()`, which names the class in a type context and is
-//!   evaluated and discarded. A method reference or annotation value has no such form and
-//!   prints a marker javac rejects (`dexrs$obscured`); the plan must rename.
+//!   evaluated and discarded. A qualified name whose first segment names a type in scope
+//!   where it prints, or in an expression a field, means a member of that type or field
+//!   (JLS §6.4.2): the type is imported when it can be, and where no import could free its
+//!   simple name, no name reaches it. A method reference or annotation value has no cast,
+//!   nor has a static method of an interface (JLS §15.12.3: the unit's interfaces by their
+//!   kind, others as [`NameEnv::is_interface`] says). Wherever no name reaches the class,
+//!   the printer writes a marker javac rejects, `/* dex-rs: class X is obscured .. */
+//!   dexrs$obscured`, never a name javac would read as something else, and lists the class
+//!   in [`JavaOutput::obscured`]; the plan must rename.
 //! - **Statements.** No statement follows one that cannot complete normally (JLS §14.22,
 //!   with constant conditions evaluated as JLS §15.29 does for literals, operators and
 //!   `final` locals with constant initialisers); such statements are not printed. An
@@ -82,11 +93,13 @@
 //!   in scope as a field of the enum where a type of that name would be obscured.
 //! - **Records.** The parameters of a record's canonical constructor
 //!   ([`ClassAst::is_canonical_constructor`]) print with the components' names, whatever
-//!   their hints, as Java requires (JLS §8.10.4.1). A canonical constructor marked
+//!   their hints, and the components' types and variable arity, whatever their locals' type
+//!   arguments, as Java requires (JLS §8.10.4.1). A canonical constructor marked
 //!   [`compact`](MethodAst::compact) that [`ClassAst::can_be_compact`] accepts prints as a
 //!   compact constructor, `public Range { .. }`, without a parameter list (and so without
-//!   parameter annotations, which Java takes from the components); a mark anywhere else is
-//!   ignored by the printer and rejected by [`verify_method`].
+//!   parameter annotations: Java gives the parameters the components' annotations, and a
+//!   parameter annotation its component lacks keeps the explicit form); a mark anywhere
+//!   else is ignored by the printer and rejected by [`verify_method`].
 //! - **Markers.** A method below tier 1 prints `/* dex-rs: tier N (name) */` before its
 //!   declaration; renamed declarations print `/* renamed from: <original> */`; synthetic
 //!   and bridge members and classes print `/* synthetic */` and `/* bridge */`.

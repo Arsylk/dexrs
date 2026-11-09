@@ -448,6 +448,206 @@ mod tests {
         });
     }
 
+    /// Compiles the units `units` (and the extra sources `extra`) together with javac,
+    /// failing with their text when it rejects them.
+    fn compiles(name: &str, units: &[&UnitOutput]) {
+        let sources: Vec<(&str, &str)> = units
+            .iter()
+            .map(|u| (u.path.as_str(), u.text.as_str()))
+            .collect();
+        if let Some(r) = common::javac(name, &sources) {
+            let all: Vec<&str> = units.iter().map(|u| u.text.as_str()).collect();
+            r.unwrap_or_else(|e| panic!("javac rejects:\n{}\n{e}", all.join("\n")));
+        }
+    }
+
+    /// kotlinc's bridge to an inherited implementation (`docs/DECOMPILE.md` §9): `t/Zc`
+    /// extends the open `t/Zb` and implements `Comparator<String>`, its bridge
+    /// `compare(Object, Object)` calling the `compare(String, String)` that `Zb` declares
+    /// through `invoke-virtual` on itself. javac regenerates the bridge, so it is hidden and
+    /// `Zc` declares no `compare`: narrowed, it would override `Zb`'s and call itself.
+    /// `t/Zf` bridges to the final method of `t/Ze` the same way. Recompiled, the comparators
+    /// give what the originals give (no `StackOverflowError`). `t/Zd`'s method is the same
+    /// forwarder without the bridge flag: it keeps its erased form rather than recursing.
+    #[test]
+    fn a_bridge_to_an_inherited_method_is_hidden_and_never_calls_itself() {
+        with_finish_dex(|program| {
+            let opts = DecompileOptions::default();
+            let plan = dexrs_decompile::plan(program, &opts);
+            let hidden = |out: &UnitOutput, desc: &str| {
+                let m = method(program, desc);
+                out.methods
+                    .iter()
+                    .find(|r| r.method == m)
+                    .unwrap()
+                    .hidden
+                    .is_some()
+            };
+            let zb = unit_of(program, &plan, "t/Zb", &opts);
+            let zc = unit_of(program, &plan, "t/Zc", &opts);
+            assert!(
+                hidden(
+                    &zc,
+                    "Lt/Zc;->compare(Ljava/lang/Object;Ljava/lang/Object;)I"
+                ),
+                "{}",
+                zc.text
+            );
+            assert!(!zc.text.contains("compare("), "{}", zc.text);
+            assert!(
+                zc.text.contains("extends Zb implements Comparator<String>"),
+                "{}",
+                zc.text
+            );
+            let ze = unit_of(program, &plan, "t/Ze", &opts);
+            let zf = unit_of(program, &plan, "t/Zf", &opts);
+            assert!(
+                hidden(
+                    &zf,
+                    "Lt/Zf;->compare(Ljava/lang/Object;Ljava/lang/Object;)I"
+                ),
+                "{}",
+                zf.text
+            );
+            let zd = unit_of(program, &plan, "t/Zd", &opts);
+            assert!(zd.text.contains("compare(Object "), "{}", zd.text);
+            assert!(!zd.text.contains("compare(String "), "{}", zd.text);
+            let main = "package m;\nimport java.util.Comparator;\npublic class Main {\n    \
+                        public static void main(String[] a) {\n        \
+                        Comparator<String> c = new t.Zc();\n        \
+                        Comparator<String> f = new t.Zf();\n        \
+                        System.out.print(c.compare(\"aaa\", \"b\") + \",\" + f.compare(\"aaa\", \"b\"));\n    \
+                        }\n}\n";
+            let sources = [
+                (zb.path.as_str(), zb.text.as_str()),
+                (zc.path.as_str(), zc.text.as_str()),
+                (ze.path.as_str(), ze.text.as_str()),
+                (zf.path.as_str(), zf.text.as_str()),
+                ("m/Main.java", main),
+            ];
+            if let Some(r) = common::java_run("inherited-bridge", &sources, "m.Main") {
+                let out = r.unwrap_or_else(|e| {
+                    panic!("{}\n{}\n{}\n{}\n{e}", zb.text, zc.text, ze.text, zf.text)
+                });
+                assert_eq!(out, "2,-2");
+            }
+        });
+    }
+
+    /// `t/Rm<K extends Comparable<K>, V> extends AbstractMap<K, V>` declares only the erased
+    /// `Object put(Object, Object)` R8 left: its parameters narrow to `(K, V)`, and its
+    /// return type prints as `V` (`docs/DECOMPILE.md` §9), since `Object put(K, V)` would
+    /// have the signature of `Map`'s `V put(K, V)` with a return type javac rejects. The
+    /// returned `Object` takes the unchecked cast to `V`, and the class compiles.
+    #[test]
+    fn a_narrowed_method_returns_the_type_variable_the_supertype_declares() {
+        with_finish_dex(|program| {
+            let opts = DecompileOptions::default();
+            let plan = dexrs_decompile::plan(program, &opts);
+            let out = unit_of(program, &plan, "t/Rm", &opts);
+            assert!(out.text.contains("public final V put(K "), "{}", out.text);
+            assert!(out.text.contains("return (V) "), "{}", out.text);
+            let m = method(
+                program,
+                "Lt/Rm;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+            );
+            let r = out.methods.iter().find(|r| r.method == m).unwrap();
+            assert!(r.tier <= Tier::Statement, "{r:?}");
+            compiles("narrowed-return", &[&out]);
+        });
+    }
+
+    /// `t/Pb$1` is an anonymous class that another unit names (`t/PbUse`), which finish
+    /// places as a member of `t/Pb`; the local class `L` (`t/Pb$1$1`) that its `run()`
+    /// declares, capturing a local, is placed in that method by the inner-classes pass
+    /// before `Pb$1` moves, while the top-level class does not reach it yet. It is declared
+    /// once, and both units compile.
+    #[test]
+    fn a_class_placed_inside_a_class_finish_moves_is_declared_once() {
+        with_finish_dex(|program| {
+            let opts = DecompileOptions::default();
+            let plan = dexrs_decompile::plan(program, &opts);
+            let s = program.symbols();
+            let simple = |d: &str| {
+                plan.aliases()
+                    .class_name(s, s.lookup_type(d).unwrap())
+                    .simple
+                    .into_owned()
+            };
+            let out = unit_of(program, &plan, "t/Pb", &opts);
+            let member = simple("Lt/Pb$1;");
+            assert!(
+                out.text
+                    .contains(&format!("static final class {member} implements Runnable")),
+                "{}",
+                out.text
+            );
+            let inner = simple("Lt/Pb$1$1;");
+            assert_eq!(
+                out.text
+                    .matches(&format!("class {inner} implements Runnable"))
+                    .count(),
+                1,
+                "{}",
+                out.text
+            );
+            let user = unit_of(program, &plan, "t/PbUse", &opts);
+            compiles("placed-once", &[&out, &user]);
+        });
+    }
+
+    /// `t/Pc$1` is an anonymous class capturing `m(String)`'s parameter that another unit
+    /// names (`t/PcUse`): Java names it there only as a member of `t/Pc`, which keeps its
+    /// capture a constructor parameter, so it prints as one (`docs/DECOMPILE.md` §9, §10
+    /// step 3), never as a local class of `m`, and both units compile. A constructor that
+    /// had to drop a tier for it to stay a member reports why.
+    #[test]
+    fn a_captured_anonymous_class_another_unit_names_prints_as_a_member_class() {
+        with_finish_dex(|program| {
+            let opts = DecompileOptions::default();
+            let plan = dexrs_decompile::plan(program, &opts);
+            let s = program.symbols();
+            let alias = plan
+                .aliases()
+                .class_name(s, s.lookup_type("Lt/Pc$1;").unwrap());
+            assert_eq!(alias.nesting, dexrs_ast::ClassNesting::Member);
+            let simple = alias.simple.into_owned();
+            let out = unit_of(program, &plan, "t/Pc", &opts);
+            assert!(
+                out.text
+                    .contains("anonymous class placed as a member by dex-rs"),
+                "{}",
+                out.text
+            );
+            assert!(
+                out.text
+                    .contains(&format!("static final class {simple} implements Runnable")),
+                "{}",
+                out.text
+            );
+            assert!(
+                !out.text.contains("placed as a local class"),
+                "{}",
+                out.text
+            );
+            for r in &out.methods {
+                assert!(
+                    r.reasons
+                        .iter()
+                        .all(|x| x == "no Java form: class named outside its enclosing class"),
+                    "{r:?}"
+                );
+            }
+            let user = unit_of(program, &plan, "t/PcUse", &opts);
+            assert!(
+                user.text.contains(&format!("Pc.{simple} r")),
+                "{}",
+                user.text
+            );
+            compiles("named-outside-captures", &[&out, &user]);
+        });
+    }
+
     /// A constructor of a class the plan's inner table holds and another unit creates,
     /// stubbed at the bytecode tier (forced; the listing tier takes the same stub), leaves out
     /// the outer parameter the table drops, as the creating unit's `fo.new In(3)` does, and

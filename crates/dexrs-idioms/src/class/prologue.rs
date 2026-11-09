@@ -743,7 +743,7 @@ fn plan(
         let Some(helper) = pre_helper(facts, check, x, bound, m.id) else {
             break 'pre Some("check too deep to copy");
         };
-        let helper = match name_helper(c, chains, helper, PRE) {
+        let helper = match name_helper(facts, c, chains, helper, PRE) {
             Ok(h) => h,
             Err(e) => break 'pre Some(e),
         };
@@ -897,7 +897,13 @@ fn arg_plan(
     // d8 keeps a Kotlin `INSTANCE` in one register, mobywatel androidx.lifecycle.w0) that
     // only arguments read: the value goes into those arguments.
     let after = stmts.get(at.saturating_add(1)..).unwrap_or_default();
-    let (shared, args_owned) = shared_args(facts, free, stmts, args, after)?;
+    // Each statement's reads and writes, the arguments' and the statements after the call's
+    // reads: walked once, charged to the fuel, and looked up from then on (a prologue can
+    // hold tens of thousands of statements).
+    let flow = Flow::new(stmts, free, fuel)?;
+    let (after_reads, after_nodes) = read_locals(after);
+    fuel.consume(after_nodes).map_err(|_| Some("budget"))?;
+    let (shared, args_owned) = shared_args(facts, free, stmts, args, &flow, after_reads.as_ref())?;
     let orig: &[Expr] = args;
     let args: &[Expr] = &args_owned;
     let free_owned: Vec<usize> = free
@@ -906,9 +912,10 @@ fn arg_plan(
         .filter(|i| !shared.contains_key(i))
         .collect();
     let free: &[usize] = &free_owned;
+    let orig_reads = arg_reads(orig).ok_or(Some("code too deep to search"))?;
     if free.is_empty() {
         // Only shared values: each is read where its first reader was.
-        return shared_order(known, &shared, &[], orig, args).map(|()| Plan {
+        return shared_order(known, &shared, &[], &orig_reads, args).map(|()| Plan {
             method: m.id,
             class: c.ty,
             moved: BTreeSet::new(),
@@ -919,33 +926,35 @@ fn arg_plan(
             what: "values read the same anywhere moved into the arguments",
         });
     }
-    let prologue: Vec<Stmt> = free.iter().filter_map(|i| stmts.get(*i)).cloned().collect();
-    let written = written_locals(&prologue).ok_or(Some("code too deep to search"))?;
+    let written: BTreeSet<LocalId> = free.iter().flat_map(|i| flow.writes(*i)).copied().collect();
+    let reads = arg_reads(args).ok_or(Some("code too deep to search"))?;
     // The argument the statements compute.
     let k = args
         .iter()
-        .position(|a| !util::is_pure_value(known, a) || reads_any(a, &written))
+        .zip(&reads)
+        .position(|(a, r)| !util::is_pure_value(known, a) || !r.is_disjoint(&written))
         .unwrap_or(0);
     if args.get(k).is_none() {
         return Err(None);
     }
-    let one = !args
+    let one = !reads
         .iter()
         .enumerate()
-        .any(|(j, a)| j != k && reads_any(a, &written));
+        .any(|(j, r)| j != k && !r.is_disjoint(&written));
     // Otherwise consecutive groups, each computing one argument in argument order (Kotlin's
     // `$default` constructors default one parameter after another).
     let groups: Vec<(usize, Vec<usize>)> = if one {
         vec![(k, free.to_vec())]
     } else {
-        split_groups(facts, args, free, stmts).ok_or(Some(
-            "statements before the call compute more than one argument",
-        ))?
+        split_groups(facts, args, &reads, free, stmts, &flow, fuel).map_err(Some)?
     };
-    shared_order(known, &shared, &groups, orig, args)?;
+    shared_order(known, &shared, &groups, &orig_reads, args)?;
     // What the statements write is gone after the call: the declared variables, and the
     // parameters they assign (`shared_args` kept the shared values read there).
-    if stmts_read_any(after, &written) {
+    if after_reads
+        .as_ref()
+        .is_none_or(|r| !r.is_disjoint(&written))
+    {
         return Err(Some("a value computed before the call is used after it"));
     }
     if facts
@@ -979,11 +988,89 @@ fn arg_plan(
     })
 }
 
+/// What each statement of a prologue reads and writes, from one walk of each: every pass
+/// over the statements after it is a lookup, so that the work stays linear in the
+/// prologue's length.
+struct Flow {
+    /// By statement index: the locals the statement reads (any variable it names).
+    reads: BTreeMap<usize, BTreeSet<LocalId>>,
+    /// By statement index: the locals it declares or assigns.
+    writes: BTreeMap<usize, BTreeSet<LocalId>>,
+}
+
+/// No locals.
+static NO_LOCALS: BTreeSet<LocalId> = BTreeSet::new();
+
+impl Flow {
+    /// Walks statements `idx` of `stmts` once each, charging their nodes to `fuel`.
+    fn new(stmts: &[Stmt], idx: &[usize], fuel: &mut Fuel) -> Result<Self, Option<&'static str>> {
+        let mut out = Self {
+            reads: BTreeMap::new(),
+            writes: BTreeMap::new(),
+        };
+        for i in idx {
+            let one = stmts.get(*i).map(std::slice::from_ref).unwrap_or_default();
+            let (reads, nodes) = read_locals(one);
+            let reads = reads.ok_or(Some("code too deep to search"))?;
+            let writes = written_locals(one).ok_or(Some("code too deep to search"))?;
+            fuel.consume(nodes).map_err(|_| Some("budget"))?;
+            out.reads.insert(*i, reads);
+            out.writes.insert(*i, writes);
+        }
+        Ok(out)
+    }
+
+    /// The locals statement `i` reads.
+    fn reads(&self, i: usize) -> &BTreeSet<LocalId> {
+        self.reads.get(&i).unwrap_or(&NO_LOCALS)
+    }
+
+    /// The locals statement `i` declares or assigns.
+    fn writes(&self, i: usize) -> &BTreeSet<LocalId> {
+        self.writes.get(&i).unwrap_or(&NO_LOCALS)
+    }
+
+    /// The number of entries of the statements `idx`, what an indexed pass over them costs.
+    fn size(&self, idx: &[usize]) -> u64 {
+        idx.iter()
+            .map(|i| self.reads(*i).len() + self.writes(*i).len() + 1)
+            .fold(0u64, |a, n| a.saturating_add(n as u64))
+    }
+}
+
+/// The locals statements `stmts` name (`None` when the walk could not see all of them), with
+/// the nodes walked.
+fn read_locals(stmts: &[Stmt]) -> (Option<BTreeSet<LocalId>>, u64) {
+    let mut out = BTreeSet::new();
+    let w = walk::for_each_node(stmts, &mut |_| {}, &mut |x| {
+        if let Some(l) = walk::as_local(x) {
+            out.insert(l);
+        }
+    });
+    let nodes = (w.nodes as u64).saturating_add(1);
+    ((!w.truncated).then_some(out), nodes)
+}
+
+/// The locals each of `args` names; `None` when a walk could not see all of them.
+fn arg_reads(args: &[Expr]) -> Option<Vec<BTreeSet<LocalId>>> {
+    args.iter()
+        .map(|a| {
+            let mut out = BTreeSet::new();
+            let w = walk::for_each_expr_in(a, &mut |x| {
+                if let Some(l) = walk::as_local(x) {
+                    out.insert(l);
+                }
+            });
+            (!w.truncated).then_some(out)
+        })
+        .collect()
+}
+
 /// The prologue declarations among `free` whose value reads the same anywhere
 /// ([`shared_value`]) and that only the call's arguments `args` read (no other statement
-/// reads or writes the variable, before the call or in `after`, the statements after it),
-/// by statement index with the variable and the value; and the arguments with those values
-/// in place of the variables.
+/// reads or writes the variable, before the call or after it: `after_reads`, `None` when
+/// unknown), by statement index with the variable and the value; and the arguments with
+/// those values in place of the variables.
 #[allow(
     clippy::type_complexity,
     reason = "the declarations and the arguments they change"
@@ -993,8 +1080,17 @@ fn shared_args(
     free: &[usize],
     stmts: &[Stmt],
     args: &[Expr],
-    after: &[Stmt],
+    flow: &Flow,
+    after_reads: Option<&BTreeSet<LocalId>>,
 ) -> Result<(BTreeMap<usize, (LocalId, Expr)>, Vec<Expr>), Option<&'static str>> {
+    // How many statements name each variable.
+    let mut touched: BTreeMap<LocalId, usize> = BTreeMap::new();
+    for i in free {
+        for l in flow.reads(*i).union(flow.writes(*i)) {
+            *touched.entry(*l).or_default() += 1;
+        }
+    }
+    let reads = arg_reads(args).ok_or(Some("code too deep to search"))?;
     let mut shared: BTreeMap<usize, (LocalId, Expr)> = BTreeMap::new();
     for i in free {
         let Some(
@@ -1009,15 +1105,11 @@ fn shared_args(
         if !shared_value(facts, s) {
             continue;
         }
-        let one = BTreeSet::from([*local]);
-        let by_args = args.iter().any(|a| reads_any(a, &one));
-        let by_stmts = free.iter().filter(|j| *j != i).any(|j| {
-            stmts.get(*j).is_none_or(|t| {
-                let t = std::slice::from_ref(t);
-                stmts_read_any(t, &one) || written_locals(t).is_none_or(|w| w.contains(local))
-            })
-        });
-        if by_args && !by_stmts && !stmts_read_any(after, &one) {
+        let by_args = reads.iter().any(|r| r.contains(local));
+        // The declaration itself names it once.
+        let by_stmts = touched.get(local).copied().unwrap_or(0) > 1;
+        let after = after_reads.is_none_or(|r| r.contains(local));
+        if by_args && !by_stmts && !after {
             shared.insert(*i, (*local, e.clone()));
         }
     }
@@ -1031,51 +1123,86 @@ fn shared_args(
     Ok((shared, out))
 }
 
-/// Whether the values `shared` moves into the call's arguments `orig` (`args` once they are
-/// in place) are read first where they were: every statement before a declaration runs
-/// before the first argument reading its variable (the statements of the groups `groups` of
-/// the arguments up to that one, in their helpers), every statement after it later, and the
-/// arguments before that one are free of effects (they ran after the value was read).
+/// Whether the values `shared` moves into the call's arguments (the original arguments
+/// read `orig_reads`; `args` once the values are in place) are read first where they were:
+/// every statement before a declaration runs before the first argument reading its
+/// variable (the statements of the groups `groups` of the arguments up to that one, in
+/// their helpers), every statement after it later, and the arguments before that one are
+/// free of effects (they ran after the value was read). Each value is checked against
+/// bounds of the groups computed once.
 fn shared_order(
     known: &crate::plan::KnownTypes,
     shared: &BTreeMap<usize, (LocalId, Expr)>,
     groups: &[(usize, Vec<usize>)],
-    orig: &[Expr],
+    orig_reads: &[BTreeSet<LocalId>],
     args: &[Expr],
 ) -> Result<(), Option<&'static str>> {
     const ORDER: &str = "a value read the same anywhere would be read out of order";
+    if shared.is_empty() {
+        return Ok(());
+    }
+    // The first argument reading each variable.
+    let mut first_reader: BTreeMap<LocalId, usize> = BTreeMap::new();
+    for (k, r) in orig_reads.iter().enumerate() {
+        for l in r {
+            first_reader.entry(*l).or_insert(k);
+        }
+    }
+    // Groups in argument order: the largest statement of those up to each one, the
+    // smallest of those from each one on.
+    let mut order: Vec<(usize, usize, usize)> = groups
+        .iter()
+        .map(|(k, idx)| {
+            let lo = idx.iter().copied().min().unwrap_or(usize::MAX);
+            let hi = idx.iter().copied().max().unwrap_or(0);
+            (*k, lo, hi)
+        })
+        .collect();
+    order.sort_unstable();
+    let mut max_upto: Vec<usize> = Vec::with_capacity(order.len());
+    let mut hi = 0usize;
+    for (_, _, h) in &order {
+        hi = hi.max(*h);
+        max_upto.push(hi);
+    }
+    let mut min_from: Vec<usize> = vec![usize::MAX; order.len()];
+    let mut lo = usize::MAX;
+    for (j, (_, l, _)) in order.iter().enumerate().rev() {
+        lo = lo.min(*l);
+        if let Some(x) = min_from.get_mut(j) {
+            *x = lo;
+        }
+    }
+    let impure = args
+        .iter()
+        .position(|a| !util::is_pure_value(known, a))
+        .unwrap_or(args.len());
     for (si, (l, _)) in shared {
-        let one = BTreeSet::from([*l]);
-        let r = orig
-            .iter()
-            .position(|a| reads_any(a, &one))
-            .ok_or(Some(ORDER))?;
-        let before_ok = groups
-            .iter()
-            .filter(|(k, _)| *k <= r)
-            .all(|(_, idx)| idx.iter().all(|j| j < si));
-        let after_ok = groups
-            .iter()
-            .filter(|(k, _)| *k > r)
-            .all(|(_, idx)| idx.iter().all(|j| j > si));
-        let pure_before = args.iter().take(r).all(|a| util::is_pure_value(known, a));
-        if !before_ok || !after_ok || !pure_before {
+        let r = *first_reader.get(l).ok_or(Some(ORDER))?;
+        // Groups of the arguments up to r: order[..cut]; after it: order[cut..].
+        let cut = order.partition_point(|(k, _, _)| *k <= r);
+        let before_ok = cut == 0 || max_upto.get(cut - 1).is_some_and(|h| h < si);
+        let after_ok = min_from.get(cut).is_none_or(|l| l > si);
+        if !before_ok || !after_ok || impure < r {
             return Err(Some(ORDER));
         }
     }
     Ok(())
 }
 
-/// The prologue statements `free` of a constructor whose call passes `args`, split into
-/// consecutive groups each computing one argument, when they split so. Statements join a
-/// group when one reads what another writes (directly or through others of the group), and
-/// the group computes the argument that reads what its statements write; a group no argument
-/// reads (statements run for their effects alone) joins the group before it, or the first
-/// one. Every group computes one argument, the groups follow each other in argument order,
-/// every argument without a group is free of effects, and so is the argument of every group
-/// but the last (it is evaluated, in its helper, before the later groups run). Then each
-/// group runs, in its helper, at its argument's place in the left-to-right evaluation, in
-/// the order the statements ran. `None` otherwise.
+/// Why [`split_groups`] refuses a prologue.
+const MANY_ARGUMENTS: &str = "statements before the call compute more than one argument";
+
+/// The prologue statements `free` of a constructor whose call passes `args` (which read
+/// `reads`), split into consecutive groups each computing one argument, when they split so.
+/// Statements join a group when one reads what another writes (directly or through others
+/// of the group), and the group computes the argument that reads what its statements write;
+/// a group no argument reads (statements run for their effects alone) joins the group before
+/// it, or the first one. Every group computes one argument, the groups follow each other in
+/// argument order, every argument without a group is free of effects, and so is the
+/// argument of every group but the last (it is evaluated, in its helper, before the later
+/// groups run). Then each group runs, in its helper, at its argument's place in the
+/// left-to-right evaluation, in the order the statements ran. `Err` otherwise, with why.
 ///
 /// A declaration of a literal or of a read of a static final field ([`shared_value`]: d8
 /// keeps a Kotlin `INSTANCE` or a constant in one register for several computations,
@@ -1084,81 +1211,115 @@ fn shared_order(
 /// copy runs where it ran (every statement before it in an earlier group or before it in
 /// that group, every statement after it later). The later copies read the same value again:
 /// a literal, or a final static field of a class the first copy initialised.
+///
+/// Every step is a lookup in indexes built once from `flow` (the statements' reads and
+/// writes), charged to `fuel`: no pair of statements is compared.
 fn split_groups(
     facts: &UnitFacts<'_>,
     args: &[Expr],
+    reads: &[BTreeSet<LocalId>],
     free: &[usize],
     stmts: &[Stmt],
-) -> Option<Vec<(usize, Vec<usize>)>> {
+    flow: &Flow,
+    fuel: &mut Fuel,
+) -> Result<Vec<(usize, Vec<usize>)>, &'static str> {
     let known = facts.plan.known();
-    let body: Vec<&Stmt> = free.iter().map(|i| stmts.get(*i)).collect::<Option<_>>()?;
-    let writes: Vec<BTreeSet<LocalId>> = body
-        .iter()
-        .map(|s| written_locals(std::slice::from_ref(*s)))
-        .collect::<Option<_>>()?;
-    let n = body.len();
+    let n = free.len();
+    fuel.consume(flow.size(free).saturating_mul(2))
+        .map_err(|_| "budget")?;
+    let at = |i: usize| free.get(i).copied().ok_or(MANY_ARGUMENTS);
+    // The statements reading each variable, and the arguments reading it.
+    let mut readers: BTreeMap<LocalId, Vec<usize>> = BTreeMap::new();
+    for (i, x) in free.iter().enumerate() {
+        for l in flow.reads(*x) {
+            readers.entry(*l).or_default().push(i);
+        }
+    }
+    let mut arg_readers: BTreeMap<LocalId, BTreeSet<usize>> = BTreeMap::new();
+    for (k, r) in reads.iter().enumerate() {
+        for l in r {
+            arg_readers.entry(*l).or_default().insert(k);
+        }
+    }
     // The shared values: read by another statement, by no argument.
-    let shared: Vec<bool> = (0..n)
-        .map(|i| {
-            let (Some(s), Some(w)) = (body.get(i), writes.get(i)) else {
-                return false;
-            };
-            shared_value(facts, s)
-                && !args.iter().any(|a| reads_any(a, w))
-                && (0..n).any(|j| {
-                    j != i
-                        && body
-                            .get(j)
-                            .is_some_and(|t| stmts_read_any(std::slice::from_ref(*t), w))
-                })
-        })
-        .collect();
-    // Union-find over the other statements: a statement joins the one whose writes it reads.
+    let mut shared: Vec<bool> = Vec::with_capacity(n);
+    for (i, x) in free.iter().enumerate() {
+        let w = flow.writes(*x);
+        let s = stmts.get(*x).is_some_and(|s| shared_value(facts, s))
+            && !w.iter().any(|l| arg_readers.contains_key(l))
+            && w.iter()
+                .any(|l| readers.get(l).is_some_and(|rs| rs.iter().any(|j| *j != i)));
+        shared.push(s);
+    }
+    let is_shared = |i: usize| shared.get(i).copied().unwrap_or(false);
+    // Union-find over the other statements: a statement joins every earlier one whose
+    // writes it reads. Per variable, the earlier writers not yet joined to a reader wait;
+    // a reader joins them and the set of those joined before, which then stands for all.
     let mut parent: Vec<usize> = (0..n).collect();
-    for i in 0..n {
-        let w = writes.get(i)?;
-        if w.is_empty() || shared.get(i).copied().unwrap_or(false) {
+    let mut waiting: BTreeMap<LocalId, Vec<usize>> = BTreeMap::new();
+    let mut joined: BTreeMap<LocalId, usize> = BTreeMap::new();
+    for (j, x) in free.iter().enumerate() {
+        if is_shared(j) {
             continue;
         }
-        for j in i + 1..n {
-            if shared.get(j).copied().unwrap_or(false) {
-                continue;
-            }
-            if stmts_read_any(std::slice::from_ref(*body.get(j)?), w) {
-                let (a, b) = (root(&parent, i), root(&parent, j));
-                if let Some(x) = parent.get_mut(b) {
-                    *x = a;
+        for l in flow.reads(*x) {
+            let mut any = false;
+            if let Some(ws) = waiting.remove(l) {
+                for i in ws {
+                    union(&mut parent, i, j);
+                    any = true;
                 }
             }
+            if let Some(r) = joined.get(l).copied() {
+                union(&mut parent, r, j);
+                any = true;
+            }
+            if any {
+                joined.insert(*l, j);
+            }
+        }
+        for l in flow.writes(*x) {
+            waiting.entry(*l).or_default().push(j);
         }
     }
     // The argument each group computes.
     let mut computes: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
-    for i in (0..n).filter(|i| !shared.get(*i).copied().unwrap_or(false)) {
-        let w = writes.get(i)?;
-        let r = root(&parent, i);
+    for (i, x) in free.iter().enumerate() {
+        if is_shared(i) {
+            continue;
+        }
+        let r = root(&mut parent, i);
         let ks = computes.entry(r).or_default();
-        ks.extend((0..args.len()).filter(|k| args.get(*k).is_some_and(|a| reads_any(a, w))));
+        for l in flow.writes(*x) {
+            if let Some(a) = arg_readers.get(l) {
+                ks.extend(a.iter().copied());
+            }
+        }
     }
     let mut owner: Vec<Option<usize>> = Vec::with_capacity(n);
     for i in 0..n {
-        if shared.get(i).copied().unwrap_or(false) {
+        if is_shared(i) {
             owner.push(None);
             continue;
         }
-        let r = root(&parent, i);
-        let ks = computes.get(&r)?;
+        let r = root(&mut parent, i);
+        let ks = computes.get(&r).ok_or(MANY_ARGUMENTS)?;
         if ks.len() > 1 {
-            return None;
+            return Err(MANY_ARGUMENTS);
         }
         owner.push(ks.iter().next().copied());
     }
     // Statements of no argument join the group before them (the first group when none is).
-    let first = owner.iter().flatten().next().copied()?;
+    let first = owner
+        .iter()
+        .flatten()
+        .next()
+        .copied()
+        .ok_or(MANY_ARGUMENTS)?;
     let mut prev = first;
     let mut own: Vec<Option<usize>> = Vec::with_capacity(n);
     for (i, o) in owner.iter().enumerate() {
-        if shared.get(i).copied().unwrap_or(false) {
+        if is_shared(i) {
             own.push(None);
             continue;
         }
@@ -1168,61 +1329,87 @@ fn split_groups(
     }
     let placed: Vec<usize> = own.iter().flatten().copied().collect();
     if placed.windows(2).any(|w| matches!(w, [a, b] if a > b)) {
-        return None;
+        return Err(MANY_ARGUMENTS);
     }
     let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
+    // The group of each statement, by statement index.
+    let mut group_of: BTreeMap<usize, usize> = BTreeMap::new();
     for (i, k) in own.iter().enumerate() {
         let Some(k) = k else {
             continue;
         };
+        let x = at(i)?;
         match groups.last_mut() {
-            Some((g, idx)) if g == k => idx.push(*free.get(i)?),
-            _ => groups.push((*k, vec![*free.get(i)?])),
+            Some((g, idx)) if g == k => idx.push(x),
+            _ => groups.push((*k, vec![x])),
+        }
+        group_of.insert(x, groups.len().saturating_sub(1));
+    }
+    // Each shared value into every group that reads it, its first copy in place: every
+    // statement of an earlier group runs before it (the largest statement of the groups up
+    // to each one), every one of a later group after it (the smallest from each one on). A
+    // copy made into a later group comes before every later shared value, so it fails
+    // those whose first reader is an earlier group: recorded as the last group a copy went
+    // into. Copies join their groups once all are known.
+    let mut max_upto: Vec<usize> = Vec::with_capacity(groups.len());
+    let mut hi = 0usize;
+    for (_, idx) in &groups {
+        hi = hi.max(idx.iter().copied().max().unwrap_or(0));
+        max_upto.push(hi);
+    }
+    let mut min_from: Vec<usize> = vec![usize::MAX; groups.len()];
+    let mut lo = usize::MAX;
+    for (g, (_, idx)) in groups.iter().enumerate().rev() {
+        lo = lo.min(idx.iter().copied().min().unwrap_or(usize::MAX));
+        if let Some(x) = min_from.get_mut(g) {
+            *x = lo;
         }
     }
-    // Each shared value into every group that reads it, its first copy in place.
+    let mut copies: Vec<Vec<usize>> = vec![Vec::new(); groups.len()];
+    let mut last_copy: Option<usize> = None;
     for (i, sh) in shared.iter().enumerate() {
         if !*sh {
             continue;
         }
-        let at = *free.get(i)?;
-        let w = writes.get(i)?;
-        let readers: Vec<usize> = groups
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, idx))| {
-                idx.iter().any(|j| {
-                    stmts
-                        .get(*j)
-                        .is_some_and(|t| stmts_read_any(std::slice::from_ref(t), w))
-                })
-            })
-            .map(|(g, _)| g)
-            .collect();
-        let first = *readers.first()?;
-        let before_ok = groups
-            .iter()
-            .take(first)
-            .all(|(_, idx)| idx.iter().all(|j| *j < at));
-        let after_ok = groups
-            .iter()
-            .skip(first + 1)
-            .all(|(_, idx)| idx.iter().all(|j| *j > at));
-        if !before_ok || !after_ok {
-            return None;
+        let x = at(i)?;
+        let mut into: BTreeSet<usize> = BTreeSet::new();
+        for l in flow.writes(x) {
+            for j in readers.get(l).map_or(&[][..], Vec::as_slice) {
+                if let Some(g) = free.get(*j).and_then(|y| group_of.get(y)) {
+                    into.insert(*g);
+                }
+            }
         }
-        for g in readers {
-            let idx = &mut groups.get_mut(g)?.1;
-            let pos = idx.partition_point(|j| *j < at);
-            idx.insert(pos, at);
+        let first = *into.first().ok_or(MANY_ARGUMENTS)?;
+        let before_ok = first == 0 || max_upto.get(first - 1).is_some_and(|h| *h < x);
+        let after_ok =
+            min_from.get(first + 1).is_none_or(|l| *l > x) && last_copy.is_none_or(|g| g <= first);
+        if !before_ok || !after_ok {
+            return Err(MANY_ARGUMENTS);
+        }
+        for g in &into {
+            if let Some(c) = copies.get_mut(*g) {
+                c.push(x);
+            }
+        }
+        last_copy = into.last().copied().max(last_copy);
+    }
+    for ((_, idx), c) in groups.iter_mut().zip(copies) {
+        if !c.is_empty() {
+            idx.extend(c);
+            idx.sort_unstable();
         }
     }
-    let last = groups.last().map(|g| g.0)?;
+    let last = groups.last().map(|g| g.0).ok_or(MANY_ARGUMENTS)?;
     let ok = args
         .iter()
         .enumerate()
         .all(|(k, a)| k == last || util::is_pure_value(known, a));
-    (groups.len() > 1 && ok).then_some(groups)
+    if groups.len() > 1 && ok {
+        Ok(groups)
+    } else {
+        Err(MANY_ARGUMENTS)
+    }
 }
 
 /// Whether statement `s` declares a value that reads the same wherever it is copied: a
@@ -1242,16 +1429,31 @@ fn shared_value(facts: &UnitFacts<'_>, s: &Stmt) -> bool {
     }
 }
 
-/// The representative of `i`'s set in union-find array `parent` (bounded by its length).
-fn root(parent: &[usize], mut i: usize) -> usize {
+/// The representative of `i`'s set in union-find array `parent`, halving the path walked
+/// (bounded by its length).
+fn root(parent: &mut [usize], mut i: usize) -> usize {
     for _ in 0..parent.len() {
         let p = parent.get(i).copied().unwrap_or(i);
         if p == i {
             break;
         }
-        i = p;
+        let gp = parent.get(p).copied().unwrap_or(p);
+        if let Some(x) = parent.get_mut(i) {
+            *x = gp;
+        }
+        i = gp;
     }
     i
+}
+
+/// Joins the sets of `i` and `j` in union-find array `parent`.
+fn union(parent: &mut [usize], i: usize, j: usize) {
+    let (a, b) = (root(parent, i), root(parent, j));
+    if a != b {
+        if let Some(x) = parent.get_mut(b) {
+            *x = a;
+        }
+    }
 }
 
 /// The `dexrs$arg` helper of one group: the statements `idx` of constructor `m`, then
@@ -1473,22 +1675,13 @@ fn group_helper(
         return Err(Some("code too deep to search"));
     }
     h.body.stmts = code;
-    let helper = name_helper(c, chains, h, ARG).map_err(Some)?;
+    let helper = name_helper(facts, c, chains, h, ARG).map_err(Some)?;
     Ok(ArgHelper {
         stmts: idx.iter().copied().collect(),
         arg: k,
         params: param_types,
         helper,
     })
-}
-
-/// Whether statements `stmts` read any of `locals` (or are too deep to tell).
-fn stmts_read_any(stmts: &[Stmt], locals: &BTreeSet<LocalId>) -> bool {
-    let mut hit = false;
-    let w = walk::for_each_node(stmts, &mut |_| {}, &mut |x| {
-        hit |= walk::as_local(x).is_some_and(|l| locals.contains(&l));
-    });
-    hit || w.truncated
 }
 
 /// Whether `t` names a type variable (of a class, a method or a synthesised method).
@@ -2358,9 +2551,12 @@ fn pre_helper(
 
 /// Names helper `h` of class `c`, a `dexrs$pre` or a `dexrs$arg` one by `base`: the name of
 /// an identical helper the class has or the plans gave it, else the first free name of the
-/// base (`base`, `base$2`, ..), names the alias table never assigns. A class gets at most
+/// base (`base`, `base$2`, ..): one no other helper has and no method the class declares
+/// prints under (the alias table assigns no such name, but a program may declare one: a
+/// class dex-rs printed, compiled and decompiled again). A class gets at most
 /// [`MAX_HELPERS`] helpers of both kinds together.
 fn name_helper(
+    facts: &UnitFacts<'_>,
     c: &ClassAst,
     chains: &mut Chains,
     mut h: SynthMethodAst,
@@ -2394,7 +2590,11 @@ fn name_helper(
                 format!("{base}${n}")
             }
         })
-        .find(|name| !known.iter().any(|s| *s.name == **name) && c.synth_method(name).is_none());
+        .find(|name| {
+            !known.iter().any(|s| *s.name == **name)
+                && c.synth_method(name).is_none()
+                && !util::declares_method_named(facts, c, name)
+        });
     let Some(name) = free else {
         return Err("too many helpers in the class");
     };

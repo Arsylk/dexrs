@@ -7,8 +7,8 @@ import java.util.Map;
 
 /**
  * {@code javacheck self-test}: checks of the parts that need no child JVM and no compiler: the
- * JSON reader and writer, tuple generation, the domain of primitive types, the projection of
- * scalars, message sanitising, the signature reader and the diff. Prints one line per failed
+ * JSON reader and writer, tuple generation, the domain of primitive types, exec's classification
+ * of a tuple, the projection of scalars, message sanitising, the signature reader and the diff. Prints one line per failed
  * check and a summary; returns whether all passed.
  */
 final class SelfTest {
@@ -32,6 +32,7 @@ final class SelfTest {
         json();
         tuples();
         domains();
+        classification();
         projection();
         signatures();
         diffs();
@@ -222,8 +223,7 @@ final class SelfTest {
     /**
      * A sealed interface (Shapes.describe(Shapes$Shape) of the java17 fixture set): the JDK
      * refuses to proxy it, so its domain holds null only, as a set class, outside the set and for
-     * a JDK interface; an unsealed one keeps both proxies. A tuple the original cannot build is
-     * outside its domain: it counts as original-diverges and is not compared.
+     * a JDK interface; an unsealed one keeps both proxies.
      */
     private static void sealed(Domain.Consts none, Domain.Ctx ctx) {
         boolean refused = false;
@@ -251,17 +251,100 @@ final class SelfTest {
         Domain.Ctx viaOriginal = new Domain.Ctx(ctx.setLoader, v -> false, ctx.setLoader);
         check(Domain.sealedInOriginal(SealedFn.class, viaOriginal) && !Domain.sealedInOriginal(OpenFn.class, viaOriginal),
                 "sealing read through the original loader");
+    }
 
+    /**
+     * Exec's classification of one tuple. Only an original that timed out, exhausted the VM or
+     * died diverges; {@code build-failed} is an outcome compared like any other on every side,
+     * since building a receiver or a set-class argument runs set code (a constructor that guards
+     * re-instantiation throws on the original and must throw on R too).
+     */
+    private static void classification() {
+        Map<String, Object> guard = Map.of("position", 0L, "threw",
+                Map.of("class", "java.lang.IllegalStateException", "message", "one registry per process"));
+        Map<String, Object> failedBuild = Map.of("build-failed", guard);
+        Map<String, Object> returned = Map.of("returned", "int:2");
+
+        Classified c = classify(observed(failedBuild), observed(failedBuild), observed(returned), false);
+        equal(c.counts(), "executed 1 differences 1 diverges 0 nondet 0", "original build-failed, R returned");
+        check(!c.rFailure, "original build-failed, R returned: not an R failure");
+        equal(c.components(), "[outcome]", "original build-failed, R returned: the outcome differs");
+
+        c = classify(observed(failedBuild), observed(failedBuild), observed(failedBuild), false);
+        equal(c.counts(), "executed 1 differences 0 diverges 0 nondet 0", "build-failed alike on every side");
+
+        c = classify(observed(returned), observed(returned), observed(failedBuild), false);
+        equal(c.counts(), "executed 1 differences 1 diverges 0 nondet 0", "R alone build-failed");
+
+        Exec.SideResult timeout = new Exec.SideResult();
+        timeout.timeout = true;
+        c = classify(observed(failedBuild), observed(failedBuild), timeout, true);
+        equal(c.counts(), "executed 1 differences 1 diverges 0 nondet 0",
+                "original build-failed, R timed out after its re-run");
+        check(c.rFailure, "original build-failed, R timed out: an R failure counted");
+
+        Exec.SideResult o1Timeout = new Exec.SideResult();
+        o1Timeout.timeout = true;
+        c = classify(o1Timeout, observed(returned), observed(failedBuild), false);
+        equal(c.counts(), "executed 0 differences 0 diverges 1 nondet 0", "O1 timed out: original-diverges");
+        Exec.SideResult o2Error = new Exec.SideResult();
+        o2Error.vmError = "java.lang.OutOfMemoryError";
+        c = classify(observed(returned), o2Error, observed(returned), false);
+        equal(c.counts(), "executed 0 differences 0 diverges 1 nondet 0", "O2 exhausted the VM: original-diverges");
+
+        c = classify(observed(failedBuild), observed(returned), observed(returned), false);
+        equal(c.counts(), "executed 0 differences 0 diverges 0 nondet 1",
+                "O1 alone build-failed: the outcome is nondeterministic, not a divergence");
+    }
+
+    /** What {@link #classify} counted for one tuple. */
+    private static final class Classified {
+        final Exec.Subject sub;
+        final List<Object> differences;
+        final boolean rFailure;
+
+        Classified(Exec.Subject sub, List<Object> differences, boolean rFailure) {
+            this.sub = sub;
+            this.differences = differences;
+            this.rFailure = rFailure;
+        }
+
+        String counts() {
+            Exec.Counts k = sub.counts;
+            return "executed " + k.executed + " differences " + k.differences + " diverges " + k.originalDiverges
+                    + " nondet " + k.nondeterministic;
+        }
+
+        List<Object> components() {
+            List<Object> out = new ArrayList<>();
+            for (Object d : differences) {
+                for (Object comp : (List<?>) ((Map<?, ?>) d).get("components")) {
+                    out.add(((Map<?, ?>) comp).get("component"));
+                }
+            }
+            return out;
+        }
+    }
+
+    /** Classifies one tuple of a fresh subject {@code sg.Use.use(Lsg/Registry;I)I}. */
+    private static Classified classify(Exec.SideResult o1, Exec.SideResult o2, Exec.SideResult r,
+            boolean afterRerun) {
+        Exec.Config cfg = new Exec.Config();
+        cfg.differenceLimit = 32;
+        Exec.Runner runner = new Exec.Runner(cfg, null, System.nanoTime());
+        Map<String, Object> id = new java.util.LinkedHashMap<>();
+        id.put("class", "sg.Use");
+        id.put("name", "use");
+        id.put("descriptor", "(Lsg/Registry;I)I");
+        id.put("kind", "method");
+        Exec.Subject sub = new Exec.Subject(id);
         Exec.TupleResult tr = new Exec.TupleResult();
-        tr.sides[0] = observed(Map.of("build-failed", Map.of("position", 0L)));
-        tr.sides[1] = observed(Map.of("build-failed", Map.of("position", 0L)));
-        tr.sides[2] = observed(Map.of("returned", "String:none"));
-        check(Exec.Runner.originalBuildFailed(tr), "an original that cannot build the tuple diverges");
-        tr.sides[1] = observed(Map.of("returned", "String:none"));
-        check(Exec.Runner.originalBuildFailed(tr), "O1 alone failing to build diverges");
-        tr.sides[0] = observed(Map.of("returned", "String:none"));
-        tr.sides[2] = observed(Map.of("build-failed", Map.of("position", 0L)));
-        check(!Exec.Runner.originalBuildFailed(tr), "R alone failing to build is compared");
+        tr.sides[0] = o1;
+        tr.sides[1] = o2;
+        tr.sides[2] = r;
+        List<Object> differences = new ArrayList<>();
+        boolean rFailure = runner.classify(sub, 0, tr, false, afterRerun, false, differences);
+        return new Classified(sub, differences, rFailure);
     }
 
     private static Exec.SideResult observed(Map<String, Object> outcome) {

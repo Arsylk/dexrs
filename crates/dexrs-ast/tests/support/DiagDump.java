@@ -15,7 +15,7 @@ import javax.tools.ToolProvider;
  *
  * <p>Usage: {@code java DiagDump.java <out-dir> [-option]... <file.java>...}, the options
  * added to the fixed ones. Output: one line per
- * diagnostic, tab-separated: kind, code, file name, start, preferred position, end,
+ * diagnostic, tab-separated: kind, code, file path, start, preferred position, end,
  * message (line breaks replaced by spaces); then {@code OK} or {@code FAILED}.
  */
 public class DiagDump {
@@ -38,7 +38,7 @@ public class DiagDump {
                 .getTask(null, fm, diags, options, null, fm.getJavaFileObjectsFromFiles(files))
                 .call();
         for (Diagnostic<? extends JavaFileObject> d : diags.getDiagnostics()) {
-            String file = d.getSource() == null ? "-" : new File(d.getSource().toUri()).getName();
+            String file = d.getSource() == null ? "-" : new File(d.getSource().toUri()).getPath();
             System.out.println(d.getKind() + "\t" + d.getCode() + "\t" + file + "\t"
                     + d.getStartPosition() + "\t" + d.getPosition() + "\t" + d.getEndPosition()
                     + "\t" + d.getMessage(null).replace('\n', ' ').replace('\r', ' '));

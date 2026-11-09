@@ -132,8 +132,8 @@ pub enum BodyErrorKind {
     /// A type nested deeper than [`MAX_TYPE_DEPTH`](crate::MAX_TYPE_DEPTH).
     TypeTooDeep,
     /// A method marked [`compact`](crate::MethodAst::compact) that is not the canonical
-    /// constructor of a record, or one that is generic or declares exceptions
-    /// ([`ClassAst::can_be_compact`]).
+    /// constructor of a record, or one that is generic, declares exceptions or has a
+    /// parameter annotation its component lacks ([`ClassAst::can_be_compact`]).
     CompactNotCanonical,
     /// An explicit `super(..)` or `this(..)` in a compact constructor (JLS §8.10.4.2).
     CtorCallInCompact,
@@ -226,7 +226,8 @@ pub fn verify(body: &Body, kind: MethodKind) -> Result<(), BodyError> {
 /// Checks method `m` of class `class`: its body as [`verify`] does, unless it has none
 /// (abstract or native), and what only the class shows. A method marked
 /// [`compact`](MethodAst::compact) must be the canonical constructor of the record `class`
-/// with a body, no type parameters and no `throws` clause ([`ClassAst::can_be_compact`]),
+/// with a body, no type parameters, no `throws` clause and no parameter annotation its
+/// component lacks ([`ClassAst::can_be_compact`]),
 /// and its body must not call a constructor explicitly, return (outside lambdas), or
 /// assign a record component field or read one through `this` (JLS §8.10.4.2).
 pub fn verify_method(class: &ClassAst, m: &MethodAst) -> Result<(), BodyError> {
@@ -1273,6 +1274,27 @@ mod tests {
         method.body.stmts.remove(0);
         assert_eq!(
             kind(&class, &method),
+            Some(BodyErrorKind::CompactNotCanonical)
+        );
+        // A parameter annotation the compact form would drop: one its component lacks.
+        // The same annotation on the component as well is one javac gives the parameter.
+        let note = crate::unit::JAnnotation {
+            ty: TypeId(10),
+            elements: vec![],
+        };
+        let mut annotated = m.clone();
+        annotated.params[1].annotations.push(note.clone());
+        assert_eq!(
+            kind(&class, &annotated),
+            Some(BodyErrorKind::CompactNotCanonical)
+        );
+        let mut both = class.clone();
+        both.record_components[1].annotations.push(note.clone());
+        assert_eq!(verify_method(&both, &annotated), Ok(()));
+        let mut elsewhere = class.clone();
+        elsewhere.record_components[0].annotations.push(note);
+        assert_eq!(
+            kind(&elsewhere, &annotated),
             Some(BodyErrorKind::CompactNotCanonical)
         );
         // Without `compact` the same constructors verify as bodies.

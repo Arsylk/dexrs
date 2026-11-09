@@ -55,6 +55,9 @@ struct Totals {
     /// Array accesses reading a value typed as a non-array reference, unrepaired.
     unrepaired_arrays: u64,
     unrepaired_examples: Vec<String>,
+    /// `aput-object` stores whose value is cast with a cast that can fail.
+    failing_stores: u64,
+    failing_store_examples: Vec<String>,
 }
 
 impl Totals {
@@ -85,6 +88,10 @@ impl Totals {
         self.unrepaired_examples.extend(o.unrepaired_examples);
         self.unrepaired_examples.sort();
         self.unrepaired_examples.truncate(10);
+        self.failing_stores += o.failing_stores;
+        self.failing_store_examples.extend(o.failing_store_examples);
+        self.failing_store_examples.sort();
+        self.failing_store_examples.truncate(10);
         self.slowest.extend(o.slowest);
         self.slowest.sort_by_key(|s| std::cmp::Reverse(s.0));
         self.slowest.truncate(10);
@@ -155,6 +162,14 @@ fn infer_class(program: &Program<'_>, class: &ClassDef, out: &mut Totals) {
                         v.hint
                     ));
                 }
+            }
+        }
+        let failing = common::failing_store_casts(program, &sigs, ir, &table);
+        out.failing_stores += failing.len() as u64;
+        for u in failing {
+            if out.failing_store_examples.len() < 10 {
+                out.failing_store_examples
+                    .push(format!("{} {u}", common::method_name(program, ir)));
             }
         }
         let unrepaired = common::unrepaired_array_accesses(ir, &table);
@@ -246,6 +261,13 @@ fn apk_infer_every_method() {
             println!("    {e}");
         }
         println!(
+            "  stores that cast their value with a cast that can fail: {}",
+            total.failing_stores
+        );
+        for e in &total.failing_store_examples {
+            println!("    {e}");
+        }
+        println!(
             "  ignored signatures: {} {:?}",
             total.ignored_signatures, total.ignored_by_reason
         );
@@ -272,6 +294,13 @@ fn apk_infer_every_method() {
         for (d, name) in &total.slowest {
             println!("    {d:.2?} {name}");
         }
+        assert_eq!(
+            total.failing_stores,
+            0,
+            "{}: stores that cast their value: {:?}",
+            path.display(),
+            total.failing_store_examples
+        );
     }
 }
 

@@ -444,11 +444,17 @@ impl Cx<'_, '_> {
     }
 
     /// Applies the declared type of the local that owns `v`: it wins unless it
-    /// provably conflicts with what the definition gives.
+    /// provably conflicts with what the definition gives, or is a stale parameter range's
+    /// and the definition gives a proper subtype of it ([`Cx::own_type_wins`]).
     fn with_declared(&self, v: ValueId, base: Option<(Type, bool)>) -> Option<(Type, bool)> {
         let Some(d) = self.declared(v).filter(|d| d.is_reference()) else {
             return base;
         };
+        if let Some((t, false)) = &base {
+            if self.own_type_wins(v, t, d) {
+                return base;
+            }
+        }
         // `this` is its class with its own type variables, whatever a local without a
         // signature (kotlinc writes none) declares: a raw `this` would erase every
         // member read through it (JLS §4.8).
@@ -1041,7 +1047,9 @@ impl Cx<'_, '_> {
             RefBound::Any => None,
             RefBound::Fixed(t) | RefBound::Array(t) => Some(t.clone()),
             // An array that is not typed as one is cast at the access to the array type its
-            // definition proves (repair 2): the element slot is that type's component.
+            // definition proves (repair 2): the element slot is that type's component. A
+            // store casts its value to it only where the cast cannot fail
+            // (`store_covariantly`).
             RefBound::Element(a) => table.value(*a).component().cloned().or_else(|| {
                 self.proven_array(*a, Some(dexrs_ir::ElemKind::Object))
                     .and_then(|t| t.component().cloned())
@@ -1196,6 +1204,9 @@ impl Cx<'_, '_> {
         }
         // Casts at uses whose declared type the value does not meet (repair 2).
         let uses = std::mem::take(&mut self.ref_uses);
+        // The `aput-object` stores whose value is stored as it is, through the array cast to
+        // `Object[]` (below).
+        let mut covariant: Vec<InstId> = Vec::new();
         for u in &uses {
             if !self.charge(1) {
                 break;
@@ -1232,6 +1243,16 @@ impl Cx<'_, '_> {
                 },
             };
             if let Some(cast) = cast {
+                // A store into an array of references is checked against the array's
+                // run-time component (`ArrayStoreException`), where a cast of the value
+                // checks it against the static one (`ClassCastException`). Only a cast that
+                // cannot fail keeps the behaviour; otherwise the value is stored as it is.
+                if matches!(u.bound, RefBound::Element(_)) && !self.cannot_fail(&vt, &cast) {
+                    if let UseAt::Inst(i) = u.site.at {
+                        covariant.push(i);
+                    }
+                    continue;
+                }
                 table.repairs.push(Repair {
                     site: u.site,
                     kind: RepairKind::RefCast,
@@ -1243,6 +1264,54 @@ impl Cx<'_, '_> {
             }
         }
         self.ref_uses = uses;
+        self.store_covariantly(table, covariant);
+    }
+
+    /// Whether a cast of a value of type `vt` to `cast` cannot fail at run time: the value's
+    /// erasure is a subtype of the cast's (a cast to a raw type the value already is, or to
+    /// a type variable whose erasure it meets), so javac checks nothing.
+    fn cannot_fail(&self, vt: &Type, cast: &Type) -> bool {
+        let target = self.sigs.erasure(self.program, cast);
+        erased_subtype(self.program, self.sigs, vt, &target) == Subtype::Yes
+    }
+
+    /// Repair 2 at a covariant store (`docs/TYPES.md` §4): the stored value does not
+    /// provably fit the array's component, so the array operand of each `aput-object` of
+    /// `stores` is cast to `Object[]` in place of any other cast there, and the value is
+    /// not cast. `((Object[]) arr)[i] = v` compiles for every array of references, which
+    /// the verifier proves the operand to be, and the store keeps the bytecode's run-time
+    /// check: `String[] arr = mks(n); ((Object[]) arr)[i] = v;` throws
+    /// `ArrayStoreException` for an `Integer` `v`, as the original does.
+    fn store_covariantly(&self, table: &mut TypeTable, mut stores: Vec<InstId>) {
+        if stores.is_empty() {
+            return;
+        }
+        stores.sort_unstable();
+        stores.dedup();
+        if !self.charge_len(table.repairs.len().saturating_add(stores.len())) {
+            return;
+        }
+        let at_store = |site: &UseSite| {
+            site.slot == 0 && matches!(site.at, UseAt::Inst(i) if stores.binary_search(&i).is_ok())
+        };
+        table.repairs.retain(|r| !at_store(&r.site));
+        let objects = Type::Array(Box::new(Type::class(self.object)));
+        for &i in &stores {
+            let Some(Op::ArrayPut { array, .. }) = self.ir.inst(i).map(|x| x.op) else {
+                continue;
+            };
+            table.repairs.push(Repair {
+                site: UseSite {
+                    at: UseAt::Inst(i),
+                    slot: 0,
+                },
+                kind: RepairKind::RefCast,
+                conversion: Conversion::Cast(objects.clone()),
+            });
+            if let Some(m) = table.marks.get_mut(array.index()) {
+                *m = m.with(Marks::REPAIRED);
+            }
+        }
     }
 
     /// Whether the type arguments with which `vt` sees the class of `bound` are

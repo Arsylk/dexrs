@@ -35,8 +35,9 @@ internal error.
 reader and writer (the nesting bound on balanced documents at and past it),
 the tuple generators (product and all-pairs coverage on several shapes,
 determinism, the tuple budget's cap), the domains of the scalar types and of
-sealed and unsealed one-method interfaces, the rule that a tuple the original
-cannot build is original-diverges, the
+sealed and unsealed one-method interfaces, the classification of a tuple
+(only an original that times out, exhausts the VM or dies diverges; a
+`build-failed` original is compared with R like any other outcome), the
 projection of scalars, collections, cycles, lambdas, throwables and JDK text,
 message sanitising, the recognition of the fallback (in the cause chain,
 during the projection, through failed class initialisation), the signature
@@ -297,8 +298,10 @@ side's loader, the child records these components:
   <throwable>}` (the cause of an `InvocationTargetException`, or an error such
   as `ExceptionInInitializerError` or `NoSuchMethodError`), or
   `{"build-failed": {"position": i, "threw": <throwable>}}` when a receiver or
-  argument could not be built. On O1 or O2 this takes the tuple out of the
-  comparison (see Classification).
+  argument could not be built. It is compared like any other outcome, on every
+  side: building a receiver or a set-class argument runs the set's
+  constructors and static initialisers, so an original that refuses a second
+  instance must be matched by an R that refuses it too.
 - `receiver`: its state after the call (instance methods).
 - `argument <i>`: the state after the call of every parameter declared as an
   array, `Object`, `List`/`Collection`/`Iterable` or a concrete set class.
@@ -395,9 +398,8 @@ Each tuple of a callable subject counts in exactly one of these, checked in
 order: `unit_excluded` (the subject belongs to a removed unit: not run),
 `abandoned` (not run: the subject reached the R failure limit or the time
 budget ran out), `original_diverges` (O1 or O2 timed out, exhausted the VM or
-died, or could not build the receiver or an argument: a tuple the original
-never runs is outside its domain, so R is neither compared on it nor re-run
-when it fails there), a difference when R still fails after
+died; an original that completed with `build-failed` does not diverge), a
+difference when R still fails after
 the re-run (or, once one has persisted, without one), `fallback_reached` (R
 threw the dex-rs fallback, see below), `fallback_tainted` (the subject is in
 `fallback_tainted`; these subjects run, but no R failure is re-run), then the
@@ -514,9 +516,12 @@ most 40:
 - Captured output loses stack-frame line numbers and lambda class suffixes;
   messages lose the same lambda suffixes besides identity hashes and loader
   descriptions.
-- A receiver or argument the original cannot build (`build-failed` on O1 or
-  O2) takes the tuple out as `original_diverges`; R is not asked to fail the
-  same way. On R alone it is an outcome, compared like any other.
+- A failed argument or receiver construction is an outcome (`build-failed`),
+  compared like any other on every side. The one harness-made value the JDK
+  refuses the original, a `Proxy` of a sealed interface, is left out of the
+  domain (next item); every other build failure of the original is the
+  program's own behaviour (its constructors and static initialisers), which R
+  must reproduce.
 - Interfaces sealed in the original get no proxies (§13.3 offers them for every
   one-method interface, but the JDK refuses to proxy a sealed one).
 - One child serves every set of the variant; its `set` request resets
