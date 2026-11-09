@@ -86,8 +86,18 @@ fn apk_r8_shapes_before_and_after() {
         let mut c = Counts::default();
         let mut reasons: BTreeMap<String, u64> = BTreeMap::new();
         let mut examples: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        // The interface `<clinit>` fallback hides the method it drops: counted over every
+        // method with code, hidden or not.
+        let mut interface_clinits = 0u64;
         decompile_units(&program, &plan, &units, &opts, |out| {
             for m in &out.methods {
+                if m.has_code
+                    && m.reasons
+                        .iter()
+                        .any(|r| r.contains("static initializer of an interface"))
+                {
+                    interface_clinits += 1;
+                }
                 if !m.has_code || m.hidden.is_some() {
                     continue;
                 }
@@ -152,6 +162,16 @@ fn apk_r8_shapes_before_and_after() {
         for (r, n) in top.iter().take(15) {
             let e = examples.get(*r).map(|v| v.join(", ")).unwrap_or_default();
             println!("      {n} {r} (e.g. {e})");
+        }
+        // The reasons the convergence rounds of the idioms target, whatever their rank.
+        println!("   interface static initialisers dropped: {interface_clinits}");
+        for key in ["types", "static initializer raising a checked exception"] {
+            let n: u64 = reasons
+                .iter()
+                .filter(|(r, _)| r.as_str() == key || r.contains(key) && key != "types")
+                .map(|(_, n)| *n)
+                .sum();
+            println!("   reason '{key}': {n}");
         }
         if let Some((_, s, k, e)) = BEFORE.iter().find(|b| b.0 == name) {
             println!(

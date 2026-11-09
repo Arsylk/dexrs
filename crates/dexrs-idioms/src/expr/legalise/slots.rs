@@ -8,6 +8,21 @@
 //! elements, and the boolean operands of conditions, `!`, `&&`, `||` and `?:`. A value changes only when its type is decided and
 //! surely does not fit; an `int` constant that fits a narrow type in an assignment context
 //! needs no cast (JLS §5.2).
+//!
+//! **Unchecked casts.** Dalvik records only erasures, so a value can be right for its slot
+//! and still have a `java_type` javac does not convert to the slot's generic type: the
+//! erasure, a raw type or another parameterisation of a type variable, a parameterised type
+//! or an array of them (Kotlin's declaration-site variance makes a parameter `p<? super A, ?
+//! extends B>` that the constructor stores into a field `p<A, B>`). Where the value surely
+//! does not fit its reference slot and does fit the slot's erasure, it is cast to the
+//! declared type: `(K) comparable`, `(T[]) arr`, `(A) a`. A value whose type has type
+//! arguments is cast through the raw type of the slot's erasure, `(p<A, B>) (p) x`, which
+//! javac accepts whatever the two parameterisations are (widening to the raw type, then an
+//! unchecked conversion), so no case of JLS §5.1.6.1 needs deciding. The cast changes no
+//! behaviour: the value's erasure is already a subtype of the slot's. Nothing changes when
+//! the typing cannot decide either test, when the slot's type names a type variable not in
+//! scope at the slot (another method's, or a class's in static code) or is not denotable (a
+//! captured wildcard, `null`, an intersection), or for a primitive.
 
 use dexrs_ast::{Expr, ExprKind, JBinOp, JType, JUnOp, Literal, Stmt, UnitAst};
 use dexrs_ir::Fuel;
@@ -27,7 +42,7 @@ const fn int_family(p: Prim) -> bool {
 /// context; returns whether it changed it.
 pub(crate) fn fit(cx: &Cx<'_>, slot: &mut Expr, target: &JType, assign: bool) -> bool {
     let JType::Prim(t) = target else {
-        return false;
+        return unchecked(cx, slot, target, assign);
     };
     let t = *t;
     if matches!(
@@ -83,6 +98,122 @@ pub(crate) fn fit(cx: &Cx<'_>, slot: &mut Expr, target: &JType, assign: bool) ->
     };
     walk::replace_expr(slot, new);
     true
+}
+
+/// Casts the reference value in `slot` to generic slot type `target` when it surely does not
+/// fit `target` and does fit its erasure (the module's "unchecked casts"); returns whether it
+/// changed it.
+fn unchecked(cx: &Cx<'_>, slot: &mut Expr, target: &JType, assign: bool) -> bool {
+    if !generic(target) || !denotable(target, 0) || !vars_in_scope(cx, target, 0) {
+        return false;
+    }
+    if matches!(
+        slot.kind,
+        ExprKind::Lambda { .. } | ExprKind::MethodRef { .. }
+    ) {
+        return false;
+    }
+    let v = cx.typed(slot);
+    if !v.sure || !v.ty.is_reference() || matches!(v.ty, JType::Null) {
+        return false;
+    }
+    if cx.compatible(slot, target, assign) != Subtype::No {
+        return false;
+    }
+    let erased = cx.erasure(target);
+    if !matches!(erased, JType::Class { .. } | JType::Array(_))
+        || cx.compatible(slot, &erased, assign) != Subtype::Yes
+    {
+        return false;
+    }
+    let old = walk::take_expr(slot);
+    let inner = if has_type_args(&v.ty, 0) {
+        cast(erased, old)
+    } else {
+        old
+    };
+    walk::replace_expr(slot, cast(target.clone(), inner));
+    true
+}
+
+/// Whether `t` is a type variable, a parameterised class type, or an array of either.
+fn generic(t: &JType) -> bool {
+    match t.element() {
+        JType::TypeVar { .. } => true,
+        JType::Class { args, outer, .. } => !args.is_empty() || outer.is_some(),
+        _ => false,
+    }
+}
+
+/// Whether `t` can be written in a cast: no captured wildcard, `null` or intersection in it.
+fn denotable(t: &JType, depth: usize) -> bool {
+    if depth > walk::WALK_DEPTH {
+        return false;
+    }
+    match t {
+        JType::Prim(_) | JType::TypeVar { .. } => true,
+        JType::Array(c) => denotable(c, depth + 1),
+        JType::Class { args, outer, .. } => {
+            outer.as_deref().is_none_or(|o| denotable(o, depth + 1))
+                && args
+                    .iter()
+                    .all(|a| a.ty().is_none_or(|x| denotable(x, depth + 1)))
+        }
+        JType::Wildcard(_) | JType::Null | JType::Intersection(_) => false,
+    }
+}
+
+/// Whether `t` has type arguments anywhere (or is a captured wildcard or an intersection,
+/// which a cast through the raw type also takes).
+fn has_type_args(t: &JType, depth: usize) -> bool {
+    if depth > walk::WALK_DEPTH {
+        return true;
+    }
+    match t {
+        JType::Prim(_) | JType::TypeVar { .. } | JType::Null => false,
+        JType::Array(c) => has_type_args(c, depth + 1),
+        JType::Class { args, outer, .. } => {
+            !args.is_empty()
+                || outer
+                    .as_deref()
+                    .is_some_and(|o| has_type_args(o, depth + 1))
+        }
+        JType::Wildcard(_) | JType::Intersection(_) => true,
+    }
+}
+
+/// Whether every type variable `t` names is in scope in the code `cx` rewrites: one of the
+/// method's own, or one of its class's outside static code.
+fn vars_in_scope(cx: &Cx<'_>, t: &JType, depth: usize) -> bool {
+    if depth > walk::WALK_DEPTH {
+        return false;
+    }
+    match t {
+        JType::Prim(_) | JType::Null => true,
+        JType::TypeVar { owner, .. } => match owner {
+            dexrs_ast::JTypeVarOwner::Method(m) => cx.method().is_some_and(|x| x.id == *m),
+            dexrs_ast::JTypeVarOwner::Class(c) => {
+                let static_code = match cx.owner {
+                    crate::expr::cx::Owner::Method(m) => m.access.is_static(),
+                    crate::expr::cx::Owner::Field(f) => f.access.is_static(),
+                    crate::expr::cx::Owner::EnumConstant => true,
+                };
+                *c == cx.class.ty && !static_code
+            }
+            dexrs_ast::JTypeVarOwner::Synth => false,
+        },
+        JType::Array(c) => vars_in_scope(cx, c, depth + 1),
+        JType::Class { args, outer, .. } => {
+            outer
+                .as_deref()
+                .is_none_or(|o| vars_in_scope(cx, o, depth + 1))
+                && args
+                    .iter()
+                    .all(|a| a.ty().is_none_or(|x| vars_in_scope(cx, x, depth + 1)))
+        }
+        JType::Wildcard(a) => a.ty().is_none_or(|x| vars_in_scope(cx, x, depth + 1)),
+        JType::Intersection(parts) => parts.iter().all(|p| vars_in_scope(cx, p, depth + 1)),
+    }
 }
 
 /// Fits a boolean operand slot.

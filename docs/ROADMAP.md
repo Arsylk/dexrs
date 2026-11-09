@@ -78,8 +78,11 @@ variant (d8 debug, d8 release, R8) separately:
 - Reference profile: at least 95% of recompiled methods equal (§13.5).
 - Determinism: exports with 1 and 16 threads are byte-identical (§13.7).
 - Real applications (apk): no panic; at least 90% of methods with code at
-  tier 1 or 2; no method over 200 ms; the 151 MB application exports in under
-  60 s on 16 threads; the 9 MB application's javac results reported (§13.8).
+  tier 1 or 2; the 151 MB application exports in under 60 s on 16 threads;
+  the 9 MB application's javac results reported (§13.8). The per-method
+  budget (no method over 200 ms) is measured and reported but moved to Phase 5
+  (decided 2026-11-09): it is performance work on very large units, and the
+  export-time budget already bounds the whole.
 
 ## Phase 4: Kotlin
 
@@ -95,3 +98,27 @@ Acceptance:
 
 - Persistent cache, LSP and MCP transports on one daemon, benchmarks
   (`cargo bench`) against the budgets in `docs/ARCHITECTURE.md`.
+- The per-method budget of `docs/DECOMPILE.md` §13.8 (no method over 200 ms,
+  own time plus its share of its unit's work), deferred from Phase 3.
+
+## Plugins (planned; a standing design constraint now)
+
+Two jadx plugins of this repository's owner are to be ported as dexrs plugins:
+`jadx-smart-var-naming` (variable, field and class names from a known-types table and the class
+hierarchy; verified accessors renamed `getX`/`setX`) and `jadx-string-decrypt` (a bounded static
+evaluator that rebuilds static key tables, folds opaque constant expressions and pure helper calls,
+decrypts strings through emulated JDK calls including `Cipher`/`MessageDigest`/`Mac`/Base64, removes
+reflective indirection and dead feeder code, and runs user-registered replacement pipelines).
+Plugins are compile-time crates behind cargo features registering into hook points; runtime
+pipelines go through an out-of-process JSON protocol (Phase 5's transports). Every change to the
+pipeline keeps room for these hooks, and none may hard-wire what they need to replace:
+- **Naming**: local and parameter names (§7 of `docs/DECOMPILE.md`) and the alias table (§2) take
+  names from a provider, so a plugin can propose base names; a deobfuscation rename of short
+  obfuscated names (`a`, `b`) goes through the alias table, deterministic and unique as today.
+- **Deobfuscation stage**: an optional step between lift and infer that turns a `MethodIr` into a
+  cleaned copy (constants folded, opaque branches removed); the original IR stays for the listing
+  tier, every step stays pure, deterministic and fuel-bounded.
+- **Passes**: the idiom registries accept passes from outside `dexrs-idioms` (reflection
+  de-indirection, cleanup), under the same type-check guard and fuel.
+- **Evaluation**: whole-program facts the evaluator needs (static fields written only in `<clinit>`,
+  call graph, constant tables) come from `dexrs-model` and the plan, not from re-scans.

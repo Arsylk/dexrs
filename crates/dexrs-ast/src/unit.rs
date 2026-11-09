@@ -5,6 +5,9 @@ use std::fmt;
 use dexrs_model::{AccessFlags, ClassId, FieldId, MethodId, TypeId};
 
 use crate::expr::{Expr, LocalId};
+use crate::index::UnitAstIndex;
+#[cfg(doc)]
+use crate::index::UnitSlots;
 use crate::literal::Literal;
 use crate::stmt::{Body, LocalDecl};
 use crate::ty::JType;
@@ -23,7 +26,17 @@ pub struct UnitAst {
 }
 
 impl UnitAst {
-    /// The class `id`.
+    /// The classes and members of the unit by id, for many lookups while the unit is held
+    /// immutably: [`UnitAstIndex`] answers [`class`](Self::class),
+    /// [`method`](Self::method) and [`field`](Self::field) in constant time, where these
+    /// scan the unit. Built in time linear in the unit; [`UnitSlots`] keeps the positions
+    /// across edits.
+    #[must_use]
+    pub fn index(&self) -> UnitAstIndex<'_> {
+        UnitAstIndex::new(self)
+    }
+
+    /// The class `id`, by a scan of the classes ([`index`](Self::index) for many lookups).
     #[must_use]
     pub fn class(&self, id: ClassId) -> Option<&ClassAst> {
         self.classes.iter().find(|c| c.id == id)
@@ -40,7 +53,8 @@ impl UnitAst {
         self.class(self.top)
     }
 
-    /// The method `id` and the class that holds it.
+    /// The method `id` and the class that holds it, by a scan of every class's members
+    /// ([`index`](Self::index) for many lookups).
     #[must_use]
     pub fn method(&self, id: MethodId) -> Option<(&ClassAst, &MethodAst)> {
         self.classes
@@ -53,7 +67,8 @@ impl UnitAst {
         self.classes.iter_mut().find_map(|c| c.method_mut(id))
     }
 
-    /// The field `id` and the class that holds it.
+    /// The field `id` and the class that holds it, by a scan of every class's members
+    /// ([`index`](Self::index) for many lookups).
     #[must_use]
     pub fn field(&self, id: FieldId) -> Option<(&ClassAst, &FieldAst)> {
         self.classes
@@ -239,6 +254,35 @@ impl ClassAst {
             _ => None,
         })
     }
+
+    /// Whether `m` is the canonical constructor of this class (JLS §8.10.4): the class is a
+    /// record and `m` a constructor whose parameters have, in order, the types of the
+    /// record components, compared without type arguments ([`JType::raw`]). Java requires
+    /// such a constructor's parameters to carry the components' names, so the printer
+    /// names them after the components' fields.
+    #[must_use]
+    pub fn is_canonical_constructor(&self, m: &MethodAst) -> bool {
+        self.kind == JClassKind::Record
+            && m.kind == MethodKind::Constructor
+            && m.params.len() == self.record_components.len()
+            && m.params.iter().zip(&self.record_components).all(|(p, c)| {
+                m.body
+                    .local(p.local)
+                    .is_some_and(|d| d.ty.raw() == c.ty.raw())
+            })
+    }
+
+    /// Whether `m` can print as a compact canonical constructor (JLS §8.10.4.2): it is the
+    /// canonical constructor ([`is_canonical_constructor`](Self::is_canonical_constructor))
+    /// with a body, no type parameters and no `throws` clause (Java allows neither on a
+    /// canonical constructor, and the compact form has no place to write them).
+    #[must_use]
+    pub fn can_be_compact(&self, m: &MethodAst) -> bool {
+        self.is_canonical_constructor(m)
+            && !m.has_no_body()
+            && m.type_params.is_empty()
+            && m.throws.is_empty()
+    }
 }
 
 /// A member of a class, in print order.
@@ -397,6 +441,16 @@ pub struct MethodAst {
     /// [`LocalRole::Param`](crate::LocalRole::Param), which gives its type, name hint and
     /// `final`.
     pub params: Vec<JParam>,
+    /// Whether it is a record's compact canonical constructor (JLS §8.10.4.2), printed
+    /// `Modifiers Name { body }` without a parameter list. Its parameters keep their
+    /// entries in [`params`](Self::params) and their locals in `body.locals`, which the body
+    /// reads and may assign; they print as the record components' names. The body neither
+    /// calls a constructor explicitly (its `CtorCall` is implicit) nor returns, nor uses a
+    /// component field through `this`: Java assigns those fields from the parameters after
+    /// the body. [`verify_method`](crate::verify_method) accepts it only on the canonical
+    /// constructor of a record ([`ClassAst::can_be_compact`]); elsewhere the printer
+    /// ignores it.
+    pub compact: bool,
     /// Its `throws` clause.
     pub throws: Vec<JType>,
     /// Its annotations.
@@ -414,7 +468,7 @@ pub struct MethodAst {
 }
 
 impl MethodAst {
-    /// A method with an empty body at the expression tier.
+    /// A method with an empty body at the expression tier, not compact.
     #[must_use]
     pub const fn new(id: MethodId, kind: MethodKind, access: AccessFlags, ret: JType) -> Self {
         Self {
@@ -424,6 +478,7 @@ impl MethodAst {
             type_params: Vec::new(),
             ret,
             params: Vec::new(),
+            compact: false,
             throws: Vec::new(),
             annotations: Vec::new(),
             default_value: None,

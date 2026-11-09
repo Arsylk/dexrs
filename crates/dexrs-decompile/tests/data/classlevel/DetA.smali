@@ -1,4 +1,5 @@
-# A constant body of t/Det that R8 moved out of the enum's unit (ordinal 0).
+# A constant body of t/Det that R8 moved out of the enum and stripped of its annotations
+# (ordinal 0, name A).
 .class final enum Lt/DetA;
 .super Lt/Det;
 .source "SourceFile"

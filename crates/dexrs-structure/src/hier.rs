@@ -13,8 +13,22 @@
 //! throw may join any region, blocks that throw elsewhere may not. A region that cannot
 //! be formed that way is split into smaller ones, each with its own copy of the catch
 //! clauses (a handler is then named more than once in the region tree). A catch-all
-//! handler of the form `Exception e; MonitorExit m; throw e` that covers itself is a
-//! monitor handler, and its key's region becomes a `synchronized` statement.
+//! handler of the form `Exception e; MonitorExit m; throw e` is a monitor handler (javac
+//! and d8 make it cover itself, R8 does not), and its key's region becomes a
+//! `synchronized` statement.
+//!
+//! A `synchronized` body is the code that runs while the lock is held, not only the code
+//! the handler covers: R8 trims the handler's ranges to the instructions that can throw,
+//! so the `if` before an early exit and the exit itself carry no catch edge. The body is
+//! every node the code after the `MonitorEnter` reaches by normal edges up to the blocks
+//! that release the lock: blocks whose first instruction that can throw is `MonitorExit`
+//! of the lock. A releasing block after which nothing can throw ends the body inside the
+//! statement (its `return`, `throw` or jump stays there); one followed by code that can
+//! throw is the statement's join, after it. Either way its `MonitorExit` is removed. The
+//! nodes the handler covers must all lie in a body, and every other node of a body must
+//! be one through which nothing escapes; a region nested in it on the same lock (R8
+//! inlines a synchronized method into another holding the lock) is formed first and its
+//! monitor operations are its own.
 //!
 //! The collapsed regions form a tree: the root region holds the method's top-level nodes,
 //! a `Try` node holds its body and its clause regions, a `Sync` node its body. Each region
@@ -331,9 +345,6 @@ struct Builder<'c, 'a, 'p> {
     clause_regions: HashMap<BlockId, Region>,
     /// The live predecessors of each live node (normal edges).
     preds: Vec<BTreeSet<NodeId>>,
-    /// The lock and key of the `synchronized` regions being formed: their releasing
-    /// exit blocks may join a body whatever key those blocks throw with.
-    sync_of: Option<(ValueId, KeyId)>,
     /// The monitor handler entered at each handler block.
     monitor_by_handler: HashMap<BlockId, usize>,
     /// The nodes created with each escape key, in creation order (live or not).
@@ -355,11 +366,24 @@ struct LockFacts {
     enters: Vec<(InstId, BlockId, BlockId, bool)>,
     /// The first enter starting at each block.
     start_of: HashMap<BlockId, usize>,
-    /// The blocks that start with `MonitorExit` of the lock, after which nothing can
-    /// throw, and that do not end in a `throw`.
-    releases: BTreeSet<BlockId>,
+    /// The blocks that release the lock first ([`Release`]), with their `MonitorExit`.
+    releases: HashMap<BlockId, (InstId, Release)>,
     /// The nearest start dominating each block visited so far (`None`: no start).
     nearest: HashMap<BlockId, Option<usize>>,
+}
+
+/// A block other than a handler whose first instruction that can throw is a
+/// `MonitorExit` of the lock (phis and instructions that cannot throw may precede it:
+/// R8 moves constants and arithmetic before the exit).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Release {
+    /// Nothing after the `MonitorExit` can throw: the block ends a `synchronized` body
+    /// inside it, its `return`, `throw` or jump inside the statement.
+    Tail,
+    /// Code that can throw follows the `MonitorExit` (javac and R8 leave the code after
+    /// the statement in the block that releases): the block is the statement's join and
+    /// lies after it, only its `MonitorExit` removed.
+    Join,
 }
 
 /// Builds the region tree of the method. A monitor handler that does not cover itself
@@ -374,15 +398,18 @@ pub(crate) fn build(cx: &mut Cx<'_, '_>) -> Result<Hier> {
         .filter(|&b| cx.exception_value(b).is_some() && relaxed_handler(cx, b))
         .collect();
     let mut plain: BTreeSet<BlockId> = BTreeSet::new();
+    // Why each handler in `plain` became an ordinary catch-all.
+    let mut demoted: Vec<(BlockId, &'static str)> = Vec::new();
     let mut first: Option<Error> = None;
     // The plain build of the stage before these rules comes last, so that no method
     // these rules would fail is lost.
     let mut tries: Vec<(bool, bool)> = Vec::new();
     for _ in 0..8 {
         match build_with(cx, &plain, false) {
-            Err(Error::Monitor { handler, .. })
+            Err(Error::Monitor { handler, why })
                 if all_relaxed.contains(&handler) && plain.insert(handler) =>
             {
+                demoted.push((handler, why));
                 cx.ledger = saved.clone();
             }
             Err(e) if !matches!(e, Error::Budget) => {
@@ -390,7 +417,11 @@ pub(crate) fn build(cx: &mut Cx<'_, '_>) -> Result<Hier> {
                 tries = vec![(false, true), (true, false), (true, true)];
                 break;
             }
-            r => return r,
+            Ok(h) => {
+                cx.ledger.monitor_catch_alls = demoted;
+                return Ok(h);
+            }
+            Err(e) => return Err(e),
         }
     }
     if tries.is_empty() {
@@ -403,7 +434,18 @@ pub(crate) fn build(cx: &mut Cx<'_, '_>) -> Result<Hier> {
             Err(e) if !matches!(e, Error::Budget) => {
                 first.get_or_insert(e);
             }
-            r => return r,
+            Ok(h) => {
+                if all {
+                    for &b in &all_relaxed {
+                        if !demoted.iter().any(|d| d.0 == b) {
+                            demoted.push((b, "another region fails while it is a monitor handler"));
+                        }
+                    }
+                }
+                cx.ledger.monitor_catch_alls = demoted;
+                return Ok(h);
+            }
+            Err(e) => return Err(e),
         }
     }
     cx.ledger = saved;
@@ -444,7 +486,6 @@ fn build_with(cx: &mut Cx<'_, '_>, plain: &BTreeSet<BlockId>, evidence: bool) ->
         monitor_of: vec![None; n],
         clause_regions: HashMap::new(),
         preds: vec![BTreeSet::new(); n],
-        sync_of: None,
         monitor_by_handler: HashMap::new(),
         by_escape: HashMap::new(),
         evidence: HashMap::new(),
@@ -1077,7 +1118,7 @@ impl Builder<'_, '_, '_> {
             let Some(node) = self.nodes.get(n) else {
                 return false;
             };
-            (node.escape.is_none() || node.escape == Some(k) || self.is_sync_exit(n))
+            (node.escape.is_none() || node.escape == Some(k))
                 && !(matches!(node.kind, NodeKind::Block(_))
                     && self.cx.exception_value(node.entry).is_some())
                 && !self.is_monitor_block(node.entry)
@@ -1766,8 +1807,12 @@ impl Builder<'_, '_, '_> {
                 }
                 locks.entry(obj).or_default().enters.push(enter);
             }
-            if let Some(obj) = self.releases_then_leaves(blk)? {
-                locks.entry(obj).or_default().releases.insert(blk);
+            if let Some((obj, exit, kind)) = self.release_of(blk)? {
+                locks
+                    .entry(obj)
+                    .or_default()
+                    .releases
+                    .insert(blk, (exit, kind));
             }
         }
         for facts in locks.values_mut() {
@@ -1804,10 +1849,6 @@ impl Builder<'_, '_, '_> {
                 groups.entry(ei).or_default().push(g);
             }
         }
-        // Blocks that release the lock on a normal exit outside the protected range (d8
-        // leaves the final monitor-exit uncovered) join the body, since nothing after
-        // their monitor-exit can throw: see `is_sync_exit`.
-        self.sync_of = Some((lock, k));
         let mut assigned: BTreeSet<NodeId> = BTreeSet::new();
         let mut formed = 0;
         for (ei, group) in groups {
@@ -1821,25 +1862,26 @@ impl Builder<'_, '_, '_> {
                 continue;
             };
             let Some(e) = self.live_at(s) else { continue };
-            let group: Vec<NodeId> = group
-                .into_iter()
-                .filter(|g| !assigned.contains(g))
-                .collect();
-            if group.is_empty() {
+            if group.iter().all(|g| assigned.contains(g)) {
                 continue;
             }
-            let Some(mut body) = self.closure(&group, e)? else {
-                return Err(cycle("the body is entered from outside the lock"));
-            };
-            // The uncovered blocks that release the lock right after the body join it, with
-            // the blocks without effect that only lead from the body to them.
-            let added = self.release_tail(&body, &assigned)?;
-            body.extend(added);
-            let inner: Vec<NodeId> = body
-                .iter()
-                .copied()
-                .filter(|&n| !(split && n == e))
-                .collect();
+            // The body is the code that runs while the lock is held: everything the start
+            // reaches before a block releases the lock. R8 trims the handler's ranges to
+            // the code that can throw, so the code between the enter and an early exit
+            // (`if (closed) return;`) carries no catch edge.
+            let (body, joins) = self.locked_region(e, split, lock, &assigned, &cycle)?;
+            let mut inner: Vec<NodeId> = Vec::with_capacity(body.len());
+            for &n in &body {
+                if split && n == e {
+                    continue;
+                }
+                // A releasing block's code before its `MonitorExit` cannot throw and its
+                // code after it is printed inside the statement only when nothing there
+                // can throw either: whatever key it carries, nothing escapes it.
+                if self.release_at(lock, n).is_none() {
+                    inner.push(n);
+                }
+            }
             if !self.body_ok(&inner, k) {
                 return Err(cycle("the body holds code that throws elsewhere"));
             }
@@ -1855,7 +1897,7 @@ impl Builder<'_, '_, '_> {
             }
             let set: BTreeSet<NodeId> = body.iter().copied().collect();
             let exits = self
-                .check_sync_exits(&body, lock, enter)?
+                .check_sync_exits(&body, &joins, lock, enter)?
                 .ok_or(cycle("a way out of the body does not release the lock"))?;
             assigned.extend(set.iter().copied());
             self.cx.remove(enter, Removal::MonitorEnter);
@@ -1880,7 +1922,6 @@ impl Builder<'_, '_, '_> {
             self.install(node, e, &set, &[region.as_slice()])?;
             formed += 1;
         }
-        self.sync_of = None;
         if formed == 0 {
             return Err(cycle("no monitor-enter starts the body"));
         }
@@ -1903,159 +1944,181 @@ impl Builder<'_, '_, '_> {
         Ok(())
     }
 
-    /// The enter on `lock` whose start is the nearest one dominating block `b`: a walk up
-    /// the dominator tree that remembers its answer for every block it passes, so each
-    /// block is walked once per lock.
+    /// The enter on `lock` whose start is the nearest one dominating block `b`, among the
+    /// enters no region has taken yet: a walk up the dominator tree that remembers the
+    /// nearest start for every block it passes, so each block is walked once per lock. A
+    /// start whose enter an inner `synchronized` region on the same lock took (R8 inlines
+    /// a synchronized method into another that holds the lock) is passed over, the walk
+    /// going on above it.
     fn nearest_enter(&mut self, lock: ValueId, b: BlockId) -> Result<Option<usize>> {
-        let Some(facts) = self.locks.as_mut().and_then(|l| l.get_mut(&lock)) else {
-            return Ok(None);
-        };
-        let mut path: Vec<BlockId> = Vec::new();
-        let mut cur = Some(b);
-        let mut found = None;
-        while let Some(x) = cur {
-            if let Some(&known) = facts.nearest.get(&x) {
-                found = known;
-                break;
-            }
-            if let Some(&ei) = facts.start_of.get(&x) {
-                found = Some(ei);
-                facts.nearest.insert(x, found);
-                break;
-            }
-            path.push(x);
-            cur = self.cx.dom.idom(x).filter(|&d| d != x);
-        }
-        for x in &path {
-            facts.nearest.insert(*x, found);
-        }
-        self.cx.charge(path.len() as u64 + 1)?;
-        Ok(found)
-    }
-
-    /// Whether node `n` is a block that releases the lock of the `synchronized` regions
-    /// being formed and leaves them (`LockFacts::releases`), live and not the key's own.
-    fn is_sync_exit(&self, n: NodeId) -> bool {
-        let Some((lock, k)) = self.sync_of else {
-            return false;
-        };
-        let Some(node) = self.nodes.get(n) else {
-            return false;
-        };
-        let NodeKind::Block(b) = node.kind else {
-            return false;
-        };
-        self.is_live(n)
-            && !self.is_monitor_block(b)
-            && node.escape != Some(k)
-            && self
-                .locks
-                .as_ref()
-                .and_then(|l| l.get(&lock))
-                .is_some_and(|f| f.releases.contains(&b))
-    }
-
-    /// The nodes that join a `synchronized` body after it: releasing blocks (`exits`)
-    /// and blocks that cannot throw every predecessor of which lies in the body, such a
-    /// connecting block only when every way out of it reaches a releasing block or the
-    /// body. A worklist over the body's successors, in code order of the result.
-    fn release_tail(
-        &mut self,
-        body: &[NodeId],
-        assigned: &BTreeSet<NodeId>,
-    ) -> Result<Vec<NodeId>> {
-        // A live block node through which nothing escapes. Block node ids equal block
-        // indices.
-        let free = |b: &Self, n: NodeId| {
-            n < b.cx.ir.blocks.len()
-                && b.is_live(n)
-                && b.nodes
-                    .get(n)
-                    .is_some_and(|x| x.escape.is_none() && matches!(x.kind, NodeKind::Block(_)))
-        };
-        let mut inside: BTreeSet<NodeId> = body.iter().copied().collect();
-        let mut added = Vec::new();
-        let mut queue: Vec<NodeId> = Vec::new();
-        for &n in body {
-            self.push_succ_nodes(n, &mut queue)?;
-        }
-        while let Some(x) = queue.pop() {
-            self.cx.charge(1)?;
-            let exit = self.is_sync_exit(x);
-            if inside.contains(&x) || assigned.contains(&x) || !(exit || free(self, x)) {
-                continue;
-            }
-            let preds = self.preds.get(x);
-            self.cx.charge(preds.map_or(0, BTreeSet::len) as u64)?;
-            if preds.is_none_or(|p| p.is_empty() || !p.iter().all(|p| inside.contains(p))) {
-                continue;
-            }
-            if !exit {
-                // A connecting block: every way out of it reaches a releasing block.
-                let succs = self
-                    .nodes
-                    .get(x)
-                    .map(|n| n.succs.clone())
-                    .unwrap_or_default();
-                let mut ok = !succs.is_empty();
-                for e in succs {
-                    let t = self.cx.edge_target(e)?;
-                    let tn = self.live_at(t);
-                    ok &= tn.is_some_and(|tn| self.is_sync_exit(tn) || inside.contains(&tn));
+        let mut from = Some(b);
+        loop {
+            let Some(facts) = self.locks.as_mut().and_then(|l| l.get_mut(&lock)) else {
+                return Ok(None);
+            };
+            let mut path: Vec<BlockId> = Vec::new();
+            let mut cur = from;
+            let mut found = None;
+            while let Some(x) = cur {
+                if let Some(&known) = facts.nearest.get(&x) {
+                    found = known;
+                    break;
                 }
-                if !ok {
+                if let Some(&ei) = facts.start_of.get(&x) {
+                    found = Some(ei);
+                    facts.nearest.insert(x, found);
+                    break;
+                }
+                path.push(x);
+                cur = self.cx.dom.idom(x).filter(|&d| d != x);
+            }
+            for x in &path {
+                facts.nearest.insert(*x, found);
+            }
+            let taken = found
+                .and_then(|ei| facts.enters.get(ei))
+                .map(|&(i, _, s, _)| (i, s));
+            self.cx.charge(path.len() as u64 + 1)?;
+            match taken {
+                Some((i, s)) if self.cx.removed(i) => {
+                    from = self.cx.dom.idom(s).filter(|&d| d != s);
+                    if from.is_none() {
+                        return Ok(None);
+                    }
+                }
+                _ => return Ok(found),
+            }
+        }
+    }
+
+    /// The release on `lock` of node `n`, when it is a live block node of a releasing
+    /// block ([`Release`]) that no monitor handler owns.
+    fn release_at(&self, lock: ValueId, n: NodeId) -> Option<(InstId, Release)> {
+        let node = self.nodes.get(n)?;
+        let NodeKind::Block(b) = node.kind else {
+            return None;
+        };
+        if !self.is_live(n) {
+            return None;
+        }
+        self.release_block(lock, b)
+    }
+
+    /// The release on `lock` of block `b` ([`Release`]), when no monitor handler owns `b`
+    /// and no region has taken its `MonitorExit` yet (an inner region on the same lock).
+    fn release_block(&self, lock: ValueId, b: BlockId) -> Option<(InstId, Release)> {
+        if self.is_monitor_block(b) {
+            return None;
+        }
+        self.locks
+            .as_ref()?
+            .get(&lock)?
+            .releases
+            .get(&b)
+            .copied()
+            .filter(|&(i, _)| !self.cx.removed(i))
+    }
+
+    /// The code that runs while `lock` is held after the enter whose body starts at node
+    /// `e`: the live nodes `e` reaches by normal edges up to the blocks that release the
+    /// lock. A [`Release::Tail`] block ends the body inside it; a [`Release::Join`] block
+    /// lies after it and is returned apart. The region has one entry: every node but `e`,
+    /// and every join, is entered only from the body. In code order.
+    fn locked_region(
+        &mut self,
+        e: NodeId,
+        split: bool,
+        lock: ValueId,
+        assigned: &BTreeSet<NodeId>,
+        cycle: &dyn Fn(&'static str) -> Error,
+    ) -> Result<(Vec<NodeId>, Vec<NodeId>)> {
+        if matches!(self.release_at(lock, e), Some((_, Release::Join))) {
+            return Err(cycle("the lock is released before its body"));
+        }
+        let e_block = self.entry_of(e);
+        let mut inside: BTreeSet<NodeId> = BTreeSet::from([e]);
+        let mut joins: BTreeSet<NodeId> = BTreeSet::new();
+        let mut stack = vec![e];
+        while let Some(n) = stack.pop() {
+            let succs = self
+                .nodes
+                .get(n)
+                .map(|x| x.succs.clone())
+                .unwrap_or_default();
+            self.cx.charge(succs.len() as u64 + 1)?;
+            for edge in succs {
+                // An edge out of a block that released the lock leaves the body, also when
+                // the block lies inside a region nested in it (a catch clause that returns).
+                if matches!(
+                    self.release_block(lock, edge.from),
+                    Some((_, Release::Tail))
+                ) {
                     continue;
                 }
+                let tb = self.cx.edge_target(edge)?;
+                let Some(t) = self.live_at(tb) else {
+                    return Err(cycle("the body reaches code inside another region"));
+                };
+                if t == e {
+                    if split {
+                        // The edge would run the monitor-enter again.
+                        return Err(cycle("the body leads back to its monitor-enter"));
+                    }
+                    continue;
+                }
+                if inside.contains(&t) || joins.contains(&t) {
+                    continue;
+                }
+                if matches!(self.release_at(lock, t), Some((_, Release::Join))) {
+                    joins.insert(t);
+                    continue;
+                }
+                if assigned.contains(&t) || !self.cx.dom.dominates(e_block, self.entry_of(t)) {
+                    return Err(cycle("the body is entered from outside the lock"));
+                }
+                inside.insert(t);
+                stack.push(t);
             }
-            inside.insert(x);
-            added.push(x);
-            self.push_succ_nodes(x, &mut queue)?;
         }
-        added.sort_by_key(|&n| self.rpo(self.entry_of(n)));
-        Ok(added)
-    }
-
-    /// Pushes the live nodes node `n`'s normal edges enter.
-    fn push_succ_nodes(&mut self, n: NodeId, out: &mut Vec<NodeId>) -> Result<()> {
-        let succs = self
-            .nodes
-            .get(n)
-            .map(|x| x.succs.clone())
-            .unwrap_or_default();
-        self.cx.charge(succs.len() as u64)?;
-        for e in succs {
-            if let Some(t) = self.live_at(self.cx.edge_target(e)?) {
-                out.push(t);
-            }
-        }
-        Ok(())
-    }
-
-    /// The lock block `b` releases first, when it starts with a `MonitorExit` after which
-    /// nothing can throw and does not end in a `throw`.
-    fn releases_then_leaves(&self, b: BlockId) -> Result<Option<ValueId>> {
-        let block = self.cx.block(b)?;
-        let mut lock = None;
-        for &i in &block.insts {
-            let op = self.cx.inst(i)?.op;
-            if op.is_phi() || op.is_exception() {
+        for &n in inside.iter().chain(&joins) {
+            if n == e {
                 continue;
             }
-            match lock {
-                None => {
-                    let Op::MonitorExit { obj } = op else {
-                        return Ok(None);
-                    };
-                    lock = Some(obj);
-                }
-                Some(_) if crate::cx::op_may_throw(&op) => return Ok(None),
-                Some(_) => {}
+            let preds = self.preds.get(n);
+            self.cx.charge(preds.map_or(0, BTreeSet::len) as u64 + 1)?;
+            if preds.is_some_and(|p| p.iter().any(|p| !inside.contains(p))) {
+                return Err(cycle("the body is entered from outside the lock"));
             }
         }
-        if matches!(block.term, Terminator::Throw(_)) {
-            return Ok(None);
+        let mut body: Vec<NodeId> = inside.into_iter().collect();
+        body.sort_by_key(|&n| self.rpo(self.entry_of(n)));
+        let mut joins: Vec<NodeId> = joins.into_iter().collect();
+        joins.sort_by_key(|&n| self.rpo(self.entry_of(n)));
+        Ok((body, joins))
+    }
+
+    /// The lock block `b` releases ([`Release`]), with its `MonitorExit`: its first
+    /// instruction that can throw. A handler block may release too (javac's `catch (E e)
+    /// { return; }` inside a `synchronized` body starts `Exception e; MonitorExit m;
+    /// return`); the blocks of a monitor handler are never taken for one
+    /// ([`Self::release_at`]).
+    fn release_of(&self, b: BlockId) -> Result<Option<(ValueId, InstId, Release)>> {
+        let block = self.cx.block(b)?;
+        let mut found: Option<(ValueId, InstId)> = None;
+        let mut kind = Release::Tail;
+        for &i in &block.insts {
+            let op = self.cx.inst(i)?.op;
+            match (found, op) {
+                (None, Op::MonitorExit { obj }) => found = Some((obj, i)),
+                (None, ref op) if crate::cx::op_may_throw(op) => return Ok(None),
+                (Some(_), ref op) if crate::cx::op_may_throw(op) => {
+                    kind = Release::Join;
+                    break;
+                }
+                _ => {}
+            }
         }
-        Ok(lock)
+        Ok(found.map(|(obj, i)| (obj, i, kind)))
     }
 
     /// The IR blocks of a node, nested regions included.
@@ -2082,13 +2145,15 @@ impl Builder<'_, '_, '_> {
         }
     }
 
-    /// Checks that every way out of a `synchronized` body releases the lock first: each
-    /// edge leaving the body and each `return` comes from a block that starts with
-    /// `MonitorExit lock`, and no other `MonitorExit lock` and no `MonitorEnter lock` lies
-    /// in the body. Returns those `MonitorExit` instructions.
+    /// Checks that every way out of a `synchronized` body releases the lock: each edge
+    /// leaving the body comes from a [`Release::Tail`] block or enters one of the region's
+    /// joins, each `return` follows a release, a releasing block's edges all leave the
+    /// body for code after it, and no other `MonitorExit` or `MonitorEnter` of the lock
+    /// lies in the body. Returns the releasing blocks' and the joins' `MonitorExit`s.
     fn check_sync_exits(
         &mut self,
         body: &[NodeId],
+        joins: &[NodeId],
         lock: ValueId,
         enter: InstId,
     ) -> Result<Option<Vec<InstId>>> {
@@ -2097,23 +2162,29 @@ impl Builder<'_, '_, '_> {
             self.blocks_of(n, &mut blocks);
         }
         let inside: BTreeSet<BlockId> = blocks.iter().copied().collect();
+        let join_blocks: BTreeSet<BlockId> = joins.iter().map(|&n| self.entry_of(n)).collect();
+        let empty = HashMap::new();
+        let releases = self
+            .locks
+            .as_ref()
+            .and_then(|l| l.get(&lock))
+            .map_or(&empty, |f| &f.releases);
         let mut exits = Vec::new();
         for &b in &blocks {
             self.cx.charge(1)?;
             let block = self.cx.block(b)?;
-            let first = block.insts.iter().copied().find(|&i| {
-                self.cx
-                    .ir
-                    .inst(i)
-                    .is_some_and(|x| !x.op.is_phi() && !x.op.is_exception())
-            });
-            let starts_exit = first.is_some_and(|i| {
-                self.cx
-                    .ir
-                    .inst(i)
-                    .is_some_and(|x| matches!(x.op, Op::MonitorExit { obj } if obj == lock))
-            });
+            let owned = self.monitor_of.get(b.index()).copied().flatten().is_some();
+            let rel = releases
+                .get(&b)
+                .copied()
+                .filter(|&(i, _)| !owned && !self.cx.removed(i));
+            let first = rel.map(|(i, _)| i);
             for &i in &block.insts {
+                // The monitor operations of a region nested in this one on the same lock are
+                // that region's.
+                if self.cx.removed(i) {
+                    continue;
+                }
                 match self.cx.inst(i)?.op {
                     Op::MonitorExit { obj } if obj == lock && Some(i) != first => return Ok(None),
                     Op::MonitorEnter { obj } if obj == lock && i != enter => return Ok(None),
@@ -2122,22 +2193,26 @@ impl Builder<'_, '_, '_> {
             }
             let mut leaves = matches!(block.term, Terminator::Return(_));
             let mut stays = false;
+            let mut joined = false;
             for s in block.succs.iter().filter(|s| !s.edge.is_catch()) {
                 if inside.contains(&s.block) {
                     stays = true;
+                } else if join_blocks.contains(&s.block) {
+                    joined = true;
                 } else {
                     leaves = true;
                 }
             }
-            if starts_exit {
-                if stays || !leaves {
-                    return Ok(None);
-                }
-                if let Some(i) = first {
-                    exits.push(i);
-                }
-            } else if leaves {
-                return Ok(None);
+            match rel {
+                Some((i, Release::Tail)) if !stays && !joined => exits.push(i),
+                None if !leaves => {}
+                _ => return Ok(None),
+            }
+        }
+        for j in &join_blocks {
+            match releases.get(j) {
+                Some(&(i, Release::Join)) if !self.cx.removed(i) => exits.push(i),
+                _ => return Ok(None),
             }
         }
         Ok(Some(exits))

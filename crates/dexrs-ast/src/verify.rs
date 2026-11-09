@@ -25,6 +25,10 @@
 //!   and there is at most one `default`; a `try` has a catch, a `finally` or a resource; a
 //!   `for` update is a statement expression;
 //! - no raw node (no Java form) is present;
+//! - in a compact canonical constructor (checked by [`verify_method`], which sees the
+//!   class): the constructor call is implicit, there is no `return` outside lambdas, and no
+//!   record component field is assigned or read through `this` (JLS §8.10.4.2, §16: Java
+//!   assigns them after the body);
 //! - statements and expressions nest at most [`MAX_DEPTH`](crate::MAX_DEPTH) levels, as the
 //!   printer counts them, and every type the body prints (local types included) at most
 //!   [`MAX_TYPE_DEPTH`](crate::MAX_TYPE_DEPTH).
@@ -38,12 +42,13 @@ use std::collections::HashSet;
 use std::fmt;
 
 use dexrs_ir::InvokeKind;
+use dexrs_model::FieldId;
 
 use crate::expr::{Expr, ExprKind, JRefQualifier, LambdaBody, LocalId, Provenance};
 use crate::literal::Literal;
 use crate::stmt::{Body, CaseLabel, LabelId, LocalRole, Stmt};
 use crate::ty::JType;
-use crate::unit::MethodKind;
+use crate::unit::{ClassAst, MethodAst, MethodKind};
 use crate::{MAX_DEPTH, MAX_TYPE_DEPTH};
 
 /// A failed structural check: what is wrong and where.
@@ -123,6 +128,17 @@ pub enum BodyErrorKind {
     TooDeep,
     /// A type nested deeper than [`MAX_TYPE_DEPTH`](crate::MAX_TYPE_DEPTH).
     TypeTooDeep,
+    /// A method marked [`compact`](crate::MethodAst::compact) that is not the canonical
+    /// constructor of a record, or one that is generic or declares exceptions
+    /// ([`ClassAst::can_be_compact`]).
+    CompactNotCanonical,
+    /// An explicit `super(..)` or `this(..)` in a compact constructor (JLS §8.10.4.2).
+    CtorCallInCompact,
+    /// `return` in a compact constructor, outside lambdas (JLS §8.10.4.2).
+    ReturnInCompact,
+    /// A record component field assigned, or read through `this`, in a compact
+    /// constructor: Java assigns those fields only after the body (JLS §8.10.4.2, §16).
+    ComponentInCompact,
 }
 
 impl BodyError {
@@ -173,6 +189,16 @@ impl fmt::Display for BodyErrorKind {
             Self::NotAStatement => f.write_str("for update that is not a statement expression"),
             Self::TooDeep => write!(f, "nesting deeper than {MAX_DEPTH}"),
             Self::TypeTooDeep => write!(f, "type nested deeper than {MAX_TYPE_DEPTH}"),
+            Self::CompactNotCanonical => {
+                f.write_str("compact constructor that is not the canonical constructor of a record")
+            }
+            Self::CtorCallInCompact => {
+                f.write_str("explicit constructor call in a compact constructor")
+            }
+            Self::ReturnInCompact => f.write_str("return in a compact constructor"),
+            Self::ComponentInCompact => f.write_str(
+                "record component field assigned or read through this in a compact constructor",
+            ),
         }
     }
 }
@@ -191,10 +217,44 @@ impl std::error::Error for BodyError {}
 
 /// Checks the structure of `body`, the body of a method of kind `kind`.
 pub fn verify(body: &Body, kind: MethodKind) -> Result<(), BodyError> {
+    check(body, kind, None)
+}
+
+/// Checks method `m` of class `class`: its body as [`verify`] does, unless it has none
+/// (abstract or native), and what only the class shows. A method marked
+/// [`compact`](MethodAst::compact) must be the canonical constructor of the record `class`
+/// with a body, no type parameters and no `throws` clause ([`ClassAst::can_be_compact`]),
+/// and its body must not call a constructor explicitly, return (outside lambdas), or
+/// assign a record component field or read one through `this` (JLS §8.10.4.2).
+pub fn verify_method(class: &ClassAst, m: &MethodAst) -> Result<(), BodyError> {
+    if !m.compact {
+        if m.has_no_body() {
+            return Ok(());
+        }
+        return verify(&m.body, m.kind);
+    }
+    if !class.can_be_compact(m) {
+        return Err(BodyError {
+            kind: BodyErrorKind::CompactNotCanonical,
+            stmt: 0,
+            prov: None,
+        });
+    }
+    let components: HashSet<FieldId> = class.record_components.iter().map(|c| c.field).collect();
+    check(&m.body, m.kind, Some(components))
+}
+
+/// [`verify`], with the record component fields when the body is a compact constructor's.
+fn check(
+    body: &Body,
+    kind: MethodKind,
+    compact: Option<HashSet<FieldId>>,
+) -> Result<(), BodyError> {
     let mut c = Checker {
         body,
         is_static: kind.is_static(),
         kind,
+        compact,
         state: vec![Decl::Undeclared; body.locals.len()],
         scopes: vec![Vec::new()],
         labels: Vec::new(),
@@ -242,6 +302,8 @@ struct Checker<'a> {
     body: &'a Body,
     is_static: bool,
     kind: MethodKind,
+    /// In a compact constructor, the record component fields.
+    compact: Option<HashSet<FieldId>>,
     state: Vec<Decl>,
     scopes: Vec<Vec<LocalId>>,
     labels: Vec<(LabelId, bool)>,
@@ -497,9 +559,17 @@ impl Checker<'_> {
                 self.expr(lock)?;
                 self.block(body)
             }
-            Stmt::CtorCall { outer, args, .. } => {
+            Stmt::CtorCall {
+                outer,
+                args,
+                implicit,
+                ..
+            } => {
                 if !ctor_allowed || self.lambda_depth > 0 {
                     return Err(self.fail(BodyErrorKind::MisplacedCtorCall));
+                }
+                if self.compact.is_some() && !implicit {
+                    return Err(self.fail(BodyErrorKind::CtorCallInCompact));
                 }
                 self.in_ctor_args = true;
                 if let Some(o) = outer {
@@ -513,6 +583,9 @@ impl Checker<'_> {
             }
             Stmt::Return(e) => {
                 if self.lambda_depth == 0 {
+                    if self.compact.is_some() {
+                        return Err(self.fail(BodyErrorKind::ReturnInCompact));
+                    }
                     if self.kind == MethodKind::StaticInit {
                         return Err(self.fail(BodyErrorKind::ReturnInStaticInitializer));
                     }
@@ -654,10 +727,19 @@ impl Checker<'_> {
             ExprKind::Super | ExprKind::OuterSuper(_) => {
                 Err(self.fail(BodyErrorKind::SuperNotReceiver))
             }
-            ExprKind::Field { obj, .. } => match obj {
-                Some(o) => self.receiver(o),
-                None => Ok(()),
-            },
+            ExprKind::Field { obj, field } => {
+                if self.is_component(*field)
+                    && obj
+                        .as_deref()
+                        .is_some_and(|o| matches!(o.kind, ExprKind::This))
+                {
+                    return Err(self.fail(BodyErrorKind::ComponentInCompact));
+                }
+                match obj {
+                    Some(o) => self.receiver(o),
+                    None => Ok(()),
+                }
+            }
             ExprKind::Call {
                 recv,
                 args,
@@ -700,11 +782,17 @@ impl Checker<'_> {
                 if op.is_increment() && !operand.is_variable() {
                     return Err(self.fail(BodyErrorKind::NotAssignable));
                 }
+                if op.is_increment() && self.is_component_access(operand) {
+                    return Err(self.fail(BodyErrorKind::ComponentInCompact));
+                }
                 self.expr(operand)
             }
             ExprKind::Assign { target, value, .. } => {
                 if !target.is_variable() {
                     return Err(self.fail(BodyErrorKind::NotAssignable));
+                }
+                if self.is_component_access(target) {
+                    return Err(self.fail(BodyErrorKind::ComponentInCompact));
                 }
                 self.expr(target)?;
                 self.expr(value)
@@ -764,6 +852,19 @@ impl Checker<'_> {
                 r
             }
         }
+    }
+}
+
+impl Checker<'_> {
+    /// Whether `f` is a record component field of the compact constructor being checked.
+    fn is_component(&self, f: FieldId) -> bool {
+        self.compact.as_ref().is_some_and(|c| c.contains(&f))
+    }
+
+    /// Whether `e` accesses a record component field of the compact constructor being
+    /// checked, through any object.
+    fn is_component_access(&self, e: &Expr) -> bool {
+        matches!(e.kind, ExprKind::Field { field, .. } if self.is_component(field))
     }
 }
 
@@ -1031,6 +1132,197 @@ mod tests {
             kind_of(&b, MethodKind::Constructor),
             Some(BodyErrorKind::ReturnValueInInitializer)
         );
+    }
+
+    /// `record Range(int lo, int hi) { public Range { if (lo > hi) throw ..; } }`: the
+    /// compact form verifies only on the canonical constructor of a record, with an
+    /// implicit constructor call, no return, and no component field through `this`.
+    #[test]
+    fn compact_constructors_are_canonical_record_constructors() {
+        use crate::unit::{ClassAst, JClassKind, JParam, JRecordComponent, MethodAst};
+        use dexrs_model::{AccessFlags, ClassId, MethodId, TypeId};
+
+        let (lo_f, hi_f) = (FieldId(1), FieldId(2));
+        let mut class = ClassAst::new(ClassId(0), TypeId(7), AccessFlags::FINAL);
+        class.kind = JClassKind::Record;
+        for f in [lo_f, hi_f] {
+            class.record_components.push(JRecordComponent {
+                field: f,
+                ty: JType::INT,
+                varargs: false,
+                annotations: vec![],
+            });
+        }
+        let implicit = Stmt::CtorCall {
+            kind: crate::stmt::CtorKind::Super,
+            outer: None,
+            ctor: None,
+            args: vec![],
+            implicit: true,
+        };
+        let mut m = MethodAst::new(
+            MethodId(3),
+            MethodKind::Constructor,
+            AccessFlags::PUBLIC,
+            JType::VOID,
+        );
+        let lo = m.body.add_local(LocalDecl::param(JType::INT)).unwrap();
+        let hi = m.body.add_local(LocalDecl::param(JType::INT)).unwrap();
+        for l in [lo, hi] {
+            m.params.push(JParam {
+                local: l,
+                annotations: vec![],
+            });
+        }
+        let iae = Expr::synth(ExprKind::Lit(Literal::Null), JType::Null);
+        let check = Stmt::If {
+            cond: Expr::synth(
+                ExprKind::Binary {
+                    op: crate::expr::JBinOp::Gt,
+                    l: Box::new(read(lo)),
+                    r: Box::new(read(hi)),
+                },
+                JType::BOOLEAN,
+            ),
+            then: vec![Stmt::Throw(iae)],
+            else_: vec![],
+        };
+        // A parameter may be reassigned.
+        let reassign = Stmt::Expr(Expr::synth(
+            ExprKind::Assign {
+                target: Box::new(read(lo)),
+                op: None,
+                value: Box::new(one()),
+            },
+            JType::INT,
+        ));
+        m.body.stmts = vec![implicit.clone(), check.clone(), reassign];
+        m.compact = true;
+        assert_eq!(verify_method(&class, &m), Ok(()));
+        let kind = |c: &ClassAst, m: &MethodAst| verify_method(c, m).err().map(|e| e.kind);
+
+        // Not a record, not the canonical constructor, generic, or declaring exceptions.
+        let mut plain = class.clone();
+        plain.kind = JClassKind::Class;
+        assert_eq!(kind(&plain, &m), Some(BodyErrorKind::CompactNotCanonical));
+        let mut one_param = m.clone();
+        one_param.params.pop();
+        assert_eq!(
+            kind(&class, &one_param),
+            Some(BodyErrorKind::CompactNotCanonical)
+        );
+        let mut long = m.clone();
+        if let Some(d) = long.body.local_mut(hi) {
+            d.ty = JType::LONG;
+        }
+        assert_eq!(
+            kind(&class, &long),
+            Some(BodyErrorKind::CompactNotCanonical)
+        );
+        let mut throwing = m.clone();
+        throwing.throws.push(JType::class(TypeId(9)));
+        assert_eq!(
+            kind(&class, &throwing),
+            Some(BodyErrorKind::CompactNotCanonical)
+        );
+        let mut method = m.clone();
+        method.kind = MethodKind::Instance;
+        method.body.stmts.remove(0);
+        assert_eq!(
+            kind(&class, &method),
+            Some(BodyErrorKind::CompactNotCanonical)
+        );
+        // Without `compact` the same constructors verify as bodies.
+        let mut explicit = long.clone();
+        explicit.compact = false;
+        assert_eq!(verify_method(&class, &explicit), Ok(()));
+
+        // An explicit constructor call.
+        let mut b = m.clone();
+        b.body.stmts[0] = Stmt::CtorCall {
+            kind: crate::stmt::CtorKind::This,
+            outer: None,
+            ctor: None,
+            args: vec![one(), one()],
+            implicit: false,
+        };
+        assert_eq!(kind(&class, &b), Some(BodyErrorKind::CtorCallInCompact));
+        // A return, but not one inside a lambda.
+        let mut b = m.clone();
+        b.body.stmts.push(Stmt::Return(None));
+        assert_eq!(kind(&class, &b), Some(BodyErrorKind::ReturnInCompact));
+        let mut b = m.clone();
+        let lambda = Expr::synth(
+            ExprKind::Lambda {
+                params: vec![],
+                typed_params: false,
+                body: LambdaBody::Block(vec![Stmt::Return(None)]),
+            },
+            JType::class(TypeId(8)),
+        );
+        b.body.stmts.push(Stmt::Expr(Expr::synth(
+            ExprKind::Cast {
+                ty: JType::class(TypeId(8)),
+                e: Box::new(lambda),
+            },
+            JType::class(TypeId(8)),
+        )));
+        assert_ne!(kind(&class, &b), Some(BodyErrorKind::ReturnInCompact));
+        // The component fields: no store (Java adds it), no read or increment through
+        // `this`; another record's component may be read.
+        let this = || Expr::synth(ExprKind::This, JType::class(TypeId(7)));
+        let field = |obj: Expr, f: FieldId| {
+            Expr::synth(
+                ExprKind::Field {
+                    obj: Some(Box::new(obj)),
+                    field: f,
+                },
+                JType::INT,
+            )
+        };
+        let store = Stmt::Expr(Expr::synth(
+            ExprKind::Assign {
+                target: Box::new(field(this(), lo_f)),
+                op: None,
+                value: Box::new(read(lo)),
+            },
+            JType::INT,
+        ));
+        let mut b = m.clone();
+        b.body.stmts.push(store.clone());
+        assert_eq!(kind(&class, &b), Some(BodyErrorKind::ComponentInCompact));
+        b.compact = false;
+        assert_eq!(verify_method(&class, &b), Ok(()));
+        let mut b = m.clone();
+        b.body.stmts.push(Stmt::Throw(field(this(), hi_f)));
+        assert_eq!(kind(&class, &b), Some(BodyErrorKind::ComponentInCompact));
+        let mut b = m.clone();
+        b.body.stmts.push(Stmt::Expr(Expr::synth(
+            ExprKind::Unary {
+                op: crate::expr::JUnOp::PostInc,
+                e: Box::new(field(this(), hi_f)),
+            },
+            JType::INT,
+        )));
+        assert_eq!(kind(&class, &b), Some(BodyErrorKind::ComponentInCompact));
+        let mut b = m.clone();
+        let other = b
+            .body
+            .add_local(LocalDecl::var(JType::class(TypeId(7))))
+            .unwrap();
+        b.body.stmts.push(Stmt::Declare {
+            local: other,
+            init: Some(Expr::lit(Literal::Null, JType::Null)),
+        });
+        b.body.stmts.push(Stmt::Throw(field(
+            Expr::local(other, JType::class(TypeId(7))),
+            hi_f,
+        )));
+        assert_eq!(verify_method(&class, &b), Ok(()));
+        // Errors from the body come first, as `verify` reports them.
+        let mut b = m;
+        b.body.stmts.push(Stmt::Break(None));
+        assert_eq!(kind(&class, &b), Some(BodyErrorKind::BreakOutsideLoop));
     }
 
     #[test]

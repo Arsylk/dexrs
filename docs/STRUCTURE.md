@@ -231,7 +231,7 @@ Stmt    ::= Expr(Expr) | Declare { local: LocalId, init: Option<Expr> } | If { c
           | Switch { subject, cases: [Case { labels, body }] } | Try { resources, body, catches: [CatchClause { types, param, body }], finally }
           | Synchronized { lock, body } | CtorCall { kind: Super | This, outer: Option<Expr>, args, implicit: bool }
           | LocalClass(ClassId) | Return(Option<Expr>) | Throw(Expr) | Break(label) | Continue(label)
-          | Labeled { label, stmt } | Nested(Body) | Comment(String)
+          | Labeled { label, stmt } | Nested(Body) | Comment(String) | Assert { cond: Expr, message: Option<Expr> }
           | raw, no Java form: Monitor { enter: bool, obj }
 Body    { stmts: [Stmt], locals: [LocalDecl { name_hint: Option<StringId>, ty: JType, values: [ValueId], is_final }] }
 ```

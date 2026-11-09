@@ -18,7 +18,7 @@
 //!
 //! [`UnitFacts::all_refs_in_unit`]: crate::UnitFacts::all_refs_in_unit
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dexrs_ast::{
     Body, ClassAst, Expr, ExprKind, FieldAst, JAnnotation, JElementValue, JParam, JRefQualifier,
@@ -125,25 +125,45 @@ pub fn printed_classes(unit: &UnitAst) -> Vec<ClassId> {
     printed_classes_in(unit, None)
 }
 
+/// The classes of a unit by id, built once per walk: `UnitAst::class` scans the unit, which
+/// a walk visiting every class would pay once per class.
+fn classes_by_id(unit: &UnitAst) -> BTreeMap<ClassId, &ClassAst> {
+    let mut out = BTreeMap::new();
+    for c in &unit.classes {
+        // The first class of an id, as `UnitAst::class` finds it.
+        out.entry(c.id).or_insert(c);
+    }
+    out
+}
+
 /// [`printed_classes`], with `skip` hidden too.
 fn printed_classes_in(unit: &UnitAst, skip: Option<MemberKey>) -> Vec<ClassId> {
+    printed_classes_with(&classes_by_id(unit), unit.top, skip)
+}
+
+/// [`printed_classes_in`] over the classes of a unit by id.
+fn printed_classes_with(
+    by_id: &BTreeMap<ClassId, &ClassAst>,
+    top: ClassId,
+    skip: Option<MemberKey>,
+) -> Vec<ClassId> {
     let shown = |key: MemberKey| skip != Some(key);
     let mut out: BTreeSet<ClassId> = BTreeSet::new();
     let mut queue: Vec<ClassId> = Vec::new();
-    if unit.top_class().is_some_and(|c| c.hidden.is_none()) {
-        queue.push(unit.top);
+    if by_id.get(&top).is_some_and(|c| c.hidden.is_none()) {
+        queue.push(top);
     }
     while let Some(id) = queue.pop() {
         if !shown(MemberKey::Class(id)) || !out.insert(id) {
             continue;
         }
-        let Some(c) = unit.class(id) else {
+        let Some(c) = by_id.get(&id) else {
             continue;
         };
         for m in &c.members {
             match m {
                 MemberAst::Class(inner) => {
-                    if unit.class(*inner).is_some_and(|k| k.hidden.is_none()) {
+                    if by_id.get(inner).is_some_and(|k| k.hidden.is_none()) {
                         queue.push(*inner);
                     }
                 }
@@ -215,8 +235,9 @@ fn collect(unit: &UnitAst, symbols: &Symbols, skip: Option<MemberKey>) -> Printe
         skip,
         out: PrintedRefs::default(),
     };
-    for id in printed_classes_in(unit, skip) {
-        if let Some(c) = unit.class(id) {
+    let by_id = classes_by_id(unit);
+    for id in printed_classes_with(&by_id, unit.top, skip) {
+        if let Some(c) = by_id.get(&id) {
             r.class(c);
         }
     }

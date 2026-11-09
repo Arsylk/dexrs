@@ -14,6 +14,8 @@ dexrs-ir = { workspace = true }
 
 [dev-dependencies]
 dexrs-testkit = { workspace = true }
+# The javac test reads the compiled class files' declarations (MethodParameters).
+dexrs-classfile = { workspace = true }
 
 [lints]
 workspace = true

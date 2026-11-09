@@ -1,5 +1,6 @@
 package javacheck;
 
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -197,6 +198,77 @@ final class SelfTest {
         check(Domain.functionalMethod(java.util.Iterator.class) == null, "Iterator is not");
         equal(Domain.fixed(int.class), 7, "fixed int");
         equal(Domain.fixed(String.class), "abc", "fixed String");
+        sealed(none, ctx);
+    }
+
+    /** A sealed one-method interface: no Proxy can implement it. */
+    sealed interface SealedFn permits SealedImpl {
+        int apply(int x);
+    }
+
+    /** The one class {@link SealedFn} permits. */
+    static final class SealedImpl implements SealedFn {
+        @Override
+        public int apply(int x) {
+            return x;
+        }
+    }
+
+    /** An unsealed one-method interface. */
+    interface OpenFn {
+        int apply(int x);
+    }
+
+    /**
+     * A sealed interface (Shapes.describe(Shapes$Shape) of the java17 fixture set): the JDK
+     * refuses to proxy it, so its domain holds null only, as a set class, outside the set and for
+     * a JDK interface; an unsealed one keeps both proxies. A tuple the original cannot build is
+     * outside its domain: it counts as original-diverges and is not compared.
+     */
+    private static void sealed(Domain.Consts none, Domain.Ctx ctx) {
+        boolean refused = false;
+        try {
+            Proxy.newProxyInstance(SelfTest.class.getClassLoader(), new Class<?>[] {SealedFn.class},
+                    new Domain.ProxyHandler(SealedFn.class.getName(), false));
+        } catch (IllegalArgumentException e) {
+            refused = true;
+        }
+        check(refused, "the JDK refuses a Proxy of a sealed interface");
+        check(Domain.functionalMethod(SealedFn.class) != null, "SealedFn is functional");
+        equal(shows(Domain.forType(SealedFn.class, null, none, ctx)), "[null]", "sealed set interface: null only");
+        equal(shows(Domain.forType(OpenFn.class, null, none, ctx)), "[null, proxy-fixed:javacheck.SelfTest$OpenFn, "
+                + "proxy-throwing:javacheck.SelfTest$OpenFn]", "unsealed set interface: both proxies");
+        Domain.Ctx outside = new Domain.Ctx(ClassLoader.getPlatformClassLoader(), v -> false);
+        check(!outside.isSet(SealedFn.class), "SealedFn is outside a platform-loader set");
+        equal(shows(Domain.forType(SealedFn.class, null, none, outside)), "[null]",
+                "sealed interface outside the set: null only");
+        equal(shows(Domain.forType(OpenFn.class, null, none, outside)).size(), 3,
+                "unsealed interface outside the set: both proxies");
+        equal(shows(Domain.forType(java.lang.constant.ConstantDesc.class, null, none, ctx)), "[null]",
+                "JDK sealed one-method interface: null only");
+        check(Domain.hasDomain(SealedFn.class, outside) && Domain.hasDomain(SealedFn.class, ctx),
+                "a sealed interface keeps its domain");
+        Domain.Ctx viaOriginal = new Domain.Ctx(ctx.setLoader, v -> false, ctx.setLoader);
+        check(Domain.sealedInOriginal(SealedFn.class, viaOriginal) && !Domain.sealedInOriginal(OpenFn.class, viaOriginal),
+                "sealing read through the original loader");
+
+        Exec.TupleResult tr = new Exec.TupleResult();
+        tr.sides[0] = observed(Map.of("build-failed", Map.of("position", 0L)));
+        tr.sides[1] = observed(Map.of("build-failed", Map.of("position", 0L)));
+        tr.sides[2] = observed(Map.of("returned", "String:none"));
+        check(Exec.Runner.originalBuildFailed(tr), "an original that cannot build the tuple diverges");
+        tr.sides[1] = observed(Map.of("returned", "String:none"));
+        check(Exec.Runner.originalBuildFailed(tr), "O1 alone failing to build diverges");
+        tr.sides[0] = observed(Map.of("returned", "String:none"));
+        tr.sides[2] = observed(Map.of("build-failed", Map.of("position", 0L)));
+        check(!Exec.Runner.originalBuildFailed(tr), "R alone failing to build is compared");
+    }
+
+    private static Exec.SideResult observed(Map<String, Object> outcome) {
+        Exec.SideResult r = new Exec.SideResult();
+        r.obs = new java.util.LinkedHashMap<>();
+        r.obs.put("outcome", outcome);
+        return r;
     }
 
     private static void projection() {

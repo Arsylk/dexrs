@@ -678,7 +678,7 @@ public final class Child {
             System.setOut(po);
             System.setErr(pe);
             try {
-                Projector pj = new Projector(loader, fallbacks);
+                Projector pj = new Projector(loader, fallbacks, meta);
                 Map<String, Object> m = observe(pj);
                 // A fallback thrown by the side's code while the projection ran it (a
                 // functional value applied, a collection iterated, a message read).

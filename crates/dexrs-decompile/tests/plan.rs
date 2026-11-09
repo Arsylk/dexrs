@@ -90,7 +90,9 @@ mod tests {
         with_plan_dex(|program, plan| {
             // Rule (2): Syn2, synthetic and referenced only from A, joins A's unit; Syn1,
             // referenced from A and from B, stays its own unit, as does every other class
-            // of plan.dex (none is nested).
+            // of plan.dex but the nested enum Eh$Ev, its constant bodies Ev1 and Ev2 and one
+            // of the cyclic Cy1 and Cy2
+            // (enum_constant_bodies_without_annotations_join_their_enum_unit).
             let a = common::class_named(program, "t/A");
             let syn1 = common::class_named(program, "t/Syn1");
             let syn2 = common::class_named(program, "t/Syn2");
@@ -100,8 +102,19 @@ mod tests {
                 syn1,
                 "Syn1 is referenced from two units"
             );
-            assert_eq!(plan.units().len(), program.class_count() - 1);
-            for c in program.classes().filter(|c| c.id != syn2) {
+            let (cy1, cy2) = (
+                common::class_named(program, "t/Cy1"),
+                common::class_named(program, "t/Cy2"),
+            );
+            let nested = [
+                syn2,
+                common::class_named(program, "t/Eh$Ev"),
+                common::class_named(program, "t/Ev1"),
+                common::class_named(program, "t/Ev2"),
+                cy1.max(cy2),
+            ];
+            assert_eq!(plan.units().len(), program.class_count() - nested.len());
+            for c in program.classes().filter(|c| !nested.contains(&c.id)) {
                 assert_eq!(plan.unit(plan.unit_of(c.id).unwrap()).unwrap().top(), c.id);
             }
         });
@@ -375,6 +388,79 @@ mod tests {
                 assert!(plan.env().package_has("fx.java.inner", "Inner"));
             },
         );
+    }
+
+    #[test]
+    fn enum_constants_are_named_after_the_names_their_static_initialiser_passes() {
+        with_plan_dex(|program, plan| {
+            let s = program.symbols();
+            let field = |desc: &str| {
+                s.lookup_field_desc(desc)
+                    .unwrap_or_else(|| panic!("no field {desc}"))
+            };
+            let printed = |desc: &str| plan.aliases().field_name(s, field(desc)).to_owned();
+            let from = |desc: &str| {
+                plan.aliases()
+                    .field(field(desc))
+                    .and_then(|a| a.renamed_from.as_deref().map(str::to_owned))
+            };
+            // R8 renamed the fields; the names `name()` returns come from <clinit>.
+            assert_eq!(printed("Lt/En;->a:Lt/En;"), "RED");
+            assert_eq!(printed("Lt/En;->b:Lt/En;"), "GREEN");
+            assert_eq!(printed("Lt/En;->c:Lt/En;"), "BLUE");
+            assert_eq!(from("Lt/En;->a:Lt/En;").as_deref(), Some("a"));
+            // A name literal of the constructor the creation calls, passed on by `this(..)`.
+            assert_eq!(printed("Lt/En;->d:Lt/En;"), "CONST");
+            // No identifier, a keyword: the field keeps its name.
+            assert_eq!(printed("Lt/En;->e:Lt/En;"), "e");
+            assert_eq!(printed("Lt/En;->f:Lt/En;"), "f");
+            // The field whose name a constant claims is renamed like any colliding field.
+            let red = field("Lt/En;->RED:I");
+            assert_eq!(printed("Lt/En;->RED:I"), format!("f{}", red.0));
+            assert_eq!(from("Lt/En;->RED:I").as_deref(), Some("RED"));
+            // The values array keeps its name; the pass hides it.
+            assert_eq!(printed("Lt/En;->g:[Lt/En;"), "g");
+            // A constant built through a body class's constructor, and a reference to it
+            // through the body class, which resolves to the enum's field.
+            assert_eq!(printed("Lt/Eh$Ev;->x:Lt/Eh$Ev;"), "ONE");
+            assert_eq!(printed("Lt/Eh$Ev;->z:Lt/Eh$Ev;"), "TWO");
+            assert_eq!(printed("Lt/Ev1;->x:Lt/Eh$Ev;"), "ONE");
+            assert_eq!(from("Lt/Ev1;->x:Lt/Eh$Ev;").as_deref(), Some("x"));
+        });
+    }
+
+    #[test]
+    fn enum_constant_bodies_without_annotations_join_their_enum_unit() {
+        with_plan_dex(|program, plan| {
+            let unit = |name: &str| plan.unit_of(common::class_named(program, name)).unwrap();
+            // Ev1 (ACC_ENUM, as javac and R8 mark bodies) and Ev2 (as kotlinc writes an entry
+            // class, without the flag) extend the nested enum Eh$Ev, which rule (1) puts in
+            // Eh's unit.
+            let eh = unit("t/Eh");
+            assert_eq!(unit("t/Eh$Ev"), eh);
+            assert_eq!(unit("t/Ev1"), eh);
+            assert_eq!(unit("t/Ev2"), eh);
+            assert_eq!(
+                plan.unit(eh).unwrap().top(),
+                common::class_named(program, "t/Eh")
+            );
+            // A cycle of superclasses is cut: one unit, under the smaller class.
+            let (cy1, cy2) = (
+                common::class_named(program, "t/Cy1"),
+                common::class_named(program, "t/Cy2"),
+            );
+            assert_eq!(unit("t/Cy1"), unit("t/Cy2"));
+            assert_eq!(plan.unit(unit("t/Cy1")).unwrap().top(), cy1.min(cy2));
+            // Enums that are no constant bodies stay their own units.
+            let en = common::class_named(program, "t/En");
+            assert_eq!(plan.unit(unit("t/En")).unwrap().top(), en);
+            // The body class prints as a member of its enum when it prints at all.
+            let s = program.symbols();
+            let alias = plan
+                .aliases()
+                .class_name(s, s.lookup_type("Lt/Ev1;").unwrap());
+            assert_eq!(alias.outer, s.lookup_type("Lt/Eh$Ev;"));
+        });
     }
 
     #[test]

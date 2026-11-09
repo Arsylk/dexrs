@@ -71,6 +71,22 @@ fn dump() {
                 println!("fixpoint: {:?}", report.changed);
                 let legal = run_legalise(&mut unit, &facts, &mut fuel);
                 println!("legalise: {:?}", legal.changed);
+                // The type check finish runs, per method body.
+                let index = dexrs_idioms::UnitIndex::new(&unit);
+                for c in &unit.classes {
+                    for m in c.methods() {
+                        let scope =
+                            dexrs_idioms::Scope::for_method(&facts, &unit, c, m).with_index(&index);
+                        if let Err(e) = dexrs_idioms::check_types(&m.body, &scope) {
+                            println!(
+                                "check_types {}: {e} (expected {:?}, found {:?})",
+                                program.symbols().method_descriptor(m.id),
+                                e.expected,
+                                e.found
+                            );
+                        }
+                    }
+                }
             }
             show(&unit, "after the passes");
         }

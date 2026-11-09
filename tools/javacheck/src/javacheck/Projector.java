@@ -52,6 +52,8 @@ final class Projector {
 
     private final ClassLoader side;
     private final Predicate<Throwable> isFallback;
+    /** The loader over the original classes that functional values' domains follow, or null. */
+    private final ClassLoader original;
     private boolean fallback;
     private int budget = NODE_BUDGET;
     private final IdentityHashMap<Object, Boolean> path = new IdentityHashMap<>();
@@ -66,8 +68,20 @@ final class Projector {
      * isFallback} judges what that side's code throws while the projection runs it.
      */
     Projector(ClassLoader side, Predicate<Throwable> isFallback) {
+        this(side, isFallback, null);
+    }
+
+    /**
+     * A projector for values of one side, whose set classes {@code side} defines; {@code
+     * isFallback} judges what that side's code throws while the projection runs it, and the
+     * domains a functional value is applied to follow the declarations of the original
+     * classes in {@code original} (null: those in {@code side}), so that they are the same on
+     * every side (see {@link Domain#sealedInOriginal}).
+     */
+    Projector(ClassLoader side, Predicate<Throwable> isFallback, ClassLoader original) {
         this.side = side;
         this.isFallback = isFallback;
+        this.original = original;
     }
 
     /** The projection of {@code v}. */
@@ -458,7 +472,7 @@ final class Projector {
         if (applied) {
             return m;
         }
-        Domain.Ctx ctx = new Domain.Ctx(side, x -> false);
+        Domain.Ctx ctx = new Domain.Ctx(side, x -> false, original);
         Class<?>[] params = sam.getParameterTypes();
         List<List<Domain.Val>> doms = new ArrayList<>();
         for (Class<?> p : params) {

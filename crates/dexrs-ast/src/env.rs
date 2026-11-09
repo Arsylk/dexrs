@@ -9,14 +9,25 @@
 //! may fill it program-wide or per unit.
 //!
 //! Fill contract, for the plan: `add_package_type(pkg, simple)` for every top-level class
-//! of every package that a printed unit belongs to (DEX-defined and framework);
-//! `add_member_type(class, simple)` for every member type of `class` and of each of its
-//! supertypes; `add_field_name(class, name)` for every field declared in or inherited by
-//! `class` (printed names, after aliasing).
+//! of every package that a printed unit belongs to (DEX-defined and framework). For the
+//! classes: either, per type, its own member types (`add_member_type`), the fields it
+//! declares (`add_field_name`) and its direct supertypes (`add_supertypes`), so that the
+//! queries find what a class inherits by walking its supertypes, which lets one
+//! environment serve the whole program in space linear in it; or, per printed class,
+//! everything it declares or inherits recorded on the class itself. The two mix: a query
+//! about a class sees the names recorded on the class and on every supertype its walk
+//! reaches. Names are printed names, after aliasing.
+//!
+//! The walk starts at the class, visits each type once (hierarchies may be cyclic in the
+//! input) and stops after [`MAX_SUPERTYPE_WALK`] types.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use dexrs_model::TypeId;
+
+/// The most types a query's walk over a class and its supertypes visits, the class
+/// included; a name recorded only past it is not found.
+pub const MAX_SUPERTYPE_WALK: usize = 4096;
 
 /// The per-class name environment.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -24,6 +35,7 @@ pub struct NameEnv {
     packages: BTreeMap<Box<str>, BTreeSet<Box<str>>>,
     member_types: BTreeMap<TypeId, BTreeSet<Box<str>>>,
     fields: BTreeMap<TypeId, BTreeSet<Box<str>>>,
+    supertypes: BTreeMap<TypeId, Vec<TypeId>>,
 }
 
 impl NameEnv {
@@ -34,7 +46,44 @@ impl NameEnv {
             packages: BTreeMap::new(),
             member_types: BTreeMap::new(),
             fields: BTreeMap::new(),
+            supertypes: BTreeMap::new(),
         }
+    }
+
+    /// Records `supers` as direct supertypes of `ty` (superclass and interfaces, framework
+    /// ones included), after those recorded before, each once.
+    pub fn add_supertypes(&mut self, ty: TypeId, supers: &[TypeId]) {
+        let list = self.supertypes.entry(ty).or_default();
+        for s in supers {
+            if !list.contains(s) {
+                list.push(*s);
+            }
+        }
+    }
+
+    /// The direct supertypes recorded for `ty`, in order.
+    #[must_use]
+    pub fn supertypes(&self, ty: TypeId) -> &[TypeId] {
+        self.supertypes.get(&ty).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether a type of `class`'s supertype walk, `class` first, satisfies `f`. A class
+    /// without recorded supertypes costs one call of `f` and no allocation.
+    fn any_in_walk(&self, class: TypeId, mut f: impl FnMut(TypeId) -> bool) -> bool {
+        if f(class) {
+            return true;
+        }
+        if self.supertypes(class).is_empty() {
+            return false;
+        }
+        let mut walk = Walk::new(class);
+        let _ = walk.next(self);
+        while let Some(t) = walk.next(self) {
+            if f(t) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Records a top-level type `simple` of `package` (dotted, empty for the unnamed
@@ -46,7 +95,8 @@ impl NameEnv {
             .insert(simple.into());
     }
 
-    /// Records a member type named `simple` of `class` or of one of its supertypes.
+    /// Records a member type named `simple` of `class`, or, for a plan that records
+    /// inherited names per class, of one of its supertypes.
     pub fn add_member_type(&mut self, class: TypeId, simple: &str) {
         self.member_types
             .entry(class)
@@ -54,7 +104,8 @@ impl NameEnv {
             .insert(simple.into());
     }
 
-    /// Records a field named `name` declared in or inherited by `class`.
+    /// Records a field named `name` declared in `class`, or, for a plan that records
+    /// inherited names per class, inherited by it.
     pub fn add_field_name(&mut self, class: TypeId, name: &str) {
         self.fields.entry(class).or_default().insert(name.into());
     }
@@ -75,26 +126,48 @@ impl NameEnv {
             .flat_map(|s| s.iter().map(AsRef::as_ref))
     }
 
-    /// Whether `class` or one of its supertypes has a member type named `simple`.
+    /// Whether `class` or one of its supertypes has a member type named `simple`: one
+    /// recorded for `class` or for a type of its supertype walk.
     #[must_use]
     pub fn has_member_type(&self, class: TypeId, simple: &str) -> bool {
-        self.member_types
-            .get(&class)
-            .is_some_and(|s| s.contains(simple))
+        self.any_in_walk(class, |t| {
+            self.member_types
+                .get(&t)
+                .is_some_and(|s| s.contains(simple))
+        })
     }
 
-    /// The member type names of `class` and its supertypes, sorted.
+    /// The member type names of `class` and its supertypes (recorded for `class` or for a
+    /// type of its supertype walk), sorted, each once.
     pub fn member_types(&self, class: TypeId) -> impl Iterator<Item = &str> {
+        if self.supertypes(class).is_empty() {
+            return Names::Own(self.own_member_types(class));
+        }
+        let mut names: BTreeSet<&str> = BTreeSet::new();
+        let mut walk = Walk::new(class);
+        while let Some(t) = walk.next(self) {
+            if let Some(s) = self.member_types.get(&t) {
+                names.extend(s.iter().map(AsRef::as_ref));
+            }
+        }
+        Names::Walked(names.into_iter())
+    }
+
+    /// The member type names recorded for `class` itself, sorted, without its walk.
+    pub fn own_member_types(&self, class: TypeId) -> impl Iterator<Item = &str> {
         self.member_types
             .get(&class)
             .into_iter()
             .flat_map(|s| s.iter().map(AsRef::as_ref))
     }
 
-    /// Whether a field named `name` is declared in or inherited by `class`.
+    /// Whether a field named `name` is declared in or inherited by `class`: recorded for
+    /// `class` or for a type of its supertype walk.
     #[must_use]
     pub fn has_field(&self, class: TypeId, name: &str) -> bool {
-        self.fields.get(&class).is_some_and(|s| s.contains(name))
+        self.any_in_walk(class, |t| {
+            self.fields.get(&t).is_some_and(|s| s.contains(name))
+        })
     }
 
     /// Whether, inside `class` of `package`, the simple name `simple` resolves to something
@@ -103,6 +176,74 @@ impl NameEnv {
     #[must_use]
     pub fn hides(&self, class: TypeId, package: &str, simple: &str) -> bool {
         self.has_member_type(class, simple) || self.package_has(package, simple)
+    }
+}
+
+/// The names [`NameEnv::member_types`] returns: those recorded for the class alone when it
+/// has no recorded supertypes (no allocation), else those its walk collected.
+enum Names<'a, I: Iterator<Item = &'a str>> {
+    Own(I),
+    Walked(std::collections::btree_set::IntoIter<&'a str>),
+}
+
+impl<'a, I: Iterator<Item = &'a str>> Iterator for Names<'a, I> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<&'a str> {
+        match self {
+            Self::Own(i) => i.next(),
+            Self::Walked(i) => i.next(),
+        }
+    }
+}
+
+/// How many types a walk keeps in a plain list before it indexes them in a set.
+const SMALL_WALK: usize = 32;
+
+/// A breadth-first walk over a class and its recorded supertypes, each type once, at most
+/// [`MAX_SUPERTYPE_WALK`] types. A walk over a class without recorded supertypes, or over
+/// a short hierarchy, allocates one small list.
+struct Walk {
+    /// The types reached, in order; those before `next` were returned.
+    order: Vec<TypeId>,
+    /// The types reached, once there are more than [`SMALL_WALK`].
+    seen: Option<HashSet<TypeId>>,
+    next: usize,
+}
+
+impl Walk {
+    fn new(class: TypeId) -> Self {
+        Self {
+            order: vec![class],
+            seen: None,
+            next: 0,
+        }
+    }
+
+    /// The next type of the walk, after reaching the direct supertypes of the one before.
+    fn next(&mut self, env: &NameEnv) -> Option<TypeId> {
+        let t = *self.order.get(self.next)?;
+        self.next += 1;
+        for &s in env.supertypes(t) {
+            if self.order.len() >= MAX_SUPERTYPE_WALK {
+                break;
+            }
+            if self.reach(s) {
+                self.order.push(s);
+            }
+        }
+        Some(t)
+    }
+
+    /// Records `t` as reached; false when it was already.
+    fn reach(&mut self, t: TypeId) -> bool {
+        if self.seen.is_none() && self.order.len() > SMALL_WALK {
+            self.seen = Some(self.order.iter().copied().collect());
+        }
+        match &mut self.seen {
+            Some(set) => set.insert(t),
+            None => !self.order.contains(&t),
+        }
     }
 }
 
@@ -125,5 +266,98 @@ mod tests {
         assert!(env.has_field(c, "count"));
         assert_eq!(env.member_types(c).collect::<Vec<_>>(), ["Entry"]);
         assert_eq!(env.package_types("com.x").collect::<Vec<_>>(), ["Util"]);
+    }
+
+    /// `Sub extends Base implements Iface`, `Base extends Root`: names recorded only on the
+    /// type that declares them are found from every subtype.
+    #[test]
+    fn queries_walk_the_supertypes() {
+        let (sub, base, iface, root, other) =
+            (TypeId(1), TypeId(2), TypeId(3), TypeId(4), TypeId(5));
+        let mut env = NameEnv::new();
+        env.add_supertypes(sub, &[base, iface]);
+        env.add_supertypes(base, &[root]);
+        env.add_supertypes(base, &[root]);
+        env.add_member_type(root, "Entry");
+        env.add_member_type(iface, "Builder");
+        env.add_member_type(sub, "Own");
+        env.add_field_name(base, "count");
+        env.add_field_name(iface, "CONST");
+        assert_eq!(env.supertypes(base), [root]);
+        assert_eq!(env.supertypes(other), []);
+        for name in ["Entry", "Builder", "Own"] {
+            assert!(env.has_member_type(sub, name), "{name}");
+        }
+        assert!(env.has_member_type(base, "Entry"));
+        assert!(!env.has_member_type(base, "Builder"));
+        assert!(!env.has_member_type(root, "Own"));
+        assert_eq!(
+            env.member_types(sub).collect::<Vec<_>>(),
+            ["Builder", "Entry", "Own"]
+        );
+        assert_eq!(env.own_member_types(sub).collect::<Vec<_>>(), ["Own"]);
+        assert!(env.has_field(sub, "count") && env.has_field(sub, "CONST"));
+        assert!(env.has_field(base, "count") && !env.has_field(base, "CONST"));
+        assert!(!env.has_field(other, "count"));
+        assert!(env.hides(sub, "com.y", "Entry"));
+        assert!(!env.hides(other, "com.y", "Entry"));
+    }
+
+    /// The direct recording of inherited names (what the plan does per unit) answers as
+    /// before, with or without supertypes.
+    #[test]
+    fn names_recorded_on_the_class_need_no_walk() {
+        let (c, s) = (TypeId(1), TypeId(2));
+        let mut env = NameEnv::new();
+        env.add_member_type(c, "Inherited");
+        env.add_field_name(c, "f");
+        assert!(env.has_member_type(c, "Inherited") && env.has_field(c, "f"));
+        env.add_supertypes(c, &[s]);
+        env.add_member_type(s, "Inherited");
+        assert!(env.has_member_type(c, "Inherited") && env.has_field(c, "f"));
+        assert_eq!(env.member_types(c).collect::<Vec<_>>(), ["Inherited"]);
+        assert!(!env.has_field(s, "f"));
+    }
+
+    /// Cyclic hierarchies, which the input may hold, end; each type is visited once.
+    #[test]
+    fn cyclic_hierarchies_end() {
+        let (a, b, c) = (TypeId(1), TypeId(2), TypeId(3));
+        let mut env = NameEnv::new();
+        env.add_supertypes(a, &[b, a]);
+        env.add_supertypes(b, &[c, a]);
+        env.add_supertypes(c, &[a, b, c]);
+        env.add_field_name(c, "x");
+        assert!(env.has_field(a, "x"));
+        assert!(!env.has_field(a, "y"));
+        assert!(!env.has_member_type(b, "Nothing"));
+        assert_eq!(env.member_types(c).count(), 0);
+    }
+
+    /// A chain longer than the walk's bound: names past it are not found, and the queries
+    /// stay linear in the bound. A wide hierarchy switches the walk to a set.
+    #[test]
+    fn walks_stop_at_their_bound() {
+        let mut env = NameEnv::new();
+        let n = u32::try_from(MAX_SUPERTYPE_WALK).unwrap() + 10;
+        for i in 0..n {
+            env.add_supertypes(TypeId(i), &[TypeId(i + 1)]);
+        }
+        let last_in = TypeId(n - 11);
+        let first_out = TypeId(n - 10);
+        env.add_field_name(last_in, "reached");
+        env.add_field_name(first_out, "beyond");
+        assert!(env.has_field(TypeId(0), "reached"));
+        assert!(!env.has_field(TypeId(0), "beyond"));
+        assert!(env.has_field(TypeId(1), "beyond"));
+        // Every type has every other as a supertype: each is visited once.
+        let mut wide = NameEnv::new();
+        let all: Vec<TypeId> = (0..200).map(TypeId).collect();
+        for t in &all {
+            wide.add_supertypes(*t, &all);
+        }
+        wide.add_member_type(TypeId(199), "Last");
+        assert!(wide.has_member_type(TypeId(0), "Last"));
+        assert!(!wide.has_member_type(TypeId(0), "None"));
     }
 }

@@ -576,6 +576,31 @@ fn plan(
             }
         }
     }
+    // When the plan holds the program's inner-class decisions, a member class is inner
+    // exactly as it decides, so that the units creating or extending the class (which apply
+    // the plan's decision) and this one agree. Without them the unit decides alone.
+    if nesting == Nesting::Member {
+        if let Some(table) = facts.plan.inner_table() {
+            let agrees = table.get(c.id).is_some_and(|d| {
+                let mine: BTreeSet<FieldId> = fields.keys().copied().collect();
+                let theirs: BTreeSet<FieldId> = d.fields().collect();
+                mine == theirs
+                    && d.outer_field
+                        .is_some_and(|f| matches!(fields.get(&f), Some(Synthetic::Outer(_))))
+                    && ctors.iter().all(|m| {
+                        let mut mine: Vec<(usize, FieldId)> = provides
+                            .get(&m.id)
+                            .map(|x| x.iter().map(|(f, p)| (*p, *f)).collect())
+                            .unwrap_or_default();
+                        mine.sort_unstable();
+                        d.dropped.get(&m.id) == Some(&mine)
+                    })
+            });
+            if !agrees {
+                return Err("the plan decides otherwise whether the class is inner");
+            }
+        }
+    }
     let ctor_ids: Vec<MethodId> = ctors.iter().map(|m| m.id).collect();
     let sites: Vec<&(usize, Owner, Expr)> = ctor_ids
         .iter()

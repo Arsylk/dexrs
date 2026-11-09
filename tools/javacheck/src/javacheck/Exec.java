@@ -926,7 +926,9 @@ final class Exec {
                     sr.vmError = timedOut ? null : "the child exited";
                     tr.sides[side] = sr;
                 }
-                if (side < 2) {
+                if (side < 2 || originalBuildFailed(tr)) {
+                    // The original failed, or could not build the tuple's receiver or arguments:
+                    // the tuple is not in its domain, so R's failure on it is not asked about.
                     sub.counts.originalDiverges++;
                 } else {
                     rFailures++;
@@ -1035,6 +1037,25 @@ final class Exec {
             }
         }
 
+        /**
+         * Whether O1 or O2 could not build the tuple's receiver or arguments (the outcome {@code
+         * build-failed}). The original never runs such a tuple, so it is outside the original's
+         * domain: it counts as original-diverges, and R is not compared on it, nor asked to fail
+         * the same way.
+         */
+        static boolean originalBuildFailed(TupleResult tr) {
+            return buildFailed(tr.sides[0]) || buildFailed(tr.sides[1]);
+        }
+
+        /** Whether one side's observation is the outcome {@code build-failed}. */
+        static boolean buildFailed(SideResult s) {
+            if (s == null || s.obs == null) {
+                return false;
+            }
+            Object outcome = s.obs.get("outcome");
+            return outcome instanceof Map<?, ?> && ((Map<?, ?>) outcome).containsKey("build-failed");
+        }
+
         /** A re-run whose original side failed: the tuple counts as original-diverges. */
         private static TupleResult fillOriginalFailure(TupleResult tr) {
             for (int i = 0; i < 3; i++) {
@@ -1057,7 +1078,7 @@ final class Exec {
             SideResult o1 = tr.sides[0];
             SideResult o2 = tr.sides[1];
             SideResult r = tr.sides[2];
-            if (o1 == null || o2 == null || o1.failed() || o2.failed()) {
+            if (o1 == null || o2 == null || o1.failed() || o2.failed() || originalBuildFailed(tr)) {
                 sub.counts.originalDiverges++;
                 return false;
             }

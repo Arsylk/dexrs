@@ -2,8 +2,9 @@
 //! `tests/data/finish/*.smali`, the command is in `Cst.smali`): static finals of a fallback
 //! `<clinit>`, bridges that need the generic header, an erased annotation type, an enum
 //! without constants, a static initialiser raising a checked exception, ignored signatures,
-//! a field obscuring a class inherited from an interface, the per-method time, and tiny
-//! budgets.
+//! a field obscuring a class inherited from an interface, the per-method time, tiny
+//! budgets, an anonymous class another unit names, which prints as a member class, and the
+//! incremental rebuild of a method that drops a tier.
 
 mod common;
 
@@ -184,7 +185,9 @@ mod tests {
             // initialiser never calls load() unwrapped.
             let wrapped = out.text.contains("dexrs$sneaky");
             assert!(wrapped || r.tier > Tier::Statement, "{:?}\n{}", r, out.text);
-            assert!(!out.text.contains("S = load()"), "{}", out.text);
+            // The store may stay in the wrapped static block, never in the field's
+            // initialiser.
+            assert!(!out.text.contains("String S = load()"), "{}", out.text);
         });
     }
 
@@ -214,6 +217,119 @@ mod tests {
             let out = unit_of(program, &plan, "t/ObImpl", &opts);
             assert!(out.text.contains("t.Cst.compute()"), "{}", out.text);
         });
+    }
+
+    #[test]
+    fn an_anonymous_class_another_unit_names_prints_as_a_member_class() {
+        with_finish_dex(|program| {
+            let opts = DecompileOptions::default();
+            let plan = dexrs_decompile::plan(program, &opts);
+            let s = program.symbols();
+            let ao = s.lookup_type("Lt/Ao;").unwrap();
+            // The alias makes Ao$1 a member of Ao, so that AoUse names it `Ao.C<n>`.
+            let alias = plan
+                .aliases()
+                .class_name(s, s.lookup_type("Lt/Ao$1;").unwrap());
+            assert_eq!(alias.nesting, dexrs_ast::ClassNesting::Member);
+            assert_eq!(alias.outer, Some(ao));
+            let simple = alias.simple.into_owned();
+            let out = unit_of(program, &plan, "t/Ao", &opts);
+            assert!(
+                out.text
+                    .contains("anonymous class placed as a member by dex-rs"),
+                "{}",
+                out.text
+            );
+            assert!(
+                out.text
+                    .contains(&format!("public static class {simple} implements Runnable")),
+                "{}",
+                out.text
+            );
+            assert!(
+                !out.text.contains("placed as a local class"),
+                "{}",
+                out.text
+            );
+            let user = unit_of(program, &plan, "t/AoUse", &opts);
+            assert!(
+                user.text.contains(&format!("public Ao.{simple} r")),
+                "{}",
+                user.text
+            );
+            assert!(
+                user.text.contains(&format!("(Ao.{simple}) Ao.m()")),
+                "{}",
+                user.text
+            );
+            // Aq$1's type reaches AqUse through a field Aq declares: the local AqUse declares
+            // names it.
+            let alias = plan
+                .aliases()
+                .class_name(s, s.lookup_type("Lt/Aq$1;").unwrap());
+            assert_eq!(alias.nesting, dexrs_ast::ClassNesting::Member);
+            let simple = alias.simple.into_owned();
+            let user = unit_of(program, &plan, "t/AqUse", &opts);
+            assert!(
+                user.text.contains(&format!("Aq.{simple} ")),
+                "{}",
+                user.text
+            );
+            // Ap$1, named only where it is created, stays an anonymous class of its method.
+            let alias = plan
+                .aliases()
+                .class_name(s, s.lookup_type("Lt/Ap$1;").unwrap());
+            assert_eq!(alias.nesting, dexrs_ast::ClassNesting::Anonymous);
+            let out = unit_of(program, &plan, "t/Ap", &opts);
+            assert!(
+                !out.text.contains("placed as a member by dex-rs"),
+                "{}",
+                out.text
+            );
+        });
+    }
+
+    #[test]
+    fn a_method_that_drops_is_rebuilt_alone() {
+        // Types.casts in the d8 release build fails `types` at the expression and the
+        // statement tier (the shape of mobywatel's ja.h0.t): the first round runs the
+        // idioms over the whole unit, the two after it rebuild only `casts`.
+        common::with_fixture(
+            "java-types.release.dex",
+            Some(common::embedded()),
+            &DecompileOptions::default(),
+            |program, plan| {
+                let opts = DecompileOptions::default();
+                let out = unit_of(program, plan, "fx/java/types/Types", &opts);
+                let casts = method(
+                    program,
+                    "Lfx/java/types/Types;->casts(Ljava/lang/Object;Ljava/lang/Object;\
+                     Ljava/lang/Object;Ljava/lang/Object;)I",
+                );
+                let r = out.methods.iter().find(|r| r.method == casts).unwrap();
+                assert_eq!(r.tier, Tier::Listing, "{r:?}");
+                assert_eq!(r.reasons, ["types", "types"], "{r:?}");
+                assert_eq!(
+                    (out.rounds.whole, out.rounds.incremental),
+                    (1, 2),
+                    "{:?}",
+                    out.rounds
+                );
+                // The other bodies keep what the whole round's passes made of them.
+                assert!(
+                    out.text
+                        .contains("return new Object[]{z, b, c, s, i, l, f, d};"),
+                    "{}",
+                    out.text
+                );
+                let structured = out
+                    .methods
+                    .iter()
+                    .filter(|r| r.method != casts && r.has_code)
+                    .all(|r| r.tier <= Tier::Statement);
+                assert!(structured, "{:?}", out.methods);
+            },
+        );
     }
 
     #[test]

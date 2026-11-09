@@ -19,7 +19,7 @@ use dexrs_ir::{
     BinOp, BlockId, CmpOp, Cond as IrCond, ConstValue, Def, ElemKind, InstId, InvokeKind,
     InvokeTarget, Op, Terminator, UnOp, ValueId,
 };
-use dexrs_model::Prim;
+use dexrs_model::{Prim, Subtype, TypeId};
 use dexrs_types::{Conversion, Type, UseAt, UseSite};
 
 use crate::cx::{Cx, PhiCopy, Special, UseRef, op_effectful};
@@ -562,7 +562,13 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
 
     /// The expression of an operand at its use site, with the repair recorded there.
     fn operand(&mut self, o: Operand) -> Result<Expr> {
-        let (e, site) = match o {
+        let (e, site) = self.operand_expr(o)?;
+        Ok(self.repair(e, site))
+    }
+
+    /// The expression of an operand and its use site, without the repair recorded there.
+    fn operand_expr(&mut self, o: Operand) -> Result<(Expr, UseSite)> {
+        Ok(match o {
             Operand::Pending(p, site) => match *p {
                 PExpr::Expr(e) => (e, site),
                 // Only the `If` the comparison was folded for consumes it; any other user
@@ -578,8 +584,7 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
                 }
             },
             Operand::Value(v, site) => (self.value_expr(v, site)?, site),
-        };
-        Ok(self.repair(e, site))
+        })
     }
 
     fn operands(&mut self, ops: Vec<Operand>) -> Result<Vec<Expr>> {
@@ -1986,15 +1991,174 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
             at: UseAt::Term(b),
             slot: 0,
         };
-        let (ops, _, _) = self.user(l, &[(v, site)], true, Mode::Inline)?;
-        let mut es = self.operands(ops)?;
-        self.flush_all(l)?;
-        let e = es.pop().ok_or(Error::Malformed {
+        let (mut ops, _, _) = self.user(l, &[(v, site)], true, Mode::Inline)?;
+        let operand = ops.pop().ok_or(Error::Malformed {
             what: "a throw without a value",
             block: Some(b),
         })?;
-        l.out.push(Stmt::Throw(e));
+        let thrown = self.throw_operand(operand, v)?;
+        self.flush_all(l)?;
+        l.out.push(Stmt::Throw(thrown));
         Ok(())
+    }
+
+    /// The operand of a `throw`. javac checks what a `throw` raises by its operand's static
+    /// type (JLS §11.2.2), so a cast the types repair to the use type `Throwable` would make
+    /// an unchecked exception a checked `Throwable` (a debug local of a wider type, such as
+    /// R8's stale `Object` one, binds the value). Where the types repair the operand with a
+    /// cast, the expression is thrown as it is when its own static type is a subclass of
+    /// `Throwable` (an allocation, a cast, a variable declared so), and is otherwise cast to
+    /// the value's own class ([`Self::thrown_class`]); without a class of its own the repair
+    /// stays. A catch parameter keeps the cast to its caught class: `check_types` reads its
+    /// type from its variable, which the types may have widened.
+    fn throw_operand(&mut self, operand: Operand, v: ValueId) -> Result<Expr> {
+        let (mut thrown, site) = self.operand_expr(operand)?;
+        let cast = matches!(
+            self.cx.table.repair_at(site).map(|r| &r.conversion),
+            Some(Conversion::Cast(_))
+        );
+        let Some(throwable) = self.cx.throwable.filter(|_| cast) else {
+            return Ok(self.repair(thrown, site));
+        };
+        let static_class = match &thrown.kind {
+            ExprKind::New {
+                ty: JType::Class { ty, .. },
+                ..
+            }
+            | ExprKind::Cast {
+                ty: JType::Class { ty, .. },
+                ..
+            } => Some(*ty),
+            ExprKind::Local(local) => match self.local_ty(*local) {
+                JType::Class { ty, .. } => Some(ty),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(class) =
+            static_class.filter(|&c| self.cx.program.is_subtype(c, throwable) == Subtype::Yes)
+        {
+            if matches!(thrown.kind, ExprKind::New { .. } | ExprKind::Cast { .. }) {
+                thrown.ty = JType::class(class);
+            }
+            return Ok(thrown);
+        }
+        let Some(own) = self.thrown_class(v)? else {
+            return Ok(self.repair(thrown, site));
+        };
+        let ty = JType::class(own);
+        Ok(Expr::synth(
+            ExprKind::Cast {
+                ty: ty.clone(),
+                e: Box::new(thrown),
+            },
+            ty,
+        ))
+    }
+
+    /// The class of the thrown value `v` as its definitions give it: the class allocated,
+    /// a cast's target, a call's or a field's declared class, a handler's caught class
+    /// (`Throwable` for a catch-all), and for a phi the nearest common superclass of its
+    /// arguments' classes. `None` when a definition gives no class, or the class is not
+    /// one the program proves a subclass of `Throwable`.
+    fn thrown_class(&mut self, v: ValueId) -> Result<Option<TypeId>> {
+        let Some(throwable) = self.cx.throwable else {
+            return Ok(None);
+        };
+        let ir = self.cx.ir;
+        let symbols = self.cx.symbols();
+        let mut seen: BTreeSet<ValueId> = BTreeSet::from([v]);
+        let mut work = vec![v];
+        let mut acc: Option<TypeId> = None;
+        while let Some(x) = work.pop() {
+            self.cx.charge(1)?;
+            let Some(i) = ir.value(x).and_then(|d| d.def.inst()) else {
+                return Ok(None);
+            };
+            let op = self.cx.inst(i)?.op;
+            let class = match op {
+                Op::Phi { args, .. } => {
+                    for &a in ir.operands_of(args) {
+                        if seen.insert(a) {
+                            work.push(a);
+                        }
+                    }
+                    continue;
+                }
+                Op::NewInstance { ty, .. } | Op::CheckCast { ty, .. } => Some(ty),
+                Op::Invoke {
+                    target: InvokeTarget::Method(m),
+                    dst: Some(_),
+                    ..
+                } => symbols
+                    .get_method(m)
+                    .and_then(|sym| symbols.get_proto(sym.proto))
+                    .map(|pr| pr.ret),
+                Op::InstanceGet { field, .. } | Op::StaticGet { field, .. } => {
+                    symbols.get_field(field).map(|f| f.ty)
+                }
+                Op::Exception { .. } => self.caught_class(self.cx.inst(i)?.block, throwable)?,
+                _ => None,
+            };
+            let Some(c) = class.filter(|&c| symbols.is_class(c)) else {
+                return Ok(None);
+            };
+            acc = match acc {
+                None => Some(c),
+                Some(a) => self.common_superclass(a, c)?,
+            };
+            if acc.is_none() {
+                return Ok(None);
+            }
+        }
+        Ok(acc.filter(|&c| self.cx.program.is_subtype(c, throwable) == Subtype::Yes))
+    }
+
+    /// The class handler block `h` catches: its catch edges' one type, `Throwable` when
+    /// one of them catches everything, the nearest common superclass when they differ.
+    fn caught_class(&mut self, h: BlockId, throwable: TypeId) -> Result<Option<TypeId>> {
+        let mut acc: Option<TypeId> = None;
+        let preds = &self.cx.block(h)?.preds;
+        self.cx.charge(preds.len() as u64 + 1)?;
+        for p in preds {
+            let dexrs_ir::EdgeKind::Catch(t) = p.edge else {
+                continue;
+            };
+            let c = t.unwrap_or(throwable);
+            acc = match acc {
+                None => Some(c),
+                Some(a) if a == c => Some(a),
+                Some(a) => self.common_superclass(a, c)?,
+            };
+            if acc.is_none() {
+                return Ok(None);
+            }
+        }
+        Ok(acc)
+    }
+
+    /// The nearest class that is `a` or a superclass of it and also `b` or a superclass
+    /// of `b`; `None` when the program does not know both chains to a common class.
+    fn common_superclass(&mut self, a: TypeId, b: TypeId) -> Result<Option<TypeId>> {
+        if a == b {
+            return Ok(Some(a));
+        }
+        let program = self.cx.program;
+        let mut above_a: BTreeSet<TypeId> = BTreeSet::from([a]);
+        for s in program.superclass_chain(a) {
+            self.cx.charge(1)?;
+            above_a.insert(s);
+        }
+        if above_a.contains(&b) {
+            return Ok(Some(b));
+        }
+        for s in program.superclass_chain(b) {
+            self.cx.charge(1)?;
+            if above_a.contains(&s) {
+                return Ok(Some(s));
+            }
+        }
+        Ok(None)
     }
 
     /// A parallel copy: the phis' variables take the sources at once. Sources read

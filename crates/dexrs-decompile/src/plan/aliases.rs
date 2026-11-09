@@ -28,25 +28,80 @@ use rayon::prelude::*;
 
 use super::bridges::Bridges;
 use super::units::{Membership, Units};
+use crate::enum_order::{self, IrSource, Lifter};
 use crate::names::binary_name;
 
 /// The package the unnamed package is printed as when classes of named packages refer to
 /// its classes (Java cannot import from the unnamed package).
 pub(crate) const DEFAULT_PACKAGE: &str = "defpackage";
 
-/// Builds the alias table.
+/// Builds the alias table; `lift_budget` bounds what reading one enum's `<clinit>` for its
+/// constants' names may lift and analyse.
 pub(crate) fn compute(
     program: &Program<'_>,
     units: &Units,
     decl_refs: &DeclRefs,
     bridges: &Bridges,
+    lift_budget: u64,
 ) -> AliasTable {
     let mut t = AliasTable::default();
     classes(program, units, decl_refs, &mut t);
     framework_classes(program, &mut t);
-    fields(program, units, decl_refs, &mut t);
+    let constants = enum_constant_names(program, lift_budget);
+    fields(program, units, decl_refs, &constants, &mut t);
     methods(program, bridges, &mut t);
     t
+}
+
+/// Whether `name` can be an enum constant's alias: a valid name that is no restricted
+/// identifier and none of the names a field is always renamed from.
+fn is_constant_name(name: &str) -> bool {
+    is_valid_name(name)
+        && !RESTRICTED_IDENTIFIERS.contains(&name)
+        && name != "$assertionsDisabled"
+        && !name.starts_with("val$")
+}
+
+/// The name each enum constant is created with (`docs/DECOMPILE.md` §2, "Aliases"): for
+/// every `ACC_ENUM` class of the program, the string literal its `<clinit>` passes on to
+/// `java.lang.Enum(String, int)` for each of its static `ACC_ENUM` fields it assigns a
+/// fresh instance ([`enum_order::constant_names`]). R8 renames the fields but keeps the
+/// strings, which `name()`, `toString()` and `valueOf` return. Each enum is read on its own
+/// lift budget (its `<clinit>` and the constructors of the chain each lifted once), in
+/// parallel over the enums and merged in `ClassId` order; an enum whose `<clinit>` does not
+/// lift names nothing.
+fn enum_constant_names(program: &Program<'_>, lift_budget: u64) -> BTreeMap<FieldId, String> {
+    let s = program.symbols();
+    let enums: Vec<&ClassDef> = program.classes().filter(|c| c.access.is_enum()).collect();
+    let per_enum: Vec<Vec<(FieldId, String)>> = enums
+        .par_iter()
+        .map(|def| {
+            let constants: BTreeSet<FieldId> = def
+                .fields
+                .iter()
+                .filter(|f| f.access.is_static() && f.access.is_enum())
+                .map(|f| f.id)
+                .collect();
+            if constants.is_empty() {
+                return Vec::new();
+            }
+            let Some(clinit) = def.methods.iter().find(|m| {
+                m.code.is_some()
+                    && s.get_method(m.id).and_then(|x| s.get_string(x.name)) == Some("<clinit>")
+            }) else {
+                return Vec::new();
+            };
+            let lifter = Lifter::new(program, lift_budget);
+            let Some(ir) = lifter.ir(clinit.id) else {
+                return Vec::new();
+            };
+            enum_order::constant_names(program, &lifter, &ir, &constants)
+                .into_iter()
+                .filter_map(|(f, name)| s.get_string(name).map(|n| (f, n.to_owned())))
+                .collect()
+        })
+        .collect();
+    per_enum.into_iter().flatten().collect()
 }
 
 /// Whether `name` can be printed as a declared name: a Java identifier that is no reserved
@@ -259,10 +314,11 @@ fn classes(program: &Program<'_>, units: &Units, decl_refs: &DeclRefs, table: &m
             *slot = Some(name);
         }
     }
+    let named = named_outside(program, units, decl_refs);
     // Nested classes, depth first from each top-level class, children in id order.
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); count];
     for (i, m) in units.membership.iter().enumerate() {
-        if let Membership::Enclosed(p) | Membership::Joined(p) = m {
+        if let Membership::Enclosed(p) | Membership::EnumBody(p) | Membership::Joined(p) = m {
             if let Some(list) = children.get_mut(p.index()) {
                 list.push(i);
             }
@@ -305,6 +361,7 @@ fn classes(program: &Program<'_>, units: &Units, decl_refs: &DeclRefs, table: &m
             nested_alias(
                 program,
                 units,
+                &named,
                 child,
                 at,
                 &on_path,
@@ -321,6 +378,98 @@ fn classes(program: &Program<'_>, units: &Units, decl_refs: &DeclRefs, table: &m
     }
 }
 
+/// The local and anonymous classes (by their declarations, rule (1) of the units placing
+/// them) whose type or members a class outside their enclosing class names: a class of
+/// another unit (R8's type strengthening retypes fields, parameters and returns to an
+/// anonymous class, and its inlining moves code naming it), or a class of the unit not
+/// nested in the enclosing one; their own nested classes count as inside. A class that
+/// reads a field typed as one or calls a method returning one names it too, since its
+/// printed code declares the value it gets. Java can name such a class only as a member
+/// of its enclosing class (`docs/DECOMPILE.md` §9, §10 step 3), so its alias nests it as
+/// one and finish places it so. A reference is any of [`referring_classes`] (instructions,
+/// method handles and declarations). Computed in parallel over the candidates; each walk
+/// up the nesting is bounded.
+fn named_outside(program: &Program<'_>, units: &Units, decl_refs: &DeclRefs) -> BTreeSet<ClassId> {
+    let candidates: Vec<(ClassId, ClassId)> = units
+        .membership
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| {
+            let Membership::Enclosed(outer) = *m else {
+                return None;
+            };
+            let id = ClassId(u32::try_from(i).ok()?);
+            let d = program.class_decl(program.get_class_by_id(id)?.ty)?;
+            (d.simple_name.is_none() || matches!(d.enclosing, Enclosing::Method(_)))
+                .then_some((id, outer))
+        })
+        .collect();
+    // Whether class `r` is `outer` or nested in it, by the units' nesting.
+    let within = |mut r: ClassId, outer: ClassId| {
+        for _ in 0..MAX_NESTING_WALK {
+            if r == outer {
+                return true;
+            }
+            match units.membership.get(r.index()) {
+                Some(Membership::Enclosed(p) | Membership::EnumBody(p) | Membership::Joined(p)) => {
+                    r = *p;
+                }
+                _ => return false,
+            }
+        }
+        false
+    };
+    // The fields typed as a candidate and the methods returning one (arrays of it
+    // included): a class reading such a field or calling such a method holds a value of
+    // the type, which its printed code names (a local's declaration, a cast).
+    let s = program.symbols();
+    let index: BTreeMap<TypeId, usize> = candidates
+        .iter()
+        .enumerate()
+        .map(|(k, &(id, _))| (program.class_by_id(id).ty, k))
+        .collect();
+    let candidate_of = |t: TypeId| s.element_type(t).and_then(|e| index.get(&e).copied());
+    let mut carriers: Vec<Vec<RefKey>> = vec![Vec::new(); candidates.len()];
+    for c in program.classes() {
+        for f in &c.fields {
+            if let Some(k) = s.get_field(f.id).and_then(|x| candidate_of(x.ty)) {
+                if let Some(list) = carriers.get_mut(k) {
+                    list.push(RefKey::Field(f.id));
+                }
+            }
+        }
+        for m in &c.methods {
+            let ret = s
+                .get_method(m.id)
+                .and_then(|x| s.get_proto(x.proto))
+                .map(|p| p.ret);
+            if let Some(k) = ret.and_then(candidate_of) {
+                if let Some(list) = carriers.get_mut(k) {
+                    list.push(RefKey::Method(m.id));
+                }
+            }
+        }
+    }
+    candidates
+        .par_iter()
+        .zip(carriers.par_iter())
+        .filter(|&(&(id, outer), carried)| {
+            let ty = program.class_by_id(id).ty;
+            std::iter::once(RefKey::Class(ty))
+                .chain(carried.iter().copied())
+                .any(|key| {
+                    referring_classes(program, decl_refs, key)
+                        .into_iter()
+                        .any(|r| r != id && !within(r, outer))
+                })
+        })
+        .map(|(&(id, _), _)| id)
+        .collect()
+}
+
+/// How many enclosing classes a walk up the nesting visits at most.
+const MAX_NESTING_WALK: usize = 256;
+
 /// The alias of nested class `i`, enclosed in class `outer`, with the names of its
 /// enclosing classes counted in `on_path` and the member names each outer class's members
 /// took in `taken`.
@@ -331,6 +480,7 @@ fn classes(program: &Program<'_>, units: &Units, decl_refs: &DeclRefs, table: &m
 fn nested_alias(
     program: &Program<'_>,
     units: &Units,
+    named: &BTreeSet<ClassId>,
     i: usize,
     outer: usize,
     on_path: &BTreeMap<String, usize>,
@@ -353,11 +503,17 @@ fn nested_alias(
     let last = last_segment(&binary).to_owned();
     let membership = units.membership.get(i).copied().unwrap_or(Membership::Top);
     let decl = program.class_decl(def.ty);
+    let outside = named.contains(&id);
     let (nesting, own) = match (&membership, &decl) {
-        (Membership::Joined(_), _) | (_, None) => (ClassNesting::Member, Some(last.clone())),
+        (Membership::Joined(_) | Membership::EnumBody(_), _) | (_, None) => {
+            (ClassNesting::Member, Some(last.clone()))
+        }
         (_, Some(d)) => {
             let named = d.simple_name.as_deref().map(str::to_owned);
             let nesting = match (&d.enclosing, &named) {
+                // A local or anonymous class named outside its enclosing class can only be
+                // named as a member there (finish places it so).
+                (_, None) | (Enclosing::Method(_), Some(_)) if outside => ClassNesting::Member,
                 (_, None) => ClassNesting::Anonymous,
                 (Enclosing::Method(_), Some(_)) => ClassNesting::Local,
                 _ => ClassNesting::Member,
@@ -450,37 +606,69 @@ fn root_packages(program: &Program<'_>) -> BTreeSet<String> {
     out
 }
 
-/// Field renames at their declarations and under every id resolving to them: two fields of
-/// one class with one name, names that are no valid identifiers, `$assertionsDisabled` and
-/// `val$<name>`, and a field named like a root package that a qualified name in the field's
-/// scope starts with ([`root_scopes`]).
-fn fields(program: &Program<'_>, units: &Units, decl_refs: &DeclRefs, t: &mut AliasTable) {
+/// Field renames at their declarations and under every id resolving to them: an enum
+/// constant whose `<clinit>` creates it with another name (`constants`) takes that name;
+/// then two fields of one class with one name (a constant's claimed name counts first),
+/// names that are no valid identifiers, `$assertionsDisabled` and `val$<name>`, and a field
+/// named like a root package that a qualified name in the field's scope starts with
+/// ([`root_scopes`]) get `f` and their id.
+fn fields(
+    program: &Program<'_>,
+    units: &Units,
+    decl_refs: &DeclRefs,
+    constants: &BTreeMap<FieldId, String>,
+    t: &mut AliasTable,
+) {
     let s = program.symbols();
     let roots = root_packages(program);
     // Fields named like a root package, by root: renamed only where the root is used.
     let mut by_root: Vec<(FieldId, TypeId, String)> = Vec::new();
     let mut renamed: BTreeSet<FieldId> = BTreeSet::new();
     for c in program.classes() {
-        let mut seen: BTreeSet<StringId> = BTreeSet::new();
         let mut ids: BTreeSet<FieldId> = BTreeSet::new();
-        for f in &c.fields {
-            if !ids.insert(f.id) {
-                continue;
+        let fields: Vec<FieldId> = c
+            .fields
+            .iter()
+            .map(|f| f.id)
+            .filter(|&f| ids.insert(f))
+            .collect();
+        // The names the class's fields print under, claimed in turn: enum constants with
+        // their creation name first, so that a field R8 gave that name yields it.
+        let mut taken: BTreeSet<&str> = BTreeSet::new();
+        let mut claimed: BTreeMap<FieldId, &str> = BTreeMap::new();
+        for f in &fields {
+            if let Some(n) = constants.get(f).map(String::as_str) {
+                if is_constant_name(n) && taken.insert(n) {
+                    claimed.insert(*f, n);
+                }
             }
-            let Some(sym) = s.get_field(f.id) else {
+        }
+        for &f in &fields {
+            let Some(sym) = s.get_field(f) else {
                 continue;
             };
             let name = s.get_string(sym.name).unwrap_or("");
-            let duplicate = !seen.insert(sym.name);
-            if duplicate
-                || !is_valid_name(name)
-                || name == "$assertionsDisabled"
-                || name.starts_with("val$")
-            {
-                t.rename_field(f.id, &format!("f{}", f.id.0), name);
-                renamed.insert(f.id);
-            } else if roots.contains(name) {
-                by_root.push((f.id, c.ty, name.to_owned()));
+            let printed = if let Some(&n) = claimed.get(&f) {
+                if n != name {
+                    t.rename_field(f, n, name);
+                    renamed.insert(f);
+                }
+                n
+            } else {
+                let duplicate = !taken.insert(name);
+                if duplicate
+                    || !is_valid_name(name)
+                    || name == "$assertionsDisabled"
+                    || name.starts_with("val$")
+                {
+                    t.rename_field(f, &format!("f{}", f.0), name);
+                    renamed.insert(f);
+                    continue;
+                }
+                name
+            };
+            if roots.contains(printed) {
+                by_root.push((f, c.ty, printed.to_owned()));
             }
         }
     }
@@ -492,7 +680,11 @@ fn fields(program: &Program<'_>, units: &Units, decl_refs: &DeclRefs, t: &mut Al
                 .get(&root)
                 .is_some_and(|marked| marked.contains(&class))
             {
-                t.rename_field(f, &format!("f{}", f.0), &root);
+                let original = s
+                    .get_field(f)
+                    .and_then(|x| s.get_string(x.name))
+                    .unwrap_or("");
+                t.rename_field(f, &format!("f{}", f.0), original);
                 renamed.insert(f);
             }
         }
@@ -514,15 +706,18 @@ fn fields(program: &Program<'_>, units: &Units, decl_refs: &DeclRefs, t: &mut Al
                 .map(|d| d.id),
             _ => None,
         };
-        if let Some(d) = decl.filter(|d| renamed.contains(d)) {
-            let new = format!("f{}", d.0);
-            let original = s
-                .get_field(f)
-                .and_then(|x| s.get_string(x.name))
-                .unwrap_or("")
-                .to_owned();
-            t.rename_field(f, &new, &original);
-        }
+        let Some(new) = decl
+            .filter(|d| renamed.contains(d))
+            .and_then(|d| t.field(d).map(|a| a.name.clone()))
+        else {
+            continue;
+        };
+        let original = s
+            .get_field(f)
+            .and_then(|x| s.get_string(x.name))
+            .unwrap_or("")
+            .to_owned();
+        t.rename_field(f, &new, &original);
     }
 }
 
@@ -646,7 +841,9 @@ fn scope_of(
                 }
             }
             at = match units.membership.get(c.index()) {
-                Some(Membership::Enclosed(p) | Membership::Joined(p)) => Some(*p),
+                Some(Membership::Enclosed(p) | Membership::EnumBody(p) | Membership::Joined(p)) => {
+                    Some(*p)
+                }
                 _ => None,
             };
         }

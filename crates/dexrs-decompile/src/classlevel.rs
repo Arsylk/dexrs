@@ -7,9 +7,10 @@
 //!   come from the `ACC_ENUM` fields in ordinal order ([`crate::enum_order`]), each passing cast default
 //!   arguments to an enum constructor (whose `name` and `ordinal` parameters Java does not
 //!   write); `values()`, `valueOf(String)`, `$values()` and `$VALUES` are hidden; a
-//!   constant whose field `<clinit>` assigns an instance of an `ACC_ENUM` subclass prints
-//!   that subclass as its body, without its constructors; an `ACC_ENUM` subclass never
-//!   prints as a class. The constructors only throw (bytecode tier). `<clinit>` is read
+//!   constant whose field `<clinit>` assigns an instance of a subclass prints that subclass
+//!   as its body, without its constructors; a subclass of the enum never prints as a class.
+//!   javac's constant bodies are `ACC_ENUM` anonymous classes, kotlinc's enum entry classes
+//!   named member classes without the flag; Java can declare either only as a body. The constructors only throw (bytecode tier). `<clinit>` is read
 //!   from its IR, lifted on demand when it was forced to the bytecode tier; when it has
 //!   none, the enum's abstract methods become throwing stubs, so constants without bodies
 //!   stay legal. A printed `<clinit>` loses what builds the constants and their array,
@@ -232,7 +233,10 @@ fn enum_fallback(
     // constant's field is assigned an instance of, from <clinit> (lifted when it was
     // forced to the bytecode tier).
     let facts = cx.on_demand.enum_facts(cx, ty, clinit, &constants);
-    // ACC_ENUM subclasses of the enum in the unit: the constant bodies that can print.
+    // Subclasses of the enum in the unit: the constant bodies that can print. javac marks
+    // them `ACC_ENUM`; kotlinc's enum entry classes are named member classes without the
+    // flag. Java can declare a subclass of an enum only as a constant body, so every one
+    // counts.
     let subclasses: Vec<(ClassId, TypeId)> = ast
         .classes
         .iter()
@@ -241,7 +245,7 @@ fn enum_fallback(
                 && cx
                     .program
                     .get_class_by_id(k.id)
-                    .is_some_and(|d| d.superclass == Some(ty) && d.access.is_enum())
+                    .is_some_and(|d| d.superclass == Some(ty))
         })
         .map(|k| (k.id, k.ty))
         .collect();
@@ -315,7 +319,12 @@ fn enum_fallback(
     for key in hide_keys {
         dexrs_idioms::hide::hide(ast, key, HiddenReason::new(HideKind::EnumSupport));
     }
-    // Subclasses: matched ones lose their constructors, the others never print.
+    // Subclasses: matched ones lose their constructors and print only as their constant's
+    // body (a named member class is no member any more), the others never print.
+    for c in &mut ast.classes {
+        c.members
+            .retain(|m| !matches!(m, MemberAst::Class(k) if matched.contains(k)));
+    }
     for (sub, _) in &subclasses {
         if matched.contains(sub) {
             let ctor_ids: Vec<MethodId> = ast
@@ -344,14 +353,13 @@ fn enum_fallback(
     }
     // <clinit>: drop the statements that build the constants and their array.
     if let Some(m) = clinit {
-        // Every ACC_ENUM subclass of the enum in the program, also the constant bodies R8
-        // moved out of the enum's unit: Java cannot create any of them.
+        // Every subclass of the enum in the program, also a constant body outside the
+        // enum's unit: Java cannot create any of them.
         let mut bodies: BTreeSet<TypeId> = cx
             .program
             .subclasses(ty)
             .iter()
             .filter_map(|&k| cx.program.get_class_by_id(k))
-            .filter(|d| d.access.is_enum())
             .map(|d| d.ty)
             .collect();
         bodies.extend(subclasses.iter().map(|(_, t)| *t));
@@ -416,7 +424,7 @@ struct ClinitShape<'a> {
     enum_ty: TypeId,
     /// `E[]`, when interned.
     array_ty: Option<TypeId>,
-    /// Its `ACC_ENUM` subclasses (constant bodies), wherever they are.
+    /// Its subclasses (constant bodies), wherever they are.
     bodies: &'a BTreeSet<TypeId>,
     /// Its constants, with their printed types.
     constants: &'a BTreeMap<FieldId, JType>,

@@ -20,6 +20,10 @@
 //! - `exec` on a set with a class that cannot be loaded runs the rest of the set, reports
 //!   members R lacks although the domain cannot call them, and keeps its time budget; the
 //!   Rust side's own timeout kills a run that takes too long.
+//! - `exec` offers the original only what it can receive: no `Proxy` of an interface the
+//!   original seals (java17's `Shapes.describe(Shapes$Shape)` against its unsealed
+//!   recompilation, and a functional value applied to such a parameter), and a tuple whose
+//!   receiver or arguments the original cannot build is original-diverges, not compared.
 //!
 //! Every test skips, saying why, when the machine has no JDK 17 or newer.
 
@@ -1327,4 +1331,176 @@ fn exec_reports_unloadable_classes_missing_members_and_keeps_its_time_bounds() {
         .unwrap_err();
     assert!(err.contains("did not finish within"), "{err}");
     assert!(started.elapsed() < Duration::from_secs(60), "{err}");
+}
+
+/// A sealed one-method interface, a method taking it, and a functional value whose method
+/// takes it. The JDK refuses to proxy a sealed interface, so the original can never receive
+/// a `Proxy` of `S`; below min-api 34 the DEX does not record the sealing, and the
+/// decompiled `S` ([`SEALED_R`]) is an ordinary interface.
+const SEALED: &str = "package sl;\n\npublic class Sealed {\n    public sealed interface S permits Impl {\n        int value();\n    }\n\n    public static final class Impl implements S {\n        public int value() {\n            return 1;\n        }\n    }\n\n    public interface Handler {\n        String handle(S s);\n    }\n\n    public static String describe(S s) {\n        return s == null ? \"null\" : \"value \" + s.value();\n    }\n\n    public static Handler handler() {\n        return s -> s == null ? \"none\" : \"some \" + s.value();\n    }\n}\n";
+/// A class whose original constructor throws when it builds a second instance in one loader:
+/// the original cannot build the second `Fragile` argument of [`PAIR`]'s tuples. The
+/// recompiled copy ([`FRAGILE_R`]) never throws.
+const FRAGILE: &str = "package sl;\n\npublic class Fragile {\n    static int built;\n\n    public Fragile() {\n        if (++built > 1) {\n            throw new IllegalStateException(\"built twice\");\n        }\n    }\n}\n";
+const FRAGILE_R: &str = "package sl;\n\npublic class Fragile {\n    static int built;\n\n    public Fragile() {\n        ++built;\n    }\n}\n";
+const PAIR: &str = "package sl;\n\npublic class Pair {\n    public static int both(Fragile a, Fragile b) {\n        return (a == null ? 0 : 1) + (b == null ? 0 : 2);\n    }\n}\n";
+
+fn unsealed(source: &str) -> String {
+    source
+        .replace("sealed interface S permits Impl", "interface S")
+        .replace(
+            " sealed interface Shape permits Circle, Square, Poly",
+            " interface Shape",
+        )
+        .replace(" sealed class Poly", " class Poly")
+        .replace(" non-sealed class Quad", " class Quad")
+}
+
+#[test]
+fn exec_offers_the_original_only_what_it_can_receive() {
+    let Some(tool) = javacheck_or_skip("exec_offers_the_original_only_what_it_can_receive") else {
+        return;
+    };
+    let dir = ScratchDir::new("javacheck-sealed");
+    // The scratch set: the original is sealed, the recompiled copy unsealed.
+    let (orig, rec) = (dir.join("orig"), dir.join("rec"));
+    let sealed_r = unsealed(SEALED);
+    assert!(!sealed_r.contains("sealed"), "{sealed_r}");
+    javac(
+        tool,
+        &["--release", "17"],
+        &[
+            write(&dir.join("o/sl/Sealed.java"), SEALED),
+            write(&dir.join("o/sl/Fragile.java"), FRAGILE),
+            write(&dir.join("o/sl/Pair.java"), PAIR),
+        ],
+        &orig,
+    );
+    javac(
+        tool,
+        &["--release", "17"],
+        &[
+            write(&dir.join("r/sl/Sealed.java"), &sealed_r),
+            write(&dir.join("r/sl/Fragile.java"), FRAGILE_R),
+            write(&dir.join("r/sl/Pair.java"), PAIR),
+        ],
+        &rec,
+    );
+    // The fixture that showed it: java17's Shapes, compiled with the fixture command, against
+    // the same source as dex-rs prints it from a min-api 26 DEX, without its sealing.
+    let shapes = java_fixture_sources("java17")
+        .into_iter()
+        .find(|p| p.file_name().is_some_and(|n| n == "Shapes.java"))
+        .unwrap();
+    let shapes_src = std::fs::read_to_string(&shapes).unwrap();
+    let shapes_r = unsealed(&shapes_src);
+    for sealing in [
+        "permits Circle",
+        "sealed interface Shape",
+        "sealed class Poly",
+        "non-sealed class Quad",
+    ] {
+        assert!(!shapes_r.contains(sealing), "{sealing} in {shapes_r}");
+    }
+    let fixture_args = [
+        "-g",
+        "-parameters",
+        "--release",
+        "17",
+        "-encoding",
+        "UTF-8",
+        "-Xlint:none",
+    ];
+    let (shapes_orig, shapes_rec) = (dir.join("shapes-orig"), dir.join("shapes-rec"));
+    javac(
+        tool,
+        &fixture_args,
+        std::slice::from_ref(&shapes),
+        &shapes_orig,
+    );
+    javac(
+        tool,
+        &fixture_args,
+        &[write(&dir.join("shapes/Shapes.java"), &shapes_r)],
+        &shapes_rec,
+    );
+    let entry = |name: &str, o: &Path, r: &Path| {
+        let mut e = vec![
+            ("name", JsonValue::str(name)),
+            ("original", JsonValue::strs([path_str(o)])),
+            ("recompiled", JsonValue::strs([path_str(r)])),
+        ];
+        if name == "java17" {
+            e.push((
+                "methods",
+                JsonValue::Array(dex_methods(&fixtures_dir().join("java-java17.dex"))),
+            ));
+        }
+        JsonValue::object(e)
+    };
+    let result = run_within(
+        tool,
+        "exec",
+        &JsonValue::object([
+            ("variant", JsonValue::str("sealed")),
+            (
+                "sets",
+                JsonValue::Array(vec![
+                    entry("sl", &orig, &rec),
+                    entry("java17", &shapes_orig, &shapes_rec),
+                ]),
+            ),
+        ]),
+        600,
+    );
+
+    let s = set(&result, "sl");
+    let c = s.get("counts").unwrap();
+    println!("sealed scratch set: {}", c.to_json());
+    assert_eq!(
+        num(c, "differences"),
+        0,
+        "{}",
+        s.get("differences").unwrap().to_pretty()
+    );
+    // describe(S): null only, no Proxy of the sealed interface.
+    let describe = subject(s, "sl.Sealed", "describe");
+    assert_eq!(
+        describe.get("domain_sizes").unwrap().to_json(),
+        "[1]",
+        "{}",
+        describe.to_json()
+    );
+    assert_eq!(num(describe, "executed"), 1, "{}", describe.to_json());
+    // handler(): the returned lambda is applied to the original's domain of S on every side,
+    // although R's S is not sealed.
+    let handler = subject(s, "sl.Sealed", "handler");
+    assert_eq!(num(handler, "executed"), 1, "{}", handler.to_json());
+    // Pair.both(Fragile, Fragile): (null, null), (null, new), (new, null), (new, new). The
+    // original builds one Fragile per loader, so it cannot build the last two tuples: they
+    // are original-diverges, not compared with R, which builds them.
+    let both = subject(s, "sl.Pair", "both");
+    assert_eq!(num(both, "tuples"), 4, "{}", both.to_json());
+    assert_eq!(num(both, "executed"), 2, "{}", both.to_json());
+    assert_eq!(num(both, "original_diverges"), 2, "{}", both.to_json());
+    assert_eq!(num(both, "differences"), 0, "{}", both.to_json());
+
+    let s = set(&result, "java17");
+    let c = s.get("counts").unwrap();
+    println!("java17 Shapes, unsealed in R: {}", c.to_json());
+    assert_eq!(
+        num(c, "differences"),
+        0,
+        "{}",
+        s.get("differences").unwrap().to_pretty()
+    );
+    let describe = subject(s, "fx.java.java17.Shapes", "describe");
+    assert_eq!(
+        describe.get("domain_sizes").unwrap().to_json(),
+        "[1]",
+        "{}",
+        describe.to_json()
+    );
+    assert_eq!(num(describe, "executed"), 1, "{}", describe.to_json());
+    assert_eq!(num(c, "subjects_executed"), num(c, "callable"));
 }

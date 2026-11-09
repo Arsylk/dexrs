@@ -87,6 +87,7 @@ dependencies = [
 name = "dexrs-ast"
 version = "0.1.0"
 dependencies = [
+ "dexrs-classfile",
  "dexrs-ir",
  "dexrs-model",
  "dexrs-testkit",

@@ -11,8 +11,12 @@
 //! body becomes `try { body } catch (E1 | E2 e) { throw dexrs$sneaky(e); }` over the
 //! maximal undeclarable types: the exception leaves the method exactly as before. The
 //! helper is a synthesised member (`dexrs_ast::SynthMethodAst`) whose name the alias table
-//! never assigns; a class gets it once. Constructors and static initialisers override
-//! nothing and are left alone.
+//! never assigns; a class gets it once. A static initialiser may declare nothing, so the
+//! plan makes everything it raises undeclarable: its block is wrapped the same way, `static
+//! { try { body } catch (E1 | E2 e) { throw dexrs$sneaky(e); } }`, after the
+//! field-initialisers pass has taken the stores it could (legalise runs after the
+//! fixpoint), which leaves in the block every store whose right-hand side calls a method
+//! declaring one of those exceptions. Constructors override nothing and are left alone.
 
 use dexrs_ast::{
     CatchClause, Expr, ExprKind, JParam, JType, JTypeParam, JTypeVarOwner, LocalDecl, MemberAst,
@@ -98,7 +102,11 @@ fn wrap(cx: &mut Cx<'_>, stmts: &mut Vec<Stmt>, runtime: TypeId) -> bool {
     let Some(m) = cx.method() else {
         return false;
     };
-    if !matches!(m.kind, MethodKind::Instance | MethodKind::Static) || wrapped(stmts) {
+    if !matches!(
+        m.kind,
+        MethodKind::Instance | MethodKind::Static | MethodKind::StaticInit
+    ) || wrapped(stmts)
+    {
         return false;
     }
     let Some(t) = cx.facts.plan.throws(m.id) else {

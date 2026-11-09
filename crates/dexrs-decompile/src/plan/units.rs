@@ -2,8 +2,13 @@
 //! it.
 //!
 //! (1) A class whose `EnclosingClass` or `EnclosingMethod` annotation names a defined class
-//! joins that class's unit, transitively; a cycle of such annotations is cut at its
-//! smallest class, which becomes a top. (2) A synthetic class with no enclosing annotation
+//! joins that class's unit, transitively; so does a class without such an annotation whose
+//! superclass is an `ACC_ENUM` class of the program: a constant body R8 moved out of its
+//! enum and stripped of its annotations joins its enum's unit (javac marks its bodies
+//! `ACC_ENUM`, kotlinc's enum entry classes are not; Java can declare a subclass of an enum
+//! only as a constant body). A cycle of either relation is cut at its smallest class, which
+//! becomes a top. (2) A synthetic class
+//! with no enclosing annotation
 //! joins a unit when every reference to it, other than those of its own unit, lies in that
 //! unit; the rule is applied in `ClassId` order until no class moves. (3) Every other
 //! class is its own unit.
@@ -26,6 +31,9 @@ pub(crate) enum Membership {
     Top,
     /// Rule (1): nested in the given class through an enclosing annotation.
     Enclosed(ClassId),
+    /// Rule (1) for an enum constant body without an enclosing annotation: a class whose
+    /// superclass is the given `ACC_ENUM` class.
+    EnumBody(ClassId),
     /// Rule (2): a synthetic class that joined the unit of the given top-level class.
     Joined(ClassId),
 }
@@ -75,15 +83,38 @@ pub(crate) fn enclosing_class(program: &Program<'_>, c: ClassId) -> Option<Class
     (parent != c).then_some(parent)
 }
 
+/// The enum whose constant body class `c` is when no enclosing annotation places it: the
+/// superclass of `c`, when that is an `ACC_ENUM` class of the program other than `c` (R8
+/// moves constant bodies out of their enum and strips their `EnclosingClass` and
+/// `InnerClass` annotations). `DECOMPILE.md` §2 names `ACC_ENUM` bodies; kotlinc's enum
+/// entry classes lack the flag, and Java can declare any subclass of an enum only as a
+/// constant body, so the flag of `c` is not required.
+pub(crate) fn enum_of_body(program: &Program<'_>, c: ClassId) -> Option<ClassId> {
+    let def = program.get_class_by_id(c)?;
+    let sup = program.class_id(def.superclass?)?;
+    let enum_def = program.get_class_by_id(sup)?;
+    (sup != c && enum_def.access.is_enum()).then_some(sup)
+}
+
 /// Computes each class's membership and top-level class.
 pub(crate) fn memberships(program: &Program<'_>, decl_refs: &DeclRefs) -> Units {
     let n = program.class_count();
     let ids: Vec<ClassId> = (0..n).filter_map(class_id).collect();
-    // Rule (1): parents through the enclosing annotations.
-    let mut parent: Vec<Option<ClassId>> = ids
+    // Rule (1): parents through the enclosing annotations, else, for a constant body
+    // without one, its enum. The parent relation is walked to its roots after its cycles
+    // are cut, so a chain of either kind joins transitively in linear time.
+    let parents: Vec<(Option<ClassId>, bool)> = ids
         .par_iter()
-        .map(|&c| enclosing_class(program, c))
+        .map(|&c| match enclosing_class(program, c) {
+            Some(p) => (Some(p), false),
+            None => (enum_of_body(program, c), true),
+        })
         .collect();
+    let body_of: Vec<bool> = parents
+        .iter()
+        .map(|&(p, body)| p.is_some() && body)
+        .collect();
+    let mut parent: Vec<Option<ClassId>> = parents.into_iter().map(|(p, _)| p).collect();
     cut_cycles(&mut parent);
     let top1: Vec<ClassId> = roots(&parent);
     let parent_of = |c: ClassId| parent.get(c.index()).copied().flatten();
@@ -178,6 +209,7 @@ pub(crate) fn memberships(program: &Program<'_>, decl_refs: &DeclRefs) -> Units 
         .zip(&top)
         .enumerate()
         .map(|(i, (&c, &t))| match parent_of(c) {
+            Some(p) if body_of.get(i).copied().unwrap_or(false) => Membership::EnumBody(p),
             Some(p) => Membership::Enclosed(p),
             None if link.get(i).copied().flatten().is_some() => Membership::Joined(t),
             None => Membership::Top,

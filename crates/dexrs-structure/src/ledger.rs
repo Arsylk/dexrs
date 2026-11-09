@@ -93,6 +93,12 @@ pub struct Ledger {
     /// printed once per emitted copy of their block, as the value assigned to their
     /// variable, and read through it at every use.
     pub const_locals: Vec<InstId>,
+    /// The monitor handlers that do not cover themselves (R8's shape) taken as ordinary
+    /// catch-all clauses because their `synchronized` region did not match, in the order
+    /// they were given up, each with the reason (the `why` of
+    /// [`Error::Monitor`](crate::Error::Monitor)): their monitor operations print as raw
+    /// `Monitor` statements.
+    pub monitor_catch_alls: Vec<(BlockId, &'static str)>,
 }
 
 impl Ledger {
@@ -115,6 +121,7 @@ impl Ledger {
             method_lock: None,
             const_locals: Vec::new(),
             hoisted_ctor: None,
+            monitor_catch_alls: Vec::new(),
         }
     }
 

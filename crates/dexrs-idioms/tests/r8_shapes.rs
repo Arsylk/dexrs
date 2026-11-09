@@ -156,6 +156,7 @@ fn with_class_passes(test: &str, f: impl FnOnce(&Run)) {
 
 const PROLOGUE: &str = "constructor prologue";
 const INNER: &str = "inner and local classes";
+const FIELD_INIT: &str = "field initialisers";
 const ANONYMOUS: &str = "anonymous classes";
 const ENUMS: &str = "enums";
 const LAMBDAS: &str = "lambdas";
@@ -191,6 +192,203 @@ fn inner_classes_are_recognised_by_their_synthetic_field_and_its_use() {
             "{java}"
         );
         assert!(r.healthy("Lr8/Outer$Leak;-><init>(Lr8/Outer;)V"));
+    });
+}
+
+#[test]
+fn the_plan_decides_once_which_member_classes_are_inner() {
+    use dexrs_model::ClassId;
+    let class_of = |program: &Program<'_>, desc: &str| -> ClassId {
+        let ty = program.symbols().lookup_type(desc).unwrap();
+        program.class_id(ty).unwrap()
+    };
+    class_common::with_fixture(&data(), "inner_table", |program| {
+        let mut built = class_common::build(program, None);
+        let lift = |m| class_common::lift_one(program, m);
+        let table = dexrs_idioms::inner_table(program, &built.plan, &lift);
+        // R8's renamed outer field `b`, stored from the parameter before Object(): inner.
+        let in_ = class_of(program, "Lr8/Outer$In;");
+        let d = table.get(in_).expect("Outer$In is inner");
+        let b = program
+            .symbols()
+            .lookup_field_desc("Lr8/Outer$In;->b:Lr8/Outer;")
+            .unwrap();
+        assert_eq!(d.outer_field, Some(b));
+        assert!(d.captures.is_empty());
+        let ctor = program
+            .symbols()
+            .lookup_method_desc("Lr8/Outer$In;-><init>(Lr8/Outer;)V")
+            .unwrap();
+        assert_eq!(d.dropped.get(&ctor), Some(&vec![(0, b)]));
+        // Reader reads Outer$Leak's field through another object: not inner, whatever unit
+        // decides. Local and anonymous classes are left to their unit.
+        assert!(table.get(class_of(program, "Lr8/Outer$Leak;")).is_none());
+        assert!(table.get(class_of(program, "Lr8/K$f$1;")).is_none());
+        // The passes with the table decide as without it here.
+        let without = run(program, false);
+        built.plan = built.plan.clone().with_inner(table);
+        let units = std::mem::take(&mut built.units);
+        for u in &units {
+            let facts = class_common::facts(program, &built, u, &lift);
+            let mut unit = u.unit.clone();
+            let verdicts = run_class_passes(&mut unit, &facts, &mut Fuel::new(200_000_000));
+            let top = program
+                .symbols()
+                .type_desc(program.class_by_id(unit.top).ty)
+                .to_owned();
+            assert_eq!(
+                class_common::java(program, &built.plan, &unit),
+                without.java[&top],
+                "{top}"
+            );
+            // Only a class the table leaves out is refused for it (Outer$Leak, which the
+            // unit refused anyway for the read in Reader).
+            let leak = dexrs_ast::MemberKey::Class(class_of(program, "Lr8/Outer$Leak;"));
+            assert!(
+                verdicts.iter().all(|v| v.reason
+                    != "the plan decides otherwise whether the class is inner"
+                    || v.subject == leak),
+                "{top}: {verdicts:?}"
+            );
+        }
+    });
+    // javac's member classes: Inner$In is inner (its this$0 typed Inner), Inner$Nested is
+    // static and not.
+    for v in ["", ".release", ".r8"] {
+        class_common::with_fixture(&format!("java-inner{v}"), "inner_table", |program| {
+            let built = class_common::build(program, None);
+            let lift = |m| class_common::lift_one(program, m);
+            let table = dexrs_idioms::inner_table(program, &built.plan, &lift);
+            let in_ = class_of(program, "Lfx/java/inner/Inner$In;");
+            assert!(
+                table.get(in_).is_some_and(|d| d.outer_field.is_some()),
+                "{v}"
+            );
+            let nested = class_of(program, "Lfx/java/inner/Inner$Nested;");
+            assert!(table.get(nested).is_none(), "{v}");
+        });
+    }
+}
+
+#[test]
+fn an_interface_initialiser_reads_the_fields_its_locals_hold() {
+    // BouncyCastle's OID interfaces: d8 keeps each value in a register for the next store
+    // (`v1 = v0.branch(..)`) instead of reading the field back. Each local read becomes a
+    // read of the field it was stored into, so every store is an initialiser.
+    with_class_passes("interface_initialisers", |r| {
+        let java = r.java("Lr8/Oids;");
+        for line in [
+            "Oid root = new Oid(\"0.4.0\");",
+            "Oid ecc = Oids.root.branch(\"1.1\");",
+            "Oid sig = Oids.ecc.branch(\"4.1\");",
+            "Oid sha1 = Oids.sig.branch(\"1\");",
+            "Oid sha2 = Oids.sig.branch(\"2\");",
+        ] {
+            assert!(java.contains(line), "{line}: {java}");
+        }
+        assert!(!java.contains("static {"), "{java}");
+        assert!(
+            r.fired(
+                FIELD_INIT,
+                "Lr8/Oids;-><clinit>()V",
+                "static stores became initialisers"
+            ),
+            "{:?}",
+            r.verdicts_of(FIELD_INIT, "Lr8/Oids;-><clinit>()V")
+        );
+    });
+}
+
+#[test]
+fn a_static_initialiser_raising_a_checked_exception_is_wrapped() {
+    use dexrs_idioms::{MethodThrows, Plan, PlanParts, UnitParts};
+    class_common::with_fixture(&data(), "clinit_throws", |program| {
+        let mut built = class_common::build(program, None);
+        let lift = |m| class_common::lift_one(program, m);
+        let symbols = program.symbols();
+        let clinit = symbols.lookup_method_desc("Lr8/Io;-><clinit>()V").unwrap();
+        let load = symbols
+            .lookup_method_desc("Lr8/Io;->load()Ljava/lang/Object;")
+            .unwrap();
+        let io = symbols.lookup_type("Ljava/io/IOException;").unwrap();
+        // The plan's throws: everything a <clinit> raises is undeclarable; load() declares
+        // IOException.
+        let mut throws = std::collections::BTreeMap::new();
+        throws.insert(
+            clinit,
+            MethodThrows {
+                printed: Box::default(),
+                from_annotation: false,
+                raised: vec![io].into_boxed_slice(),
+                undeclarable: vec![io].into_boxed_slice(),
+            },
+        );
+        throws.insert(
+            load,
+            MethodThrows {
+                printed: vec![io].into_boxed_slice(),
+                from_annotation: true,
+                raised: vec![io].into_boxed_slice(),
+                undeclarable: Box::default(),
+            },
+        );
+        let parts = PlanParts {
+            units: built
+                .plan
+                .units()
+                .iter()
+                .map(|u| UnitParts {
+                    top: u.top(),
+                    classes: u.classes().to_vec(),
+                })
+                .collect(),
+            aliases: built.plan.aliases().clone(),
+            env: built.plan.env().clone(),
+            throws,
+            framework: None,
+            decl_refs: built.plan.decl_refs().clone(),
+        };
+        built.plan = Plan::new(program, parts).unwrap();
+        let io_class = program
+            .class_id(symbols.lookup_type("Lr8/Io;").unwrap())
+            .unwrap();
+        let units = std::mem::take(&mut built.units);
+        let u = units
+            .iter()
+            .find(|u| u.unit.classes.iter().any(|c| c.id == io_class))
+            .unwrap();
+        let facts = class_common::facts(program, &built, u, &lift);
+        let mut unit = u.unit.clone();
+        // The skeleton prints the plan's throws (built before the plan above had them).
+        if let Some(m) = unit.method_mut(load) {
+            m.throws = vec![dexrs_ast::JType::class(io)];
+        }
+        let report = dexrs_idioms::run_idioms(
+            &mut unit,
+            &facts,
+            dexrs_idioms::IdiomTarget::Java,
+            &mut Fuel::new(200_000_000),
+        );
+        assert!(!report.budget_exhausted);
+        let java = class_common::java(program, &built.plan, &unit);
+        // `a` takes its initialiser; `b = load()` calls a method declaring IOException, which
+        // a field initialiser could not catch: it stays in the static block with what
+        // follows, and the block rethrows through the helper.
+        assert!(java.contains("Object a = new Object();"), "{java}");
+        assert!(!java.contains("Object b = "), "{java}");
+        assert!(
+            java.contains("static {\n        try {\n            b = load();"),
+            "{java}"
+        );
+        assert!(java.contains("} catch (IOException "), "{java}");
+        assert!(java.contains("throw dexrs$sneaky("), "{java}");
+        assert!(
+            java.contains("RuntimeException dexrs$sneaky(Throwable t) throws X"),
+            "{java}"
+        );
+        let health = class_common::health(&unit, &facts);
+        let key = dexrs_ast::MemberKey::Method(clinit);
+        assert!(health.get(&key).is_none_or(Result::is_ok), "{health:?}");
     });
 }
 
@@ -314,14 +512,24 @@ fn the_prologue_leaves_what_it_cannot_prove() {
         let m = "Lr8/ReadsField;-><init>(I)V";
         assert!(r.left(PROLOGUE, m, "constructor call arguments use this"));
         assert!(r.failure(m).contains("MissingCtorCall"));
-        // A null check after an argument with effects would run late.
+        // A null check before an argument with effects cannot wrap the checked argument (it
+        // would run late): the whole prologue computes the first argument in a helper.
         let m = "Lr8/Checked2;-><init>(Ljava/lang/String;)V";
-        assert!(r.left(
-            PROLOGUE,
-            m,
-            "an argument before the checked one has effects"
-        ));
-        assert!(r.failure(m).contains("MissingCtorCall"));
+        assert!(
+            r.fired(PROLOGUE, m, "argument computed in a helper"),
+            "{:?}",
+            r.verdicts_of(PROLOGUE, m)
+        );
+        let java = r.java("Lr8/Checked2;");
+        assert!(java.contains("super(dexrs$arg(str), str);"), "{java}");
+        assert!(
+            java.contains(
+                "private static ThreadGroup dexrs$arg(String str) {\n        \
+                 Objects.requireNonNull(str);\n        return group();"
+            ),
+            "{java}"
+        );
+        assert!(r.healthy(m), "{}", r.failure(m));
         // A final field stored before this(..) (R8's merged constructors store their
         // `$r8$classId` so): Java takes it as assigned by the delegate.
         let m = "Lr8/DelegOk;-><init>(II)V";
@@ -446,6 +654,66 @@ fn the_prologue_types_and_names_its_helpers() {
 }
 
 #[test]
+fn the_prologue_computes_an_argument_in_a_helper() {
+    with_class_passes("prologue_arg", |r| {
+        // A Parcel-reading constructor: the value read, checked and passed to super(..)
+        // moves with its check into a helper that takes the Parcel.
+        let m = "Lr8/P1;-><init>(Landroid/os/Parcel;)V";
+        assert!(
+            r.fired(PROLOGUE, m, "argument computed in a helper"),
+            "{:?}",
+            r.verdicts_of(PROLOGUE, m)
+        );
+        let java = r.java("Lr8/P1;");
+        assert!(java.contains("super(dexrs$arg(parcel));"), "{java}");
+        assert!(
+            java.contains("private static String dexrs$arg(Parcel parcel) {"),
+            "{java}"
+        );
+        assert!(java.contains(".readString();"), "{java}");
+        assert!(java.contains("Objects.requireNonNull("), "{java}");
+        assert!(r.healthy(m), "{}", r.failure(m));
+        // An argument computed through a branch with an effect (no conditional expression
+        // can hold it), before a framework constructor.
+        let m = "Lr8/Br;-><init>(Ljava/lang/String;)V";
+        assert!(
+            r.fired(PROLOGUE, m, "argument computed in a helper"),
+            "{:?}",
+            r.verdicts_of(PROLOGUE, m)
+        );
+        let java = r.java("Lr8/Br;");
+        assert!(java.contains("super(dexrs$arg(str));"), "{java}");
+        assert!(java.contains("log();"), "{java}");
+        assert!(java.contains(".trim();"), "{java}");
+        assert!(r.healthy(m), "{}", r.failure(m));
+        // The computed value is also stored after the call: the variable cannot leave.
+        let m = "Lr8/Used;-><init>(Ljava/lang/String;)V";
+        assert!(
+            r.left(
+                PROLOGUE,
+                m,
+                "a value computed before the call is used after it"
+            ),
+            "{:?}",
+            r.verdicts_of(PROLOGUE, m)
+        );
+        assert!(r.failure(m).contains("MissingCtorCall"), "{}", r.failure(m));
+        // Two arguments computed by the statements: no one helper returns both.
+        let m = "Lr8/Two;-><init>(Ljava/lang/String;)V";
+        assert!(
+            r.left(
+                PROLOGUE,
+                m,
+                "statements before the call compute more than one argument"
+            ),
+            "{:?}",
+            r.verdicts_of(PROLOGUE, m)
+        );
+        assert!(r.failure(m).contains("MissingCtorCall"), "{}", r.failure(m));
+    });
+}
+
+#[test]
 fn the_type_check_rejects_a_receiver_its_type_variable_does_not_bound() {
     use dexrs_idioms::{Scope, TypeErrorKind, UnitIndex, check_synth};
     class_common::with_fixture(&data(), "receiver_check", |program| {
@@ -503,23 +771,28 @@ fn the_prologue_keeps_effects_in_their_order() {
         assert!(r.healthy(m), "{}", r.failure(m));
     });
     // A concatenation calls toString() and an implicit unboxing throws: arguments with them
-    // are not free of effects, so a check before them stays before them.
+    // are not free of effects, so a check before them stays before them. The whole prologue
+    // computes the first argument with an effect in a helper, which keeps that order.
     class_common::with_fixture(&data(), "prologue_order_whole", |program| {
         let r = run(program, true);
         assert!(r.regressions.is_empty(), "regressions: {:?}", r.regressions);
         let java = r.java("Lr8/C2;");
+        assert!(java.contains("super(dexrs$arg(str, obj));"), "{java}");
         assert!(
-            java.contains("Objects.requireNonNull(str);\n        super(\"v\" + obj);"),
+            java.contains("Objects.requireNonNull(str);\n        return \"v\" + obj;"),
             "{java}"
         );
         let java = r.java("Lr8/C6;");
+        assert!(java.contains("super(dexrs$arg(str, num));"), "{java}");
         assert!(
-            java.contains("Objects.requireNonNull(str);\n        super(num + 1);"),
+            java.contains("Objects.requireNonNull(str);\n        return num.intValue() + 1;")
+                || java.contains("Objects.requireNonNull(str);\n        return num + 1;"),
             "{java}"
         );
         let java = r.java("Lr8/C7;");
+        assert!(java.contains("this(dexrs$arg(str, obj), str);"), "{java}");
         assert!(
-            java.contains("str.getClass();\n        this(\"v\" + obj, str);"),
+            java.contains("str.getClass();\n        return \"v\" + obj;"),
             "{java}"
         );
         for m in [
@@ -527,11 +800,7 @@ fn the_prologue_keeps_effects_in_their_order() {
             "Lr8/C6;-><init>(Ljava/lang/String;Ljava/lang/Integer;)V",
             "Lr8/C7;-><init>(Ljava/lang/String;Ljava/lang/Object;)V",
         ] {
-            assert!(
-                r.failure(m).contains("MissingCtorCall"),
-                "{m}: {}",
-                r.failure(m)
-            );
+            assert!(r.healthy(m), "{m}: {}", r.failure(m));
         }
     });
 }

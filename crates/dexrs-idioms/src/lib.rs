@@ -6,8 +6,9 @@
 //!   `dexrs-decompile` computes once and builds with [`Plan::new`] from [`PlanParts`]: the
 //!   units ([`UnitPlan`], [`UnitId`]), the alias table and name environment the printer
 //!   reads, the throws table ([`MethodThrows`]), the references declarations make
-//!   ([`DeclRefs`]), the framework identity ([`FrameworkInfo`]) and the types Java's rules
-//!   name ([`KnownTypes`]).
+//!   ([`DeclRefs`]), the framework identity ([`FrameworkInfo`]), the types Java's rules
+//!   name ([`KnownTypes`]) and, once [`Plan::with_inner`] gives it, the inner-class
+//!   decisions ([`InnerTable`], [`InnerDecision`], computed by [`inner_table()`]).
 //! - **The pass framework**: what a pass reads ([`UnitFacts`], [`MethodFacts`]), the
 //!   [`Pass`] trait, the pass lists in table order ([`common_passes`], [`pass_list`],
 //!   [`COMMON_ORDER`], [`IdiomTarget`]), the fixpoint driver ([`run_fixpoint`], at most
@@ -53,6 +54,7 @@ pub mod expr;
 mod facts;
 pub mod hide;
 mod index;
+mod inner_table;
 mod plan;
 mod refs;
 mod scope;
@@ -70,9 +72,10 @@ pub use driver::{
 pub use error::{Error, Result};
 pub use facts::{MethodFacts, UnitFacts};
 pub use index::UnitIndex;
+pub use inner_table::inner_table;
 pub use plan::{
-    DeclRefs, FrameworkInfo, KnownTypes, MethodThrows, Plan, PlanParts, RefKey, UnitId, UnitParts,
-    UnitPlan,
+    DeclRefs, FrameworkInfo, InnerDecision, InnerTable, KnownTypes, MethodThrows, Plan, PlanParts,
+    RefKey, UnitId, UnitParts, UnitPlan,
 };
 pub use refs::{
     PrintedRefs, printed_classes, printed_refs, printed_refs_without, referring_classes,

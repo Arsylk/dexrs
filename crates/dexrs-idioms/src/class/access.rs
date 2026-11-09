@@ -1,12 +1,15 @@
 //! Access constructors (`docs/DECOMPILE.md` §8): a synthetic constructor whose extra last
 //! parameter has the type of an empty synthetic tag class (d8's `Outer-IA`, javac 8's
-//! `Outer$1`) and whose body only delegates to another constructor of its class.
+//! `Outer$1`), or is a primitive nothing reads (R8 replaces the tag class by a trailing
+//! `int`), and whose body only delegates to another constructor of its class with the other
+//! parameters in order.
 //!
-//! Callers pass `null` for the tag: `new C(args, null)` becomes `new C(args)` and
-//! `super(args, null)` / `this(args, null)` become `super(args)` / `this(args)`, each
-//! calling the delegate directly, which is legal Java wherever the caller prints in the
-//! delegate's unit. The access constructor is hidden once no printed code calls it and every
-//! reference to it lies in the unit; the tag class likewise once nothing printed names it.
+//! Callers pass `null` for the tag, or a constant for R8's primitive: `new C(args, null)`
+//! becomes `new C(args)` and `super(args, null)` / `this(args, null)` become `super(args)` /
+//! `this(args)`, each calling the delegate directly, which is legal Java wherever the caller
+//! prints in the delegate's unit. The access constructor is hidden once no printed code
+//! calls it and every reference to it lies in the unit; the tag class likewise once nothing
+//! printed names it.
 
 #![allow(
     clippy::many_single_char_names,
@@ -15,7 +18,7 @@
 
 use std::collections::BTreeMap;
 
-use dexrs_ast::{ExprKind, HiddenReason, HideKind, MemberKey, Stmt, UnitAst};
+use dexrs_ast::{ExprKind, HiddenReason, HideKind, Literal, MemberKey, Stmt, UnitAst};
 use dexrs_ir::Fuel;
 use dexrs_model::{MethodId, TypeId};
 
@@ -31,11 +34,33 @@ pub(crate) struct AccessCtors;
 /// The registered value.
 pub(crate) static ACCESS: AccessCtors = AccessCtors;
 
-/// An access constructor: its delegate and its tag class.
+/// An access constructor: its delegate and its tag class (`None` for R8's trailing
+/// primitive).
 #[derive(Clone, Copy, Debug)]
 struct AccessCtor {
     delegate: MethodId,
-    tag: TypeId,
+    tag: Option<TypeId>,
+}
+
+impl AccessCtor {
+    /// Whether `last`, the last argument of a call, is what callers pass in the extra
+    /// position: `null` for a tag class, a constant for a primitive.
+    fn drops(&self, last: &dexrs_ast::Expr) -> bool {
+        match self.tag {
+            Some(_) => util::is_null(last),
+            None => matches!(
+                util::strip_repairs(last).kind,
+                ExprKind::Lit(
+                    Literal::Int(_)
+                        | Literal::Byte(_)
+                        | Literal::Short(_)
+                        | Literal::Char(_)
+                        | Literal::Long(_)
+                        | Literal::Bool(_)
+                )
+            ),
+        }
+    }
 }
 
 impl ClassPass for AccessCtors {
@@ -67,7 +92,7 @@ impl ClassPass for AccessCtors {
                 let Some(a) = ctor.and_then(|c| found.get(&c)).copied() else {
                     return false;
                 };
-                if !args.last().is_some_and(util::is_null) {
+                if !args.last().is_some_and(|l| a.drops(l)) {
                     return false;
                 }
                 args.pop();
@@ -92,7 +117,7 @@ impl ClassPass for AccessCtors {
                     let Some(a) = ctor.and_then(|c| found.get(&c)).copied() else {
                         continue;
                     };
-                    if !args.last().is_some_and(util::is_null) {
+                    if !args.last().is_some_and(|l| a.drops(l)) {
                         continue;
                     }
                     args.pop();
@@ -130,8 +155,10 @@ impl ClassPass for AccessCtors {
         let mut tags: Vec<TypeId> = Vec::new();
         for (m, a) in &found {
             let key = MemberKey::Method(*m);
-            if !tags.contains(&a.tag) {
-                tags.push(a.tag);
+            if let Some(tag) = a.tag {
+                if !tags.contains(&tag) {
+                    tags.push(tag);
+                }
             }
             if hide::hidden_reason(unit, key).is_some() {
                 continue;
@@ -183,12 +210,18 @@ fn find(unit: &UnitAst, facts: &UnitFacts<'_>, log: &mut Log) -> BTreeMap<Method
             if !m.access.is_synthetic() || !util::has_code(m) {
                 continue;
             }
-            let Some(tag) = util::param_types(facts, m.id).last().copied() else {
+            let Some(last) = util::param_types(facts, m.id).last().copied() else {
                 continue;
             };
-            if !is_tag_class(facts, tag) {
+            let tag = if is_tag_class(facts, last) {
+                Some(last)
+            } else if is_primitive(facts, last) {
+                // R8's variant: a trailing primitive, which delegating with the other
+                // parameters leaves unread.
+                None
+            } else {
                 continue;
-            }
+            };
             match delegate_of(c.ty, m, facts) {
                 Ok(delegate) => {
                     out.insert(m.id, AccessCtor { delegate, tag });
@@ -198,6 +231,14 @@ fn find(unit: &UnitAst, facts: &UnitFacts<'_>, log: &mut Log) -> BTreeMap<Method
         }
     }
     out
+}
+
+/// Whether `ty` is a primitive type other than `void` (`boolean` to `double`).
+fn is_primitive(facts: &UnitFacts<'_>, ty: TypeId) -> bool {
+    facts
+        .symbols()
+        .prim(ty)
+        .is_some_and(|p| p != dexrs_model::Prim::Void)
 }
 
 /// Whether `ty` is an empty synthetic class the program defines: no fields, and no method

@@ -16,7 +16,10 @@
 //!    innermost first into single-entry `try` regions with their clause regions. A
 //!    catch-all handler `Exception e; MonitorExit m; throw e` (covering itself, as javac
 //!    and d8 emit it, or not, as R8 does) makes its region a `synchronized (m)` statement
-//!    whose normal-exit `MonitorExit`s and handler are removed. A last catch-all whose
+//!    whose normal-exit `MonitorExit`s and handler are removed: the body is the code the
+//!    `MonitorEnter` reaches before a block releases the lock (R8 leaves the code between
+//!    them without catch edges where nothing can throw), a releasing block followed by
+//!    code that can throw being the statement's join. A last catch-all whose
 //!    code every normal exit of its `try` duplicates (`finally`) becomes the statement's
 //!    `finally` block, its copies removed (`finally`). A `MonitorEnter`/`MonitorExit` pair
 //!    of one block with nothing that can throw between them is a `synchronized` statement
@@ -91,6 +94,15 @@
 //!   that catches, or lets escape, what the bytecode does not.
 //! - An `invoke-super` on anything but `this` keeps its receiver: Java has no form for
 //!   it, and `dexrs_ast::verify` rejects the call.
+//! - A `throw` whose operand the types repair with a cast (a debug local of a wider type
+//!   binds it) casts to the operand's own class (what its definitions allocate, cast to,
+//!   return, read or catch; the nearest common superclass for a phi), not to the use type
+//!   `Throwable`, and leaves the cast out when the printed operand's own static type (an
+//!   allocation, a cast, a variable declared so) already is a subclass of `Throwable`:
+//!   javac checks a `throw` by its operand's static type (JLS §11.2.2). A catch parameter
+//!   keeps a cast to its caught class, since its variable carries the widened type.
+//! - A monitor handler R8 left (it does not cover itself) whose region does not match is
+//!   taken as an ordinary catch-all; [`Ledger::monitor_catch_alls`] records why.
 //! - Kotlin output (Phase 4) structures exactly as Java does for now.
 //!
 //! # Bounds

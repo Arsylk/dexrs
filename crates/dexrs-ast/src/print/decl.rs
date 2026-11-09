@@ -277,6 +277,7 @@ impl<'a> Printer<'a> {
         stmts: &'a [crate::stmt::Stmt],
         exprs: &[&Expr],
         init_ctx: bool,
+        fixed: &[(LocalId, Box<str>)],
     ) {
         let class = self.current_class().map(|c| c.ty);
         let names = {
@@ -286,6 +287,7 @@ impl<'a> Printer<'a> {
                 avoid: &self.avoid,
                 class,
                 enclosing: self.enclosing_names(),
+                fixed,
                 limit: self.remaining_depth(),
             };
             name_locals(&inputs, locals, params, stmts, exprs)
@@ -340,7 +342,7 @@ impl<'a> Printer<'a> {
         let name = self.aliases.field_name(self.symbols, f.id);
         self.ident(name);
         if let Some(init) = &f.init {
-            self.push_code(&f.locals, &[], &[], &[init], true);
+            self.push_code(&f.locals, &[], &[], &[init], true, &[]);
             self.out.w(" = ");
             self.initializer(init);
             self.frames.pop();
@@ -365,7 +367,7 @@ impl<'a> Printer<'a> {
         self.ident(name);
         if !k.args.is_empty() {
             let exprs: Vec<&Expr> = k.args.iter().collect();
-            self.push_code(&k.locals, &[], &[], &exprs, true);
+            self.push_code(&k.locals, &[], &[], &exprs, true, &[]);
             self.args(&k.args);
             self.frames.pop();
         }
@@ -421,12 +423,28 @@ impl<'a> Printer<'a> {
             self.comment_lines("synthetic");
         }
         let params: Vec<LocalId> = m.params.iter().map(|p| p.local).collect();
+        // A canonical constructor's parameters carry the components' names (JLS §8.10.4),
+        // the implicit ones of a compact constructor included.
+        let fixed: Vec<(LocalId, Box<str>)> = if c.is_canonical_constructor(m) {
+            m.params
+                .iter()
+                .zip(&c.record_components)
+                .map(|(p, comp)| {
+                    let name = self.aliases.field_name(self.symbols, comp.field);
+                    (p.local, name.into())
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let compact = m.compact && c.can_be_compact(m);
         self.push_code(
             &m.body.locals,
             &params,
             &m.body.stmts,
             &[],
             m.kind == MethodKind::StaticInit,
+            &fixed,
         );
         if m.kind == MethodKind::StaticInit {
             self.out.w("static ");
@@ -450,7 +468,11 @@ impl<'a> Printer<'a> {
                 let name = self.aliases.method_name(self.symbols, m.id);
                 self.ident(name);
             }
-            self.params(m);
+            // A compact constructor declares its parameters implicitly, from the record
+            // header, and has no `throws` clause (`can_be_compact`).
+            if !compact {
+                self.params(m);
+            }
             if !m.throws.is_empty() {
                 self.out.w(" throws ");
                 for (i, t) in m.throws.iter().enumerate() {
@@ -559,7 +581,7 @@ impl<'a> Printer<'a> {
             self.comment_lines(text);
         }
         let params: Vec<LocalId> = m.params.iter().map(|p| p.local).collect();
-        self.push_code(&m.body.locals, &params, &m.body.stmts, &[], false);
+        self.push_code(&m.body.locals, &params, &m.body.stmts, &[], false, &[]);
         let a = m.access;
         if c.kind.is_interface() {
             if a.is_private() {

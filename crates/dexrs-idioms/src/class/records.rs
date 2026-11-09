@@ -231,6 +231,12 @@ fn plan(unit: &UnitAst, facts: &UnitFacts<'_>, ci: usize) -> Result<Plan, &'stat
                 }
             }
         }
+        if names.is_none() {
+            if let Some(n) = r8_to_string(facts, c, m.id) {
+                names = Some(n);
+                hide.push(m.id);
+            }
+        }
     }
     // The canonical constructor.
     let field_types: Vec<TypeId> = fields
@@ -457,6 +463,183 @@ fn d8_to_string(
         _ => return None,
     };
     Some((helper, n.to_string_lossy(), getter))
+}
+
+/// R8's `toString`: its `ObjectMethods` desugaring inlined into the record, read on the
+/// method's lifted IR (its structured form varies with what the passes made of the loop).
+/// The component values, boxed, go into an `Object[]` in component order; the names string
+/// (the component names joined by `;`) is split at run time; a `StringBuilder` starting
+/// from the class's simple name appends `[`, then each `name=value` with `, ` between, then
+/// `]`. Nothing else is called, read or stored. Gives the names string.
+fn r8_to_string(facts: &UnitFacts<'_>, c: &ClassAst, m: MethodId) -> Option<String> {
+    use dexrs_ir::{ConstValue, Def, ElemKind, Op};
+    const SB: &str = "Ljava/lang/StringBuilder;";
+    let ir = facts.ir(m)?;
+    let symbols = facts.symbols();
+    let known = facts.plan.known();
+    let this = *ir.params.first()?;
+    let fields: Vec<&dexrs_ast::FieldAst> = c.fields().filter(|f| !f.access.is_static()).collect();
+    // What each instruction-defined value is.
+    let inst_of = |v: dexrs_ir::ValueId| -> Option<&Op> {
+        match ir.value(v)?.def {
+            Def::Inst(i) => ir.inst(i).map(|x| &x.op),
+            _ => None,
+        }
+    };
+    let string_of = |v: dexrs_ir::ValueId| -> Option<String> {
+        match inst_of(v)? {
+            Op::Const {
+                value: ConstValue::String(s),
+                ..
+            } => symbols.get_string(*s).map(str::to_owned),
+            _ => None,
+        }
+    };
+    let mut names: Option<String> = None;
+    let mut split = false;
+    let mut simple_name = false;
+    let mut built = false;
+    let mut objects: Option<dexrs_ir::ValueId> = None;
+    let mut puts: Vec<(i64, FieldId)> = Vec::new();
+    let mut reads: Vec<FieldId> = Vec::new();
+    for b in &ir.blocks {
+        for id in &b.insts {
+            let inst = ir.inst(*id)?;
+            match &inst.op {
+                Op::Const { value, .. } => match value {
+                    ConstValue::String(sid) => {
+                        let text = symbols.get_string(*sid)?;
+                        match text {
+                            ";" | "[" | "=" | ", " | "]" => {}
+                            t if t.split(';').all(|n| {
+                                n.chars()
+                                    .all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$')
+                            }) =>
+                            {
+                                if names.as_deref().is_some_and(|n| n != t) {
+                                    return None;
+                                }
+                                names = Some(t.to_owned());
+                            }
+                            _ => return None,
+                        }
+                    }
+                    ConstValue::Class(t) if *t == c.ty => {}
+                    ConstValue::I32(_) => {}
+                    _ => return None,
+                },
+                Op::Phi { .. }
+                | Op::ArrayLength { .. }
+                | Op::ArrayGet { .. }
+                | Op::Binary { .. } => {}
+                Op::NewInstance { ty, .. } if symbols.type_desc(*ty) == SB => {}
+                Op::NewArray { dst, ty, .. } => match symbols.type_desc(*ty) {
+                    "[Ljava/lang/Object;" if objects.is_none() => objects = Some(*dst),
+                    "[Ljava/lang/String;" => {}
+                    _ => return None,
+                },
+                Op::InstanceGet { obj, field, .. } if *obj == this => {
+                    if !fields.iter().any(|f| f.id == *field) {
+                        return None;
+                    }
+                    reads.push(*field);
+                }
+                Op::ArrayPut {
+                    kind: ElemKind::Object,
+                    array,
+                    index,
+                    value,
+                } if Some(*array) == objects => {
+                    let k = match inst_of(*index)? {
+                        Op::Const {
+                            value: ConstValue::I32(k),
+                            ..
+                        } => i64::from(*k),
+                        _ => return None,
+                    };
+                    // The value: a field of this, boxed or not.
+                    let mut v = *value;
+                    if let Some(Op::Invoke {
+                        target: dexrs_ir::InvokeTarget::Method(b),
+                        args,
+                        ..
+                    }) = inst_of(v)
+                    {
+                        let boxes = util::method_name(facts, *b) == Some("valueOf")
+                            && util::method_class(facts, *b)
+                                .is_some_and(|t| known.unbox(t).is_some());
+                        let [a] = ir.operands_of(*args) else {
+                            return None;
+                        };
+                        if !boxes {
+                            return None;
+                        }
+                        v = *a;
+                    }
+                    let Some(Op::InstanceGet { obj, field, .. }) = inst_of(v) else {
+                        return None;
+                    };
+                    if *obj != this {
+                        return None;
+                    }
+                    puts.push((k, *field));
+                }
+                Op::Invoke {
+                    target: dexrs_ir::InvokeTarget::Method(t),
+                    args,
+                    ..
+                } => {
+                    let class = util::method_class(facts, *t).map(|x| symbols.type_desc(x));
+                    let name = util::method_name(facts, *t);
+                    match (class, name) {
+                        (Some("Ljava/lang/String;"), Some("length"))
+                        | (Some(SB), Some("<init>" | "append")) => {}
+                        (Some("Ljava/lang/String;"), Some("split")) => {
+                            let a = ir.operands_of(*args);
+                            if a.get(1).and_then(|v| string_of(*v)).as_deref() != Some(";") {
+                                return None;
+                            }
+                            split = true;
+                        }
+                        (Some("Ljava/lang/Class;"), Some("getSimpleName")) => {
+                            let a = ir.operands_of(*args);
+                            let own = a.first().and_then(|v| inst_of(*v)).is_some_and(|op| {
+                                matches!(op, Op::Const { value: ConstValue::Class(t), .. } if *t == c.ty)
+                            });
+                            if !own {
+                                return None;
+                            }
+                            simple_name = true;
+                        }
+                        (Some(SB), Some("toString")) => built = true,
+                        (Some(b), Some("valueOf"))
+                            if facts
+                                .symbols()
+                                .lookup_type(b)
+                                .is_some_and(|t| known.unbox(t).is_some()) => {}
+                        _ => return None,
+                    }
+                }
+                _ => return None,
+            }
+        }
+    }
+    let names = names?;
+    let parts: Vec<&str> = names.split(';').filter(|n| !n.is_empty()).collect();
+    if !simple_name || !built || (!parts.is_empty() && !split) {
+        return None;
+    }
+    // The array holds each component in the names' order.
+    puts.sort_unstable();
+    if puts.len() != parts.len() || reads.len() != parts.len() {
+        return None;
+    }
+    for (i, ((k, f), name)) in puts.iter().zip(&parts).enumerate() {
+        if usize::try_from(*k).ok() != Some(i) || util::field_name(facts, *f) != Some(*name) {
+            return None;
+        }
+    }
+    Some(names)
 }
 
 /// d8's `equals`: `return $record$equals(o);` with a private synthetic method of the

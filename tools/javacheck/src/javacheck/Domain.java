@@ -432,10 +432,21 @@ final class Domain {
         final ClassLoader setLoader;
         /** Whether an instance recipe can be built (the child probes it in a fresh loader). */
         final Predicate<NewVal> probe;
+        /**
+         * A loader over the original classes, whose declarations decide what the domain of a set
+         * class may hold (see {@link Domain#sealedInOriginal}), so that a domain computed in a
+         * side's loader is the same on every side; the set loader itself when null.
+         */
+        final ClassLoader original;
 
         Ctx(ClassLoader setLoader, Predicate<NewVal> probe) {
+            this(setLoader, probe, null);
+        }
+
+        Ctx(ClassLoader setLoader, Predicate<NewVal> probe, ClassLoader original) {
             this.setLoader = setLoader;
             this.probe = probe;
+            this.original = original;
         }
 
         boolean isSet(Class<?> c) {
@@ -696,7 +707,7 @@ final class Domain {
                     out.add(new EnumVal(t.getName(), name));
                 }
             } else if (t.isInterface()) {
-                if (!t.isAnnotation() && functionalMethod(t) != null) {
+                if (!t.isAnnotation() && functionalMethod(t) != null && !sealedInOriginal(t, ctx)) {
                     out.add(new ProxyVal(t.getName(), false));
                     out.add(new ProxyVal(t.getName(), true));
                 }
@@ -706,9 +717,37 @@ final class Domain {
             return out;
         }
         if (t.isInterface() && !t.isAnnotation() && functionalMethod(t) != null) {
+            if (sealedInOriginal(t, ctx)) {
+                return List.of(NULL);
+            }
             return List.of(NULL, new ProxyVal(t.getName(), false), new ProxyVal(t.getName(), true));
         }
         return null;
+    }
+
+    /**
+     * Whether the original declares the interface {@code t} sealed. No {@link Proxy} can
+     * implement a sealed interface (JDK 17 and newer refuse it), so the original can never
+     * receive one and the domain offers none. A DEX below min-api 34 carries no
+     * PermittedSubclasses, so the decompiled interface is unsealed (docs/DECOMPILE.md section
+     * 9): the decision is the original's, looked up by name in {@link Ctx#original} when the
+     * domain is computed in another side's loader, so every side gets the same domain. A class
+     * the original lacks is judged by itself; one whose sealing cannot be read counts as sealed.
+     */
+    static boolean sealedInOriginal(Class<?> t, Ctx ctx) {
+        Class<?> o = t;
+        if (ctx.original != null && ctx.isSet(t) && t.getClassLoader() != ctx.original) {
+            try {
+                o = Class.forName(t.getName(), false, ctx.original);
+            } catch (ClassNotFoundException | LinkageError e) {
+                o = t;
+            }
+        }
+        try {
+            return o.isSealed();
+        } catch (LinkageError | RuntimeException e) {
+            return true;
+        }
     }
 
     /** Whether {@link #forType} gives {@code t} a domain, without building it. */

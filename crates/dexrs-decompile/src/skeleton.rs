@@ -52,11 +52,12 @@ pub(crate) fn build(cx: &Cx<'_, '_>, states: &[MethodState]) -> UnitAst {
         .iter()
         .map(|info| class_ast(cx, info, &by_id))
         .collect();
-    // Member classes join their enclosing class's members.
+    // Member classes join their enclosing class's members; a local or anonymous class the
+    // alias table makes a member is left to the passes and to finish, like the others.
     let members: Vec<(TypeId, dexrs_model::ClassId)> = cx
         .classes
         .iter()
-        .filter(|i| i.nesting == ClassNesting::Member && !i.joined)
+        .filter(|i| i.declared == ClassNesting::Member && !i.joined)
         .filter_map(|i| i.outer.map(|o| (o, i.def.id)))
         .collect();
     let by_type: BTreeMap<TypeId, usize> =
@@ -70,6 +71,21 @@ pub(crate) fn build(cx: &Cx<'_, '_>, states: &[MethodState]) -> UnitAst {
         top: cx.top,
         classes,
     }
+}
+
+/// Builds method `m` of the unit as [`build`] lays it out at its state's current tier: a
+/// fresh body from its structured form, or its fallback stub. `None` for a method the unit
+/// does not define.
+pub(crate) fn method(cx: &Cx<'_, '_>, st: &MethodState) -> Option<MethodAst> {
+    let info = cx.info(st.class)?;
+    info.def.methods.get(st.index)?;
+    Some(method_ast(
+        cx,
+        info,
+        st.index,
+        st,
+        header(cx, info).is_some(),
+    ))
 }
 
 /// The source type of a `dexrs-types` type, `None` when it holds a hole.
@@ -111,7 +127,7 @@ fn class_ast(
             .without(AccessFlags::PRIVATE)
             .without(AccessFlags::PROTECTED)
             .with(AccessFlags::STATIC);
-    } else if info.nesting == ClassNesting::Member
+    } else if info.declared == ClassNesting::Member
         && !access.is_static()
         && !takes_outer_first(cx, info)
     {
@@ -119,22 +135,12 @@ fn class_ast(
     }
     let mut c = ClassAst::new(def.id, def.ty, access);
     let erased = info.erased;
-    let generic = if erased { None } else { cx.sigs.class(def.ty) };
-    let generic = generic.filter(|g| g.from_signature);
-    let mut header_done = false;
-    if let Some(g) = generic {
-        let tps = type_params(cx, &g.type_params);
-        let sup = match &g.superclass {
-            Some(t) => source_type(cx, t).map(Some),
-            None => Some(None),
-        };
-        let ifs: Option<Vec<JType>> = g.interfaces.iter().map(|t| source_type(cx, t)).collect();
-        if let (Some(tps), Some(sup), Some(ifs)) = (tps, sup, ifs) {
-            c.type_params = tps;
-            c.superclass = sup;
-            c.interfaces = ifs;
-            header_done = true;
-        }
+    let generic = header(cx, info);
+    let header_done = generic.is_some();
+    if let Some((tps, sup, ifs)) = generic {
+        c.type_params = tps;
+        c.superclass = sup;
+        c.interfaces = ifs;
     }
     if !header_done {
         c.superclass = def.superclass.map(|t| jtype_of(s, t));
@@ -195,6 +201,30 @@ fn class_ast(
     c.members.extend(clinit);
     c.members.extend(methods);
     c
+}
+
+/// The generic header of class `info` (type parameters, superclass, interfaces) from its
+/// signature, when the class is not erased and every part of it is printable.
+#[allow(clippy::type_complexity, reason = "the three parts of one header")]
+fn header(
+    cx: &Cx<'_, '_>,
+    info: &ClassInfo<'_>,
+) -> Option<(Vec<JTypeParam>, Option<JType>, Vec<JType>)> {
+    if info.erased {
+        return None;
+    }
+    let g = cx.sigs.class(info.def.ty).filter(|g| g.from_signature)?;
+    let tps = type_params(cx, &g.type_params)?;
+    let sup = match &g.superclass {
+        Some(t) => Some(source_type(cx, t)?),
+        None => None,
+    };
+    let ifs: Vec<JType> = g
+        .interfaces
+        .iter()
+        .map(|t| source_type(cx, t))
+        .collect::<Option<_>>()?;
+    Some((tps, sup, ifs))
 }
 
 /// Whether some constructor of the class takes its enclosing class as its first parameter.

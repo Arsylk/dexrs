@@ -1,39 +1,50 @@
 //! Finish (`docs/DECOMPILE.md` §10): the rounds of assembly, idioms, checks and tier drops,
 //! derived hiding, class placement and printing.
 //!
-//! Each round assembles the unit from the methods' current tiers, runs the idiom fixpoint
-//! and then legalise over the whole unit, applies the class-level fallbacks of the classes
-//! the passes did not handle, places the classes no pass placed, derives hiding, and checks
-//! every printed body (`dexrs_ast::verify`, `dexrs_idioms::check_types`, every synthesised
-//! method and field initialiser). A failing method drops one tier (a body that refers to a
-//! field whose stores a pass removed, or calls a method with fewer printed parameters than
-//! it passes, drops to the bytecode tier) and the next round starts again from the
-//! skeleton, so a rebuilt body passes through the idioms and legalise again and a pass that
-//! can no longer apply to its class is not applied: undoing a class-level pass is
-//! rebuilding the unit without it. A fixpoint that runs out of fuel drops the methods it
-//! was rewriting one tier with the reason `budget`. Rounds end when every printed body
-//! passes; a method listed by the printer as nested too deep drops a tier too.
+//! The first round assembles the unit from the methods' tiers and runs the idiom fixpoint
+//! and then legalise over the whole unit. Every round then applies the class-level
+//! fallbacks of the classes the passes did not handle, places the classes no pass placed,
+//! derives hiding, and checks every printed body (`dexrs_ast::verify`,
+//! `dexrs_idioms::check_types`, every synthesised method and field initialiser). A failing
+//! method drops one tier (a body that refers to a field whose stores a pass removed, or
+//! calls a method with fewer printed parameters than it passes, drops to the bytecode
+//! tier) and is rebuilt in the next round:
+//!
+//! - **incrementally** when it printed and no class-structure pass changed it (or, for a
+//!   method other than a constructor or static initialiser, it dropped to a stub and its
+//!   body placed no class): the last whole run's unit is kept, only the dropped methods
+//!   are built again, and their bodies alone pass through `COMMON`'s body passes (with
+//!   the constructors pass, whose `super()` marking depends on the body alone) and
+//!   legalise (`rebuild`);
+//! - **as a whole** otherwise: the unit is assembled again from every method's tier and the
+//!   fixpoint and legalise run over it, so a class-level pass that can no longer apply to
+//!   its class is not applied (undoing it is rebuilding the unit without it).
+//!
+//! A fixpoint that runs out of fuel drops the methods it was rewriting one tier with the
+//! reason `budget`, and the round after it is a whole one. Rounds end when every printed
+//! body passes, or when no failing method can drop further (another round would assemble
+//! the same unit); a method listed by the printer as nested too deep drops a tier too.
 //!
 //! The rounds are bounded: after [`MAX_ROUNDS`] ordinary rounds a failing method drops
 //! straight to the bytecode tier, and after [`FINAL_ROUNDS`] more the unit prints as it is.
 //!
 //! Time: what a round spends on one method (its checks, its restructuring after a tier
-//! drop) is added to that method's own time; the rest of the round (assembly, the idiom
-//! fixpoint, legalise, the class-level fallbacks, hiding, placement, the unit-wide checks
-//! and printing) is shared out among the unit's methods with code in proportion to the
-//! size of their printed bodies ([`apportion`]).
+//! drop, the passes over its rebuilt body) is added to that method's own time; the rest of
+//! the round (assembly, a whole fixpoint, legalise, the class-level fallbacks, hiding,
+//! placement, the unit-wide checks and printing) is shared out among the unit's methods
+//! with code in proportion to the size of their bodies in that round ([`apportion`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use dexrs_ast::{
-    ClassNesting, ExprKind, HiddenReason, HideKind, JavaOutput, MemberAst, MemberKey, PrintContext,
-    Stmt, Tier, UnitAst, print_java, verify,
+    ClassNesting, ExprKind, HiddenReason, HideKind, JavaOutput, MemberAst, MemberKey, MethodKind,
+    PrintContext, Stmt, Tier, UnitAst, print_java, verify,
 };
 use dexrs_idioms::{
-    IdiomTarget, Scope, UnitFacts, UnitIndex, check_expr, check_synth, check_types_with_fuel, hide,
-    pass_list, printed_classes, printed_refs, printed_refs_without, run_fixpoint, run_legalise,
-    walk,
+    FixpointReport, IdiomTarget, Pass, Scope, UnitFacts, UnitIndex, check_expr, check_synth,
+    check_types_with_fuel, common_passes, hide, pass_list, printed_classes, printed_refs,
+    printed_refs_without, run_fixpoint, run_legalise, walk,
 };
 use dexrs_ir::{Fuel, InvokeTarget};
 use dexrs_model::{AccessFlags, ClassId, Enclosing, FieldId, MethodId};
@@ -48,10 +59,23 @@ const MAX_ROUNDS: usize = 8;
 /// bytecode tier; past them the unit prints as it is.
 const FINAL_ROUNDS: usize = 4;
 
+/// How many rounds finishing a unit took, by kind (`docs/DECOMPILE.md` §10, step 1): the
+/// whole ones, which assembled the unit and ran the idioms over all of it, and the
+/// incremental ones, which rebuilt only the methods that dropped a tier.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FinishRounds {
+    /// Rounds over the whole unit (the first among them).
+    pub whole: u32,
+    /// Rounds that rebuilt only the dropped methods.
+    pub incremental: u32,
+}
+
 /// What finishing a unit produced.
 pub(crate) struct Finished {
     pub ast: UnitAst,
     pub output: JavaOutput,
+    /// The rounds it took.
+    pub rounds: FinishRounds,
     /// The passes that changed each method, from the last round.
     pub passes: BTreeMap<MethodId, Vec<&'static str>>,
     /// The classes printed through a class-level fallback, with its kind and order source.
@@ -79,12 +103,66 @@ impl Failure {
     }
 }
 
+/// What the last whole-unit idiom run left, for the rounds after it: the unit after the
+/// fixpoint and legalise, before the class-level fallbacks, hiding and placement, and the
+/// passes that changed each method.
+struct Base {
+    ast: UnitAst,
+    report: FixpointReport,
+}
+
+/// The class pass whose rewrite of a body depends on that body alone (a leading `super()`
+/// marked implicit) and which an incremental round therefore runs on the rebuilt bodies.
+const BODY_CLASS_PASS: &str = "constructors";
+
+/// The passes an incremental round runs on rebuilt bodies, and the names of the class
+/// passes whose changes to a method make its rebuild a whole-unit round.
+struct PassSets {
+    /// `COMMON`'s expression and statement passes and [`BODY_CLASS_PASS`], in table order.
+    bodies: Vec<&'static dyn Pass>,
+    /// The names of the other class-structure passes.
+    class: BTreeSet<&'static str>,
+}
+
+impl PassSets {
+    fn new() -> Self {
+        let class: BTreeSet<&'static str> = dexrs_idioms::class::passes()
+            .iter()
+            .map(|p| p.name())
+            .filter(|n| *n != BODY_CLASS_PASS)
+            .collect();
+        let expr: BTreeSet<&'static str> = dexrs_idioms::expr::passes()
+            .iter()
+            .map(|p| p.name())
+            .collect();
+        let bodies = common_passes()
+            .into_iter()
+            .filter(|p| expr.contains(p.name()) || p.name() == BODY_CLASS_PASS)
+            .collect();
+        Self { bodies, class }
+    }
+}
+
 /// Runs the rounds of one unit.
+///
+/// The first round, any round after a budget ran out, and any round whose dropped methods
+/// [`rebuildable`] refuses (a class-level pass rewrote them) assembles the whole unit and
+/// runs the idiom fixpoint and legalise over it. Every other
+/// round is incremental (`docs/DECOMPILE.md` §10, step 1): it starts from the last whole
+/// run's unit, rebuilds only the methods that dropped a tier, runs `COMMON`'s body passes
+/// and legalise on those bodies alone ([`rebuild`]), and then, like every round, applies
+/// the class-level fallbacks, derives hiding, places classes and checks every body.
 pub(crate) fn run(
     cx: &mut Cx<'_, '_>,
     states: &mut [MethodState],
     budgets_hit: &mut BTreeSet<&'static str>,
 ) -> Finished {
+    let sets = PassSets::new();
+    let mut rounds = FinishRounds::default();
+    let mut base: Option<Base> = None;
+    // The methods the last round dropped, and whether a budget dropped them.
+    let mut dropped: BTreeSet<MethodId> = BTreeSet::new();
+    let mut budget_drop = false;
     let mut round = 0;
     loop {
         round += 1;
@@ -100,7 +178,6 @@ pub(crate) fn run(
                 }
             }
         }
-        let mut ast = crate::skeleton::build(cx, states);
         let lift_budget = cx.opts.budgets.lift;
         let program = cx.program;
         let lift_other = move |m: MethodId| {
@@ -114,48 +191,50 @@ pub(crate) fn run(
             lift_other: &lift_other,
             unit: cx.unit,
         };
-        let size = unit_size(&ast);
-        let budget = cx
-            .opts
-            .budgets
-            .idioms
-            .saturating_add(cx.opts.budgets.idioms_per_node.saturating_mul(size));
         let mut failures: Vec<Failure> = Vec::new();
-        let mut report = run_fixpoint(
-            &mut ast,
-            &facts,
-            &pass_list(IdiomTarget::Java),
-            &mut Fuel::new(budget),
-        );
-        if report.budget_exhausted {
-            // An exhausted idiom budget drops the methods the fixpoint was rewriting one
-            // tier (all of the unit's bodies when it changed none yet).
-            budgets_hit.insert("idioms");
-            let changed: Vec<MethodId> = if report.changed.is_empty() {
-                states.iter().map(|s| s.id).collect()
-            } else {
-                report.changed.keys().copied().collect()
-            };
-            for m in changed {
-                if state(states, m).is_some_and(|s| s.has_code && s.tier <= Tier::Statement) {
-                    failures.push(Failure::new(m, "budget", false));
+        let incremental = !budget_drop
+            && base
+                .as_ref()
+                .is_some_and(|b| rebuildable(states, b, &dropped, &sets));
+        let (mut ast, report) = if let (true, Some(b)) = (incremental, base.as_mut()) {
+            rounds.incremental = rounds.incremental.saturating_add(1);
+            let start = Instant::now();
+            let (ast, report) = rebuild(cx, &facts, states, b, &dropped, &sets.bodies);
+            // The rebuilt bodies' passes are their own work, shared among them by size.
+            let w: BTreeMap<MethodId, u64> = weights(states, &ast)
+                .into_iter()
+                .filter(|(m, _)| dropped.contains(m))
+                .collect();
+            let mut part: Vec<MethodState> = states
+                .iter()
+                .filter(|st| dropped.contains(&st.id))
+                .map(|st| MethodState {
+                    shared: Duration::ZERO,
+                    ..st.clone()
+                })
+                .collect();
+            apportion(&mut part, &w, start.elapsed());
+            for st in part {
+                *own.entry(st.id).or_default() += st.shared;
+            }
+            if report.budget_exhausted {
+                budgets_hit.insert("idioms");
+                for &m in &dropped {
+                    if state(states, m).is_some_and(|s| s.has_code && s.tier <= Tier::Statement) {
+                        failures.push(Failure::new(m, "budget", false));
+                    }
                 }
             }
-        }
-        // Legalise runs after every fixpoint, on a budget of its own. When it runs out, the
-        // bodies it did not reach lack casts and qualifications that may change their
-        // meaning, and which ones it reached is not known: every body of the unit at tier 1
-        // or 2 drops one tier with the reason `budget`.
-        let legal = run_legalise(&mut ast, &facts, &mut Fuel::new(budget));
-        if legal.budget_exhausted {
-            budgets_hit.insert("legalise");
-            for st in states.iter() {
-                if st.has_code && st.tier <= Tier::Statement {
-                    failures.push(Failure::new(st.id, "budget", false));
-                }
-            }
-        }
-        report.absorb(legal);
+            (ast, report)
+        } else {
+            rounds.whole = rounds.whole.saturating_add(1);
+            let (ast, report) = whole(cx, &facts, states, budgets_hit, &mut failures);
+            base = (!report.budget_exhausted).then(|| Base {
+                ast: ast.clone(),
+                report: report.clone(),
+            });
+            (ast, report)
+        };
         let mut class_fallbacks = BTreeMap::new();
         let forced = classlevel::apply(cx, &mut ast, states, &mut class_fallbacks);
         failures.extend(
@@ -165,6 +244,7 @@ pub(crate) fn run(
         );
         derive_hiding(cx, &mut ast, &mut failures);
         place(cx, &mut ast);
+        renamed_constants(cx, &mut ast);
         if failures.is_empty() || last {
             failures.extend(check(cx, &facts, &ast, &mut own));
             failures.extend(static_init_exceptions(cx, &ast));
@@ -176,10 +256,12 @@ pub(crate) fn run(
             return Finished {
                 ast,
                 output,
+                rounds,
                 passes: report.changed,
                 class_fallbacks,
             };
         }
+        let mut printed: Option<JavaOutput> = None;
         if failures.is_empty() {
             let output = print(cx, &ast);
             let deep: Vec<MethodId> = output
@@ -196,6 +278,7 @@ pub(crate) fn run(
                 return Finished {
                     ast,
                     output,
+                    rounds,
                     passes: report.changed,
                     class_fallbacks,
                 };
@@ -204,8 +287,10 @@ pub(crate) fn run(
                 deep.into_iter()
                     .map(|m| Failure::new(m, "structure: too deep", false)),
             );
+            printed = Some(output);
         }
-        let mut dropped = false;
+        dropped.clear();
+        budget_drop = false;
         let mut done: BTreeSet<MethodId> = BTreeSet::new();
         for f in failures {
             if !done.insert(f.method) {
@@ -214,13 +299,375 @@ pub(crate) fn run(
             // Past the ordinary rounds a failing method goes straight to the bytecode tier.
             let to_bytecode = f.to_bytecode || strict;
             let start = Instant::now();
-            dropped |= drop_tier(cx, states, f.method, f.reason, f.detail, to_bytecode);
+            let budget = f.reason == "budget";
+            if drop_tier(cx, states, f.method, f.reason, f.detail, to_bytecode) {
+                dropped.insert(f.method);
+                budget_drop |= budget;
+            }
             *own.entry(f.method).or_default() += start.elapsed();
         }
+        if dropped.is_empty() {
+            // Nothing could drop further: another round would assemble the same unit, so it
+            // prints as it is.
+            let output = printed.unwrap_or_else(|| print(cx, &ast));
+            account(states, &ast, round_start.elapsed(), &own);
+            return Finished {
+                ast,
+                output,
+                rounds,
+                passes: report.changed,
+                class_fallbacks,
+            };
+        }
         account(states, &ast, round_start.elapsed(), &own);
-        if !dropped {
-            // Nothing could drop further: the next round is the last.
-            round = MAX_ROUNDS + FINAL_ROUNDS;
+    }
+}
+
+/// A whole-unit round's assembly and idioms: the unit built from every method's current
+/// tier, the idiom fixpoint, then legalise. A fixpoint that runs out of fuel drops the
+/// methods it was rewriting one tier (every body of the unit when it changed none yet);
+/// a legalise run that does drops every body at tier 1 or 2, since which ones it reached
+/// is not known.
+fn whole(
+    cx: &Cx<'_, '_>,
+    facts: &UnitFacts<'_>,
+    states: &[MethodState],
+    budgets_hit: &mut BTreeSet<&'static str>,
+    failures: &mut Vec<Failure>,
+) -> (UnitAst, FixpointReport) {
+    let mut ast = crate::skeleton::build(cx, states);
+    let budget = idiom_budget(cx, &ast);
+    let mut report = run_fixpoint(
+        &mut ast,
+        facts,
+        &pass_list(IdiomTarget::Java),
+        &mut Fuel::new(budget),
+    );
+    if report.budget_exhausted {
+        budgets_hit.insert("idioms");
+        let changed: Vec<MethodId> = if report.changed.is_empty() {
+            states.iter().map(|s| s.id).collect()
+        } else {
+            report.changed.keys().copied().collect()
+        };
+        for m in changed {
+            if state(states, m).is_some_and(|s| s.has_code && s.tier <= Tier::Statement) {
+                failures.push(Failure::new(m, "budget", false));
+            }
+        }
+    }
+    let legal = run_legalise(&mut ast, facts, &mut Fuel::new(budget));
+    if legal.budget_exhausted {
+        budgets_hit.insert("legalise");
+        for st in states {
+            if st.has_code && st.tier <= Tier::Statement {
+                failures.push(Failure::new(st.id, "budget", false));
+            }
+        }
+    }
+    report.absorb(legal);
+    (ast, report)
+}
+
+/// The idiom budget of a run over `ast`: the base plus the per-node budget for every
+/// statement and expression of its bodies and initialisers.
+fn idiom_budget(cx: &Cx<'_, '_>, ast: &UnitAst) -> u64 {
+    let b = &cx.opts.budgets;
+    b.idioms
+        .saturating_add(b.idioms_per_node.saturating_mul(unit_size(ast)))
+}
+
+/// Whether the methods `dropped` can be rebuilt incrementally on `base`: each is printed in
+/// `base` (neither it nor its class hidden), and either no class-structure pass changed it
+/// there (for a constructor or static initialiser: none of its class's), or it is a method
+/// other than a constructor or static initialiser that dropped to a stub (tier 3 or 4) and
+/// whose body in `base` placed no class. A class pass's
+/// rewrite of a body depends on that body (creation sites folded, calls redirected, reads
+/// of an enclosing instance) and a rebuilt body would lose it, so those passes are undone
+/// by a whole-unit round instead (`docs/DECOMPILE.md` §10, step 1). A stub refers to
+/// nothing, so it needs no such rewrite; only a class the old body placed (an anonymous
+/// class at its creation site, a local class), whose code reads that body's variables,
+/// would be left without its place.
+fn rebuildable(
+    states: &[MethodState],
+    base: &Base,
+    dropped: &BTreeSet<MethodId>,
+    sets: &PassSets,
+) -> bool {
+    if dropped.is_empty() {
+        return false;
+    }
+    let blocking = |m: MethodId| {
+        base.report
+            .changed
+            .get(&m)
+            .is_some_and(|passes| passes.iter().any(|p| sets.class.contains(p)))
+    };
+    let printed: BTreeMap<MethodId, (&dexrs_ast::MethodAst, bool)> = base
+        .ast
+        .classes
+        .iter()
+        .flat_map(|c| {
+            let class_hidden = c.hidden.is_some();
+            c.methods()
+                .map(move |m| (m.id, (m, class_hidden || m.hidden.is_some())))
+        })
+        .collect();
+    // The classes some of whose constructors or static initialiser a class pass changed:
+    // its decision (stores moved into field initialisers, parameters dropped) took every
+    // one of them into account.
+    let initialisers_changed: BTreeSet<ClassId> = base
+        .ast
+        .classes
+        .iter()
+        .filter(|c| {
+            c.methods().any(|m| {
+                matches!(m.kind, MethodKind::Constructor | MethodKind::StaticInit) && blocking(m.id)
+            })
+        })
+        .map(|c| c.id)
+        .collect();
+    dropped.iter().all(|m| {
+        let Some(st) = state(states, *m) else {
+            return false;
+        };
+        let Some(&(old, false)) = printed.get(m) else {
+            return false;
+        };
+        match st.kind {
+            MethodKind::Instance | MethodKind::Static => {
+                !blocking(*m) || (st.tier >= Tier::Listing && !places_class(old))
+            }
+            // A constructor's or static initialiser's declaration and statements are what
+            // the class-level passes rewrite (parameters dropped, stores moved), deciding
+            // from all of a class's: one is rebuilt alone only when they left every one of
+            // its class's alone.
+            MethodKind::Constructor | MethodKind::StaticInit => {
+                !initialisers_changed.contains(&st.class)
+            }
+        }
+    })
+}
+
+/// Whether the body of `m` holds a class: an anonymous class at a creation site or a local
+/// class declaration (also when a walk too deep to complete cannot tell).
+fn places_class(m: &dexrs_ast::MethodAst) -> bool {
+    let mut hit = false;
+    let w = walk::for_each_expr(&m.body.stmts, &mut |e| {
+        if matches!(e.kind, ExprKind::New { body: Some(_), .. }) {
+            hit = true;
+        }
+    });
+    walk::for_each_stmt(&m.body.stmts, &mut |s| {
+        if matches!(s, Stmt::LocalClass(_)) {
+            hit = true;
+        }
+    });
+    hit || w.truncated
+}
+
+/// An incremental round's assembly and idioms (`docs/DECOMPILE.md` §10, step 1): `base`'s
+/// unit with the methods `rebuilt` built again at their new tiers, their bodies run
+/// through `passes` (`COMMON`'s body passes) to a fixpoint and then legalise. Only those
+/// bodies are visible to the passes: every other body, initialiser and enum constant's
+/// arguments is set aside during the run and put back after it, and every class's and
+/// member's `hidden` is restored, so that what the passes decide from the code they see
+/// stays inside the rebuilt bodies. A method a pass synthesises for them is kept. `base`
+/// becomes the result, and its report takes the rebuilt methods' changes.
+fn rebuild(
+    cx: &Cx<'_, '_>,
+    facts: &UnitFacts<'_>,
+    states: &[MethodState],
+    base: &mut Base,
+    rebuilt: &BTreeSet<MethodId>,
+    passes: &[&'static dyn Pass],
+) -> (UnitAst, FixpointReport) {
+    let mut ast = base.ast.clone();
+    drop_orphan_synths(&mut ast, rebuilt);
+    for &m in rebuilt {
+        let fresh = state(states, m).and_then(|st| crate::skeleton::method(cx, st));
+        if let (Some(fresh), Some(slot)) = (fresh, ast.method_mut(m)) {
+            *slot = fresh;
+        }
+    }
+    let aside = SetAside::take(&mut ast, rebuilt);
+    let budget = idiom_budget(cx, &ast);
+    let mut fuel = Fuel::new(budget);
+    let mut report = run_fixpoint(&mut ast, facts, passes, &mut fuel);
+    if !report.budget_exhausted {
+        let legal = run_legalise(&mut ast, facts, &mut Fuel::new(budget));
+        report.absorb(legal);
+    }
+    aside.restore(&mut ast);
+    let mut merged = base.report.clone();
+    for m in rebuilt {
+        merged.changed.remove(m);
+    }
+    for (m, p) in &report.changed {
+        if rebuilt.contains(m) {
+            merged.changed.insert(*m, p.clone());
+        }
+    }
+    merged.budget_exhausted = report.budget_exhausted;
+    base.ast = ast.clone();
+    base.report = merged.clone();
+    (ast, merged)
+}
+
+/// Removes from `ast` the methods a pass synthesised for the old bodies of `rebuilt` (the
+/// synthesised method's cause) that no other code of the unit calls: they go with those
+/// bodies, and the passes over the rebuilt bodies add them again if they still need them.
+/// One that other code calls, or that a walk too deep to complete might call, stays.
+fn drop_orphan_synths(ast: &mut UnitAst, rebuilt: &BTreeSet<MethodId>) {
+    let caused = |s: &dexrs_ast::SynthMethodAst| matches!(s.cause, MemberKey::Method(m) if rebuilt.contains(&m));
+    let any = ast.classes.iter().any(|c| c.synth_methods().any(&caused));
+    if !any {
+        return;
+    }
+    let mut called: BTreeSet<(dexrs_model::TypeId, Box<str>)> = BTreeSet::new();
+    let mut truncated = false;
+    let mut note = |e: &dexrs_ast::Expr| {
+        if let ExprKind::SynthCall { class, name, .. } = &e.kind {
+            called.insert((*class, name.clone()));
+        }
+    };
+    for c in &ast.classes {
+        for k in &c.enum_constants {
+            for a in &k.args {
+                truncated |= walk::for_each_expr_in(a, &mut note).truncated;
+            }
+        }
+        for m in &c.members {
+            let w = match m {
+                MemberAst::Method(x) if rebuilt.contains(&x.id) => continue,
+                MemberAst::Method(x) => walk::for_each_expr(&x.body.stmts, &mut note),
+                MemberAst::Synth(x) => walk::for_each_expr(&x.body.stmts, &mut note),
+                MemberAst::Field(f) => match &f.init {
+                    Some(init) => walk::for_each_expr_in(init, &mut note),
+                    None => continue,
+                },
+                MemberAst::Class(_) => continue,
+            };
+            truncated |= w.truncated;
+        }
+    }
+    if truncated {
+        return;
+    }
+    for c in &mut ast.classes {
+        let ty = c.ty;
+        c.members.retain(|m| match m {
+            MemberAst::Synth(s) => !caused(s) || called.contains(&(ty, s.name.clone())),
+            _ => true,
+        });
+    }
+}
+
+/// What an incremental round sets aside while the passes run on the rebuilt bodies: the
+/// statements of every other method and of every synthesised method, the field
+/// initialisers, the enum constants' arguments, and every `hidden`.
+struct SetAside {
+    methods: BTreeMap<MethodId, Vec<Stmt>>,
+    synths: BTreeMap<(ClassId, Box<str>, usize), Vec<Stmt>>,
+    inits: BTreeMap<FieldId, dexrs_ast::Expr>,
+    constants: BTreeMap<(ClassId, FieldId), Vec<dexrs_ast::Expr>>,
+    hidden: BTreeMap<MemberOrClass, Option<HiddenReason>>,
+}
+
+/// A class or member, by id, for [`SetAside::hidden`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum MemberOrClass {
+    Class(ClassId),
+    Method(MethodId),
+    Field(FieldId),
+}
+
+impl SetAside {
+    /// Takes everything but the bodies of `keep` out of `ast`.
+    fn take(ast: &mut UnitAst, keep: &BTreeSet<MethodId>) -> Self {
+        let mut out = Self {
+            methods: BTreeMap::new(),
+            synths: BTreeMap::new(),
+            inits: BTreeMap::new(),
+            constants: BTreeMap::new(),
+            hidden: BTreeMap::new(),
+        };
+        for c in &mut ast.classes {
+            out.hidden
+                .insert(MemberOrClass::Class(c.id), c.hidden.clone());
+            for k in &mut c.enum_constants {
+                out.constants
+                    .insert((c.id, k.field), std::mem::take(&mut k.args));
+            }
+            for m in &mut c.members {
+                match m {
+                    MemberAst::Method(x) => {
+                        out.hidden
+                            .insert(MemberOrClass::Method(x.id), x.hidden.clone());
+                        if !keep.contains(&x.id) {
+                            out.methods.insert(x.id, std::mem::take(&mut x.body.stmts));
+                        }
+                    }
+                    MemberAst::Synth(x) => {
+                        out.synths.insert(
+                            (c.id, x.name.clone(), x.params.len()),
+                            std::mem::take(&mut x.body.stmts),
+                        );
+                    }
+                    MemberAst::Field(f) => {
+                        out.hidden
+                            .insert(MemberOrClass::Field(f.id), f.hidden.clone());
+                        if let Some(init) = f.init.take() {
+                            out.inits.insert(f.id, init);
+                        }
+                    }
+                    MemberAst::Class(_) => {}
+                }
+            }
+        }
+        out
+    }
+
+    /// Puts everything back into `ast`.
+    fn restore(mut self, ast: &mut UnitAst) {
+        for c in &mut ast.classes {
+            if let Some(h) = self.hidden.remove(&MemberOrClass::Class(c.id)) {
+                c.hidden = h;
+            }
+            for k in &mut c.enum_constants {
+                if let Some(args) = self.constants.remove(&(c.id, k.field)) {
+                    k.args = args;
+                }
+            }
+            for m in &mut c.members {
+                match m {
+                    MemberAst::Method(x) => {
+                        if let Some(h) = self.hidden.remove(&MemberOrClass::Method(x.id)) {
+                            x.hidden = h;
+                        }
+                        if let Some(stmts) = self.methods.remove(&x.id) {
+                            x.body.stmts = stmts;
+                        }
+                    }
+                    MemberAst::Synth(x) => {
+                        // A method synthesised during the run keeps its body.
+                        if let Some(stmts) =
+                            self.synths.remove(&(c.id, x.name.clone(), x.params.len()))
+                        {
+                            x.body.stmts = stmts;
+                        }
+                    }
+                    MemberAst::Field(f) => {
+                        if let Some(h) = self.hidden.remove(&MemberOrClass::Field(f.id)) {
+                            f.hidden = h;
+                        }
+                        if let Some(init) = self.inits.remove(&f.id) {
+                            f.init = Some(init);
+                        }
+                    }
+                    MemberAst::Class(_) => {}
+                }
+            }
         }
     }
 }
@@ -399,9 +846,11 @@ fn print(cx: &Cx<'_, '_>, ast: &UnitAst) -> JavaOutput {
 /// (`docs/DECOMPILE.md` §9, "Nesting"). A synthetic class of rule (2) prints as a static
 /// member class of the top-level class. A local or anonymous class prints as a local class
 /// at the start of the method its `EnclosingMethod` names (an anonymous one with a
-/// comment) when that method prints with a body and no other printed code names the
-/// class; otherwise, like a local or anonymous class of an initialiser, as a static member
-/// class of the class it is nested in, with a comment. Their state is explicit (outer
+/// comment) when that method prints with a body, no other printed code names the class,
+/// and no class outside its enclosing class names it (the plan's alias then makes it a
+/// member, so that other units print `Outer.Name`); otherwise, like a local or anonymous
+/// class of an initialiser, as a member class of the class it is nested in (static unless
+/// its code reads an enclosing instance), with a comment. Their state is explicit (outer
 /// instances and captures are constructor parameters stored in fields), so either place
 /// keeps the code's meaning.
 fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
@@ -446,7 +895,7 @@ fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
         let (outer, note) = if info.joined {
             (top_ty, "synthetic class of the unit, printed as a member")
         } else {
-            match info.nesting {
+            match info.declared {
                 ClassNesting::Local => (info.outer, "local class placed as a member by dex-rs"),
                 ClassNesting::Anonymous => {
                     (info.outer, "anonymous class placed as a member by dex-rs")
@@ -538,6 +987,27 @@ fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
             {
                 c.comments
                     .push("anonymous class placed as a local class by dex-rs".into());
+            }
+        }
+    }
+}
+
+/// Gives every enum constant whose field the plan renamed (an R8-renamed field named
+/// after the name its `<clinit>` passes, `docs/DECOMPILE.md` §2) the declaration comment
+/// `renamed from: <original>` that a renamed field's declaration prints.
+fn renamed_constants(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
+    let aliases = cx.plan.aliases();
+    for c in &mut ast.classes {
+        for k in &mut c.enum_constants {
+            let Some(orig) = aliases
+                .field(k.field)
+                .and_then(|a| a.renamed_from.as_deref())
+            else {
+                continue;
+            };
+            let text = format!("renamed from: {orig}");
+            if !k.comments.iter().any(|t| **t == *text) {
+                k.comments.push(text.into());
             }
         }
     }

@@ -34,7 +34,9 @@ internal error.
 `{"version", "feature", "vendor", "vm", "home"}`. `self-test` checks the JSON
 reader and writer (the nesting bound on balanced documents at and past it),
 the tuple generators (product and all-pairs coverage on several shapes,
-determinism, the tuple budget's cap), the domains of the scalar types, the
+determinism, the tuple budget's cap), the domains of the scalar types and of
+sealed and unsealed one-method interfaces, the rule that a tuple the original
+cannot build is original-diverges, the
 projection of scalars, collections, cycles, lambdas, throwables and JDK text,
 message sanitising, the recognition of the fallback (in the cause chain,
 during the projection, through failed class initialisation), the signature
@@ -234,6 +236,7 @@ Per parameter, by erased type:
 | `List`, `Collection`, `Iterable` | `null`, an empty `ArrayList`, an `ArrayList` of three elements (positions 1 to 3) of the element type's domain: the type argument from `signature` or the reflected generic type; the bound of a type variable or wildcard (the lower bound of `? super X`); `Integer` when raw, `?`, or a variable bounded by `Object`. No third value when the element type has no domain |
 | enums of the set | `null`, then every constant by name, in declaration order |
 | one-method interfaces (JDK or set; annotations excluded) | `null`, a `Proxy` returning a fixed value, a `Proxy` throwing `IllegalStateException("javacheck: throwing proxy of <interface>")` |
+| sealed one-method interfaces (sealed in the original) | `null` |
 | other set interfaces, abstract set classes | `null` |
 | concrete set classes | `null`, then one instance per constructor (sorted by descriptor) whose parameters all have a domain, built with the first value of each parameter's domain (`0`, `false`, `'\0'`, `0.0` or `null`, so every set-class argument is null); a constructor is kept only when it builds an instance (probed once per set in a fresh loader under the deadline) |
 | anything else (`Map`, `StringBuilder`, `Number`, arrays of set classes, ...) | none: the subject is not callable |
@@ -247,6 +250,15 @@ return type: `void` nothing; `boolean` `true`; `byte`, `short`, `int`, `long`
 `ArrayList`; arrays an empty array; enums the first constant; anything else
 `null`. Both proxies answer `hashCode` 1, `equals` by identity and `toString`
 `javacheck-proxy:<interface>`, and run default methods.
+
+No `Proxy` can implement a sealed interface (JDK 17 and newer refuse it), so
+the original can never receive one, and the domain of a sealed interface is
+`null` alone. The decision is the original's: below min-api 34 the DEX carries
+no `PermittedSubclasses`, so the recompiled interface is an ordinary one
+(`docs/DECOMPILE.md` §9), and the domain must not depend on that. Wherever a
+domain is computed in a side's loader (a functional value applied in the
+projection), the interface is looked up by name among the original classes,
+so every side gets the same domain.
 
 Receivers of an instance method: every constant of an enum (no `null`), or
 the instances of the declaring class as above. Not callable: abstract methods,
@@ -285,7 +297,8 @@ side's loader, the child records these components:
   <throwable>}` (the cause of an `InvocationTargetException`, or an error such
   as `ExceptionInInitializerError` or `NoSuchMethodError`), or
   `{"build-failed": {"position": i, "threw": <throwable>}}` when a receiver or
-  argument could not be built.
+  argument could not be built. On O1 or O2 this takes the tuple out of the
+  comparison (see Classification).
 - `receiver`: its state after the call (instance methods).
 - `argument <i>`: the state after the call of every parameter declared as an
   array, `Object`, `List`/`Collection`/`Iterable` or a concrete set class.
@@ -317,7 +330,7 @@ texts are.
 | JDK `Optional` | `{"optional": <class>, "value": <projection> or "empty"}` |
 | JDK `CharSequence`, `Number` | `{"jdk": <class>, "text": <toString>}`, the text compared as it is but for `$$Lambda` suffixes (identity hashes are already 1, so unlike a message it keeps `@` and hex digits and parenthesised text) |
 | annotation | `{"annotation": <type>, "text": <toString>}` |
-| functional value (an unnamed class or proxy implementing a one-method interface) | `{"function": <designation>, "applied": [{"args": [...], "returned" or "threw": ...}, ...]}`: applied to the domain of its method (set-class parameters `null` only), tuples as above; inside an application a functional value is `{"function": <designation>}` only (depth 1) |
+| functional value (an unnamed class or proxy implementing a one-method interface) | `{"function": <designation>, "applied": [{"args": [...], "returned" or "threw" or "build-failed": ...}, ...]}`: applied to the domain of its method (set-class parameters `null` only, interfaces sealed in the original without proxies), tuples as above; inside an application a functional value is `{"function": <designation>}` only (depth 1) |
 | other proxy | `{"proxy": <designation>}` |
 | set-class instance | `{"object": <designation>, "fields": {...}}`: every non-synthetic instance field, sorted by name per class from the object's own class up, inherited ones keyed `<declaring designation>.<name>`; a JDK superclass other than `Object`, `Record` and `Enum` adds `"super:<class>"` with its JDK projection; expanded to depth 3 (deeper: `"fields": "depth-limit"`) |
 | any other JDK object | `{"jdk": <class>}` |
@@ -381,7 +394,10 @@ every variant.
 Each tuple of a callable subject counts in exactly one of these, checked in
 order: `unit_excluded` (the subject belongs to a removed unit: not run),
 `abandoned` (not run: the subject reached the R failure limit or the time
-budget ran out), `original_diverges`, a difference when R still fails after
+budget ran out), `original_diverges` (O1 or O2 timed out, exhausted the VM or
+died, or could not build the receiver or an argument: a tuple the original
+never runs is outside its domain, so R is neither compared on it nor re-run
+when it fails there), a difference when R still fails after
 the re-run (or, once one has persisted, without one), `fallback_reached` (R
 threw the dex-rs fallback, see below), `fallback_tainted` (the subject is in
 `fallback_tainted`; these subjects run, but no R failure is re-run), then the
@@ -498,8 +514,11 @@ most 40:
 - Captured output loses stack-frame line numbers and lambda class suffixes;
   messages lose the same lambda suffixes besides identity hashes and loader
   descriptions.
-- A failed argument or receiver construction is an outcome
-  (`build-failed`), compared like any other.
+- A receiver or argument the original cannot build (`build-failed` on O1 or
+  O2) takes the tuple out as `original_diverges`; R is not asked to fail the
+  same way. On R alone it is an outcome, compared like any other.
+- Interfaces sealed in the original get no proxies (§13.3 offers them for every
+  one-method interface, but the JDK refuses to proxy a sealed one).
 - One child serves every set of the variant; its `set` request resets
   everything but the JVM, and each subject has fresh loaders anyway.
 - The tuples of a subject are bounded by `tuple_budget` (default 2048), the

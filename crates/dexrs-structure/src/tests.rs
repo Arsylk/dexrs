@@ -45,6 +45,22 @@ fn program(name: &str) -> Program<'static> {
     p
 }
 
+/// [`program`] joined to the platform-matched class set (`None`, the test skipped, when
+/// its inputs are missing): the hierarchy of the framework's classes is known.
+fn program_with_platform(name: &str) -> Option<Program<'static>> {
+    static SET: LazyLock<Option<dexrs_model::ClassSet>> = LazyLock::new(|| {
+        let path = dexrs_testkit::platform_class_set_or_skip("dexrs-structure unit tests")?;
+        dexrs_model::ClassSet::from_bytes(std::fs::read(path).ok()?).ok()
+    });
+    let set = SET.as_ref()?;
+    let mut p = Program::new();
+    p.set_framework(set).unwrap();
+    p.add_dex(name, Dex::open(bytes(name)).unwrap(), Role::Primary)
+        .unwrap();
+    p.finish().unwrap();
+    Some(p)
+}
+
 fn method(p: &Program<'_>, d: &str) -> MethodId {
     p.symbols()
         .lookup_method_desc(d)
@@ -3591,4 +3607,399 @@ fn a_return_after_a_copy_in_a_nested_catch_clause_is_inside_the_finally() {
             .removed
             .contains(&Some(crate::Removal::FinallyCopy))
     );
+}
+
+// ---- convergence: R8 monitor regions and thrown classes ----
+
+const LOCKED: &str =
+    "Lfx/java/trycatch/TryCatch;->lockedTry(Ljava/lang/Object;Ljava/lang/String;)I";
+
+/// `lockedTry(Object o, String s)` under construction: the builder, `o`, `s`, the
+/// declarations and `java.lang.Throwable`.
+fn locked_method(p: &Program<'_>) -> (Build, ValueId, ValueId, DeclaredTypes, TypeId) {
+    let m = method(p, LOCKED);
+    let mut b = Build::new(m);
+    let o = b.param(TypeHint::Exact(ty(p, "Ljava/lang/Object;")));
+    let s = b.param(TypeHint::Exact(ty(p, "Ljava/lang/String;")));
+    let decl = declared(
+        m,
+        vec![
+            Type::class(ty(p, "Ljava/lang/Object;")),
+            Type::class(ty(p, "Ljava/lang/String;")),
+        ],
+        Type::Prim(Prim::Int),
+    );
+    (b, o, s, decl, ty(p, "Ljava/lang/Throwable;"))
+}
+
+/// R8's monitor handler, which does not cover itself: `e = exception; monitor-exit o;
+/// throw e` in block `h`.
+fn r8_monitor_handler(b: &mut Build, h: BlockId, o: ValueId, thr: TypeId) {
+    let ex = b.op(h, TypeHint::Exact(thr), |dst| Op::Exception { dst });
+    b.stmt(h, Op::MonitorExit { obj: o });
+    b.term(h, Terminator::Throw(ex));
+}
+
+/// The text from `synchronized (obj) {` to the line that closes it, and what follows.
+fn split_at_sync_end(text: &str) -> (String, String) {
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines
+        .iter()
+        .position(|l| l.contains("synchronized (obj) {"))
+        .unwrap_or_else(|| panic!("no synchronized block:\n{text}"));
+    let indent = lines[start].len() - lines[start].trim_start().len();
+    let end = (start + 1..lines.len())
+        .find(|&k| lines[k].trim() == "}" && lines[k].len() - 1 == indent)
+        .unwrap();
+    (lines[start..=end].join("\n"), lines[end + 1..].join("\n"))
+}
+
+#[test]
+fn an_r8_monitor_handler_with_an_early_return_makes_a_synchronized_block() {
+    // Kotlin `synchronized(o) { if (parse(s) == 0) return 0; parse(s) }; return parse(s)`
+    // through R8 (mobywatel `m.r.close()`): the handler covers only the calls, the `if`,
+    // the early `monitor-exit; return` and the constant before the second call carry no
+    // catch edge, and the block that releases the lock at the end goes on with a call.
+    let p = program("java-trycatch.dex");
+    let (mut b, o, s, decl, thr) = locked_method(&p);
+    let parse = method(&p, PARSE);
+    let e = b.block();
+    let b1 = b.block();
+    let b2 = b.block();
+    let b3 = b.block();
+    let b4 = b.block();
+    let b5 = b.block();
+    let join = b.block();
+    let h = b.block();
+    b.stmt(e, Op::MonitorEnter { obj: o });
+    b.goto(e, b1);
+    let v = b
+        .call(b1, parse, &[s], Some(TypeHint::Prim(Prim::Int)))
+        .unwrap();
+    b.goto(b1, b2);
+    b.branch(b2, Cond::Eq, v, None, b3, b4);
+    let z = b.i32(b3, 0);
+    b.stmt(b3, Op::MonitorExit { obj: o });
+    b.ret(b3, Some(z));
+    b.i32(b4, 1);
+    b.goto(b4, b5);
+    b.call(b5, parse, &[s], None);
+    b.goto(b5, join);
+    b.stmt(join, Op::MonitorExit { obj: o });
+    let w = b
+        .call(join, parse, &[s], Some(TypeHint::Prim(Prim::Int)))
+        .unwrap();
+    b.ret(join, Some(w));
+    r8_monitor_handler(&mut b, h, o, thr);
+    for blk in [b1, b5] {
+        b.b.add_catch(blk, None, h);
+    }
+    let ir = b.finish();
+    let (st, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    assert!(!text.contains("monitor"), "{text}");
+    let (sync, after) = split_at_sync_end(&text);
+    assert!(sync.contains("return 0;"), "{text}");
+    assert_eq!(sync.matches("Integer.parseInt(str)").count(), 2, "{text}");
+    // The join's call runs after the lock is released.
+    assert!(after.contains("return Integer.parseInt(str);"), "{text}");
+    assert!(st.ledger.monitor_catch_alls.is_empty(), "{text}");
+    assert!(st.ledger.handler_blocks.contains(&h), "{text}");
+}
+
+#[test]
+fn releasing_exits_after_branches_and_code_that_cannot_throw_end_the_body() {
+    // R8's shape of hink `i2.t.read`: exits `x = a - b; monitor-exit o; return x` and
+    // `monitor-exit o; return phi` reached through a diamond without catch edges, and an
+    // always-throwing call followed by `throw null`, both covered.
+    let p = program("java-trycatch.dex");
+    let (mut b, o, s, decl, thr) = locked_method(&p);
+    let parse = method(&p, PARSE);
+    let e = b.block();
+    let b1 = b.block();
+    let b2 = b.block();
+    let t1 = b.block();
+    let t2 = b.block();
+    let b3 = b.block();
+    let b4 = b.block();
+    let b5 = b.block();
+    let b6 = b.block();
+    let b7 = b.block();
+    let b8 = b.block();
+    let b9 = b.block();
+    let h = b.block();
+    b.stmt(e, Op::MonitorEnter { obj: o });
+    b.goto(e, b1);
+    let v = b
+        .call(b1, parse, &[s], Some(TypeHint::Prim(Prim::Int)))
+        .unwrap();
+    b.goto(b1, b2);
+    b.branch(b2, Cond::Eq, v, None, t1, b3);
+    b.call(t1, parse, &[s], None);
+    b.goto(t1, t2);
+    let null = b.i32(t2, 0);
+    b.term(t2, Terminator::Throw(null));
+    let w = b
+        .call(b3, parse, &[s], Some(TypeHint::Prim(Prim::Int)))
+        .unwrap();
+    b.goto(b3, b4);
+    b.branch(b4, Cond::Lt, w, Some(v), b5, b8);
+    b.branch(b5, Cond::Eq, w, None, b6, b7);
+    b.goto(b6, b9);
+    let d = b.op(b7, TypeHint::Int32, |dst| Op::Binary {
+        dst,
+        op: BinOp::Sub,
+        kind: NumKind::Int,
+        lhs: v,
+        rhs: w,
+    });
+    b.goto(b7, b9);
+    let (x, xi) = b.phi(b9, TypeHint::Prim(Prim::Int));
+    b.stmt(b9, Op::MonitorExit { obj: o });
+    b.ret(b9, Some(x));
+    let a = b.add(b8, v, w);
+    b.stmt(b8, Op::MonitorExit { obj: o });
+    b.ret(b8, Some(a));
+    r8_monitor_handler(&mut b, h, o, thr);
+    for blk in [b1, t1, t2, b3] {
+        b.b.add_catch(blk, None, h);
+    }
+    b.phi_args(b9, xi, &[(b6, v), (b7, d)]);
+    let ir = b.finish();
+    let (_, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    assert!(!text.contains("monitor"), "{text}");
+    let (sync, after) = split_at_sync_end(&text);
+    assert_eq!(sync.matches("return").count(), 2, "{text}");
+    assert!(sync.contains("throw null;"), "{text}");
+    // Only the method's closing brace follows.
+    assert_eq!(after.trim(), "}", "{text}");
+}
+
+#[test]
+fn a_synchronized_region_inside_one_on_the_same_lock_nests() {
+    // R8 inlines a synchronized method into another that holds the same lock (hink
+    // `r7.g.g`): `synchronized (o) { synchronized (o) { v = parse(s); } w = parse(s); }`,
+    // each with R8's handler; the inner handler's code is covered by the outer one.
+    let p = program("java-trycatch.dex");
+    let (mut b, o, s, decl, thr) = locked_method(&p);
+    let parse = method(&p, PARSE);
+    let e = b.block();
+    let b1 = b.block();
+    let b2 = b.block();
+    let b3 = b.block();
+    let b4 = b.block();
+    let b5 = b.block();
+    let hin = b.block();
+    let hout = b.block();
+    b.stmt(e, Op::MonitorEnter { obj: o });
+    b.goto(e, b1);
+    b.stmt(b1, Op::MonitorEnter { obj: o });
+    b.goto(b1, b2);
+    let v = b
+        .call(b2, parse, &[s], Some(TypeHint::Prim(Prim::Int)))
+        .unwrap();
+    b.goto(b2, b3);
+    b.stmt(b3, Op::MonitorExit { obj: o });
+    b.goto(b3, b4);
+    let w = b
+        .call(b4, parse, &[s], Some(TypeHint::Prim(Prim::Int)))
+        .unwrap();
+    b.goto(b4, b5);
+    let r = b.add(b5, v, w);
+    b.stmt(b5, Op::MonitorExit { obj: o });
+    b.ret(b5, Some(r));
+    r8_monitor_handler(&mut b, hin, o, thr);
+    r8_monitor_handler(&mut b, hout, o, thr);
+    b.b.add_catch(b2, None, hin);
+    for blk in [b1, b3, b4, hin] {
+        b.b.add_catch(blk, None, hout);
+    }
+    let ir = b.finish();
+    let (st, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    assert!(!text.contains("monitor"), "{text}");
+    assert_eq!(text.matches("synchronized (obj) {").count(), 2, "{text}");
+    let (outer, _) = split_at_sync_end(&text);
+    assert_eq!(outer.matches("synchronized (obj) {").count(), 2, "{text}");
+    assert!(st.ledger.handler_blocks.contains(&hin), "{text}");
+    assert!(st.ledger.handler_blocks.contains(&hout), "{text}");
+}
+
+#[test]
+fn a_way_out_of_the_locked_code_without_a_release_keeps_the_monitor_raw() {
+    // `monitor-enter o; if (parse(s) == 0) return 0; ...` with no monitor-exit on the early
+    // return: no `synchronized` statement releases the lock there, so the handler stays
+    // an ordinary catch-all and the monitor operations print raw, with the reason kept.
+    let p = program("java-trycatch.dex");
+    let (mut b, o, s, decl, thr) = locked_method(&p);
+    let parse = method(&p, PARSE);
+    let e = b.block();
+    let b1 = b.block();
+    let b2 = b.block();
+    let b3 = b.block();
+    let b4 = b.block();
+    let h = b.block();
+    b.stmt(e, Op::MonitorEnter { obj: o });
+    b.goto(e, b1);
+    let v = b
+        .call(b1, parse, &[s], Some(TypeHint::Prim(Prim::Int)))
+        .unwrap();
+    b.goto(b1, b2);
+    b.branch(b2, Cond::Eq, v, None, b3, b4);
+    let z = b.i32(b3, 0);
+    b.ret(b3, Some(z));
+    b.stmt(b4, Op::MonitorExit { obj: o });
+    b.ret(b4, Some(v));
+    r8_monitor_handler(&mut b, h, o, thr);
+    b.b.add_catch(b1, None, h);
+    let ir = b.finish();
+    let (st, text) = run_unverified(&p, &ir, &decl);
+    assert!(!text.contains("synchronized"), "{text}");
+    assert!(text.contains("monitor-enter"), "{text}");
+    assert_eq!(
+        st.ledger.monitor_catch_alls,
+        vec![(h, "a way out of the body does not release the lock")],
+        "{text}"
+    );
+}
+
+#[test]
+fn a_thrown_allocation_bound_to_an_object_local_keeps_its_class() {
+    // hink `i0.e.a`: `x = new IllegalStateException(s); throw x` with R8's stale debug
+    // local `Object` bound to `x`. javac checks a throw by its operand's static type, so
+    // a cast to the use type `Throwable` would raise a checked exception.
+    let Some(p) = program_with_platform("java-trycatch.dex") else {
+        return;
+    };
+    let ise = ty(&p, "Ljava/lang/IllegalStateException;");
+    let Some(init) = p
+        .symbols()
+        .lookup_method_desc("Ljava/lang/IllegalStateException;-><init>(Ljava/lang/String;)V")
+    else {
+        return;
+    };
+    let m = method(&p, LOCKED);
+    let meta = MethodMeta {
+        registers: 64,
+        units: 1_000_000,
+        locals: vec![dexrs_ir::LocalRange {
+            reg: 6,
+            name: dexrs_ir::VarName::Anonymous,
+            ty: p.symbols().lookup_type("Ljava/lang/Object;"),
+            signature: None,
+            start: CodeUnit(0),
+            end: CodeUnit(1_000_000),
+        }],
+        ..MethodMeta::default()
+    };
+    let mut b = Build {
+        b: IrBuilder::new(m, meta),
+        next: Vec::new(),
+    };
+    let o = b.param(TypeHint::Exact(ty(&p, "Ljava/lang/Object;")));
+    let s = b.param(TypeHint::Exact(ty(&p, "Ljava/lang/String;")));
+    let e = b.block();
+    let x = b.op(e, TypeHint::Exact(ise), |dst| Op::NewInstance {
+        dst,
+        ty: ise,
+    });
+    let args = b.args(&[x, s]);
+    b.stmt(
+        e,
+        Op::Invoke {
+            dst: None,
+            kind: InvokeKind::Direct,
+            target: InvokeTarget::Method(init),
+            args,
+        },
+    );
+    b.b.bind_local(dexrs_ir::LocalRangeId(0), o, CodeUnit(0));
+    b.bind(0, e, x);
+    b.term(e, Terminator::Throw(x));
+    let ir = b.finish();
+    let mut decl = declared(
+        m,
+        vec![
+            Type::class(ty(&p, "Ljava/lang/Object;")),
+            Type::class(ty(&p, "Ljava/lang/String;")),
+        ],
+        Type::Prim(Prim::Int),
+    );
+    decl.locals = vec![Some(Type::class(ty(&p, "Ljava/lang/Object;")))];
+    decl.bindings = ir.local_bindings.clone();
+    let sigs = UnitSignatures::new();
+    let table = dexrs_types::infer(&ir, &p, &decl, &sigs, &mut Fuel::new(1_000_000));
+    // The premise: the binding widens the allocation, and the throw repairs it.
+    let site = dexrs_types::UseSite {
+        at: dexrs_types::UseAt::Term(e),
+        slot: 0,
+    };
+    let repaired = table.repair_at(site).map(|r| r.conversion.clone());
+    let (_, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    assert!(
+        text.contains("throw new IllegalStateException(str);"),
+        "{text}\nvalue type {:?}, repair {repaired:?}",
+        table.value(x)
+    );
+    assert!(!text.contains("(Throwable)"), "{text}");
+    assert!(
+        matches!(repaired, Some(dexrs_types::Conversion::Cast(_))),
+        "{repaired:?}"
+    );
+}
+
+#[test]
+fn a_rethrown_catch_parameter_bound_to_an_object_local_is_cast_to_its_caught_class() {
+    // `try { return parse(s); } catch (NumberFormatException e) { throw e; }` with a debug
+    // local `Object` bound to `e` (hink's Kryo serializers): the cast names the caught
+    // class, not `Throwable`, which would make the rethrow a checked exception.
+    let Some(p) = program_with_platform("java-trycatch.dex") else {
+        return;
+    };
+    let nfe = ty(&p, NFE);
+    let m = method(&p, LOCKED);
+    let meta = MethodMeta {
+        registers: 64,
+        units: 1_000_000,
+        locals: vec![dexrs_ir::LocalRange {
+            reg: 6,
+            name: dexrs_ir::VarName::Anonymous,
+            ty: p.symbols().lookup_type("Ljava/lang/Object;"),
+            signature: None,
+            start: CodeUnit(0),
+            end: CodeUnit(1_000_000),
+        }],
+        ..MethodMeta::default()
+    };
+    let mut b = Build {
+        b: IrBuilder::new(m, meta),
+        next: Vec::new(),
+    };
+    let o = b.param(TypeHint::Exact(ty(&p, "Ljava/lang/Object;")));
+    let s = b.param(TypeHint::Exact(ty(&p, "Ljava/lang/String;")));
+    let parse = method(&p, PARSE);
+    let e = b.block();
+    let h = b.block();
+    let v = b
+        .call(e, parse, &[s], Some(TypeHint::Prim(Prim::Int)))
+        .unwrap();
+    b.ret(e, Some(v));
+    b.b.add_catch(e, Some(nfe), h);
+    let ex = b.op(h, TypeHint::Exact(nfe), |dst| Op::Exception { dst });
+    b.b.bind_local(dexrs_ir::LocalRangeId(0), o, CodeUnit(0));
+    b.bind(0, h, ex);
+    b.term(h, Terminator::Throw(ex));
+    let ir = b.finish();
+    let mut decl = declared(
+        m,
+        vec![
+            Type::class(ty(&p, "Ljava/lang/Object;")),
+            Type::class(ty(&p, "Ljava/lang/String;")),
+        ],
+        Type::Prim(Prim::Int),
+    );
+    decl.locals = vec![Some(Type::class(ty(&p, "Ljava/lang/Object;")))];
+    decl.bindings = ir.local_bindings.clone();
+    let (_, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    assert!(text.contains("catch (NumberFormatException e"), "{text}");
+    assert!(text.contains("throw (NumberFormatException) e"), "{text}");
+    assert!(!text.contains("(Throwable)"), "{text}");
 }

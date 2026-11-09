@@ -107,6 +107,9 @@ pub struct Outcome {
     /// A hash of the structured result, when `DEXRS_STRUCTURE_DIGEST` is set: records then
     /// compare two builds' output method by method.
     pub digest: Option<u64>,
+    /// Why each monitor handler the structurer kept as a catch-all did not make a
+    /// `synchronized` statement (`Ledger::monitor_catch_alls`).
+    pub monitor_why: Vec<&'static str>,
 }
 
 /// The stage C2 rules a structured method used, read from its ledger.
@@ -275,6 +278,10 @@ pub fn structure_one(
     };
     let time = t.elapsed();
     let rules = body.as_ref().map(rules_of).unwrap_or_default();
+    let monitor_why = body
+        .as_ref()
+        .map(|s| s.ledger.monitor_catch_alls.iter().map(|m| m.1).collect())
+        .unwrap_or_default();
     let digest = digesting().then(|| {
         use std::hash::{Hash as _, Hasher as _};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -297,6 +304,7 @@ pub fn structure_one(
         body: if keep { body } else { None },
         rules,
         digest,
+        monitor_why,
     }
 }
 
@@ -315,6 +323,9 @@ pub struct Tally {
     pub verify_examples: BTreeMap<String, Vec<String>>,
     /// How many methods each stage C2 rule applied to.
     pub rules: BTreeMap<&'static str, u64>,
+    /// How many monitor handlers were kept as catch-alls, by reason, with examples.
+    pub monitor_why: BTreeMap<&'static str, u64>,
+    pub monitor_examples: BTreeMap<&'static str, Vec<String>>,
     /// One line per method (`name\ttier\treason\tverify`) when `DEXRS_STRUCTURE_RECORD`
     /// names a file to write them to, for comparing two builds method by method.
     pub records: Vec<String>,
@@ -368,6 +379,11 @@ impl Tally {
                 o.fail1.as_deref().map(short).unwrap_or_default(),
                 o.verify.as_deref().unwrap_or("ok")
             );
+            for why in &o.monitor_why {
+                line.push_str(" [monitor handler kept as a catch-all: ");
+                line.push_str(why);
+                line.push(']');
+            }
             if let Some(d) = o.digest {
                 use std::fmt::Write as _;
                 let _ = write!(line, "\t{}\t{d:016x}", o.rules.join(","));
@@ -377,6 +393,13 @@ impl Tally {
         self.methods += 1;
         for r in &o.rules {
             *self.rules.entry(r).or_default() += 1;
+        }
+        for &why in &o.monitor_why {
+            *self.monitor_why.entry(why).or_default() += 1;
+            let ex = self.monitor_examples.entry(why).or_default();
+            if ex.len() < 3 {
+                ex.push(o.name.clone());
+            }
         }
         match o.tier {
             Some(Tier::Expression) => self.tier1 += 1,
@@ -419,6 +442,17 @@ impl Tally {
         self.records.extend(o.records);
         for (k, v) in o.rules {
             *self.rules.entry(k).or_default() += v;
+        }
+        for (k, v) in o.monitor_why {
+            *self.monitor_why.entry(k).or_default() += v;
+        }
+        for (k, v) in o.monitor_examples {
+            let e = self.monitor_examples.entry(k).or_default();
+            for x in v {
+                if e.len() < 3 {
+                    e.push(x);
+                }
+            }
         }
         for (k, v) in o.reasons {
             *self.reasons.entry(k).or_default() += v;

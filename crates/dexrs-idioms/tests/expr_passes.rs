@@ -2042,3 +2042,295 @@ fn try_with_resources_keeps_declarations_between_the_resource_and_the_try() {
         });
     }
 }
+
+#[test]
+fn legalise_casts_values_to_generic_slots_their_erasure_accepts() {
+    use dexrs_ast::{JTypeParam, JTypeVarOwner, MemberAst};
+    with("java-generics", "Lfx/java/generics/Generics;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let map = h.ty("Ljava/util/Map;");
+        let list = h.ty("Ljava/util/List;");
+        let integer = h.class("Ljava/lang/Integer;");
+        let object = h.class("Ljava/lang/Object;");
+        let string = h.string();
+        let this = Expr::synth(ExprKind::This, h.class("Lfx/java/generics/Generics;"));
+        // Kotlin's declaration-site variance: a parameter `Map<? super String, ? extends
+        // List<Integer>>` stored into the field `Map<String, List<Integer>>`. The cast goes
+        // through the raw type.
+        let table_ty = JType::generic(
+            map,
+            vec![
+                JTypeArg::Type(string.clone()),
+                JTypeArg::Type(JType::generic(list, vec![JTypeArg::Type(integer.clone())])),
+            ],
+        );
+        let wild = JType::generic(
+            map,
+            vec![
+                JTypeArg::Super(string.clone()),
+                JTypeArg::Extends(JType::generic(list, vec![JTypeArg::Type(integer.clone())])),
+            ],
+        );
+        let table = Expr::synth(
+            ExprKind::Field {
+                obj: Some(Box::new(this.clone())),
+                field: h.f("Lfx/java/generics/Generics;->table:Ljava/util/Map;"),
+            },
+            table_ty.clone(),
+        );
+        let ctor = h.m("Lfx/java/generics/Generics;-><init>()V");
+        let mut unit = h.unit(
+            ctor,
+            MethodKind::Instance,
+            JType::VOID,
+            vec![wild.clone()],
+            vec![],
+            vec![assign(table.clone(), local(0, wild.clone()))],
+        );
+        assert!(run(LEGALISE, &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(
+            java.contains("this.table = (Map<String, List<Integer>>) (Map) map;"),
+            "{java}"
+        );
+        assert!(!run(LEGALISE, &mut unit, &facts), "legalise is idempotent");
+
+        // A value that already fits, and one whose erasure does not (a String into the
+        // Map field), are left alone; so is a primitive.
+        let mut unit = h.unit(
+            ctor,
+            MethodKind::Instance,
+            JType::VOID,
+            vec![table_ty.clone(), string.clone()],
+            vec![],
+            vec![
+                assign(table.clone(), local(0, table_ty.clone())),
+                assign(table, local(1, string.clone())),
+            ],
+        );
+        assert!(!run(LEGALISE, &mut unit, &facts), "{}", h.java(&unit));
+
+        // `<T> T[] toArray(List<T>, T[])` returning an Object[]: `(T[]) arr`, directly.
+        let to_array = h.m(
+            "Lfx/java/generics/Generics;->toArray(Ljava/util/List;[Ljava/lang/Object;)[Ljava/lang/Object;",
+        );
+        let t = JType::TypeVar {
+            owner: JTypeVarOwner::Method(to_array),
+            index: 0,
+            name: "T".into(),
+        };
+        let objects = object.clone().array_of();
+        let mut unit = h.unit(
+            to_array,
+            MethodKind::Static,
+            t.clone().array_of(),
+            vec![
+                JType::generic(list, vec![JTypeArg::Type(t.clone())]),
+                objects.clone(),
+            ],
+            vec![],
+            vec![Stmt::Return(Some(local(1, objects.clone())))],
+        );
+        if let MemberAst::Method(m) = &mut unit.classes[0].members[0] {
+            m.type_params = vec![JTypeParam {
+                name: "T".into(),
+                bounds: vec![],
+            }];
+        }
+        assert!(run(LEGALISE, &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(java.contains("return (T[]) arr;"), "{java}");
+
+        // Another method's type variable is not in scope: the same return in `max` (whose T
+        // is its own) is left alone when the declared type names toArray's T.
+        let max = h.m("Lfx/java/generics/Generics;->max(Ljava/util/List;)Ljava/lang/Comparable;");
+        let mut unit = h.unit(
+            max,
+            MethodKind::Static,
+            t.array_of(),
+            vec![objects.clone()],
+            vec![],
+            vec![Stmt::Return(Some(local(0, objects)))],
+        );
+        assert!(!run(LEGALISE, &mut unit, &facts), "{}", h.java(&unit));
+    });
+    // A raw `Comparable` passed where a type variable bounded by `Comparable<A>` goes (`(A)
+    // comparable`), and stored into a field of that type variable.
+    with("java-generics", "Lfx/java/generics/Generics$Pair;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let pair = h.ty("Lfx/java/generics/Generics$Pair;");
+        let comparable = h.ty("Ljava/lang/Comparable;");
+        let a = JType::TypeVar {
+            owner: JTypeVarOwner::Class(pair),
+            index: 0,
+            name: "A".into(),
+        };
+        let raw = JType::class(comparable);
+        let set = h.m("Lfx/java/generics/Generics$Box;->set(Ljava/lang/Object;)V");
+        let compare_to =
+            h.m("Lfx/java/generics/Generics$Pair;->compareTo(Lfx/java/generics/Generics$Pair;)I");
+        let this = Expr::synth(ExprKind::This, h.class("Lfx/java/generics/Generics$Pair;"));
+        let mut unit = h.unit(
+            compare_to,
+            MethodKind::Instance,
+            JType::INT,
+            vec![raw.clone()],
+            vec![],
+            vec![
+                Stmt::Expr(call(
+                    set,
+                    InvokeKind::Virtual,
+                    Some(this),
+                    vec![local(0, raw.clone())],
+                    JType::VOID,
+                )),
+                Stmt::Return(Some(int(0))),
+            ],
+        );
+        unit.classes[0].type_params = vec![
+            JTypeParam {
+                name: "A".into(),
+                bounds: vec![JType::generic(comparable, vec![JTypeArg::Type(a)])],
+            },
+            JTypeParam {
+                name: "B".into(),
+                bounds: vec![],
+            },
+        ];
+        assert!(run(LEGALISE, &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(java.contains("set((A) comparable);"), "{java}");
+        assert!(!run(LEGALISE, &mut unit, &facts), "legalise is idempotent");
+
+        // In static code the class's type variable is not in scope.
+        let mut unit = h.unit(
+            compare_to,
+            MethodKind::Static,
+            JType::INT,
+            vec![h.class("Lfx/java/generics/Generics$Pair;"), raw.clone()],
+            vec![],
+            vec![
+                Stmt::Expr(call(
+                    set,
+                    InvokeKind::Virtual,
+                    Some(local(0, h.class("Lfx/java/generics/Generics$Pair;"))),
+                    vec![local(1, raw)],
+                    JType::VOID,
+                )),
+                Stmt::Return(Some(int(0))),
+            ],
+        );
+        run(LEGALISE, &mut unit, &facts);
+        let java = h.java(&unit);
+        assert!(!java.contains("(A)"), "{java}");
+    });
+}
+
+#[test]
+fn legalise_wraps_a_static_initialiser_raising_a_checked_exception() {
+    // A static initialiser may declare nothing: the plan makes everything it raises
+    // undeclarable, and its block is wrapped as a method's body is.
+    expr_common::with_fixture("java-trycatch", "expr_passes", |program| {
+        let m = program
+            .symbols()
+            .lookup_method_desc("Lfx/java/trycatch/TryCatch;->simple(Ljava/lang/String;)I")
+            .unwrap();
+        let ioe = program
+            .symbols()
+            .lookup_type("Ljava/io/IOException;")
+            .unwrap();
+        let mut throws = BTreeMap::new();
+        throws.insert(
+            m,
+            MethodThrows {
+                undeclarable: vec![ioe].into_boxed_slice(),
+                raised: vec![ioe].into_boxed_slice(),
+                ..MethodThrows::default()
+            },
+        );
+        let h = Hand::new(program, "Lfx/java/trycatch/TryCatch;", throws);
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let res = h.class("Lfx/java/trycatch/TryCatch$Res;");
+        let ctor = h.m("Lfx/java/trycatch/TryCatch$Res;-><init>(IZ)V");
+        let close = h.m("Lfx/java/trycatch/TryCatch$Res;->close()V");
+        let stmts = vec![Stmt::Expr(call(
+            close,
+            InvokeKind::Virtual,
+            Some(new_obj(
+                res,
+                ctor,
+                vec![int(1), Expr::lit(Literal::Bool(true), JType::BOOLEAN)],
+            )),
+            vec![],
+            JType::VOID,
+        ))];
+        let mut unit = h.unit(
+            m,
+            MethodKind::StaticInit,
+            JType::VOID,
+            vec![],
+            vec![],
+            stmts,
+        );
+        assert!(run(LEGALISE, &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(java.contains("static {\n        try {"), "{java}");
+        assert!(java.contains("} catch (IOException "), "{java}");
+        assert!(java.contains("throw dexrs$sneaky("), "{java}");
+        assert!(
+            java.contains("RuntimeException dexrs$sneaky(Throwable"),
+            "{java}"
+        );
+        assert!(!run(LEGALISE, &mut unit, &facts), "wrapped once");
+    });
+}
+
+#[test]
+fn legalise_casts_a_null_receiver() {
+    // `Map table = null; return table.size();` with the constant inlined: javac rejects
+    // `null.size()` (cant.deref), so the null is cast to the variable's erased type; an
+    // array access through null gets the array's type.
+    with("java-debuginfo", "Lfx/java/debuginfo/DebugInfo;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let map = h.class("Ljava/util/Map;");
+        let size = h.m("Ljava/util/Map;->size()I");
+        let m = h.m("Lfx/java/debuginfo/DebugInfo;->genericLocal(Ljava/util/List;)I");
+        let null_map = Expr::lit(Literal::Null, map.clone());
+        let null_ints = Expr::lit(Literal::Null, JType::INT.array_of());
+        let stmts = vec![
+            declare(
+                2,
+                call(
+                    size,
+                    InvokeKind::Interface,
+                    Some(null_map),
+                    vec![],
+                    JType::INT,
+                ),
+            ),
+            Stmt::Return(Some(bin(
+                JBinOp::Add,
+                local(2, JType::INT),
+                index(null_ints, int(0), JType::INT),
+                JType::INT,
+            ))),
+        ];
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::INT,
+            vec![h.class("Ljava/util/List;"), JType::INT],
+            vec![JType::INT],
+            stmts,
+        );
+        assert!(run(LEGALISE, &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(java.contains("((Map) null).size()"), "{java}");
+        assert!(java.contains("((int[]) null)[0]"), "{java}");
+        assert!(!run(LEGALISE, &mut unit, &facts), "legalise is idempotent");
+    });
+}

@@ -24,6 +24,7 @@ use rayon::prelude::*;
 
 use crate::driver::decompile_unit;
 use crate::error::Error;
+use crate::finish::FinishRounds;
 use crate::json::Writer;
 use crate::options::DecompileOptions;
 use crate::report::{ClassReport, MethodReport, TierCounts};
@@ -50,6 +51,8 @@ pub struct UnitSummary {
     pub classes: Vec<ClassReport>,
     /// The unit-level budgets that ran out.
     pub budgets_hit: Vec<&'static str>,
+    /// The rounds finishing it took.
+    pub rounds: FinishRounds,
     /// The time the unit took (excluded from comparisons).
     pub time: Duration,
 }
@@ -411,6 +414,7 @@ fn export_units(
                 methods: out.methods,
                 classes: out.classes,
                 budgets_hit: out.budgets_hit.into_iter().collect(),
+                rounds: out.rounds,
                 time: start.elapsed(),
             };
             (summary, errors)

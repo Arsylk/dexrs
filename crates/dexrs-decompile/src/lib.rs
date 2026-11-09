@@ -59,6 +59,7 @@ pub use error::{Error, Result};
 pub use export::{
     ExportReport, ExportTimings, REPORT_FILE, UnitSummary, decompile_units, export, with_threads,
 };
+pub use finish::FinishRounds;
 pub use options::{Budgets, DecompileOptions};
 pub use plan::{plan, plan_units};
 pub use report::{ClassReport, MethodReport, TierCounts};

@@ -245,6 +245,73 @@ impl KnownTypes {
     }
 }
 
+/// The plan's decision that one class is inner (`docs/DECOMPILE.md` §8, inner and local
+/// classes row): which synthetic fields and constructor parameters drop. It is made once for
+/// the program ([`inner_table()`](crate::inner_table())), so that every unit that creates or
+/// extends the class applies the same one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InnerDecision {
+    /// The synthetic field holding the outer instance, when the class has one.
+    pub outer_field: Option<FieldId>,
+    /// The synthetic fields holding captured values, in id order.
+    pub captures: Vec<FieldId>,
+    /// Per constructor, the parameters that drop (by declaration position, `this` not
+    /// counted), in order, each with the field it provides.
+    pub dropped: BTreeMap<MethodId, Vec<(usize, FieldId)>>,
+}
+
+impl InnerDecision {
+    /// Every field that drops: the outer instance, then the captures.
+    pub fn fields(&self) -> impl Iterator<Item = FieldId> + '_ {
+        self.outer_field.iter().chain(&self.captures).copied()
+    }
+}
+
+/// The inner-class decisions of the program, by class (`docs/DECOMPILE.md` §8): a class it
+/// does not list is not inner.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InnerTable {
+    map: BTreeMap<ClassId, InnerDecision>,
+}
+
+impl InnerTable {
+    /// An empty table.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            map: BTreeMap::new(),
+        }
+    }
+
+    /// Records the decision for `class`, replacing an earlier one.
+    pub fn insert(&mut self, class: ClassId, decision: InnerDecision) {
+        self.map.insert(class, decision);
+    }
+
+    /// The decision for `class`, `None` when the class is not inner.
+    #[must_use]
+    pub fn get(&self, class: ClassId) -> Option<&InnerDecision> {
+        self.map.get(&class)
+    }
+
+    /// The classes and their decisions, in id order.
+    pub fn iter(&self) -> impl Iterator<Item = (ClassId, &InnerDecision)> {
+        self.map.iter().map(|(k, v)| (*k, v))
+    }
+
+    /// How many classes the table makes inner.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    /// Whether the table makes no class inner.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+}
+
 /// The parts of a plan, computed by `dexrs-decompile`'s `plan()`.
 #[derive(Clone, Debug, Default)]
 pub struct PlanParts {
@@ -275,6 +342,7 @@ pub struct Plan {
     framework: Option<FrameworkInfo>,
     decl_refs: DeclRefs,
     known: KnownTypes,
+    inner: Option<InnerTable>,
 }
 
 impl Plan {
@@ -368,7 +436,31 @@ impl Plan {
             framework,
             decl_refs,
             known: KnownTypes::of(program.symbols()),
+            inner: None,
         })
+    }
+
+    /// The plan with the program's inner-class decisions ([`inner_table()`]); without them
+    /// (the default) each unit decides for itself which of its classes are inner.
+    ///
+    /// [`inner_table()`]: crate::inner_table()
+    #[must_use]
+    pub fn with_inner(mut self, table: InnerTable) -> Self {
+        self.inner = Some(table);
+        self
+    }
+
+    /// The plan's decision that `class` is inner, `None` when the plan holds no table or
+    /// the table does not make the class inner.
+    #[must_use]
+    pub fn inner(&self, class: ClassId) -> Option<&InnerDecision> {
+        self.inner.as_ref()?.get(class)
+    }
+
+    /// The inner-class decisions, `None` when the plan holds none.
+    #[must_use]
+    pub const fn inner_table(&self) -> Option<&InnerTable> {
+        self.inner.as_ref()
     }
 
     /// The units, in the order of their top-level classes.
@@ -569,6 +661,26 @@ mod tests {
         assert_eq!(plan.known().object, Some(p.object_type()));
         assert_eq!(plan.known().throwable, Some(p.throwable_type()));
         assert_eq!(plan.known().string, None, "not referenced, no class set");
+    }
+
+    #[test]
+    fn the_inner_table_is_absent_until_given() {
+        let p = empty_program();
+        let plan = Plan::new(&p, PlanParts::default()).unwrap();
+        assert!(plan.inner_table().is_none());
+        assert!(plan.inner(ClassId(3)).is_none());
+        let mut t = InnerTable::new();
+        let d = InnerDecision {
+            outer_field: Some(FieldId(4)),
+            captures: vec![FieldId(5)],
+            dropped: BTreeMap::from([(MethodId(7), vec![(0, FieldId(4)), (1, FieldId(5))])]),
+        };
+        t.insert(ClassId(3), d.clone());
+        let plan = plan.with_inner(t);
+        assert_eq!(plan.inner(ClassId(3)), Some(&d));
+        assert_eq!(plan.inner(ClassId(2)), None);
+        assert_eq!(plan.inner_table().map(InnerTable::len), Some(1));
+        assert_eq!(d.fields().collect::<Vec<_>>(), [FieldId(4), FieldId(5)]);
     }
 
     #[test]

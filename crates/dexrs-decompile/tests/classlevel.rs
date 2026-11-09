@@ -328,17 +328,31 @@ mod tests {
                 out.text
             );
             clinit_kept(program, &out, "t/Put");
-            in_order(&out.text, &["\"spread\", Put.a)", "\"packed\", Put.b)"]);
+            // The constants print under the names <clinit> creates them with (R8 renamed
+            // their fields a and b).
+            in_order(
+                &out.text,
+                &["\"spread\", Put.SPREAD)", "\"packed\", Put.PACKED)"],
+            );
             assert!(!out.text.contains("new Put"), "{}", out.text);
         });
     }
 
     #[test]
-    fn constant_bodies_outside_the_unit_are_not_created_in_the_static_initialiser() {
+    fn constant_bodies_r8_moved_out_of_their_enum_join_its_unit_and_print_as_bodies() {
         with_dex(|program| {
-            // The constructor forced so that the class reaches the fallback whatever the
-            // enums pass accepts; the bodies' constructors are outside the unit.
+            // DetA and DetB lost their annotations: as ACC_ENUM subclasses of Det they are in
+            // its unit (DECOMPILE §2, Units). The constructor forced so that the class
+            // reaches the fallback whatever the enums pass accepts.
+            let det = common::class_named(program, "t/Det");
             let out = unit(program, "t/Det", ctors(program, "t/Det"));
+            assert!(
+                out.ast
+                    .classes
+                    .iter()
+                    .any(|k| k.id == common::class_named(program, "t/DetA")),
+                "DetA joins Det's unit"
+            );
             assert_eq!(
                 fallback(program, &out, "t/Det"),
                 (Some("enum"), Some("ordinal")),
@@ -351,9 +365,93 @@ mod tests {
                 "{}",
                 out.text
             );
+            // Each constant has its body, so the abstract method stays abstract; the
+            // constants print under their creation names.
+            let class = out.ast.classes.iter().find(|k| k.id == det).unwrap();
+            assert!(
+                class.enum_constants.iter().all(|k| k.body.is_some()),
+                "{}",
+                out.text
+            );
+            assert!(out.text.contains("abstract int k()"), "{}", out.text);
+            in_order(&out.text, &["A {", "return 0;", "B {", "return 1;"]);
+            assert!(out.text.contains("renamed from: a"), "{}", out.text);
             clinit_kept(program, &out, "t/Det");
             assert!(!out.text.contains("new DetA"), "{}", out.text);
             assert!(!out.text.contains("new DetB"), "{}", out.text);
+            // The bodies' constructors call Det(String, int), whose parameters the fallback
+            // removed: hidden with their class's fold, never a tier-4 stub.
+            for body in ["t/DetA", "t/DetB"] {
+                for m in ctors(program, body) {
+                    let r = out.methods.iter().find(|r| r.method == m).unwrap();
+                    assert!(r.hidden.is_some(), "{body}: {r:?}\n{}", out.text);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn kotlin_enum_entry_classes_print_as_constant_bodies() {
+        with_dex(|program| {
+            // mobywatel's ct/h0: Ke$a and Ke$b are named member classes without ACC_ENUM.
+            // Before, they printed as `static final class a extends Ke` whose constructors
+            // fell to tier 4 (they call a Ke constructor whose parameters the fallback
+            // removed). The constructors forced so that the class reaches the fallback.
+            let ke = common::class_named(program, "t/Ke");
+            let out = unit(program, "t/Ke", ctors(program, "t/Ke"));
+            assert_eq!(
+                fallback(program, &out, "t/Ke"),
+                (Some("enum"), Some("ordinal")),
+                "{}",
+                out.text
+            );
+            let class = out.ast.classes.iter().find(|k| k.id == ke).unwrap();
+            assert!(
+                class.enum_constants.iter().all(|k| k.body.is_some()),
+                "{}",
+                out.text
+            );
+            in_order(
+                &out.text,
+                &["PLAIN {", "return 16;", "HTML {", "return 17;"],
+            );
+            assert!(!out.text.contains("extends Ke"), "{}", out.text);
+            assert!(
+                !out.text.contains("parameters a pass removed"),
+                "{}",
+                out.text
+            );
+            for body in ["t/Ke$a", "t/Ke$b"] {
+                for m in ctors(program, body) {
+                    let r = out.methods.iter().find(|r| r.method == m).unwrap();
+                    assert!(r.hidden.is_some(), "{body}: {r:?}\n{}", out.text);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn constant_bodies_outside_the_unit_are_not_created_in_the_static_initialiser() {
+        with_dex(|program| {
+            // DotA and DotB's EnclosingClass annotations put them in DotHost's unit. The
+            // constructor forced so that the class reaches the fallback whatever the enums
+            // pass accepts; the bodies' constructors are outside the unit.
+            let out = unit(program, "t/Dot", ctors(program, "t/Dot"));
+            assert_eq!(
+                fallback(program, &out, "t/Dot"),
+                (Some("enum"), Some("ordinal")),
+                "{}",
+                out.text
+            );
+            assert_eq!(
+                constants(program, &out, "t/Dot"),
+                ["a", "b"],
+                "{}",
+                out.text
+            );
+            clinit_kept(program, &out, "t/Dot");
+            assert!(!out.text.contains("new DotA"), "{}", out.text);
+            assert!(!out.text.contains("new DotB"), "{}", out.text);
             // The bodies cannot print: the abstract method is a throwing stub, so the
             // body-less constants stay legal.
             assert!(!out.text.contains("abstract int k()"), "{}", out.text);

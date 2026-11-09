@@ -10,7 +10,11 @@
 //! method that, after boxing, unboxing and casts, calls one method (directly or through a
 //! static synthetic forwarder of its holder) or creates one instance through one
 //! constructor, with the captured fields and its parameters as operands; `L` is created at
-//! exactly that one site and named by nothing outside the unit. When `L` carries d8's
+//! exactly that one site and named by nothing outside the unit. A static synthetic method is
+//! not followed as a forwarder when it is the implementation method itself (the method the
+//! `LambdaMethod` annotation names, javac's `lambda$…` as a hint) or when its one call cannot
+//! print as a method reference (`System.out.println(x)`: an operand is no parameter); it is
+//! then inlined as the lambda's body. When `L` carries d8's
 //! `com.android.tools.r8.annotations.LambdaMethod` annotation (as the skeleton translates it
 //! into the class's annotations), the method its `holder`, `method` and `proto` name must be
 //! that target, else `L` is left alone.
@@ -708,9 +712,15 @@ fn class_spec(
         .collect();
     let kind = match stmts.as_slice() {
         [Stmt::Return(Some(e)) | Stmt::Expr(e)] | [Stmt::Expr(e), Stmt::Return(None)] => {
-            let (target, forwarders, called) = body_target(unit, facts, w, sam, e, &field_param)?;
             // d8's `LambdaMethod` annotation, when present, names the target.
-            match lambda_method(c, facts) {
+            let named = lambda_method(c, facts);
+            let named_target = match &named {
+                Some(Named::Target(n)) => Some(n),
+                _ => None,
+            };
+            let (target, forwarders, called) =
+                body_target(unit, facts, w, sam, e, &field_param, named_target)?;
+            match named {
                 None => {}
                 Some(Named::Target(named)) if named.is(facts, called) => {}
                 Some(_) => return Err("LambdaMethod names another target"),
@@ -757,7 +767,8 @@ fn class_spec(
                     };
                     labels.push(int_literal(lit).ok_or("a case label is no constant")?);
                 }
-                let s = spec(body_target(unit, facts, w, sam, e, &caps).map(|(t, f, _)| (t, f))?);
+                let s =
+                    spec(body_target(unit, facts, w, sam, e, &caps, None).map(|(t, f, _)| (t, f))?);
                 if case.is_default {
                     default = Some(i);
                 }
@@ -917,7 +928,15 @@ fn const_int(e: &Expr) -> Option<i64> {
 
 /// What the call or creation `e`, the body of method `sam` of a lambda class, becomes, with
 /// the static synthetic forwarders it goes through and the method it finally calls; `caps`
-/// maps each captured field to the constructor parameter that stores it.
+/// maps each captured field to the constructor parameter that stores it, and `named` is the
+/// target the class's `LambdaMethod` annotation names.
+///
+/// A static synthetic method of the unit whose body is one call is followed as a forwarder
+/// unless it is the implementation method itself: the method `named` names, or javac's
+/// `lambda$…` (a hint: both forms print the same behaviour, the lambda is the source's), or
+/// a method whose one call cannot print as a method reference (an operand that is no
+/// parameter, such as `System.out` in `() -> System.out.println(x)`). Such a method is
+/// inlined as the lambda's body.
 fn body_target(
     unit: &UnitAst,
     facts: &UnitFacts<'_>,
@@ -925,6 +944,7 @@ fn body_target(
     sam: &MethodAst,
     e: &Expr,
     caps: &BTreeMap<FieldId, usize>,
+    named: Option<&NamedTarget>,
 ) -> Result<(Target, Vec<MethodId>, MethodId), &'static str> {
     let operand = |x: &Expr| -> Option<Operand> {
         let x = unwrap(x, facts);
@@ -938,27 +958,22 @@ fn body_target(
     let mut forwarders = Vec::new();
     let (target, is_new, ops) = call_operands(unwrap(e, facts), &operand)?;
     // A static synthetic forwarder of the unit: compose with its one call.
-    let (target, is_new, ops) = if !is_new
+    let follow = !is_new
         && util::method_access(facts, target).is_some_and(|a| a.is_static() && a.is_synthetic())
         && !is_impl_like(w, unit, target)
-    {
-        let fw = w
-            .method(target)
-            .and_then(|p| util::method_at(unit, p))
-            .ok_or("forwarder outside the unit")?;
-        let [Stmt::Return(Some(inner)) | Stmt::Expr(inner)] = fw.body.stmts.as_slice() else {
-            return Err("forwarder body");
-        };
-        let fw_param = |x: &Expr| -> Option<Operand> {
-            let l = walk::as_local(unwrap(x, facts))?;
-            let i = util::param_index(fw, l)?;
-            ops.get(i).copied()
-        };
-        let (t2, n2, ops2) = call_operands(unwrap(inner, facts), &fw_param)?;
-        forwarders.push(target);
-        (t2, n2, ops2)
+        && !named.is_some_and(|n| n.is(facts, target))
+        && !util::method_name(facts, target).is_some_and(|n| n.starts_with("lambda$"));
+    let composed = if follow {
+        forward(unit, facts, w, target, &ops)?
     } else {
-        (target, is_new, ops)
+        None
+    };
+    let (target, is_new, ops) = match composed {
+        Some(x) => {
+            forwarders.push(target);
+            x
+        }
+        None => (target, is_new, ops),
     };
     let nparams = sam.params.len();
     let params_in_order = |ops: &[Operand]| {
@@ -1042,6 +1057,34 @@ fn body_target(
         }
     };
     Ok((t, forwarders, target))
+}
+
+/// A call or creation's target, whether it is a creation, and its operands.
+type CallShape = (MethodId, bool, Vec<Operand>);
+
+/// The one call of static synthetic forwarder `fw` of the unit, its operands mapped through
+/// `ops` (the operands the lambda class passes it): `Ok(None)` when its call cannot print as
+/// a method reference over them, so that `fw` is the implementation method.
+fn forward(
+    unit: &UnitAst,
+    facts: &UnitFacts<'_>,
+    w: &Where,
+    fw: MethodId,
+    ops: &[Operand],
+) -> Result<Option<CallShape>, &'static str> {
+    let fw = w
+        .method(fw)
+        .and_then(|p| util::method_at(unit, p))
+        .ok_or("forwarder outside the unit")?;
+    let [Stmt::Return(Some(inner)) | Stmt::Expr(inner)] = fw.body.stmts.as_slice() else {
+        return Ok(None);
+    };
+    let fw_param = |x: &Expr| -> Option<Operand> {
+        let l = walk::as_local(unwrap(x, facts))?;
+        let i = util::param_index(fw, l)?;
+        ops.get(i).copied()
+    };
+    Ok(call_operands(unwrap(inner, facts), &fw_param).ok())
 }
 
 /// The descriptor of d8's annotation naming a lambda class's target.

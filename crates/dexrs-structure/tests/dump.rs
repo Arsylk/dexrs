@@ -1,5 +1,6 @@
 //! Prints the IR, the region tree and the Java of the methods `DEXRS_DUMP` names
-//! (`<fixture>:<descriptor substring>`), for debugging. Ignored by default.
+//! (`<fixture>:<descriptor substring>`, several substrings separated by `|`), for
+//! debugging. Ignored by default.
 
 #![allow(
     clippy::unwrap_used,
@@ -25,6 +26,8 @@ fn dump() {
         return;
     };
     let (fixture, needle) = spec.split_once(':').unwrap_or((&spec, ""));
+    let needles: Vec<&str> = needle.split('|').collect();
+    let wanted = |name: &str| needles.iter().any(|n| name.contains(n));
     let set = common::class_set();
     let mut paths: Vec<std::path::PathBuf> = dexrs_testkit::fixtures()
         .into_iter()
@@ -39,6 +42,14 @@ fn dump() {
         let entries = common::entries(&artifact);
         let program = common::program(&entries, set);
         for class in program.classes() {
+            let symbols = program.symbols();
+            if !class
+                .methods
+                .iter()
+                .any(|m| wanted(&symbols.method_descriptor(m.id)))
+            {
+                continue;
+            }
             let mut irs = Vec::new();
             for m in &class.methods {
                 if m.code.is_none() {
@@ -52,7 +63,7 @@ fn dump() {
             let sigs = UnitSignatures::of_irs(&program, irs.iter());
             for ir in &irs {
                 let name = program.symbols().method_descriptor(ir.method);
-                if !name.contains(needle) {
+                if !wanted(&name) {
                     continue;
                 }
                 let decl = DeclaredTypes::of_method(ir, &program, &sigs);

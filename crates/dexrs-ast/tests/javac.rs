@@ -25,6 +25,7 @@ use common::{Mb, PUB, STATIC, World, field};
 use dexrs_ast::{
     BodyErrorKind, Case, JType, JavaOutput, MemberKey, MethodKind, SpanId, Stmt, UnitAst, verify,
 };
+use dexrs_classfile::ClassFile;
 
 const DIAG_DUMP: &str = include_str!("support/DiagDump.java");
 
@@ -54,11 +55,7 @@ fn scratch(name: &str) -> PathBuf {
 /// Writes the printed units under `dir/src` and compiles them; returns success and the
 /// diagnostics.
 fn compile(dir: &Path, outputs: &[JavaOutput]) -> (bool, Vec<Diag>) {
-    let tool = dir.join("DiagDump.java");
-    std::fs::write(&tool, DIAG_DUMP).unwrap();
     let src = dir.join("src");
-    let classes = dir.join("classes");
-    std::fs::create_dir_all(&classes).unwrap();
     let mut files = Vec::new();
     for o in outputs {
         let path = src.join(&o.path);
@@ -67,10 +64,20 @@ fn compile(dir: &Path, outputs: &[JavaOutput]) -> (bool, Vec<Diag>) {
         std::fs::write(path.with_extension("java.map"), o.source_map.to_text()).unwrap();
         files.push(path);
     }
+    compile_files(dir, &files, &[])
+}
+
+/// Compiles `files` into `dir/classes` with the fixed options and `options`.
+fn compile_files(dir: &Path, files: &[PathBuf], options: &[&str]) -> (bool, Vec<Diag>) {
+    let tool = dir.join("DiagDump.java");
+    std::fs::write(&tool, DIAG_DUMP).unwrap();
+    let classes = dir.join("classes");
+    std::fs::create_dir_all(&classes).unwrap();
     let out = Command::new("java")
         .arg(&tool)
         .arg(&classes)
-        .args(&files)
+        .args(options)
+        .args(files)
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -293,6 +300,79 @@ fn what_verify_rejects_javac_rejects() {
                 "{d:?}\n{}",
                 out.text
             );
+        }
+    }
+}
+
+/// The access flags and `MethodParameters` (name and flags per parameter) of method
+/// `name``desc` in the class file `path`.
+fn method_declaration(path: &Path, name: &str, desc: &str) -> String {
+    let bytes = std::fs::read(path).unwrap();
+    let class = ClassFile::parse(&bytes).unwrap();
+    let m = class
+        .methods()
+        .iter()
+        .find(|m| m.name.to_string() == name && m.descriptor.to_string() == desc)
+        .unwrap_or_else(|| panic!("{name}{desc} not in {}", path.display()));
+    let params: Vec<String> = m
+        .parameters
+        .iter()
+        .flatten()
+        .map(|p| {
+            format!(
+                "{} {:#06x}",
+                p.name.map_or_else(|| "-".to_owned(), |n| n.to_string()),
+                p.access.bits()
+            )
+        })
+        .collect();
+    format!("{:#06x} params {}", m.access.bits(), params.join(","))
+}
+
+#[test]
+fn compact_constructors_compile_to_the_original_declaration() {
+    // The declarations oracle (DECOMPILE.md §13.4) found `Records$Range.<init>(II)V` with
+    // parameters `lo 0x0000,hi 0x0000` where javac's compact canonical constructor has
+    // `lo 0x8000,hi 0x8000` (MANDATED). The compact form prints the same declaration as
+    // the fixture's source, compiled with the fixture's -parameters; the explicit form does
+    // not. Both compile, with parameters named after the components though none has a hint.
+    if !java_available() {
+        println!("skipping: no `java` on PATH to run javac");
+        return;
+    }
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/src/java/java17/Records.java");
+    let dir = scratch("records-original");
+    let (ok, diags) = compile_files(&dir, &[source], &["-parameters"]);
+    assert!(ok, "the fixture did not compile: {diags:#?}");
+    let range = "fx/java/java17/Records$Range.class";
+    let original = method_declaration(&dir.join("classes").join(range), "<init>", "(II)V");
+    assert_eq!(original, "0x0001 params lo 0x8000,hi 0x8000");
+    for compact in [true, false] {
+        let mut w = World::new();
+        let unit = common::units::records(&mut w, compact);
+        let out = w.print(&unit);
+        let ctor = if compact {
+            "public Range {"
+        } else {
+            "public Range(int lo, int hi) {"
+        };
+        assert!(out.text.contains(ctor), "{}", out.text);
+        let dir = scratch(if compact {
+            "records-compact"
+        } else {
+            "records-explicit"
+        });
+        let src = dir.join("src").join(&out.path);
+        std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+        std::fs::write(&src, &out.text).unwrap();
+        let (ok, diags) = compile_files(&dir, &[src], &["-parameters"]);
+        assert_clean("records", ok, &diags, std::slice::from_ref(&out));
+        let printed = method_declaration(&dir.join("classes").join(range), "<init>", "(II)V");
+        if compact {
+            assert_eq!(printed, original, "{}", out.text);
+        } else {
+            assert_eq!(printed, "0x0001 params lo 0x0000,hi 0x0000", "{}", out.text);
         }
     }
 }

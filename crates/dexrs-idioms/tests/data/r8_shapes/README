@@ -31,6 +31,15 @@ Classes (package r8), used by tests/r8_shapes.rs:
   its private init() on this, so (iii) does not hold either). S5 and C5 are the same with a
   static call in S5's constructor: it keeps this to itself entirely, so (iii) moves C5's
   store whatever C5 overrides.
+- P1, Br, Used, Two: the dexrs$arg helper (DECOMPILE §8 as amended 2026-11-09): a constructor
+  that reads a String from its Parcel, checks it and passes it to super(..), and one computing
+  its argument through a branch with an effect before a framework constructor, both moved into
+  a helper; a computed value also stored after the call, and two arguments computed by the
+  statements, both left alone.
+- Oid, Oids: a BouncyCastle-style OID interface whose <clinit> keeps each value in a register
+  for the next store (every store becomes an initialiser reading the previous field).
+- Io: a <clinit> storing a value from a method that declares IOException between two plain
+  stores (the store stays in the static block, which legalise wraps through dexrs$sneaky).
 - W1, Shared, Many: the dexrs$pre helper: a check calling a String method (the helper's T is
   bounded by String), two constructors sharing one helper, and 65 constructors with 65
   distinct checks (64 helpers, the last constructor left alone).

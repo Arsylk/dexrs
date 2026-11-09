@@ -37,7 +37,7 @@ use std::rc::Rc;
 use dexrs_ir::{
     ConstValue, Def, Fuel, InvokeKind, InvokeTarget, MethodIr, Op, Terminator, ValueId,
 };
-use dexrs_model::{FieldId, MethodId, TypeId};
+use dexrs_model::{FieldId, MethodId, Program, StringId, TypeId};
 
 use crate::driver::Cx;
 
@@ -102,6 +102,76 @@ impl Deref for IrRef<'_> {
             Self::Unit(ir) => ir,
             Self::Lifted(ir) => ir,
         }
+    }
+}
+
+/// Where the analyses of this module read the IRs of methods from, and the fuel they
+/// charge their work to: a unit's facts with [`OnDemand`] lifts, or the plan's
+/// [`Lifter`].
+pub(crate) trait IrSource {
+    /// The IR of method `m`, when it has code that lifts.
+    fn ir(&self, m: MethodId) -> Option<IrRef<'_>>;
+
+    /// Charges `units` of work; whether the fuel had them.
+    fn charge(&self, units: usize) -> bool;
+}
+
+/// A unit's IRs: its facts, else [`OnDemand`]'s lifts.
+struct UnitIrs<'c, 'p, 'a> {
+    cx: &'c Cx<'p, 'a>,
+    od: &'c OnDemand,
+}
+
+impl IrSource for UnitIrs<'_, '_, '_> {
+    fn ir(&self, m: MethodId) -> Option<IrRef<'_>> {
+        self.od.ir(self.cx, m)
+    }
+
+    fn charge(&self, units: usize) -> bool {
+        self.od.charge(units)
+    }
+}
+
+/// IRs lifted from the program on one budget, each method once: what the plan reads of an
+/// enum's `<clinit>` and constructors before any unit has an IR.
+pub(crate) struct Lifter<'p, 'a> {
+    program: &'p Program<'a>,
+    lifted: RefCell<BTreeMap<MethodId, Option<Rc<MethodIr>>>>,
+    fuel: Cell<Fuel>,
+}
+
+impl<'p, 'a> Lifter<'p, 'a> {
+    /// A lifter of `program`'s methods whose lifts and analyses share `budget` units.
+    pub(crate) fn new(program: &'p Program<'a>, budget: u64) -> Self {
+        Self {
+            program,
+            lifted: RefCell::new(BTreeMap::new()),
+            fuel: Cell::new(Fuel::new(budget)),
+        }
+    }
+}
+
+impl IrSource for Lifter<'_, '_> {
+    fn ir(&self, m: MethodId) -> Option<IrRef<'_>> {
+        if let Some(known) = self.lifted.borrow().get(&m) {
+            return known.clone().map(IrRef::Lifted);
+        }
+        let mut fuel = self.fuel.get();
+        let ir = dexrs_lift::lift_method(self.program, m, &mut fuel)
+            .ok()
+            .map(Rc::new);
+        self.fuel.set(fuel);
+        self.lifted.borrow_mut().insert(m, ir.clone());
+        ir.map(IrRef::Lifted)
+    }
+
+    fn charge(&self, units: usize) -> bool {
+        let mut fuel = self.fuel.get();
+        let ok = fuel
+            .consume(u64::try_from(units).unwrap_or(u64::MAX))
+            .is_ok();
+        self.fuel.set(fuel);
+        ok
     }
 }
 
@@ -196,6 +266,8 @@ fn analyse(
     clinit: Option<MethodId>,
     constants: &[FieldId],
 ) -> EnumFacts {
+    let src = UnitIrs { cx, od };
+    let p = cx.program;
     let ir = clinit.and_then(|m| od.ir(cx, m));
     let Some(ir) = ir else {
         return EnumFacts {
@@ -211,7 +283,7 @@ fn analyse(
     };
     let set: BTreeSet<FieldId> = constants.iter().copied().collect();
     let bodies = bodies(&ir, enum_ty, &set);
-    let (constants, order) = order(cx, od, enum_ty, &ir, constants, &set);
+    let (constants, order) = order(p, &src, enum_ty, &ir, constants, &set);
     EnumFacts {
         constants,
         order,
@@ -247,8 +319,8 @@ fn bodies(
 /// Orders `constants`, the `ACC_ENUM` static fields of enum `enum_ty` in DEX order, by its
 /// `<clinit>` IR `ir`.
 fn order(
-    cx: &Cx<'_, '_>,
-    od: &OnDemand,
+    p: &Program<'_>,
+    src: &dyn IrSource,
     enum_ty: TypeId,
     ir: &MethodIr,
     constants: &[FieldId],
@@ -257,10 +329,10 @@ fn order(
     if constants.is_empty() {
         return (Vec::new(), ConstantOrder::None);
     }
-    if let Some(order) = by_ordinal(cx, od, ir, set) {
+    if let Some(order) = by_ordinal(p, src, ir, set) {
         return (order, ConstantOrder::Ordinal);
     }
-    if let Some(order) = by_array(cx, od, ir, enum_ty, set) {
+    if let Some(order) = by_array(p, src, ir, enum_ty, set) {
         return (order, ConstantOrder::Array);
     }
     (constants.to_vec(), ConstantOrder::Fields)
@@ -286,35 +358,60 @@ fn param(ir: &MethodIr, v: ValueId) -> Option<usize> {
     }
 }
 
-/// What reaches the ordinal parameter of `java.lang.Enum(String, int)` from a constructor.
-#[derive(Clone, Copy, Debug)]
-enum OrdinalSource {
-    /// The constructor's parameter at this position (`this` is 0).
-    Param(usize),
-    /// This constant.
-    Const(i32),
+/// The constant value `v` is as an argument the chain can trace: an `int` or a string.
+fn const_arg(ir: &MethodIr, v: ValueId) -> Option<ArgSource> {
+    let i = ir.value(v)?.def.inst()?;
+    match ir.inst(i)?.op {
+        Op::Const {
+            value: ConstValue::I32(c),
+            ..
+        } => Some(ArgSource::Int(c)),
+        Op::Const {
+            value: ConstValue::String(s),
+            ..
+        } => Some(ArgSource::Str(s)),
+        _ => None,
+    }
 }
 
+/// What reaches one parameter of `java.lang.Enum(String, int)` from a constructor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArgSource {
+    /// The constructor's parameter at this position (`this` is 0).
+    Param(usize),
+    /// This `int` constant.
+    Int(i32),
+    /// This string constant.
+    Str(StringId),
+}
+
+/// The position of the name parameter of `java.lang.Enum(String, int)` (`this` is 0).
+const NAME_SLOT: usize = 1;
+
+/// The position of the ordinal parameter of `java.lang.Enum(String, int)`.
+const ORDINAL_SLOT: usize = 2;
+
 /// Whether `m` is `java.lang.Enum.<init>(String, int)`.
-fn is_enum_init(cx: &Cx<'_, '_>, m: MethodId) -> bool {
-    let s = cx.program.symbols();
-    let Some(sym) = s.get_method(m) else {
+fn is_enum_init(program: &Program<'_>, m: MethodId) -> bool {
+    let syms = program.symbols();
+    let Some(sym) = syms.get_method(m) else {
         return false;
     };
-    s.type_desc(sym.class) == "Ljava/lang/Enum;"
-        && s.get_string(sym.name) == Some("<init>")
-        && s.get_proto(sym.proto).is_some_and(|p| {
+    syms.type_desc(sym.class) == "Ljava/lang/Enum;"
+        && syms.get_string(sym.name) == Some("<init>")
+        && syms.get_proto(sym.proto).is_some_and(|pr| {
             matches!(
-                (p.params.first(), p.params.get(1), p.params.len()),
-                (Some(&a), Some(&b), 2)
-                    if s.type_desc(a) == "Ljava/lang/String;" && s.type_desc(b) == "I"
+                (pr.params.first(), pr.params.get(1), pr.params.len()),
+                (Some(&name), Some(&ordinal), 2)
+                    if syms.type_desc(name) == "Ljava/lang/String;"
+                        && syms.type_desc(ordinal) == "I"
             )
         })
 }
 
 /// Whether `m` is a constructor (`<init>`), with its class.
-fn ctor_class(cx: &Cx<'_, '_>, m: MethodId) -> Option<TypeId> {
-    let s = cx.program.symbols();
+fn ctor_class(p: &Program<'_>, m: MethodId) -> Option<TypeId> {
+    let s = p.symbols();
     let sym = s.get_method(m)?;
     (s.get_string(sym.name) == Some("<init>")).then_some(sym.class)
 }
@@ -322,8 +419,8 @@ fn ctor_class(cx: &Cx<'_, '_>, m: MethodId) -> Option<TypeId> {
 /// The constructor call constructor `ir` of class `own` makes on `this`: the first direct
 /// `<init>` call whose receiver is parameter 0 and whose class is `own` (`this(..)`) or
 /// its direct superclass (`super(..)`), the only ones the verifier accepts.
-fn this_ctor_call(cx: &Cx<'_, '_>, ir: &MethodIr, own: TypeId) -> Option<(MethodId, Vec<ValueId>)> {
-    let sup = cx.program.class(own).and_then(|d| d.superclass);
+fn this_ctor_call(p: &Program<'_>, ir: &MethodIr, own: TypeId) -> Option<(MethodId, Vec<ValueId>)> {
+    let sup = p.class(own).and_then(|d| d.superclass);
     ir.insts.iter().find_map(|inst| {
         let Op::Invoke {
             kind: InvokeKind::Direct,
@@ -334,25 +431,27 @@ fn this_ctor_call(cx: &Cx<'_, '_>, ir: &MethodIr, own: TypeId) -> Option<(Method
         else {
             return None;
         };
-        let class = ctor_class(cx, m)?;
+        let class = ctor_class(p, m)?;
         let args = ir.operands_of(args);
         let allowed = class == own || Some(class) == sup;
         (allowed && args.first().and_then(|&v| param(ir, v)) == Some(0)).then(|| (m, args.to_vec()))
     })
 }
 
-/// What reaches `java.lang.Enum(String, int)`'s ordinal from constructor `ctor`, `depth`
-/// constructors down the chain; `None` when it cannot be told. A constructor met again
-/// while its own source is being traced (a `this(..)` cycle) has none.
-fn ordinal_source(
-    cx: &Cx<'_, '_>,
-    od: &OnDemand,
+/// What reaches parameter `slot` of `java.lang.Enum(String, int)` ([`NAME_SLOT`],
+/// [`ORDINAL_SLOT`]) from constructor `ctor`, `depth` constructors down the chain; `None`
+/// when it cannot be told. A constructor met again while its own source is being traced (a
+/// `this(..)` cycle) has none. `memo` holds the answers for this `slot`.
+fn arg_source(
+    p: &Program<'_>,
+    src: &dyn IrSource,
     ctor: MethodId,
+    slot: usize,
     depth: usize,
-    memo: &mut BTreeMap<MethodId, Option<OrdinalSource>>,
-) -> Option<OrdinalSource> {
-    if is_enum_init(cx, ctor) {
-        return Some(OrdinalSource::Param(2));
+    memo: &mut BTreeMap<MethodId, Option<ArgSource>>,
+) -> Option<ArgSource> {
+    if is_enum_init(p, ctor) {
+        return Some(ArgSource::Param(slot));
     }
     if depth >= MAX_CHAIN {
         return None;
@@ -362,39 +461,40 @@ fn ordinal_source(
     }
     // The sentinel a cycle reads back.
     memo.insert(ctor, None);
-    let found = delegated_ordinal(cx, od, ctor, depth, memo);
+    let found = delegated(p, src, ctor, slot, depth, memo);
     memo.insert(ctor, found);
     found
 }
 
-/// [`ordinal_source`] of a constructor other than `Enum`'s: what its own constructor call
+/// [`arg_source`] of a constructor other than `Enum`'s: what its own constructor call
 /// passes on.
-fn delegated_ordinal(
-    cx: &Cx<'_, '_>,
-    od: &OnDemand,
+fn delegated(
+    p: &Program<'_>,
+    src: &dyn IrSource,
     ctor: MethodId,
+    slot: usize,
     depth: usize,
-    memo: &mut BTreeMap<MethodId, Option<OrdinalSource>>,
-) -> Option<OrdinalSource> {
-    let own = ctor_class(cx, ctor)?;
-    let ir = od.ir(cx, ctor)?;
-    if !od.charge(ir.insts.len()) {
+    memo: &mut BTreeMap<MethodId, Option<ArgSource>>,
+) -> Option<ArgSource> {
+    let own = ctor_class(p, ctor)?;
+    let ir = src.ir(ctor)?;
+    if !src.charge(ir.insts.len()) {
         return None;
     }
-    let (next, args) = this_ctor_call(cx, &ir, own)?;
-    // What each argument is.
-    let read: Vec<(Option<usize>, Option<i32>)> = args
+    let (next, args) = this_ctor_call(p, &ir, own)?;
+    // What each argument is: a parameter of this constructor, or a constant.
+    let read: Vec<Option<ArgSource>> = args
         .iter()
-        .map(|&v| (param(&ir, v), const_int(&ir, v)))
+        .map(|&v| {
+            param(&ir, v)
+                .map(ArgSource::Param)
+                .or_else(|| const_arg(&ir, v))
+        })
         .collect();
     drop(ir);
-    match ordinal_source(cx, od, next, depth + 1, memo)? {
-        OrdinalSource::Const(c) => Some(OrdinalSource::Const(c)),
-        OrdinalSource::Param(k) => match *read.get(k)? {
-            (Some(p), _) => Some(OrdinalSource::Param(p)),
-            (None, Some(c)) => Some(OrdinalSource::Const(c)),
-            (None, None) => None,
-        },
+    match arg_source(p, src, next, slot, depth + 1, memo)? {
+        ArgSource::Param(k) => *read.get(k)?,
+        known => Some(known),
     }
 }
 
@@ -407,20 +507,10 @@ fn new_instance(ir: &MethodIr, v: ValueId) -> Option<TypeId> {
     }
 }
 
-/// The constants in ordinal order, when every constant stored in `<clinit>` has a known,
-/// distinct ordinal.
-fn by_ordinal(
-    cx: &Cx<'_, '_>,
-    od: &OnDemand,
-    ir: &MethodIr,
-    constants: &BTreeSet<FieldId>,
-) -> Option<Vec<FieldId>> {
-    if !od.charge(ir.insts.len().saturating_mul(2)) {
-        return None;
-    }
-    // The constructor call on each fresh object, in one pass: a constructor of the
-    // allocated class.
-    let mut ctor_calls: BTreeMap<ValueId, (MethodId, Vec<ValueId>)> = BTreeMap::new();
+/// The constructor call on each fresh object of `ir`, in one pass: the first direct call of
+/// a constructor of the allocated class with the object as receiver, and its arguments.
+fn creations(p: &Program<'_>, ir: &MethodIr) -> BTreeMap<ValueId, (MethodId, Vec<ValueId>)> {
+    let mut out: BTreeMap<ValueId, (MethodId, Vec<ValueId>)> = BTreeMap::new();
     for inst in &ir.insts {
         if let Op::Invoke {
             kind: InvokeKind::Direct,
@@ -434,13 +524,32 @@ fn by_ordinal(
             let Some(alloc) = new_instance(ir, recv) else {
                 continue;
             };
-            if ctor_class(cx, m) == Some(alloc) {
-                ctor_calls.entry(recv).or_insert_with(|| (m, args.to_vec()));
+            if ctor_class(p, m) == Some(alloc) {
+                out.entry(recv).or_insert_with(|| (m, args.to_vec()));
             }
         }
     }
-    let mut memo: BTreeMap<MethodId, Option<OrdinalSource>> = BTreeMap::new();
-    let mut ordinals: BTreeMap<FieldId, i32> = BTreeMap::new();
+    out
+}
+
+/// What reaches parameter `slot` of `java.lang.Enum(String, int)` for each constant of
+/// `constants` that `<clinit>` `ir` stores exactly once, a fresh instance created through a
+/// constructor chain [`arg_source`] can follow, the value being a constant (a parameter of
+/// the first constructor is read from the creation's argument). A constant whose value
+/// cannot be told is left out; `None` when the fuel runs out.
+fn constant_args(
+    p: &Program<'_>,
+    src: &dyn IrSource,
+    ir: &MethodIr,
+    constants: &BTreeSet<FieldId>,
+    slot: usize,
+) -> Option<BTreeMap<FieldId, ArgSource>> {
+    if !src.charge(ir.insts.len().saturating_mul(2)) {
+        return None;
+    }
+    let ctor_calls = creations(p, ir);
+    let mut memo: BTreeMap<MethodId, Option<ArgSource>> = BTreeMap::new();
+    let mut out: BTreeMap<FieldId, Option<ArgSource>> = BTreeMap::new();
     for inst in &ir.insts {
         let Op::StaticPut { field, value, .. } = inst.op else {
             continue;
@@ -448,15 +557,38 @@ fn by_ordinal(
         if !constants.contains(&field) {
             continue;
         }
-        let (ctor, args) = ctor_calls.get(&value)?;
-        let ordinal = match ordinal_source(cx, od, *ctor, 0, &mut memo)? {
-            OrdinalSource::Const(c) => c,
-            OrdinalSource::Param(k) => const_int(ir, *args.get(k)?)?,
-        };
-        if ordinals.insert(field, ordinal).is_some() {
-            // Assigned twice: which assignment the constant is cannot be told.
+        let found = ctor_calls.get(&value).and_then(|(ctor, args)| {
+            match arg_source(p, src, *ctor, slot, 0, &mut memo)? {
+                ArgSource::Param(k) => const_arg(ir, *args.get(k)?),
+                known => Some(known),
+            }
+        });
+        // Assigned twice: which assignment the constant is cannot be told.
+        let twice = out.contains_key(&field);
+        out.insert(field, if twice { None } else { found });
+    }
+    Some(
+        out.into_iter()
+            .filter_map(|(f, a)| a.map(|a| (f, a)))
+            .collect(),
+    )
+}
+
+/// The constants in ordinal order, when every constant stored in `<clinit>` has a known,
+/// distinct ordinal.
+fn by_ordinal(
+    p: &Program<'_>,
+    src: &dyn IrSource,
+    ir: &MethodIr,
+    constants: &BTreeSet<FieldId>,
+) -> Option<Vec<FieldId>> {
+    let args = constant_args(p, src, ir, constants, ORDINAL_SLOT)?;
+    let mut ordinals: BTreeMap<FieldId, i32> = BTreeMap::new();
+    for (f, a) in args {
+        let ArgSource::Int(o) = a else {
             return None;
-        }
+        };
+        ordinals.insert(f, o);
     }
     if ordinals.len() != constants.len() {
         return None;
@@ -470,19 +602,41 @@ fn by_ordinal(
     Some(order.into_iter().map(|(_, f)| f).collect())
 }
 
+/// The name each constant of `constants` (the static `ACC_ENUM` fields of an enum) is
+/// created with by the enum's `<clinit>` `ir`: the string literal that reaches
+/// `java.lang.Enum(String, int)`'s name through the constructor chain (`docs/DECOMPILE.md`
+/// §2, "Aliases": R8 renames the fields but keeps the strings `name()` returns). A constant
+/// stored twice, or whose name is no literal, is left out; so is everything when the fuel
+/// of `src` runs out.
+pub(crate) fn constant_names(
+    p: &Program<'_>,
+    src: &dyn IrSource,
+    ir: &MethodIr,
+    constants: &BTreeSet<FieldId>,
+) -> BTreeMap<FieldId, StringId> {
+    constant_args(p, src, ir, constants, NAME_SLOT)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(f, a)| match a {
+            ArgSource::Str(s) => Some((f, s)),
+            ArgSource::Param(_) | ArgSource::Int(_) => None,
+        })
+        .collect()
+}
+
 /// The constants in the order of the array `<clinit>` stores into a static field typed as
 /// an array of the enum, when it holds each of them exactly once. Each stored value is
 /// tried once, in the order of its first store, and each `$values()` callee is read once.
 fn by_array(
-    cx: &Cx<'_, '_>,
-    od: &OnDemand,
+    p: &Program<'_>,
+    src: &dyn IrSource,
     ir: &MethodIr,
     enum_ty: TypeId,
     constants: &BTreeSet<FieldId>,
 ) -> Option<Vec<FieldId>> {
-    let s = cx.program.symbols();
+    let s = p.symbols();
     let array_ty = s.array_of(enum_ty)?;
-    if !od.charge(ir.insts.len()) {
+    if !src.charge(ir.insts.len()) {
         return None;
     }
     let mut seen: BTreeSet<ValueId> = BTreeSet::new();
@@ -503,7 +657,7 @@ fn by_array(
     if stored.is_empty() {
         return None;
     }
-    let facts = ArrayFacts::of(od, ir, constants)?;
+    let facts = ArrayFacts::of(src, ir, constants)?;
     // The callees already read (without a result: a result ends the search).
     let mut callees: BTreeSet<MethodId> = BTreeSet::new();
     for v in stored {
@@ -511,13 +665,13 @@ fn by_array(
             return Some(order);
         }
         // `$VALUES = $values()`: the array a static method of the enum returns.
-        let Some(m) = static_call(cx, ir, v, enum_ty, array_ty) else {
+        let Some(m) = static_call(p, ir, v, enum_ty, array_ty) else {
             continue;
         };
         if !callees.insert(m) {
             continue;
         }
-        let found = returned_order(cx, od, m, constants);
+        let found = returned_order(src, m, constants);
         if found.is_some() {
             return found;
         }
@@ -527,16 +681,15 @@ fn by_array(
 
 /// The order of the constants array static method `m` returns.
 fn returned_order(
-    cx: &Cx<'_, '_>,
-    od: &OnDemand,
+    src: &dyn IrSource,
     m: MethodId,
     constants: &BTreeSet<FieldId>,
 ) -> Option<Vec<FieldId>> {
-    let callee = od.ir(cx, m)?;
-    if !od.charge(callee.insts.len().saturating_add(callee.blocks.len())) {
+    let callee = src.ir(m)?;
+    if !src.charge(callee.insts.len().saturating_add(callee.blocks.len())) {
         return None;
     }
-    let facts = ArrayFacts::of(od, &callee, constants)?;
+    let facts = ArrayFacts::of(src, &callee, constants)?;
     let returned: BTreeSet<ValueId> = callee
         .blocks
         .iter()
@@ -553,13 +706,13 @@ fn returned_order(
 /// The static method of class `owner` taking nothing and returning `ret` whose result `v`
 /// is.
 fn static_call(
-    cx: &Cx<'_, '_>,
+    program: &Program<'_>,
     ir: &MethodIr,
     v: ValueId,
     owner: TypeId,
     ret: TypeId,
 ) -> Option<MethodId> {
-    let s = cx.program.symbols();
+    let s = program.symbols();
     let i = ir.value(v)?.def.inst()?;
     let Op::Invoke {
         kind: InvokeKind::Static,
@@ -587,9 +740,9 @@ struct ArrayFacts {
 }
 
 impl ArrayFacts {
-    /// The facts of `ir`, charged to `od`'s fuel; `None` when it runs out.
-    fn of(od: &OnDemand, ir: &MethodIr, constants: &BTreeSet<FieldId>) -> Option<Self> {
-        if !od.charge(ir.insts.len()) {
+    /// The facts of `ir`, charged to `src`'s fuel; `None` when it runs out.
+    fn of(src: &dyn IrSource, ir: &MethodIr, constants: &BTreeSet<FieldId>) -> Option<Self> {
+        if !src.charge(ir.insts.len()) {
             return None;
         }
         let mut holds: BTreeMap<ValueId, FieldId> = BTreeMap::new();

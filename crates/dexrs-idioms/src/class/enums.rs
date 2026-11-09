@@ -1093,12 +1093,18 @@ fn rewrite(unit: &mut UnitAst, facts: &UnitFacts<'_>, p: &Plan, w: &Where) {
     // The constants.
     if let Some(c) = unit.classes.get_mut(p.class) {
         for k in &p.constants {
+            // The constant carries its field's annotations (as §9 prints them: the skeleton
+            // gave the field its RUNTIME and BUILD ones).
+            let annotations = c
+                .field(k.field)
+                .map(|f| f.annotations.clone())
+                .unwrap_or_default();
             c.enum_constants.push(JEnumConstant {
                 field: k.field,
                 args: k.args.clone(),
                 body: k.body.map(|b| b.1),
                 locals: Vec::new(),
-                annotations: Vec::new(),
+                annotations,
                 comments: Vec::new(),
             });
         }

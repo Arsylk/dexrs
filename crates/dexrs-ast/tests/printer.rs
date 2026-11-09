@@ -1995,3 +1995,135 @@ fn printing_time_grows_linearly_with_the_unit() {
     let ratio = large.as_secs_f64() / small.as_secs_f64().max(1e-9);
     assert!(ratio < 24.0, "ratio {ratio:.1}: {small:?} -> {large:?}");
 }
+
+#[test]
+fn compact_canonical_constructors_print_without_parameters() {
+    // `Records$Range` of the java17 fixture: the compact constructor prints its modifiers,
+    // the record's name and the body; the body reads the implicit parameters by the
+    // components' names, though they have no hints (an untyped namer would say `i`, `i2`).
+    let mut w = World::new();
+    let compact = common::units::records(&mut w, true);
+    let t = w.print(&compact).text;
+    let expected = "    public record Range(int lo, int hi) {
+        public Range {
+            if (lo > hi) {
+                throw new IllegalArgumentException(\"lo > hi: \" + lo + \" > \" + hi);
+            }
+        }
+
+        public int length() {
+            return this.hi - this.lo;
+        }
+    }
+";
+    assert!(t.contains(expected), "{t}");
+    // The explicit canonical constructor names its parameters after the components too
+    // (JLS §8.10.4.1).
+    let explicit = common::units::records(&mut w, false);
+    let t = w.print(&explicit).text;
+    assert!(
+        t.contains("        public Range(int lo, int hi) {\n"),
+        "{t}"
+    );
+    assert!(
+        t.contains("            this.lo = lo;\n            this.hi = hi;\n"),
+        "{t}"
+    );
+    // Where the flag does not fit, the declaration prints with its parameter list: a
+    // constructor that is not canonical, one with a throws clause, a class that is not a
+    // record. `verify_method` rejects all three.
+    let mut odd = compact.clone();
+    let rc = odd.classes.get_mut(1).unwrap();
+    let m = rc
+        .members
+        .iter_mut()
+        .find_map(|m| match m {
+            MemberAst::Method(m) if m.kind == MethodKind::Constructor => Some(m),
+            _ => None,
+        })
+        .unwrap();
+    let throwable = w.j("Ljava/lang/Exception;");
+    m.throws.push(throwable);
+    let t = w.print(&odd).text;
+    assert!(
+        t.contains("public Range(int lo, int hi) throws Exception {"),
+        "{t}"
+    );
+    let rc = odd.classes.get(1).unwrap();
+    let m = rc.methods().find(|m| m.compact).unwrap();
+    assert_eq!(
+        dexrs_ast::verify_method(rc, m).map_err(|e| e.kind),
+        Err(BodyErrorKind::CompactNotCanonical)
+    );
+    let mut not_record = compact.clone();
+    not_record.classes.get_mut(1).unwrap().kind = dexrs_ast::JClassKind::Class;
+    let t = w.print(&not_record).text;
+    assert!(t.contains("public Range(int i, int i2) {"), "{t}");
+    let rc = compact.classes.get(1).unwrap();
+    let m = rc.methods().find(|m| m.compact).unwrap();
+    assert_eq!(dexrs_ast::verify_method(rc, m), Ok(()));
+    // The components' printed names are their aliases.
+    let lo_f = w.f("Lfx/java/java17/Records$Range;", "lo", "I");
+    w.aliases.rename_field(lo_f, "low", "lo");
+    let t = w.print(&compact).text;
+    assert!(t.contains("record Range(int low, int hi)"), "{t}");
+    assert!(t.contains("if (low > hi) {"), "{t}");
+}
+
+#[test]
+fn supertypes_in_the_environment_hide_and_obscure() {
+    // `T extends Base implements Iface`, the names recorded only for the type that
+    // declares them: Base's member type `Entry` blocks importing another `Entry`, and
+    // Iface's field `Util` obscures the class `com.other.Util` in an expression (JLS
+    // §6.4.2), which then prints fully qualified.
+    let mut w = World::new();
+    let t_ty = w.t(CLS);
+    let base = w.t("Lcom/t/Base;");
+    let iface = w.t("Lcom/t/Iface;");
+    let root = w.t("Lcom/t/Root;");
+    w.env.add_supertypes(t_ty, &[base, iface]);
+    w.env.add_supertypes(base, &[root]);
+    // A cycle in the input's hierarchy.
+    w.env.add_supertypes(root, &[t_ty]);
+    w.env.add_member_type(root, "Entry");
+    w.env.add_field_name(iface, "Util");
+    let other_entry = w.j("Lcom/other/Entry;");
+    let list = w.j("Ljava/util/List;");
+    let t = text_of(&mut w, |w, mb| {
+        for (k, ty) in [&other_entry, &list].into_iter().enumerate() {
+            let v = mb.var(w, ty.clone(), Some(&format!("v{k}")));
+            mb.push(decl(v, Some(null())));
+        }
+        let call = w.call(
+            InvokeKind::Static,
+            None,
+            "Lcom/other/Util;",
+            "m",
+            "()I",
+            vec![],
+        );
+        mb.push(ret(call));
+    });
+    assert!(t.contains("com.other.Entry v0"), "{t}");
+    assert!(!t.contains("import com.other.Entry"), "{t}");
+    assert!(t.contains("\nimport java.util.List;\n"), "{t}");
+    assert!(t.contains("return com.other.Util.m();"), "{t}");
+    // Without the supertypes the same names import and print simply.
+    let mut w2 = World::new();
+    let t2 = text_of(&mut w2, |w, mb| {
+        let entry = w.j("Lcom/other/Entry;");
+        let v = mb.var(w, entry, Some("v0"));
+        mb.push(decl(v, Some(null())));
+        let call = w.call(
+            InvokeKind::Static,
+            None,
+            "Lcom/other/Util;",
+            "m",
+            "()I",
+            vec![],
+        );
+        mb.push(ret(call));
+    });
+    assert!(t2.contains("\nimport com.other.Entry;\n"), "{t2}");
+    assert!(t2.contains("return Util.m();"), "{t2}");
+}

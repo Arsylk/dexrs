@@ -13,7 +13,8 @@ import javax.tools.ToolProvider;
  * Compiles source files with the system Java compiler and prints every diagnostic with its
  * positions, which javac counts in UTF-16 code units of the file.
  *
- * <p>Usage: {@code java DiagDump.java <out-dir> <file.java>...}. Output: one line per
+ * <p>Usage: {@code java DiagDump.java <out-dir> [-option]... <file.java>...}, the options
+ * added to the fixed ones. Output: one line per
  * diagnostic, tab-separated: kind, code, file name, start, preferred position, end,
  * message (line breaks replaced by spaces); then {@code OK} or {@code FAILED}.
  */
@@ -24,11 +25,15 @@ public class DiagDump {
         StandardJavaFileManager fm =
                 compiler.getStandardFileManager(diags, null, StandardCharsets.UTF_8);
         List<File> files = new ArrayList<>();
+        List<String> options = new ArrayList<>(
+                List.of("--release", "17", "-encoding", "UTF-8", "-Xlint:none", "-proc:none", "-d", args[0]));
         for (int i = 1; i < args.length; i++) {
-            files.add(new File(args[i]));
+            if (args[i].startsWith("-")) {
+                options.add(args[i]);
+            } else {
+                files.add(new File(args[i]));
+            }
         }
-        List<String> options =
-                List.of("--release", "17", "-encoding", "UTF-8", "-Xlint:none", "-proc:none", "-d", args[0]);
         boolean ok = compiler
                 .getTask(null, fm, diags, options, null, fm.getJavaFileObjectsFromFiles(files))
                 .call();

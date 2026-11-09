@@ -14,7 +14,10 @@
 //! become a constant variable, which it was not. A store to an enum constant (an `ACC_ENUM`
 //! field) stops the run: the enums pass or the class-level fallback declares the constant,
 //! and `E A = new E(..)` is no Java. Records keep their instance stores (a
-//! record has no instance initialisers). In an interface every `<clinit>` statement must
+//! record has no instance initialisers). A static store whose right-hand side calls a method
+//! or constructor declaring a checked exception `<clinit>` raises (equal, a subtype or a
+//! supertype of one the plan lists for it) stays in the static block, which legalise wraps
+//! (an initialiser cannot be, JLS §11.2.3). In an interface every `<clinit>` statement must
 //! become an initialiser, otherwise `<clinit>` is left whole (and falls back).
 //!
 //! **Rewrite.** The stores leave their code and become the fields' initialisers. Fields
@@ -34,8 +37,8 @@ use dexrs_ast::{
     ClassAst, Expr, ExprKind, FieldAst, HiddenReason, HideKind, JClassKind, JType, LocalDecl,
     LocalId, LocalRole, MemberAst, MemberKey, MethodAst, MethodKind, Stmt, UnitAst,
 };
-use dexrs_ir::Fuel;
-use dexrs_model::{FieldId, Prim};
+use dexrs_ir::{Fuel, InvokeTarget};
+use dexrs_model::{FieldId, MethodId, Prim, Subtype, TypeId};
 
 use super::util::{self, Where};
 use super::{ClassPass, Log};
@@ -124,20 +127,60 @@ fn statics(
     let interface = c.kind.is_interface();
     let fields = field_index(c);
     let initialised = |f: FieldId| fields.get(&f).is_some_and(|x| x.init.is_some());
-    let mut folds: Vec<(usize, FieldId)> = Vec::new();
+    // The checked exceptions `<clinit>` raises, all undeclarable.
+    let raised: &[TypeId] = facts
+        .plan
+        .throws(clinit.id)
+        .map_or(&[], |t| &t.undeclarable);
+    // How often each local is written (declared with a value or assigned) and read in the
+    // whole `<clinit>`: a local written once by `T x = e;` right before `F = x;` holds F's
+    // value wherever it is read.
+    let Some((writes, reads)) = local_counts(&clinit.body.stmts) else {
+        log.skipped(FieldInit::NAME, MemberKey::Method(clinit.id), "too deep");
+        return false;
+    };
+    let stmts = &clinit.body.stmts;
+    let mut folds: Vec<Fold> = Vec::new();
     let mut stored: BTreeSet<FieldId> = BTreeSet::new();
+    // Locals that hold the value of a static field stored before, read as that field.
+    let mut alias: BTreeMap<LocalId, Expr> = BTreeMap::new();
     let mut stop: Option<&'static str> = None;
-    for (i, s) in clinit.body.stmts.iter().enumerate() {
-        if matches!(s, Stmt::Comment(_)) {
+    let mut skip_to = 0usize;
+    for (i, s) in stmts.iter().enumerate() {
+        if i < skip_to || matches!(s, Stmt::Comment(_)) {
             continue;
         }
         if fuel.consume(stmt_cost(s)).is_err() {
             stop = Some("budget");
             break;
         }
-        let Some((t, v)) = walk::as_assignment(s) else {
-            stop = Some("statement other than a store");
-            break;
+        // `T x = e; F = x;`: the store of e into F, after which x reads as F.
+        let (store_at, t, v, via) = if let Stmt::Declare {
+            local: x,
+            init: Some(e),
+        } = s
+        {
+            let next = stmts
+                .iter()
+                .enumerate()
+                .skip(i + 1)
+                .find(|(_, n)| !matches!(n, Stmt::Comment(_)));
+            let Some((j, (t, nv))) = next.and_then(|(j, n)| walk::as_assignment(n).map(|a| (j, a)))
+            else {
+                stop = Some("statement other than a store");
+                break;
+            };
+            if walk::as_local(nv) != Some(*x) || writes.get(x) != Some(&1) {
+                stop = Some("statement other than a store");
+                break;
+            }
+            (j, t, e, Some(*x))
+        } else {
+            let Some((t, v)) = walk::as_assignment(s) else {
+                stop = Some("statement other than a store");
+                break;
+            };
+            (i, t, v, None)
         };
         let Some((None, f)) = walk::as_field(t) else {
             stop = Some("store to no static field");
@@ -158,12 +201,18 @@ fn statics(
             stop = Some("store to an enum constant");
             break;
         }
-        if becomes_constant(facts, fa, v) {
+        // Reads of locals that hold a field's value become reads of the field.
+        let mut v = v.clone();
+        if !alias.is_empty() && !util::subst_locals_expr(&mut v, &alias) {
+            stop = Some("too deep");
+            break;
+        }
+        if becomes_constant(facts, fa, &v) {
             stop = Some("would make a constant variable");
             break;
         }
         if let Err(why) = rhs_ok(
-            v,
+            &v,
             f,
             &|g| initialised(g) || stored.contains(&g),
             false,
@@ -172,8 +221,49 @@ fn statics(
             stop = Some(why);
             break;
         }
+        if declares_raised(facts, &v, raised) {
+            stop = Some("calls a method declaring an exception the static initialiser raises");
+            break;
+        }
+        if let Some(x) = via {
+            // x keeps F's value for the rest of `<clinit>` only when nothing writes F again:
+            // this is the only store into it the program has (a final field too, since
+            // bytecode may store one twice in `<clinit>`). Otherwise the pair folds only
+            // when nothing else reads x.
+            let only_store = facts
+                .program
+                .xrefs_to_field(f)
+                .iter()
+                .filter(|site| site.op.name().starts_with("sput"))
+                .count()
+                == 1;
+            if only_store {
+                alias.insert(
+                    x,
+                    Expr::synth(
+                        ExprKind::Field {
+                            obj: None,
+                            field: f,
+                        },
+                        fa.ty.clone(),
+                    ),
+                );
+            } else if reads.get(&x).copied().unwrap_or(0) > 1 {
+                stop = Some("reads a variable");
+                break;
+            }
+        }
         stored.insert(f);
-        folds.push((i, f));
+        folds.push(Fold {
+            stmts: if store_at == i {
+                vec![i]
+            } else {
+                vec![i, store_at]
+            },
+            field: f,
+            value: v,
+        });
+        skip_to = store_at + 1;
     }
     let key = MemberKey::Method(clinit.id);
     if folds.is_empty() {
@@ -191,9 +281,107 @@ fn statics(
         return false;
     }
     let clinit_id = clinit.id;
-    apply_folds(unit, ci, clinit_id, &folds);
+    apply_folds(unit, ci, clinit_id, folds, &alias);
     log.fired(FieldInit::NAME, key, "static stores became initialisers");
     true
+}
+
+/// One `<clinit>` store that becomes an initialiser: the statements it takes (the store,
+/// and the declaration of the local it stores), the field and its initialiser.
+struct Fold {
+    stmts: Vec<usize>,
+    field: FieldId,
+    value: Expr,
+}
+
+/// How often each local of `stmts` is written (declared with a value, assigned, or
+/// incremented) and read; `None` when the walk could not see everything.
+#[allow(
+    clippy::type_complexity,
+    reason = "two counts per local, returned together from one walk"
+)]
+fn local_counts(stmts: &[Stmt]) -> Option<(BTreeMap<LocalId, usize>, BTreeMap<LocalId, usize>)> {
+    let mut declared: BTreeMap<LocalId, usize> = BTreeMap::new();
+    let mut writes: BTreeMap<LocalId, usize> = BTreeMap::new();
+    let mut targets: BTreeMap<LocalId, usize> = BTreeMap::new();
+    let mut reads: BTreeMap<LocalId, usize> = BTreeMap::new();
+    let w = walk::for_each_node(
+        stmts,
+        &mut |s| {
+            if let Stmt::Declare {
+                local,
+                init: Some(_),
+            } = s
+            {
+                *declared.entry(*local).or_default() += 1;
+            }
+        },
+        &mut |e| match &e.kind {
+            ExprKind::Assign { target, .. } => {
+                if let Some(l) = walk::as_local(target) {
+                    *writes.entry(l).or_default() += 1;
+                    // The walk visits the target as a local too: not a read.
+                    *targets.entry(l).or_default() += 1;
+                }
+            }
+            ExprKind::Unary { op, e: t } if op.is_increment() => {
+                if let Some(l) = walk::as_local(t) {
+                    *writes.entry(l).or_default() += 1;
+                }
+            }
+            ExprKind::Local(l) => *reads.entry(*l).or_default() += 1,
+            _ => {}
+        },
+    );
+    for (l, n) in declared {
+        *writes.entry(l).or_default() += n;
+    }
+    for (l, n) in targets {
+        if let Some(r) = reads.get_mut(&l) {
+            *r = r.saturating_sub(n);
+        }
+    }
+    (!w.truncated).then_some((writes, reads))
+}
+
+/// Whether `v` calls a method or creates through a constructor that declares a checked
+/// exception related to one of `raised` (equal, a subtype or a supertype, as finish tests
+/// it): the `throws` the plan prints for a program method, the declaration's otherwise. A
+/// walk too deep to finish counts as one.
+fn declares_raised(facts: &UnitFacts<'_>, v: &Expr, raised: &[TypeId]) -> bool {
+    if raised.is_empty() {
+        return false;
+    }
+    let p = facts.program;
+    let declares = |m: MethodId| {
+        let declared: Vec<TypeId> = match facts.plan.throws(m) {
+            Some(t) => t.printed.to_vec(),
+            None => p
+                .method_decl(m)
+                .map(|d| d.throws.to_vec())
+                .unwrap_or_default(),
+        };
+        declared.iter().any(|&d| {
+            raised.iter().any(|&e| {
+                e == d || p.is_subtype(e, d) == Subtype::Yes || p.is_subtype(d, e) == Subtype::Yes
+            })
+        })
+    };
+    let mut hit = false;
+    let w = walk::for_each_expr_in(v, &mut |e| {
+        let target = match &e.kind {
+            ExprKind::Call {
+                target: InvokeTarget::Method(m),
+                ..
+            }
+            | ExprKind::New { ctor: Some(m), .. } => Some(*m),
+            _ => None,
+        };
+        if let Some(m) = target {
+            hit |= declares(m);
+        }
+    });
+    hit || w.truncated
 }
 
 /// Folds the shared prefix of class `ci`'s constructors that call `super(..)`. Each
@@ -312,8 +500,6 @@ fn instances(
     );
     true
 }
-
-use dexrs_model::MethodId;
 
 /// Whether class `c` has a record's superclass (`java.lang.Record` or R8's `RecordTag`).
 fn is_record_shaped(facts: &UnitFacts<'_>, c: &ClassAst) -> bool {
@@ -533,26 +719,29 @@ fn detach(mut v: Expr, locals: &[LocalDecl]) -> (Expr, Vec<LocalDecl>) {
 
 /// Applies static folds of class `ci`: statement `i` of `<clinit>` (method `src`) stores
 /// field `f`, for each `(i, f)` of `folds`.
-fn apply_folds(unit: &mut UnitAst, ci: usize, src: MethodId, folds: &[(usize, FieldId)]) {
-    let at: BTreeMap<usize, FieldId> = folds.iter().copied().collect();
+fn apply_folds(
+    unit: &mut UnitAst,
+    ci: usize,
+    src: MethodId,
+    folds: Vec<Fold>,
+    alias: &BTreeMap<LocalId, Expr>,
+) {
+    let taken: BTreeSet<usize> = folds.iter().flat_map(|f| f.stmts.iter().copied()).collect();
     let mut values: Vec<(FieldId, Expr, Vec<LocalDecl>)> = Vec::new();
     if let Some(m) = unit.classes.get_mut(ci).and_then(|c| c.method_mut(src)) {
         let locals = m.body.locals.clone();
+        for f in folds {
+            let (v, table) = detach(f.value, &locals);
+            values.push((f.field, v, table));
+        }
         let mut kept = Vec::new();
         for (i, s) in std::mem::take(&mut m.body.stmts).into_iter().enumerate() {
-            if let Some(f) = at.get(&i) {
-                if let Stmt::Expr(Expr {
-                    kind: ExprKind::Assign { value, .. },
-                    ..
-                }) = s
-                {
-                    let (v, table) = detach(*value, &locals);
-                    values.push((*f, v, table));
-                }
-                continue;
+            if !taken.contains(&i) {
+                kept.push(s);
             }
-            kept.push(s);
         }
+        // The locals whose declarations left read the fields that hold their values.
+        util::subst_locals(&mut kept, alias);
         m.body.stmts = kept;
         if m.body.stmts.iter().all(|s| matches!(s, Stmt::Comment(_)))
             && m.kind == MethodKind::StaticInit

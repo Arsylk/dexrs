@@ -299,7 +299,11 @@ which git ignores. Every command reads one JSON document and writes one;
   domain is cut to a common prefix, base values first). Each call records the
   result or exception, the state of arguments, receiver and statics, and
   standard output and error, as loader-neutral projections. Components that
-  differ between O1 and O2 are left out. A timeout or `VirtualMachineError`
+  differ between O1 and O2 are left out. The domain holds only what the
+  original can receive: a sealed interface (sealed in the original, whatever
+  R declares) gets no `Proxy`, which the JDK refuses to build, and a tuple
+  whose receiver or arguments O1 or O2 cannot build counts as
+  original-diverges, not compared with R. A timeout or `VirtualMachineError`
   restarts the child; a recompiled-side failure is re-run with ten times the
   deadline and four times the memory until one persists, and a subject's
   fourth such failure abandons its remaining tuples, so a recompiled method
@@ -356,7 +360,7 @@ which git ignores. Every command reads one JSON document and writes one;
 
 Every test skips with its reason when no JDK 17 is present.
 
-- `javacheck_self_test_passes`: 121 checks, and the exit statuses of a usage
+- `javacheck_self_test_passes`: 134 checks, and the exit statuses of a usage
   and an input error.
 - `parse_reports_syntax_errors_with_utf16_positions`: a syntax error after a
   character outside the BMP is reported at its UTF-16 offset, line and
@@ -385,7 +389,12 @@ Every test skips with its reason when no JDK 17 is present.
   constructors and the 17 class initialisations with a DEX `<clinit>`); no
   subject reaches the tuple budget. Under load average 30 a later run took
   198 s of `exec` and 42 s of javac, with 39 original-diverges and no re-run.
-  The test prints the table per set.
+  On the corpus of Phase 3, after sealed interfaces lost their proxies
+  (converge-1, load average about 38): 772 subjects, 704 callable, 703 with
+  an executed call, 600 of 668 methods and constructors callable, §13.3
+  coverage 616 of 617; 15,971 calls, 15,933 executed, 87 nondeterministic,
+  38 original-diverges (per set as in the first run);
+  227 s of `exec` and 30 s of javac. The test prints the table per set.
 - `exec_reports_a_mutated_copy_and_nothing_else`: `Arith.intBinary` changed
   to add 1 when `a` is 7 gives exactly the 6 differences where `a` is 7 and
   `b` is not 0, each with the diff `outcome.returned: int:x | int:y`.
@@ -410,3 +419,13 @@ Every test skips with its reason when no JDK 17 is present.
   `missing` with one difference each although the domain cannot call them;
   `budget_ms` 1 leaves every subject `unrun` with `budget_exhausted`; and
   `run_with_timeout` kills a run that takes longer than its timeout.
+- `exec_offers_the_original_only_what_it_can_receive`: java17's `Shapes`
+  against the same source without its sealing (what dex-rs prints from a
+  min-api 26 DEX), and a scratch set whose original seals a one-method
+  interface `S` that R does not, with a method taking `S`, a returned lambda
+  whose method takes `S`, and a constructor that throws in the original when
+  it builds a second instance. `describe(S)` and `Shapes.describe(Shape)` get
+  the domain `{null}` and no difference; the lambda is applied to the
+  original's domain of `S` on every side; of `Pair.both(Fragile, Fragile)`'s
+  four tuples the two the original cannot build are original-diverges, the
+  other two executed, with no difference.

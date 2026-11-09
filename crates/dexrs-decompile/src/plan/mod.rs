@@ -31,7 +31,13 @@ pub fn plan(program: &Program<'_>, opts: &DecompileOptions) -> Plan {
     let decl_refs = refs::collect(program);
     let memberships = units::memberships(program, &decl_refs);
     let bridges = bridges::Bridges::compute(program, &opts.erase_class);
-    let aliases = aliases::compute(program, &memberships, &decl_refs, &bridges);
+    let aliases = aliases::compute(
+        program,
+        &memberships,
+        &decl_refs,
+        &bridges,
+        opts.budgets.lift,
+    );
     let env = env::compute(program, &aliases);
     let throws = throws::compute(program, &opts.budgets);
     let framework = program.framework().map(|set| FrameworkInfo {

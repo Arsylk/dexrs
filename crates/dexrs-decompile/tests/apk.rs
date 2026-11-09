@@ -89,6 +89,22 @@ mod tests {
                 tiers.bytecode
             );
             println!("type Bottom: {} methods", report.bottom);
+            // Finish rounds (docs/DECOMPILE.md §10 step 1): the first is over the whole
+            // unit; a method that drops is rebuilt alone unless a class pass changed it.
+            let (whole, incremental, again) =
+                report
+                    .units
+                    .iter()
+                    .fold((0u64, 0u64, 0usize), |(w, i, n), u| {
+                        (
+                            w + u64::from(u.rounds.whole),
+                            i + u64::from(u.rounds.incremental),
+                            n + usize::from(u.rounds.whole + u.rounds.incremental > 1),
+                        )
+                    });
+            println!(
+                "finish rounds: {whole} whole, {incremental} incremental; {again} units took more than one"
+            );
             for (k, v) in &report.budgets_hit {
                 println!("budget hit: {k} {v}");
             }
@@ -140,6 +156,70 @@ mod tests {
         assert!(
             failures.is_empty() || !common::assert_thresholds(),
             "{failures:?}"
+        );
+    }
+
+    /// The hink classes that showed three plan rules (`docs/DECOMPILE.md` §2, §9): R8
+    /// renamed the constants of `androidx.lifecycle.g$c` (Lifecycle.State), which are named
+    /// after the names their `<clinit>` creates them with; `r3.g3`, a constant body R8 moved
+    /// out of the enum `r3.f3` and stripped of its annotations, is in the enum's unit; the
+    /// anonymous class `androidx.activity.result.d$a`, whose type R8 gave fields of
+    /// `androidx.fragment.app.z`, prints as a member class of `d`, which z names.
+    #[test]
+    #[ignore = "needs DEXRS_APKS; run by scripts/check.sh --apk"]
+    fn apk_hink_r8_enums_and_named_anonymous_classes() {
+        let Some(path) = dexrs_testkit::real_apks()
+            .into_iter()
+            .find(|p| p.to_string_lossy().contains("hink"))
+        else {
+            println!("skipped: DEXRS_APKS names no hink application");
+            return;
+        };
+        let artifact = common::open(&path);
+        let entries = common::entries(&artifact);
+        let program = common::program(&entries, Some(common::embedded()));
+        let opts = DecompileOptions::default();
+        let plan = dexrs_decompile::plan(&program, &opts);
+        let s = program.symbols();
+        let aliases = plan.aliases();
+        for (field, name) in [
+            ("c", "DESTROYED"),
+            ("d", "INITIALIZED"),
+            ("e", "CREATED"),
+            ("f", "STARTED"),
+            ("g", "RESUMED"),
+        ] {
+            let f = s
+                .lookup_field_desc(&format!(
+                    "Landroidx/lifecycle/g$c;->{field}:Landroidx/lifecycle/g$c;"
+                ))
+                .unwrap();
+            assert_eq!(aliases.field_name(s, f), name);
+        }
+        let state = common::class_named(&program, "androidx/lifecycle/g$c");
+        let out =
+            dexrs_decompile::decompile_unit(&program, &plan, plan.unit_of(state).unwrap(), &opts);
+        let report = out.classes.iter().find(|c| c.class == state).unwrap();
+        assert_eq!(report.fallback, None, "{}", out.text);
+        assert!(out.text.contains("DESTROYED,"), "{}", out.text);
+        let (f3, g3) = (
+            common::class_named(&program, "r3/f3"),
+            common::class_named(&program, "r3/g3"),
+        );
+        assert_eq!(plan.unit_of(g3), plan.unit_of(f3));
+        let d = s.lookup_type("Landroidx/activity/result/d;").unwrap();
+        let anonymous =
+            aliases.class_name(s, s.lookup_type("Landroidx/activity/result/d$a;").unwrap());
+        assert_eq!(anonymous.nesting, dexrs_ast::ClassNesting::Member);
+        assert_eq!(anonymous.outer, Some(d));
+        let simple = anonymous.simple.into_owned();
+        let z = common::class_named(&program, "androidx/fragment/app/z");
+        let out = dexrs_decompile::decompile_unit(&program, &plan, plan.unit_of(z).unwrap(), &opts);
+        assert!(
+            out.text
+                .contains(&format!("androidx.activity.result.d.{simple} v")),
+            "{}",
+            out.text
         );
     }
 

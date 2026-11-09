@@ -186,6 +186,13 @@ fn apk_structure_every_method() {
                 println!("           {e}");
             }
         }
+        println!("  monitor handlers kept as catch-alls (their monitor operations print raw):");
+        for (k, v) in &t.monitor_why {
+            println!("    {v:>6} {k}");
+            for e in t.monitor_examples.get(k).map_or(&[][..], Vec::as_slice) {
+                println!("           {e}");
+            }
+        }
         println!("  verify results of structured bodies:");
         for (k, v) in &t.verify_reasons {
             println!("    {v:>6} {k}");

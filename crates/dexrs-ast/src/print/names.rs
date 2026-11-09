@@ -57,6 +57,10 @@ pub(crate) struct NameInputs<'a> {
     pub class: Option<TypeId>,
     /// The names the lexically enclosing code gives its locals (for captures).
     pub enclosing: Option<&'a LocalNames>,
+    /// Parameters whose names Java fixes: those of a record's canonical constructor carry
+    /// the components' names (JLS §8.10.4). They get exactly these names, whatever else
+    /// would avoid them, and every other local avoids them.
+    pub fixed: &'a [(LocalId, Box<str>)],
     /// The nesting levels the printer will follow in this code; deeper parts print as a
     /// marker and are not walked.
     pub limit: usize,
@@ -120,7 +124,10 @@ pub(crate) fn name_locals(
         limit: inputs.limit,
     };
     for p in params {
-        n.declare(*p, false);
+        match inputs.fixed.iter().find(|(l, _)| l == p) {
+            Some((_, name)) => n.declare_fixed(*p, name),
+            None => n.declare(*p, false),
+        }
     }
     for (i, d) in locals.iter().enumerate() {
         if let Some(id) = LocalId::from_index(i) {
@@ -383,6 +390,21 @@ impl Namer<'_> {
             if let Some(s) = self.scopes.last_mut() {
                 s.pop();
             }
+        }
+        if let Some(slot) = self.names.get_mut(id.index()) {
+            *slot = Some(name);
+        }
+    }
+
+    /// Gives `id` the name `name`, live in the current scope, unless it already has one.
+    fn declare_fixed(&mut self, id: LocalId, name: &str) {
+        if self.names.get(id.index()).is_none_or(Option::is_some) {
+            return;
+        }
+        let name: Box<str> = name.into();
+        self.live.insert(name.clone());
+        if let Some(s) = self.scopes.last_mut() {
+            s.push(name.clone());
         }
         if let Some(slot) = self.names.get_mut(id.index()) {
             *slot = Some(name);

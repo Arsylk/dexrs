@@ -12,22 +12,27 @@
 //!    t) throws X { throw (X) t; }`, which rethrows the same exception object.
 //! 2. **Slots** ([`slots`]): a narrowing cast wherever an `int`-family value reaches a
 //!    `byte`, `char` or `short` slot (`docs/TYPES.md` §4), `x != 0` wherever one reaches a
-//!    `boolean` slot, and `(b ? 1 : 0)` where a `boolean` reaches an `int`-family slot.
+//!    `boolean` slot, and `(b ? 1 : 0)` where a `boolean` reaches an `int`-family slot; an
+//!    unchecked cast where a reference value fits only the erasure of its generic slot type
+//!    (`(K) comparable`, `(T[]) arr`, `(p<A, B>) (p) x`).
 //! 3. **Overloads** ([`calls`]): casts that make overload resolution pick the called method
 //!    (arguments cast to its parameter types when another overload of the set could take
 //!    them at the same or an earlier phase and the called one is not more specific), which
 //!    covers `null` arguments.
-//! 4. **Fields** ([`fields`]): a field access whose name lookup from the receiver's static
+//! 4. **Null receivers** ([`nulls`]): a `null` literal used as the receiver of a call or a
+//!    field access, or as the array of an array access, is cast to a type that has the
+//!    member, `((Map) null).size()` (javac rejects `null.size()`).
+//! 5. **Fields** ([`fields`]): a field access whose name lookup from the receiver's static
 //!    type would find a field another class declares (hiding) casts the receiver to the
 //!    declaring class.
-//! 5. **Receivers** ([`receivers`]): a method call that member lookup from the receiver's
+//! 6. **Receivers** ([`receivers`]): a method call that member lookup from the receiver's
 //!    static type would bind to another method (a private method called through a
 //!    subclass-typed receiver, or a same-descriptor method in between that does not
 //!    override the called one) casts the receiver to the class the reference names.
-//! 6. **Captures** ([`captures`]): a variable a lambda, anonymous or local class captures that
+//! 7. **Captures** ([`captures`]): a variable a lambda, anonymous or local class captures that
 //!    is not effectively final is read through a fresh `final` copy declared right before
 //!    the capturing statement.
-//! 7. **Catches** ([`catches`]): a catch clause of a checked exception class its try body
+//! 8. **Catches** ([`catches`]): a catch clause of a checked exception class its try body
 //!    cannot be shown to throw keeps its type, and the body gains a first statement `if
 //!    (false) { throw (E) null; }`, which javac compiles to nothing.
 //!
@@ -46,6 +51,7 @@ mod calls;
 mod captures;
 mod catches;
 mod fields;
+mod nulls;
 mod receivers;
 mod slots;
 mod sneaky;
@@ -62,6 +68,7 @@ impl Pass for Legalise {
         let mut changed = sneaky::run(unit, facts, fuel);
         changed |= slots::run(unit, facts, fuel);
         changed |= calls::run(unit, facts, fuel);
+        changed |= nulls::run(unit, facts, fuel);
         changed |= fields::run(unit, facts, fuel);
         changed |= receivers::run(unit, facts, fuel);
         changed |= captures::run(unit, facts, fuel);

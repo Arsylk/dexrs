@@ -1,5 +1,6 @@
-# Det: R8 moved the constant body of `b` out of the enum's unit (t/DetB has no InnerClass or
-# EnclosingClass annotation, so it is a unit of its own). <clinit> creates it; Java cannot
+# Det: R8 moved the constant bodies out of the enum and stripped their annotations (t/DetA and
+# t/DetB have no InnerClass or EnclosingClass annotation), so they join its unit as ACC_ENUM
+# subclasses of it (DECOMPILE §2, Units). <clinit> creates them; Java cannot
 # create an enum class, so the fallback's <clinit> drops that creation too.
 .class public abstract enum Lt/Det;
 .super Ljava/lang/Enum;

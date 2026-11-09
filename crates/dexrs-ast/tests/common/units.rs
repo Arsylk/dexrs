@@ -1820,6 +1820,99 @@ pub fn broken(w: &mut World) -> Broken {
 }
 
 /// Every valid unit, built in one world.
+/// `fx.java.java17.Records` with the record `Range(int lo, int hi)` of the `java17` fixture
+/// set (`fixtures/src/java/java17/Records.java`): a canonical constructor that rejects
+/// `lo > hi`, and `length()`. With `compact` the constructor is the compact one of the
+/// source; without, it is the explicit canonical constructor the decompiler printed before
+/// the records pass marked it (the same body followed by the component stores). Its
+/// parameters have no name hints, as in a build without debug information: the printer
+/// names them after the components.
+pub fn records(w: &mut World, compact: bool) -> UnitAst {
+    let top = "Lfx/java/java17/Records;";
+    let range = "Lfx/java/java17/Records$Range;";
+    let i = JType::INT;
+    let string = string_ty(w);
+    w.nest(range, top, "Range");
+    let mut c = w.class(top, acc(&[PUB, FINAL]));
+    let mut rc = w.class(range, acc(&[PUB, STATIC, FINAL]));
+    rc.kind = JClassKind::Record;
+    rc.superclass = Some(w.j("Ljava/lang/Record;"));
+    let lo_f = w.f(range, "lo", "I");
+    let hi_f = w.f(range, "hi", "I");
+    for f in [lo_f, hi_f] {
+        rc.record_components.push(JRecordComponent {
+            field: f,
+            ty: i.clone(),
+            varargs: false,
+            annotations: vec![],
+        });
+        let mut fa = dexrs_ast::FieldAst::new(f, acc(&[PRIV, FINAL]), i.clone());
+        fa.hidden = Some(HiddenReason::new(HideKind::RecordSupport));
+        rc.members.push(MemberAst::Field(fa));
+    }
+    let ctor = w.m(range, "<init>", "(II)V");
+    let mut mb = Mb::new(ctor, MethodKind::Constructor, PUB, JType::VOID);
+    let mut params = Vec::new();
+    for _ in 0..2 {
+        let l = mb.m.body.add_local(LocalDecl::param(i.clone())).unwrap();
+        mb.m.params.push(dexrs_ast::JParam {
+            local: l,
+            annotations: vec![],
+        });
+        params.push(l);
+    }
+    let (lo, hi) = (params[0], params[1]);
+    let record_init = w.m("Ljava/lang/Record;", "<init>", "()V");
+    mb.push(Stmt::CtorCall {
+        kind: CtorKind::Super,
+        outer: None,
+        ctor: Some(record_init),
+        args: vec![],
+        implicit: true,
+    });
+    let msg = [
+        w.string("lo > hi: "),
+        local(lo, &i),
+        w.string(" > "),
+        local(hi, &i),
+    ]
+    .into_iter()
+    .reduce(|a, b| bin(JBinOp::Add, a, b, string.clone()))
+    .unwrap();
+    let iae = w.new_obj(
+        "Ljava/lang/IllegalArgumentException;",
+        "(Ljava/lang/String;)V",
+        vec![msg],
+    );
+    mb.push(if_(
+        bin(JBinOp::Gt, local(lo, &i), local(hi, &i), JType::BOOLEAN),
+        vec![Stmt::Throw(iae)],
+        vec![],
+    ));
+    if compact {
+        mb.m.compact = true;
+    } else {
+        let range_ty = w.j(range);
+        for (f, p) in [("lo", lo), ("hi", hi)] {
+            let target = w.ifield(this(&range_ty), range, f, "I");
+            mb.push(expr(assign(target, local(p, &i))));
+        }
+    }
+    rc.members.push(mb.done());
+    let len = w.m(range, "length", "()I");
+    let mut mb = Mb::new(len, MethodKind::Instance, PUB, i.clone());
+    let range_ty = w.j(range);
+    let read_hi = w.ifield(this(&range_ty), range, "hi", "I");
+    let read_lo = w.ifield(this(&range_ty), range, "lo", "I");
+    mb.push(ret(bin(JBinOp::Sub, read_hi, read_lo, i)));
+    rc.members.push(mb.done());
+    c.members.push(MemberAst::Class(rc.id));
+    UnitAst {
+        top: c.id,
+        classes: vec![c, rc],
+    }
+}
+
 pub fn all(w: &mut World) -> Vec<(&'static str, UnitAst)> {
     vec![
         ("Basics", basics(w)),

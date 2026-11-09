@@ -9,11 +9,15 @@
 //!   ([`LocalDecl`], indexed by [`LocalId`]); and the class level, [`UnitAst`] with
 //!   [`ClassAst`], [`FieldAst`] and [`MethodAst`], each carrying
 //!   `hidden: Option<`[`HiddenReason`]`>`.
-//! - [`verify()`] is the structural check of a body; [`BodyError`] says what failed and
-//!   where.
+//!   [`UnitAst::index`] ([`UnitAstIndex`]) and [`UnitSlots`] find classes and members by id
+//!   in constant time, where the lookups of [`UnitAst`] scan.
+//! - [`verify()`] is the structural check of a body, [`verify_method`] that of a method in
+//!   its class (a compact constructor); [`BodyError`] says what failed and where.
 //! - [`print_java`] prints a unit as one Java compilation unit with its [`SourceMap`],
 //!   taking names from the [`AliasTable`], deciding imports through the [`NameEnv`], under
-//!   [`PrintOptions`].
+//!   [`PrintOptions`]. The name environment answers for a class from the names recorded
+//!   for it and for the supertypes its walk reaches ([`NameEnv::add_supertypes`],
+//!   [`MAX_SUPERTYPE_WALK`]).
 //!
 //! # Printing rules
 //!
@@ -64,6 +68,13 @@
 //!   fresh variable named `unused` (with a suffix). A `for` initialiser that is not one
 //!   declaration or a list of expression statements, or whose variables are used after
 //!   the loop, prints before the `for`.
+//! - **Records.** The parameters of a record's canonical constructor
+//!   ([`ClassAst::is_canonical_constructor`]) print with the components' names, whatever
+//!   their hints, as Java requires (JLS §8.10.4.1). A canonical constructor marked
+//!   [`compact`](MethodAst::compact) that [`ClassAst::can_be_compact`] accepts prints as a
+//!   compact constructor, `public Range { .. }`, without a parameter list (and so without
+//!   parameter annotations, which Java takes from the components); a mark anywhere else is
+//!   ignored by the printer and rejected by [`verify_method`].
 //! - **Markers.** A method below tier 1 prints `/* dex-rs: tier N (name) */` before its
 //!   declaration; renamed declarations print `/* renamed from: <original> */`; synthetic
 //!   and bridge members and classes print `/* synthetic */` and `/* bridge */`.
@@ -99,6 +110,7 @@ mod alias;
 mod env;
 mod error;
 mod expr;
+mod index;
 mod literal;
 mod print;
 pub mod source_map;
@@ -111,9 +123,10 @@ pub use alias::{
     AliasTable, ClassAlias, ClassName, ClassNesting, MemberAlias, RESERVED_WORDS,
     RESTRICTED_IDENTIFIERS, is_java_identifier, is_reserved_word,
 };
-pub use env::NameEnv;
+pub use env::{MAX_SUPERTYPE_WALK, NameEnv};
 pub use error::{Error, Result};
 pub use expr::{Expr, ExprKind, JBinOp, JRefQualifier, JUnOp, LambdaBody, LocalId, Provenance};
+pub use index::{UnitAstIndex, UnitSlots};
 pub use literal::{JString, Literal, escape_comment, is_printable};
 pub use print::{JavaOutput, PrintContext, PrintOptions, can_complete_normally, print_java};
 pub use source_map::{SourceMap, SourceSpan, SpanId};
@@ -126,7 +139,7 @@ pub use unit::{
     JElementValue, JEnumConstant, JParam, JRecordComponent, JTypeParam, MemberAst, MemberKey,
     MethodAst, MethodKind, SynthMethodAst, Tier, UnitAst,
 };
-pub use verify::{BodyError, BodyErrorKind, verify};
+pub use verify::{BodyError, BodyErrorKind, verify, verify_method};
 
 /// The deepest nesting of statements and expressions within one body that [`verify()`]
 /// accepts and the printer prints. Deeper code would exhaust the stack of the printer, of

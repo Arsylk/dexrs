@@ -17,10 +17,10 @@
 
 mod class_common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
-use dexrs_ast::{HideKind, JClassKind, MemberAst, Stmt, UnitAst};
+use dexrs_ast::{HideKind, JClassKind, MemberAst, MemberKey, Stmt, UnitAst};
 use dexrs_idioms::class::{ClassVerdict, run_class_passes};
 use dexrs_ir::Fuel;
 
@@ -47,6 +47,12 @@ struct Outcome {
     local_classes: usize,
     outer_this: usize,
     hidden: BTreeMap<String, usize>,
+    /// The members and classes hidden, by name.
+    hidden_names: BTreeSet<String>,
+    /// The methods whose bodies hold a lambda, by name.
+    with_lambda: BTreeSet<String>,
+    /// The enum constants printed with annotations, by field name.
+    annotated_constants: BTreeSet<String>,
 }
 
 /// The verdicts of one unit, the last one per pass and subject (later rounds supersede).
@@ -74,9 +80,17 @@ fn last_verdicts(v: &[ClassVerdict]) -> Vec<&ClassVerdict> {
     out
 }
 
-fn count_constructs(unit: &UnitAst, out: &mut Outcome) {
+fn count_constructs(program: &dexrs_model::Program<'_>, unit: &UnitAst, out: &mut Outcome) {
     for c in &unit.classes {
         out.enum_constants += c.enum_constants.len();
+        for k in &c.enum_constants {
+            if !k.annotations.is_empty() {
+                out.annotated_constants.insert(class_common::member_name(
+                    program,
+                    MemberKey::Field(k.field),
+                ));
+            }
+        }
         if c.kind == JClassKind::Record {
             out.records += 1;
         }
@@ -85,7 +99,10 @@ fn count_constructs(unit: &UnitAst, out: &mut Outcome) {
                 MemberAst::Method(x) => {
                     if let Some(h) = &x.hidden {
                         *out.hidden.entry(format!("method: {}", h.why)).or_default() += 1;
+                        out.hidden_names
+                            .insert(class_common::member_name(program, MemberKey::Method(x.id)));
                     }
+                    let name = class_common::member_name(program, MemberKey::Method(x.id));
                     dexrs_idioms::walk::for_each_node(
                         &x.body.stmts,
                         &mut |s| {
@@ -94,7 +111,10 @@ fn count_constructs(unit: &UnitAst, out: &mut Outcome) {
                             }
                         },
                         &mut |e| match &e.kind {
-                            dexrs_ast::ExprKind::Lambda { .. } => out.lambdas += 1,
+                            dexrs_ast::ExprKind::Lambda { .. } => {
+                                out.lambdas += 1;
+                                out.with_lambda.insert(name.clone());
+                            }
                             dexrs_ast::ExprKind::MethodRef { .. } => out.method_refs += 1,
                             dexrs_ast::ExprKind::New { body: Some(_), .. } => out.anonymous += 1,
                             dexrs_ast::ExprKind::OuterThis(_) => out.outer_this += 1,
@@ -111,9 +131,42 @@ fn count_constructs(unit: &UnitAst, out: &mut Outcome) {
             }
         }
         if let Some(h) = &c.hidden {
+            out.hidden_names
+                .insert(class_common::member_name(program, MemberKey::Class(c.id)));
             if h.why != HideKind::Anonymous {
                 *out.hidden.entry(format!("class: {}", h.why)).or_default() += 1;
             }
+        }
+    }
+}
+
+/// Gives the constant fields of java-annotations' `Annotations$Tagged` the annotations the
+/// skeleton translates from the DEX (`A` is `@Marker`, `B` is `@Named("b")`; this harness's
+/// skeleton leaves annotations out), so that the test sees the enums pass carry them over.
+fn annotate_constants(program: &dexrs_model::Program<'_>, unit: &mut UnitAst) {
+    let symbols = program.symbols();
+    let (Some(tagged), Some(marker), Some(named)) = (
+        symbols.lookup_type("Lfx/java/annotations/Annotations$Tagged;"),
+        symbols.lookup_type("Lfx/java/annotations/Annotations$Marker;"),
+        symbols.lookup_type("Lfx/java/annotations/Annotations$Named;"),
+    ) else {
+        return;
+    };
+    for c in unit.classes.iter_mut().filter(|c| c.ty == tagged) {
+        for m in &mut c.members {
+            let MemberAst::Field(f) = m else { continue };
+            let name = symbols
+                .get_field(f.id)
+                .and_then(|s| symbols.get_string(s.name));
+            let ty = match name {
+                Some("A") => marker,
+                Some("B") => named,
+                _ => continue,
+            };
+            f.annotations.push(dexrs_ast::JAnnotation {
+                ty,
+                elements: Vec::new(),
+            });
         }
     }
 }
@@ -130,6 +183,7 @@ fn run_fixture(name: &str) -> Option<Outcome> {
             let before = class_common::health(&u.unit, &facts);
             out.methods += before.len();
             let mut unit = u.unit.clone();
+            annotate_constants(program, &mut unit);
             let mut fuel = Fuel::new(500_000_000);
             let verdicts = run_class_passes(&mut unit, &facts, &mut fuel);
             assert!(!fuel.is_exhausted(), "{name}: budget exhausted");
@@ -143,7 +197,7 @@ fn run_fixture(name: &str) -> Option<Outcome> {
                 out.regressions
                     .push(format!("{}: {e}", class_common::member_name(program, m)));
             }
-            count_constructs(&unit, &mut out);
+            count_constructs(program, &unit, &mut out);
             // Running the passes again changes nothing: they reached their fixpoint.
             let mut again = unit.clone();
             let more = run_class_passes(&mut again, &facts, &mut Fuel::new(500_000_000));
@@ -258,6 +312,74 @@ fn class_passes_over_the_fixtures() {
         assert_eq!(all[&records].records, 3, "{records}");
         let records = format!("java-records34{v}");
         assert_eq!(all[&records].records, 2, "{records}");
+    }
+    // d8's lambda class over a one-call implementation method (`() ->
+    // System.out.println(captured)`): the lambda prints at its creation, and the class and the
+    // implementation method are hidden.
+    for v in ["", ".release", ".r8"] {
+        let debuginfo = format!("java-debuginfo{v}");
+        let o = &all[&debuginfo];
+        assert!(
+            o.with_lambda
+                .iter()
+                .any(|m| m.starts_with("Lfx/java/debuginfo/DebugInfo;->lambda(I)")),
+            "{debuginfo}: no lambda in DebugInfo.lambda: {:?}",
+            o.with_lambda
+        );
+        for hidden in [
+            "Lfx/java/debuginfo/DebugInfo$0;",
+            "Lfx/java/debuginfo/DebugInfo;->lambda$lambda$0(I)V",
+        ] {
+            assert!(
+                o.hidden_names.contains(hidden),
+                "{debuginfo}: {hidden} not hidden: {:?}",
+                o.hidden_names
+            );
+        }
+    }
+    // R8's access constructor ends with an int instead of d8's tag class: it is hidden, its
+    // callers (the constant bodies) calling the constructor it delegates to.
+    let op = "Lfx/java/enums/Enums$Op;-><init>(Ljava/lang/String;ILjava/lang/String;I)V";
+    assert!(
+        all["java-enums.r8"].hidden_names.contains(op),
+        "java-enums.r8: {op} not hidden: {:?}",
+        all["java-enums.r8"].hidden_names
+    );
+    // R8 inlines the desugared record toString into each record: recognised on the IR and
+    // hidden, as the generated one it is.
+    for (set, desc) in [
+        (
+            "java-java17.r8",
+            "Lfx/java/java17/Records$Point;->toString()Ljava/lang/String;",
+        ),
+        (
+            "java-java17.r8",
+            "Lfx/java/java17/Records$Empty;->toString()Ljava/lang/String;",
+        ),
+        (
+            "java-records35.r8",
+            "Lfx/java/records35/Records35$Range;->toString()Ljava/lang/String;",
+        ),
+    ] {
+        assert!(
+            all[set].hidden_names.contains(desc),
+            "{set}: {desc} not hidden: {:?}",
+            all[set].hidden_names
+        );
+    }
+    // An enum constant keeps its field's annotations.
+    for v in ["", ".release", ".r8"] {
+        let annotations = format!("java-annotations{v}");
+        let o = &all[&annotations];
+        for field in ["A", "B"] {
+            assert!(
+                o.annotated_constants.iter().any(|f| f.starts_with(&format!(
+                    "Lfx/java/annotations/Annotations$Tagged;->{field}:"
+                ))),
+                "{annotations}: constant {field} without annotations: {:?}",
+                o.annotated_constants
+            );
+        }
     }
     for v in ["", ".release"] {
         let inner = format!("java-inner{v}");

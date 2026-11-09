@@ -65,15 +65,31 @@
 //! of a method `java.lang.Object` declares, an `Object` parameter, or behind a cast);
 //! otherwise it is bounded by the erasure of `x`'s declared class type, `<T extends D>`, so
 //! that the check compiles in the helper as it does in the constructor (a check needing the
-//! type of an array or type-variable parameter is left alone). A constructor is rewritten
-//! only when its whole prologue goes; otherwise it is left alone and keeps its tier drop.
+//! type of an array or type-variable parameter is left alone). Otherwise a this-free
+//! prologue (no store) of an unqualified call whose statements, in order, only compute the
+//! value of one argument moves into a synthesised `private static` helper that takes the
+//! constructor parameters the statements use, runs them and returns that value, called in
+//! the argument's place, `super(.., dexrs$arg(p, ..), ..)`: the argument is the first one
+//! with an effect or reading what the statements write (the first argument when none
+//! does), every argument before it is free of effects, no other argument and nothing after
+//! the call reads what the statements write (their variables, the parameters they assign),
+//! and the statements hold no `return` and no local class. The statements then run at the
+//! same point of the evaluation as before. The helper's parameters take the declared types
+//! of the constructor's (erased where they name a type variable, which a static method
+//! cannot), its result the argument's type (else the called constructor's parameter type,
+//! else its descriptor's), and it declares the `throws` the plan prints for the
+//! constructor; a constructor raising an exception it may not declare, or whose statements
+//! name a type variable, is left alone. A constructor is rewritten only when its whole
+//! prologue goes; otherwise it is left alone and keeps its tier drop.
 //!
 //! **Rewrite.** The moved statements follow the call in their order. A wrapped check
 //! leaves the body; its class gains the helper once per distinct check (named `dexrs$pre`,
 //! then `dexrs$pre$2`, ..., names the alias table never assigns, chosen when the
-//! constructor is proved), caused by the first constructor that needs it; a class gets at
-//! most [`MAX_HELPERS`] of them, and a constructor needing one more is left alone. The
-//! rewrite runs under the type-check guard.
+//! constructor is proved), caused by the first constructor that needs it; the statements a
+//! `dexrs$arg` helper computes leave the body likewise (`dexrs$arg`, `dexrs$arg$2`, ..,
+//! identical helpers shared). A class gets at most [`MAX_HELPERS`] helpers of both kinds
+//! together, and a constructor needing one more is left alone. The rewrite runs under the
+//! type-check guard.
 
 #![allow(
     clippy::many_single_char_names,
@@ -84,7 +100,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dexrs_ast::{
     ClassAst, CtorKind, Expr, ExprKind, JParam, JType, JTypeParam, JTypeVarOwner, LocalDecl,
-    LocalId, MemberAst, MemberKey, MethodAst, MethodKind, Stmt, SynthMethodAst, UnitAst,
+    LocalId, LocalRole, MemberAst, MemberKey, MethodAst, MethodKind, Stmt, SynthMethodAst, UnitAst,
 };
 use dexrs_ir::{Fuel, InvokeKind, InvokeTarget, Op, Terminator, ValueId};
 use dexrs_model::{AccessFlags, FieldId, MethodId, Overridden, TypeId};
@@ -104,11 +120,15 @@ pub(crate) static PROLOGUE: Prologue = Prologue;
 /// class; more get a `$N` suffix).
 pub(crate) const PRE: &str = "dexrs$pre";
 
+/// The name of the helper that computes one argument of the call from a this-free prologue
+/// (the first one of a class; more get a `$N` suffix).
+pub(crate) const ARG: &str = "dexrs$arg";
+
 /// The most constructors a chain may hold, and the most classes a class's subclasses (or
 /// supertypes) may number, before the pass gives up on the class.
 const BOUND: usize = 4096;
 
-/// The most helpers one class gets.
+/// The most helpers (`dexrs$pre` and `dexrs$arg` together) one class gets.
 const MAX_HELPERS: usize = 64;
 
 /// Why condition (ii) fails when a method overrides a supertype's.
@@ -133,8 +153,23 @@ struct Plan {
     moved: BTreeSet<usize>,
     /// A check that wraps an argument instead.
     pre: Option<Pre>,
+    /// A helper that computes an argument from the whole prologue instead.
+    arg: Option<ArgHelper>,
     /// What the verdict reports.
     what: &'static str,
+}
+
+/// The whole prologue moved into a helper that computes one argument of the call.
+#[derive(Debug)]
+struct ArgHelper {
+    /// The prologue's statements, by index: they leave the body.
+    stmts: BTreeSet<usize>,
+    /// The index of the argument the helper's result replaces.
+    arg: usize,
+    /// The constructor's parameters the helper takes, in order, with their declared types.
+    params: Vec<(LocalId, JType)>,
+    /// The helper, named: added to the class unless the class has it.
+    helper: SynthMethodAst,
 }
 
 /// A check that wraps an argument of the call.
@@ -207,7 +242,7 @@ impl ClassPass for Prologue {
             {
                 return false;
             }
-            match plan(facts, c, m, &mut chains, fuel) {
+            match plan(facts, unit, c, m, &mut chains, fuel) {
                 Ok(p) => plans.push(p),
                 Err(why) => log.skipped(Self::NAME, MemberKey::Method(id), why),
             }
@@ -281,6 +316,7 @@ enum Kind {
 )]
 fn plan(
     facts: &UnitFacts<'_>,
+    unit: &UnitAst,
     c: &ClassAst,
     m: &MethodAst,
     chains: &mut Chains,
@@ -420,6 +456,7 @@ fn plan(
             class,
             moved: all,
             pre: None,
+            arg: None,
             what: match (kind, pure_ok) {
                 (CtorKind::This, _) => "stores moved after this(..) (pure delegate chain)",
                 (CtorKind::Super, true) => "stores moved after the call (pure superclass chain)",
@@ -453,6 +490,7 @@ fn plan(
             class,
             moved: all,
             pre: None,
+            arg: None,
             what: if *kind == CtorKind::This {
                 "statements moved after this(..) (pure delegate chain)"
             } else {
@@ -461,46 +499,71 @@ fn plan(
         });
     }
     // One check of a parameter the call passes: wrapped in exact order.
-    if let [i] = free.as_slice() {
-        if let Some((x, object_slot)) = stmts.get(*i).and_then(|s| check_of(facts, m, s)) {
-            if outer.is_some() {
-                // The qualifier is evaluated and checked before the arguments.
-                return Err("a check before a qualified superclass call");
-            }
-            let k = args
-                .iter()
-                .position(|a| walk::as_local(strip_repairs(a)) == Some(x))
-                .ok_or("a checked parameter the call does not pass")?;
-            if !args.iter().take(k).all(|a| util::is_pure_value(known, a)) {
-                return Err("an argument before the checked one has effects");
-            }
-            let declared = m.body.local(x).map(|d| &d.ty);
-            if declared.is_none_or(|t| !t.is_reference()) {
-                return Err("a check of a primitive parameter");
-            }
-            // The helper's T takes what the check needs of x.
-            let object = facts.program.object_type();
-            let bound = match declared {
-                _ if object_slot => None,
-                Some(t @ JType::Class { ty, .. }) => (*ty != object).then(|| t.raw()),
-                _ => return Err("a check that needs the type of its parameter"),
-            };
-            let check = stmts.get(*i).ok_or("no check")?;
-            let helper =
-                pre_helper(facts, check, x, bound, m.id).ok_or("check too deep to copy")?;
-            let helper = name_helper(c, chains, helper)?;
-            return Ok(Plan {
-                method: m.id,
-                class,
-                moved: all.into_iter().filter(|j| j != i).collect(),
-                pre: Some(Pre {
-                    stmt: *i,
-                    arg: k,
-                    helper,
-                }),
-                what: "parameter check wrapped in the call",
-            });
+    let pre_err: Option<&'static str> = 'pre: {
+        let [i] = free.as_slice() else {
+            break 'pre None;
+        };
+        let Some((x, object_slot)) = stmts.get(*i).and_then(|s| check_of(facts, m, s)) else {
+            break 'pre None;
+        };
+        if outer.is_some() {
+            // The qualifier is evaluated and checked before the arguments.
+            break 'pre Some("a check before a qualified superclass call");
         }
+        let Some(k) = args
+            .iter()
+            .position(|a| walk::as_local(strip_repairs(a)) == Some(x))
+        else {
+            break 'pre Some("a checked parameter the call does not pass");
+        };
+        if !args.iter().take(k).all(|a| util::is_pure_value(known, a)) {
+            break 'pre Some("an argument before the checked one has effects");
+        }
+        let declared = m.body.local(x).map(|d| &d.ty);
+        if declared.is_none_or(|t| !t.is_reference()) {
+            break 'pre Some("a check of a primitive parameter");
+        }
+        // The helper's T takes what the check needs of x.
+        let object = facts.program.object_type();
+        let bound = match declared {
+            _ if object_slot => None,
+            Some(t @ JType::Class { ty, .. }) => (*ty != object).then(|| t.raw()),
+            _ => break 'pre Some("a check that needs the type of its parameter"),
+        };
+        let Some(check) = stmts.get(*i) else {
+            break 'pre Some("no check");
+        };
+        let Some(helper) = pre_helper(facts, check, x, bound, m.id) else {
+            break 'pre Some("check too deep to copy");
+        };
+        let helper = match name_helper(c, chains, helper, PRE) {
+            Ok(h) => h,
+            Err(e) => break 'pre Some(e),
+        };
+        return Ok(Plan {
+            method: m.id,
+            class,
+            moved: all.into_iter().filter(|j| j != i).collect(),
+            pre: Some(Pre {
+                stmt: *i,
+                arg: k,
+                helper,
+            }),
+            arg: None,
+            what: "parameter check wrapped in the call",
+        });
+    };
+    // A this-free prologue that only computes one argument: into a helper.
+    let arg_err = if stores.is_empty() && outer.is_none() {
+        match arg_plan(facts, unit, c, m, chains, at, &free, args, fuel) {
+            Ok(p) => return Ok(p),
+            Err(e) => e,
+        }
+    } else {
+        None
+    };
+    if let Some(e) = pre_err.or(arg_err) {
+        return Err(e);
     }
     Err(match (pure_ok, args_free && qualifier_ok) {
         (false, _) => match chain_pure(facts, target, true, chains, fuel) {
@@ -511,6 +574,330 @@ fn plan(
         (true, false) => "the call's arguments depend on the statements before it",
         (true, true) => "statements before the call",
     })
+}
+
+/// Proves the `dexrs$arg` form of constructor `m` (its call at top-level statement `at`,
+/// unqualified, passing `args`): the prologue, the statements `free` (none a store), only
+/// computes the value of argument `k`, the first argument with an effect or reading what the
+/// statements write (the first one when none does), every argument before it being free of
+/// effects. The statements then move, in order, into a synthesised `private static` helper
+/// that takes the constructor parameters they read and returns that argument's value, called
+/// in its place: they run at the same point of the evaluation, after the pure arguments
+/// before `k`. `Err(None)` when the form does not apply (no argument to compute), else
+/// `Err(Some(reason))`.
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "the form's conditions, in the order the contract states them"
+)]
+fn arg_plan(
+    facts: &UnitFacts<'_>,
+    unit: &UnitAst,
+    c: &ClassAst,
+    m: &MethodAst,
+    chains: &mut Chains,
+    at: usize,
+    free: &[usize],
+    args: &[Expr],
+    fuel: &mut Fuel,
+) -> Result<Plan, Option<&'static str>> {
+    let known = facts.plan.known();
+    let stmts = &m.body.stmts;
+    if args.is_empty() || free.is_empty() {
+        return Err(None);
+    }
+    let prologue: Vec<Stmt> = free.iter().filter_map(|i| stmts.get(*i)).cloned().collect();
+    let written = written_locals(&prologue).ok_or(Some("code too deep to search"))?;
+    // The argument the statements compute.
+    let k = args
+        .iter()
+        .position(|a| !util::is_pure_value(known, a) || reads_any(a, &written))
+        .unwrap_or(0);
+    let Some(value) = args.get(k) else {
+        return Err(None);
+    };
+    if args
+        .iter()
+        .enumerate()
+        .any(|(j, a)| j != k && reads_any(a, &written))
+    {
+        return Err(Some(
+            "statements before the call compute more than one argument",
+        ));
+    }
+    // What the statements write is gone after the call: the declared variables, and the
+    // parameters they assign.
+    let after = stmts.get(at.saturating_add(1)..).unwrap_or_default();
+    if stmts_read_any(after, &written) {
+        return Err(Some("a value computed before the call is used after it"));
+    }
+    if facts
+        .plan
+        .throws(m.id)
+        .is_some_and(|t| !t.undeclarable.is_empty())
+    {
+        return Err(Some(
+            "the constructor raises an exception it may not declare",
+        ));
+    }
+    // The helper's code: the statements, then `return value;`.
+    let mut code = prologue;
+    code.push(Stmt::Return(Some(value.clone())));
+    let mut bad_stmt: Option<&'static str> = None;
+    let mut bad_expr: Option<&'static str> = None;
+    let mut bound: BTreeSet<LocalId> = BTreeSet::new();
+    let mut lambda_params: BTreeSet<LocalId> = BTreeSet::new();
+    let mut read: BTreeSet<LocalId> = BTreeSet::new();
+    let mut returns = 0usize;
+    let w = walk::for_each_node(
+        &code,
+        &mut |st| match st {
+            Stmt::Declare { local, .. } => {
+                bound.insert(*local);
+            }
+            Stmt::ForEach { var, .. } => {
+                bound.insert(*var);
+            }
+            Stmt::Try {
+                resources, catches, ..
+            } => {
+                bound.extend(resources.iter().map(|r| r.local));
+                bound.extend(catches.iter().map(|c| c.param));
+            }
+            Stmt::Return(_) => {
+                // Only the helper's own last statement returns (lambda bodies' returns are
+                // expressions' statements, visited too: they count as well, which refuses
+                // a block lambda, conservatively).
+                returns += 1;
+            }
+            Stmt::LocalClass(_) => {
+                bad_stmt.get_or_insert("a local class before the call");
+            }
+            _ => {}
+        },
+        &mut |e| match &e.kind {
+            ExprKind::Local(l) => {
+                read.insert(*l);
+            }
+            ExprKind::Lambda { params, .. } => lambda_params.extend(params.iter().copied()),
+            ExprKind::Cast { ty, .. }
+            | ExprKind::InstanceOf { ty, .. }
+            | ExprKind::New { ty, .. }
+            | ExprKind::NewArray { ty, .. }
+            | ExprKind::ClassLit(ty)
+                if mentions_vars(ty, 0) =>
+            {
+                bad_expr.get_or_insert("a type variable in the statements before the call");
+            }
+            ExprKind::Call { type_args, .. }
+            | ExprKind::SynthCall { type_args, .. }
+            | ExprKind::MethodRef { type_args, .. }
+                if type_args.iter().any(|t| mentions_vars(t, 0)) =>
+            {
+                bad_expr.get_or_insert("a type variable in the statements before the call");
+            }
+            _ => {}
+        },
+    );
+    if w.truncated {
+        return Err(Some("code too deep to search"));
+    }
+    if returns > 1 {
+        return Err(Some("a return before the call"));
+    }
+    if let Some(why) = bad_stmt.or(bad_expr) {
+        return Err(Some(why));
+    }
+    bound.extend(lambda_params);
+    if fuel.consume(w.nodes as u64 + 1).is_err() {
+        return Err(Some("budget"));
+    }
+    // The constructor parameters the code uses, in order; every other variable it uses is
+    // its own.
+    let params: Vec<LocalId> = m
+        .params
+        .iter()
+        .map(|p| p.local)
+        .filter(|l| read.contains(l) || written.contains(l))
+        .collect();
+    if read
+        .iter()
+        .chain(&bound)
+        .any(|l| !params.contains(l) && !bound.contains(l))
+    {
+        return Err(Some(
+            "the statements before the call read a variable they do not declare",
+        ));
+    }
+    if bound.iter().any(|l| params.contains(l)) {
+        return Err(Some("the statements before the call redeclare a parameter"));
+    }
+    // Types: a static helper names no type variable of the class or the constructor. A
+    // parameter takes its declared type, erased when it names one (the constructor passes
+    // it, a subtype of the erasure); the result takes the argument's type, else the called
+    // constructor's parameter type, else its descriptor's.
+    let scope = crate::Scope::for_method(facts, unit, c, m);
+    let typer = crate::typing::Typer::new(&scope, fuel.remaining().min(1 << 20));
+    let mut param_types: Vec<(LocalId, JType)> = Vec::with_capacity(params.len());
+    for l in &params {
+        let ty = m
+            .body
+            .local(*l)
+            .map(|d| d.ty.clone())
+            .ok_or(Some("no parameter"))?;
+        let ty = if mentions_vars(&ty, 0) {
+            typer.erasure(&ty)
+        } else {
+            ty
+        };
+        if mentions_vars(&ty, 0) || !denotable(&ty, 0) {
+            return Err(Some("a parameter type the helper cannot name"));
+        }
+        param_types.push((*l, ty));
+    }
+    for l in &bound {
+        let d = m.body.local(*l).ok_or(Some("no variable"))?;
+        if mentions_vars(&d.ty, 0) || !matches!(d.role, LocalRole::Var | LocalRole::Param) {
+            return Err(Some("a variable type the helper cannot name"));
+        }
+    }
+    let usable = |t: &JType| !mentions_vars(t, 0) && denotable(t, 0) && !t.is_void();
+    let own = typer.ty(value);
+    let ret = if own.sure && usable(&own.ty) && !matches!(own.ty, JType::Null) {
+        Some(own.ty)
+    } else {
+        None
+    };
+    let ret = ret.or_else(|| {
+        let Some(Stmt::CtorCall {
+            kind,
+            ctor: Some(t),
+            ..
+        }) = stmts.get(at)
+        else {
+            return None;
+        };
+        let recv = match kind {
+            CtorKind::Super => typer.super_type(c.ty),
+            CtorKind::This => Some(typer.this_type(c.ty)),
+        }
+        .map(crate::typing::Typed::sure);
+        let (ps, _) = typer.params_of(*t, InvokeKind::Direct, recv.as_ref(), &[], args)?;
+        ps.get(k)
+            .filter(|p| p.sure && usable(&p.ty))
+            .map(|p| p.ty.clone())
+    });
+    let ret = ret.or_else(|| {
+        let Some(Stmt::CtorCall { ctor: Some(t), .. }) = stmts.get(at) else {
+            return None;
+        };
+        let d = util::param_types(facts, *t).get(k).copied()?;
+        let ty = dexrs_types::Type::of_descriptor(facts.symbols(), d)?;
+        crate::typing::type_to_jtype(&ty, facts.sigs)
+    });
+    if typer.settle(fuel).is_err() {
+        return Err(Some("budget"));
+    }
+    let ret = ret.ok_or(Some("an argument type the helper cannot name"))?;
+    // The helper.
+    let mut h = SynthMethodAst::new(
+        ARG.into(),
+        MemberKey::Method(m.id),
+        AccessFlags(AccessFlags::PRIVATE.0 | AccessFlags::STATIC.0),
+        ret,
+    );
+    h.throws = facts
+        .plan
+        .throws(m.id)
+        .map(|t| t.printed.iter().map(|x| JType::class(*x)).collect())
+        .unwrap_or_default();
+    let mut map: BTreeMap<LocalId, LocalId> = BTreeMap::new();
+    for (l, ty) in &param_types {
+        let mut d = m.body.local(*l).cloned().ok_or(Some("no parameter"))?;
+        d.ty = ty.clone();
+        d.role = LocalRole::Param;
+        d.values.clear();
+        let n = h.body.add_local(d).ok_or(Some("too many variables"))?;
+        h.params.push(JParam {
+            local: n,
+            annotations: Vec::new(),
+        });
+        map.insert(*l, n);
+    }
+    for l in &bound {
+        let mut d = m.body.local(*l).cloned().ok_or(Some("no variable"))?;
+        d.values.clear();
+        let n = h.body.add_local(d).ok_or(Some("too many variables"))?;
+        map.insert(*l, n);
+    }
+    if !util::renumber(&mut code, &map, 0) {
+        return Err(Some("code too deep to search"));
+    }
+    h.body.stmts = code;
+    let helper = name_helper(c, chains, h, ARG).map_err(Some)?;
+    Ok(Plan {
+        method: m.id,
+        class: c.ty,
+        moved: BTreeSet::new(),
+        pre: None,
+        arg: Some(ArgHelper {
+            stmts: free.iter().copied().collect(),
+            arg: k,
+            params: param_types,
+            helper,
+        }),
+        what: "argument computed in a helper",
+    })
+}
+
+/// Whether statements `stmts` read any of `locals` (or are too deep to tell).
+fn stmts_read_any(stmts: &[Stmt], locals: &BTreeSet<LocalId>) -> bool {
+    let mut hit = false;
+    let w = walk::for_each_node(stmts, &mut |_| {}, &mut |x| {
+        hit |= walk::as_local(x).is_some_and(|l| locals.contains(&l));
+    });
+    hit || w.truncated
+}
+
+/// Whether `t` names a type variable (of a class, a method or a synthesised method).
+fn mentions_vars(t: &JType, depth: usize) -> bool {
+    if depth > walk::WALK_DEPTH {
+        return true;
+    }
+    match t {
+        JType::Prim(_) | JType::Null => false,
+        JType::TypeVar { .. } => true,
+        JType::Array(c) => mentions_vars(c, depth + 1),
+        JType::Class { args, outer, .. } => {
+            outer
+                .as_deref()
+                .is_some_and(|o| mentions_vars(o, depth + 1))
+                || args
+                    .iter()
+                    .any(|a| a.ty().is_some_and(|x| mentions_vars(x, depth + 1)))
+        }
+        JType::Wildcard(a) => a.ty().is_some_and(|x| mentions_vars(x, depth + 1)),
+        JType::Intersection(parts) => parts.iter().any(|p| mentions_vars(p, depth + 1)),
+    }
+}
+
+/// Whether `t` can be written in a declaration: no captured wildcard, `null` or
+/// intersection in it.
+fn denotable(t: &JType, depth: usize) -> bool {
+    if depth > walk::WALK_DEPTH {
+        return false;
+    }
+    match t {
+        JType::Prim(_) | JType::TypeVar { .. } => true,
+        JType::Array(c) => denotable(c, depth + 1),
+        JType::Class { args, outer, .. } => {
+            outer.as_deref().is_none_or(|o| denotable(o, depth + 1))
+                && args
+                    .iter()
+                    .all(|a| a.ty().is_none_or(|x| denotable(x, depth + 1)))
+        }
+        JType::Wildcard(_) | JType::Null | JType::Intersection(_) => false,
+    }
 }
 
 /// The reason a store stays: why the chain is not pure (`why`) together with why the
@@ -1130,6 +1517,15 @@ fn rewrite(unit: &mut UnitAst, p: &Plan, w: &Where) -> bool {
         return false;
     };
     // The planned shape, checked before anything changes.
+    if let Some(h) = &p.arg {
+        let arg_there = matches!(
+            m.body.stmts.get(at),
+            Some(Stmt::CtorCall { args, .. }) if h.arg < args.len()
+        );
+        if h.stmts.iter().any(|i| *i >= at) || !arg_there {
+            return false;
+        }
+    }
     if let Some(pre) = &p.pre {
         let arg_there = matches!(
             m.body.stmts.get(at),
@@ -1150,8 +1546,8 @@ fn rewrite(unit: &mut UnitAst, p: &Plan, w: &Where) -> bool {
     let mut moved: Vec<Stmt> = Vec::new();
     let pre_at = p.pre.as_ref().map(|x| x.stmt);
     for (i, s) in stmts.into_iter().enumerate() {
-        if pre_at == Some(i) {
-            // The check goes into the helper.
+        if pre_at == Some(i) || p.arg.as_ref().is_some_and(|a| a.stmts.contains(&i)) {
+            // The check, or the computation, goes into the helper.
         } else if p.moved.contains(&i) {
             moved.push(s);
         } else {
@@ -1174,14 +1570,43 @@ fn rewrite(unit: &mut UnitAst, p: &Plan, w: &Where) -> bool {
             );
         }
     }
+    if let (Some(h), Stmt::CtorCall { args, .. }) = (&p.arg, &mut call) {
+        if let Some(a) = args.get_mut(h.arg) {
+            let call_args = h
+                .params
+                .iter()
+                .map(|(l, _)| {
+                    let ty = m.body.local(*l).map_or(JType::Null, |d| d.ty.clone());
+                    Expr::local(*l, ty)
+                })
+                .collect();
+            let new = Expr::synth(
+                ExprKind::SynthCall {
+                    class: p.class,
+                    name: h.helper.name.clone(),
+                    recv: None,
+                    type_args: Vec::new(),
+                    args: call_args,
+                },
+                h.helper.ret.clone(),
+            );
+            // The value's own nodes keep their provenance in the helper.
+            *a = new;
+        }
+    }
     before.push(call);
     before.extend(moved);
     before.extend(after);
     m.body.stmts = before;
-    if let Some(pre) = &p.pre {
+    let helper = p
+        .pre
+        .as_ref()
+        .map(|x| &x.helper)
+        .or(p.arg.as_ref().map(|x| &x.helper));
+    if let Some(helper) = helper {
         if let Some(c) = unit.classes.iter_mut().find(|c| c.ty == p.class) {
-            if c.synth_method(&pre.helper.name).is_none() {
-                c.members.push(MemberAst::Synth(pre.helper.clone()));
+            if c.synth_method(&helper.name).is_none() {
+                c.members.push(MemberAst::Synth(helper.clone()));
             }
         }
     }
@@ -1233,35 +1658,47 @@ fn pre_helper(
     Some(s)
 }
 
-/// Names helper `h` for class `c`: the name of a helper the class has, or the plans gave
-/// it, with the same code, else the first name of [`PRE`], `dexrs$pre$2`, .. that is free
-/// among the first [`MAX_HELPERS`], which the class then has. Refuses when all are taken.
+/// Names helper `h` of class `c`, a `dexrs$pre` or a `dexrs$arg` one by `base`: the name of
+/// an identical helper the class has or the plans gave it, else the first free name of the
+/// base (`base`, `base$2`, ..), names the alias table never assigns. A class gets at most
+/// [`MAX_HELPERS`] helpers of both kinds together.
 fn name_helper(
     c: &ClassAst,
     chains: &mut Chains,
     mut h: SynthMethodAst,
+    base: &str,
 ) -> Result<SynthMethodAst, &'static str> {
     let known = chains.helpers.entry(c.ty).or_insert_with(|| {
         c.synth_methods()
-            .filter(|s| is_pre_name(&s.name))
+            .filter(|s| is_helper_name(&s.name, PRE) || is_helper_name(&s.name, ARG))
             .cloned()
             .collect()
     });
-    if let Some(found) = known.iter().find(|s| same_helper(s, &h)) {
+    if let Some(found) = known
+        .iter()
+        .find(|s| is_helper_name(&s.name, base) && same_helper(s, &h))
+    {
         h.name = found.name.clone();
         return Ok(h);
+    }
+    if known.len() >= MAX_HELPERS {
+        return Err(if base == PRE {
+            "too many parameter-check helpers in the class"
+        } else {
+            "too many helpers in the class"
+        });
     }
     let free = (1..=MAX_HELPERS)
         .map(|n| {
             if n == 1 {
-                PRE.to_owned()
+                base.to_owned()
             } else {
-                format!("{PRE}${n}")
+                format!("{base}${n}")
             }
         })
         .find(|name| !known.iter().any(|s| *s.name == **name) && c.synth_method(name).is_none());
     let Some(name) = free else {
-        return Err("too many parameter-check helpers in the class");
+        return Err("too many helpers in the class");
     };
     h.name = name.into();
     known.push(h.clone());
@@ -1288,11 +1725,12 @@ fn same_helper(a: &SynthMethodAst, b: &SynthMethodAst) -> bool {
             .all(|(x, y)| util::same_stmt(x, y))
 }
 
-/// Whether `name` is one this pass gives its helpers.
-fn is_pre_name(name: &str) -> bool {
-    name == PRE
+/// Whether `name` is one this pass gives its helpers of base `base` (`dexrs$pre`,
+/// `dexrs$arg`).
+fn is_helper_name(name: &str, base: &str) -> bool {
+    name == base
         || name
-            .strip_prefix(PRE)
+            .strip_prefix(base)
             .and_then(|r| r.strip_prefix('$'))
             .is_some_and(|n| n.parse::<usize>().is_ok())
 }
@@ -1303,10 +1741,12 @@ mod tests {
 
     #[test]
     fn helper_names_are_recognised() {
-        assert!(is_pre_name("dexrs$pre"));
-        assert!(is_pre_name("dexrs$pre$2"));
-        assert!(!is_pre_name("dexrs$pre$x"));
-        assert!(!is_pre_name("dexrs$sneaky"));
+        assert!(is_helper_name("dexrs$pre", PRE));
+        assert!(is_helper_name("dexrs$pre$2", PRE));
+        assert!(!is_helper_name("dexrs$pre$x", PRE));
+        assert!(!is_helper_name("dexrs$sneaky", PRE));
+        assert!(is_helper_name("dexrs$arg$64", ARG));
+        assert!(!is_helper_name("dexrs$arg", PRE));
     }
 
     #[test]

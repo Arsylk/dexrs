@@ -8,7 +8,11 @@
 # referenced from two units (Syn1) and from one (Syn2, through A); packages that become one
 # printed package (a-b/X, a_b/X); a class named like a restricted identifier (record);
 # fields named like root packages, renamed only where a qualified name of that root may
-# print in their scope (Fq, Frs, Fr).
+# print in their scope (Fq, Frs, Fr); enum constants R8 renamed, named after the names their
+# <clinit> creates them with (En, read by EnUse); an enum constant body R8 moved out of its
+# nested enum and stripped of its annotations (Ev1, of Eh$Ev; Ev2 as kotlinc writes an entry
+# class, without ACC_ENUM), and ACC_ENUM classes whose
+# superclasses form a cycle (Cy1, Cy2).
 
 .class public Lt/A;
 .super Ljava/lang/Object;

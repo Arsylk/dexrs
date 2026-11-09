@@ -22,7 +22,7 @@ use rayon::prelude::*;
 
 use crate::annotations::{self, ClassAnnotations, Val};
 use crate::enum_order::OnDemand;
-use crate::finish;
+use crate::finish::{self, FinishRounds};
 use crate::names::{binary_name, jtype_of, method_kind};
 use crate::options::DecompileOptions;
 use crate::report::{ClassReport, MethodReport};
@@ -50,6 +50,8 @@ pub struct UnitOutput {
     pub classes: Vec<ClassReport>,
     /// The unit-level budgets that ran out (`signatures`, `idioms`).
     pub budgets_hit: BTreeSet<&'static str>,
+    /// The rounds finishing the unit took.
+    pub rounds: FinishRounds,
 }
 
 /// The types the stubs name, looked up once per unit.
@@ -84,6 +86,10 @@ pub(crate) struct ClassInfo<'p> {
     pub anns: ClassAnnotations,
     /// How the alias table nests it.
     pub nesting: ClassNesting,
+    /// How its declaration nests it: [`nesting`](Self::nesting), except that a local or
+    /// anonymous class the alias table makes a member (it is named outside its enclosing
+    /// class) stays local or anonymous here.
+    pub declared: ClassNesting,
     /// The class it is nested in, by the alias table.
     pub outer: Option<TypeId>,
     /// Whether it joined the unit by rule (2) of the units.
@@ -388,6 +394,7 @@ pub fn decompile_unit(
         methods,
         classes,
         budgets_hit,
+        rounds: done.rounds,
     }
 }
 
@@ -405,6 +412,7 @@ fn empty_output(unit: UnitId) -> UnitOutput {
         methods: Vec::new(),
         classes: Vec::new(),
         budgets_hit: BTreeSet::new(),
+        rounds: FinishRounds::default(),
     }
 }
 
@@ -678,6 +686,13 @@ fn class_info<'p>(
     let anns = annotations::read(program, def);
     let alias = plan.aliases().class(def.ty);
     let nesting = alias.map_or(ClassNesting::TopLevel, |a| a.nesting);
+    let declared = match (nesting, &decl) {
+        (ClassNesting::Member, Some(d)) if d.simple_name.is_none() => ClassNesting::Anonymous,
+        (ClassNesting::Member, Some(d)) if matches!(d.enclosing, Enclosing::Method(_)) => {
+            ClassNesting::Local
+        }
+        (n, _) => n,
+    };
     let outer = alias.and_then(|a| a.outer);
     let joined = def.id != top
         && decl
@@ -689,6 +704,7 @@ fn class_info<'p>(
         decl,
         anns,
         nesting,
+        declared,
         outer,
         joined,
         erased: opts.erase_class.contains(&def.id),
