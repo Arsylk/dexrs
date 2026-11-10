@@ -26,13 +26,14 @@
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
-use dexrs_ir::{ConstValue, Fuel, InvokeTarget, LocalRange, MethodIr, Op};
+use dexrs_ir::{ConstValue, ExternMethod, Fuel, InvokeTarget, LocalRange, MethodIr, Op};
 use dexrs_model::{
     AccessFlags, ClassDecl, Enclosing, FieldId, InvokeKind, MethodDecl, MethodId, Prim, Program,
     Subtype, TypeId,
 };
 
 use crate::error::Error;
+use crate::framework::resolve_framework_method;
 use crate::lattice::{
     Candidates, MAX_TYPE_DEPTH, MAX_TYPE_NODES, Type, TypeArg, TypeVar, TypeVarOwner, Variance,
 };
@@ -99,6 +100,28 @@ pub struct MethodGeneric {
     pub declaring: TypeId,
     /// Its type parameters.
     pub type_params: Box<[TypeParam]>,
+    /// One type per descriptor parameter: the signature's where it applies, the
+    /// descriptor's erasure elsewhere.
+    pub params: Box<[Type]>,
+    /// The result, `Prim(Void)` for `void`.
+    pub ret: Type,
+    /// The thrown types the signature lists.
+    pub throws: Box<[Type]>,
+    /// Whether a valid signature was applied.
+    pub from_signature: bool,
+}
+
+/// The generic declaration of the framework method an `Extern` call names without a
+/// `MethodId` (`docs/DEOBF.md` §2.2), aligned with the entry's descriptor: the
+/// declaration [`resolve_framework_method`](crate::resolve_framework_method) finds from
+/// the entry's class.
+///
+/// A declaration with type parameters of its own is used by its erasure: its type
+/// variables would need an owner, and a [`TypeVarOwner::Method`] is a `MethodId`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternGeneric {
+    /// The class that declares it (where resolution found it).
+    pub declaring: TypeId,
     /// One type per descriptor parameter: the signature's where it applies, the
     /// descriptor's erasure elsewhere.
     pub params: Box<[Type]>,
@@ -187,6 +210,8 @@ pub struct IgnoredSignature {
 pub struct UnitSignatures {
     classes: BTreeMap<TypeId, ClassGeneric>,
     methods: BTreeMap<MethodId, MethodGeneric>,
+    /// The `Extern` callees, keyed by their entry (class, name, descriptor).
+    externs: BTreeMap<ExternMethod, ExternGeneric>,
     fields: BTreeMap<FieldId, FieldGeneric>,
     ignored: Vec<IgnoredSignature>,
     /// `java.lang.Object` of the program the set was built over; `None` for an empty set.
@@ -245,6 +270,18 @@ impl UnitSignatures {
     #[must_use]
     pub fn field(&self, f: FieldId) -> Option<&FieldGeneric> {
         self.fields.get(&f)
+    }
+
+    /// The generic declaration of the framework method `Extern` entry `e` names, under
+    /// the key (class, name, descriptor) (`docs/DEOBF.md` §2.2).
+    #[must_use]
+    pub fn extern_method(&self, e: &ExternMethod) -> Option<&ExternGeneric> {
+        self.externs.get(e)
+    }
+
+    /// Every `Extern` callee's declaration with its entry, in key order.
+    pub fn externs(&self) -> impl Iterator<Item = (&ExternMethod, &ExternGeneric)> {
+        self.externs.iter()
     }
 
     /// The classes described, in `TypeId` order.
@@ -1075,8 +1112,12 @@ impl Resolver<'_, '_> {
 
     /// Checks that `t` erases to descriptor type `desc`.
     fn check(&self, t: &SigType, desc: TypeId) -> Result<(), IgnoreReason> {
+        self.check_text(t, self.program.symbols().type_desc(desc))
+    }
+
+    /// Checks that `t` erases to the type of descriptor text `d`.
+    fn check_text(&self, t: &SigType, d: &str) -> Result<(), IgnoreReason> {
         let e = self.erasure(t)?;
-        let d = self.program.symbols().type_desc(desc);
         if e == d {
             Ok(())
         } else {
@@ -1090,6 +1131,12 @@ impl Resolver<'_, '_> {
     /// Checks `t` against descriptor type `desc` and resolves it.
     fn checked(&self, t: &SigType, desc: TypeId) -> Result<Type, IgnoreReason> {
         self.check(t, desc)?;
+        self.resolve(t)
+    }
+
+    /// Checks `t` against the type of descriptor text `d` and resolves it.
+    fn checked_text(&self, t: &SigType, d: &str) -> Result<Type, IgnoreReason> {
+        self.check_text(t, d)?;
         self.resolve(t)
     }
 }
@@ -1256,9 +1303,84 @@ impl SignaturesBuilder<'_, '_> {
         self.out.fields.insert(f, generic);
     }
 
+    /// Adds the declaration that resolution reaches for the framework method `Extern`
+    /// entry `e` names (`docs/DEOBF.md` §2.2), with the class the entry names and the
+    /// class that declares it, under the key (class, name, descriptor). Nothing is added
+    /// when the descriptor is malformed or names a class the program does not intern, or
+    /// when nothing in the class set declares the method; such a call is typed by its
+    /// descriptor alone.
+    pub fn add_extern(&mut self, e: &ExternMethod) {
+        if self.out.externs.contains_key(e) || !self.charge(1) {
+            return;
+        }
+        self.add_class(e.class);
+        let symbols = self.program.symbols();
+        let Some((param_descs, ret_desc)) = e.descriptor_parts() else {
+            return;
+        };
+        let Some(params) = param_descs
+            .iter()
+            .map(|d| Type::of_descriptor_text(symbols, d))
+            .collect::<Option<Vec<Type>>>()
+        else {
+            return;
+        };
+        let ret = if ret_desc == "V" {
+            Type::Prim(Prim::Void)
+        } else {
+            match Type::of_descriptor_text(symbols, ret_desc) {
+                Some(t) => t,
+                None => return,
+            }
+        };
+        let Some((declaring, decl)) =
+            resolve_framework_method(self.program, e.class, &e.name, &e.descriptor)
+        else {
+            return;
+        };
+        self.add_class(declaring);
+        for d in param_descs.iter().chain([&ret_desc]) {
+            if let Some(t) = symbols.lookup_type(d) {
+                self.add_type(t);
+            }
+        }
+        let size = decl.signature.as_deref().map_or(0, str::len);
+        if !self.charge(1 + size) {
+            return;
+        }
+        let mut generic = ExternGeneric {
+            declaring,
+            params: params.into(),
+            ret,
+            throws: Box::default(),
+            from_signature: false,
+        };
+        let parsed = decl
+            .signature
+            .as_deref()
+            .and_then(|text| signature::parse_method(text).ok())
+            .filter(|sig| sig.type_params.is_empty());
+        if let Some(sig) = parsed {
+            let resolved =
+                self.resolve_method(None, declaring, &sig, &decl, &param_descs, ret_desc);
+            if let Ok((_, aligned, ret, throws)) = resolved {
+                for (slot, t) in aligned {
+                    if let Some(p) = generic.params.get_mut(slot) {
+                        *p = t;
+                    }
+                }
+                generic.ret = ret;
+                generic.throws = throws.into();
+                generic.from_signature = true;
+            }
+        }
+        self.out.externs.insert(e.clone(), generic);
+    }
+
     /// Adds everything method `ir` declares and names: the method itself (as the unit's
-    /// own) and its class, every callee with the kind of its call, every field it reads
-    /// or writes, and every class it allocates, casts to, tests or loads as a constant,
+    /// own) and its class, every callee with the kind of its call (an `Extern` callee
+    /// under its entry, [`add_extern`](Self::add_extern)), every field it reads or
+    /// writes, and every class it allocates, casts to, tests or loads as a constant,
     /// together with the classes of its parameters and of the arrays it creates.
     pub fn add_ir(&mut self, ir: &MethodIr) {
         self.add_method(ir.method);
@@ -1281,6 +1403,14 @@ impl SignaturesBuilder<'_, '_> {
                     target: InvokeTarget::Method(m),
                     ..
                 } => self.add_callee(m, kind),
+                Op::Invoke {
+                    target: InvokeTarget::Extern(x),
+                    ..
+                } => {
+                    if let Some(e) = ir.extern_method(x) {
+                        self.add_extern(e);
+                    }
+                }
                 Op::InstanceGet { field, .. }
                 | Op::InstancePut { field, .. }
                 | Op::StaticGet { field, .. }
@@ -1508,7 +1638,10 @@ impl SignaturesBuilder<'_, '_> {
             let resolved = signature::parse_method(text)
                 .map_err(IgnoreReason::Malformed)
                 .and_then(|sig| {
-                    self.resolve_method(m, declaring, &sig, decl, &proto.params, proto.ret)
+                    let params: Vec<&str> =
+                        proto.params.iter().map(|&p| symbols.type_desc(p)).collect();
+                    let ret = symbols.type_desc(proto.ret);
+                    self.resolve_method(Some(m), declaring, &sig, decl, &params, ret)
                 });
             match resolved {
                 Ok((type_params, aligned, ret, throws)) => {
@@ -1528,25 +1661,29 @@ impl SignaturesBuilder<'_, '_> {
         self.out.methods.insert(m, generic);
     }
 
-    /// Resolves and aligns a method signature against the descriptor.
+    /// Resolves and aligns a method signature against the descriptor. Without a method
+    /// id (an `Extern` callee) the signature's type parameters have no owner: the caller
+    /// passes only signatures without any.
     #[allow(
         clippy::type_complexity,
         reason = "the parts of a method signature, returned together"
     )]
     fn resolve_method(
         &self,
-        m: MethodId,
+        m: Option<MethodId>,
         declaring: TypeId,
         sig: &signature::MethodSignature,
         decl: &MethodDecl,
-        desc_params: &[TypeId],
-        desc_ret: TypeId,
+        desc_params: &[&str],
+        desc_ret: &str,
     ) -> Result<(Vec<TypeParam>, Vec<(usize, Type)>, Type, Vec<Type>), IgnoreReason> {
-        let symbols = self.program.symbols();
-        let mut levels = vec![Level {
-            owner: TypeVarOwner::Method(m),
-            names: sig.type_params.iter().map(|p| p.name.clone()).collect(),
-        }];
+        let mut levels = Vec::new();
+        if let Some(m) = m {
+            levels.push(Level {
+                owner: TypeVarOwner::Method(m),
+                names: sig.type_params.iter().map(|p| p.name.clone()).collect(),
+            });
+        }
         levels.extend(scope_levels(
             &self.out,
             Some(GenericScope::Class(declaring)),
@@ -1557,27 +1694,30 @@ impl SignaturesBuilder<'_, '_> {
             levels,
             own: None,
         };
-        let type_params = names_only.params(&sig.type_params)?;
+        let type_params = match m {
+            Some(_) => names_only.params(&sig.type_params)?,
+            None => Vec::new(),
+        };
         let r = Resolver {
-            own: Some((TypeVarOwner::Method(m), type_params.as_slice())),
+            own: m.map(|m| (TypeVarOwner::Method(m), type_params.as_slice())),
             ..names_only
         };
         let slots = align(sig.params.len(), desc_params.len(), decl)?;
         let mut aligned = Vec::with_capacity(slots.len());
         for (s, slot) in sig.params.iter().zip(slots) {
             if let Some(&d) = desc_params.get(slot) {
-                aligned.push((slot, r.checked(s, d)?));
+                aligned.push((slot, r.checked_text(s, d)?));
             }
         }
         let ret = match &sig.ret {
-            None if symbols.prim(desc_ret) == Some(Prim::Void) => Type::Prim(Prim::Void),
+            None if desc_ret == "V" => Type::Prim(Prim::Void),
             None => {
                 return Err(IgnoreReason::Erasure {
                     signature: "V".into(),
-                    descriptor: symbols.type_desc(desc_ret).into(),
+                    descriptor: desc_ret.into(),
                 });
             }
-            Some(t) => r.checked(t, desc_ret)?,
+            Some(t) => r.checked_text(t, desc_ret)?,
         };
         let throws = sig
             .throws

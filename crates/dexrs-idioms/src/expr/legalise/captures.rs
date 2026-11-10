@@ -83,11 +83,12 @@ fn rename_in_lambda(e: &mut Expr, from: LocalId, to: LocalId) {
 fn copy_decl(cx: &Cx<'_>, l: LocalId) -> Option<LocalDecl> {
     let d = cx.locals.get(l.index())?;
     Some(LocalDecl {
-        name_hint: d.name_hint,
+        name_hint: d.name_hint.clone(),
         ty: d.ty.clone(),
         values: Vec::new(),
         is_final: true,
         role: LocalRole::Var,
+        origin: d.origin,
     })
 }
 

@@ -452,9 +452,12 @@ mod tests {
         })
     }
 
-    /// A body holding `dexrs$init(IniT.class)` (hand-built: the structurer does not emit
-    /// the call yet) gets the helper declared once in its class, however many rounds run
-    /// over it; the unit then compiles with javac, and the helper goes when the call does.
+    /// A body holding `dexrs$init(IniT.class)` gets the helper declared once in its class,
+    /// however many rounds run over it; the unit then compiles with javac, and the helper
+    /// goes when the call does. The structurer prints `touch()`'s allocation without its
+    /// constructor call so (`docs/STRUCTURE.md` §2 step 5), so the decompiled unit already
+    /// declares the helper; the test then sets the same body by hand and runs `declare`
+    /// again.
     #[test]
     fn the_helper_is_declared_once_where_printed_code_calls_it() {
         with_finish_dex(|program| {
@@ -468,7 +471,8 @@ mod tests {
             let mut out = decompile_unit(program, &plan, unit, &opts);
             assert!(declare(s, &mut out.ast).is_empty());
             let class = |ast: &UnitAst| ast.classes.iter().find(|c| c.ty == ini).unwrap().clone();
-            assert!(class(&out.ast).synth_method(INIT).is_none());
+            assert!(class(&out.ast).synth_method(INIT).is_some());
+            assert!(out.text.contains("dexrs$init(IniT.class);"), "{}", out.text);
             // touch() as the structurer will print it: `dexrs$init(IniT.class); throw null;`.
             let c = out.ast.classes.iter_mut().find(|c| c.ty == ini).unwrap();
             let m = c

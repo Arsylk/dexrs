@@ -7,10 +7,13 @@ use dexrs_model::{FieldId, FieldSym, MethodId, MethodSym, ProtoId, StringId, Typ
 
 use crate::block::{Block, EdgeKind, Pred, Succ, Terminator, derive_succs};
 use crate::dom::{DomTree, Graph};
-use crate::ids::{ArrayDataId, BlockId, InstId, LocalRangeId, SwitchId, ValueId};
+use crate::ids::{ArrayDataId, BlockId, ExternId, InstId, LocalRangeId, SwitchId, TextId, ValueId};
 use crate::method::MethodIr;
 use crate::names::SymbolNames;
-use crate::op::{BinOp, ElemKind, Inst, InvokeKind, InvokeTarget, NumKind, Op, Operands};
+use crate::op::{
+    BinOp, ConstValue, ElemKind, Inst, InvokeKind, InvokeTarget, NumKind, Op, Operands,
+    split_method_descriptor,
+};
 use crate::value::{Def, RegWidth, TypeHint};
 use crate::work;
 
@@ -43,6 +46,10 @@ pub enum Invariant {
     /// 8: every local binding names a live value whose width matches its local's declared
     /// type, at a code unit inside the local's range, and the bindings are in order.
     Bindings,
+    /// 9: every `TextId` and `ExternId` an instruction uses indexes its table, and an
+    /// `Extern` entry names a class of the program with a well-formed method descriptor;
+    /// a `Text` constant is a `java.lang.String`.
+    Tables,
 }
 
 impl Invariant {
@@ -59,6 +66,7 @@ impl Invariant {
             Self::Widths => Some(6),
             Self::Positions => Some(7),
             Self::Bindings => Some(8),
+            Self::Tables => Some(9),
         }
     }
 
@@ -75,6 +83,7 @@ impl Invariant {
             Self::Widths => "widths",
             Self::Positions => "positions",
             Self::Bindings => "bindings",
+            Self::Tables => "texts and externs",
         }
     }
 }
@@ -214,7 +223,7 @@ pub enum VerifyError {
     },
     /// An invoke's target does not fit its kind: `Polymorphic` goes with
     /// [`InvokeTarget::Polymorphic`], `Custom` with [`InvokeTarget::CallSite`], every other
-    /// kind with [`InvokeTarget::Method`].
+    /// kind with [`InvokeTarget::Method`] or [`InvokeTarget::Extern`].
     InvokeTargetMismatch {
         /// The block.
         block: BlockId,
@@ -657,6 +666,52 @@ pub enum VerifyError {
         /// The number of local ranges.
         locals: usize,
     },
+
+    // ---- 9: texts and externs ----
+    /// A `Text` constant names a text [`MethodIr::texts`] does not hold.
+    TextOutOfRange {
+        /// The block.
+        block: BlockId,
+        /// The constant.
+        inst: InstId,
+        /// The missing text.
+        text: TextId,
+        /// The number of texts.
+        texts: usize,
+    },
+    /// An `Extern` invoke names an entry [`MethodIr::externs`] does not hold.
+    ExternOutOfRange {
+        /// The block.
+        block: BlockId,
+        /// The invoke.
+        inst: InstId,
+        /// The missing entry.
+        id: ExternId,
+        /// The number of entries.
+        externs: usize,
+    },
+    /// [`verify_with`](crate::verify_with): an entry of [`MethodIr::externs`] whose class
+    /// is not a class type of the symbol table, or whose name or descriptor is malformed.
+    BadExtern {
+        /// The entry.
+        id: ExternId,
+        /// What is wrong: `class is not a class type`, `empty name` or `malformed
+        /// descriptor`.
+        what: &'static str,
+    },
+    /// [`verify_with`](crate::verify_with): a `Text` constant whose hint is neither
+    /// `Exact(Ljava/lang/String;)` nor `Ref` (the hint a `const-string` gets when the
+    /// program does not intern `java.lang.String`).
+    TextHint {
+        /// The block.
+        block: BlockId,
+        /// The constant.
+        inst: InstId,
+        /// The constant's value.
+        value: ValueId,
+        /// Its hint.
+        found: TypeHint,
+    },
 }
 
 impl VerifyError {
@@ -724,6 +779,10 @@ impl VerifyError {
             | Self::BindingsUnsorted { .. }
             | Self::BindingWidthMismatch { .. }
             | Self::TooManyLocalsEnded { .. } => Invariant::Bindings,
+            Self::TextOutOfRange { .. }
+            | Self::ExternOutOfRange { .. }
+            | Self::BadExtern { .. }
+            | Self::TextHint { .. } => Invariant::Tables,
         }
     }
 
@@ -771,6 +830,9 @@ impl VerifyError {
             | Self::MissingTermPosition { block }
             | Self::BlockStartOutOfCode { block, .. }
             | Self::DuplicateStart { block, .. }
+            | Self::TextOutOfRange { block, .. }
+            | Self::ExternOutOfRange { block, .. }
+            | Self::TextHint { block, .. }
             | Self::InstNotListed { block, .. } => Some(block),
             Self::InstListedTwice { second, .. } => Some(second),
             Self::ValueOutOfRange { block, .. } => block,
@@ -792,7 +854,8 @@ impl VerifyError {
             | Self::BindingOutsideRange { .. }
             | Self::BindingsUnsorted { .. }
             | Self::BindingWidthMismatch { .. }
-            | Self::TooManyLocalsEnded { .. } => None,
+            | Self::TooManyLocalsEnded { .. }
+            | Self::BadExtern { .. } => None,
         }
     }
 
@@ -820,6 +883,9 @@ impl VerifyError {
             | Self::FieldKindMismatch { inst, .. }
             | Self::InvokeArgCount { inst, .. }
             | Self::ResultOfVoid { inst, .. }
+            | Self::TextOutOfRange { inst, .. }
+            | Self::ExternOutOfRange { inst, .. }
+            | Self::TextHint { inst, .. }
             | Self::InstOutOfCode { inst, .. } => Some(inst),
             Self::ValueOutOfRange { inst, .. }
             | Self::UseNotDominated { inst, .. }
@@ -848,7 +914,8 @@ impl VerifyError {
             | Self::WidthMismatch { value, .. }
             | Self::ResultOfVoid { value, .. }
             | Self::BindingUnknownValue { value, .. }
-            | Self::BindingWidthMismatch { value, .. } => Some(value),
+            | Self::BindingWidthMismatch { value, .. }
+            | Self::TextHint { value, .. } => Some(value),
             Self::ReturnMismatch { value, .. } => value,
             _ => None,
         }
@@ -1335,6 +1402,35 @@ impl fmt::Display for VerifyError {
                 "locals_ended counts {count} ranges, but the method has {locals} local variable \
                  ranges"
             ),
+            Self::TextOutOfRange {
+                block,
+                inst,
+                text,
+                texts,
+            } => write!(
+                f,
+                "{inst} in {block} names {text}, but the method has {texts} texts"
+            ),
+            Self::ExternOutOfRange {
+                block,
+                inst,
+                id,
+                externs,
+            } => write!(
+                f,
+                "{inst} in {block} calls {id}, but the method has {externs} externs"
+            ),
+            Self::BadExtern { id, what } => write!(f, "extern {id}: {what}"),
+            Self::TextHint {
+                block,
+                inst,
+                value,
+                found,
+            } => write!(
+                f,
+                "the text constant {inst} in {block} defines {value} hinted {found:?}, not a \
+                 java.lang.String"
+            ),
         }
     }
 }
@@ -1344,9 +1440,10 @@ impl std::error::Error for VerifyError {}
 /// Checks every invariant of `docs/IR.md` §4 on `ir` and reports the first broken one.
 ///
 /// The checks run in this order, each assuming the ones before it: structure (every id,
-/// table and slice names something that exists, every operation has a Dalvik form),
-/// definitions (1), edges (4), phis and handlers (3), positions (7), widths (6),
-/// dominance (2) and local bindings (8). Rule 5 holds by construction.
+/// table and slice names something that exists, every operation has a Dalvik form, and
+/// every `TextId` and `ExternId` indexes its table, rule 9), definitions (1), edges (4),
+/// phis and handlers (3), positions (7), widths (6), dominance (2) and local bindings (8).
+/// Rule 5 holds by construction.
 ///
 /// Rule 8: every local binding names a local range of `meta.locals` that declares a
 /// type and a value of the method (every value of a method is live: rule 1 holds), at a
@@ -1402,9 +1499,13 @@ pub fn verify(ir: &MethodIr) -> Result<(), VerifyError> {
 /// [`verify`](crate::verify()), plus the width checks that need the symbol table:
 /// `Exact` hints by their descriptor, invoke arguments and results against the target's
 /// prototype (receiver first, except for static invokes; a call site's prototype is not
-/// in the table, so `invoke-custom` is not checked), returns and `params` against the
-/// method's prototype, the parameters' registers against `meta.ins`, and each bound
-/// value against the declared type of its local. An id the table does not hold is
+/// in the table, so `invoke-custom` is not checked; an `Extern` call's against its entry's
+/// descriptor), returns and `params` against the method's prototype, the parameters'
+/// registers against `meta.ins`, and each bound value against the declared type of its
+/// local. Rule 9 adds that every entry of `externs` names a class type of the table, a
+/// non-empty name and a well-formed method descriptor, and that every `Text` constant is
+/// hinted `Exact(Ljava/lang/String;)`, or `Ref` as a `const-string` is when the program
+/// does not intern `java.lang.String`. An id the table does not hold is
 /// [`VerifyError::UnknownSymbol`].
 pub fn verify_with<S: SymbolNames + ?Sized>(ir: &MethodIr, names: &S) -> Result<(), VerifyError> {
     Checker::new(ir, Some(names)).run()
@@ -1462,6 +1563,7 @@ impl<'a, S: SymbolNames + ?Sized> Checker<'a, S> {
 
     fn run(mut self) -> Check {
         self.structure()?;
+        self.externs()?;
         self.definitions()?;
         self.edges()?;
         self.phis_and_handlers()?;
@@ -1676,7 +1778,7 @@ impl<'a, S: SymbolNames + ?Sized> Checker<'a, S> {
                         let fits = match target {
                             InvokeTarget::Polymorphic { .. } => kind == InvokeKind::Polymorphic,
                             InvokeTarget::CallSite(_) => kind == InvokeKind::Custom,
-                            InvokeTarget::Method(_) => {
+                            InvokeTarget::Method(_) | InvokeTarget::Extern(_) => {
                                 !matches!(kind, InvokeKind::Polymorphic | InvokeKind::Custom)
                             }
                         };
@@ -1687,6 +1789,27 @@ impl<'a, S: SymbolNames + ?Sized> Checker<'a, S> {
                                 kind,
                             });
                         }
+                        if let InvokeTarget::Extern(id) = target {
+                            if ir.extern_method(id).is_none() {
+                                return Err(VerifyError::ExternOutOfRange {
+                                    block: b,
+                                    inst: i,
+                                    id,
+                                    externs: ir.externs.len(),
+                                });
+                            }
+                        }
+                    }
+                    Op::Const {
+                        value: ConstValue::Text(text),
+                        ..
+                    } if ir.text(text).is_none() => {
+                        return Err(VerifyError::TextOutOfRange {
+                            block: b,
+                            inst: i,
+                            text,
+                            texts: ir.texts.len(),
+                        });
                     }
                     _ => {}
                 }
@@ -1698,6 +1821,42 @@ impl<'a, S: SymbolNames + ?Sized> Checker<'a, S> {
                 block: None,
                 inst: None,
             });
+        }
+        Ok(())
+    }
+
+    // ---- 9: texts and externs ----
+
+    /// With symbols: every entry of `externs` names a class type, a name and a well-formed
+    /// method descriptor (rule 9; the indices are checked with the structure).
+    fn externs(&self) -> Check {
+        let Some(names) = self.names else {
+            return Ok(());
+        };
+        for (k, e) in self.ir.externs.iter().enumerate() {
+            let id = ExternId(k as u32);
+            let desc = names.type_desc(e.class).ok_or(VerifyError::UnknownSymbol {
+                what: "type",
+                id: e.class.0,
+            })?;
+            if !(desc.len() > 2 && desc.starts_with('L') && desc.ends_with(';')) {
+                return Err(VerifyError::BadExtern {
+                    id,
+                    what: "class is not a class type",
+                });
+            }
+            if e.name.is_empty() {
+                return Err(VerifyError::BadExtern {
+                    id,
+                    what: "empty name",
+                });
+            }
+            if split_method_descriptor(&e.descriptor).is_none() {
+                return Err(VerifyError::BadExtern {
+                    id,
+                    what: "malformed descriptor",
+                });
+            }
         }
         Ok(())
     }
@@ -2140,6 +2299,13 @@ impl<'a, S: SymbolNames + ?Sized> Checker<'a, S> {
         let e =
             |v: ValueId, w: RegWidth, role: &'static str| self.expect(v, w, b, Some(i), role, None);
         match inst.op {
+            Op::Const {
+                dst,
+                value: ConstValue::Text(_),
+            } => {
+                self.text_hint(b, i, dst)?;
+                e(dst, Single, "dst")
+            }
             Op::Const { dst, value } => e(dst, value.width(), "dst"),
             Op::Phi { dst, args } => {
                 let list = self.ir.operands_of(args);
@@ -2295,6 +2461,88 @@ impl<'a, S: SymbolNames + ?Sized> Checker<'a, S> {
         })
     }
 
+    /// With symbols: a `Text` constant's value is hinted `Exact(Ljava/lang/String;)` or
+    /// `Ref` (rule 9).
+    fn text_hint(&self, b: BlockId, i: InstId, dst: ValueId) -> Check {
+        let Some(names) = self.names else {
+            return Ok(());
+        };
+        let Some(value) = self.ir.value(dst) else {
+            return Ok(());
+        };
+        let ok = match value.hint {
+            TypeHint::Ref => true,
+            TypeHint::Exact(t) => names.type_desc(t) == Some("Ljava/lang/String;"),
+            _ => false,
+        };
+        if ok {
+            return Ok(());
+        }
+        Err(VerifyError::TextHint {
+            block: b,
+            inst: i,
+            value: dst,
+            found: value.hint,
+        })
+    }
+
+    /// With symbols: an `Extern` call's arguments and result against its entry's
+    /// descriptor, a receiver first unless the call is static.
+    fn extern_widths(
+        &self,
+        b: BlockId,
+        i: InstId,
+        dst: Option<ValueId>,
+        kind: InvokeKind,
+        id: ExternId,
+        args: Operands,
+    ) -> Check {
+        let Some(e) = self.ir.extern_method(id) else {
+            return Ok(());
+        };
+        let Some((params, ret)) = split_method_descriptor(&e.descriptor) else {
+            return Err(VerifyError::BadExtern {
+                id,
+                what: "malformed descriptor",
+            });
+        };
+        let receiver = kind != InvokeKind::Static;
+        let list = self.ir.operands_of(args);
+        let expected = params.len() + usize::from(receiver);
+        if list.len() != expected {
+            return Err(VerifyError::InvokeArgCount {
+                block: b,
+                inst: i,
+                args: list.len(),
+                expected,
+            });
+        }
+        let mut list = list.iter().enumerate();
+        if receiver {
+            if let Some((k, &v)) = list.next() {
+                self.expect(v, RegWidth::Single, b, Some(i), "arg", Some(k as u32))?;
+            }
+        }
+        for ((k, &v), p) in list.zip(params) {
+            if let Some(w) = RegWidth::of_descriptor(p) {
+                self.expect(v, w, b, Some(i), "arg", Some(k as u32))?;
+            }
+        }
+        if let Some(d) = dst {
+            match RegWidth::of_descriptor(ret) {
+                Some(w) => self.expect(d, w, b, Some(i), "dst", None)?,
+                None => {
+                    return Err(VerifyError::ResultOfVoid {
+                        block: b,
+                        inst: i,
+                        value: d,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn invoke_widths(
         &self,
         b: BlockId,
@@ -2314,6 +2562,7 @@ impl<'a, S: SymbolNames + ?Sized> Checker<'a, S> {
                 (proto, true)
             }
             InvokeTarget::CallSite(_) => return Ok(()),
+            InvokeTarget::Extern(id) => return self.extern_widths(b, i, dst, kind, id, args),
         };
         let (ret, params) = proto_of(names, proto)?;
         let list = self.ir.operands_of(args);

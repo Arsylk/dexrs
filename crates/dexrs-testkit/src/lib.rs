@@ -30,7 +30,8 @@ use std::path::{Path, PathBuf};
 
 mod classset;
 mod javacheck;
-pub mod json;
+/// The JSON reader and writer, which lives in `dexrs-json` (strings as UTF-16 code units).
+pub use dexrs_json as json;
 
 pub use classset::{ANDROID_PLATFORM, PLATFORM_RELEASE, android_jar, class_sets_dir, jdk_ct_sym};
 #[cfg(feature = "classset")]

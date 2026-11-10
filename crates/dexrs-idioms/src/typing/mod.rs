@@ -552,6 +552,133 @@ impl<'s, 'a> Typer<'s, 'a> {
         })
     }
 
+    /// The declared types of the framework method an extern call names (`docs/DEOBF.md`
+    /// §2.2): the declaration [`dexrs_types::resolve_framework_method`] finds from `class`
+    /// with `name` and `descriptor`, generic as the unit's signatures hold it under the
+    /// entry's key, else its descriptor's erasure (sure when the declaration has no
+    /// signature). A declaration with type parameters of its own is used by its erasure
+    /// (`dexrs_types::ExternGeneric`). `None` for a malformed descriptor.
+    pub(crate) fn extern_sig(
+        &self,
+        class: TypeId,
+        name: &str,
+        descriptor: &str,
+        kind: InvokeKind,
+    ) -> Option<MemberSig> {
+        let decl = dexrs_types::resolve_framework_method(self.program(), class, name, descriptor);
+        let access = decl.as_ref().map(|(_, d)| d.access);
+        let varargs = access.is_some_and(dexrs_model::AccessFlags::is_varargs);
+        let is_static = access.map_or(
+            kind == InvokeKind::Static,
+            dexrs_model::AccessFlags::is_static,
+        );
+        let key = dexrs_ir::ExternMethod {
+            class,
+            name: name.into(),
+            descriptor: descriptor.into(),
+        };
+        if let Some(g) = self.sigs().extern_method(&key) {
+            return Some(MemberSig {
+                declaring: g.declaring,
+                params: g.params.to_vec(),
+                ret: g.ret.clone(),
+                type_params: 0,
+                varargs,
+                is_static,
+                sure: true,
+            });
+        }
+        let (param_descs, ret_desc) = key.descriptor_parts()?;
+        let symbols = self.program().symbols();
+        let object = Type::class(self.program().object_type());
+        let mut sure = decl.as_ref().is_some_and(|(_, d)| d.signature.is_none());
+        let mut of_desc = |d: &str| {
+            Type::of_descriptor_text(symbols, d).unwrap_or_else(|| {
+                sure = false;
+                object.clone()
+            })
+        };
+        let params: Vec<Type> = param_descs.iter().map(|d| of_desc(d)).collect();
+        let ret = if ret_desc == "V" {
+            Type::Prim(Prim::Void)
+        } else {
+            of_desc(ret_desc)
+        };
+        Some(MemberSig {
+            declaring: decl.map_or(class, |(t, _)| t),
+            params,
+            ret,
+            type_params: 0,
+            varargs,
+            is_static,
+            sure,
+        })
+    }
+
+    /// The type of an extern call: its declaration's result with the receiver's type
+    /// arguments substituted (JLS §15.12), as for a call of a method the class set
+    /// declares.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the parts of an extern call, passed apart to avoid matching twice"
+    )]
+    fn extern_call(
+        &self,
+        e: &Expr,
+        class: TypeId,
+        name: &str,
+        descriptor: &str,
+        kind: InvokeKind,
+        recv: Option<&Expr>,
+        depth: usize,
+    ) -> Typed {
+        let Some(sig) = self.extern_sig(class, name, descriptor, kind) else {
+            return Typed::unsure(e.ty.clone());
+        };
+        let (mut ret, mut sure) = (sig.ret.clone(), sig.sure);
+        if !sig.is_static {
+            if let Some(r) = recv.map(|r| self.receiver_type(r, depth, Some(class))) {
+                let (t, s) = self.through_receiver(&ret, sig.declaring, &r);
+                ret = t;
+                sure &= s;
+            }
+        }
+        self.scoped(&ret, sure)
+    }
+
+    /// The parameter types of an extern call on a receiver of type `recv`: the receiver's
+    /// type arguments substituted, as [`params_of`](Self::params_of) gives them for a
+    /// method the class set declares; and whether the last parameter is variable-arity.
+    pub(crate) fn extern_params(
+        &self,
+        class: TypeId,
+        name: &str,
+        descriptor: &str,
+        kind: InvokeKind,
+        recv: Option<&Typed>,
+    ) -> Option<(Vec<Typed>, bool)> {
+        let sig = self.extern_sig(class, name, descriptor, kind)?;
+        let mut out = Vec::with_capacity(sig.params.len());
+        for p in &sig.params {
+            let (mut sub, mut sure) = (p.clone(), sig.sure);
+            if !sig.is_static {
+                if let Some(r) = recv {
+                    let (x, s) = self.through_receiver(p, sig.declaring, r);
+                    sub = x;
+                    sure &= s;
+                }
+            }
+            out.push(self.scoped(&sub, sure));
+        }
+        Some((out, sig.varargs))
+    }
+
+    /// The receiver of an extern call, typed as [`receiver_type`](Self::receiver_type)
+    /// does with the class the call names.
+    pub(crate) fn extern_receiver(&self, r: &Expr, class: TypeId) -> Typed {
+        self.receiver_type(r, 0, Some(class))
+    }
+
     /// The declared type of field `f`.
     pub(crate) fn field_sig(&self, f: FieldId) -> Option<MemberSig> {
         let field = |declaring, ret, is_static, sure| MemberSig {
@@ -764,6 +891,14 @@ impl<'s, 'a> Typer<'s, 'a> {
             ExprKind::SynthCall {
                 class, name, args, ..
             } => self.synth_call(e, *class, name, args, d),
+            ExprKind::ExternCall {
+                class,
+                name,
+                descriptor,
+                kind,
+                recv,
+                ..
+            } => self.extern_call(e, *class, name, descriptor, *kind, recv.as_deref(), d),
             ExprKind::New { ty, .. } => {
                 // `new C<>(..)` (printed when an argument is a wildcard) is inferred from
                 // its context.
@@ -911,7 +1046,10 @@ impl<'s, 'a> Typer<'s, 'a> {
     ) -> Typed {
         let m = match target {
             InvokeTarget::Method(m) => m,
-            InvokeTarget::Polymorphic { .. } | InvokeTarget::CallSite(_) => {
+            // An `Extern` target never reaches the AST (it is an `ExternCall` there).
+            InvokeTarget::Polymorphic { .. }
+            | InvokeTarget::CallSite(_)
+            | InvokeTarget::Extern(_) => {
                 return Typed::unsure(e.ty.clone());
             }
         };

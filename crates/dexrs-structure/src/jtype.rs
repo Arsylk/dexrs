@@ -176,6 +176,37 @@ impl Conv<'_> {
         }
         t
     }
+
+    /// [`Self::of_type_id`] for descriptor text the program need not intern (an `Extern`
+    /// call's result, `docs/DEOBF.md` §2.2): a primitive or an array of primitives needs no
+    /// id; an array of a class the program does not intern is an array of
+    /// `java.lang.Object` of the same dimensions, and so is the class itself. `void` for
+    /// `V`; `java.lang.Object` for text that is no field descriptor (more than 255
+    /// dimensions included).
+    pub fn of_descriptor_text(&self, desc: &str) -> JType {
+        if let Some(t) = self.symbols.lookup_type(desc) {
+            return self.of_type_id(t);
+        }
+        let elem = desc.trim_start_matches('[');
+        let dims = desc.len() - elem.len();
+        if dims > 255 {
+            return self.object_type();
+        }
+        let mut t = match prim_of(elem) {
+            Some(Prim::Void) if dims == 0 => return JType::VOID,
+            Some(Prim::Void) => return self.object_type(),
+            Some(p) => JType::Prim(p),
+            None if elem.len() > 2 && elem.starts_with('L') && elem.ends_with(';') => self
+                .symbols
+                .lookup_type(elem)
+                .map_or_else(|| self.object_type(), JType::class),
+            None => return self.object_type(),
+        };
+        for _ in 0..dims {
+            t = t.array_of();
+        }
+        t
+    }
 }
 
 /// The number of nodes of a source type (what cloning it copies).

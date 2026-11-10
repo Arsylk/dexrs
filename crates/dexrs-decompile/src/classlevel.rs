@@ -790,7 +790,7 @@ fn record_fallback(
             for (p, &f) in params.iter().zip(&r.components) {
                 let name = s.get_field(f).map(|x| x.name);
                 if let Some(l) = ma.body.local_mut(*p) {
-                    l.name_hint = name;
+                    l.name_hint = name.map(dexrs_ast::NameHint::Dex);
                 }
             }
         } else if tier <= Tier::Statement && calls_super {

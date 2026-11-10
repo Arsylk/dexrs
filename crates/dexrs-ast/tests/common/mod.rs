@@ -393,7 +393,7 @@ impl Mb {
     pub fn var(&mut self, w: &mut World, ty: JType, name: Option<&str>) -> LocalId {
         let mut d = LocalDecl::var(ty);
         if let Some(n) = name {
-            d.name_hint = Some(w.s(n));
+            d.name_hint = Some(dexrs_ast::NameHint::Dex(w.s(n)));
         }
         self.m.body.add_local(d).unwrap()
     }

@@ -55,6 +55,15 @@ fn rewrite_expr(cx: &Cx<'_>, e: &mut Expr) -> bool {
             let ty = receiver_type(cx, r, owner);
             (r, ty)
         }
+        // An extern call names its class itself (`docs/DEOBF.md` §2.2).
+        ExprKind::ExternCall {
+            recv: Some(r),
+            class,
+            ..
+        } if is_null_literal(r) => {
+            let ty = receiver_type(cx, r, *class);
+            (r, ty)
+        }
         ExprKind::Field {
             obj: Some(o),
             field,
@@ -79,7 +88,9 @@ fn rewrite_expr(cx: &Cx<'_>, e: &mut Expr) -> bool {
 /// Whether `e` has a null receiver or array this clause casts.
 fn has_null_receiver(e: &Expr) -> bool {
     match &e.kind {
-        ExprKind::Call { recv: Some(r), .. } => is_null_literal(r),
+        ExprKind::Call { recv: Some(r), .. } | ExprKind::ExternCall { recv: Some(r), .. } => {
+            is_null_literal(r)
+        }
         ExprKind::Field { obj: Some(o), .. } => is_null_literal(o),
         ExprKind::ArrayIndex { arr, .. } | ExprKind::ArrayLength(arr) => is_null_literal(arr),
         _ => false,

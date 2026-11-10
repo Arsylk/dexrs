@@ -429,6 +429,25 @@ impl<'s, 'a> Checker<'s, 'a> {
                     self.args(&params, varargs, args)?;
                 }
             }
+            ExprKind::ExternCall {
+                class,
+                name,
+                descriptor,
+                kind,
+                recv,
+                args,
+                ..
+            } => {
+                // Its arguments against the declaration its class, name and descriptor
+                // resolve to (`docs/DEOBF.md` §2.2), as for a call of a method with an id.
+                let r = recv.as_deref().map(|x| self.t.extern_receiver(x, *class));
+                if let Some((params, varargs)) =
+                    self.t
+                        .extern_params(*class, name, descriptor, *kind, r.as_ref())
+                {
+                    self.args(&params, varargs, args)?;
+                }
+            }
             ExprKind::New {
                 ty,
                 ctor: Some(c),

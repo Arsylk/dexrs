@@ -1,0 +1,19 @@
+[package]
+name = "dexrs-plugin"
+description = "Plugin API: plugins and hook traits, option schema, records, JSON encodings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+dexrs-json = { workspace = true }
+dexrs-model = { workspace = true }
+dexrs-ir = { workspace = true }
+dexrs-ast = { workspace = true }
+dexrs-idioms = { workspace = true }
+
+[lints]
+workspace = true

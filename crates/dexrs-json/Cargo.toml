@@ -1,0 +1,12 @@
+[package]
+name = "dexrs-json"
+description = "JSON reader and writer whose strings are UTF-16 code units; no dependencies"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true

@@ -266,6 +266,29 @@ fn summarise(
                     InvokeTarget::Method(m) => *m,
                     InvokeTarget::Polymorphic { method, .. } => *method,
                     InvokeTarget::CallSite(_) => continue,
+                    // A framework method without an id: the exceptions the declaration
+                    // resolution finds declares (`docs/DEOBF.md` §2.2).
+                    InvokeTarget::Extern(x) => {
+                        let throws = ir
+                            .extern_method(*x)
+                            .and_then(|e| {
+                                dexrs_types::resolve_framework_method(
+                                    program,
+                                    e.class,
+                                    &e.name,
+                                    &e.descriptor,
+                                )
+                            })
+                            .map(|(_, d)| d.throws)
+                            .unwrap_or_default();
+                        if !throws.is_empty() {
+                            out.sites.push(Site {
+                                raise: Raise::Declared(throws),
+                                catches,
+                            });
+                        }
+                        continue;
+                    }
                 };
                 // `clone()` of an array declares nothing (JLS §10.7), also when the call
                 // names `Object.clone()` on an array receiver, as Kotlin's enums do.

@@ -30,6 +30,7 @@ commands:
                  Java source of every class, or of one with --class
   export <file> -o <dir>
                  Java source of every class as files, with source maps
+  plugins        the plugins compiled into this build, with their options
   help           this text
 
 run `dexrs <command> --help` for the options of a command.";
@@ -156,6 +157,13 @@ options:
   --framework <dxcs>   join this class set (raw or compressed) instead of the
                        embedded android-37 one
   --no-framework       join no class set
+  --plugins <id,..>    enable these plugins (`dexrs plugins` lists them)
+  -P <plugin>.<option>=<value>
+                       set an option of an enabled plugin; may be repeated
+  --rename-short       also rename classes, fields and methods whose names are
+                       shorter than 3 or longer than 64 characters
+  --keep-stage-irs <N> keep at most N cleaned IRs of the deobfuscation stage
+                       in the plan (0, the default, keeps all)
   -h, --help           this text";
 
 /// The usage text of `export`.
@@ -183,7 +191,28 @@ options:
                            annotations
   --qualify-all <file>     units (by top-level class) whose types print fully
                            qualified
+  --plugins <id,..>        enable these plugins (`dexrs plugins` lists them)
+  -P <plugin>.<option>=<value>
+                           set an option of an enabled plugin; may be repeated
+  --rename-short           also rename classes, fields and methods whose names
+                           are shorter than 3 or longer than 64 characters
+  --keep-stage-irs <N>     keep at most N cleaned IRs of the deobfuscation
+                           stage in the plan (0, the default, keeps all)
   -h, --help               this text";
+
+/// The usage text of `plugins`.
+pub const PLUGINS_USAGE: &str = "\
+usage: dexrs plugins
+
+Lists the plugins compiled into this build, each with its version and its
+options, and the plugins this build leaves out. `decompile` and `export` enable
+plugins with --plugins <id,..> and set their options with
+-P <plugin>.<option>=<value>; an unknown plugin or option, an option of a
+plugin that is not enabled, a value of the wrong kind or out of range, and a
+plugin this build leaves out are usage errors.
+
+options:
+  -h, --help  this text";
 
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -204,6 +233,8 @@ pub enum Command {
     Decompile(DecompileArgs),
     /// Run `export`.
     Export(ExportArgs),
+    /// List the plugins of this build.
+    Plugins,
 }
 
 /// Parses the arguments after the program name.
@@ -225,6 +256,7 @@ where
         "classset" => parse_classset(rest),
         "decompile" => parse_decompile(rest),
         "export" => parse_export(rest),
+        "plugins" => parse_plugins(rest),
         other if other.starts_with('-') => Err(usage(format!("unknown option `{other}`"))),
         other => Err(usage(format!("unknown command `{other}`"))),
     }
@@ -397,6 +429,7 @@ fn parse_decompile(args: &[String]) -> Result<Command> {
     let mut path = None;
     let mut options = DecompileArgs::new("");
     let mut framework_set = false;
+    let mut plugins = PluginFlags::default();
     let mut positional_only = false;
     let mut rest = args.iter().map(String::as_str);
     while let Some(arg) = rest.next() {
@@ -412,11 +445,78 @@ fn parse_decompile(args: &[String]) -> Result<Command> {
             "--framework" | "--no-framework" => {
                 options.framework = framework_option(name, inline, &mut rest, &mut framework_set)?;
             }
+            _ if plugins.take(name, inline, &mut rest)? => {}
             _ => return Err(usage(format!("unknown option `{name}` for decompile"))),
         }
     }
     options.path = path.ok_or_else(|| usage("decompile needs a file"))?;
+    options.plugins = plugins.resolve()?;
+    options.rename_short = plugins.rename_short;
+    options.keep_stage_irs = plugins.keep_stage_irs;
     Ok(Command::Decompile(options))
+}
+
+/// The plugin flags `decompile` and `export` share (`docs/PLUGINS.md` §5, `docs/DECOMPILE.md`
+/// §12), collected in any order and resolved once the command line is read.
+#[derive(Default)]
+struct PluginFlags {
+    /// The ids `--plugins` names, `None` before the flag.
+    enabled: Option<Vec<String>>,
+    /// The `-P` settings, in order.
+    settings: Vec<String>,
+    /// `--rename-short`.
+    rename_short: bool,
+    /// `--keep-stage-irs`.
+    keep_stage_irs: usize,
+}
+
+impl PluginFlags {
+    /// Takes `name` when it is one of the shared flags, with its value; returns whether it
+    /// was.
+    fn take<'x>(
+        &mut self,
+        name: &str,
+        inline: Option<&'x str>,
+        rest: &mut impl Iterator<Item = &'x str>,
+    ) -> Result<bool> {
+        match name {
+            "--plugins" => {
+                let value = take_value(name, inline, rest)?;
+                if self.enabled.is_some() {
+                    return Err(usage("give --plugins once, with every plugin id"));
+                }
+                let ids: Vec<String> = value.split(',').map(str::to_owned).collect();
+                if ids.iter().any(String::is_empty) {
+                    return Err(usage(format!(
+                        "`--plugins {value}`: a comma-separated list of plugin ids"
+                    )));
+                }
+                self.enabled = Some(ids);
+            }
+            "-P" => self
+                .settings
+                .push(take_value(name, inline, rest)?.to_owned()),
+            "--rename-short" => {
+                no_value(name, inline)?;
+                self.rename_short = true;
+            }
+            "--keep-stage-irs" => {
+                let v = take_value(name, inline, rest)?;
+                self.keep_stage_irs = v.parse().map_err(|_| {
+                    usage(format!(
+                        "--keep-stage-irs needs a number (0 keeps every IR), not `{v}`"
+                    ))
+                })?;
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// The plugin options the flags give.
+    fn resolve(&self) -> Result<dexrs_plugin::PluginOptions> {
+        crate::plugins::resolve(self.enabled.as_deref().unwrap_or_default(), &self.settings)
+    }
 }
 
 /// `--framework <dxcs>` or `--no-framework`, at most one of them.
@@ -444,6 +544,7 @@ fn parse_export(args: &[String]) -> Result<Command> {
     let mut out_dir = None;
     let mut options = ExportArgs::new("", "");
     let mut framework_set = false;
+    let mut plugins = PluginFlags::default();
     let mut positional_only = false;
     let mut rest = args.iter().map(String::as_str);
     while let Some(arg) = rest.next() {
@@ -482,12 +583,28 @@ fn parse_export(args: &[String]) -> Result<Command> {
             "--qualify-all" => {
                 options.qualify_all = Some(PathBuf::from(take_value(name, inline, &mut rest)?));
             }
+            _ if plugins.take(name, inline, &mut rest)? => {}
             _ => return Err(usage(format!("unknown option `{name}` for export"))),
         }
     }
     options.path = path.ok_or_else(|| usage("export needs a file"))?;
     options.out_dir = out_dir.ok_or_else(|| usage("export needs -o <dir>"))?;
+    options.plugins = plugins.resolve()?;
+    options.rename_short = plugins.rename_short;
+    options.keep_stage_irs = plugins.keep_stage_irs;
     Ok(Command::Export(options))
+}
+
+fn parse_plugins(args: &[String]) -> Result<Command> {
+    let Some(arg) = args.first().map(String::as_str) else {
+        return Ok(Command::Plugins);
+    };
+    let (name, _) = split_option(arg);
+    match name {
+        "-h" | "--help" => Ok(Command::Help(PLUGINS_USAGE)),
+        _ if is_option(arg) => Err(usage(format!("unknown option `{name}` for plugins"))),
+        _ => Err(usage(format!("unexpected argument `{arg}`"))),
+    }
 }
 
 fn parse_classset(args: &[String]) -> Result<Command> {
@@ -730,6 +847,163 @@ mod tests {
             parse_err(&["classset", "a.jar", "-o", "x", "--class", "y"]),
             "unknown option `--class` for classset"
         );
+    }
+
+    #[test]
+    fn plugin_flags_of_decompile_and_export() {
+        // Without plugin flags: no plugin, no rename, every IR kept.
+        let Command::Decompile(d) = parse_ok(&["decompile", "a.dex"]) else {
+            panic!("decompile")
+        };
+        assert!(d.plugins.is_empty() && !d.rename_short && d.keep_stage_irs == 0);
+        assert_eq!(d, DecompileArgs::new("a.dex"));
+        let Command::Export(e) = parse_ok(&[
+            "export",
+            "a.dex",
+            "-o",
+            "out",
+            "--rename-short",
+            "--keep-stage-irs=1",
+        ]) else {
+            panic!("export")
+        };
+        assert!(e.rename_short && e.plugins.is_empty());
+        assert_eq!(e.keep_stage_irs, 1);
+        let Command::Decompile(d) = parse_ok(&["decompile", "--keep-stage-irs", "7", "a.dex"])
+        else {
+            panic!("decompile")
+        };
+        assert_eq!(d.keep_stage_irs, 7);
+        for command in [
+            &["decompile", "a.dex"][..],
+            &["export", "a.dex", "-o", "out"],
+        ] {
+            let with = |extra: &[&'static str]| {
+                let mut args = command.to_vec();
+                args.extend_from_slice(extra);
+                args
+            };
+            assert_eq!(
+                parse_err(&with(&["--plugins", "nope"])),
+                "unknown plugin `nope`"
+            );
+            assert_eq!(
+                parse_err(&with(&["--plugins="])),
+                "`--plugins `: a comma-separated list of plugin ids"
+            );
+            assert_eq!(
+                parse_err(&with(&["--plugins", "a,,b"])),
+                "`--plugins a,,b`: a comma-separated list of plugin ids"
+            );
+            assert_eq!(
+                parse_err(&with(&["--plugins", "nope", "--plugins", "nope"])),
+                "give --plugins once, with every plugin id"
+            );
+            assert_eq!(parse_err(&with(&["-P"])), "option `-P` needs a value");
+            assert_eq!(
+                parse_err(&with(&["-P", "x"])),
+                "`-P x`: a setting is written <plugin>.<option>=<value>"
+            );
+            assert_eq!(
+                parse_err(&with(&["-P", "nope.x=1"])),
+                "unknown plugin `nope`"
+            );
+            assert_eq!(
+                parse_err(&with(&["--rename-short=yes"])),
+                "option `--rename-short` takes no value"
+            );
+            assert_eq!(
+                parse_err(&with(&["--keep-stage-irs", "-1"])),
+                "--keep-stage-irs needs a number (0 keeps every IR), not `-1`"
+            );
+        }
+    }
+
+    #[cfg(all(feature = "smart-naming", feature = "string-decrypt"))]
+    #[test]
+    fn plugin_options_resolve_on_the_command_line() {
+        let Command::Export(e) = parse_ok(&[
+            "export",
+            "-P",
+            "string-decrypt.min-sdk=21",
+            "a.apk",
+            "--plugins=string-decrypt,smart-naming",
+            "-o",
+            "out",
+            "-P",
+            "smart-naming.number-duplicates=no",
+        ]) else {
+            panic!("export")
+        };
+        assert_eq!(
+            e.plugins.enabled().collect::<Vec<_>>(),
+            ["smart-naming", "string-decrypt"]
+        );
+        assert_eq!(e.plugins.int("string-decrypt", "min-sdk"), Some(21));
+        assert_eq!(
+            e.plugins.bool("smart-naming", "number-duplicates"),
+            Some(false)
+        );
+        assert_eq!(
+            e.plugins.str("string-decrypt", "cipher"),
+            Some("AES/ECB/PKCS5Padding")
+        );
+        let err = |extra: &[&str]| {
+            let mut args = vec!["decompile", "a.dex"];
+            args.extend_from_slice(extra);
+            parse_err(&args)
+        };
+        assert!(
+            err(&["-P", "smart-naming.impl-naming=false"]).contains("which is not enabled"),
+            "an option of a plugin that is not enabled"
+        );
+        assert_eq!(
+            err(&["--plugins", "smart-naming", "-P", "smart-naming.nope=1"]),
+            "plugin `smart-naming` has no option `nope`"
+        );
+        assert_eq!(
+            err(&[
+                "--plugins",
+                "smart-naming",
+                "-P",
+                "smart-naming.impl-naming=2"
+            ]),
+            "`-P smart-naming.impl-naming=2`: the option takes a boolean (true or false)"
+        );
+        assert_eq!(
+            err(&[
+                "--plugins",
+                "string-decrypt",
+                "-P",
+                "string-decrypt.min-sdk=0"
+            ]),
+            "`-P string-decrypt.min-sdk=0`: the option takes an integer from 1 to 1000"
+        );
+        assert_eq!(
+            err(&[
+                "--plugins",
+                "string-decrypt",
+                "-P",
+                "string-decrypt.min-sdk=2",
+                "-P",
+                "string-decrypt.min-sdk=3"
+            ]),
+            "option `string-decrypt.min-sdk` set twice"
+        );
+    }
+
+    #[test]
+    fn plugins_command() {
+        assert_eq!(parse_ok(&["plugins"]), Command::Plugins);
+        assert_eq!(
+            parse_ok(&["plugins", "--help"]),
+            Command::Help(PLUGINS_USAGE)
+        );
+        assert_eq!(
+            parse_err(&["plugins", "--all"]),
+            "unknown option `--all` for plugins"
+        );
+        assert_eq!(parse_err(&["plugins", "x"]), "unexpected argument `x`");
     }
 
     #[test]

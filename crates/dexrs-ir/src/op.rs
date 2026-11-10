@@ -11,7 +11,7 @@ use core::ops::Range;
 use dexrs_insn::CodeUnit;
 use dexrs_model::{FieldId, MethodId, Prim, ProtoId, StringId, TypeId};
 
-use crate::ids::{ArrayDataId, BlockId, CallSiteId, MethodHandleId, ValueId};
+use crate::ids::{ArrayDataId, BlockId, CallSiteId, ExternId, MethodHandleId, TextId, ValueId};
 use crate::value::RegWidth;
 
 /// One IR instruction.
@@ -442,6 +442,12 @@ pub enum ConstValue {
     I64(i64),
     /// A string (`const-string`, `const-string/jumbo`).
     String(StringId),
+    /// A string the program's pool does not hold, from
+    /// [`MethodIr::texts`](crate::MethodIr::texts): a `java.lang.String` constant like
+    /// [`String`](Self::String). Only the deobfuscation stage creates it
+    /// (`docs/DEOBF.md` §2.1); [`MethodIr::const_string`](crate::MethodIr::const_string)
+    /// reads both alike.
+    Text(TextId),
     /// A class object (`const-class`).
     Class(TypeId),
     /// A method handle (`const-method-handle`).
@@ -851,7 +857,7 @@ impl ElemKind {
 /// The kind of an invoke instruction: `dexrs-model`'s, so the IR and the model's
 /// resolution and cross references speak of invokes in one type. `Polymorphic` goes with
 /// [`InvokeTarget::Polymorphic`], `Custom` with [`InvokeTarget::CallSite`], every other
-/// kind with [`InvokeTarget::Method`].
+/// kind with [`InvokeTarget::Method`] or [`InvokeTarget::Extern`].
 pub use dexrs_model::InvokeKind;
 
 /// What an [`Invoke`](Op::Invoke) calls.
@@ -869,16 +875,93 @@ pub enum InvokeTarget {
     },
     /// A call site bootstrapped by `invoke-custom`.
     CallSite(CallSiteId),
+    /// A framework method without a `MethodId`, from
+    /// [`MethodIr::externs`](crate::MethodIr::externs), for every kind but `Polymorphic`
+    /// and `Custom`: a call of the class-set method its entry names. Only the
+    /// deobfuscation stage creates it (`docs/DEOBF.md` §2.1).
+    Extern(ExternId),
 }
 
 impl InvokeTarget {
-    /// The called method, `None` for a call site.
+    /// The called method, `None` for a call site or an extern.
     #[must_use]
     pub const fn method(self) -> Option<MethodId> {
         match self {
             Self::Method(m) | Self::Polymorphic { method: m, .. } => Some(m),
-            Self::CallSite(_) => None,
+            Self::CallSite(_) | Self::Extern(_) => None,
         }
+    }
+}
+
+/// A framework method that has no `MethodId`: the target of an
+/// [`InvokeTarget::Extern`] call (`docs/IR.md` §1, `docs/DEOBF.md` §2.1).
+///
+/// The method resolves from `class` with `name` and `descriptor` by JVM method
+/// resolution over the class set (the class, its superclass chain, then its
+/// superinterfaces); `class` is the class the call prints against, which may be a
+/// subclass of the one that declares the method.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ExternMethod {
+    /// The class the call names.
+    pub class: TypeId,
+    /// The method's name.
+    pub name: Box<str>,
+    /// The method's descriptor, such as `(I)Ljava/lang/String;`.
+    pub descriptor: Box<str>,
+}
+
+impl ExternMethod {
+    /// The parameter descriptors and the return descriptor of
+    /// [`descriptor`](Self::descriptor), see [`split_method_descriptor`].
+    #[must_use]
+    pub fn descriptor_parts(&self) -> Option<(Vec<&str>, &str)> {
+        split_method_descriptor(&self.descriptor)
+    }
+}
+
+/// The parameter descriptors and the return descriptor of method descriptor `d`
+/// (`(I[Ljava/lang/String;)V` gives `["I", "[Ljava/lang/String;"]` and `"V"`), or `None`
+/// when `d` is not a well-formed method descriptor (JVMS §4.3.3): every type is a
+/// primitive, a class type `L<name>;` with a non-empty name that holds none of `.`, `;`,
+/// `[`, and no empty segment between `/`, or an array of at most 255 dimensions; only the
+/// return type may be `V`.
+#[must_use]
+pub fn split_method_descriptor(d: &str) -> Option<(Vec<&str>, &str)> {
+    let rest = d.strip_prefix('(')?;
+    let close = rest.find(')')?;
+    let (mut params_text, ret) = (rest.get(..close)?, rest.get(close + 1..)?);
+    let mut params = Vec::new();
+    while !params_text.is_empty() {
+        let len = field_type_len(params_text)?;
+        params.push(params_text.get(..len)?);
+        params_text = params_text.get(len..)?;
+    }
+    if ret != "V" && field_type_len(ret) != Some(ret.len()) {
+        return None;
+    }
+    Some((params, ret))
+}
+
+/// The length of the field type descriptor at the start of `s`, `None` when none starts
+/// there.
+fn field_type_len(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let dims = bytes.iter().take_while(|&&b| b == b'[').count();
+    if dims > 255 {
+        return None;
+    }
+    match bytes.get(dims)? {
+        b'Z' | b'B' | b'S' | b'C' | b'I' | b'J' | b'F' | b'D' => Some(dims + 1),
+        b'L' => {
+            let body = s.get(dims + 1..)?;
+            let end = body.find(';')?;
+            let name = body.get(..end)?;
+            let well_formed = !name.is_empty()
+                && !name.contains(['.', '['])
+                && name.split('/').all(|seg| !seg.is_empty());
+            well_formed.then_some(dims + 1 + end + 1)
+        }
+        _ => None,
     }
 }
 
@@ -1067,5 +1150,49 @@ mod tests {
         assert_eq!(zero.len(), 0);
         assert_eq!(zero.elements().count(), 0);
         assert_eq!(zero.value(0), None);
+    }
+
+    #[test]
+    fn method_descriptors_split_into_their_types() {
+        assert_eq!(
+            split_method_descriptor("(I[Ljava/lang/String;J)V"),
+            Some((vec!["I", "[Ljava/lang/String;", "J"], "V"))
+        );
+        assert_eq!(
+            split_method_descriptor("()Ljava/lang/String;"),
+            Some((vec![], "Ljava/lang/String;"))
+        );
+        assert_eq!(
+            split_method_descriptor("([[D)[I"),
+            Some((vec!["[[D"], "[I"))
+        );
+        for bad in [
+            "",
+            "I",
+            "(I",
+            "(V)V",
+            "(I)",
+            "(I)VV",
+            "(L;)V",
+            "(Ljava/lang/String)V",
+            "(Ljava.lang.String;)V",
+            "(La//b;)V",
+            "(Q)V",
+            "()[V",
+            "(I)Ljava/lang/String;x",
+        ] {
+            assert_eq!(split_method_descriptor(bad), None, "{bad:?}");
+        }
+        let deep = format!("({}I)V", "[".repeat(256));
+        assert_eq!(split_method_descriptor(&deep), None);
+        let ok = format!("({}I)V", "[".repeat(255));
+        assert!(split_method_descriptor(&ok).is_some());
+        let e = ExternMethod {
+            class: TypeId(1),
+            name: "setLength".into(),
+            descriptor: "(I)V".into(),
+        };
+        assert_eq!(e.descriptor_parts(), Some((vec!["I"], "V")));
+        assert_eq!(InvokeTarget::Extern(crate::ids::ExternId(0)).method(), None);
     }
 }

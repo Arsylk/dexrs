@@ -67,6 +67,10 @@ pub(crate) enum Special {
     },
     /// An unprinted erasure cast: the value is its operand.
     Transparent,
+    /// A `NewInstance` with no `<init>` whose value nothing uses (R8 removed a constructor
+    /// call it proved always throws, or whose object nothing uses): it prints its class
+    /// initialisation effect as `dexrs$init(X.class)` (`docs/STRUCTURE.md` §2 step 5).
+    ClassInit,
 }
 
 pub(crate) struct Cx<'a, 'p> {
@@ -311,8 +315,9 @@ impl<'a> Cx<'a, '_> {
     fn cannot_throw(&self, op: &Op) -> bool {
         match *op {
             Op::InstanceGet { obj, .. } | Op::InstancePut { obj, .. } => Some(obj) == self.this,
+            // A folded string reads as the pool string it stands for (`docs/DEOBF.md` §2.2).
             Op::Const {
-                value: ConstValue::String(_),
+                value: ConstValue::String(_) | ConstValue::Text(_),
                 ..
             } => true,
             _ => false,

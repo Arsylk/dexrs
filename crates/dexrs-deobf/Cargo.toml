@@ -1,0 +1,15 @@
+[package]
+name = "dexrs-deobf"
+description = "Plugin string-decrypt: the deobfuscation stage between lift and infer (port of jadx-string-decrypt)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+dexrs-plugin = { workspace = true }
+
+[lints]
+workspace = true

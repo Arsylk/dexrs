@@ -690,7 +690,11 @@ fn method_ast(
             };
             if let Some(l) = m.body.local_mut(jp.local) {
                 if l.name_hint.is_none() {
-                    l.name_hint = pd.name.as_deref().and_then(|n| s.lookup_string(n));
+                    l.name_hint = pd
+                        .name
+                        .as_deref()
+                        .and_then(|n| s.lookup_string(n))
+                        .map(dexrs_ast::NameHint::Dex);
                 }
                 if pd.access.is_final() {
                     l.is_final = true;

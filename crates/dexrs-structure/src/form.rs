@@ -13,7 +13,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use dexrs_ast::{
     Body, Case, CaseLabel, CatchClause, CtorKind, Expr, ExprKind, JBinOp, JString, JType, JUnOp,
-    LabelId, Literal, LocalDecl, LocalId, Provenance, Stmt,
+    LabelId, Literal, LocalDecl, LocalId, NameHint, Provenance, Stmt,
 };
 use dexrs_ir::{
     BinOp, BlockId, CmpOp, Cond as IrCond, ConstValue, Def, ElemKind, InstId, InvokeKind,
@@ -23,6 +23,10 @@ use dexrs_model::{Prim, Subtype, TypeId};
 use dexrs_types::{Conversion, Type, UseAt, UseSite};
 
 use crate::cx::{Cx, PhiCopy, Special, UseRef, op_effectful};
+
+/// The name of the class-initialisation helper finish declares (`docs/STRUCTURE.md` §2
+/// step 5).
+pub(crate) const CLASS_INIT_HELPER: &str = "dexrs$init";
 use crate::error::{Error, Result};
 use crate::items::{Cond, Item, SCase, SClause};
 use crate::wait::Waiting;
@@ -135,10 +139,10 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
         })
     }
 
-    fn name_hint(&self, v: ValueId) -> Option<dexrs_model::StringId> {
+    fn name_hint(&self, v: ValueId) -> Option<NameHint> {
         let l = self.cx.table.owner(v)?;
         match self.cx.ir.local(l)?.name {
-            dexrs_ir::VarName::Named(s) => Some(s),
+            dexrs_ir::VarName::Named(s) => Some(NameHint::Dex(s)),
             _ => None,
         }
     }
@@ -206,7 +210,7 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
         };
         let mut decl = LocalDecl::var(ty);
         decl.values = group.values;
-        decl.name_hint = group.name;
+        decl.name_hint = group.name.map(NameHint::Dex);
         let l = self.add_local(decl)?;
         self.group_var.insert(g, l);
         Ok(l)
@@ -242,7 +246,7 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
         };
         let mut decl = LocalDecl::var(ty);
         decl.name_hint = match self.cx.ir.local(c.local).map(|r| r.name) {
-            Some(dexrs_ir::VarName::Named(s)) => Some(s),
+            Some(dexrs_ir::VarName::Named(s)) => Some(NameHint::Dex(s)),
             _ => None,
         };
         let l = self.add_local(decl)?;
@@ -727,6 +731,15 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
                     .unwrap_or_else(|| JString::from(sym.get_string(s).unwrap_or("")));
                 Expr::lit(Literal::Str(js), jt)
             }
+            // A string the deobfuscation stage folded: its UTF-16 code units, lone
+            // surrogates kept (`docs/DEOBF.md` §2.2).
+            ConstValue::Text(t) => {
+                let units = self.cx.ir.text(t).ok_or(Error::Malformed {
+                    what: "a text outside the method",
+                    block: None,
+                })?;
+                Expr::lit(Literal::Str(JString::from_utf16(units.to_vec())), jt)
+            }
             ConstValue::Class(t) => Expr::synth(ExprKind::ClassLit(self.named(t)?), jt),
             ConstValue::MethodHandle(h) => Expr::synth(ExprKind::MethodHandleConst(h), jt),
             ConstValue::MethodType(p) => Expr::synth(ExprKind::MethodTypeConst(p), jt),
@@ -1160,6 +1173,7 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
                 );
                 return self.define(l, v, i, PExpr::Expr(e), true, depth + 1);
             }
+            Special::ClassInit => return self.class_init(l, i, &op, prov),
             Special::CtorCall { this } => {
                 let ops = Self::sites(i, &all);
                 let ops: Vec<_> = ops.into_iter().skip(1).collect();
@@ -1256,6 +1270,56 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
             l.out.push(Stmt::Expr(e));
             Ok(())
         }
+    }
+
+    /// `dexrs$init(X.class);` for a `NewInstance` of `X` with no `<init>` whose value
+    /// nothing reads ([`Special::ClassInit`]): a call of the class-initialisation helper
+    /// that finish declares in the class whose code holds it (`docs/STRUCTURE.md` §2
+    /// step 5). The call carries the allocation's provenance, so it stands for the
+    /// instruction; the class literal is synthesised. Like the allocation it is an effect,
+    /// placed after whatever effect waits before it.
+    fn class_init(
+        &mut self,
+        l: &mut List,
+        i: InstId,
+        op: &Op,
+        prov: Option<Provenance>,
+    ) -> Result<()> {
+        let Op::NewInstance { ty, .. } = *op else {
+            return Err(Error::Malformed {
+                what: "a class initialisation that is no allocation",
+                block: None,
+            });
+        };
+        let class = self.named(ty)?;
+        let Some(class_ty) = self.cx.symbols().lookup_type("Ljava/lang/Class;") else {
+            return Err(Error::Uninitialised {
+                inst: i,
+                why: "a NewInstance without its <init>",
+            });
+        };
+        let literal = Expr::synth(
+            ExprKind::ClassLit(class.clone()),
+            JType::Class {
+                ty: class_ty,
+                args: vec![dexrs_ast::JTypeArg::Type(class)],
+                outer: None,
+            },
+        );
+        self.flush_effectful(l)?;
+        self.cx.ledger.head(i);
+        l.out.push(Stmt::Expr(Expr::new(
+            ExprKind::SynthCall {
+                class: self.cx.info.class,
+                name: CLASS_INIT_HELPER.into(),
+                recv: None,
+                type_args: Vec::new(),
+                args: vec![literal],
+            },
+            JType::VOID,
+            prov,
+        )));
+        Ok(())
     }
 
     fn compare_feeds_if(&self, v: ValueId) -> bool {
@@ -1356,7 +1420,7 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
                 field,
             },
             Op::StaticGet { field, .. } => ExprKind::Field { obj: None, field },
-            Op::Invoke { kind, target, .. } => Self::call(kind, target, es),
+            Op::Invoke { kind, target, .. } => self.call(kind, target, es)?,
             _ => {
                 return Err(Error::Malformed {
                     what: "an operation without a value form",
@@ -1431,7 +1495,7 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
             }
             Op::Invoke { kind, target, .. } => {
                 let ty = self.return_type(target);
-                Expr::new(Self::call(kind, target, es), ty, prov)
+                Expr::new(self.call(kind, target, es)?, ty, prov)
             }
             Op::FilledNewArray { ty, .. } => {
                 let t = self.named(ty)?;
@@ -1472,21 +1536,31 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
                 .get_proto(proto)
                 .map_or(JType::VOID, |p| self.cx.conv.of_type_id(p.ret)),
             InvokeTarget::CallSite(_) => JType::VOID,
+            // The descriptor's result, which the program need not intern: a primitive array
+            // needs no id; a class the program does not intern is an `Object` here (an
+            // array of them an `Object` array), the erasure the call's value is used by.
+            InvokeTarget::Extern(x) => {
+                let ret = self
+                    .cx
+                    .ir
+                    .extern_method(x)
+                    .and_then(|e| e.descriptor_parts().map(|(_, r)| r.to_owned()));
+                match ret.as_deref() {
+                    None => JType::VOID,
+                    Some(r) => self.cx.conv.of_descriptor_text(r),
+                }
+            }
         }
     }
 
-    fn call(kind: InvokeKind, target: InvokeTarget, mut es: Vec<Expr>) -> ExprKind {
+    /// The expression of an invoke: a call (an [`ExprKind::ExternCall`] for an `Extern`
+    /// target, `docs/DEOBF.md` §2.2) or the raw call site of an `invoke-custom`.
+    fn call(&self, kind: InvokeKind, target: InvokeTarget, mut es: Vec<Expr>) -> Result<ExprKind> {
         if let InvokeTarget::CallSite(site) = target {
-            return ExprKind::CallSite { site, args: es };
+            return Ok(ExprKind::CallSite { site, args: es });
         }
-        match kind {
-            InvokeKind::Static | InvokeKind::Custom => ExprKind::Call {
-                recv: None,
-                target,
-                kind,
-                type_args: Vec::new(),
-                args: es,
-            },
+        let recv = match kind {
+            InvokeKind::Static | InvokeKind::Custom => None,
             _ => {
                 let recv = if es.is_empty() {
                     None
@@ -1496,21 +1570,36 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
                 // `super.m()` is an invoke-super on `this`. On any other object (Kotlin's
                 // `DefaultImpls` bridges call it from a static method) Java has no form:
                 // the call keeps its real receiver, which `dexrs_ast::verify` rejects.
-                let recv = match recv {
+                match recv {
                     Some(r) if kind == InvokeKind::Super && matches!(r.kind, ExprKind::This) => {
                         Some(Expr::synth(ExprKind::Super, r.ty))
                     }
                     other => other,
-                };
-                ExprKind::Call {
-                    recv: recv.map(Box::new),
-                    target,
-                    kind,
-                    type_args: Vec::new(),
-                    args: es,
                 }
             }
+        };
+        if let InvokeTarget::Extern(x) = target {
+            let e = self.cx.ir.extern_method(x).ok_or(Error::Malformed {
+                what: "an extern outside the method",
+                block: None,
+            })?;
+            return Ok(ExprKind::ExternCall {
+                class: e.class,
+                name: e.name.clone(),
+                descriptor: e.descriptor.clone(),
+                kind,
+                recv: recv.map(Box::new),
+                args: es,
+                type_args: Vec::new(),
+            });
         }
+        Ok(ExprKind::Call {
+            recv: recv.map(Box::new),
+            target,
+            kind,
+            type_args: Vec::new(),
+            args: es,
+        })
     }
 
     /// `arr[k] = element;` for each element of a `fill-array-data` payload.
@@ -2659,7 +2748,11 @@ fn replace_local(e: &mut Expr, from: LocalId, to: LocalId) {
 /// or array access, a cast, a division: anything that can throw or write).
 pub(crate) fn has_effect(e: &Expr) -> bool {
     let own = match &e.kind {
+        // Every call, whatever names its target: an `Extern` call (`docs/DEOBF.md` §2.2)
+        // and a synthesised helper call run code as a call by id does.
         ExprKind::Call { .. }
+        | ExprKind::ExternCall { .. }
+        | ExprKind::SynthCall { .. }
         | ExprKind::New { .. }
         | ExprKind::NewArray { .. }
         | ExprKind::Field { .. }

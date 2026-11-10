@@ -25,7 +25,10 @@ use dexrs_ir::Fuel;
 use dexrs_model::{InvokeKind, MethodId, TypeId};
 
 use crate::expr::cx::{Cx, rewrite_inits, rewrite_methods};
-use crate::expr::overload::{arg_types, candidates, key_of, more_specific, phase};
+use crate::expr::overload::{
+    OverloadSet, arg_types, candidates, extern_candidates, key_of, key_of_descriptor,
+    more_specific, phase,
+};
 use crate::expr::util::cast;
 use crate::facts::UnitFacts;
 use crate::typing::{Typed, same_type};
@@ -66,10 +69,35 @@ fn needed(
 ) -> Option<Vec<Option<JType>>> {
     // A set the program describes only in part still names the rivals it knows.
     let found = candidates(cx, m, searched)?;
-    let set = &found.0;
     let own_key = key_of(cx, m)?;
+    // The parameter types seen through the receiver, else the erasures; a parameter typed
+    // by the method's own (inferred) type variables, always the erasure.
+    let seen = || cx.with_typer(|t| t.params_of(m, kind, recv, type_args, args));
+    let inferred = || {
+        if type_args.is_empty() {
+            cx.with_typer(|t| t.params_with_method_vars(m, kind))
+        } else {
+            None
+        }
+    };
+    casts_for(cx, &found, &own_key, seen, inferred, args)
+}
+
+/// The casts a call needs whose overload set is `found`, the called method's key
+/// `own_key`: for each argument, the type to cast it to, or `None`. `seen` gives the
+/// parameter types seen through the receiver, `inferred` which of them mention the called
+/// method's own type variables; both are asked only when a cast is needed.
+fn casts_for(
+    cx: &Cx<'_>,
+    found: &OverloadSet,
+    own_key: &str,
+    seen: impl FnOnce() -> Option<(Vec<Typed>, bool)>,
+    inferred: impl FnOnce() -> Option<Vec<bool>>,
+    args: &[Expr],
+) -> Option<Vec<Option<JType>>> {
+    let set = &found.0;
     let n = args.len();
-    let own = set.iter().find(|c| c.key == own_key)?;
+    let own = set.iter().find(|c| &*c.key == own_key)?;
     if own.params.len() != n {
         // A pass changed the arity (a dropped outer instance): the set no longer says
         // anything about the printed call.
@@ -77,9 +105,9 @@ fn needed(
     }
     let rivals: Vec<_> = set
         .iter()
-        .filter(|c| c.key != own_key && c.params.len() == n)
+        .filter(|c| &*c.key != own_key && c.params.len() == n)
         .collect();
-    let var_rivals = set.iter().any(|c| c.key != own_key && c.varargs);
+    let var_rivals = set.iter().any(|c| &*c.key != own_key && c.varargs);
     if rivals.is_empty() && !var_rivals {
         return None;
     }
@@ -95,17 +123,8 @@ fn needed(
     if !ambiguous {
         return None;
     }
-    // The parameter types seen through the receiver, else the erasures; a parameter typed
-    // by the method's own (inferred) type variables, always the erasure.
-    let seen = cx
-        .with_typer(|t| t.params_of(m, kind, recv, type_args, args))
-        .filter(|(p, _)| p.len() == n);
-    let inferred = if type_args.is_empty() {
-        cx.with_typer(|t| t.params_with_method_vars(m, kind))
-            .filter(|v| v.len() == n)
-    } else {
-        None
-    };
+    let seen = seen().filter(|(p, _)| p.len() == n);
+    let inferred = inferred().filter(|v| v.len() == n);
     let mut out = Vec::with_capacity(n);
     for (i, (a, (at, sure))) in args.iter().zip(&types).enumerate() {
         let erased = own.params.get(i).cloned().flatten();
@@ -189,13 +208,54 @@ fn rewrite_expr(cx: &Cx<'_>, e: &mut Expr) -> bool {
             let r = Typed::sure(ty.clone());
             needed(cx, *c, InvokeKind::Direct, Some(&r), None, &[], args)
         }
+        // An extern call's overloads are those of the class and name it names, its own
+        // key its descriptor's (`docs/DEOBF.md` §2.2).
+        ExprKind::ExternCall {
+            class,
+            name,
+            descriptor,
+            kind,
+            recv,
+            args,
+            ..
+        } => {
+            if args.is_empty() {
+                return false;
+            }
+            let r = recv
+                .as_deref()
+                .map(|r| cx.with_typer(|t| t.extern_receiver(r, *class)));
+            let searched = match recv.as_deref() {
+                Some(x) if matches!(x.kind, ExprKind::Super | ExprKind::OuterSuper(_)) => None,
+                Some(_) => r
+                    .as_ref()
+                    .filter(|t| t.sure)
+                    .and_then(|t| match cx.erasure(&t.ty) {
+                        JType::Class { ty, .. } => Some(ty),
+                        _ => None,
+                    }),
+                None if *kind == InvokeKind::Static => None,
+                None => Some(cx.class.ty),
+            };
+            let (Some(found), Some(own_key)) = (
+                extern_candidates(cx, *class, name, searched),
+                key_of_descriptor(descriptor),
+            ) else {
+                return false;
+            };
+            let seen =
+                || cx.with_typer(|t| t.extern_params(*class, name, descriptor, *kind, r.as_ref()));
+            casts_for(cx, &found, &own_key, seen, || None, args)
+        }
         _ => None,
     };
     let Some(casts) = casts else {
         return false;
     };
     match &mut e.kind {
-        ExprKind::Call { args, .. } | ExprKind::New { args, .. } => apply(args, casts),
+        ExprKind::Call { args, .. }
+        | ExprKind::New { args, .. }
+        | ExprKind::ExternCall { args, .. } => apply(args, casts),
         _ => false,
     }
 }

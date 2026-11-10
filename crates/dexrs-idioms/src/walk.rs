@@ -254,7 +254,9 @@ pub fn expr_parts<'a>(e: &'a Expr, f: &mut impl FnMut(Part<'a>)) {
             f(Part::Expr(idx));
         }
         ExprKind::ArrayLength(a) => f(Part::Expr(a)),
-        ExprKind::Call { recv, args, .. } | ExprKind::SynthCall { recv, args, .. } => {
+        ExprKind::Call { recv, args, .. }
+        | ExprKind::SynthCall { recv, args, .. }
+        | ExprKind::ExternCall { recv, args, .. } => {
             if let Some(r) = recv {
                 f(Part::Expr(r));
             }
@@ -335,7 +337,9 @@ pub fn expr_parts_mut(e: &mut Expr, f: &mut impl FnMut(PartMut<'_>)) {
             f(PartMut::Expr(idx));
         }
         ExprKind::ArrayLength(a) => f(PartMut::Expr(a)),
-        ExprKind::Call { recv, args, .. } | ExprKind::SynthCall { recv, args, .. } => {
+        ExprKind::Call { recv, args, .. }
+        | ExprKind::SynthCall { recv, args, .. }
+        | ExprKind::ExternCall { recv, args, .. } => {
             if let Some(r) = recv {
                 f(PartMut::Expr(r));
             }

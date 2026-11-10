@@ -58,6 +58,7 @@ fn main() -> ExitCode {
         Command::Decompile(options) => {
             run(|out| dexrs::commands::decompile(&options, out).map(|_| ()))
         }
+        Command::Plugins => run(|out| dexrs::plugins::list(out)),
         Command::Export(options) => run(|out| {
             dexrs::commands::export(&options, out).and_then(|r| {
                 verdict(

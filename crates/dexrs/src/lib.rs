@@ -14,8 +14,11 @@
 //! Phase 1 ships `info` (a summary of a DEX file, DEX container or APK) and
 //! `dump` (a complete, readable dump of every table and item), Phase 2
 //! `disasm` (smali text), and Phase 3 `classset` (the framework class set
-//! the decompiler reads, built from JARs, `.jmod` files and `ct.sym`). Later
-//! units add `xrefs`, `decompile` and `export`.
+//! the decompiler reads, built from JARs, `.jmod` files and `ct.sym`),
+//! `decompile` and `export`. The plugin phase adds [`plugins`]: the plugin
+//! crates compiled in behind the cargo features `string-decrypt` and
+//! `smart-naming` (both default), the resolution of `--plugins` and
+//! `-P <plugin>.<option>=<value>`, and the listing of `dexrs plugins`.
 //!
 //! # Example
 //!
@@ -48,5 +51,6 @@
 pub mod cli;
 pub mod commands;
 mod error;
+pub mod plugins;
 
 pub use error::{Error, Fault, FaultKind, Result};

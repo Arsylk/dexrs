@@ -1028,6 +1028,7 @@ pub fn shapes(w: &mut World) -> UnitAst {
             values: vec![],
             is_final: false,
             role: LocalRole::Captured(n),
+            origin: None,
         })
         .unwrap();
     let pa = w.println(local(cap, &i), "(I)V");
@@ -1060,6 +1061,7 @@ pub fn shapes(w: &mut World) -> UnitAst {
             values: vec![],
             is_final: false,
             role: LocalRole::Captured(base),
+            origin: None,
         })
         .unwrap();
     let pl = w.println(local(cap2, &i), "(I)V");

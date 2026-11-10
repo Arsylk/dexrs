@@ -1,13 +1,15 @@
 //! The IR of one method.
 
+use std::borrow::Cow;
+
 use dexrs_insn::CodeUnit;
-use dexrs_model::MethodId;
+use dexrs_model::{MethodId, Symbols};
 
 use crate::block::Block;
-use crate::ids::{ArrayDataId, BlockId, InstId, LocalRangeId, SwitchId, ValueId};
+use crate::ids::{ArrayDataId, BlockId, ExternId, InstId, LocalRangeId, SwitchId, TextId, ValueId};
 use crate::meta::{LocalRange, MethodMeta};
-use crate::op::{ArrayData, Inst, Operands, SwitchTable};
-use crate::value::Value;
+use crate::op::{ArrayData, ConstValue, ExternMethod, Inst, Op, Operands, SwitchTable};
+use crate::value::{Def, Value};
 
 /// The SSA form of one method: one arena of blocks, instructions, values and operand
 /// lists, all addressed by dense ids.
@@ -53,6 +55,15 @@ pub struct MethodIr {
     /// ended before their end because the value written cannot be bound to them
     /// (`docs/IR.md` §6). The method report shows it.
     pub locals_ended: u32,
+    /// The strings the program's pool does not hold, as UTF-16 code units with lone
+    /// surrogates kept; a [`TextId`] indexes this and
+    /// [`ConstValue::Text`] names an entry. Empty unless the deobfuscation stage made the
+    /// IR (`docs/DEOBF.md` §2.1).
+    pub texts: Vec<Box<[u16]>>,
+    /// The framework methods without a `MethodId` that
+    /// [`InvokeTarget::Extern`](crate::InvokeTarget::Extern) calls; an [`ExternId`]
+    /// indexes this. Empty unless the deobfuscation stage made the IR.
+    pub externs: Vec<ExternMethod>,
 }
 
 /// A value that a local variable of the debug info holds: local `local` acquires `value`
@@ -127,6 +138,52 @@ impl MethodIr {
         self.meta.locals.get(id.index())
     }
 
+    /// Text `id`: its UTF-16 code units.
+    #[must_use]
+    pub fn text(&self, id: TextId) -> Option<&[u16]> {
+        self.texts.get(id.index()).map(|t| &t[..])
+    }
+
+    /// Extern method `id`.
+    #[must_use]
+    pub fn extern_method(&self, id: ExternId) -> Option<&ExternMethod> {
+        self.externs.get(id.index())
+    }
+
+    /// The UTF-16 code units of value `v` when an instruction of this method defines it as
+    /// a string constant: a [`ConstValue::String`] of the program's pool (decoded from its
+    /// Modified UTF-8, lone surrogates kept) or a [`ConstValue::Text`] of
+    /// [`texts`](Self::texts) alike. `None` for any other value, or an id this method or
+    /// `symbols` does not hold.
+    ///
+    /// Every reader of string constants in the IR goes through this, so that a string the
+    /// deobfuscation stage folded reads as the pool string it stands for
+    /// (`docs/DEOBF.md` §2.2). A pool string whose bytes are not well-formed Modified UTF-8
+    /// reads as its lossy decoding, U+FFFD for each malformed sequence, as the printer
+    /// writes it.
+    #[must_use]
+    pub fn const_string<'a>(&'a self, symbols: &Symbols, v: ValueId) -> Option<Cow<'a, [u16]>> {
+        let Def::Inst(i) = self.value(v)?.def else {
+            return None;
+        };
+        let Op::Const { dst, value } = self.inst(i)?.op else {
+            return None;
+        };
+        if dst != v {
+            return None;
+        }
+        match value {
+            ConstValue::Text(t) => self.text(t).map(Cow::Borrowed),
+            ConstValue::String(s) => {
+                let bytes = symbols.get_string_mutf8(s)?;
+                Some(Cow::Owned(mutf8_units(bytes).unwrap_or_else(|| {
+                    symbols.get_string(s).unwrap_or("").encode_utf16().collect()
+                })))
+            }
+            _ => None,
+        }
+    }
+
     /// The bindings of local `id`, in position order; empty when it has none.
     #[must_use]
     pub fn bindings_of(&self, id: LocalRangeId) -> &[LocalBinding] {
@@ -160,5 +217,66 @@ impl MethodIr {
             .into_iter()
             .flatten()
             .chain(list.iter().copied())
+    }
+}
+
+/// The UTF-16 code units of Modified UTF-8 `bytes` (the DEX string encoding), also
+/// accepting the 4-byte UTF-8 form of a supplementary character that some tools write;
+/// `None` when the bytes are not well formed. The same decoding as `dexrs_ast::JString`'s
+/// `from_mutf8`, so a pool string reads the same here as where the printer writes it.
+fn mutf8_units(bytes: &[u8]) -> Option<Vec<u16>> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while let Some(&b0) = bytes.get(i) {
+        let b0 = u32::from(b0);
+        let cont = |k: usize| -> Option<u32> {
+            let b = u32::from(*bytes.get(i.checked_add(k)?)?);
+            (b & 0xC0 == 0x80).then_some(b & 0x3F)
+        };
+        let len = if b0 < 0x80 {
+            if b0 == 0 {
+                return None;
+            }
+            out.push(b0 as u16);
+            1
+        } else if b0 & 0xE0 == 0xC0 {
+            out.push((((b0 & 0x1F) << 6) | cont(1)?) as u16);
+            2
+        } else if b0 & 0xF0 == 0xE0 {
+            out.push((((b0 & 0x0F) << 12) | (cont(1)? << 6) | cont(2)?) as u16);
+            3
+        } else if b0 & 0xF8 == 0xF0 {
+            let c = ((b0 & 0x07) << 18) | (cont(1)? << 12) | (cont(2)? << 6) | cont(3)?;
+            let mut buf = [0u16; 2];
+            out.extend_from_slice(char::from_u32(c)?.encode_utf16(&mut buf));
+            4
+        } else {
+            return None;
+        };
+        i = i.checked_add(len)?;
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modified_utf8_decodes_to_utf16_with_lone_surrogates() {
+        assert_eq!(mutf8_units(b"ab"), Some(vec![0x61, 0x62]));
+        // A lone high surrogate U+D800 in Modified UTF-8, and NUL as C0 80.
+        assert_eq!(
+            mutf8_units(&[0xED, 0xA0, 0x80, 0xC0, 0x80]),
+            Some(vec![0xD800, 0])
+        );
+        // The 4-byte UTF-8 form of U+1F600.
+        assert_eq!(
+            mutf8_units(&[0xF0, 0x9F, 0x98, 0x80]),
+            Some(vec![0xD83D, 0xDE00])
+        );
+        assert_eq!(mutf8_units(&[0]), None);
+        assert_eq!(mutf8_units(&[0xC3]), None);
+        assert_eq!(mutf8_units(&[0xFF]), None);
     }
 }

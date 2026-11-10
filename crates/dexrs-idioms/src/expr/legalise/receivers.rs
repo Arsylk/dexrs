@@ -17,7 +17,8 @@
 //! 64 of them; a call whose chain leaves them is left as it is. `super` calls, static calls
 //! and receivers of an interface type the reference's class does not extend by superclasses
 //! are left alone, except that a private or static method of the receiver's own class with
-//! the same name and descriptor always takes the cast.
+//! the same name and descriptor always takes the cast. An extern call (`docs/DEOBF.md`
+//! §2.2) is judged the same way, keyed on the class, name and descriptor it names.
 
 use dexrs_ast::{Expr, ExprKind, JType, UnitAst};
 use dexrs_ir::Fuel;
@@ -55,13 +56,21 @@ enum Declared {
     Method(AccessFlags),
 }
 
-/// The method named `name` (string `name_id`) with descriptor `desc` that class `ty`
+/// The method named `name` (string `name_id`, `None` when the program does not intern it,
+/// so that no DEX class declares such a method) with descriptor `desc` that class `ty`
 /// declares itself; a DEX class's methods are found through the pass run's index by name.
-fn declared(cx: &Cx<'_>, ty: TypeId, name_id: StringId, name: &str, desc: &str) -> Declared {
+fn declared(
+    cx: &Cx<'_>,
+    ty: TypeId,
+    name_id: Option<StringId>,
+    name: &str,
+    desc: &str,
+) -> Declared {
     let symbols = cx.symbols();
     let program = cx.program();
     let found = if let Some(def) = program.class(ty) {
-        methods_named(cx, ty, def, name_id)
+        name_id
+            .map_or_else(Vec::new, |n| methods_named(cx, ty, def, n))
             .into_iter()
             .find_map(|i| {
                 let md = def.methods.get(i)?;
@@ -92,10 +101,34 @@ fn binds_elsewhere(
     owner: TypeId,
 ) -> Option<bool> {
     let symbols = cx.symbols();
-    let program = cx.program();
     let sym = symbols.get_method(m)?;
     let name = symbols.get_string(sym.name)?;
     let desc = symbols.proto_descriptor(sym.proto);
+    // The called method's declaration decides what can override it.
+    let target = cx.program().resolve_method_decl(m, kind);
+    lookup_binds_elsewhere(
+        cx,
+        (Some(sym.name), name, &desc),
+        kind,
+        target.as_ref(),
+        from,
+        owner,
+    )
+}
+
+/// Whether a call of the method `name` (string `name_id`) with descriptor `desc`, invoked
+/// as `kind`, whose declaration is `target`, would bind another method from a receiver of
+/// class `from` than from the reference's class `owner`; `None` when it cannot tell.
+fn lookup_binds_elsewhere(
+    cx: &Cx<'_>,
+    (name_id, name, desc): (Option<StringId>, &str, &str),
+    kind: InvokeKind,
+    target: Option<&(TypeId, dexrs_model::MethodDecl)>,
+    from: TypeId,
+    owner: TypeId,
+) -> Option<bool> {
+    let symbols = cx.symbols();
+    let program = cx.program();
     let subclass = cx.subtype(&JType::class(from), &JType::class(owner)) == Subtype::Yes;
     if !subclass {
         return Some(false);
@@ -104,10 +137,7 @@ fn binds_elsewhere(
     if kind == InvokeKind::Direct {
         return Some(true);
     }
-    // The called method's declaration decides what can override it.
-    let target = program.resolve_method_decl(m, kind);
     let target_pkg = target
-        .as_ref()
         .filter(|(_, d)| package_private(d.access))
         .map(|(t, _)| package(symbols.type_desc(*t)));
     let mut cur = from;
@@ -115,7 +145,7 @@ fn binds_elsewhere(
         if cur == owner {
             return Some(false);
         }
-        match declared(cx, cur, sym.name, name, &desc) {
+        match declared(cx, cur, name_id, name, desc) {
             Declared::Unknown => return None,
             Declared::Nothing => {}
             Declared::Method(access) => {
@@ -161,8 +191,52 @@ const fn kind_key(k: InvokeKind) -> u8 {
     }
 }
 
+/// Casts the receiver of extern call `e` when lookup from its type would bind another
+/// method than the one its class, name and descriptor name.
+fn rewrite_extern(cx: &Cx<'_>, e: &mut Expr) -> bool {
+    let ExprKind::ExternCall {
+        recv: Some(recv),
+        class,
+        name,
+        descriptor,
+        kind,
+        ..
+    } = &mut e.kind
+    else {
+        return false;
+    };
+    if matches!(kind, InvokeKind::Super | InvokeKind::Static)
+        || matches!(recv.kind, ExprKind::Super | ExprKind::OuterSuper(_))
+    {
+        return false;
+    }
+    let owner = *class;
+    let Some(rt) = cx.sure_type(recv) else {
+        return false;
+    };
+    let JType::Class { ty: from, .. } = cx.erasure(&rt) else {
+        return false;
+    };
+    if from == owner {
+        return false;
+    }
+    let target = dexrs_types::resolve_framework_method(cx.program(), owner, name, descriptor);
+    let name_id = cx.symbols().lookup_string(name);
+    let key = (name_id, &**name, &**descriptor);
+    if lookup_binds_elsewhere(cx, key, *kind, target.as_ref(), from, owner) != Some(true) {
+        return false;
+    }
+    let to = view(cx, &rt, owner);
+    let old = walk::take_expr(recv);
+    walk::replace_expr(recv, cast(to, old));
+    true
+}
+
 /// Casts the receiver of call `e` when lookup from its type would bind another method.
 fn rewrite_expr(cx: &Cx<'_>, e: &mut Expr, answers: &mut Answers) -> bool {
+    if matches!(e.kind, ExprKind::ExternCall { .. }) {
+        return rewrite_extern(cx, e);
+    }
     let ExprKind::Call {
         recv: Some(recv),
         target,
@@ -213,7 +287,11 @@ pub(crate) fn run(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) ->
         fuel,
         |m| {
             !walk::find_exprs(&m.body.stmts, |e| {
-                matches!(e.kind, ExprKind::Call { recv: Some(_), .. })
+                matches!(
+                    e.kind,
+                    ExprKind::Call { recv: Some(_), .. }
+                        | ExprKind::ExternCall { recv: Some(_), .. }
+                )
             })
             .items
             .is_empty()

@@ -60,20 +60,48 @@ impl Body {
     }
 }
 
+/// Where the name hint of a local comes from (`docs/PLUGINS.md` §4.3).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum NameHint {
+    /// A name of the program: debug info, `MethodParameters`, or one an idiom carried over.
+    /// The printer takes it when it is a Java identifier and not a restricted identifier.
+    Dex(StringId),
+    /// A name a local name provider proposed. The printer takes it before deriving one
+    /// from the type, under the same condition; uniqueness, field shadowing and the
+    /// avoidance of type and root-package names apply to it as to any base.
+    Proposed(Box<str>),
+}
+
+impl NameHint {
+    /// The program's string of a [`Dex`](Self::Dex) hint, `None` for a proposal.
+    #[must_use]
+    pub const fn dex(&self) -> Option<StringId> {
+        match self {
+            Self::Dex(s) => Some(*s),
+            Self::Proposed(_) => None,
+        }
+    }
+}
+
 /// One entry of a local table.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct LocalDecl {
-    /// The name the source used (debug info, `MethodParameters`), if known; the printer
-    /// derives one from the type otherwise.
-    pub name_hint: Option<StringId>,
+    /// The name the source used (debug info, `MethodParameters`) or a provider proposed,
+    /// if any; the printer derives one from the type otherwise.
+    pub name_hint: Option<NameHint>,
     /// The declared type.
     pub ty: JType,
-    /// The SSA values the variable holds.
+    /// The SSA values the variable holds, in the IR of [`origin`](Self::origin) when it is
+    /// set, else of the method whose table this is.
     pub values: Vec<ValueId>,
     /// Whether it prints `final`.
     pub is_final: bool,
     /// Whether it is a variable of this code, a parameter, or a capture.
     pub role: LocalRole,
+    /// The method whose IR [`values`](Self::values) index, set by an idiom that moves the
+    /// local from another method's body into this one (the lambda inliner); `None` for the
+    /// method's own locals (`docs/PLUGINS.md` §4.3).
+    pub origin: Option<MethodId>,
 }
 
 impl LocalDecl {
@@ -86,6 +114,7 @@ impl LocalDecl {
             values: Vec::new(),
             is_final: false,
             role: LocalRole::Var,
+            origin: None,
         }
     }
 
@@ -98,14 +127,30 @@ impl LocalDecl {
             values: Vec::new(),
             is_final: false,
             role: LocalRole::Param,
+            origin: None,
         }
     }
 
-    /// The same declaration with a name hint.
+    /// The same declaration with the program's name `name` as its hint
+    /// ([`NameHint::Dex`]).
     #[must_use]
-    pub const fn named(mut self, name: StringId) -> Self {
-        self.name_hint = Some(name);
+    pub fn named(mut self, name: StringId) -> Self {
+        self.name_hint = Some(NameHint::Dex(name));
         self
+    }
+
+    /// The same declaration with the proposed name `name` as its hint
+    /// ([`NameHint::Proposed`]).
+    #[must_use]
+    pub fn proposed(mut self, name: impl Into<Box<str>>) -> Self {
+        self.name_hint = Some(NameHint::Proposed(name.into()));
+        self
+    }
+
+    /// The program's string of a [`NameHint::Dex`] hint, `None` without one.
+    #[must_use]
+    pub fn dex_hint(&self) -> Option<StringId> {
+        self.name_hint.as_ref().and_then(NameHint::dex)
     }
 }
 

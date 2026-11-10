@@ -78,7 +78,7 @@ pub use index::UnitIndex;
 pub use inner_table::inner_table;
 pub use plan::{
     DeclRefs, FrameworkInfo, InnerDecision, InnerTable, KnownTypes, MethodThrows, Plan, PlanParts,
-    RefKey, UnitId, UnitParts, UnitPlan,
+    RefKey, StagePlan, UnitId, UnitParts, UnitPlan,
 };
 pub use refs::{
     PrintedRefs, printed_classes, printed_refs, printed_refs_without, referring_classes,

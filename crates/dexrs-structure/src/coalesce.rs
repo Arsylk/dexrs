@@ -1155,7 +1155,10 @@ fn captured_values(cx: &mut Cx<'_, '_>) -> Result<Vec<ValueId>> {
                     })
                 })
             }
-            InvokeTarget::Method(_) | InvokeTarget::Polymorphic { .. } => false,
+            // An extern names a framework method: never a capturing class's constructor.
+            InvokeTarget::Method(_)
+            | InvokeTarget::Polymorphic { .. }
+            | InvokeTarget::Extern(_) => false,
         };
         if capturing {
             let ops = ir.operands_of(args);

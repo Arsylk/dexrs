@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use dexrs_container::Artifact;
 use dexrs_decompile::{DecompileOptions, TierCounts};
 use dexrs_model::{ClassId, ClassSet, MethodId, Program, Role};
+use dexrs_plugin::PluginOptions;
 
 use crate::commands::classset::load_class_set;
 use crate::{Error, Result};
@@ -46,15 +47,26 @@ pub struct DecompileArgs {
     pub class: Option<String>,
     /// The framework class set.
     pub framework: FrameworkChoice,
+    /// The enabled plugins and their options (`--plugins`, `-P`), resolved against the
+    /// plugins of this build ([`crate::plugins::resolve`]).
+    pub plugins: PluginOptions,
+    /// `--rename-short`: also rename short and long names (`docs/PLUGINS.md` §6.2).
+    pub rename_short: bool,
+    /// `--keep-stage-irs`: how many cleaned IRs the plan keeps, 0 for all
+    /// (`docs/DEOBF.md` §1.3).
+    pub keep_stage_irs: usize,
 }
 
 impl DecompileArgs {
-    /// Options for `path`: every unit, the embedded framework class set.
+    /// Options for `path`: every unit, the embedded framework class set, no plugin.
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
             class: None,
             framework: FrameworkChoice::Embedded,
+            plugins: PluginOptions::new(),
+            rename_short: false,
+            keep_stage_irs: 0,
         }
     }
 }

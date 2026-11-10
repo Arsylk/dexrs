@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/dexrs-json",
     "crates/dexrs-format",
     "crates/dexrs-insn",
     "crates/dexrs-container",
@@ -15,7 +16,10 @@ members = [
     "crates/dexrs-types",
     "crates/dexrs-structure",
     "crates/dexrs-idioms",
+    "crates/dexrs-plugin",
     "crates/dexrs-decompile",
+    "crates/dexrs-naming",
+    "crates/dexrs-deobf",
     "crates/dexrs",
 ]
 
@@ -34,6 +38,7 @@ miniz_oxide = "0.8"
 sha2 = "0.10"
 rayon = "1.10"
 
+dexrs-json = { path = "crates/dexrs-json" }
 dexrs-format = { path = "crates/dexrs-format" }
 dexrs-insn = { path = "crates/dexrs-insn" }
 dexrs-container = { path = "crates/dexrs-container" }
@@ -48,7 +53,10 @@ dexrs-ast = { path = "crates/dexrs-ast" }
 dexrs-types = { path = "crates/dexrs-types" }
 dexrs-structure = { path = "crates/dexrs-structure" }
 dexrs-idioms = { path = "crates/dexrs-idioms" }
+dexrs-plugin = { path = "crates/dexrs-plugin" }
 dexrs-decompile = { path = "crates/dexrs-decompile" }
+dexrs-naming = { path = "crates/dexrs-naming" }
+dexrs-deobf = { path = "crates/dexrs-deobf" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

@@ -17,7 +17,9 @@
 //!   reference;
 //! - a call with kind `invoke-super` has a `super` or `Outer.super` receiver, and a call
 //!   through one is `invoke-super` or `invoke-direct` (a private method), so that the
-//!   printed call dispatches as the bytecode did;
+//!   printed call dispatches as the bytecode did; the same holds for an extern call, whose
+//!   name must be a Java identifier, and no call targets an `Extern` entry (structure
+//!   writes those as extern calls);
 //! - an assignment, increment or decrement targets a variable;
 //! - a constructor does not return a value and a static initialiser does not return at all
 //!   (outside lambdas; JLS §8.7, §8.8.7);
@@ -142,6 +144,14 @@ pub enum BodyErrorKind {
     /// A record component field assigned, or read through `this`, in a compact
     /// constructor: Java assigns those fields only after the body (JLS §8.10.4.2, §16).
     ComponentInCompact,
+    /// A [`Call`](ExprKind::Call) whose target is an
+    /// [`InvokeTarget::Extern`](dexrs_ir::InvokeTarget::Extern): the AST has no table to
+    /// resolve it against, and structure writes such a call as an
+    /// [`ExternCall`](ExprKind::ExternCall) (`docs/DECOMPILE.md` §4).
+    ExternTarget,
+    /// An [`ExternCall`](ExprKind::ExternCall) whose name is not a Java identifier: the
+    /// alias table never renames it, so it would print as something javac reads otherwise.
+    ExternName,
 }
 
 impl BodyError {
@@ -198,6 +208,8 @@ impl fmt::Display for BodyErrorKind {
             Self::CtorCallInCompact => {
                 f.write_str("explicit constructor call in a compact constructor")
             }
+            Self::ExternTarget => f.write_str("a call whose target is an extern"),
+            Self::ExternName => f.write_str("an extern call whose name is not an identifier"),
             Self::ReturnInCompact => f.write_str("return in a compact constructor"),
             Self::ComponentInCompact => f.write_str(
                 "record component field assigned or read through this in a compact constructor",
@@ -785,6 +797,20 @@ impl Checker<'_> {
                 }
             }
             ExprKind::Call {
+                target: dexrs_ir::InvokeTarget::Extern(_),
+                ..
+            } => Err(self.fail(BodyErrorKind::ExternTarget)),
+            ExprKind::ExternCall { name, .. } if !crate::alias::is_java_identifier(name) => {
+                Err(self.fail(BodyErrorKind::ExternName))
+            }
+            ExprKind::Call {
+                recv,
+                args,
+                kind,
+                type_args,
+                ..
+            }
+            | ExprKind::ExternCall {
                 recv,
                 args,
                 kind,

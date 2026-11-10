@@ -37,7 +37,7 @@ use std::rc::Rc;
 use dexrs_ir::{
     ConstValue, Def, Fuel, InvokeKind, InvokeTarget, MethodIr, Op, Terminator, ValueId,
 };
-use dexrs_model::{FieldId, MethodId, Program, StringId, TypeId};
+use dexrs_model::{FieldId, MethodId, Program, Symbols, TypeId};
 
 use crate::driver::Cx;
 
@@ -358,8 +358,10 @@ fn param(ir: &MethodIr, v: ValueId) -> Option<usize> {
     }
 }
 
-/// The constant value `v` is as an argument the chain can trace: an `int` or a string.
-fn const_arg(ir: &MethodIr, v: ValueId) -> Option<ArgSource> {
+/// The constant value `v` is as an argument the chain can trace: an `int` or a string (a
+/// pool string or a folded `Text` alike, read through `MethodIr::const_string`,
+/// `docs/DEOBF.md` §2.2).
+fn const_arg(s: &Symbols, ir: &MethodIr, v: ValueId) -> Option<ArgSource> {
     let i = ir.value(v)?.def.inst()?;
     match ir.inst(i)?.op {
         Op::Const {
@@ -367,22 +369,22 @@ fn const_arg(ir: &MethodIr, v: ValueId) -> Option<ArgSource> {
             ..
         } => Some(ArgSource::Int(c)),
         Op::Const {
-            value: ConstValue::String(s),
+            value: ConstValue::String(_) | ConstValue::Text(_),
             ..
-        } => Some(ArgSource::Str(s)),
+        } => ir.const_string(s, v).map(|t| ArgSource::Str(t.into())),
         _ => None,
     }
 }
 
 /// What reaches one parameter of `java.lang.Enum(String, int)` from a constructor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum ArgSource {
     /// The constructor's parameter at this position (`this` is 0).
     Param(usize),
     /// This `int` constant.
     Int(i32),
-    /// This string constant.
-    Str(StringId),
+    /// This string constant, as UTF-16 code units.
+    Str(Box<[u16]>),
 }
 
 /// The position of the name parameter of `java.lang.Enum(String, int)` (`this` is 0).
@@ -457,12 +459,12 @@ fn arg_source(
         return None;
     }
     if let Some(known) = memo.get(&ctor) {
-        return *known;
+        return known.clone();
     }
     // The sentinel a cycle reads back.
     memo.insert(ctor, None);
     let found = delegated(p, src, ctor, slot, depth, memo);
-    memo.insert(ctor, found);
+    memo.insert(ctor, found.clone());
     found
 }
 
@@ -488,12 +490,12 @@ fn delegated(
         .map(|&v| {
             param(&ir, v)
                 .map(ArgSource::Param)
-                .or_else(|| const_arg(&ir, v))
+                .or_else(|| const_arg(p.symbols(), &ir, v))
         })
         .collect();
     drop(ir);
     match arg_source(p, src, next, slot, depth + 1, memo)? {
-        ArgSource::Param(k) => *read.get(k)?,
+        ArgSource::Param(k) => read.get(k)?.clone(),
         known => Some(known),
     }
 }
@@ -559,7 +561,7 @@ fn constant_args(
         }
         let found = ctor_calls.get(&value).and_then(|(ctor, args)| {
             match arg_source(p, src, *ctor, slot, 0, &mut memo)? {
-                ArgSource::Param(k) => const_arg(ir, *args.get(k)?),
+                ArgSource::Param(k) => const_arg(p.symbols(), ir, *args.get(k)?),
                 known => Some(known),
             }
         });
@@ -607,18 +609,19 @@ fn by_ordinal(
 /// `java.lang.Enum(String, int)`'s name through the constructor chain (`docs/DECOMPILE.md`
 /// §2, "Aliases": R8 renames the fields but keeps the strings `name()` returns). A constant
 /// stored twice, or whose name is no literal, is left out; so is everything when the fuel
-/// of `src` runs out.
+/// of `src` runs out. A name holds U+FFFD for each lone surrogate, as the pool string's text
+/// does.
 pub(crate) fn constant_names(
     p: &Program<'_>,
     src: &dyn IrSource,
     ir: &MethodIr,
     constants: &BTreeSet<FieldId>,
-) -> BTreeMap<FieldId, StringId> {
+) -> BTreeMap<FieldId, String> {
     constant_args(p, src, ir, constants, NAME_SLOT)
         .unwrap_or_default()
         .into_iter()
         .filter_map(|(f, a)| match a {
-            ArgSource::Str(s) => Some((f, s)),
+            ArgSource::Str(s) => Some((f, String::from_utf16_lossy(&s))),
             ArgSource::Param(_) | ArgSource::Int(_) => None,
         })
         .collect()

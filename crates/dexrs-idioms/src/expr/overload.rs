@@ -104,6 +104,8 @@ pub(crate) type OverloadSet = Rc<(Vec<Candidate>, bool)>;
 #[derive(Debug, Default)]
 pub(crate) struct OverloadCache {
     sets: BTreeMap<(MethodId, Option<TypeId>), Option<OverloadSet>>,
+    /// The sets of extern calls, by the class and name they name and the searched class.
+    extern_sets: BTreeMap<(TypeId, Box<str>, Option<TypeId>), Option<OverloadSet>>,
     by_name: BTreeMap<TypeId, BTreeMap<StringId, Vec<usize>>>,
 }
 
@@ -125,6 +127,33 @@ pub(crate) fn candidates(
     let set = build_candidates(cx, m, searched).map(Rc::new);
     cx.overloads.borrow_mut().sets.insert(key, set.clone());
     set
+}
+
+/// The overload set of an extern call (`docs/DEOBF.md` §2.2) of method `name` on class
+/// `class` for a call that searches class `searched`, as [`candidates`] builds it for a
+/// method with an id: from the class and the name instead of a `MethodId`.
+pub(crate) fn extern_candidates(
+    cx: &Cx<'_>,
+    class: TypeId,
+    name: &str,
+    searched: Option<TypeId>,
+) -> Option<OverloadSet> {
+    let key = (class, Box::<str>::from(name), searched);
+    if let Some(hit) = cx.overloads.borrow().extern_sets.get(&key) {
+        return hit.clone();
+    }
+    let name_id = cx.symbols().lookup_string(name);
+    let set = walk_candidates(cx, class, name, name_id, searched).map(Rc::new);
+    cx.overloads
+        .borrow_mut()
+        .extern_sets
+        .insert(key, set.clone());
+    set
+}
+
+/// The key (parameter descriptors) of method descriptor text `descriptor`.
+pub(crate) fn key_of_descriptor(descriptor: &str) -> Option<Box<str>> {
+    param_descs(descriptor).map(|d| d.concat().into())
 }
 
 /// The positions in `def.methods` of the methods of DEX class `ty` named `name`, from the
@@ -157,11 +186,22 @@ fn build_candidates(
     searched: Option<TypeId>,
 ) -> Option<(Vec<Candidate>, bool)> {
     let symbols = cx.symbols();
-    let program = cx.program();
     let sym = symbols.get_method(m)?;
-    let name_id = sym.name;
     let name = method_name(symbols, m)?;
-    let start = sym.class;
+    walk_candidates(cx, sym.class, name, Some(sym.name), searched)
+}
+
+/// The candidates named `name` (string `name_id`, `None` when the program does not intern
+/// it, so that no DEX class declares such a method) from class `start` and the searched
+/// class, and whether the set is complete.
+fn walk_candidates(
+    cx: &Cx<'_>,
+    start: TypeId,
+    name: &str,
+    name_id: Option<StringId>,
+    searched: Option<TypeId>,
+) -> Option<(Vec<Candidate>, bool)> {
+    let program = cx.program();
     let ctor = name == "<init>";
     // The classes the walk starts from: the reference's, and the searched class.
     let mut starts = vec![start];
@@ -188,7 +228,8 @@ fn build_candidates(
         // Bridges of this class hide the methods of its supertypes they override.
         let mut bridges: Vec<Box<str>> = Vec::new();
         if let Some(def) = program.class(ty) {
-            for i in methods_named(cx, ty, def, name_id) {
+            let named = name_id.map_or_else(Vec::new, |n| methods_named(cx, ty, def, n));
+            for i in named {
                 let Some(md) = def.methods.get(i) else {
                     continue;
                 };

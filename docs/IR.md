@@ -257,7 +257,12 @@ lifting (instruction count bounds `insts` and `values`, block splits bound
    end`); the bindings strictly ascend by `(local, at, value)`, and
    `locals_ended` does not exceed the number of ranges.
 9. Every `TextId` and `ExternId` an instruction uses indexes its table; an
-   `Extern` entry's class is a valid `TypeId`.
+   `Extern` entry's class is a valid `TypeId` of a class, its name is not
+   empty and its descriptor is a well-formed method descriptor; a `Text`
+   constant is hinted `Exact(java.lang.String)` (`Ref` when the program does
+   not intern that class, as for `const-string`). `ir::verify` checks the
+   indices and that an `Extern` call's kind is neither `Polymorphic` nor
+   `Custom`; `verify_with` checks the entries and the hints.
 
 `verify` checks the invariants that need no symbols. `verify_with(&ir,
 &symbols)` adds the width checks that need prototypes and field types:

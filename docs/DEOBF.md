@@ -1037,7 +1037,9 @@ A folded value must be representable (§2.1): a primitive, typed by the original
 strings, or a nested array of those; a `Class` with a `TypeId`; a typed `null`. A boxed value
 folds as its box (`Integer.valueOf(7)`), subject to §6.4; an evaluator object of any other kind,
 or an opaque value, does not fold. A value not assignable to the original result type is
-refused.
+refused, and so is a value that fails `WireValue::check` (`docs/PLUGINS.md` §4.4): it is
+unrepresentable. The stage records `FoldRoot::Other` for a fold root that fails
+`FoldRoot::check`, and sends the JVM helper only `JdkRequest`s that pass `JdkRequest::check`.
 
 A folded array must be fresh: an array the evaluation itself allocated, or a local array of
 §5.5 that the method does not use after the evaluated call. An array result that is, or may be,

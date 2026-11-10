@@ -19,8 +19,8 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 
 use dexrs_ir::{
-    BinOp, Block, Cond, ConstValue, ElemKind, Fuel, InstId, InvokeKind, InvokeTarget, LocalBinding,
-    MethodIr, NumKind, Op, Terminator, TypeHint, ValueId,
+    BinOp, Block, Cond, ConstValue, ElemKind, ExternId, Fuel, InstId, InvokeKind, InvokeTarget,
+    LocalBinding, MethodIr, NumKind, Op, Terminator, TypeHint, ValueId,
 };
 use dexrs_model::{AccessFlags, Prim, Program, Symbols, TypeId};
 
@@ -43,6 +43,22 @@ const USES: usize = 3;
 
 /// The integral category of the verifier: `boolean`, `byte`, `char`, `short`, `int`.
 const INTEGRAL: Candidates = Candidates::INT_FAMILY.union(Candidates::Z);
+
+/// The primitive type (or `void`) descriptor `d` names, `None` for a reference type.
+fn desc_prim(d: &str) -> Option<Prim> {
+    Some(match d {
+        "Z" => Prim::Boolean,
+        "B" => Prim::Byte,
+        "S" => Prim::Short,
+        "C" => Prim::Char,
+        "I" => Prim::Int,
+        "J" => Prim::Long,
+        "F" => Prim::Float,
+        "D" => Prim::Double,
+        "V" => Prim::Void,
+        _ => return None,
+    })
+}
 
 /// Infers the types of method `ir`: every value, every use of a constant, the repairs,
 /// the erasure casts and the local copies (`docs/TYPES.md`).
@@ -105,6 +121,14 @@ enum RefBound {
     /// receiver's type arguments.
     Param {
         method: dexrs_model::MethodId,
+        index: usize,
+        recv: Option<ValueId>,
+    },
+    /// The declared type of parameter `index` of an `Extern` callee (the declaration its
+    /// entry resolves to, `docs/DEOBF.md` §2.2), substituted through the receiver's type
+    /// arguments.
+    ExternParam {
+        ext: ExternId,
         index: usize,
         recv: Option<ValueId>,
     },
@@ -1190,6 +1214,7 @@ impl<'c, 'a> Cx<'c, 'a> {
                     },
                     Err(_) => return,
                 },
+                InvokeTarget::Extern(x) => return self.gen_extern(i, dst, kind, x, args),
             };
         let offset = usize::from(recv_class.is_some());
         if let (Some(c), Some(&r)) = (recv_class, args.first()) {
@@ -1213,6 +1238,65 @@ impl<'c, 'a> Cx<'c, 'a> {
         }
         if let (Some(d), Some(r)) = (dst, ret) {
             let set = self.desc_set(r);
+            self.def_pin(d.0, set);
+        }
+    }
+
+    /// An `Extern` call (`docs/TYPES.md` §3): the receiver takes the entry's class, each
+    /// argument the type of its descriptor parameter, generic where the declaration the
+    /// entry resolves to is ([`RefBound::ExternParam`]), and the result is its
+    /// descriptor's kind. A descriptor type the program does not intern bounds a
+    /// reference argument by nothing.
+    fn gen_extern(
+        &mut self,
+        inst: InstId,
+        dst: Option<ValueId>,
+        kind: InvokeKind,
+        ext: ExternId,
+        args: &[ValueId],
+    ) {
+        let site = |slot| Self::site(inst, slot);
+        let ir = self.ir;
+        let Some(method) = ir.extern_method(ext) else {
+            return;
+        };
+        let Some((params, ret)) = method.descriptor_parts() else {
+            return;
+        };
+        let has_recv = kind != InvokeKind::Static;
+        if has_recv {
+            if let Some(&r) = args.first() {
+                let bound = self.class_bound(method.class);
+                self.use_ref(r, site(0), bound);
+            }
+        }
+        let recv_value = if has_recv {
+            args.first().copied()
+        } else {
+            None
+        };
+        let offset = usize::from(has_recv);
+        for (k, param) in params.iter().enumerate() {
+            let Some(&arg) = args.get(k + offset) else {
+                break;
+            };
+            if let Some(prim) = desc_prim(param) {
+                self.use_prim(arg, site(k + offset), prim);
+            } else {
+                let bound = RefBound::ExternParam {
+                    ext,
+                    index: k,
+                    recv: recv_value,
+                };
+                self.use_ref(arg, site(k + offset), bound);
+            }
+        }
+        if let Some(d) = dst {
+            let set = match desc_prim(ret) {
+                Some(Prim::Void) => Candidates::ALL,
+                Some(p) => Candidates::of(p),
+                None => Candidates::REF,
+            };
             self.def_pin(d.0, set);
         }
     }
@@ -1809,6 +1893,7 @@ impl<'c, 'a> Cx<'c, 'a> {
             Some(ConstValue::I32(0)) if set == Candidates::REF => Type::Null,
             Some(
                 ConstValue::String(_)
+                | ConstValue::Text(_)
                 | ConstValue::Class(_)
                 | ConstValue::MethodHandle(_)
                 | ConstValue::MethodType(_),
@@ -1853,6 +1938,7 @@ impl<'c, 'a> Cx<'c, 'a> {
                     Some(
                         ConstValue::I32(0)
                         | ConstValue::String(_)
+                        | ConstValue::Text(_)
                         | ConstValue::Class(_)
                         | ConstValue::MethodHandle(_)
                         | ConstValue::MethodType(_),
@@ -1867,6 +1953,7 @@ impl<'c, 'a> Cx<'c, 'a> {
         }
         if let Some(
             ConstValue::String(_)
+            | ConstValue::Text(_)
             | ConstValue::Class(_)
             | ConstValue::MethodHandle(_)
             | ConstValue::MethodType(_),
@@ -1915,6 +2002,7 @@ impl<'c, 'a> Cx<'c, 'a> {
                 Op::Const {
                     value:
                         ConstValue::String(_)
+                        | ConstValue::Text(_)
                         | ConstValue::Class(_)
                         | ConstValue::MethodHandle(_)
                         | ConstValue::MethodType(_),

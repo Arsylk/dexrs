@@ -41,13 +41,25 @@
 //!   name never collides with a local in scope: locals avoid the field names written that
 //!   way. An `invoke-super` prints `super.m()`, `Iface.super.m()` for a method of a direct
 //!   superinterface, or `Outer.super.m()` ([`ExprKind::OuterSuper`]).
-//! - **Locals.** Names come from the hint when it is a Java identifier, else from the type
-//!   (`i`, `j`, `z`, `b`, `s`, `c`, `f`, `d` for primitives, `str`, `obj`, `cls`, `sb`,
-//!   `arr`, or the class's simple name with a lower-case first letter), then get a numeric
-//!   suffix (`str2`) until no local in an enclosing or enclosed scope has the name, the
-//!   name is no reserved or restricted word, and it is neither the simple name of a type
-//!   nor a root package the unit prints. Sibling scopes may reuse a name. A captured local
-//!   of a local or anonymous class prints with the enclosing method's name for it.
+//! - **Locals.** Names come from the hint ([`NameHint`]: the program's name, or a name a
+//!   provider proposed) when it is a Java identifier and not a restricted identifier, else
+//!   from the type (`i`, `j`, `z`, `b`, `s`, `c`, `f`, `d` for primitives, `str`, `obj`,
+//!   `cls`, `sb`, `arr`, or the class's simple name with a lower-case first letter), then get
+//!   a numeric suffix (`str2`) until no local in an enclosing or enclosed scope has the name,
+//!   the name is no reserved or restricted word, and it is neither the simple name of a type
+//!   nor a root package the unit prints. Sibling scopes may reuse a name. With
+//!   [`PrintOptions::number_duplicates`], a base that more than one local of the code takes
+//!   is numbered from 1 for every one of them in declaration order (`str1`, `str2`), each
+//!   taking the next number whose name is free, and a base one local takes stays plain. A
+//!   captured local of a local or anonymous class prints with the enclosing method's name
+//!   for it.
+//! - **Extern calls.** An [`ExprKind::ExternCall`] (a framework method without a
+//!   `MethodId`, `docs/DEOBF.md` §2.2) prints like a call of a class-set method: through
+//!   its receiver, `super.` or `Iface.super.`, or qualified by its class when static, with
+//!   its own name, which the alias table never renames.
+//! - **Notes.** A method's [`notes`](MethodAst::notes) print as one block comment before
+//!   its declaration, one line per note, each escaped as every comment is (backslashes
+//!   doubled, `*/` written `* /`) with a newline inside a note written `\n`.
 //! - **Imports.** A top-level type of another package prints by its simple name, with an
 //!   import, when no class of the unit declares or inherits a member type of that name, no
 //!   type of the unit's package has it, no type parameter of the unit has it, and it is the
@@ -156,7 +168,8 @@ pub use literal::{JString, Literal, escape_comment, is_printable};
 pub use print::{JavaOutput, PrintContext, PrintOptions, can_complete_normally, print_java};
 pub use source_map::{SourceMap, SourceSpan, SpanId};
 pub use stmt::{
-    Body, Case, CaseLabel, CatchClause, CtorKind, LabelId, LocalDecl, LocalRole, Stmt, TryResource,
+    Body, Case, CaseLabel, CatchClause, CtorKind, LabelId, LocalDecl, LocalRole, NameHint, Stmt,
+    TryResource,
 };
 pub use ty::{JType, JTypeArg, JTypeVarOwner};
 pub use unit::{

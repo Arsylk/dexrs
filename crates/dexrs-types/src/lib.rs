@@ -13,7 +13,9 @@
 //!   §4.7.9.1, with byte positions in its errors.
 //! - [`UnitSignatures`]: the generic declarations of one unit, built once through the
 //!   declarations view before the unit's methods are inferred, validated against the
-//!   descriptors with the alignment rule of `docs/DECOMPILE.md` §5.
+//!   descriptors with the alignment rule of `docs/DECOMPILE.md` §5; the framework
+//!   methods `Extern` calls name are kept under their entry, found by
+//!   [`resolve_framework_method`] (`docs/DEOBF.md` §2.2).
 //! - [`DeclaredTypes`]: what a method declares about itself (its prototype taken
 //!   generically, its local bindings with their declared types, Kotlin facts).
 //! - [`infer`]: the constraints of `docs/TYPES.md` §3 solved by a worklist under a
@@ -56,6 +58,7 @@
 
 mod declared;
 mod error;
+mod framework;
 mod infer;
 pub mod lattice;
 pub mod signature;
@@ -64,6 +67,7 @@ mod table;
 
 pub use declared::{DeclaredTypes, KotlinDecl, KotlinSlot};
 pub use error::{Error, Result};
+pub use framework::resolve_framework_method;
 pub use infer::infer;
 pub use lattice::{
     Candidates, MAX_TYPE_DEPTH, MAX_TYPE_NODES, Nullability, Type, TypeArg, TypeVar, TypeVarOwner,
@@ -73,8 +77,8 @@ pub use signature::{
     ClassSignature, MethodSignature, SigClass, SigClassPart, SigType, SigTypeArg, SigTypeParam,
 };
 pub use sigs::{
-    ClassGeneric, FieldGeneric, GenericScope, IgnoreReason, IgnoredSignature, MethodGeneric,
-    SignaturesBuilder, SignedMember, TypeParam, UnitSignatures, erased_subtype,
+    ClassGeneric, ExternGeneric, FieldGeneric, GenericScope, IgnoreReason, IgnoredSignature,
+    MethodGeneric, SignaturesBuilder, SignedMember, TypeParam, UnitSignatures, erased_subtype,
 };
 pub use table::{
     Conversion, ErasureCast, LocalCopy, Marks, Repair, RepairKind, TypeCounts, TypeTable, UseAt,

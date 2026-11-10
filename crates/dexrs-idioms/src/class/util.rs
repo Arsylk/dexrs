@@ -488,6 +488,7 @@ pub(crate) fn expr_classes(facts: &UnitFacts<'_>, e: &Expr, out: &mut Vec<TypeId
         | ExprKind::NewArray { ty, .. } => type_classes(ty, out),
         ExprKind::OuterThis(t) | ExprKind::OuterSuper(t) => out.push(*t),
         ExprKind::Call { target, .. } => member(target.method(), out),
+        ExprKind::ExternCall { class, .. } => out.push(*class),
         ExprKind::Field { field, .. } => {
             if let Some(c) = field_class(facts, *field) {
                 out.push(c);
@@ -1290,7 +1291,7 @@ pub(crate) fn new_var(
     hint: Option<dexrs_model::StringId>,
 ) -> Option<LocalId> {
     let mut d = LocalDecl::var(ty);
-    d.name_hint = hint;
+    d.name_hint = hint.map(dexrs_ast::NameHint::Dex);
     body.add_local(d)
 }
 

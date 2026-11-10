@@ -352,6 +352,36 @@ impl Type {
         }
     }
 
+    /// The erasure of the type descriptor text `desc` (`I`, `[J`, `Ljava/lang/String;`), as
+    /// [`of_descriptor`](Self::of_descriptor) gives it for an interned type, for a descriptor
+    /// the program need not intern: a primitive or an array of primitives needs no id, a
+    /// class must be interned. `None` for `void`, an invalid descriptor, more than 255
+    /// dimensions, or a class the program does not intern.
+    #[must_use]
+    pub fn of_descriptor_text(symbols: &Symbols, desc: &str) -> Option<Self> {
+        let dims = desc.bytes().take_while(|&b| b == b'[').count();
+        if dims > 255 {
+            return None;
+        }
+        let elem = desc.get(dims..)?;
+        let mut out = match elem.as_bytes() {
+            [b'Z'] => Self::Prim(Prim::Boolean),
+            [b'B'] => Self::Prim(Prim::Byte),
+            [b'S'] => Self::Prim(Prim::Short),
+            [b'C'] => Self::Prim(Prim::Char),
+            [b'I'] => Self::Prim(Prim::Int),
+            [b'J'] => Self::Prim(Prim::Long),
+            [b'F'] => Self::Prim(Prim::Float),
+            [b'D'] => Self::Prim(Prim::Double),
+            [b'L', .., b';'] => Self::class(symbols.lookup_type(elem)?),
+            _ => return None,
+        };
+        for _ in 0..dims {
+            out = Self::Array(Box::new(out));
+        }
+        Some(out)
+    }
+
     /// The erasure of the descriptor type `ty`: a primitive, a raw class or an array of
     /// them. An array's primitive element needs no id; a class element must be interned.
     /// `None` for `void`, an invalid descriptor, or an array whose element class the

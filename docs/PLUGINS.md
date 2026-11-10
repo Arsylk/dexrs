@@ -277,7 +277,8 @@ pub trait PipelineHost: Send + Sync {
 **Registration.** A pipeline has a name, a version string supplied by its author, and a matcher:
 an exact raw method id (`da.ba.aa.fa.s(CLjava/lang/String;)Ljava/lang/String;`, the jadx raw id
 form) or a predicate built from `exact`, `owner`, `name`, `returns`, `descriptor`, `anyOf`,
-`allOf` (the plugin's `PipelineMatcher`).
+`allOf` (the plugin's `PipelineMatcher`). The raw class name of an array type is
+`java.lang.Object`, as jadx's `ClassInfo` makes it.
 
 **Lifecycle.** dexrs calls the pipeline host; the host never calls dexrs. The pipelines (name,
 version, matcher) are fixed before `plan()`: the host announces them in one `hello` frame,
@@ -300,11 +301,14 @@ the next pipeline, as in the plugin.
 `returnType` and `targetType` (descriptors), `args` (the declared arguments, each a value or
 `null` when not constant), `receiver` (a value or `null`), `rawArgs` (the invoke's operands in
 order, each a value, or `{"t": "unknown", "type": <descriptor>}` when the stage did not prove it
-constant). A value is `{"t": <kind>, "v": ..}` with kind one of `int`, `long`, `float`, `double`
-(bits), `boolean`, `char`, `byte`, `short`, `string` (a JSON string written as UTF-16 code units,
+constant). A value is `{"t": <kind>, "v": ..}` with kind one of `int`, `long` (a decimal
+string), `float` (its bits as a signed int), `double` (its bits as a signed long, as a decimal
+string), `boolean`, `char`, `byte`, `short`, `string` (a JSON string written as UTF-16 code units,
 lone surrogates as `\uXXXX`), `class` (a descriptor), `null` (with a descriptor), `unknown` (with
 a descriptor), or an array kind (`[I`, `[B`, `[C`, `[Ljava/lang/String;`, ...) with an element
-list. Fold roots (`docs/DEOBF.md` §12.2) use the same value form; an `unknown` operand of a
+list; a primitive array lists bare element values, `long` and `double` elements as decimal
+strings. Values nest at most 256 levels (an object's build arguments two below it), and a value
+that fails `WireValue::check` is unrepresentable. Fold roots (`docs/DEOBF.md` §12.2) use the same value form; an `unknown` operand of a
 root also carries `"receiver": true` when the evaluation used it as a receiver.
 
 **Response**, one JSON object with `action`: `keep`; `comment` (a note, no replacement); `fail`

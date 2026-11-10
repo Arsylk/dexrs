@@ -737,6 +737,7 @@ mod tests {
         let (aliases, env) = (AliasTable::new(), NameEnv::new());
         let options = PrintOptions {
             qualify_all: [ClassId(0)].into_iter().collect(),
+            ..PrintOptions::default()
         };
         let ctx = PrintContext {
             symbols: &sym,

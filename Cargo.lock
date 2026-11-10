@@ -74,10 +74,13 @@ dependencies = [
  "dexrs-classfile",
  "dexrs-container",
  "dexrs-decompile",
+ "dexrs-deobf",
  "dexrs-format",
  "dexrs-idioms",
  "dexrs-insn",
  "dexrs-model",
+ "dexrs-naming",
+ "dexrs-plugin",
  "dexrs-smali",
  "dexrs-testkit",
  "miniz_oxide",
@@ -135,6 +138,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dexrs-deobf"
+version = "0.1.0"
+dependencies = [
+ "dexrs-plugin",
+]
+
+[[package]]
 name = "dexrs-format"
 version = "0.1.0"
 dependencies = [
@@ -170,10 +180,15 @@ dependencies = [
 name = "dexrs-ir"
 version = "0.1.0"
 dependencies = [
+ "dexrs-ast",
  "dexrs-insn",
  "dexrs-model",
  "dexrs-testkit",
 ]
+
+[[package]]
+name = "dexrs-json"
+version = "0.1.0"
 
 [[package]]
 name = "dexrs-kotlin"
@@ -209,6 +224,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "dexrs-naming"
+version = "0.1.0"
+dependencies = [
+ "dexrs-plugin",
+]
+
+[[package]]
+name = "dexrs-plugin"
+version = "0.1.0"
+dependencies = [
+ "dexrs-ast",
+ "dexrs-idioms",
+ "dexrs-ir",
+ "dexrs-json",
+ "dexrs-model",
+]
+
+[[package]]
 name = "dexrs-smali"
 version = "0.1.0"
 dependencies = [
@@ -224,6 +257,8 @@ version = "0.1.0"
 dependencies = [
  "dexrs-ast",
  "dexrs-container",
+ "dexrs-decompile",
+ "dexrs-idioms",
  "dexrs-ir",
  "dexrs-lift",
  "dexrs-model",
@@ -239,6 +274,7 @@ dependencies = [
  "dexrs-container",
  "dexrs-format",
  "dexrs-insn",
+ "dexrs-json",
  "miniz_oxide",
 ]
 

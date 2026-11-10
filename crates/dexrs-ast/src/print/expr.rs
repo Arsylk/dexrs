@@ -188,6 +188,14 @@ impl<'a> Printer<'a> {
                 type_args,
                 args,
             } => self.synth_call(*class, name, recv.as_deref(), type_args, args),
+            ExprKind::ExternCall {
+                class,
+                name,
+                recv,
+                type_args,
+                args,
+                ..
+            } => self.extern_call(*class, name, recv.as_deref(), type_args, args),
             ExprKind::New {
                 outer,
                 ty,
@@ -507,6 +515,47 @@ impl<'a> Printer<'a> {
         let restricted =
             method.is_some_and(|m| self.aliases.method_name(self.symbols, m) == "yield");
         let own = class.is_some_and(|c| self.is_current(c)) && type_args.is_empty() && !restricted;
+        self.call_qualifier(recv, class, own);
+        if !type_args.is_empty() {
+            self.ty_list(type_args);
+        }
+        if let Some(m) = method {
+            let name = self.aliases.method_name(self.symbols, m);
+            self.ident(name);
+        } else {
+            if let InvokeTarget::CallSite(site) = target {
+                self.comment_inline(&format!("invoke-custom {site}"));
+            }
+            self.out.w("dexrs$raw");
+        }
+        self.args(args);
+    }
+
+    /// A call of a framework method without an id ([`ExprKind::ExternCall`]): written as
+    /// [`call`](Self::call) writes a call of a method the class set declares, with the
+    /// entry's own name.
+    fn extern_call(
+        &mut self,
+        class: TypeId,
+        name: &str,
+        recv: Option<&'a Expr>,
+        type_args: &[JType],
+        args: &'a [Expr],
+    ) {
+        let own = self.is_current(class) && type_args.is_empty() && name != "yield";
+        self.call_qualifier(recv, Some(class), own);
+        if !type_args.is_empty() {
+            self.ty_list(type_args);
+        }
+        self.ident(name);
+        self.args(args);
+    }
+
+    /// What precedes a called method's name: `super.` or `Iface.super.` for a `super`
+    /// receiver, nothing for a call on `this` of the class being printed (`own`), the
+    /// receiver and `.` otherwise, and for a static call outside the class being printed
+    /// the qualifier of class `class`.
+    fn call_qualifier(&mut self, recv: Option<&'a Expr>, class: Option<TypeId>, own: bool) {
         match recv {
             Some(r) if matches!(r.kind, ExprKind::Super) => {
                 let start = self.out.start();
@@ -535,18 +584,5 @@ impl<'a> Printer<'a> {
                 }
             }
         }
-        if !type_args.is_empty() {
-            self.ty_list(type_args);
-        }
-        if let Some(m) = method {
-            let name = self.aliases.method_name(self.symbols, m);
-            self.ident(name);
-        } else {
-            if let InvokeTarget::CallSite(site) = target {
-                self.comment_inline(&format!("invoke-custom {site}"));
-            }
-            self.out.w("dexrs$raw");
-        }
-        self.args(args);
     }
 }

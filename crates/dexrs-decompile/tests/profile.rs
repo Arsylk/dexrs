@@ -197,8 +197,10 @@ mod tests {
             )
         }
 
-        /// The profile entries of the references one instruction makes.
-        fn entries(&self, op: &Op, out: &mut Vec<String>) {
+        /// The profile entries of the references one instruction of `ir` makes: a `Text`
+        /// constant by its content like a pool string, an `Extern` target as (class, name,
+        /// descriptor) (`docs/DEOBF.md` §2.2).
+        fn entries(&self, ir: &MethodIr, op: &Op, out: &mut Vec<String>) {
             let s = self.program.symbols();
             match op {
                 Op::Invoke { kind, target, .. } => {
@@ -208,6 +210,15 @@ mod tests {
                             out.push(format!("{name} {}", self.method_text(*m)));
                         }
                         InvokeTarget::CallSite(_) => out.push(name),
+                        InvokeTarget::Extern(x) => match ir.extern_method(*x) {
+                            Some(e) => out.push(format!(
+                                "{name} {}->{}{}",
+                                self.type_text(e.class),
+                                e.name,
+                                e.descriptor
+                            )),
+                            None => out.push(name),
+                        },
                     }
                 }
                 Op::InstanceGet { field, .. } | Op::StaticGet { field, .. } => {
@@ -232,6 +243,16 @@ mod tests {
                     value: ConstValue::String(id),
                     ..
                 } => out.push(format!("string {:?}", s.get_string(*id).unwrap_or(""))),
+                Op::Const {
+                    value: ConstValue::Text(t),
+                    ..
+                } => {
+                    let text = ir
+                        .text(*t)
+                        .map(String::from_utf16_lossy)
+                        .unwrap_or_default();
+                    out.push(format!("string {text:?}"));
+                }
                 Op::MonitorEnter { .. } => out.push("monitor-enter".to_owned()),
                 _ => {}
             }
@@ -316,7 +337,7 @@ mod tests {
                             continue;
                         }
                     }
-                    l.entries(&inst.op, &mut p);
+                    l.entries(ir, &inst.op, &mut p);
                 }
                 for b in &ir.blocks {
                     if matches!(b.term, Terminator::Throw(_)) {
@@ -403,7 +424,7 @@ mod tests {
                 };
                 let mut refs = Vec::new();
                 for inst in &ir.insts {
-                    l.entries(&inst.op, &mut refs);
+                    l.entries(ir, &inst.op, &mut refs);
                 }
                 if refs == [super_init.as_str()] {
                     out.insert(m.id, super_init.clone());
@@ -425,7 +446,7 @@ mod tests {
                 };
                 let mut refs = Vec::new();
                 for inst in &ir.insts {
-                    l.entries(&inst.op, &mut refs);
+                    l.entries(ir, &inst.op, &mut refs);
                 }
                 let [only] = refs.as_slice() else {
                     continue;

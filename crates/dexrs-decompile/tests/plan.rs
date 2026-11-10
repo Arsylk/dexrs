@@ -816,6 +816,7 @@ mod tests {
             let qualified = DecompileOptions {
                 print: dexrs_ast::PrintOptions {
                     qualify_all: std::collections::BTreeSet::from([x_class]),
+                    ..dexrs_ast::PrintOptions::default()
                 },
                 ..DecompileOptions::default()
             };

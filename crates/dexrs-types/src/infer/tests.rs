@@ -2672,6 +2672,58 @@ fn bounded_work(p: &Program<'_>, ir: &MethodIr, decl: &DeclaredTypes) -> TypeTab
 }
 
 #[test]
+fn text_constants_and_extern_calls_are_typed_by_their_descriptor() {
+    // `return "abc".concat(t).length();` with `concat` and `length` externs (no class set:
+    // nothing resolves, so the descriptors type the calls, `docs/TYPES.md` §3).
+    let p = program("java-strings.dex");
+    let ids = Ids { p: &p };
+    let m = ids.method("Lfx/java/strings/Strings;->codePoints(Ljava/lang/String;)I");
+    let string = ids.ty("Ljava/lang/String;");
+    let mut b = Build::new(m);
+    let e = b.block();
+    let t = b.param(TypeHint::Exact(string));
+    let text = b.b.add_text("abc".encode_utf16().collect::<Vec<u16>>());
+    let k = b.konst(e, ConstValue::Text(text), TypeHint::Exact(string));
+    let concat = b.b.add_extern(dexrs_ir::ExternMethod {
+        class: string,
+        name: "concat".into(),
+        descriptor: "(Ljava/lang/String;)Ljava/lang/String;".into(),
+    });
+    let length = b.b.add_extern(dexrs_ir::ExternMethod {
+        class: string,
+        name: "length".into(),
+        descriptor: "()I".into(),
+    });
+    let args = b.args(&[k, t]);
+    let joined = b.op(e, TypeHint::Exact(string), |dst| Op::Invoke {
+        dst: Some(dst),
+        kind: InvokeKind::Virtual,
+        target: InvokeTarget::Extern(concat),
+        args,
+    });
+    let args = b.args(&[joined]);
+    let n = b.op(e, TypeHint::Int32, |dst| Op::Invoke {
+        dst: Some(dst),
+        kind: InvokeKind::Virtual,
+        target: InvokeTarget::Extern(length),
+        args,
+    });
+    b.term(e, Terminator::Return(Some(n)));
+    let ir = b.finish();
+    let decl = declared(m, vec![ids.class("Ljava/lang/String;")], prim(Prim::Int));
+    let table = infer(&p, &ir, &decl);
+    assert_eq!(table.value(k), &ids.class("Ljava/lang/String;"));
+    assert_eq!(table.value(joined), &ids.class("Ljava/lang/String;"));
+    assert_eq!(table.value(n), &prim(Prim::Int));
+    for v in [k, joined, n] {
+        assert!(table.marks(v).is_empty(), "{v}: {:?}", table.marks(v));
+    }
+    // Unresolved externs leave nothing under their key.
+    let sigs = UnitSignatures::of_irs(&p, [&ir]);
+    assert_eq!(sigs.externs().count(), 0);
+}
+
+#[test]
 fn a_chain_of_casts_costs_work_proportional_to_its_length() {
     // `check-cast p0, String` and `check-cast p0, CharSequence`, alternating.
     const N: usize = 60_000;

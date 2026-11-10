@@ -490,12 +490,15 @@ fn r8_to_string(facts: &UnitFacts<'_>, c: &ClassAst, m: MethodId) -> Option<Stri
             _ => None,
         }
     };
+    // A pool string or a folded `Text` alike (`docs/DEOBF.md` §2.2).
     let string_of = |v: dexrs_ir::ValueId| -> Option<String> {
         match inst_of(v)? {
             Op::Const {
-                value: ConstValue::String(s),
+                value: ConstValue::String(_) | ConstValue::Text(_),
                 ..
-            } => symbols.get_string(*s).map(str::to_owned),
+            } => ir
+                .const_string(symbols, v)
+                .map(|t| String::from_utf16_lossy(&t)),
             _ => None,
         }
     };
@@ -510,10 +513,10 @@ fn r8_to_string(facts: &UnitFacts<'_>, c: &ClassAst, m: MethodId) -> Option<Stri
         for id in &b.insts {
             let inst = ir.inst(*id)?;
             match &inst.op {
-                Op::Const { value, .. } => match value {
-                    ConstValue::String(sid) => {
-                        let text = symbols.get_string(*sid)?;
-                        match text {
+                Op::Const { dst, value } => match value {
+                    ConstValue::String(_) | ConstValue::Text(_) => {
+                        let text = String::from_utf16_lossy(&ir.const_string(symbols, *dst)?);
+                        match text.as_str() {
                             ";" | "[" | "=" | ", " | "]" => {}
                             t if t.split(';').all(|n| {
                                 n.chars()
@@ -726,7 +729,7 @@ fn rewrite(unit: &mut UnitAst, facts: &UnitFacts<'_>, p: &Plan) {
         for (param, f) in m.params.clone().iter().zip(&p.components) {
             let name = facts.symbols().get_field(*f).map(|s| s.name);
             if let Some(d) = m.body.local_mut(param.local) {
-                d.name_hint = name;
+                d.name_hint = name.map(dexrs_ast::NameHint::Dex);
             }
         }
         if p.hide_canonical {

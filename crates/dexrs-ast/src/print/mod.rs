@@ -52,6 +52,12 @@ pub struct PrintOptions {
     /// the unit's own top-level class, printed by its simple name; the recompilation oracle
     /// retries a unit whose imports fail with it.
     pub qualify_all: BTreeSet<ClassId>,
+    /// Whether a local name base that several locals of a piece of code take is numbered
+    /// from 1 for every one of them (`str1`, `str2`) instead of leaving the first plain
+    /// (`str`, `str2`); a base one local takes stays plain either way
+    /// (`docs/PLUGINS.md` §4.3, which also turns numbering on when a plugin asks through
+    /// `Hooks::number_duplicates`; the CLI never sets this option itself).
+    pub number_duplicates: bool,
 }
 
 /// Everything the printer reads besides the unit.
@@ -172,6 +178,8 @@ struct Printer<'a> {
     pkg: String,
     /// Whether every type prints fully qualified.
     qualify_all: bool,
+    /// Whether duplicate local name bases are numbered from 1.
+    number_duplicates: bool,
     /// Import decisions: the top-level types that print by simple name.
     simple_types: HashSet<(String, String)>,
     /// The simple names of `simple_types`.
@@ -283,6 +291,7 @@ impl<'a> Printer<'a> {
             out: Out::new(emit),
             pkg,
             qualify_all: ctx.options.qualify_all.contains(&unit.top),
+            number_duplicates: ctx.options.number_duplicates,
             simple_types: HashSet::new(),
             simple_names: HashSet::new(),
             imports: Vec::new(),
@@ -485,6 +494,29 @@ impl<'a> Printer<'a> {
             let l = l.strip_suffix('\r').unwrap_or(l);
             self.out.w(" * ");
             self.out.w(&crate::literal::escape_comment(l));
+            self.out.nl();
+        }
+        self.out.w(" */");
+        self.out.nl();
+    }
+
+    /// Writes a method's notes (`docs/DECOMPILE.md` §7): one block comment, one line per
+    /// note, each escaped as every comment is, with a newline inside a note written `\n`
+    /// so that it stays one line. Nothing for no notes.
+    fn notes(&mut self, notes: &[Box<str>]) {
+        if notes.is_empty() {
+            return;
+        }
+        self.out.w("/*");
+        self.out.nl();
+        for note in notes {
+            self.out.w(" * ");
+            for (k, part) in note.split('\n').enumerate() {
+                if k > 0 {
+                    self.out.w("\\n");
+                }
+                self.out.w(&crate::literal::escape_comment(part));
+            }
             self.out.nl();
         }
         self.out.w(" */");

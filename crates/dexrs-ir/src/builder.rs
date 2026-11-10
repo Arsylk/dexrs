@@ -7,10 +7,10 @@ use dexrs_model::{MethodId, TypeId};
 
 use crate::block::{Block, Catch, EdgeKind, Pred, Succ, Terminator, derive_succs};
 use crate::error::{Error, Result};
-use crate::ids::{ArrayDataId, BlockId, InstId, LocalRangeId, SwitchId, ValueId};
+use crate::ids::{ArrayDataId, BlockId, ExternId, InstId, LocalRangeId, SwitchId, TextId, ValueId};
 use crate::meta::MethodMeta;
 use crate::method::{LocalBinding, MethodIr};
-use crate::op::{ArrayData, Inst, Op, Operands, SwitchTable};
+use crate::op::{ArrayData, ExternMethod, Inst, Op, Operands, SwitchTable};
 use crate::value::{Def, TypeHint, Value};
 use crate::work;
 
@@ -109,6 +109,8 @@ pub struct IrBuilder {
     operands: Vec<ValueId>,
     switch_tables: Vec<SwitchTable>,
     array_data: Vec<ArrayData>,
+    texts: Vec<Box<[u16]>>,
+    externs: Vec<ExternMethod>,
     params: Vec<ValueId>,
     bindings: Vec<LocalBinding>,
     locals_ended: u32,
@@ -161,6 +163,8 @@ impl IrBuilder {
             operands: Vec::new(),
             switch_tables: Vec::new(),
             array_data: Vec::new(),
+            texts: Vec::new(),
+            externs: Vec::new(),
             params: Vec::new(),
             bindings: Vec::new(),
             locals_ended: 0,
@@ -685,6 +689,28 @@ impl IrBuilder {
         id
     }
 
+    /// Stores a string the program's pool does not hold, as UTF-16 code units, and returns
+    /// its id for a [`ConstValue::Text`](crate::ConstValue::Text) (`docs/IR.md` §1).
+    pub fn add_text(&mut self, units: impl Into<Box<[u16]>>) -> TextId {
+        let Some(id) = TextId::from_index(self.texts.len()) else {
+            self.fail(Error::TooMany { what: "texts" });
+            return TextId(u32::MAX);
+        };
+        self.texts.push(units.into());
+        id
+    }
+
+    /// Stores a framework method without a `MethodId` and returns its id for an
+    /// [`InvokeTarget::Extern`](crate::InvokeTarget::Extern) call (`docs/IR.md` §1).
+    pub fn add_extern(&mut self, method: ExternMethod) -> ExternId {
+        let Some(id) = ExternId::from_index(self.externs.len()) else {
+            self.fail(Error::TooMany { what: "externs" });
+            return ExternId(u32::MAX);
+        };
+        self.externs.push(method);
+        id
+    }
+
     // ---- edges ----
 
     /// Ends `block` with `term`, lifted from the instruction at `at`, or `at: None` when
@@ -1027,6 +1053,8 @@ impl IrBuilder {
             meta: self.meta,
             local_bindings,
             locals_ended: self.locals_ended,
+            texts: self.texts,
+            externs: self.externs,
         };
         Ok((
             ir,

@@ -12,6 +12,14 @@
 //!    enclosing scopes; a name freed when its scope ends may be reused by a sibling. A
 //!    local declared more than once (in disjoint sibling scopes, as duplicated code does)
 //!    keeps one name, which stays taken for the rest of the code once given.
+//!
+//! A local's base is its hint (the program's name or a provider's proposal,
+//! `docs/PLUGINS.md` §4.3) when that is a Java identifier and not a restricted identifier,
+//! else `e` for a catch parameter, else a name from its type. A base already taken gets the
+//! next free numeric suffix from 2 (`str`, `str2`). With numbering on
+//! ([`NameInputs::number_duplicates`]), a base more than one local of the code takes gets a
+//! suffix from 1 for every one of them, in declaration order (`str1`, `str2`), each the
+//! next number whose name is free; a base one local takes stays plain.
 
 use std::collections::{HashMap, HashSet};
 
@@ -19,7 +27,7 @@ use dexrs_model::{FieldId, Prim, Symbols, TypeId};
 
 use crate::alias::{AliasTable, RESTRICTED_IDENTIFIERS, is_java_identifier};
 use crate::expr::{Expr, ExprKind, LambdaBody, LocalId};
-use crate::stmt::{LocalDecl, LocalRole, Stmt};
+use crate::stmt::{LocalDecl, LocalRole, NameHint, Stmt};
 use crate::ty::JType;
 
 /// The names of one piece of code's locals and the layout decisions taken with them.
@@ -64,6 +72,9 @@ pub(crate) struct NameInputs<'a> {
     /// The nesting levels the printer will follow in this code; deeper parts print as a
     /// marker and are not walked.
     pub limit: usize,
+    /// Whether a base that several locals take is numbered from 1 for all of them
+    /// (`PrintOptions::number_duplicates`, `docs/PLUGINS.md` §4.3).
+    pub number_duplicates: bool,
 }
 
 /// Names the locals of a piece of code: `params` (in order), then everything `stmts` and
@@ -84,6 +95,7 @@ pub(crate) fn name_locals(
         decls: vec![0; locals.len()],
         fors: Vec::new(),
         statics: HashSet::new(),
+        catch_params: vec![false; locals.len()],
         depth: 0,
         limit: inputs.limit,
     };
@@ -114,15 +126,28 @@ pub(crate) fn name_locals(
         locals,
         statics,
         multi: pre.decls.iter().map(|d| *d > 1).collect(),
+        catch_params: pre.catch_params,
         names: vec![None; locals.len()],
         live: HashSet::new(),
         scopes: vec![Vec::new()],
         counters: HashMap::new(),
+        numbered: HashSet::new(),
         hoisted,
         unused: HashMap::new(),
         depth: 0,
         limit: inputs.limit,
     };
+    if inputs.number_duplicates {
+        // The locals the code names: a variable counts once the code declares or reads it;
+        // a table entry nothing reaches (a local an idiom pass inlined) is never printed.
+        let reached: Vec<bool> = pre
+            .decls
+            .iter()
+            .zip(&pre.last_use)
+            .map(|(d, u)| *d > 0 || *u > 0)
+            .collect();
+        n.count_bases(params, &reached);
+    }
     for p in params {
         match inputs.fixed.iter().find(|(l, _)| l == p) {
             Some((_, name)) => n.declare_fixed(*p, name),
@@ -195,6 +220,8 @@ struct PreWalk<'a> {
     /// the end of the loop, and whether the initialiser can stay in the header.
     fors: Vec<(usize, Vec<LocalId>, u32, bool)>,
     statics: HashSet<FieldId>,
+    /// Which locals are catch parameters (their base is `e` without a hint).
+    catch_params: Vec<bool>,
     depth: usize,
     limit: usize,
 }
@@ -258,6 +285,9 @@ impl PreWalk<'_> {
                 }
                 for c in catches {
                     self.declared(c.param);
+                    if let Some(slot) = self.catch_params.get_mut(c.param.index()) {
+                        *slot = true;
+                    }
                 }
             }
             Stmt::Declare { local, .. } => {
@@ -325,10 +355,14 @@ struct Namer<'a> {
     statics: HashSet<Box<str>>,
     /// The locals declared more than once.
     multi: Vec<bool>,
+    /// The catch parameters.
+    catch_params: Vec<bool>,
     names: Vec<Option<Box<str>>>,
     live: HashSet<Box<str>>,
     scopes: Vec<Vec<Box<str>>>,
     counters: HashMap<Box<str>, u32>,
+    /// With numbering on, the bases more than one local takes.
+    numbered: HashSet<Box<str>>,
     hoisted: HashSet<usize>,
     unused: HashMap<usize, Box<str>>,
     depth: usize,
@@ -356,10 +390,55 @@ impl Namer<'_> {
             || RESTRICTED_IDENTIFIERS.contains(&c)
     }
 
+    /// With numbering on: records the bases more than one local takes, counting every
+    /// local the code names from a base: the parameters, and the variables the code
+    /// declares or reads (`reached`, by `LocalId`), not a capture that takes the enclosing
+    /// code's name, nor a parameter whose name Java fixes.
+    fn count_bases(&mut self, params: &[LocalId], reached: &[bool]) {
+        let mut seen: HashMap<String, u32> = HashMap::new();
+        let fixed =
+            |id: LocalId| params.contains(&id) && self.inputs.fixed.iter().any(|(l, _)| *l == id);
+        for (i, d) in self.locals.iter().enumerate() {
+            let Some(id) = LocalId::from_index(i) else {
+                continue;
+            };
+            let skip = match d.role {
+                LocalRole::Captured(outer) => self
+                    .inputs
+                    .enclosing
+                    .is_some_and(|e| e.names.get(outer.index()).is_some()),
+                LocalRole::Var => {
+                    !params.contains(&id) && !reached.get(i).copied().unwrap_or(false)
+                }
+                LocalRole::Param => false,
+            };
+            if skip || fixed(id) {
+                continue;
+            }
+            let catch = self.catch_params.get(i).copied().unwrap_or(false);
+            let base = self.base(id, catch);
+            let count = seen.entry(base).or_insert(0);
+            *count = count.saturating_add(1);
+        }
+        self.numbered = seen
+            .into_iter()
+            .filter(|(_, n)| *n > 1)
+            .map(|(b, _)| b.into())
+            .collect();
+    }
+
     /// A fresh name from `base`, made live in the current scope.
     fn fresh(&mut self, base: &str) -> Box<str> {
-        let name: Box<str> = if self.taken(base) {
-            let mut k = self.counters.get(base).copied().unwrap_or(2);
+        self.fresh_from(base, false)
+    }
+
+    /// A fresh name from `base`, made live in the current scope: `base` itself when it is
+    /// free and not `numbered`, else `base` with the next free number (from 1 when
+    /// `numbered`, from 2 otherwise).
+    fn fresh_from(&mut self, base: &str, numbered: bool) -> Box<str> {
+        let name: Box<str> = if numbered || self.taken(base) {
+            let first = if numbered { 1 } else { 2 };
+            let mut k = self.counters.get(base).copied().unwrap_or(first);
             loop {
                 let c = format!("{base}{k}");
                 k = k.saturating_add(1);
@@ -384,7 +463,8 @@ impl Namer<'_> {
             return;
         }
         let base = self.base(id, catch_param);
-        let name = self.fresh(&base);
+        let numbered = self.numbered.contains(base.as_str());
+        let name = self.fresh_from(&base, numbered);
         if self.multi.get(id.index()).copied().unwrap_or(false) {
             // Never freed: no other local may take the name before a later declaration.
             if let Some(s) = self.scopes.last_mut() {
@@ -448,11 +528,14 @@ impl Namer<'_> {
         let Some(decl) = self.locals.get(id.index()) else {
             return "obj".into();
         };
-        if let Some(h) = decl.name_hint {
-            if let Some(s) = self.inputs.symbols.get_string(h) {
-                if is_java_identifier(s) && !RESTRICTED_IDENTIFIERS.contains(&s) {
-                    return s.into();
-                }
+        let hint = match &decl.name_hint {
+            Some(NameHint::Dex(h)) => self.inputs.symbols.get_string(*h),
+            Some(NameHint::Proposed(p)) => Some(&**p),
+            None => None,
+        };
+        if let Some(s) = hint {
+            if is_java_identifier(s) && !RESTRICTED_IDENTIFIERS.contains(&s) {
+                return s.into();
             }
         }
         if catch_param {

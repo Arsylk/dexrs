@@ -9,13 +9,13 @@
 use std::collections::VecDeque;
 
 use dexrs_ir::{
-    ConstValue, Def, EdgeKind, InstId, InvokeKind, InvokeTarget, Op, TypeHint, ValueId,
+    ConstValue, Def, EdgeKind, ExternId, InstId, InvokeKind, InvokeTarget, Op, TypeHint, ValueId,
 };
 use dexrs_model::{Prim, Subtype, TypeId};
 
 use super::{Cx, RefBound};
 use crate::lattice::{Candidates, Type, TypeArg, TypeVar, TypeVarOwner, Variance};
-use crate::sigs::{Growth, SUBST_WORK, WALK_WORK, erased_subtype};
+use crate::sigs::{ExternGeneric, Growth, SUBST_WORK, WALK_WORK, erased_subtype};
 use crate::table::{Conversion, ErasureCast, Marks, Repair, RepairKind, TypeTable, UseAt, UseSite};
 
 /// How many times one value is re-evaluated at most.
@@ -391,6 +391,12 @@ impl Cx<'_, '_> {
                 let p = *self.symbols.get_proto(sym.proto)?.params.get(*index)?;
                 Type::of_descriptor(self.symbols, p).filter(Type::is_reference)
             }
+            RefBound::ExternParam { ext, index, .. } => {
+                let e = self.ir.extern_method(*ext)?;
+                let (params, _) = e.descriptor_parts()?;
+                Type::of_descriptor_text(self.symbols, params.get(*index)?)
+                    .filter(Type::is_reference)
+            }
             RefBound::Field { field, .. } => {
                 let f = self.symbols.get_field(*field)?;
                 Type::of_descriptor(self.symbols, f.ty).filter(Type::is_reference)
@@ -699,8 +705,64 @@ impl Cx<'_, '_> {
                 args,
                 ..
             } => exact(self.invoke_type(m, kind, self.ir.operands_of(args))),
+            Op::Invoke {
+                kind,
+                target: InvokeTarget::Extern(x),
+                args,
+                ..
+            } => exact(self.extern_invoke_type(x, kind, self.ir.operands_of(args))),
             _ => None,
         }
+    }
+
+    /// The generic declaration `Extern` entry `x` resolves to, if the unit's signatures
+    /// hold it.
+    fn extern_generic(&self, x: ExternId) -> Option<&ExternGeneric> {
+        self.sigs.extern_method(self.ir.extern_method(x)?)
+    }
+
+    /// The result of an `Extern` call (`docs/DEOBF.md` §2.2): its generic type
+    /// ([`Self::extern_generic_type`]), else the erasure its descriptor names. The result's
+    /// hint cannot name a descriptor type the program does not intern, but a primitive
+    /// array needs no id: `toCharArray()[C` gives a `char[]` whether or not the program
+    /// interns `[C`, as the structurer and the idiom passes type the call.
+    fn extern_invoke_type(&self, x: ExternId, kind: InvokeKind, args: &[ValueId]) -> Option<Type> {
+        self.extern_generic_type(x, kind, args).or_else(|| {
+            let (_, ret) = self.ir.extern_method(x)?.descriptor_parts()?;
+            Type::of_descriptor_text(self.symbols, ret).filter(Type::is_reference)
+        })
+    }
+
+    /// The generic result of an `Extern` call: the declaration's result with the
+    /// receiver's type arguments substituted; `None` (the erasure) through a raw receiver
+    /// or without a signature.
+    fn extern_generic_type(&self, x: ExternId, kind: InvokeKind, args: &[ValueId]) -> Option<Type> {
+        let g = self.extern_generic(x)?;
+        if !g.from_signature || !g.ret.is_reference() {
+            return None;
+        }
+        let owner = TypeVarOwner::Class(g.declaring);
+        let t = if kind == InvokeKind::Static {
+            if Self::mentions(&g.ret, owner) {
+                return None;
+            }
+            g.ret.clone()
+        } else {
+            let recv = args.first().and_then(|&r| self.refs.get(r));
+            match self.view(recv, g.declaring)? {
+                View::Raw => return None,
+                View::Args(a) if Self::mentions(&g.ret, owner) => {
+                    self.subst_class(&g.ret, owner, &a)?
+                }
+                View::Plain | View::Args(_) => {
+                    if Self::mentions(&g.ret, owner) {
+                        return None;
+                    }
+                    g.ret.clone()
+                }
+            }
+        };
+        self.in_scope(&t).then_some(t)
     }
 
     /// The type of `new C(..)`: `C` with the type arguments its constructor's arguments
@@ -807,6 +869,10 @@ impl Cx<'_, '_> {
                 if Self::mentions(g.params.get(*index)?, TypeVarOwner::Method(*method)) {
                     return None;
                 }
+                (g.params.get(*index)?, g.declaring, *recv)
+            }
+            RefBound::ExternParam { ext, index, recv } => {
+                let g = self.extern_generic(*ext).filter(|g| g.from_signature)?;
                 (g.params.get(*index)?, g.declaring, *recv)
             }
             RefBound::Field { field, recv } => {
@@ -1068,6 +1134,17 @@ impl Cx<'_, '_> {
                         let p = self.through_receiver(p, g.declaring, *recv, table)?;
                         (!Self::mentions(&p, TypeVarOwner::Method(*method)) && self.in_scope(&p))
                             .then_some(p)
+                    });
+                generic.or_else(|| self.static_bound(b))
+            }
+            RefBound::ExternParam { ext, index, recv } => {
+                let generic = self
+                    .extern_generic(*ext)
+                    .filter(|g| g.from_signature)
+                    .and_then(|g| {
+                        let p = g.params.get(*index)?;
+                        let p = self.through_receiver(p, g.declaring, *recv, table)?;
+                        self.in_scope(&p).then_some(p)
                     });
                 generic.or_else(|| self.static_bound(b))
             }

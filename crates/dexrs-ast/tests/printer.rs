@@ -930,6 +930,7 @@ fn captured_locals_print_with_the_enclosing_name() {
                 values: vec![],
                 is_final: false,
                 role: LocalRole::Captured(LocalId(0)),
+                origin: None,
             })
             .unwrap();
     // A local of the anonymous method hinted like the captured one gets another name.
@@ -1155,11 +1156,12 @@ fn malformed_trees_print_without_panicking() {
         let cap =
             mb.m.body
                 .add_local(LocalDecl {
-                    name_hint: Some(dexrs_model::StringId(9999)),
+                    name_hint: Some(dexrs_ast::NameHint::Dex(dexrs_model::StringId(9999))),
                     ty: JType::class(ghost_type),
                     values: vec![],
                     is_final: false,
                     role: LocalRole::Captured(LocalId(77)),
+                    origin: None,
                 })
                 .unwrap();
         mb.push(decl(v, Some(local(cap, &JType::INT))));

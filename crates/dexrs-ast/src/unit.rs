@@ -545,6 +545,11 @@ pub struct MethodAst {
     pub hidden: Option<HiddenReason>,
     /// Comments printed before the declaration.
     pub comments: Vec<Box<str>>,
+    /// The deobfuscation stage's comment lines for the method (`docs/DEOBF.md` §12.2),
+    /// printed as one block comment before the declaration, one line each, a newline
+    /// inside a line written `\n` (`docs/DECOMPILE.md` §7). Empty unless a plugin's stage
+    /// cleaned the method.
+    pub notes: Vec<Box<str>>,
 }
 
 impl MethodAst {
@@ -566,6 +571,7 @@ impl MethodAst {
             tier: Tier::Expression,
             hidden: None,
             comments: Vec::new(),
+            notes: Vec::new(),
         }
     }
 

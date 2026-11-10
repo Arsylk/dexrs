@@ -130,7 +130,6 @@ fn enum_constant_names(program: &Program<'_>, lift_budget: u64) -> BTreeMap<Fiel
             };
             enum_order::constant_names(program, &lifter, &ir, &constants)
                 .into_iter()
-                .filter_map(|(f, name)| s.get_string(name).map(|n| (f, n.to_owned())))
                 .collect()
         })
         .collect();

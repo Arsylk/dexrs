@@ -6,11 +6,18 @@
 //! order, and builds the [`Plan`] with [`Plan::new`]; the plan never changes afterwards and
 //! is the only state the units share. The passes read it through
 //! [`UnitFacts::plan`](crate::UnitFacts::plan).
+//!
+//! When an IR stage ran (`docs/PLUGINS.md` §3.3, `docs/DEOBF.md` §1), the plan also holds the
+//! stage's results behind [`StagePlan`], a data-only view in this crate's vocabulary that
+//! `dexrs-decompile` implements and [`Plan::with_stage`] stores.
 
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 
 use dexrs_ast::{AliasTable, NameEnv};
+use dexrs_ir::MethodIr;
 use dexrs_model::{ClassId, FieldId, MethodId, Prim, Program, Symbols, TypeId};
 
 use crate::class::framework_ctors::ThisKeepingCtors;
@@ -313,6 +320,40 @@ impl InnerTable {
     }
 }
 
+/// The plan's view of an IR stage's results (`docs/PLUGINS.md` §3.3): which methods the stage
+/// cleaned, the cleaned IRs the plan kept, the comment lines rendered for each cleaned method,
+/// the references the cleaned IRs add, and the run's fatal error.
+///
+/// It is data only: the value holds no hook object, and every answer was computed when the
+/// plan was built, so the plan stays a pure function of its inputs. `dexrs-decompile`
+/// implements it (its `StageRun`, which also owns the stage's facts, records and report) and
+/// reaches its own type again through [`as_any`](Self::as_any); this crate never names a
+/// plugin type.
+pub trait StagePlan: Send + Sync + fmt::Debug {
+    /// The cleaned IR of method `m`, when the stage cleaned it and the plan kept the IR
+    /// (`DecompileOptions::keep_stage_irs`); `None` otherwise, and a consumer then reaches the
+    /// IR through `dexrs-decompile`'s `ir_of`.
+    fn kept_ir(&self, m: MethodId) -> Option<&MethodIr>;
+
+    /// Whether the stage cleaned method `m` (its `ir_of` is a cleaned IR, kept or not).
+    fn cleaned(&self, m: MethodId) -> bool;
+
+    /// The comment lines the stage rendered for method `m` when the plan recorded it
+    /// (`IrStage::notes`, `docs/DEOBF.md` §12.2), in order; empty when it rendered none.
+    fn notes(&self, m: MethodId) -> &[Box<str>];
+
+    /// The references the cleaned IRs make that their lifted IRs do not
+    /// (`docs/DEOBF.md` §1.4), already joined to the plan's declaration references.
+    fn added_refs(&self) -> &DeclRefs;
+
+    /// The run's fatal error (a JVM helper infrastructure failure, `docs/DEOBF.md` §3.4), the
+    /// first in method order, as its message; `None` when the stage met none.
+    fn fatal(&self) -> Option<&str>;
+
+    /// The implementation as [`Any`], so that `dexrs-decompile` can reach its own type.
+    fn as_any(&self) -> &dyn Any;
+}
+
 /// The parts of a plan, computed by `dexrs-decompile`'s `plan()`.
 #[derive(Clone, Debug, Default)]
 pub struct PlanParts {
@@ -345,6 +386,7 @@ pub struct Plan {
     known: KnownTypes,
     inner: Option<InnerTable>,
     this_keeping: ThisKeepingCtors,
+    stage: Option<Arc<dyn StagePlan>>,
 }
 
 impl Plan {
@@ -440,7 +482,22 @@ impl Plan {
             known: KnownTypes::of(program.symbols()),
             inner: None,
             this_keeping: ThisKeepingCtors::builtin(),
+            stage: None,
         })
+    }
+
+    /// The plan with an IR stage's results (`docs/PLUGINS.md` §3.3); without them (the
+    /// default) no stage ran and every method's IR is its lift.
+    #[must_use]
+    pub fn with_stage(mut self, stage: Arc<dyn StagePlan>) -> Self {
+        self.stage = Some(stage);
+        self
+    }
+
+    /// The IR stage's results, `None` when no stage ran.
+    #[must_use]
+    pub fn stage(&self) -> Option<&dyn StagePlan> {
+        self.stage.as_deref()
     }
 
     /// The plan with the program's inner-class decisions ([`inner_table()`]); without them
@@ -700,6 +757,72 @@ mod tests {
         assert_eq!(plan.inner(ClassId(2)), None);
         assert_eq!(plan.inner_table().map(InnerTable::len), Some(1));
         assert_eq!(d.fields().collect::<Vec<_>>(), [FieldId(4), FieldId(5)]);
+    }
+
+    /// A stage that cleaned method 3 and kept its IR, rendered one note for it, added one
+    /// reference and met a fatal error.
+    #[derive(Debug)]
+    struct FakeStage {
+        ir: MethodIr,
+        notes: Vec<Box<str>>,
+        refs: DeclRefs,
+    }
+
+    impl StagePlan for FakeStage {
+        fn kept_ir(&self, m: MethodId) -> Option<&MethodIr> {
+            (m == MethodId(3)).then_some(&self.ir)
+        }
+        fn cleaned(&self, m: MethodId) -> bool {
+            m == MethodId(3)
+        }
+        fn notes(&self, m: MethodId) -> &[Box<str>] {
+            if m == MethodId(3) { &self.notes } else { &[] }
+        }
+        fn added_refs(&self) -> &DeclRefs {
+            &self.refs
+        }
+        fn fatal(&self) -> Option<&str> {
+            Some("helper crashed")
+        }
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+    }
+
+    #[test]
+    fn the_stage_is_absent_until_given() {
+        let p = empty_program();
+        let plan = Plan::new(&p, PlanParts::default()).unwrap();
+        assert!(plan.stage().is_none());
+        let mut refs = DeclRefs::new();
+        refs.add(RefKey::Method(MethodId(9)), ClassId(1));
+        let mut b = dexrs_ir::IrBuilder::new(MethodId(3), dexrs_ir::MethodMeta::default());
+        let entry = b.new_block(dexrs_model::CodeUnit(0));
+        b.set_entry(entry);
+        b.set_term(entry, dexrs_ir::Terminator::Return(None), None);
+        let fake = FakeStage {
+            ir: b.finish().unwrap(),
+            notes: vec!["/* dex-rs deobf: 1 folds */".into()],
+            refs,
+        };
+        let plan = plan.with_stage(Arc::new(fake));
+        let stage = plan.stage().unwrap();
+        assert!(stage.cleaned(MethodId(3)));
+        assert!(!stage.cleaned(MethodId(4)));
+        assert!(stage.kept_ir(MethodId(3)).is_some());
+        assert!(stage.kept_ir(MethodId(4)).is_none());
+        assert_eq!(stage.notes(MethodId(3)).len(), 1);
+        assert!(stage.notes(MethodId(4)).is_empty());
+        assert_eq!(
+            stage.added_refs().of(RefKey::Method(MethodId(9))),
+            [ClassId(1)]
+        );
+        assert_eq!(stage.fatal(), Some("helper crashed"));
+        assert!(stage.as_any().downcast_ref::<FakeStage>().is_some());
+        // A clone of the plan shares the stage's results.
+        let copy = plan.clone();
+        assert!(copy.stage().is_some_and(|s| s.cleaned(MethodId(3))));
+        assert!(format!("{plan:?}").contains("FakeStage"));
     }
 
     #[test]

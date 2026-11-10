@@ -190,7 +190,11 @@ Phase 4, Kotlin). This is the contract for both. Read `docs/IR.md`,
      to the invoke, as for a single `<init>`). R8 removes a constructor call
      it proves always throws, or whose object nothing uses, and keeps the
      `NewInstance` for its class-initialisation effect: a `NewInstance` with
-     no `<init>` and no use of its value prints that effect exactly, as a
+     no `<init>` and no use of its value prints that effect exactly when the
+     instruction allocates (its class is defined by the program or the class
+     set, is neither abstract nor an interface, and is not
+     `java.lang.Class`; otherwise `new-instance` throws before initialising
+     anything, or nothing is known, and it is a structuring failure), as a
      call of a synthesised `private static void dexrs$init(Class<?> c)`
      (`Class.forName(c.getName(), true, c.getClassLoader())`, a
      `ClassNotFoundException` rethrown as `NoClassDefFoundError`) with the

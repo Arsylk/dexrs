@@ -42,7 +42,10 @@
 //! an id the method does not hold prints as itself, so any method prints, verified or not.
 //! Strings print quoted with Java escapes; control, line-separator and bidirectional
 //! characters print as `\uXXXX` in names and descriptors too, so every listing line is one
-//! line of plain text.
+//! line of plain text. A [`Text`](crate::ConstValue::Text) constant prints as
+//! `const text "..."` with the escapes of `dexrs_ast::JString` (lone surrogates as
+//! `\uXXXX`), and an [`Extern`](crate::InvokeTarget::Extern) call names its entry as
+//! `extern Lclass;->name(descriptor)`, so a cleaned IR prints as completely as a lifted one.
 
 use core::fmt::Write as _;
 
@@ -155,6 +158,91 @@ fn push_quoted(out: &mut String, s: &str) {
         }
     }
     out.push('"');
+}
+
+/// Appends the UTF-16 string `units` as a quoted Java string literal, with the escapes
+/// `dexrs_ast::JString` prints: `\b \t \n \f \r \" \\` by name, a surrogate pair as
+/// its character when that is printable, and every other unit that is not printable as
+/// Java writes it (a lone surrogate, a control or invisible character, a private-use or
+/// noncharacter code point) as `\uXXXX`. A character [`needs_escape`] names is escaped too,
+/// so the line stays one line of plain text.
+fn push_text(out: &mut String, units: &[u16]) {
+    out.push('"');
+    let mut i = 0;
+    while let Some(&u) = units.get(i) {
+        if (0xD800..0xDC00).contains(&u) {
+            if let Some(&lo) = units.get(i + 1) {
+                if (0xDC00..0xE000).contains(&lo) {
+                    let c = 0x10000 + ((u32::from(u) - 0xD800) << 10) + (u32::from(lo) - 0xDC00);
+                    match char::from_u32(c) {
+                        Some(ch) if is_printable(ch) && !needs_escape(ch) => out.push(ch),
+                        _ => {
+                            let _ = write!(out, "\\u{u:04x}\\u{lo:04x}");
+                        }
+                    }
+                    i += 2;
+                    continue;
+                }
+            }
+        }
+        match u {
+            0x08 => out.push_str("\\b"),
+            0x09 => out.push_str("\\t"),
+            0x0A => out.push_str("\\n"),
+            0x0C => out.push_str("\\f"),
+            0x0D => out.push_str("\\r"),
+            0x22 => out.push_str("\\\""),
+            0x5C => out.push_str("\\\\"),
+            _ => match char::from_u32(u32::from(u)) {
+                Some(c) if is_printable(c) && !needs_escape(c) => out.push(c),
+                _ => {
+                    let _ = write!(out, "\\u{u:04x}");
+                }
+            },
+        }
+        i += 1;
+    }
+    out.push('"');
+}
+
+/// Whether `dexrs_ast::JString` writes `c` as itself inside a literal (`dexrs_ast`'s
+/// `is_printable`, which this crate cannot name): not the C0 and C1 controls and DEL, the
+/// invisible and format characters, the private-use areas or the noncharacters.
+fn is_printable(c: char) -> bool {
+    let u = u32::from(c);
+    if u < 0x20 || (0x7F..=0x9F).contains(&u) {
+        return false;
+    }
+    if u < 0xA0 {
+        return true;
+    }
+    if u & 0xFFFE == 0xFFFE || (0xFDD0..=0xFDEF).contains(&u) {
+        return false;
+    }
+    !matches!(
+        u,
+        0xA0 | 0xAD
+            | 0x34F
+            | 0x61C
+            | 0x115F
+            | 0x1160
+            | 0x17B4
+            | 0x17B5
+            | 0x180B..=0x180F
+            | 0x2000..=0x200F
+            | 0x2028..=0x202F
+            | 0x205F..=0x206F
+            | 0x3000
+            | 0x3164
+            | 0xE000..=0xF8FF
+            | 0xFE00..=0xFE0F
+            | 0xFEFF
+            | 0xFFA0
+            | 0xFFF0..=0xFFFF
+            | 0x1_D173..=0x1_D17A
+            | 0xE_0000..=0xE_0FFF
+            | 0xF_0000..=0x0010_FFFF
+    )
 }
 
 /// Appends `values` separated by `, `.
@@ -421,6 +509,15 @@ impl<S: SymbolNames + ?Sized> Printer<'_, S> {
                     t.push_str("const string ");
                     self.quoted(t, s);
                 }
+                ConstValue::Text(x) => {
+                    t.push_str("const text ");
+                    match ir.text(x) {
+                        Some(units) => push_text(t, units),
+                        None => {
+                            let _ = write!(t, "<{x}>");
+                        }
+                    }
+                }
                 ConstValue::Class(ty) => {
                     t.push_str("const class ");
                     self.ty(t, ty);
@@ -538,6 +635,20 @@ impl<S: SymbolNames + ?Sized> Printer<'_, S> {
                     }
                     InvokeTarget::CallSite(cs) => {
                         let _ = write!(t, "{cs}");
+                    }
+                    InvokeTarget::Extern(x) => {
+                        t.push_str("extern ");
+                        match ir.extern_method(x) {
+                            Some(e) => {
+                                self.ty(t, e.class);
+                                t.push_str("->");
+                                push_safe(t, &e.name);
+                                push_safe(t, &e.descriptor);
+                            }
+                            None => {
+                                let _ = write!(t, "<{x}>");
+                            }
+                        }
                     }
                 }
                 t.push_str(" {");

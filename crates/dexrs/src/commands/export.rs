@@ -20,6 +20,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use dexrs_decompile::{DecompileOptions, ExportReport, REPORT_FILE};
+use dexrs_plugin::PluginOptions;
 
 use crate::commands::decompile::{
     FrameworkChoice, read_class_list, read_method_list, with_program,
@@ -43,10 +44,19 @@ pub struct ExportArgs {
     pub erase_class: Option<PathBuf>,
     /// Units whose types print fully qualified.
     pub qualify_all: Option<PathBuf>,
+    /// The enabled plugins and their options (`--plugins`, `-P`), resolved against the
+    /// plugins of this build ([`crate::plugins::resolve`]).
+    pub plugins: PluginOptions,
+    /// `--rename-short`: also rename short and long names (`docs/PLUGINS.md` §6.2).
+    pub rename_short: bool,
+    /// `--keep-stage-irs`: how many cleaned IRs the plan keeps, 0 for all
+    /// (`docs/DEOBF.md` §1.3).
+    pub keep_stage_irs: usize,
 }
 
 impl ExportArgs {
-    /// Options to export `path` into `out_dir` with the embedded framework class set.
+    /// Options to export `path` into `out_dir` with the embedded framework class set and no
+    /// plugin.
     pub fn new(path: impl Into<PathBuf>, out_dir: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
@@ -56,6 +66,9 @@ impl ExportArgs {
             force_fallback: None,
             erase_class: None,
             qualify_all: None,
+            plugins: PluginOptions::new(),
+            rename_short: false,
+            keep_stage_irs: 0,
         }
     }
 }

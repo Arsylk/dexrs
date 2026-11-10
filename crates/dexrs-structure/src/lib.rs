@@ -89,6 +89,19 @@
 //!   itself or not at all: an array of a class the program does not intern fails with
 //!   [`Error::UnnamedType`]. Only an expression's static type (a field's, a return
 //!   type) may stand in `java.lang.Object` for such a class.
+//! - A `NewInstance` with no `<init>` that nothing reads (no instruction, phi, terminator,
+//!   local copy or debug-local binding) and that allocates (its class is defined by the
+//!   program or the class set, is neither abstract nor an interface, and is not
+//!   `java.lang.Class`: for any other the instruction throws before it initialises
+//!   anything) prints its class-initialisation effect as
+//!   `dexrs$init(X.class);` (`docs/STRUCTURE.md` §2 step 5): an
+//!   [`ExprKind::SynthCall`](dexrs_ast::ExprKind::SynthCall) naming the method's own
+//!   class, which finish declares, carrying the allocation's provenance, with a
+//!   synthesised class literal typed `Class<X>`. A program that does not intern
+//!   `java.lang.Class` keeps the structuring failure (no helper could be declared there
+//!   either). The deobfuscation stage's `Text` constants print as string literals of
+//!   their UTF-16 code units and its `Extern` calls as
+//!   [`ExprKind::ExternCall`](dexrs_ast::ExprKind::ExternCall) (`docs/DEOBF.md` §2.2).
 //! - An effectful value computed before a `NewInstance` is never inlined into the `new`
 //!   formed at its `<init>`: Java allocates before it evaluates the arguments. An earlier
 //!   effectful definition whose one use is the same as the value being defined, and reads
@@ -194,7 +207,7 @@ mod wait;
 
 use dexrs_ast::{Body, MethodKind, Tier};
 use dexrs_ir::{BlockId, DomTree, Fuel, MethodIr, Op, ValueId};
-use dexrs_model::Program;
+use dexrs_model::{Program, TypeId};
 use dexrs_types::{Type, TypeTable, UnitSignatures};
 
 pub use check::check_completeness;
@@ -584,6 +597,10 @@ fn setup(cx: &mut Cx<'_, '_>) -> Result<()> {
     // NewInstance -> its <init> calls.
     let mut inits: Vec<Vec<dexrs_ir::InstId>> = vec![Vec::new(); ir.values.len()];
     let mut walks: Option<Walks> = None;
+    // Which values anything reads, computed when an allocation has no <init>.
+    let mut read: Option<Vec<bool>> = None;
+    // `dexrs$init(X.class)` needs `java.lang.Class` for the literal's type.
+    let class_type = symbols.lookup_type("Ljava/lang/Class;");
     for (k, inst) in ir.insts.iter().enumerate() {
         let Some(i) = dexrs_ir::InstId::from_index(k) else {
             continue;
@@ -600,9 +617,24 @@ fn setup(cx: &mut Cx<'_, '_>) -> Result<()> {
             continue;
         };
         match inst.op {
-            Op::NewInstance { dst, .. } => {
+            Op::NewInstance { dst, ty } => {
                 let calls = inits.get(dst.index()).cloned().unwrap_or_default();
                 if calls.is_empty() {
+                    // R8 keeps an allocation whose constructor call it removed for its
+                    // class-initialisation effect: with nothing reading the object, it
+                    // prints that effect exactly, when allocating would succeed.
+                    if read.is_none() {
+                        read = Some(read_values(cx)?);
+                    }
+                    let unread = read
+                        .as_ref()
+                        .is_some_and(|r| !r.get(dst.index()).copied().unwrap_or(true));
+                    if unread && class_type.is_some() && instantiable(cx.program, ty) {
+                        if let Some(s) = cx.special.get_mut(k) {
+                            *s = Special::ClassInit;
+                        }
+                        continue;
+                    }
                     return Err(Error::Uninitialised {
                         inst: i,
                         why: "a NewInstance without its <init>",
@@ -665,6 +697,54 @@ fn setup(cx: &mut Cx<'_, '_>) -> Result<()> {
     }
     hoist_ctor_calls(cx)?;
     Ok(())
+}
+
+/// Whether `new-instance ty` allocates, so that an allocation nothing reads has one
+/// effect, the initialisation of `ty` that `dexrs$init(ty.class)` prints: `ty` is a class
+/// the program or the class set defines, neither abstract nor an interface, and not
+/// `java.lang.Class`. For the others the instruction throws before it initialises
+/// anything (`InstantiationError` for an abstract class or an interface, as `new` does,
+/// JVMS §6.5; ART refuses to allocate a `Class`), and nothing is known of a class neither
+/// defines.
+fn instantiable(program: &Program<'_>, ty: TypeId) -> bool {
+    let s = program.symbols();
+    if !s.is_class(ty) || s.type_desc(ty) == "Ljava/lang/Class;" {
+        return false;
+    }
+    let access = match program.class(ty) {
+        Some(def) => def.access,
+        None => match program.class_decl(ty) {
+            Some(d) => d.class_access,
+            None => return false,
+        },
+    };
+    !access.is_abstract() && !access.is_interface()
+}
+
+/// Which values of the method anything reads: an instruction (a phi included), a
+/// terminator, a local copy the type table records, or a debug local's binding.
+fn read_values(cx: &mut Cx<'_, '_>) -> Result<Vec<bool>> {
+    let ir = cx.ir;
+    cx.charge(ir.insts.len() as u64 + ir.blocks.len() as u64 + ir.local_bindings.len() as u64)?;
+    let mut read = vec![false; ir.values.len()];
+    let mut mark = |v: ValueId| {
+        if let Some(r) = read.get_mut(v.index()) {
+            *r = true;
+        }
+    };
+    for inst in &ir.insts {
+        ir.uses_of(inst).for_each(&mut mark);
+    }
+    for b in &ir.blocks {
+        b.term.uses().into_iter().flatten().for_each(&mut mark);
+    }
+    for c in cx.table.copies() {
+        mark(c.value);
+    }
+    for b in &ir.local_bindings {
+        mark(b.value);
+    }
+    Ok(read)
 }
 
 /// R8's horizontal class merging leaves one argument-free `super()` per merged class, on

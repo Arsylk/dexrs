@@ -330,10 +330,11 @@ fn d8_helper_names(
             _ => None,
         }
     };
-    match (constant(*class)?, constant(*names)?) {
-        (ConstValue::Class(t), ConstValue::String(n)) if t == ty => {
-            s.get_string(n).map(str::to_owned)
-        }
+    match constant(*class)? {
+        // The names, a pool string or a folded `Text` alike (`docs/DEOBF.md` §2.2).
+        ConstValue::Class(t) if t == ty => ir
+            .const_string(s, *names)
+            .map(|n| String::from_utf16_lossy(&n)),
         _ => None,
     }
 }

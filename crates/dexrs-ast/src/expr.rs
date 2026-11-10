@@ -124,6 +124,7 @@ impl Expr {
             ExprKind::Assign { .. }
             | ExprKind::Call { .. }
             | ExprKind::SynthCall { .. }
+            | ExprKind::ExternCall { .. }
             | ExprKind::New { .. } => true,
             ExprKind::Unary { op, .. } => op.is_increment(),
             _ => false,
@@ -190,7 +191,9 @@ pub enum ExprKind {
     Call {
         /// The receiver, `None` for a static call.
         recv: Option<Box<Expr>>,
-        /// The called method. A [`InvokeTarget::CallSite`] target has no Java form (raw).
+        /// The called method. A [`InvokeTarget::CallSite`] target has no Java form (raw); an
+        /// [`InvokeTarget::Extern`] target never reaches the AST (structure turns such a
+        /// call into an [`ExprKind::ExternCall`]), and [`verify`](crate::verify()) rejects it.
         target: InvokeTarget,
         /// How it is invoked.
         kind: InvokeKind,
@@ -213,6 +216,28 @@ pub enum ExprKind {
         type_args: Vec<JType>,
         /// The arguments.
         args: Vec<Expr>,
+    },
+    /// A call of a framework method that has no `MethodId` (`docs/DEOBF.md` §2.2), named
+    /// by the class the call prints against, its name and its descriptor: the deobfuscation
+    /// stage's [`InvokeTarget::Extern`]. It prints like a [`Call`](Self::Call) whose target
+    /// the class set declares, and the alias table never renames it. A static call has no
+    /// receiver; an `invoke-super` has [`ExprKind::Super`] or [`ExprKind::OuterSuper`] as
+    /// its receiver, as for a `Call`.
+    ExternCall {
+        /// The class the call names (the method resolves from it over the class set).
+        class: TypeId,
+        /// The method's name.
+        name: Box<str>,
+        /// The method's descriptor, such as `(I)Ljava/lang/String;`.
+        descriptor: Box<str>,
+        /// How it is invoked.
+        kind: InvokeKind,
+        /// The receiver, `None` for a static call.
+        recv: Option<Box<Expr>>,
+        /// The arguments, without the receiver.
+        args: Vec<Expr>,
+        /// Explicit type arguments, usually empty.
+        type_args: Vec<JType>,
     },
     /// `new T(args)`, `outer.new Inner(args)` or an anonymous class `new T(args) { .. }`.
     New {
@@ -346,8 +371,17 @@ impl ExprKind {
             | Self::Call {
                 kind: InvokeKind::Custom,
                 ..
+            }
+            | Self::ExternCall {
+                kind: InvokeKind::Custom | InvokeKind::Polymorphic,
+                ..
             } => Some("invoke-custom"),
             Self::Call {
+                kind: InvokeKind::Super,
+                recv: Some(r),
+                ..
+            }
+            | Self::ExternCall {
                 kind: InvokeKind::Super,
                 recv: Some(r),
                 ..
@@ -385,7 +419,9 @@ impl ExprKind {
                 f(idx);
             }
             Self::ArrayLength(a) => f(a),
-            Self::Call { recv, args, .. } | Self::SynthCall { recv, args, .. } => {
+            Self::Call { recv, args, .. }
+            | Self::SynthCall { recv, args, .. }
+            | Self::ExternCall { recv, args, .. } => {
                 if let Some(r) = recv {
                     f(r);
                 }
@@ -452,7 +488,9 @@ impl ExprKind {
                 f(idx);
             }
             Self::ArrayLength(a) => f(a),
-            Self::Call { recv, args, .. } | Self::SynthCall { recv, args, .. } => {
+            Self::Call { recv, args, .. }
+            | Self::SynthCall { recv, args, .. }
+            | Self::ExternCall { recv, args, .. } => {
                 if let Some(r) = recv {
                     f(r);
                 }

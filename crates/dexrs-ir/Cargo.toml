@@ -14,6 +14,9 @@ dexrs-insn = { workspace = true }
 
 [dev-dependencies]
 dexrs-testkit = { workspace = true }
+# The listing writes a `Text` constant with the escapes of `dexrs_ast::JString`; a test
+# compares the two.
+dexrs-ast = { workspace = true }
 
 [lints]
 workspace = true

@@ -18,6 +18,10 @@ dexrs-model = { workspace = true }
 dexrs-lift = { workspace = true }
 dexrs-container = { workspace = true }
 dexrs-testkit = { workspace = true, features = ["classset"] }
+# The plugin-vocabulary tests type and recompile what they structure (check_types, the
+# plan's aliases) and run the class-initialisation shape through the whole pipeline.
+dexrs-idioms = { workspace = true }
+dexrs-decompile = { workspace = true }
 
 [lints]
 workspace = true

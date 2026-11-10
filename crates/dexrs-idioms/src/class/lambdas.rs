@@ -1916,6 +1916,11 @@ fn import(
         if d.role == LocalRole::Param {
             d.role = LocalRole::Var;
         }
+        // Its values index the implementation method's IR (`docs/PLUGINS.md` §4.3), unless
+        // an earlier import brought it into that method from another one.
+        if d.origin.is_none() {
+            d.origin = Some(m.id);
+        }
         locals.push(d);
         map.insert(id, new);
     }

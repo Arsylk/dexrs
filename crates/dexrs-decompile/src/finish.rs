@@ -1584,7 +1584,10 @@ fn raises_in(stmts: &[Stmt]) -> bool {
     walk::for_each_expr(stmts, &mut |e| {
         if matches!(
             e.kind,
-            ExprKind::Call { .. } | ExprKind::New { .. } | ExprKind::SynthCall { .. }
+            ExprKind::Call { .. }
+                | ExprKind::New { .. }
+                | ExprKind::SynthCall { .. }
+                | ExprKind::ExternCall { .. }
         ) {
             hit = true;
         }

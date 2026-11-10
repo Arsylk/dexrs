@@ -561,6 +561,7 @@ pub fn recompile(
             erase_class: erase.clone(),
             print: dexrs_ast::PrintOptions {
                 qualify_all: qualify.clone(),
+                ..dexrs_ast::PrintOptions::default()
             },
             ..DecompileOptions::default()
         };

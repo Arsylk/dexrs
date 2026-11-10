@@ -25,10 +25,12 @@ fn bytes(name: &str) -> &'static [u8] {
     static TRY: LazyLock<Vec<u8>> = LazyLock::new(|| read("java-trycatch.dex"));
     static RECORDS: LazyLock<Vec<u8>> = LazyLock::new(|| read("java-records34.dex"));
     static INNER: LazyLock<Vec<u8>> = LazyLock::new(|| read("java-inner.dex"));
+    static STATICS: LazyLock<Vec<u8>> = LazyLock::new(|| read("java-statics.dex"));
     match name {
         "java-arith.dex" => &ARITH,
         "java-records34.dex" => &RECORDS,
         "java-inner.dex" => &INNER,
+        "java-statics.dex" => &STATICS,
         _ => &TRY,
     }
 }
@@ -944,6 +946,121 @@ fn a_new_object_fuses_with_its_init_across_blocks() {
         Some(crate::Removal::ConstructorFusion),
         "{text}"
     );
+}
+
+/// `new X` with no `<init>` in `static void writeAll(Statics)` of `p` (a program of
+/// `java-statics.dex`, which interns `java.lang.Class`, the class literal's type), `X`
+/// named by `class`: `used` tests the object with `instanceof` first.
+fn allocation_without_init(
+    p: &Program<'_>,
+    class: &str,
+    used: bool,
+    tier: Tier,
+) -> crate::Result<(Structured, String)> {
+    let m = method(
+        p,
+        "Lfx/java/statics/Statics;->writeAll(Lfx/java/statics/Statics;)V",
+    );
+    let statics = ty(p, "Lfx/java/statics/Statics;");
+    let x = ty(p, class);
+    let mut b = Build::new(m);
+    b.param(TypeHint::Exact(statics));
+    let e = b.block();
+    let v = b.op(e, TypeHint::Exact(x), |dst| Op::NewInstance { dst, ty: x });
+    if used {
+        b.op(e, TypeHint::Prim(Prim::Boolean), |dst| Op::InstanceOf {
+            dst,
+            obj: v,
+            ty: x,
+        });
+    }
+    b.ret(e, None);
+    let ir = b.finish();
+    let decl = declared(m, vec![Type::class(statics)], Type::Prim(Prim::Void));
+    run(p, &ir, &decl, tier)
+}
+
+/// Checks that `st` is one `dexrs$init(X.class);` statement standing for the allocation.
+fn assert_class_init(st: &Structured, text: &str, simple: &str) {
+    assert!(
+        text.contains(&format!("dexrs$init({simple}.class);")),
+        "{text}"
+    );
+    assert!(!text.contains("new "), "{text}");
+    let call = st.body.stmts.iter().find_map(|x| match x {
+        dexrs_ast::Stmt::Expr(e) => Some(e),
+        _ => None,
+    });
+    let Some(call) = call else {
+        panic!("no statement: {text}");
+    };
+    let dexrs_ast::ExprKind::SynthCall {
+        name, args, recv, ..
+    } = &call.kind
+    else {
+        panic!("not a synthesised call: {text}");
+    };
+    assert_eq!(&**name, "dexrs$init");
+    assert!(recv.is_none());
+    assert!(matches!(
+        args.as_slice(),
+        [dexrs_ast::Expr {
+            kind: dexrs_ast::ExprKind::ClassLit(_),
+            prov: None,
+            ..
+        }]
+    ));
+    assert!(call.prov.is_some(), "the call stands for the allocation");
+    assert_eq!(call.ty, dexrs_ast::JType::VOID);
+}
+
+#[test]
+fn an_unread_allocation_without_init_prints_its_class_initialisation() {
+    // R8 dropped the constructor call of an object nothing uses and kept the allocation
+    // for its class-initialisation effect (`docs/STRUCTURE.md` §2 step 5): a concrete class
+    // the program defines.
+    let p = program("java-statics.dex");
+    for tier in [Tier::Expression, Tier::Statement] {
+        let (st, text) =
+            allocation_without_init(&p, "Lfx/java/statics/Statics;", false, tier).unwrap();
+        assert_class_init(&st, &text, "Statics");
+    }
+    // A concrete class of the class set.
+    if let Some(p) = program_with_platform("java-statics.dex") {
+        let (st, text) =
+            allocation_without_init(&p, "Ljava/lang/Object;", false, Tier::Expression).unwrap();
+        assert_class_init(&st, &text, "Object");
+    }
+}
+
+#[test]
+fn an_allocation_without_init_whose_object_is_read_stays_uninitialised() {
+    let p = program("java-statics.dex");
+    let err = allocation_without_init(&p, "Lfx/java/statics/Statics;", true, Tier::Expression)
+        .unwrap_err();
+    assert!(matches!(err, crate::Error::Uninitialised { .. }), "{err:?}");
+}
+
+#[test]
+fn an_allocation_that_would_throw_or_of_an_unknown_class_stays_uninitialised() {
+    // `new-instance` of an interface throws `InstantiationError` and of `java.lang.Class`
+    // fails in ART, before either initialises anything; of a class neither the program nor
+    // a class set defines (here `java.lang.Object` without a class set) nothing is known.
+    // `dexrs$init` would run an initialiser the bytecode never reaches.
+    let p = program("java-statics.dex");
+    for class in [
+        "Lfx/java/statics/Statics$Consts;",
+        "Ljava/lang/Class;",
+        "Ljava/lang/Object;",
+    ] {
+        for tier in [Tier::Expression, Tier::Statement] {
+            let err = allocation_without_init(&p, class, false, tier).unwrap_err();
+            assert!(
+                matches!(err, crate::Error::Uninitialised { .. }),
+                "{class}: {err:?}"
+            );
+        }
+    }
 }
 
 /// `Object v = new Object` shared by two `<init>` calls, one per arm of `if (z == null)`:

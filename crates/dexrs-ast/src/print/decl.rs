@@ -290,6 +290,7 @@ impl<'a> Printer<'a> {
                 enclosing: self.enclosing_names(),
                 fixed,
                 limit: self.remaining_depth(),
+                number_duplicates: self.number_duplicates,
             };
             name_locals(&inputs, locals, params, stmts, exprs)
         };
@@ -421,6 +422,7 @@ impl<'a> Printer<'a> {
     fn method_decl(&mut self, c: &'a ClassAst, m: &'a MethodAst) {
         let outer_member = self.member.replace(MemberKey::Method(m.id));
         let start = self.out.start();
+        self.notes(&m.notes);
         for text in &m.comments {
             self.comment_lines(text);
         }

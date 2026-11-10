@@ -413,6 +413,24 @@ fn boolean(cx: &Cx<'_>, slot: &mut Expr) -> bool {
 
 /// The parameter types (decided ones) of the call or creation `e`.
 fn params(cx: &Cx<'_>, e: &Expr) -> Option<Vec<Option<JType>>> {
+    // An extern call's slots are its declaration's (`docs/DEOBF.md` §2.2), keyed on the
+    // class, name and descriptor it names.
+    if let ExprKind::ExternCall {
+        class,
+        name,
+        descriptor,
+        kind,
+        recv,
+        args,
+        ..
+    } = &e.kind
+    {
+        let (ps, varargs) = cx.with_typer(|t| {
+            let r = recv.as_deref().map(|r| t.extern_receiver(r, *class));
+            t.extern_params(*class, name, descriptor, *kind, r.as_ref())
+        })?;
+        return sure_slots(ps, varargs, args.len());
+    }
     let (m, kind, recv, type_args, args) = match &e.kind {
         ExprKind::Call {
             recv,
@@ -438,7 +456,17 @@ fn params(cx: &Cx<'_>, e: &Expr) -> Option<Vec<Option<JType>>> {
         let r = recv.map(|r| t.call_receiver(r, m));
         t.params_of(m, kind, r.as_ref(), type_args, args)
     })?;
-    if ps.len() != args.len() {
+    sure_slots(ps, varargs, args.len())
+}
+
+/// The sure parameter types of a call with `args` arguments, one per argument, the
+/// variable-arity one left out; `None` when the counts differ.
+fn sure_slots(
+    ps: Vec<crate::typing::Typed>,
+    varargs: bool,
+    args: usize,
+) -> Option<Vec<Option<JType>>> {
+    if ps.len() != args {
         return None;
     }
     let n = ps.len();
@@ -510,7 +538,7 @@ fn raw_receiver(cx: &Cx<'_>, e: &mut Expr) -> bool {
 fn rewrite_expr(cx: &Cx<'_>, e: &mut Expr) -> bool {
     let mut changed = raw_receiver(cx, e);
     let call_params = match &e.kind {
-        ExprKind::Call { .. } | ExprKind::New { .. } => params(cx, e),
+        ExprKind::Call { .. } | ExprKind::New { .. } | ExprKind::ExternCall { .. } => params(cx, e),
         _ => None,
     };
     match &mut e.kind {
@@ -523,7 +551,9 @@ fn rewrite_expr(cx: &Cx<'_>, e: &mut Expr) -> bool {
                 changed |= fit(cx, value, &t, true);
             }
         }
-        ExprKind::Call { args, .. } | ExprKind::New { args, .. } => {
+        ExprKind::Call { args, .. }
+        | ExprKind::New { args, .. }
+        | ExprKind::ExternCall { args, .. } => {
             if let Some(ps) = call_params {
                 for (a, p) in args.iter_mut().zip(&ps) {
                     if let Some(p) = p {

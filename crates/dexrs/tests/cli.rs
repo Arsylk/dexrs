@@ -141,6 +141,152 @@ fn binary_exit_code_2_for_bad_arguments() {
     }
 }
 
+#[cfg(all(feature = "smart-naming", feature = "string-decrypt"))]
+#[test]
+fn binary_exit_code_2_for_bad_plugin_flags() {
+    let dex = fixture("java-arith.dex");
+    let d = dex.as_str();
+    let cases: Vec<(Vec<&str>, &str)> = vec![
+        (
+            vec!["decompile", d, "--plugins", "nope"],
+            "unknown plugin `nope`",
+        ),
+        (
+            vec!["export", d, "-o", "x", "--plugins", "nope"],
+            "unknown plugin `nope`",
+        ),
+        (
+            vec!["decompile", d, "-P", "smart-naming.impl-naming=false"],
+            "which is not enabled",
+        ),
+        (
+            vec![
+                "export",
+                d,
+                "-o",
+                "x",
+                "--plugins",
+                "smart-naming",
+                "-P",
+                "smart-naming.x=1",
+            ],
+            "plugin `smart-naming` has no option `x`",
+        ),
+        (
+            vec![
+                "decompile",
+                d,
+                "--plugins",
+                "string-decrypt",
+                "-P",
+                "string-decrypt.min-sdk=x",
+            ],
+            "the option takes an integer",
+        ),
+        (
+            vec![
+                "decompile",
+                d,
+                "--plugins",
+                "string-decrypt",
+                "-P",
+                "string-decrypt.min-sdk=0",
+            ],
+            "an integer from 1 to 1000",
+        ),
+        (vec!["decompile", d, "-P", "bad"], "a setting is written"),
+        (
+            vec!["decompile", d, "--keep-stage-irs", "x"],
+            "--keep-stage-irs needs a number",
+        ),
+        (vec!["plugins", "extra"], "unexpected argument `extra`"),
+    ];
+    for (args, message) in cases {
+        let run = dexrs(&args);
+        assert_eq!(run.code, 2, "{args:?}: {}", run.stderr);
+        assert!(run.stdout.is_empty(), "{args:?}");
+        assert!(run.stderr.contains(message), "{args:?}: {}", run.stderr);
+        assert!(
+            run.stderr.ends_with("run `dexrs --help` for the usage\n"),
+            "{}",
+            run.stderr
+        );
+    }
+}
+
+#[cfg(all(feature = "smart-naming", feature = "string-decrypt"))]
+#[test]
+fn binary_lists_the_plugins_of_its_build() {
+    let run = dexrs(["plugins"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stderr.is_empty(), "{}", run.stderr);
+    assert!(
+        run.stdout.starts_with("smart-naming 1.1.2\n"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains("\nstring-decrypt 2.0.0\n"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout
+            .contains("  -P string-decrypt.min-sdk=<integer 1..=1000>  (default: 1)\n"),
+        "{}",
+        run.stdout
+    );
+    let run = dexrs(["plugins", "--help"]);
+    assert_eq!(run.code, 0);
+    assert!(run.stdout.starts_with("usage: dexrs plugins"));
+    // The plugin flags parse and the export runs: the skeleton plugins offer no hook yet.
+    let dex = fixture("java-arith.dex");
+    let run = dexrs([
+        "decompile",
+        dex.as_str(),
+        "--class",
+        "fx.java.arith.Arith",
+        "--plugins",
+        "smart-naming,string-decrypt",
+        "-P",
+        "string-decrypt.min-sdk=21",
+        "--rename-short",
+        "--keep-stage-irs",
+        "1",
+    ]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.contains("class Arith"), "{}", run.stdout);
+}
+
+/// A build without a plugin's feature refuses to enable it, and lists it as left out.
+#[cfg(not(all(feature = "smart-naming", feature = "string-decrypt")))]
+#[test]
+fn binary_refuses_a_plugin_its_build_leaves_out() {
+    let dex = fixture("java-arith.dex");
+    let left_out = if cfg!(feature = "string-decrypt") {
+        "smart-naming"
+    } else {
+        "string-decrypt"
+    };
+    let run = dexrs(["decompile", dex.as_str(), "--plugins", left_out]);
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(
+        run.stderr.contains(&format!(
+            "plugin `{left_out}` is not compiled into this build"
+        )),
+        "{}",
+        run.stderr
+    );
+    let run = dexrs(["plugins"]);
+    assert_eq!(run.code, 0);
+    assert!(
+        run.stdout
+            .contains(&format!("{left_out} (not compiled into this build)\n")),
+        "{}",
+        run.stdout
+    );
+}
+
 #[test]
 fn binary_prints_help_and_version() {
     for args in [&[][..], &["help"], &["--help"], &["-h"]] {
