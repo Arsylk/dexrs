@@ -10,8 +10,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dexrs_ast::{
-    Body, ClassAst, Expr, ExprKind, HiddenReason, JRefQualifier, JType, LabelId, LambdaBody,
-    Literal, LocalDecl, LocalId, LocalRole, MemberAst, MemberKey, MethodAst, Stmt, UnitAst,
+    Body, ClassAst, Expr, ExprKind, HiddenReason, JRefQualifier, JType, JTypeArg, JTypeVarOwner,
+    LabelId, LambdaBody, Literal, LocalDecl, LocalId, LocalRole, MemberAst, MemberKey, MethodAst,
+    Stmt, UnitAst,
 };
 use dexrs_ir::Fuel;
 use dexrs_model::{AccessFlags, ClassId, Enclosing, FieldId, MethodId, Prim, TypeId};
@@ -47,6 +48,54 @@ pub(crate) fn declares_method_named(facts: &UnitFacts<'_>, c: &ClassAst, name: &
 pub(crate) fn field_name<'p>(facts: &UnitFacts<'p>, f: FieldId) -> Option<&'p str> {
     let s = facts.symbols().get_field(f)?;
     facts.symbols().get_string(s.name)
+}
+
+/// Whether `t` can be written in a cast or declaration a pass synthesises: no wildcard used
+/// as a type, no `null` type, no intersection, and type variables only when `vars` allows
+/// them and they are a class's (a method's own are inferred at each call, and a
+/// synthesised member cannot name them).
+pub(crate) fn writable(t: &JType, vars: bool, depth: usize) -> bool {
+    if depth > 64 {
+        return false;
+    }
+    match t {
+        JType::Wildcard(_) | JType::Null | JType::Intersection(_) => false,
+        JType::TypeVar { owner, .. } => vars && matches!(owner, JTypeVarOwner::Class(_)),
+        JType::Array(c) => writable(c, vars, depth + 1),
+        JType::Class { args, outer, .. } => {
+            outer
+                .as_deref()
+                .is_none_or(|o| writable(o, vars, depth + 1))
+                && args.iter().all(|a| match a {
+                    JTypeArg::Any => true,
+                    JTypeArg::Type(x) | JTypeArg::Extends(x) | JTypeArg::Super(x) => {
+                        writable(x, vars, depth + 1)
+                    }
+                })
+        }
+        JType::Prim(_) => true,
+    }
+}
+
+/// The erasure of type `ty` as a Java type: a primitive, a class, or an array of them;
+/// `None` for an array whose element type the program does not intern.
+pub(crate) fn erased_type(facts: &UnitFacts<'_>, ty: TypeId) -> Option<JType> {
+    let symbols = facts.symbols();
+    if let Some(p) = symbols.prim(ty) {
+        return Some(JType::Prim(p));
+    }
+    let d = symbols.type_desc(ty);
+    let elem = d.trim_start_matches('[');
+    let dims = d.len().saturating_sub(elem.len());
+    if dims == 0 {
+        return Some(JType::class(ty));
+    }
+    let e = symbols.lookup_type(elem)?;
+    let mut t = symbols.prim(e).map_or_else(|| JType::class(e), JType::Prim);
+    for _ in 0..dims {
+        t = t.array_of();
+    }
+    Some(t)
 }
 
 /// The class method reference `m` names.

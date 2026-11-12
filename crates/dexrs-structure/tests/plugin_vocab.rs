@@ -427,7 +427,11 @@ fn texts_and_externs_type_structure_print_and_recompile() {
     });
     assert_eq!(externs, 5);
     // The unit as the skeleton would lay it out.
-    let plan = dexrs_decompile::plan(&p, &DecompileOptions::default());
+    let plan = dexrs_decompile::plan(
+        &p,
+        &DecompileOptions::default(),
+        &dexrs_decompile::Hooks::none(),
+    );
     let host = p.class_id(s.lookup_type("Lpkg/Host;").unwrap()).unwrap();
     let def = p.class_by_id(host);
     let mut class = ClassAst::new(host, def.ty, def.access);
@@ -696,7 +700,7 @@ type Fallback = (String, String, String);
 fn decompile_class_init(p: &Program<'_>) -> (Vec<(String, String)>, Vec<Fallback>) {
     let s = p.symbols();
     let opts = DecompileOptions::default();
-    let plan = dexrs_decompile::plan(p, &opts);
+    let plan = dexrs_decompile::plan(p, &opts, &dexrs_decompile::Hooks::none());
     let mut sources = Vec::new();
     let mut fallbacks = Vec::new();
     for name in [
@@ -708,7 +712,14 @@ fn decompile_class_init(p: &Program<'_>) -> (Vec<(String, String)>, Vec<Fallback
         "Lpkg/ClassToucher;",
     ] {
         let class = p.class_id(s.lookup_type(name).unwrap()).unwrap();
-        let out = dexrs_decompile::decompile_unit(p, &plan, plan.unit_of(class).unwrap(), &opts);
+        let out = dexrs_decompile::decompile_unit(
+            p,
+            &plan,
+            plan.unit_of(class).unwrap(),
+            &opts,
+            &dexrs_decompile::Hooks::none(),
+        )
+        .unwrap();
         for m in out.methods.iter().filter(|m| m.tier > Tier::Statement) {
             // `Lpkg/Toucher;->touchAbs()I`
             let (class, member) = m.name.split_once("->").unwrap();
@@ -1393,7 +1404,11 @@ fn structure_and_print(p: &Program<'_>, ir: &MethodIr) -> (dexrs_structure::Stru
     .unwrap();
     check_completeness(ir, &structured, &mut Fuel::new(10_000_000)).unwrap();
     dexrs_ast::verify(&structured.body, MethodKind::Static).unwrap();
-    let plan = dexrs_decompile::plan(p, &DecompileOptions::default());
+    let plan = dexrs_decompile::plan(
+        p,
+        &DecompileOptions::default(),
+        &dexrs_decompile::Hooks::none(),
+    );
     let class = p.class_id(s.lookup_type("Lpkg/Effects;").unwrap()).unwrap();
     let def = p.class_by_id(class);
     let mut c = ClassAst::new(class, def.ty, def.access);

@@ -191,8 +191,8 @@ separate new modules, and may run in parallel after it.
      write no file;
    - for the backlog: (a) a fixture or smali test for each rule decided but not built
      (`dexrs$super$m` helpers for invoke-super from a static method, interface `<clinit>` helpers,
-     `super(defaults); throw null;` for constructors R8 proved uncalled, the synthesised private
-     constructor, the structure half of `dexrs$init`), each recompiling under `docs/DECOMPILE.md` §13.2
+     `super(defaults); throw null;` for constructors R8 proved uncalled, the synthesised constructor
+     (private, or protected when a program class extends the class, `docs/DECOMPILE.md` §9), the structure half of `dexrs$init`), each recompiling under `docs/DECOMPILE.md` §13.2
      and passing §13.3 with no difference; (b) a test in which an interface member type hides a simple
      name through `NameEnv::add_interface`, and `report.json` listing the units whose printer reported
      an obscured name (`JavaOutput::obscured`); (c) `inner.rs` refusing to place a local or anonymous

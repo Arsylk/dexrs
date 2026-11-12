@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use dexrs_ast::PrintOptions;
 use dexrs_model::{ClassId, MethodId};
+use dexrs_plugin::PluginOptions;
 
 /// The deterministic work budgets of the stages of one method or unit, in the work units
 /// of [`dexrs_ir::Fuel`] (`docs/DECOMPILE.md` §1). A stage that runs out drops the method
@@ -27,6 +28,12 @@ pub struct Budgets {
     pub check: u64,
     /// The plan's throws summary of one method (its lift included).
     pub throws: u64,
+    /// An IR stage on one method, its evaluations included (`docs/DEOBF.md` §1.3; the
+    /// method's lift has its own [`lift`](Self::lift) budget).
+    pub deobf: u64,
+    /// An IR stage's whole-program facts: each class's scan, and the merge of the scans,
+    /// each on a budget of this size (`docs/DEOBF.md` §1.3).
+    pub deobf_plan: u64,
 }
 
 impl Budgets {
@@ -40,6 +47,8 @@ impl Budgets {
         idioms_per_node: 400,
         check: 10_000_000,
         throws: 50_000_000,
+        deobf: 50_000_000,
+        deobf_plan: 500_000_000,
     };
 }
 
@@ -50,7 +59,9 @@ impl Default for Budgets {
 }
 
 /// The options of [`plan`](crate::plan()), [`decompile_unit`](crate::decompile_unit()) and
-/// [`export`](crate::export()).
+/// [`export`](crate::export()). A plain value: the hooks the enabled plugins offer travel
+/// separately ([`Hooks`](crate::Hooks)); these are the data that configure them
+/// (`docs/PLUGINS.md` §3.2, §5).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DecompileOptions {
     /// Methods printed at the bytecode tier with the reason `forced` (the recompilation
@@ -65,4 +76,16 @@ pub struct DecompileOptions {
     /// The threads [`export`](crate::export()) uses; 0 for rayon's default. The output does
     /// not depend on it.
     pub threads: usize,
+    /// The enabled plugins and each one's complete option map (`docs/PLUGINS.md` §5). The
+    /// plan records them, and the hooks passed with these options must be the ones the
+    /// enabled plugins offer under them.
+    pub plugins: PluginOptions,
+    /// Also rename classes, fields and methods whose names are shorter than 3 or longer
+    /// than 64 UTF-16 code units (`--rename-short`, `docs/DECOMPILE.md` §2,
+    /// `docs/PLUGINS.md` §6.2). Off by default; independent of plugins.
+    pub rename_short: bool,
+    /// How many cleaned IRs the plan keeps (`docs/DEOBF.md` §1.3), in `MethodId` order; 0,
+    /// the default, keeps all. A consumer of a method whose IR the plan did not keep runs the
+    /// stage again (`ir_of`), which gives the same IR: this changes memory use, not output.
+    pub keep_stage_irs: usize,
 }

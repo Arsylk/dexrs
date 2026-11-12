@@ -45,6 +45,17 @@ mod tests {
         framework: bool,
         f: impl FnOnce(&Program<'_>, &Plan, Duration),
     ) {
+        with_generated_opts(name, classes, framework, &DecompileOptions::default(), f);
+    }
+
+    /// [`with_generated_on`], planned with `opts`.
+    fn with_generated_opts(
+        name: &str,
+        classes: &[(String, String)],
+        framework: bool,
+        opts: &DecompileOptions,
+        f: impl FnOnce(&Program<'_>, &Plan, Duration),
+    ) {
         let Some((_scratch, dex)) = common::smali::assemble(name, classes) else {
             return;
         };
@@ -52,7 +63,7 @@ mod tests {
         let entries = common::entries(&artifact);
         let program = common::program(&entries, framework.then(common::embedded));
         let start = Instant::now();
-        let plan = dexrs_decompile::plan(&program, &DecompileOptions::default());
+        let plan = dexrs_decompile::plan(&program, opts, &dexrs_decompile::Hooks::none());
         let t = start.elapsed();
         println!(
             "{name}: {} classes, plan {:.2} s",
@@ -144,7 +155,9 @@ mod tests {
                 plan,
                 plan.unit_of(program.class_id(a1).unwrap()).unwrap(),
                 &DecompileOptions::default(),
-            );
+                &dexrs_decompile::Hooks::none(),
+            )
+            .unwrap();
             println!("names: one unit {:.3} s", start.elapsed().as_secs_f64());
             assert!(out.text.contains("class a1 implements I"), "{}", out.text);
             assert!(t < Duration::from_secs(30), "plan took {t:?}");
@@ -183,6 +196,278 @@ mod tests {
             assert!(
                 large < small.saturating_mul(5) / 2 + Duration::from_secs(1),
                 "plan took {small:?} for 16,000 classes and {large:?} for 32,000"
+            );
+        }
+    }
+
+    /// `--rename-short` on.
+    fn rename_short() -> DecompileOptions {
+        DecompileOptions {
+            rename_short: true,
+            ..DecompileOptions::default()
+        }
+    }
+
+    /// An interface `q/I` declaring `a()V` and `n` classes implementing it: one override
+    /// group of `n + 1` short-named methods.
+    fn one_group(n: usize) -> Vec<(String, String)> {
+        let mut out = vec![class(
+            "q/I",
+            ".class public abstract interface Lq/I;\n.super Ljava/lang/Object;\n\n\
+             .method public abstract a()V\n.end method\n",
+        )];
+        out.extend((0..n).map(|i| {
+            let c = format!(
+                ".class public Lq/Impl{i};\n.super Ljava/lang/Object;\n.implements Lq/I;\n\n\
+                 .method public a()V\n    .registers 1\n    return-void\n.end method\n"
+            );
+            class(&format!("q/Impl{i}"), &c)
+        }));
+        out
+    }
+
+    #[test]
+    fn a_large_override_group_under_rename_short_is_decided_once() {
+        // `--rename-short` checked the whole group once for every short method of it:
+        // quadratic in the group's size, a release build took 0.60 s at 8,000 implementors
+        // and 14.45 s at 32,000 (0.06 s and 0.46 s without the option).
+        let mut times = Vec::new();
+        for n in [8_000, 16_000] {
+            let tag = format!("one-group-{n}");
+            with_generated_opts(&tag, &one_group(n), false, &rename_short(), |p, plan, t| {
+                let s = p.symbols();
+                let a = s.lookup_method_desc("Lq/I;->a()V").unwrap();
+                let last = s
+                    .lookup_method_desc(&format!("Lq/Impl{};->a()V", n - 1))
+                    .unwrap();
+                let name = plan.aliases().method_name(s, a).to_owned();
+                assert!(name.starts_with('m') && name.len() > 1, "{name}");
+                assert_eq!(plan.aliases().method_name(s, last), name, "one group");
+                times.push(t);
+            });
+        }
+        if let [small, large] = times[..] {
+            assert!(
+                large < small.saturating_mul(5) / 2 + Duration::from_secs(1),
+                "plan took {small:?} for 8,000 implementors and {large:?} for 16,000"
+            );
+        }
+    }
+
+    /// One class `q/Many` with `n` instance fields, each named with 71 characters (longer
+    /// than `--rename-short` keeps), and an empty class `q/Other`.
+    fn long_fields(n: usize) -> Vec<(String, String)> {
+        let mut c = String::from(".class public Lq/Many;\n.super Ljava/lang/Object;\n\n");
+        for i in 0..n {
+            writeln!(c, ".field public f{i:070}:I").unwrap();
+        }
+        vec![
+            class("q/Many", &c),
+            class(
+                "q/Other",
+                ".class public Lq/Other;\n.super Ljava/lang/Object;\n",
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_class_with_many_long_field_names_is_renamed_in_linear_time() {
+        // `--rename-short` looked each field's declaration up in its class's list: quadratic
+        // in a class's field count, a release build spent 44 ms at 16,000 fields and 209 ms
+        // at 32,000 on it, a debug build planned 16,000 in 0.87 s and 32,000 in 2.16 s.
+        // Three times the fields may take three times as long, not nine.
+        let mut times = Vec::new();
+        for n in [16_000, 48_000] {
+            let tag = format!("long-fields-{n}");
+            with_generated_opts(
+                &tag,
+                &long_fields(n),
+                false,
+                &rename_short(),
+                |p, plan, t| {
+                    let s = p.symbols();
+                    let many = s.lookup_type("Lq/Many;").unwrap();
+                    let int = s.lookup_type("I").unwrap();
+                    let f = s
+                        .lookup_field(many, &format!("f{:070}", n - 1), int)
+                        .unwrap();
+                    assert_eq!(plan.aliases().field_name(s, f), format!("f{}", f.0));
+                    times.push(t);
+                },
+            );
+        }
+        if let [small, large] = times[..] {
+            assert!(
+                large < small.saturating_mul(4) + Duration::from_secs(1),
+                "plan took {small:?} for 16,000 fields and {large:?} for 48,000"
+            );
+        }
+    }
+
+    /// A superclass chain of `n` classes `q/Cls0` (extending `java.lang.Object`) to
+    /// `q/Cls<n-1>`, each declaring one instance field `a` (shorter than `--rename-short`
+    /// keeps), with `q/Cls<n/2>` implementing `java.io.Serializable`, so that the fields
+    /// from it up the chain's subclasses keep their names; and `q/Other` with a field of type
+    /// `java.io.Serializable`.
+    fn serializable_chain(n: usize) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = (0..n)
+            .map(|i| {
+                let sup = match i {
+                    0 => "Ljava/lang/Object;".to_owned(),
+                    _ => format!("Lq/Cls{};", i - 1),
+                };
+                let implements = if i == n / 2 {
+                    ".implements Ljava/io/Serializable;\n"
+                } else {
+                    ""
+                };
+                let c = format!(
+                    ".class public Lq/Cls{i};\n.super {sup}\n{implements}\n.field public a:I\n"
+                );
+                class(&format!("q/Cls{i}"), &c)
+            })
+            .collect();
+        out.push(class(
+            "q/Other",
+            ".class public Lq/Other;\n.super Ljava/lang/Object;\n\n\
+             .field public s:Ljava/io/Serializable;\n",
+        ));
+        out
+    }
+
+    #[test]
+    fn a_deep_superclass_chain_is_checked_for_serializable_in_linear_time() {
+        // `--rename-short` asked for every class with a short field whether it is
+        // serializable by walking its whole superclass chain and reading every class's
+        // declaration on it: quadratic in the chain's length, a debug build planned a chain
+        // of 10,000 classes in 43.5 s and 30,000 in 364.3 s (a release build 3.05 s and 44.62 s
+        // at 10,000 and 40,000, against 0.38 s and 1.71 s without the option). The plan
+        // without the option is itself more than linear in the chain's length in a debug
+        // build, so the option's cost is bounded against it on the same input: at most as
+        // much again and a second, each the faster of two runs, taken in turn.
+        const N: usize = 6_000;
+        let Some((_scratch, dex)) =
+            common::smali::assemble("serializable-chain", &serializable_chain(N))
+        else {
+            return;
+        };
+        let artifact = common::open(&dex);
+        let entries = common::entries(&artifact);
+        let program = common::program(&entries, None);
+        let hooks = dexrs_decompile::Hooks::none();
+        // The plans run on threads of their own: a deep chain keeps the plan's parallel
+        // stages busy for seconds on every thread they have, which on rayon's global pool
+        // would hold up the timed plans of the tests running beside this one.
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        let (without, with, plan) = pool.install(|| {
+            let (mut without, mut with) = (Duration::MAX, Duration::MAX);
+            let mut plan = None;
+            for _ in 0..2 {
+                let start = Instant::now();
+                let _ = dexrs_decompile::plan(&program, &DecompileOptions::default(), &hooks);
+                without = without.min(start.elapsed());
+                let start = Instant::now();
+                plan = Some(dexrs_decompile::plan(&program, &rename_short(), &hooks));
+                with = with.min(start.elapsed());
+            }
+            (without, with, plan.unwrap())
+        });
+        println!(
+            "serializable-chain: {N} classes, plan {:.2} s, {:.2} s with --rename-short",
+            without.as_secs_f64(),
+            with.as_secs_f64()
+        );
+        let s = program.symbols();
+        let int = s.lookup_type("I").unwrap();
+        let field = |i: usize| {
+            let ty = s.lookup_type(&format!("Lq/Cls{i};")).unwrap();
+            let f = s.lookup_field(ty, "a", int).unwrap();
+            (f, plan.aliases().field_name(s, f).to_owned())
+        };
+        // Serializable from `Cls<N/2>` on: its own interface or a superclass's.
+        for i in [N / 2, N / 2 + 1, N - 1] {
+            assert_eq!(field(i).1, "a", "q.Cls{i} is serializable");
+        }
+        for i in [0, 1, N / 2 - 1] {
+            let (f, name) = field(i);
+            assert_eq!(name, format!("f{}", f.0), "q.Cls{i} is not serializable");
+        }
+        assert!(
+            with < without.saturating_mul(2) + Duration::from_secs(1),
+            "plan took {without:?} and {with:?} with --rename-short"
+        );
+    }
+
+    /// One record class `q/R` with `n` instance fields `f<i>` and `n` methods without
+    /// parameters, every name 71 characters long (longer than `--rename-short` keeps): for
+    /// an even `i` the method is named like field `f<i>` (a component's accessor), for an
+    /// odd one `m<i>`; and an empty class `q/Other`.
+    fn record_members(n: usize) -> Vec<(String, String)> {
+        let mut c = String::from(".class public final Lq/R;\n.super Ljava/lang/Record;\n\n");
+        for i in 0..n {
+            writeln!(c, ".field private final f{i:070}:I").unwrap();
+        }
+        for i in 0..n {
+            let name = if i % 2 == 0 {
+                format!("f{i:070}")
+            } else {
+                format!("m{i:070}")
+            };
+            write!(
+                c,
+                "\n.method public {name}()V\n    .registers 1\n    return-void\n.end method\n"
+            )
+            .unwrap();
+        }
+        vec![
+            class("q/R", &c),
+            class(
+                "q/Other",
+                ".class public Lq/Other;\n.super Ljava/lang/Object;\n",
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_record_with_many_long_member_names_is_renamed_in_linear_time() {
+        // `--rename-short` looked for a record field named like each short-named method of
+        // the record by scanning the record's fields: quadratic in the record's size, a
+        // release build planned 16,000 fields and methods in 1.00 s and 64,000 in 15.68 s
+        // (0.07 s and 0.18 s without the option). Three times the members may take four
+        // times as long, not nine.
+        let mut times = Vec::new();
+        for n in [16_000, 48_000] {
+            let tag = format!("record-members-{n}");
+            with_generated_opts(
+                &tag,
+                &record_members(n),
+                false,
+                &rename_short(),
+                |p, plan, t| {
+                    let s = p.symbols();
+                    let method = |name: &str| {
+                        let m = s.lookup_method_desc(&format!("Lq/R;->{name}()V")).unwrap();
+                        (m, plan.aliases().method_name(s, m).to_owned())
+                    };
+                    for i in [0, n - 2] {
+                        let name = format!("f{i:070}");
+                        assert_eq!(method(&name).1, name, "a component's accessor");
+                    }
+                    for i in [1, n - 1] {
+                        let (m, name) = method(&format!("m{i:070}"));
+                        assert_eq!(name, format!("m{}", m.0), "no component's accessor");
+                    }
+                    times.push(t);
+                },
+            );
+        }
+        if let [small, large] = times[..] {
+            assert!(
+                large < small.saturating_mul(4) + Duration::from_secs(1),
+                "plan took {small:?} for 16,000 members and {large:?} for 48,000"
             );
         }
     }
@@ -227,7 +512,14 @@ mod tests {
                 }
                 let start = Instant::now();
                 let id = plan.unit_ids().next().unwrap();
-                let out = decompile_unit(program, plan, id, &DecompileOptions::default());
+                let out = decompile_unit(
+                    program,
+                    plan,
+                    id,
+                    &DecompileOptions::default(),
+                    &dexrs_decompile::Hooks::none(),
+                )
+                .unwrap();
                 let u = start.elapsed();
                 println!("{tag}: the unit {:.2} s", u.as_secs_f64());
                 assert!(!out.text.is_empty());
@@ -281,7 +573,14 @@ mod tests {
                 }
                 let start = Instant::now();
                 let id = plan.unit_ids().next().unwrap();
-                let out = decompile_unit(program, plan, id, &DecompileOptions::default());
+                let out = decompile_unit(
+                    program,
+                    plan,
+                    id,
+                    &DecompileOptions::default(),
+                    &dexrs_decompile::Hooks::none(),
+                )
+                .unwrap();
                 let u = start.elapsed();
                 println!(
                     "{tag}: the unit of {} classes {:.2} s",
@@ -327,7 +626,8 @@ mod tests {
                 .collect();
         }
         let start = Instant::now();
-        let out = decompile_unit(program, plan, id, &opts);
+        let out =
+            decompile_unit(program, plan, id, &opts, &dexrs_decompile::Hooks::none()).unwrap();
         (out, start.elapsed())
     }
 

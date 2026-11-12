@@ -65,6 +65,7 @@ mod ctors;
 mod enums;
 mod field_init;
 pub mod framework_ctors;
+pub(crate) mod iface_init;
 mod inner;
 mod lambdas;
 mod outer;

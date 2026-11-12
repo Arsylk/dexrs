@@ -142,18 +142,106 @@ pub(crate) fn throw_stmt(cx: &Cx<'_, '_>, reason: &str) -> Stmt {
     Stmt::Throw(e)
 }
 
+/// The text of what the constructor synthesised for a class without one throws
+/// (`docs/DECOMPILE.md` §9), after `dex-rs: `.
+const NO_CONSTRUCTOR: &str = "no constructor in the input";
+
+/// `throw new AssertionError("dex-rs: no constructor in the input");`, the end of the
+/// constructor synthesised for a class without one; [`throw_stmt`]'s exception with the
+/// same text when the program does not intern `java.lang.AssertionError` (it has no
+/// framework class set).
+pub(crate) fn no_constructor_throw(cx: &Cx<'_, '_>) -> Stmt {
+    let Some(ty) = cx.known.assertion_error else {
+        return throw_stmt(cx, NO_CONSTRUCTOR);
+    };
+    let text = format!("dex-rs: {NO_CONSTRUCTOR}");
+    Stmt::Throw(Expr::synth(
+        ExprKind::New {
+            outer: None,
+            ty: JType::class(ty),
+            ctor: cx.known.assertion_error_ctor,
+            args: vec![string_lit(cx.program.symbols(), &text)],
+            body: None,
+        },
+        JType::class(ty),
+    ))
+}
+
 /// An accessible `super(..)` call of class `info`'s superclass with cast default
 /// arguments: the accessible constructor with the fewest parameters, in id or descriptor
 /// order; `super()` when the superclass has no constructor the program can name.
 fn super_call(cx: &Cx<'_, '_>, info: &ClassInfo<'_>) -> Stmt {
-    let (ctor, params, rivals) = super_ctor(cx, info).unwrap_or((None, Vec::new(), 0));
+    super_ctors(cx, info)
+        .best
+        .map_or_else(|| ctor_call(None, &[], 0), |b| b.call())
+}
+
+/// `super(<defaults>)` of constructor `ctor` with parameters `params`, the defaults cast
+/// when `rivals` other constructors have as many parameters.
+fn ctor_call(ctor: Option<MethodId>, params: &[JType], rivals: usize) -> Stmt {
     Stmt::CtorCall {
         kind: CtorKind::Super,
         outer: None,
         ctor,
-        args: default_args(&params, rivals > 0),
+        args: default_args(params, rivals > 0),
         implicit: false,
     }
+}
+
+/// The body of the constructor synthesised for class `info`, which the input
+/// leaves without one (`docs/DECOMPILE.md` §9: R8 removes every constructor of a class it
+/// proves never instantiated), and its `throws` clause: the stub's `super(<cast
+/// defaults>)` of [`super_call`]'s choice, then `throw`ing `exception` (`throw new
+/// AssertionError("dex-rs: no constructor in the input")`), declaring what that
+/// superclass constructor declares (nothing calls the constructor, so the clause only has
+/// to let it compile). `None` when javac's default constructor compiles, the superclass
+/// having an accessible constructor without parameters, or when no superclass constructor
+/// is accessible or the superclass is unknown: there is then nothing better to print than
+/// the default.
+pub(crate) fn synthesised_ctor(
+    cx: &Cx<'_, '_>,
+    info: &ClassInfo<'_>,
+    exception: Stmt,
+) -> Option<(Vec<Stmt>, Vec<TypeId>)> {
+    let SuperCtors { best, plain } = super_ctors(cx, info);
+    let best = best.filter(|b| !plain && b.rank <= ACCESSIBLE)?;
+    Some((vec![best.call(), exception], best.throws))
+}
+
+/// The worst rank of [`super_ctors`] at which a constructor is accessible from the
+/// subclass.
+const ACCESSIBLE: u8 = 1;
+
+/// The superclass constructor a stub calls: one candidate of [`super_ctors`].
+struct SuperCtor {
+    /// The constructor, `None` for a framework one the program does not reference.
+    ctor: Option<MethodId>,
+    /// Its parameter types (erased).
+    params: Vec<JType>,
+    /// How many other candidates have as many parameters.
+    rivals: usize,
+    /// How accessible it is from the subclass: 0 public or protected, 1 package-private
+    /// in the same package or private in the same unit, 3 neither.
+    rank: u8,
+    /// The `throws` clause it declares (prints).
+    throws: Vec<TypeId>,
+}
+
+impl SuperCtor {
+    /// The `super(<defaults>)` call of it.
+    fn call(&self) -> Stmt {
+        ctor_call(self.ctor, &self.params, self.rivals)
+    }
+}
+
+/// The superclass constructors of class `info` as the stub rule sees them.
+struct SuperCtors {
+    /// The one a stub calls: the most accessible, then with the fewest parameters, then the
+    /// first in id or descriptor order.
+    best: Option<SuperCtor>,
+    /// Whether one without parameters is accessible ([`ACCESSIBLE`]): javac's default
+    /// constructor of the class compiles.
+    plain: bool,
 }
 
 /// Default arguments for parameters of `types`: primitives always cast (`(byte) 0`), a
@@ -188,23 +276,34 @@ fn is_ctor(cx: &Cx<'_, '_>, m: Option<MethodId>) -> bool {
     m.and_then(|m| arity(cx, m)).is_some()
 }
 
-/// The constructor of the superclass a stub calls, with its parameter types and how many
-/// other candidate constructors have its arity.
-fn super_ctor(
-    cx: &Cx<'_, '_>,
-    info: &ClassInfo<'_>,
-) -> Option<(Option<MethodId>, Vec<JType>, usize)> {
+/// The constructors of the superclass of class `info` a stub may call: the one it calls,
+/// with its parameter types, rank, `throws` clause and how many other candidate
+/// constructors have its arity, and whether one without parameters is accessible.
+fn super_ctors(cx: &Cx<'_, '_>, info: &ClassInfo<'_>) -> SuperCtors {
     let p = cx.program;
     let s = p.symbols();
-    let sup = info.def.superclass?;
+    let Some(sup) = info.def.superclass else {
+        return SuperCtors {
+            best: None,
+            plain: false,
+        };
+    };
     let own_pkg = package_of(s.type_desc(info.def.ty));
-    let mut best: Option<(u8, usize, Option<MethodId>, Vec<JType>)> = None;
+    let mut best: Option<SuperCtor> = None;
     let mut arities: Vec<usize> = Vec::new();
-    let mut consider = |rank: u8, id: Option<MethodId>, params: Vec<JType>| {
+    let mut plain = false;
+    let mut consider = |rank: u8, ctor: Option<MethodId>, params: Vec<JType>, throws: &[TypeId]| {
         arities.push(params.len());
+        plain |= params.is_empty() && rank <= ACCESSIBLE;
         let key = (rank, params.len());
-        if best.as_ref().is_none_or(|b| key < (b.0, b.1)) {
-            best = Some((rank, params.len(), id, params));
+        if best.as_ref().is_none_or(|b| key < (b.rank, b.params.len())) {
+            best = Some(SuperCtor {
+                ctor,
+                params,
+                rivals: 0,
+                rank,
+                throws: throws.to_vec(),
+            });
         }
     };
     if let Some(def) = p.class(sup) {
@@ -231,7 +330,8 @@ fn super_ctor(
                 .get_proto(sym.proto)
                 .map(|pr| pr.params.iter().map(|&t| jtype_of(s, t)).collect())
                 .unwrap_or_default();
-            consider(rank, Some(m.id), params);
+            let throws = cx.plan.throws(m.id).map_or(&[][..], |t| &t.printed);
+            consider(rank, Some(m.id), params, throws);
         }
     } else {
         for f in p.framework_methods(sup, "<init>") {
@@ -242,17 +342,19 @@ fn super_ctor(
             let Some(params) = descriptor_params(s, &f.descriptor) else {
                 continue;
             };
-            consider(0, f.id, params);
+            consider(0, f.id, params, &f.decl.throws);
         }
     }
-    best.map(|(_, n, id, params)| {
+    let best = best.map(|b| {
+        let n = b.params.len();
         let rivals = arities
             .iter()
             .filter(|&&a| a == n)
             .count()
             .saturating_sub(1);
-        (id, params, rivals)
-    })
+        SuperCtor { rivals, ..b }
+    });
+    SuperCtors { best, plain }
 }
 
 /// The package part of a class descriptor.

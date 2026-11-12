@@ -184,8 +184,8 @@ widths against its descriptor. An `ExternMethod`'s class has a `TypeId` (every c
 class set has one after `finish()`, `docs/DECOMPILE.md` §4), and the method resolves from that
 class with that name and descriptor by JVM method resolution over the class set (JVMS
 §5.4.3.3: the class, then its superclass chain, then its superinterfaces), the declaration
-found being public or accessible under §8.2 (2). `dexrs-model` gains
-`Program::resolve_framework_method(ty: TypeId, name: &str, descriptor: &str) ->
+found being public or accessible under §8.2 (2). `dexrs-types` provides
+`resolve_framework_method(program: &Program, ty: TypeId, name: &str, descriptor: &str) ->
 Option<(TypeId, MethodDecl)>` (the declaring class and its declaration), which walks
 `framework_methods` of each class on that path. `framework_methods` lists only what one class
 declares, so `StringBuilder.setLength`, which the release-17 class set declares on

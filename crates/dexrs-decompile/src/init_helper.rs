@@ -462,13 +462,14 @@ mod tests {
     fn the_helper_is_declared_once_where_printed_code_calls_it() {
         with_finish_dex(|program| {
             let opts = DecompileOptions::default();
-            let plan = crate::plan(program, &opts);
+            let plan = crate::plan(program, &opts, &crate::Hooks::none());
             let s = program.symbols();
             let ini = s.lookup_type("Lt/Ini;").unwrap();
             let init_t = s.lookup_type("Lt/IniT;").unwrap();
             let touch = s.lookup_method_desc("Lt/Ini;->touch()V").unwrap();
             let unit = plan.unit_of(program.class_id(ini).unwrap()).unwrap();
-            let mut out = decompile_unit(program, &plan, unit, &opts);
+            let mut out =
+                decompile_unit(program, &plan, unit, &opts, &crate::Hooks::none()).unwrap();
             assert!(declare(s, &mut out.ast).is_empty());
             let class = |ast: &UnitAst| ast.classes.iter().find(|c| c.ty == ini).unwrap().clone();
             assert!(class(&out.ast).synth_method(INIT).is_some());
@@ -519,7 +520,8 @@ mod tests {
                 assert!(helper.contains(part), "{part}: {text}");
             }
             let target = plan.unit_of(program.class_id(init_t).unwrap()).unwrap();
-            let other = decompile_unit(program, &plan, target, &opts);
+            let other =
+                decompile_unit(program, &plan, target, &opts, &crate::Hooks::none()).unwrap();
             if let Some(r) = javac(
                 "decompile-init-helper",
                 &[
@@ -549,13 +551,14 @@ mod tests {
     fn a_call_without_a_declarable_helper_fails_its_method() {
         with_finish_dex(|program| {
             let opts = DecompileOptions::default();
-            let plan = crate::plan(program, &opts);
+            let plan = crate::plan(program, &opts, &crate::Hooks::none());
             let s = program.symbols();
             let ini = s.lookup_type("Lt/Ini;").unwrap();
             let init_t = s.lookup_type("Lt/IniT;").unwrap();
             let touch = s.lookup_method_desc("Lt/Ini;->touch()V").unwrap();
             let unit = plan.unit_of(program.class_id(ini).unwrap()).unwrap();
-            let mut out = decompile_unit(program, &plan, unit, &opts);
+            let mut out =
+                decompile_unit(program, &plan, unit, &opts, &crate::Hooks::none()).unwrap();
             let c = out.ast.classes.iter_mut().find(|c| c.ty == ini).unwrap();
             for m in &mut c.members {
                 if let MemberAst::Method(x) = m {
@@ -581,13 +584,14 @@ mod tests {
     fn a_program_without_the_helper_s_names_fails_the_call() {
         with_dex("plan.dex", |program| {
             let opts = DecompileOptions::default();
-            let plan = crate::plan(program, &opts);
+            let plan = crate::plan(program, &opts, &crate::Hooks::none());
             let s = program.symbols();
             assert!(Names::of(s).is_none());
             let io = s.lookup_type("Lt/Io;").unwrap();
             let make = s.lookup_method_desc("Lt/Io;->make()Lt/Io$In;").unwrap();
             let unit = plan.unit_of(program.class_id(io).unwrap()).unwrap();
-            let mut out = decompile_unit(program, &plan, unit, &opts);
+            let mut out =
+                decompile_unit(program, &plan, unit, &opts, &crate::Hooks::none()).unwrap();
             assert!(declare(s, &mut out.ast).is_empty());
             let c = out.ast.classes.iter_mut().find(|c| c.ty == io).unwrap();
             for m in &mut c.members {

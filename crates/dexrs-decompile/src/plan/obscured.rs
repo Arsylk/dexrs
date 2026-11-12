@@ -16,9 +16,13 @@
 //!
 //! - the types it **references**: by instruction (the class an instruction names, the class
 //!   of a member it names, the return type of a method it calls and the type of a field it
-//!   accesses, which its printed code may declare a variable of) and by declaration (the
-//!   plan's declaration references: prototypes, field types, supertypes, annotations), each
-//!   as its top-level class (a member type prints qualified by it);
+//!   accesses, which its printed code may declare a variable of), by the IR stage's cleaned
+//!   IRs (`docs/DEOBF.md` §1.4: the members they name that the lifted IRs do not, read as
+//!   instructions are, and a method's parameter types too, since a cleaned IR need not hold
+//!   the `check-cast` that lifted code carries before a call, so the printed code may cast an
+//!   argument to its parameter's type) and by declaration (the plan's declaration
+//!   references: prototypes, field types, supertypes, annotations, and the classes the
+//!   cleaned IRs add), each as its top-level class (a member type prints qualified by it);
 //! - the simple names in its **scope**: its classes, the member types of its classes and of
 //!   all their supertypes (framework ones included), and the top-level types of its
 //!   package;
@@ -78,12 +82,14 @@ pub(crate) struct Renamed {
 }
 
 /// Renames the classes that obscured root packages make unprintable (module docs) in `t`.
-/// `variables` lists, per unit (by top-level class), the root packages that enum constants
-/// of the unit obscure.
+/// `stage_refs` holds the references the IR stage's cleaned IRs add (`None` when no stage
+/// ran), whose class keys `decl_refs` holds too; `variables` lists, per unit (by top-level
+/// class), the root packages that enum constants of the unit obscure.
 pub(crate) fn rename(
     program: &Program<'_>,
     units: &Units,
     decl_refs: &DeclRefs,
+    stage_refs: Option<&DeclRefs>,
     variables: &BTreeMap<ClassId, BTreeSet<String>>,
     t: &mut AliasTable,
 ) -> Renamed {
@@ -226,6 +232,35 @@ pub(crate) fn rename(
             continue;
         };
         pairs.extend(classes.iter().filter_map(|&c| Some((unit_of(c)?, top))));
+    }
+    // The members the cleaned IRs name that their lifted IRs do not (`docs/DEOBF.md` §1.4),
+    // read as an instruction's are, and a method's parameter types too (module docs). Only
+    // the stage's member keys: the declaration references' own member keys (annotation
+    // values) stay unread, as without a plugin.
+    for (key, classes) in stage_refs.into_iter().flat_map(DeclRefs::iter) {
+        let named: Vec<TypeId> = match key {
+            RefKey::Field(f) => s.get_field(f).map(|x| vec![x.class, x.ty]),
+            RefKey::Method(m) => s.get_method(m).map(|x| {
+                let mut named = vec![x.class];
+                if let Some(p) = s.get_proto(x.proto) {
+                    named.push(p.ret);
+                    named.extend(p.params.iter().copied());
+                }
+                named
+            }),
+            // Read with the declaration references, which hold them too.
+            RefKey::Class(_) => None,
+        }
+        .unwrap_or_default();
+        let tops: BTreeSet<TypeId> = named
+            .into_iter()
+            .filter_map(|ty| class_type(ty).and_then(top_of))
+            .collect();
+        for &c in classes {
+            if let Some(u) = unit_of(c) {
+                pairs.extend(tops.iter().map(|&ty| (u, ty)));
+            }
+        }
     }
     pairs.par_sort_unstable();
     pairs.dedup();

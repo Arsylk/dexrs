@@ -1,11 +1,12 @@
 //! What the driver reports per method, per class and per export (`docs/DECOMPILE.md` §10,
 //! step 4, and §12).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use dexrs_ast::{MemberAst, Tier, UnitAst};
 use dexrs_model::{ClassId, MethodId};
+use dexrs_plugin::MethodOutcome;
 
 use crate::classlevel::ClassFallback;
 use crate::driver::{ClassInfo, Cx, MethodState, class_name};
@@ -43,6 +44,13 @@ pub struct MethodReport {
     pub bottom: bool,
     /// Whether `force_fallback` listed it.
     pub forced: bool,
+    /// What the IR stage did to it (`docs/DEOBF.md` §1.1): `cleaned`, `unchanged`, or the
+    /// reason it refused (`budget`, `verify`, ...); `None` when no IR stage ran on it. It is
+    /// not one of the fallback [`reasons`](Self::reasons). A method the plan recorded as
+    /// cleaned whose cleaned IR the unit could not get back, so that it was built from its
+    /// lifted IR, says [`RERUN`](Self::RERUN) instead of `cleaned`: running the stage again
+    /// did not clean it again, which only an impure stage does (debug builds assert it).
+    pub deobf: Option<Box<str>>,
     /// The signatures ignored for it or its locals (`docs/DECOMPILE.md` §5: a parameter
     /// count or erasure that does not match the descriptor, a malformed signature), each
     /// with why; the method prints those parts erased.
@@ -61,6 +69,10 @@ pub struct MethodReport {
 }
 
 impl MethodReport {
+    /// The [`deobf`](Self::deobf) outcome of a method the plan recorded as cleaned but whose
+    /// unit, running the stage again, did not get its cleaned IR back.
+    pub const RERUN: &'static str = "rerun";
+
     /// Whether it counts in the recompilation denominator (`docs/DECOMPILE.md` §13.1): it
     /// has code and is neither synthetic nor a bridge.
     #[must_use]
@@ -108,6 +120,16 @@ impl MethodReport {
             hidden,
             bottom: st.bottom,
             forced: st.forced,
+            deobf: cx.irs.run().and_then(|r| r.outcome(st.id)).map(|o| {
+                // A method with code built without its cleaned IR (not one forced to the
+                // bytecode tier, which builds none) was not printed from it.
+                let built = o == MethodOutcome::Cleaned && st.has_code && !st.forced;
+                if built && !st.stage_ir {
+                    Self::RERUN.into()
+                } else {
+                    o.name().into()
+                }
+            }),
             ignored_signatures: st.ignored_signatures.clone(),
             time: st.time,
             shared: st.shared,
@@ -119,6 +141,8 @@ impl MethodReport {
 pub(crate) struct Printed {
     methods: BTreeMap<MethodId, (Tier, Option<String>)>,
     classes: BTreeMap<ClassId, Option<String>>,
+    /// The printed classes holding a synthesised constructor (`docs/DECOMPILE.md` §9).
+    synth_ctors: BTreeSet<ClassId>,
 }
 
 impl Printed {
@@ -126,10 +150,14 @@ impl Printed {
     pub(crate) fn of(ast: &UnitAst) -> Self {
         let mut methods = BTreeMap::new();
         let mut classes = BTreeMap::new();
+        let mut synth_ctors = BTreeSet::new();
         for c in &ast.classes {
             classes
                 .entry(c.id)
                 .or_insert_with(|| c.hidden.as_ref().map(|h| h.why.to_string()));
+            if c.hidden.is_none() && c.synth_constructor().is_some() {
+                synth_ctors.insert(c.id);
+            }
             for m in &c.members {
                 if let MemberAst::Method(x) = m {
                     methods
@@ -138,7 +166,11 @@ impl Printed {
                 }
             }
         }
-        Self { methods, classes }
+        Self {
+            methods,
+            classes,
+            synth_ctors,
+        }
     }
 }
 
@@ -162,6 +194,10 @@ pub struct ClassReport {
     pub fallback_order: Option<&'static str>,
     /// Why it is not printed, when a pass hid it.
     pub hidden: Option<String>,
+    /// Whether it prints a constructor dex-rs synthesised, the input having none
+    /// (`docs/DECOMPILE.md` §9: a private constructor that only calls its superclass's
+    /// and throws, for a class R8 left without one).
+    pub synthesised_constructor: bool,
     /// The signatures ignored for the class or its fields (`docs/DECOMPILE.md` §5), each
     /// with what it belongs to and why; those parts print erased.
     pub ignored_signatures: Vec<String>,
@@ -183,6 +219,7 @@ impl ClassReport {
             fallback: fallback.map(|f| f.kind),
             fallback_order: fallback.map(|f| f.order),
             hidden: printed.classes.get(&id).cloned().flatten(),
+            synthesised_constructor: printed.synth_ctors.contains(&id),
             ignored_signatures,
         }
     }

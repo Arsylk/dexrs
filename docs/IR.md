@@ -37,7 +37,7 @@ two tables only the deobfuscation stage fills (`docs/DEOBF.md` §2): a string
 the program's pool does not hold, as UTF-16 code units with lone surrogates
 kept, and a framework method that has no `MethodId` (its class has a
 `TypeId`; the method resolves from that class with that descriptor by JVM
-method resolution over the class set, `Program::resolve_framework_method`).
+method resolution over the class set, `dexrs_types::resolve_framework_method`).
 A lifted IR has both tables empty. `MethodIr::const_string(&self, symbols,
 v: ValueId)` returns the UTF-16 code units of a `String` or `Text` constant
 alike, and every IR reader of string constants goes through it

@@ -318,6 +318,13 @@ impl ClassAst {
         self.synth_methods().find(|s| &*s.name == name)
     }
 
+    /// The synthesised constructor among the members (`docs/DECOMPILE.md` §9: the class has
+    /// none in the input), if any.
+    #[must_use]
+    pub fn synth_constructor(&self) -> Option<&SynthMethodAst> {
+        self.synth_methods().find(|s| s.constructor)
+    }
+
     /// The synthesised method named `name` mutably.
     pub fn synth_method_mut(&mut self, name: &str) -> Option<&mut SynthMethodAst> {
         self.members.iter_mut().find_map(|m| match m {
@@ -588,10 +595,16 @@ impl MethodAst {
 /// to it are [`ExprKind::SynthCall`](crate::ExprKind::SynthCall). Its declaration's span in
 /// the source map carries the id of [`cause`](Self::cause), so a diagnostic inside it is
 /// attributed to the member whose code made the pass add it.
+///
+/// One that is a [`constructor`](Self::constructor) (the private constructor of a class R8
+/// left without one, `docs/DECOMPILE.md` §9; [`SynthMethodAst::constructor`]) prints as a
+/// constructor of its class, `private C() { .. }`, under the class's simple name, and the
+/// source map marks its range as synthesised ([`SourceMap::synthesised`](crate::SourceMap)).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SynthMethodAst {
     /// The printed name, a Java identifier unique among the class's methods with the same
-    /// parameter types.
+    /// parameter types; [`CONSTRUCTOR_NAME`](Self::CONSTRUCTOR_NAME) for a constructor,
+    /// which prints under its class's simple name instead.
     pub name: Box<str>,
     /// The member that caused the pass to add it.
     pub cause: MemberKey,
@@ -610,9 +623,18 @@ pub struct SynthMethodAst {
     pub body: Body,
     /// Comments printed before the declaration.
     pub comments: Vec<Box<str>>,
+    /// Whether it is a constructor of its class: it prints with its access modifier alone
+    /// (no `static` or `final`), its type parameters, no return type, under the class's
+    /// simple name, and its body starts with its constructor call like any constructor's
+    /// ([`verify`](crate::verify) with [`MethodKind::Constructor`]).
+    pub constructor: bool,
 }
 
 impl SynthMethodAst {
+    /// The [`name`](Self::name) of a synthesised constructor: no method can have it, and
+    /// the alias table never assigns it.
+    pub const CONSTRUCTOR_NAME: &'static str = "<init>";
+
     /// A synthesised method with an empty body.
     #[must_use]
     pub const fn new(name: Box<str>, cause: MemberKey, access: AccessFlags, ret: JType) -> Self {
@@ -626,13 +648,27 @@ impl SynthMethodAst {
             throws: Vec::new(),
             body: Body::new(),
             comments: Vec::new(),
+            constructor: false,
         }
     }
 
-    /// What it is: a static or an instance method.
+    /// A synthesised constructor with access `access` (its access modifier) and an empty
+    /// body, caused by `cause` (its class, for the constructor of a class R8 left without
+    /// one): named [`CONSTRUCTOR_NAME`](Self::CONSTRUCTOR_NAME), returning `void`.
+    #[must_use]
+    pub fn constructor(cause: MemberKey, access: AccessFlags) -> Self {
+        Self {
+            constructor: true,
+            ..Self::new(Self::CONSTRUCTOR_NAME.into(), cause, access, JType::VOID)
+        }
+    }
+
+    /// What it is: a constructor, a static or an instance method.
     #[must_use]
     pub const fn kind(&self) -> MethodKind {
-        if self.access.is_static() {
+        if self.constructor {
+            MethodKind::Constructor
+        } else if self.access.is_static() {
             MethodKind::Static
         } else {
             MethodKind::Instance

@@ -88,8 +88,16 @@ pub struct DecompileSummary {
 /// the program, `--class` names no class of the artifact, or the output cannot be written.
 pub fn decompile(args: &DecompileArgs, out: &mut dyn Write) -> Result<DecompileSummary> {
     with_program(&args.path, &args.framework, |program| {
-        let opts = DecompileOptions::default();
-        let plan = dexrs_decompile::plan(program, &opts);
+        let opts = DecompileOptions {
+            plugins: args.plugins.clone(),
+            rename_short: args.rename_short,
+            keep_stage_irs: args.keep_stage_irs,
+            ..DecompileOptions::default()
+        };
+        // The hooks of the enabled plugins under their options (already checked when the
+        // command line was read; a refusal is still a usage error).
+        let hooks = crate::plugins::hooks(&opts.plugins)?;
+        let plan = dexrs_decompile::plan(program, &opts, &hooks);
         let units: Vec<dexrs_idioms::UnitId> = match &args.class {
             Some(name) => {
                 let c = find_class(program, name).ok_or_else(|| Error::ClassNotFound {
@@ -102,7 +110,7 @@ pub fn decompile(args: &DecompileArgs, out: &mut dyn Write) -> Result<DecompileS
             None => plan.unit_ids().collect(),
         };
         let mut summary = DecompileSummary::default();
-        dexrs_decompile::decompile_units(program, &plan, &units, &opts, |unit| {
+        dexrs_decompile::decompile_units(program, &plan, &units, &opts, &hooks, |unit| {
             if args.class.is_none() {
                 writeln!(out, "// {}", unit.path)?;
             }

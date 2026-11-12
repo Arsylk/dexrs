@@ -15,24 +15,63 @@ pub(crate) mod refs;
 pub(crate) mod throws;
 pub(crate) mod units;
 
-use dexrs_idioms::{DeclRefs, FrameworkInfo, Plan, PlanParts, UnitParts};
+use std::sync::Arc;
+
+use dexrs_idioms::{DeclRefs, FrameworkInfo, Plan, PlanParts, StagePlan, UnitParts};
 use dexrs_model::Program;
+use dexrs_plugin::Hooks;
 
 use crate::options::DecompileOptions;
+use crate::stage::{HooksRecord, StageIrs, StageRun};
 
-/// Computes the plan of `program` (`docs/DECOMPILE.md` §2). The program must be finished,
-/// with its reverse-reference index built (`Program::build_xrefs`); without the index every
+/// Computes the plan of `program` (`docs/DECOMPILE.md` §2) for a run with `hooks`
+/// ([`Hooks::none`] for the Phase 3 pipeline). The program must be finished, with its
+/// reverse-reference index built (`Program::build_xrefs`); without the index every
 /// reference made by an instruction is missing and every synthetic class is its own unit.
 ///
-/// The plan is a pure function of the program and the options' budgets: the units (rule
-/// (2) applied to a fixpoint), the alias table with its override groups, the name
-/// environment, the throws summaries with their call-graph fixpoint, the framework class
-/// set's identity, and the inner-class decisions of the member classes (`docs/DECOMPILE.md`
-/// §8, [`Plan::inner`]), made once from each class's own constructors so that every unit
-/// that creates or extends a class applies the same one.
+/// The plan is a pure function of the program, the options, the enabled plugins with their
+/// versions and options, the registered pipelines with their versions and the JVM helper's
+/// identity: the units (rule (2) applied to a fixpoint), the alias table with its override
+/// groups, the name environment, the throws summaries with their call-graph fixpoint, the
+/// framework class set's identity, and the inner-class decisions of the member classes
+/// (`docs/DECOMPILE.md` §8, [`Plan::inner`]), made once from each class's own constructors
+/// so that every unit that creates or extends a class applies the same one.
+///
+/// With an IR stage (`docs/DEOBF.md` §1.3) it runs, in order: the declaration references;
+/// the stage's facts; the stage over every method with code; the references the cleaned IRs
+/// add; then units, aliases, the name environment, throws and the inner table, which read
+/// the cleaned IRs ([`ir_of`](crate::ir_of)). The plan records the run's hooks
+/// ([`StageRun`], `plan.stage()`) whenever it has plugins or hooks to record; a JVM helper
+/// failure met on the way becomes the plan's fatal error, which
+/// [`decompile_unit`](crate::decompile_unit()) and [`export`](crate::export()) report. One
+/// the stage meets in step 3 stops the stage after the chunk of methods that met it, and
+/// the plan then holds only the units, the framework's identity and the run.
 #[must_use]
-pub fn plan(program: &Program<'_>, opts: &DecompileOptions) -> Plan {
-    let decl_refs = refs::collect(program);
+pub fn plan(program: &Program<'_>, opts: &DecompileOptions, hooks: &Hooks<'_>) -> Plan {
+    let mut decl_refs = refs::collect(program);
+    let record = HooksRecord::of(opts, hooks);
+    let run: Option<StageRun> = match hooks.stage {
+        Some(stage) => Some(StageRun::compute(program, opts, hooks, stage)),
+        None => (!record.is_none()).then(|| StageRun::without_stage(record)),
+    };
+    // A JVM helper failure the stage met stops the run: every unit and the export refuse
+    // the plan, so nothing more is computed for it.
+    let run = match run {
+        Some(r) if r.fatal().is_some() => return fatal_plan(program, &decl_refs, r),
+        other => other,
+    };
+    if let Some(run) = &run {
+        let added = run.added_refs();
+        if added.iter().next().is_some() {
+            for (k, from) in added.iter() {
+                for &c in from {
+                    decl_refs.add(k, c);
+                }
+            }
+            decl_refs.finish();
+        }
+    }
+    let irs = StageIrs::new(run.as_ref(), opts, hooks);
     let memberships = units::memberships(program, &decl_refs);
     let bridges = bridges::Bridges::compute(program, &opts.erase_class);
     let aliases = aliases::compute(
@@ -40,15 +79,15 @@ pub fn plan(program: &Program<'_>, opts: &DecompileOptions) -> Plan {
         &memberships,
         &decl_refs,
         &bridges,
-        opts.budgets.lift,
+        &aliases::AliasOptions {
+            lift_budget: opts.budgets.lift,
+            rename_short: opts.rename_short,
+        },
+        &irs,
     );
     let env = env::compute(program, &aliases);
-    let throws = throws::compute(program, &opts.budgets);
-    let framework = program.framework().map(|set| FrameworkInfo {
-        label: set.label().map(Into::into),
-        classes: set.len(),
-        digest: None,
-    });
+    let throws = throws::compute(program, &opts.budgets, &irs);
+    let framework = framework_info(program);
     let parts = PlanParts {
         units: units::to_parts(&memberships),
         aliases,
@@ -57,13 +96,28 @@ pub fn plan(program: &Program<'_>, opts: &DecompileOptions) -> Plan {
         framework,
         decl_refs,
     };
-    let plan = match Plan::new(program, parts) {
+    let mut plan = match Plan::new(program, parts) {
         Ok(plan) => plan,
         // The units are a partition of the classes by construction; should that ever not
         // hold, every class becomes its own unit rather than the plan failing.
         Err(_) => Plan::new(program, singletons(program)).unwrap_or_else(|_| empty_plan(program)),
     };
-    let table = inner::table(program, &plan, opts.budgets.lift);
+    if let Some(f) = irs.failure() {
+        if let Some(run) = &run {
+            run.note_fatal(f);
+        }
+    }
+    drop(irs);
+    if let Some(run) = run {
+        plan = plan.with_stage(Arc::new(run));
+    }
+    let run = StageRun::of(&plan);
+    let irs = StageIrs::new(run, opts, hooks);
+    let table = inner::table(program, &plan, opts.budgets.lift, &irs);
+    if let (Some(f), Some(run)) = (irs.failure(), run) {
+        run.note_fatal(f);
+    }
+    drop(irs);
     plan.with_inner(table)
 }
 
@@ -74,6 +128,33 @@ pub fn plan(program: &Program<'_>, opts: &DecompileOptions) -> Plan {
 #[must_use]
 pub fn plan_units(program: &Program<'_>, decl_refs: &DeclRefs) -> Vec<UnitParts> {
     units::compute(program, decl_refs)
+}
+
+/// The plan of a run the IR stage stopped (`run.fatal()` holds the first JVM helper failure
+/// in `MethodId` order): the program's units over the declaration references, the
+/// framework's identity and the run, and no aliases, name environment, throws or inner
+/// table, which no caller reaches since every unit and the export refuse the plan
+/// (`docs/PLUGINS.md` §3.2).
+fn fatal_plan(program: &Program<'_>, decl_refs: &DeclRefs, run: StageRun) -> Plan {
+    let memberships = units::memberships(program, decl_refs);
+    let parts = PlanParts {
+        units: units::to_parts(&memberships),
+        framework: framework_info(program),
+        ..PlanParts::default()
+    };
+    let plan = Plan::new(program, parts)
+        .or_else(|_| Plan::new(program, singletons(program)))
+        .unwrap_or_else(|_| empty_plan(program));
+    plan.with_stage(Arc::new(run))
+}
+
+/// The framework class set's identity.
+fn framework_info(program: &Program<'_>) -> Option<FrameworkInfo> {
+    program.framework().map(|set| FrameworkInfo {
+        label: set.label().map(Into::into),
+        classes: set.len(),
+        digest: None,
+    })
 }
 
 /// Every class its own unit.

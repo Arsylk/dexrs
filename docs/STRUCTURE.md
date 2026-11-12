@@ -198,7 +198,9 @@ Phase 4, Kotlin). This is the contract for both. Read `docs/IR.md`,
      call of a synthesised `private static void dexrs$init(Class<?> c)`
      (`Class.forName(c.getName(), true, c.getClassLoader())`, a
      `ClassNotFoundException` rethrown as `NoClassDefFoundError`) with the
-     class literal. Any other `NewInstance`
+     class literal (no use: no instruction, phi, terminator, local copy or
+     debug binding reads the value; the helper also needs `java.lang.Class`
+     interned, otherwise it is the same structuring failure). Any other `NewInstance`
      whose `<init>` is missing or lies on more than one path is a
      structuring failure (`docs/DECOMPILE.md` §11): no tier can print an
      uninitialised object. In a constructor, the `invoke-direct

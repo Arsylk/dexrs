@@ -26,6 +26,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use dexrs_ir::{ConstValue, Def, Fuel, InvokeKind, InvokeTarget, MethodIr, Op, ValueId};
 use dexrs_model::{ClassDef, FieldId, HandleTarget, MethodId, Program, ProgramValue, TypeId};
 
+use crate::stage::StageIrs;
+
 /// Where the order of a record's components came from, as the report names it.
 pub(crate) mod source {
     /// The `dalvik.annotation.Record` annotation.
@@ -46,6 +48,7 @@ pub(crate) fn components(
     def: &ClassDef,
     instance: &[FieldId],
     lift_budget: u64,
+    irs: &StageIrs<'_>,
 ) -> (Vec<FieldId>, &'static str, Option<MethodId>) {
     let s = program.symbols();
     let mut field_types: Vec<TypeId> = Vec::with_capacity(instance.len());
@@ -57,7 +60,10 @@ pub(crate) fn components(
     }
     let mut sorted_types = field_types.clone();
     sorted_types.sort_unstable();
-    let lift = |m: MethodId| dexrs_lift::lift_method(program, m, &mut Fuel::new(lift_budget)).ok();
+    let lift = |m: MethodId| {
+        irs.ir(program, m, &mut Fuel::new(lift_budget))
+            .map(std::borrow::Cow::into_owned)
+    };
     // The constructors taking the fields' types in some order, each with its parameter
     // types and the field each parameter is stored into unchanged.
     let mut candidates: Vec<(MethodId, Vec<TypeId>, Vec<Option<FieldId>>)> = Vec::new();

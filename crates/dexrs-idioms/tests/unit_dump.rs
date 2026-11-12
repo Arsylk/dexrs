@@ -43,13 +43,20 @@ fn dump_unit() {
     program.finish().expect("finish");
     program.build_xrefs();
     let opts = DecompileOptions::default();
-    let plan = dexrs_decompile::plan(&program, &opts);
+    let plan = dexrs_decompile::plan(&program, &opts, &dexrs_decompile::Hooks::none());
     // Several classes, comma-separated, share the one load of the program.
     for class in class.split(',') {
         let ty = program.symbols().lookup_type(class).expect("class type");
         let id = program.class_id(ty).expect("defined class");
         let unit = plan.unit_of(id).expect("unit");
-        let out = decompile_unit(&program, &plan, unit, &opts);
+        let out = decompile_unit(
+            &program,
+            &plan,
+            unit,
+            &opts,
+            &dexrs_decompile::Hooks::none(),
+        )
+        .expect("no hooks");
         println!("===== {class}");
         println!("{}", out.text);
         for m in &out.methods {

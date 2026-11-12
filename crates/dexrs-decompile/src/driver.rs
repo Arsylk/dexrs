@@ -12,20 +12,23 @@
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
-use dexrs_ast::{ClassNesting, JType, MethodKind, SourceMap, Tier, UnitAst};
+use dexrs_ast::{ClassNesting, JType, MethodKind, PrintOptions, SourceMap, Tier, UnitAst};
 use dexrs_idioms::{MethodFacts, Plan, UnitId};
 use dexrs_ir::{Fuel, MethodIr};
 use dexrs_model::{ClassDecl, ClassDef, ClassId, Enclosing, FieldId, MethodId, Program, TypeId};
+use dexrs_plugin::Hooks;
 use dexrs_structure::{OutputTarget, Structured, Typing, structure_tier};
 use dexrs_types::{DeclaredTypes, IgnoreReason, SignedMember, TypeTable, UnitSignatures, infer};
 use rayon::prelude::*;
 
 use crate::annotations::{self, ClassAnnotations, Val};
 use crate::enum_order::OnDemand;
+use crate::error::DecompileError;
 use crate::finish::{self, FinishRounds};
 use crate::names::{binary_name, jtype_of, method_kind};
 use crate::options::DecompileOptions;
 use crate::report::{ClassReport, MethodReport};
+use crate::stage::{StageIrs, StageRun};
 use crate::stubs::hex_units;
 
 /// What decompiling one unit produced (`docs/DECOMPILE.md` §12).
@@ -52,6 +55,10 @@ pub struct UnitOutput {
     pub budgets_hit: BTreeSet<&'static str>,
     /// The rounds finishing the unit took.
     pub rounds: FinishRounds,
+    /// The classes the printer could not name somewhere in the text
+    /// (`dexrs_ast::JavaOutput::obscured`, `docs/DECOMPILE.md` §7): a unit that lists one
+    /// does not compile.
+    pub obscured: Vec<String>,
 }
 
 /// The types the stubs name, looked up once per unit.
@@ -64,6 +71,11 @@ pub(crate) struct Known {
     pub uoe_ctor: Option<MethodId>,
     /// `java.lang.Enum`.
     pub enum_: Option<TypeId>,
+    /// `java.lang.AssertionError`, which the constructor synthesised for a class without
+    /// one throws (`docs/DECOMPILE.md` §9).
+    pub assertion_error: Option<TypeId>,
+    /// Its `(Object)` constructor, when interned.
+    pub assertion_error_ctor: Option<MethodId>,
 }
 
 /// A record class, as the class-level fallback and the stubs see it.
@@ -128,6 +140,9 @@ pub(crate) struct MethodState {
     pub ignored_signatures: Vec<String>,
     pub bottom: bool,
     pub forced: bool,
+    /// Whether its IR is the IR stage's cleaned IR (`docs/DEOBF.md` §1.2): the stage's notes
+    /// and the outcome `cleaned` belong to a method built from it.
+    pub stage_ir: bool,
 }
 
 impl MethodState {
@@ -149,6 +164,13 @@ pub(crate) struct Cx<'p, 'a> {
     pub program: &'p Program<'a>,
     pub plan: &'p Plan,
     pub opts: &'p DecompileOptions,
+    /// The run's hooks (the plugin idiom passes among them).
+    pub hooks: &'p Hooks<'p>,
+    /// The IRs the IR stage cleaned (`docs/DEOBF.md` §1.2).
+    pub irs: &'p StageIrs<'p>,
+    /// The printer's options: the caller's, with numbering on when a plugin asks for it
+    /// (`docs/PLUGINS.md` §4.3).
+    pub print: PrintOptions,
     pub unit: UnitId,
     pub top: ClassId,
     pub classes: Vec<ClassInfo<'p>>,
@@ -180,8 +202,17 @@ impl Cx<'_, '_> {
         self.classes.get(i)
     }
 
-    /// The IR listing of method `m` for a listing-tier comment.
+    /// The IR listing of method `m` for a listing-tier comment: its lifted IR, also when the
+    /// IR stage cleaned it (`docs/DEOBF.md` §1.2), which is then lifted again.
     pub(crate) fn listing(&self, m: MethodId) -> String {
+        if self.irs.is_cleaned(m) {
+            let lifted =
+                dexrs_lift::lift_method(self.program, m, &mut Fuel::new(self.opts.budgets.lift));
+            return match lifted {
+                Ok(ir) => dexrs_ir::print(&ir, self.program.symbols()),
+                Err(_) => "no IR".to_owned(),
+            };
+        }
         match self.facts_ir(m) {
             Some(ir) => dexrs_ir::print(ir, self.program.symbols()),
             None => "no IR".to_owned(),
@@ -219,16 +250,51 @@ impl Cx<'_, '_> {
     }
 }
 
-/// Decompiles unit `unit` of `plan` (`docs/DECOMPILE.md` §1): every class of the unit,
-/// every method at the best tier it reaches, printed as one Java file with its source map.
-/// Never fails: a method that cannot be decompiled falls back (§11). An id foreign to the
-/// plan gives an empty output.
-#[must_use]
+/// Decompiles unit `unit` of `plan` (`docs/DECOMPILE.md` §1) with the run's `hooks`
+/// ([`Hooks::none`] for the Phase 3 pipeline): every class of the unit, every method at the
+/// best tier it reaches, printed as one Java file with its source map. A method that cannot
+/// be decompiled falls back (§11); an id foreign to the plan gives an empty output.
+///
+/// # Errors
+///
+/// [`DecompileError::HooksMismatch`] when `hooks` and `opts` differ from what the plan
+/// recorded (`docs/PLUGINS.md` §3.2); [`DecompileError::Stage`] when the plan holds a fatal
+/// JVM helper failure, or the IR stage met one when it ran again for this unit.
 pub fn decompile_unit(
     program: &Program<'_>,
     plan: &Plan,
     unit: UnitId,
     opts: &DecompileOptions,
+    hooks: &Hooks<'_>,
+) -> Result<UnitOutput, DecompileError> {
+    crate::stage::check(plan, opts, hooks)?;
+    decompile_checked(program, plan, unit, opts, hooks)
+}
+
+/// [`decompile_unit`] once the hooks were checked against the plan.
+pub(crate) fn decompile_checked(
+    program: &Program<'_>,
+    plan: &Plan,
+    unit: UnitId,
+    opts: &DecompileOptions,
+    hooks: &Hooks<'_>,
+) -> Result<UnitOutput, DecompileError> {
+    let irs = StageIrs::new(StageRun::of(plan), opts, hooks);
+    let out = unit_output(program, plan, unit, opts, hooks, &irs);
+    match irs.failure() {
+        Some(f) => Err(DecompileError::Stage(f.to_string().into())),
+        None => Ok(out),
+    }
+}
+
+/// The pipeline of one unit, reading the IRs the stage cleaned from `irs`.
+fn unit_output(
+    program: &Program<'_>,
+    plan: &Plan,
+    unit: UnitId,
+    opts: &DecompileOptions,
+    hooks: &Hooks<'_>,
+    irs: &StageIrs<'_>,
 ) -> UnitOutput {
     let Some(up) = plan.unit(unit) else {
         return empty_output(unit);
@@ -240,7 +306,7 @@ pub fn decompile_unit(
         .classes()
         .iter()
         .filter_map(|&c| program.get_class_by_id(c))
-        .map(|def| class_info(program, plan, def, up.top(), opts))
+        .map(|def| class_info(program, plan, def, up.top(), opts, irs))
         .collect();
     classes.sort_by_key(|i| i.def.id);
     let info_time = info_start.elapsed();
@@ -278,34 +344,40 @@ pub fn decompile_unit(
                 ignored_signatures: Vec::new(),
                 bottom: false,
                 forced,
+                stage_ir: false,
             });
         }
     }
     states.sort_by_key(|s| s.id);
     // Lift.
-    let lifted: Vec<(Option<MethodIr>, Option<String>, Duration)> = states
+    let lifted: Vec<(Option<MethodIr>, Option<String>, Duration, bool)> = states
         .par_iter()
         .map(|st| {
             if !st.has_code || st.forced {
-                return (None, None, Duration::ZERO);
+                return (None, None, Duration::ZERO, false);
             }
             let start = Instant::now();
+            // A method the IR stage cleaned is its cleaned IR (`docs/DEOBF.md` §1.2).
+            if let crate::stage::StageIr::Cleaned(ir) = irs.cleaned(program, st.id) {
+                return (Some(ir.into_owned()), None, start.elapsed(), true);
+            }
             let r = guarded(program, st.id, || lift_one(program, &classes, st, opts));
             let time = start.elapsed();
             match r {
-                Ok(Ok(ir)) => (Some(ir), None, time),
-                Ok(Err(reason)) | Err(reason) => (None, Some(reason), time),
+                Ok(Ok(ir)) => (Some(ir), None, time, false),
+                Ok(Err(reason)) | Err(reason) => (None, Some(reason), time, false),
             }
         })
         .collect();
-    let mut irs: Vec<Option<MethodIr>> = Vec::with_capacity(states.len());
-    for (st, (ir, failure, time)) in states.iter_mut().zip(lifted) {
+    let mut method_irs: Vec<Option<MethodIr>> = Vec::with_capacity(states.len());
+    for (st, (ir, failure, time, stage_ir)) in states.iter_mut().zip(lifted) {
         st.time = time;
+        st.stage_ir = stage_ir;
         if let Some(reason) = failure {
             st.tier = Tier::Bytecode;
             st.note(reason, None);
         }
-        irs.push(ir);
+        method_irs.push(ir);
     }
     // Signatures from the IRs and every declaration of the unit.
     let sigs_start = Instant::now();
@@ -320,7 +392,7 @@ pub fn decompile_unit(
             builder.add_method(m.id);
         }
     }
-    for ir in irs.iter().flatten() {
+    for ir in method_irs.iter().flatten() {
         builder.add_ir(ir);
     }
     let sigs = builder.finish_charged(&mut Fuel::new(opts.budgets.signatures));
@@ -332,7 +404,7 @@ pub fn decompile_unit(
     // Infer and structure.
     let analysed: Vec<Option<Analysed>> = states
         .par_iter()
-        .zip(irs.par_iter())
+        .zip(method_irs.par_iter())
         .map(|(st, ir)| {
             let ir = ir.as_ref()?;
             let start = Instant::now();
@@ -352,7 +424,7 @@ pub fn decompile_unit(
         })
         .collect();
     let mut facts = Vec::new();
-    for ((st, ir), a) in states.iter_mut().zip(irs).zip(analysed) {
+    for ((st, ir), a) in states.iter_mut().zip(method_irs).zip(analysed) {
         let Some(a) = a else {
             continue;
         };
@@ -371,10 +443,17 @@ pub fn decompile_unit(
         });
     }
     MethodFacts::sort(&mut facts);
+    let print = PrintOptions {
+        number_duplicates: opts.print.number_duplicates || hooks.number_duplicates,
+        ..opts.print.clone()
+    };
     let mut cx = Cx {
         program,
         plan,
         opts,
+        hooks,
+        irs,
+        print,
         unit,
         top: up.top(),
         classes,
@@ -393,6 +472,7 @@ pub fn decompile_unit(
         .iter()
         .map(|st| MethodReport::of(&cx, st, &printed, &done.passes))
         .collect();
+    let obscured = done.output.obscured;
     let classes = cx
         .classes
         .iter()
@@ -412,6 +492,7 @@ pub fn decompile_unit(
         classes,
         budgets_hit,
         rounds: done.rounds,
+        obscured,
     }
 }
 
@@ -430,6 +511,7 @@ fn empty_output(unit: UnitId) -> UnitOutput {
         classes: Vec::new(),
         budgets_hit: BTreeSet::new(),
         rounds: FinishRounds::default(),
+        obscured: Vec::new(),
     }
 }
 
@@ -686,10 +768,17 @@ fn known_types(program: &Program<'_>) -> Known {
         let proto = s.lookup_proto_desc("(Ljava/lang/String;)V")?;
         s.lookup_method(t, "<init>", proto)
     });
+    let assertion_error = s.lookup_type("Ljava/lang/AssertionError;");
+    let assertion_error_ctor = assertion_error.and_then(|t| {
+        let proto = s.lookup_proto_desc("(Ljava/lang/Object;)V")?;
+        s.lookup_method(t, "<init>", proto)
+    });
     Known {
         uoe,
         uoe_ctor,
         enum_: s.lookup_type("Ljava/lang/Enum;"),
+        assertion_error,
+        assertion_error_ctor,
     }
 }
 
@@ -700,6 +789,7 @@ fn class_info<'p>(
     def: &'p ClassDef,
     top: ClassId,
     opts: &DecompileOptions,
+    irs: &StageIrs<'_>,
 ) -> ClassInfo<'p> {
     let decl = program.class_decl(def.ty);
     let anns = annotations::read(program, def);
@@ -717,7 +807,7 @@ fn class_info<'p>(
         && decl
             .as_ref()
             .is_none_or(|d| matches!(d.enclosing, Enclosing::None));
-    let record = record_shape(program, def, &anns, opts.budgets.lift);
+    let record = record_shape(program, def, &anns, opts.budgets.lift, irs);
     ClassInfo {
         def,
         decl,
@@ -741,6 +831,7 @@ fn record_shape(
     def: &ClassDef,
     anns: &ClassAnnotations,
     lift_budget: u64,
+    irs: &StageIrs<'_>,
 ) -> Option<RecordShape> {
     let s = program.symbols();
     let sup = s.type_desc(def.superclass?);
@@ -781,7 +872,7 @@ fn record_shape(
     // order comes from the canonical constructor or the generated toString.
     let (components, order, ctor) = match from_annotation {
         Some(c) => (c, crate::record_order::source::ANNOTATION, None),
-        None => crate::record_order::components(program, def, &instance, lift_budget),
+        None => crate::record_order::components(program, def, &instance, lift_budget, irs),
     };
     let types: Vec<TypeId> = components
         .iter()

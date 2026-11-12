@@ -258,6 +258,70 @@ fn binary_lists_the_plugins_of_its_build() {
     assert!(run.stdout.contains("class Arith"), "{}", run.stdout);
 }
 
+/// The plugin flags reach the driver (`docs/DECOMPILE.md` §12): `report.json` lists the
+/// enabled plugins with their versions and options, the helper's absence and the pipelines,
+/// before the timings; a plain export lists none of these. `--rename-short` renames the short
+/// names of the export.
+#[cfg(feature = "smart-naming")]
+#[test]
+fn binary_export_records_its_plugins_and_renames_short_names() {
+    // java-inner declares the member classes `In` and `Op`.
+    let dex = fixture("java-inner.dex");
+    let scratch = dexrs_testkit::ScratchDir::new("dexrs-cli-plugins");
+    let plain = scratch.join("plain");
+    let run = dexrs(["export", dex.as_str(), "-o", plain.to_str().unwrap()]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let report = std::fs::read_to_string(plain.join("report.json")).unwrap();
+    assert!(!report.contains("\"plugins\""), "{report}");
+    assert!(!report.contains("\"jdk_helper\""), "{report}");
+    let with = scratch.join("with");
+    let run = dexrs([
+        "export",
+        dex.as_str(),
+        "-o",
+        with.to_str().unwrap(),
+        "--plugins",
+        "smart-naming",
+        "-P",
+        "smart-naming.number-duplicates=false",
+        "--rename-short",
+    ]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let report = std::fs::read_to_string(with.join("report.json")).unwrap();
+    let plugins = report.find("\"plugins\": [").expect("the plugin entries");
+    let timings = report.find("\"timings\": {").expect("the timings");
+    assert!(plugins < timings, "{report}");
+    for want in [
+        "\"id\": \"smart-naming\"",
+        "\"version\": \"1.1.2\"",
+        "\"number-duplicates\": \"false\"",
+        "\"impl-naming\": \"true\"",
+        "\"jdk_helper\": null",
+        "\"pipelines\": []",
+    ] {
+        assert!(report.contains(want), "{want}: {report}");
+    }
+    // No IR stage ran: no stage section.
+    assert!(!report.contains("\"stage\""), "{report}");
+    // --rename-short renamed some short name of the set.
+    let mut renamed = 0;
+    let mut stack = vec![with.clone()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x == "java") {
+                renamed += std::fs::read_to_string(&p)
+                    .unwrap()
+                    .matches("/* renamed from: ")
+                    .count();
+            }
+        }
+    }
+    assert!(renamed > 0, "--rename-short renamed nothing");
+}
+
 /// A build without a plugin's feature refuses to enable it, and lists it as left out.
 #[cfg(not(all(feature = "smart-naming", feature = "string-decrypt")))]
 #[test]

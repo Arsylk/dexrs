@@ -7,12 +7,26 @@
 //! of the receiver's static type, or the class the unqualified call is in), which may be a
 //! subclass declaring more overloads: their own methods (and, for a method, those of their
 //! superclasses and superinterfaces, private ones of supertypes excluded), DEX-defined or
-//! from the class set, synthetic and bridge methods excluded, one per descriptor. A method of the unit
-//! counts with the parameters it prints. A method with the descriptor of a bridge a
-//! subclass declares is the bridge's target's overridden method (a generic override whose
-//! erasure differs), not another overload. Parameter types are erasures (descriptors), which
-//! makes applicability an over-approximation: more overloads look applicable than javac
-//! finds, so more casts are added, never fewer.
+//! from the class set, synthetic and bridge methods excluded, one per descriptor. A method
+//! of the unit counts with the parameters it prints. A method with the descriptor of a
+//! bridge a subclass declares is the bridge's target's overridden method (a generic override
+//! whose erasure differs), not another overload. Parameter types are erasures
+//! (descriptors), which makes applicability an over-approximation: more overloads look
+//! applicable than javac finds, so more casts are added, never fewer.
+//!
+//! Names are the printed ones (`docs/DECOMPILE.md` §8, "Legalise and printed names"): the
+//! called method's alias, and each DEX class's methods by their aliases
+//! ([`AliasTable::method_name`]), so that a method the alias table renamed meets every
+//! method javac sees under that name; framework methods are never renamed. The walk covers
+//! the printed call's searched class and its supertypes, which for a call through a
+//! subclass-typed receiver are the subtype and its supertypes the contract names. The
+//! methods of the called method's DEX name join the set too ([`LookupNames`]): the printed
+//! and the DEX lookups disagree for a method the plan's own rules renamed (`m<id>`, a method
+//! sharing its parameters with another of its class), whose DEX-named rivals javac does not
+//! see; they only add casts, the safe direction, and keep the output with no plugin what it
+//! was before lookups went by printed names.
+//!
+//! [`AliasTable::method_name`]: dexrs_ast::AliasTable::method_name
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -21,7 +35,6 @@ use dexrs_ast::{Expr, ExprKind, JType};
 use dexrs_model::{AccessFlags, MethodId, Prim, StringId, Subtype, TypeId};
 
 use crate::expr::cx::Cx;
-use crate::expr::util::method_name;
 use crate::typing::widens_prim;
 
 /// How many classes the walk of a candidate set visits at most.
@@ -100,13 +113,58 @@ pub(crate) type OverloadSet = Rc<(Vec<Candidate>, bool)>;
 
 /// What one pass run learnt about overloads, shared by the bodies it rewrites: the sets
 /// already built (by called method and searched class) and, per DEX class, its methods by
-/// name, so that neither a set nor a class's method list is scanned again per call.
+/// printed name and by DEX name, so that neither a set nor a class's method list is scanned
+/// again per call.
 #[derive(Debug, Default)]
 pub(crate) struct OverloadCache {
     sets: BTreeMap<(MethodId, Option<TypeId>), Option<OverloadSet>>,
     /// The sets of extern calls, by the class and name they name and the searched class.
     extern_sets: BTreeMap<(TypeId, Box<str>, Option<TypeId>), Option<OverloadSet>>,
-    by_name: BTreeMap<TypeId, BTreeMap<StringId, Vec<usize>>>,
+    by_name: BTreeMap<TypeId, ClassNames>,
+}
+
+/// The methods of one DEX class by name, as positions in its `def.methods`.
+#[derive(Debug, Default)]
+struct ClassNames {
+    /// By printed name.
+    printed: BTreeMap<Box<str>, Vec<usize>>,
+    /// By DEX name.
+    dex: BTreeMap<StringId, Vec<usize>>,
+}
+
+/// The names a member lookup goes by: the name the member prints under, and its DEX name
+/// when it differs (see the module documentation).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LookupNames<'a> {
+    /// The printed name.
+    pub(crate) printed: &'a str,
+    /// The DEX name, when it differs from the printed one.
+    pub(crate) dex: Option<&'a str>,
+}
+
+impl<'a> LookupNames<'a> {
+    /// The names of a member printed as `printed` whose DEX name is `dex`.
+    pub(crate) fn new(printed: &'a str, dex: Option<&'a str>) -> Self {
+        Self {
+            printed,
+            dex: dex.filter(|d| *d != printed),
+        }
+    }
+
+    /// The names of method `m` (its alias and its DEX name), `None` for an id foreign to
+    /// the program.
+    pub(crate) fn of_method(cx: &Cx<'a>, m: MethodId) -> Option<Self> {
+        let printed = printed_method_name(cx, m)?;
+        Some(Self::new(
+            printed,
+            crate::expr::util::method_name(cx.symbols(), m),
+        ))
+    }
+
+    /// The distinct names, printed first.
+    pub(crate) fn iter(self) -> impl Iterator<Item = &'a str> {
+        std::iter::once(self.printed).chain(self.dex)
+    }
 }
 
 /// The overload set of method `m` (its own entry included) for a call that searches class
@@ -142,8 +200,7 @@ pub(crate) fn extern_candidates(
     if let Some(hit) = cx.overloads.borrow().extern_sets.get(&key) {
         return hit.clone();
     }
-    let name_id = cx.symbols().lookup_string(name);
-    let set = walk_candidates(cx, class, name, name_id, searched).map(Rc::new);
+    let set = walk_candidates(cx, class, LookupNames::new(name, None), searched).map(Rc::new);
     cx.overloads
         .borrow_mut()
         .extern_sets
@@ -156,27 +213,51 @@ pub(crate) fn key_of_descriptor(descriptor: &str) -> Option<Box<str>> {
     param_descs(descriptor).map(|d| d.concat().into())
 }
 
-/// The positions in `def.methods` of the methods of DEX class `ty` named `name`, from the
-/// run's index (built on the first lookup in the class, its methods charged once).
+/// The printed name of method `m` (its alias, else its own name), `None` for an id foreign
+/// to the program.
+pub(crate) fn printed_method_name<'a>(cx: &Cx<'a>, m: MethodId) -> Option<&'a str> {
+    let symbols = cx.symbols();
+    symbols.get_method(m)?;
+    Some(cx.facts.plan.aliases().method_name(symbols, m))
+}
+
+/// The positions in `def.methods`, in order, of the methods of DEX class `ty` printed as one
+/// of `names` (under their aliases, `docs/DECOMPILE.md` §8, "Legalise and printed names")
+/// or whose DEX name is one of them, from the run's index (built on the first lookup in the
+/// class, its methods charged once).
 pub(crate) fn methods_named(
     cx: &Cx<'_>,
     ty: TypeId,
     def: &dexrs_model::ClassDef,
-    name: StringId,
+    names: LookupNames<'_>,
 ) -> Vec<usize> {
+    let symbols = cx.symbols();
     let mut cache = cx.overloads.borrow_mut();
     let index = cache.by_name.entry(ty).or_insert_with(|| {
         cx.charge(def.methods.len() as u64);
-        let symbols = cx.symbols();
-        let mut index: BTreeMap<StringId, Vec<usize>> = BTreeMap::new();
+        let mut index = ClassNames::default();
         for (i, md) in def.methods.iter().enumerate() {
+            if let Some(n) = printed_method_name(cx, md.id) {
+                index.printed.entry(n.into()).or_default().push(i);
+            }
             if let Some(sym) = symbols.get_method(md.id) {
-                index.entry(sym.name).or_default().push(i);
+                index.dex.entry(sym.name).or_default().push(i);
             }
         }
         index
     });
-    index.get(&name).cloned().unwrap_or_default()
+    let mut out: Vec<usize> = Vec::new();
+    for name in names.iter() {
+        if let Some(v) = index.printed.get(name) {
+            out.extend(v);
+        }
+        if let Some(v) = symbols.lookup_string(name).and_then(|n| index.dex.get(&n)) {
+            out.extend(v);
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// Builds the set [`candidates`] returns.
@@ -185,24 +266,23 @@ fn build_candidates(
     m: MethodId,
     searched: Option<TypeId>,
 ) -> Option<(Vec<Candidate>, bool)> {
-    let symbols = cx.symbols();
-    let sym = symbols.get_method(m)?;
-    let name = method_name(symbols, m)?;
-    walk_candidates(cx, sym.class, name, Some(sym.name), searched)
+    let sym = cx.symbols().get_method(m)?;
+    let names = LookupNames::of_method(cx, m)?;
+    walk_candidates(cx, sym.class, names, searched)
 }
 
-/// The candidates named `name` (string `name_id`, `None` when the program does not intern
-/// it, so that no DEX class declares such a method) from class `start` and the searched
-/// class, and whether the set is complete.
+/// The candidates named `names` from class `start` and the searched class, and whether the
+/// set is complete. A DEX class's methods are found by their printed and DEX names
+/// ([`methods_named`]); a framework class's by their own (the alias table never renames
+/// one).
 fn walk_candidates(
     cx: &Cx<'_>,
     start: TypeId,
-    name: &str,
-    name_id: Option<StringId>,
+    names: LookupNames<'_>,
     searched: Option<TypeId>,
 ) -> Option<(Vec<Candidate>, bool)> {
     let program = cx.program();
-    let ctor = name == "<init>";
+    let ctor = names.printed == "<init>";
     // The classes the walk starts from: the reference's, and the searched class.
     let mut starts = vec![start];
     if let Some(t) = searched {
@@ -228,8 +308,7 @@ fn walk_candidates(
         // Bridges of this class hide the methods of its supertypes they override.
         let mut bridges: Vec<Box<str>> = Vec::new();
         if let Some(def) = program.class(ty) {
-            let named = name_id.map_or_else(Vec::new, |n| methods_named(cx, ty, def, n));
-            for i in named {
+            for i in methods_named(cx, ty, def, names) {
                 let Some(md) = def.methods.get(i) else {
                     continue;
                 };
@@ -263,7 +342,10 @@ fn walk_candidates(
                 });
             }
         } else {
-            for fm in program.framework_methods(ty, name) {
+            for fm in names
+                .iter()
+                .flat_map(|name| program.framework_methods(ty, name))
+            {
                 cx.charge(1);
                 if fm.decl.access.is_bridge() {
                     if let Some(descs) = param_descs(&fm.descriptor) {

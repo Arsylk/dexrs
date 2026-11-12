@@ -18,6 +18,9 @@ pub(crate) struct Out {
     pub indent: usize,
     at_line_start: bool,
     pub spans: Vec<SourceSpan>,
+    /// The spans of synthesised members the source map marks
+    /// ([`SourceMap::synthesised`](crate::SourceMap)).
+    pub synthesised: Vec<SourceSpan>,
 }
 
 impl Out {
@@ -29,6 +32,7 @@ impl Out {
             indent: 0,
             at_line_start: true,
             spans: Vec::new(),
+            synthesised: Vec::new(),
         }
     }
 
@@ -90,6 +94,18 @@ impl Out {
     pub(crate) fn span(&mut self, start: u32, id: SpanId) {
         if self.emit {
             self.spans.push(SourceSpan {
+                start,
+                end: self.pos,
+                id,
+            });
+        }
+    }
+
+    /// Marks the range from `start` to the current position, the span of a synthesised
+    /// member carrying `id`, as synthesised.
+    pub(crate) fn mark_synthesised(&mut self, start: u32, id: SpanId) {
+        if self.emit {
+            self.synthesised.push(SourceSpan {
                 start,
                 end: self.pos,
                 id,

@@ -92,7 +92,7 @@ pub fn with_fixture<R>(
     let artifact = open(&path);
     let entries = entries(&artifact);
     let program = program(&entries, framework);
-    let plan = dexrs_decompile::plan(&program, opts);
+    let plan = dexrs_decompile::plan(&program, opts, &dexrs_decompile::Hooks::none());
     f(&program, &plan)
 }
 

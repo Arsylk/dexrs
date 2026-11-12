@@ -57,7 +57,14 @@ mod tests {
         opts: &DecompileOptions,
     ) -> UnitOutput {
         let c = common::class_named(program, name);
-        decompile_unit(program, plan, plan.unit_of(c).unwrap(), opts)
+        decompile_unit(
+            program,
+            plan,
+            plan.unit_of(c).unwrap(),
+            opts,
+            &dexrs_decompile::Hooks::none(),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -70,14 +77,17 @@ mod tests {
                 force_fallback: BTreeSet::from([clinit]),
                 ..DecompileOptions::default()
             };
-            let plan = dexrs_decompile::plan(program, &opts);
+            let plan = dexrs_decompile::plan(program, &opts, &dexrs_decompile::Hooks::none());
             let out = unit_of(program, &plan, "t/Cst", &opts);
             assert!(out.text.contains("static final int X;"), "{}", out.text);
             assert!(!out.text.contains("X = 0"), "{}", out.text);
-            // An interface whose <clinit> fell back in the first round (its nested class
-            // fails a check, so there is a second): X still calls the throwing helper.
+            // An interface whose <clinit> runs statements besides its store (its nested class
+            // fails a check, so there is a second round): X is still initialised by a helper
+            // in every round, never left blank. The field-initialisers pass prints the
+            // statements in `dexrs$clinit()` (`docs/DECOMPILE.md` §8, field initialisers row);
+            // where it cannot, the class-level fallback's throwing `dexrs$clinitFailed()`.
             let opts = DecompileOptions::default();
-            let plan = dexrs_decompile::plan(program, &opts);
+            let plan = dexrs_decompile::plan(program, &opts, &dexrs_decompile::Hooks::none());
             let out = unit_of(program, &plan, "t/Ifc", &opts);
             assert!(
                 out.methods
@@ -86,7 +96,8 @@ mod tests {
                 "the unit takes more than one round"
             );
             assert!(
-                out.text.contains("X = dexrs$clinitFailed();"),
+                out.text.contains("X = dexrs$clinit();")
+                    || out.text.contains("X = dexrs$clinitFailed();"),
                 "{}",
                 out.text
             );
@@ -109,7 +120,7 @@ mod tests {
             let bridge = "Lt/GenSub;->put(Ljava/lang/Object;)Ljava/lang/String;";
             // GenSub extends Gen<String>: javac regenerates the bridge.
             let opts = DecompileOptions::default();
-            let plan = dexrs_decompile::plan(program, &opts);
+            let plan = dexrs_decompile::plan(program, &opts, &dexrs_decompile::Hooks::none());
             let out = unit_of(program, &plan, "t/GenSub", &opts);
             assert!(hidden(&out, bridge), "{}", out.text);
             // Erased, GenSub extends raw Gen: put(String) overrides nothing, so the bridge
@@ -118,7 +129,7 @@ mod tests {
                 erase_class: BTreeSet::from([common::class_named(program, "t/GenSub")]),
                 ..DecompileOptions::default()
             };
-            let plan = dexrs_decompile::plan(program, &erased);
+            let plan = dexrs_decompile::plan(program, &erased, &dexrs_decompile::Hooks::none());
             let out = unit_of(program, &plan, "t/GenSub", &erased);
             assert!(!hidden(&out, bridge), "{}", out.text);
             assert!(out.text.contains("extends Gen {"), "{}", out.text);
@@ -142,7 +153,7 @@ mod tests {
                 erase_class: BTreeSet::from([common::class_named(program, "t/Ann")]),
                 ..DecompileOptions::default()
             };
-            let plan = dexrs_decompile::plan(program, &opts);
+            let plan = dexrs_decompile::plan(program, &opts, &dexrs_decompile::Hooks::none());
             let out = unit_of(program, &plan, "t/Ann", &opts);
             assert!(out.text.contains("int level() default 3;"), "{}", out.text);
             assert!(out.text.contains("@Retention("), "{}", out.text);
@@ -153,7 +164,7 @@ mod tests {
     fn an_enum_without_constants_needs_no_class_level_fallback() {
         with_finish_dex(|program| {
             let opts = DecompileOptions::default();
-            let plan = dexrs_decompile::plan(program, &opts);
+            let plan = dexrs_decompile::plan(program, &opts, &dexrs_decompile::Hooks::none());
             let out = unit_of(program, &plan, "t/Util", &opts);
             assert!(
                 out.classes.iter().all(|c| c.fallback.is_none()),
@@ -177,7 +188,7 @@ mod tests {
     fn a_static_initialiser_raising_a_checked_exception_does_not_print_raw() {
         with_finish_dex(|program| {
             let opts = DecompileOptions::default();
-            let plan = dexrs_decompile::plan(program, &opts);
+            let plan = dexrs_decompile::plan(program, &opts, &dexrs_decompile::Hooks::none());
             let clinit = method(program, "Lt/Kc;-><clinit>()V");
             let t = plan.throws(clinit).unwrap();
             assert!(t.printed.is_empty() && !t.undeclarable.is_empty(), "{t:?}");
@@ -198,7 +209,7 @@ mod tests {
     fn an_ignored_signature_is_reported() {
         with_finish_dex(|program| {
             let opts = DecompileOptions::default();
-            let plan = dexrs_decompile::plan(program, &opts);
+            let plan = dexrs_decompile::plan(program, &opts, &dexrs_decompile::Hooks::none());
             let out = unit_of(program, &plan, "t/Sig", &opts);
             let f = method(program, "Lt/Sig;->f(I)V");
             let r = out.methods.iter().find(|m| m.method == f).unwrap();
@@ -214,7 +225,7 @@ mod tests {
             // names the class fully qualified. The plan's environment holds no inherited
             // names; the unit's own completes it.
             let opts = DecompileOptions::default();
-            let plan = dexrs_decompile::plan(program, &opts);
+            let plan = dexrs_decompile::plan(program, &opts, &dexrs_decompile::Hooks::none());
             let ob_impl = program.symbols().lookup_type("Lt/ObImpl;").unwrap();
             assert!(!plan.env().has_field(ob_impl, "Cst"));
             let out = unit_of(program, &plan, "t/ObImpl", &opts);
@@ -226,7 +237,7 @@ mod tests {
     fn an_anonymous_class_another_unit_names_prints_as_a_member_class() {
         with_finish_dex(|program| {
             let opts = DecompileOptions::default();
-            let plan = dexrs_decompile::plan(program, &opts);
+            let plan = dexrs_decompile::plan(program, &opts, &dexrs_decompile::Hooks::none());
             let s = program.symbols();
             let ao = s.lookup_type("Lt/Ao;").unwrap();
             // The alias makes Ao$1 a member of Ao, so that AoUse names it `Ao.C<n>`.
@@ -300,7 +311,7 @@ mod tests {
         // repair, d8-release Types.casts showed this with `types`.)
         with_finish_dex(|program| {
             let opts = DecompileOptions::default();
-            let plan = dexrs_decompile::plan(program, &opts);
+            let plan = dexrs_decompile::plan(program, &opts, &dexrs_decompile::Hooks::none());
             let out = unit_of(program, &plan, "t/Dup", &opts);
             let ctor = method(program, "Lt/Dup;-><init>(I)V");
             let r = out.methods.iter().find(|r| r.method == ctor).unwrap();
@@ -326,7 +337,7 @@ mod tests {
     fn every_method_reports_its_own_time_and_its_share() {
         with_finish_dex(|program| {
             let opts = DecompileOptions::default();
-            let plan = dexrs_decompile::plan(program, &opts);
+            let plan = dexrs_decompile::plan(program, &opts, &dexrs_decompile::Hooks::none());
             let out = unit_of(program, &plan, "t/Cst", &opts);
             let with_code: Vec<_> = out.methods.iter().filter(|m| m.has_code).collect();
             assert!(!with_code.is_empty());
@@ -381,7 +392,7 @@ mod tests {
     fn a_reason_is_listed_once_however_many_rounds_report_it() {
         with_finish_dex(|program| {
             let opts = DecompileOptions::default();
-            let plan = dexrs_decompile::plan(program, &opts);
+            let plan = dexrs_decompile::plan(program, &opts, &dexrs_decompile::Hooks::none());
             let out = unit_of(program, &plan, "t/Dup", &opts);
             let ctor = method(program, "Lt/Dup;-><init>(I)V");
             let r = out.methods.iter().find(|m| m.method == ctor).unwrap();
@@ -407,7 +418,7 @@ mod tests {
     fn the_erased_form_r8_left_prints_with_the_supertype_s_types() {
         with_finish_dex(|program| {
             let opts = DecompileOptions::default();
-            let plan = dexrs_decompile::plan(program, &opts);
+            let plan = dexrs_decompile::plan(program, &opts, &dexrs_decompile::Hooks::none());
             let out = unit_of(program, &plan, "t/Rb", &opts);
             assert!(
                 out.text.contains("public final int compare(Rv "),
@@ -473,7 +484,7 @@ mod tests {
     fn a_bridge_to_an_inherited_method_is_hidden_and_never_calls_itself() {
         with_finish_dex(|program| {
             let opts = DecompileOptions::default();
-            let plan = dexrs_decompile::plan(program, &opts);
+            let plan = dexrs_decompile::plan(program, &opts, &dexrs_decompile::Hooks::none());
             let hidden = |out: &UnitOutput, desc: &str| {
                 let m = method(program, desc);
                 out.methods
@@ -543,7 +554,7 @@ mod tests {
     fn a_narrowed_method_returns_the_type_variable_the_supertype_declares() {
         with_finish_dex(|program| {
             let opts = DecompileOptions::default();
-            let plan = dexrs_decompile::plan(program, &opts);
+            let plan = dexrs_decompile::plan(program, &opts, &dexrs_decompile::Hooks::none());
             let out = unit_of(program, &plan, "t/Rm", &opts);
             assert!(out.text.contains("public final V put(K "), "{}", out.text);
             assert!(out.text.contains("return (V) "), "{}", out.text);
@@ -566,7 +577,7 @@ mod tests {
     fn a_class_placed_inside_a_class_finish_moves_is_declared_once() {
         with_finish_dex(|program| {
             let opts = DecompileOptions::default();
-            let plan = dexrs_decompile::plan(program, &opts);
+            let plan = dexrs_decompile::plan(program, &opts, &dexrs_decompile::Hooks::none());
             let s = program.symbols();
             let simple = |d: &str| {
                 plan.aliases()
@@ -605,7 +616,7 @@ mod tests {
     fn a_captured_anonymous_class_another_unit_names_prints_as_a_member_class() {
         with_finish_dex(|program| {
             let opts = DecompileOptions::default();
-            let plan = dexrs_decompile::plan(program, &opts);
+            let plan = dexrs_decompile::plan(program, &opts, &dexrs_decompile::Hooks::none());
             let s = program.symbols();
             let alias = plan
                 .aliases()
@@ -660,7 +671,7 @@ mod tests {
                 force_fallback: BTreeSet::from([ctor]),
                 ..DecompileOptions::default()
             };
-            let plan = dexrs_decompile::plan(program, &opts);
+            let plan = dexrs_decompile::plan(program, &opts, &dexrs_decompile::Hooks::none());
             let inner = common::class_named(program, "t/Fo$In");
             assert!(plan.inner(inner).is_some(), "Fo$In is in the table");
             let fo = unit_of(program, &plan, "t/Fo", &opts);
@@ -694,7 +705,7 @@ mod tests {
             force_fallback: BTreeSet::from([ctor]),
             ..DecompileOptions::default()
         };
-        let plan = dexrs_decompile::plan(&program, &opts);
+        let plan = dexrs_decompile::plan(&program, &opts, &dexrs_decompile::Hooks::none());
         assert!(
             plan.inner(common::class_named(&program, "t/Io$In"))
                 .is_some()
@@ -722,15 +733,19 @@ mod tests {
                 idioms_per_node: 0,
                 check: 1,
                 throws: 1,
+                deobf: 1,
+                deobf_plan: 1,
             };
             let opts = DecompileOptions {
                 budgets: tiny,
                 ..DecompileOptions::default()
             };
-            let plan = dexrs_decompile::plan(program, &opts);
+            let plan = dexrs_decompile::plan(program, &opts, &dexrs_decompile::Hooks::none());
             let mut reported = 0;
             for id in plan.unit_ids() {
-                let out = decompile_unit(program, &plan, id, &opts);
+                let out =
+                    decompile_unit(program, &plan, id, &opts, &dexrs_decompile::Hooks::none())
+                        .unwrap();
                 for m in out
                     .methods
                     .iter()
@@ -757,7 +772,7 @@ mod tests {
                 },
                 ..DecompileOptions::default()
             };
-            let plan = dexrs_decompile::plan(program, &opts);
+            let plan = dexrs_decompile::plan(program, &opts, &dexrs_decompile::Hooks::none());
             let out = unit_of(program, &plan, "t/ObImpl", &opts);
             assert!(
                 out.budgets_hit.contains("idioms") || out.budgets_hit.contains("legalise"),

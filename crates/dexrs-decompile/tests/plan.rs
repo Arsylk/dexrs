@@ -33,7 +33,11 @@ mod tests {
         let artifact = common::open(&plan_dex());
         let entries = common::entries(&artifact);
         let program = common::program(&entries, Some(common::embedded()));
-        let plan = dexrs_decompile::plan(&program, &DecompileOptions::default());
+        let plan = dexrs_decompile::plan(
+            &program,
+            &DecompileOptions::default(),
+            &dexrs_decompile::Hooks::none(),
+        );
         f(&program, &plan)
     }
 
@@ -496,7 +500,13 @@ mod tests {
                 .num_threads(1)
                 .build()
                 .unwrap()
-                .install(|| dexrs_decompile::plan(program, &DecompileOptions::default()));
+                .install(|| {
+                    dexrs_decompile::plan(
+                        program,
+                        &DecompileOptions::default(),
+                        &dexrs_decompile::Hooks::none(),
+                    )
+                });
             assert_eq!(one.inner_table(), Some(table));
         });
         for v in ["", ".release", ".r8"] {
@@ -556,7 +566,11 @@ mod tests {
         let artifact = common::open(&dex);
         let entries = common::entries(&artifact);
         let program = common::program(&entries, Some(common::embedded()));
-        let plan = dexrs_decompile::plan(&program, &DecompileOptions::default());
+        let plan = dexrs_decompile::plan(
+            &program,
+            &DecompileOptions::default(),
+            &dexrs_decompile::Hooks::none(),
+        );
         let s = program.symbols();
         let name = |d: &str| {
             let ty = s.lookup_type(d).unwrap();
@@ -591,7 +605,11 @@ mod tests {
         let artifact = common::open(&dex);
         let entries = common::entries(&artifact);
         let program = common::program(&entries, Some(common::embedded()));
-        let plan = dexrs_decompile::plan(&program, &DecompileOptions::default());
+        let plan = dexrs_decompile::plan(
+            &program,
+            &DecompileOptions::default(),
+            &dexrs_decompile::Hooks::none(),
+        );
         f(&program, &plan);
     }
 
@@ -607,7 +625,14 @@ mod tests {
         units
             .into_iter()
             .map(|u| {
-                let out = dexrs_decompile::decompile_unit(program, plan, u, &opts);
+                let out = dexrs_decompile::decompile_unit(
+                    program,
+                    plan,
+                    u,
+                    &opts,
+                    &dexrs_decompile::Hooks::none(),
+                )
+                .unwrap();
                 (out.path.clone(), out.text)
             })
             .collect()
@@ -821,7 +846,14 @@ mod tests {
                 ..DecompileOptions::default()
             };
             let x_unit = plan.unit_of(x_class).unwrap();
-            let x = dexrs_decompile::decompile_unit(program, plan, x_unit, &qualified);
+            let x = dexrs_decompile::decompile_unit(
+                program,
+                plan,
+                x_unit,
+                &qualified,
+                &dexrs_decompile::Hooks::none(),
+            )
+            .unwrap();
             for text in units
                 .iter()
                 .filter(|(p, _)| p.ends_with("p/x.java"))
@@ -893,6 +925,453 @@ mod tests {
             assert_ne!(unit("e/Foo"), unit("e/E"));
             assert_eq!(unit("e/Ent"), unit("e/F"));
         });
+    }
+
+    /// The program and plan of the smali `classes` with `opts`; nothing when smali cannot
+    /// run.
+    fn with_smali_opts(
+        name: &str,
+        classes: &[(String, String)],
+        opts: &DecompileOptions,
+        f: impl FnOnce(&Program<'_>, &Plan),
+    ) {
+        let Some((_scratch, dex)) = common::smali::assemble(name, classes) else {
+            return;
+        };
+        let artifact = common::open(&dex);
+        let entries = common::entries(&artifact);
+        let program = common::program(&entries, Some(common::embedded()));
+        let plan = dexrs_decompile::plan(&program, opts, &dexrs_decompile::Hooks::none());
+        f(&program, &plan);
+    }
+
+    /// The smali of the `--rename-short` test (`docs/PLUGINS.md` §6.2), with `long` the name
+    /// of a method longer than 64 code units.
+    fn short_names(long: &str) -> Vec<(String, String)> {
+        let ctor = "\n.method public constructor <init>()V\n    .registers 1\n    \
+                    invoke-direct {p0}, Ljava/lang/Object;-><init>()V\n    return-void\n\
+                    .end method\n";
+        vec![
+            (
+                "ab.smali".to_owned(),
+                format!(
+                    ".class public Lp/ab;\n.super Ljava/lang/Object;\n\n.field public f:I\n{ctor}\n\
+                     .method public m()V\n    .registers 1\n    return-void\n.end method\n\n\
+                     .method public ld()V\n    .registers 2\n    const-string v0, \"ld\"\n    \
+                     return-void\n.end method\n\n\
+                     .method public {long}()V\n    .registers 1\n    return-void\n.end method\n\n\
+                     .method public run()V\n    .registers 2\n    \
+                     invoke-virtual {{p0}}, Lp/ab;->m()V\n    \
+                     invoke-virtual {{p0}}, Lp/ab;->{long}()V\n    \
+                     iget v0, p0, Lp/ab;->f:I\n    return-void\n.end method\n"
+                ),
+            ),
+            (
+                "Sub.smali".to_owned(),
+                ".class public Lp/Sub;\n.super Lp/ab;\n\n\
+                 .method public constructor <init>()V\n    .registers 1\n    \
+                 invoke-direct {p0}, Lp/ab;-><init>()V\n    return-void\n.end method\n\n\
+                 .method public m()V\n    .registers 1\n    return-void\n.end method\n"
+                    .to_owned(),
+            ),
+            (
+                "Ld.smali".to_owned(),
+                format!(
+                    ".class public Lp/Ld;\n.super Ljava/lang/Object;\n{ctor}\n\
+                     .method public static name()Ljava/lang/String;\n    .registers 1\n    \
+                     const-string v0, \"p.Ld\"\n    return-object v0\n.end method\n"
+                ),
+            ),
+            (
+                "Nv.smali".to_owned(),
+                format!(
+                    ".class public Lp/Nv;\n.super Ljava/lang/Object;\n{ctor}\n\
+                     .method public native x()V\n.end method\n"
+                ),
+            ),
+            (
+                "Se.smali".to_owned(),
+                format!(
+                    ".class public Lp/Se;\n.super Ljava/lang/Object;\n\
+                     .implements Ljava/io/Serializable;\n\n.field public g:I\n{ctor}"
+                ),
+            ),
+        ]
+    }
+
+    /// `--rename-short` (`docs/PLUGINS.md` §6.2, `docs/DECOMPILE.md` §2) renames classes,
+    /// fields and methods shorter than 3 or longer than 64 UTF-16 code units to their
+    /// derived names, an override group as one, and leaves alone a name a `const-string`
+    /// loads (a member's name, a class's dotted binary name), a native method and its class,
+    /// and a field of a serializable class; off, nothing changes. The renamed units compile.
+    #[test]
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "symbols, aliases and ids, briefly"
+    )]
+    fn rename_short_renames_short_and_long_names_but_its_exclusions() {
+        let long = "a".repeat(65);
+        let classes = short_names(&long);
+        let on = DecompileOptions {
+            rename_short: true,
+            ..DecompileOptions::default()
+        };
+        with_smali_opts("rename-short", &classes, &on, |program, plan| {
+            let s = program.symbols();
+            let a = plan.aliases();
+            let class = |n: &str| a.class_name(s, s.lookup_type(&format!("L{n};")).unwrap());
+            let method = |d: &str| a.method_name(s, s.lookup_method_desc(d).unwrap());
+            let ab = common::class_named(program, "p/ab");
+            assert_eq!(class("p/ab").simple, format!("C{}", ab.0));
+            let se = common::class_named(program, "p/Se");
+            assert_eq!(class("p/Se").simple, format!("C{}", se.0));
+            assert_eq!(class("p/Sub").simple, "Sub");
+            assert_eq!(class("p/Ld").simple, "Ld", "its dotted name is loaded");
+            assert_eq!(class("p/Nv").simple, "Nv", "it declares a native method");
+            assert_eq!(method("Lp/Nv;->x()V"), "x", "native");
+            assert_eq!(method("Lp/ab;->ld()V"), "ld", "loaded");
+            assert_eq!(method("Lp/ab;->run()V"), "run");
+            let m = s.lookup_method_desc("Lp/ab;->m()V").unwrap();
+            let sub = s.lookup_method_desc("Lp/Sub;->m()V").unwrap();
+            let group = format!("m{}", m.0.min(sub.0));
+            assert_eq!(method("Lp/ab;->m()V"), group);
+            assert_eq!(method("Lp/Sub;->m()V"), group, "one override group");
+            let l = s.lookup_method_desc(&format!("Lp/ab;->{long}()V")).unwrap();
+            assert_eq!(method(&format!("Lp/ab;->{long}()V")), format!("m{}", l.0));
+            let field = |d: &str| {
+                let (c, n) = d.split_once("->").unwrap();
+                let (n, t) = n.split_once(':').unwrap();
+                let ty = s.lookup_type(c).unwrap();
+                let f = s.lookup_field(ty, n, s.lookup_type(t).unwrap()).unwrap();
+                (f, a.field_name(s, f).to_owned())
+            };
+            let (f, printed) = field("Lp/ab;->f:I");
+            assert_eq!(printed, format!("f{}", f.0));
+            assert_eq!(field("Lp/Se;->g:I").1, "g", "a serializable class's field");
+            // The renamed units compile together.
+            let units = decompiled(program, plan, &["p/ab", "p/Sub", "p/Ld", "p/Nv", "p/Se"]);
+            let joined: String = units.iter().map(|(_, t)| t.as_str()).collect();
+            assert!(joined.contains(&format!("class C{}", ab.0)), "{joined}");
+            assert!(joined.contains("/* renamed from: p.ab */"), "{joined}");
+            let sources: Vec<(&str, &str)> = units
+                .iter()
+                .map(|(p, t)| (p.as_str(), t.as_str()))
+                .collect();
+            if let Some(r) = common::javac("rename-short", &sources) {
+                r.unwrap_or_else(|e| panic!("javac rejects:\n{joined}\n{e}"));
+            }
+        });
+        // Off, every name prints as it is.
+        with_smali_opts(
+            "rename-short-off",
+            &classes,
+            &DecompileOptions::default(),
+            |program, plan| {
+                let s = program.symbols();
+                let a = plan.aliases();
+                for c in ["Lp/ab;", "Lp/Se;"] {
+                    assert!(a.class(s.lookup_type(c).unwrap()).is_none(), "{c}");
+                }
+                assert!(a.methods().next().is_none());
+                assert!(a.fields().next().is_none());
+            },
+        );
+    }
+
+    /// The smali of the serializable test: interfaces `q/I1` (extending
+    /// `java.io.Serializable`), `q/I2` (extending `I1`), `q/J` (extending
+    /// `java.lang.Runnable`), the cycles `q/C1`/`q/C2` (neither reaching
+    /// `java.io.Serializable`) and `q/D1`/`q/D2` (`D2` extending it too); and classes with one
+    /// short field each, listing those interfaces (`Two` and `Three` both list `J` and `I2`,
+    /// in the same order) or extending a class that does or a framework class.
+    fn serializable_kinds() -> Vec<(String, String)> {
+        let implements = |list: &[&str]| -> String {
+            list.iter()
+                .map(|e| format!(".implements L{e};\n"))
+                .collect::<Vec<_>>()
+                .concat()
+        };
+        let iface = |name: &str, extends: &[&str]| {
+            (
+                format!("{}.smali", name.replace('/', "_")),
+                format!(
+                    ".class public abstract interface L{name};\n.super Ljava/lang/Object;\n{}",
+                    implements(extends)
+                ),
+            )
+        };
+        let class = |name: &str, sup: &str, interfaces: &[&str]| {
+            (
+                format!("{}.smali", name.replace('/', "_")),
+                format!(
+                    ".class public L{name};\n.super L{sup};\n{}\n.field public a:I\n",
+                    implements(interfaces)
+                ),
+            )
+        };
+        vec![
+            iface("q/I1", &["java/io/Serializable"]),
+            iface("q/I2", &["q/I1"]),
+            iface("q/J", &["java/lang/Runnable"]),
+            iface("q/C1", &["q/C2"]),
+            iface("q/C2", &["q/C1"]),
+            iface("q/D1", &["q/D2"]),
+            iface("q/D2", &["q/D1", "java/io/Serializable"]),
+            class("q/One", "java/lang/Object", &["q/I2"]),
+            class("q/OneSub", "q/One", &[]),
+            class("q/Two", "java/lang/Object", &["q/J", "q/I2"]),
+            class("q/Three", "java/lang/Object", &["q/J", "q/I2"]),
+            class("q/Fail", "java/lang/Exception", &[]),
+            class("q/Plain", "java/lang/Object", &["q/J"]),
+            class("q/PlainSub", "q/Plain", &["q/C1"]),
+            class("q/Cyc", "java/lang/Object", &["q/C2"]),
+            class("q/Dyc", "java/lang/Object", &["q/D1"]),
+            class("q/DycSub", "q/Dyc", &["q/C1"]),
+        ]
+    }
+
+    /// `--rename-short` keeps the fields of every serializable class (`docs/PLUGINS.md`
+    /// §6.2) and renames the others: a class is serializable through an interface extending
+    /// `java.io.Serializable` at any depth, through a superclass (of the program or of the
+    /// framework), and through a cycle of interfaces one of which extends it; a cycle that
+    /// never reaches it leaves the class unserializable.
+    #[test]
+    fn rename_short_keeps_the_fields_of_serializable_classes_only() {
+        let on = DecompileOptions {
+            rename_short: true,
+            ..DecompileOptions::default()
+        };
+        with_smali_opts(
+            "rename-short-serializable",
+            &serializable_kinds(),
+            &on,
+            |program, plan| {
+                let s = program.symbols();
+                let int = s.lookup_type("I").unwrap();
+                let field = |n: &str| {
+                    let ty = s.lookup_type(&format!("L{n};")).unwrap();
+                    let f = s.lookup_field(ty, "a", int).unwrap();
+                    (f, plan.aliases().field_name(s, f).to_owned())
+                };
+                for n in [
+                    "q/One", "q/OneSub", "q/Two", "q/Three", "q/Fail", "q/Dyc", "q/DycSub",
+                ] {
+                    assert_eq!(field(n).1, "a", "{n} is serializable");
+                }
+                for n in ["q/Plain", "q/PlainSub", "q/Cyc"] {
+                    let (f, name) = field(n);
+                    assert_eq!(name, format!("f{}", f.0), "{n} is not serializable");
+                }
+            },
+        );
+    }
+
+    /// A member class `<outer>$<name>` of `outer` (an `InnerClass` and `EnclosingClass`
+    /// annotation), public static, with a constructor, the members `body` and, when
+    /// `members` is not empty, a `MemberClasses` annotation listing them.
+    fn member_class(outer: &str, name: &str, members: &[&str], body: &str) -> (String, String) {
+        let full = format!("{outer}${name}");
+        let listed = member_classes(members);
+        (
+            format!("{}.smali", full.replace(['/', '$'], "_")),
+            format!(
+                ".class public L{full};\n.super Ljava/lang/Object;\n\n\
+                 .annotation system Ldalvik/annotation/EnclosingClass;\n    value = L{outer};\n\
+                 .end annotation\n\n\
+                 .annotation system Ldalvik/annotation/InnerClass;\n    accessFlags = 0x9\n    \
+                 name = \"{name}\"\n.end annotation\n{listed}\n\
+                 .method public constructor <init>()V\n    .registers 1\n    \
+                 invoke-direct {{p0}}, Ljava/lang/Object;-><init>()V\n    return-void\n\
+                 .end method\n{body}"
+            ),
+        )
+    }
+
+    /// The `MemberClasses` annotation listing `members` (binary names), empty without any.
+    fn member_classes(members: &[&str]) -> String {
+        if members.is_empty() {
+            return String::new();
+        }
+        let list: Vec<String> = members.iter().map(|m| format!("        L{m};")).collect();
+        let list = list.join(",\n");
+        format!(
+            "\n.annotation system Ldalvik/annotation/MemberClasses;\n    value = {{\n{list}\n    }}\n\
+             .end annotation\n"
+        )
+    }
+
+    /// A top-level class `name` with a constructor, the members `body` and the member
+    /// classes `members`.
+    fn top_class(name: &str, members: &[&str], body: &str) -> (String, String) {
+        (
+            format!("{}.smali", name.replace('/', "_")),
+            format!(
+                ".class public L{name};\n.super Ljava/lang/Object;\n{}\n\
+                 .method public constructor <init>()V\n    .registers 1\n    \
+                 invoke-direct {{p0}}, Ljava/lang/Object;-><init>()V\n    return-void\n\
+                 .end method\n{body}",
+                member_classes(members)
+            ),
+        )
+    }
+
+    /// `--rename-short` keeps the name of every class that encloses a protected class
+    /// (`docs/PLUGINS.md` §6.2): a nested class's binary name starts with its enclosing
+    /// class's, so renaming `p.Ab` would make `Class.forName("p.Ab$Ld")` fail and the JNI
+    /// symbol of `p.Ab$Nat.f` change (`Java_p_Ab_00024Nat_f`). `p.Ab` encloses a class whose
+    /// dotted binary name is loaded and a class declaring a native method; `p.Ef` and
+    /// `p.Ef$Gh` enclose a native class two levels down. `p.Cd` and `p.Cd$In`, which
+    /// enclose nothing protected, are renamed. The export compiles and `Class.forName` finds
+    /// the class under the name the program loads.
+    #[test]
+    fn rename_short_keeps_the_classes_enclosing_a_protected_class() {
+        let throws = "    .annotation system Ldalvik/annotation/Throws;\n        value = {\n            \
+                      Ljava/lang/Exception;\n        }\n    .end annotation\n";
+        let native = "\n.method public static native f()I\n.end method\n";
+        let classes = vec![
+            top_class(
+                "p/Ab",
+                &["p/Ab$Ld", "p/Ab$Nat"],
+                &format!(
+                    "\n.method public static load()Ljava/lang/String;\n    .registers 1\n{throws}    \
+                     const-string v0, \"p.Ab$Ld\"\n    \
+                     invoke-static {{v0}}, Ljava/lang/Class;->forName(Ljava/lang/String;)Ljava/lang/Class;\n    \
+                     move-result-object v0\n    \
+                     invoke-virtual {{v0}}, Ljava/lang/Class;->getName()Ljava/lang/String;\n    \
+                     move-result-object v0\n    return-object v0\n.end method\n\n\
+                     .method public static call()I\n    .registers 1\n    \
+                     invoke-static {{}}, Lp/Ab$Nat;->f()I\n    move-result v0\n    return v0\n\
+                     .end method\n"
+                ),
+            ),
+            member_class(
+                "p/Ab",
+                "Ld",
+                &[],
+                "\n.method public value()I\n    .registers 1\n    const/4 v0, 0x1\n    \
+                 return v0\n.end method\n",
+            ),
+            member_class("p/Ab", "Nat", &[], native),
+            top_class("p/Ef", &["p/Ef$Gh"], ""),
+            member_class("p/Ef", "Gh", &["p/Ef$Gh$Nn"], ""),
+            member_class("p/Ef$Gh", "Nn", &[], native),
+            top_class("p/Cd", &["p/Cd$In"], ""),
+            member_class("p/Cd", "In", &[], ""),
+            top_class(
+                "p/Main",
+                &[],
+                &format!(
+                    "\n.method public static main([Ljava/lang/String;)V\n    .registers 3\n{throws}    \
+                     sget-object v0, Ljava/lang/System;->out:Ljava/io/PrintStream;\n    \
+                     invoke-static {{}}, Lp/Ab;->load()Ljava/lang/String;\n    \
+                     move-result-object v1\n    \
+                     invoke-virtual {{v0, v1}}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V\n    \
+                     return-void\n.end method\n"
+                ),
+            ),
+        ];
+        let on = DecompileOptions {
+            rename_short: true,
+            ..DecompileOptions::default()
+        };
+        with_smali_opts("rename-short-nested", &classes, &on, |program, plan| {
+            let s = program.symbols();
+            let a = plan.aliases();
+            let class = |n: &str| a.class_name(s, s.lookup_type(&format!("L{n};")).unwrap());
+            let binary = |n: &str| {
+                // The printed binary name: the enclosing classes' printed names, then its own.
+                let mut ty = s.lookup_type(&format!("L{n};")).unwrap();
+                let mut parts = Vec::new();
+                let mut package = String::new();
+                for _ in 0..8 {
+                    let c = a.class_name(s, ty);
+                    parts.push(c.simple.to_string());
+                    package = c.package.to_string();
+                    match c.outer {
+                        Some(outer) => ty = outer,
+                        None => break,
+                    }
+                }
+                parts.reverse();
+                format!("{package}.{}", parts.join("$"))
+            };
+            for n in [
+                "p/Ab",
+                "p/Ab$Ld",
+                "p/Ab$Nat",
+                "p/Ef",
+                "p/Ef$Gh",
+                "p/Ef$Gh$Nn",
+            ] {
+                assert_eq!(binary(n), n.replace('/', "."), "{n} keeps its binary name");
+            }
+            let cd = common::class_named(program, "p/Cd");
+            assert_eq!(class("p/Cd").simple, format!("C{}", cd.0));
+            let cd_in = common::class_named(program, "p/Cd$In");
+            assert_eq!(class("p/Cd$In").simple, format!("C{}", cd_in.0));
+            let units = decompiled(program, plan, &["p/Ab", "p/Ef", "p/Cd", "p/Main"]);
+            let joined: String = units.iter().map(|(_, t)| t.as_str()).collect();
+            assert!(joined.contains("class Ab"), "{joined}");
+            assert!(joined.contains(&format!("class C{}", cd.0)), "{joined}");
+            let sources: Vec<(&str, &str)> = units
+                .iter()
+                .map(|(p, t)| (p.as_str(), t.as_str()))
+                .collect();
+            if let Some(r) = common::java_run("rename-short-nested", &sources, "p.Main") {
+                let out = r.unwrap_or_else(|e| panic!("{joined}\n{e}"));
+                assert_eq!(out.trim(), "p.Ab$Ld", "{joined}");
+            }
+        });
+    }
+
+    /// The interfaces a unit names are known to the printer (`NameEnv::add_interface`,
+    /// `docs/DECOMPILE.md` §2, §7): in the unnamed package, where no qualified name reaches
+    /// a class, a field `I` obscures the interface `I` whose static method the class calls,
+    /// which only the interface's name may qualify (JLS §15.12.3), so the printer writes its
+    /// marker instead of a cast javac rejects (`((I) null).m()`), lists the class as
+    /// obscured, and `report.json` lists the unit.
+    #[test]
+    fn an_interface_a_field_obscures_is_reported_as_obscured() {
+        let classes = vec![
+            (
+                "I.smali".to_owned(),
+                ".class public interface abstract LI;\n.super Ljava/lang/Object;\n\n\
+                 .method public static m()I\n    .registers 1\n    const/4 v0, 0x1\n    \
+                 return v0\n.end method\n"
+                    .to_owned(),
+            ),
+            (
+                "C.smali".to_owned(),
+                ".class public LC;\n.super Ljava/lang/Object;\n\n.field public static I:I\n\n\
+                 .method public static use()I\n    .registers 1\n    \
+                 invoke-static {}, LI;->m()I\n    move-result v0\n    return v0\n\
+                 .end method\n"
+                    .to_owned(),
+            ),
+        ];
+        let scratch = dexrs_testkit::ScratchDir::new("dexrs-obscured-interface");
+        with_smali_opts(
+            "obscured-interface",
+            &classes,
+            &DecompileOptions::default(),
+            |program, plan| {
+                let opts = DecompileOptions::default();
+                let hooks = dexrs_decompile::Hooks::none();
+                let unit = plan.unit_of(common::class_named(program, "C")).unwrap();
+                let out =
+                    dexrs_decompile::decompile_unit(program, plan, unit, &opts, &hooks).unwrap();
+                assert!(out.text.contains("dexrs$obscured"), "{}", out.text);
+                assert!(!out.text.contains("((I) null)"), "{}", out.text);
+                assert_eq!(out.obscured, ["I"], "{}", out.text);
+                let report = dexrs_decompile::export(program, plan, scratch.path(), &opts, &hooks);
+                let json = report.to_json(false);
+                assert!(json.contains("\"obscured\": ["), "{json}");
+                assert!(json.contains("\"file\": \"C.java\""), "{json}");
+                // A unit without one lists nothing: the key is absent.
+                let other = report.units.iter().find(|u| u.path == "I.java").unwrap();
+                assert!(other.obscured.is_empty());
+            },
+        );
     }
 
     #[test]

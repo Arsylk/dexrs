@@ -60,9 +60,17 @@ mod tests {
                     .num_threads(threads)
                     .build()
                     .unwrap();
-                let plan = pool.install(|| dexrs_decompile::plan(&program, &opts));
+                let plan = pool.install(|| {
+                    dexrs_decompile::plan(&program, &opts, &dexrs_decompile::Hooks::none())
+                });
                 let dir = scratch.join(format!("{name}.{threads}"));
-                let report = dexrs_decompile::export(&program, &plan, &dir, &opts);
+                let report = dexrs_decompile::export(
+                    &program,
+                    &plan,
+                    &dir,
+                    &opts,
+                    &dexrs_decompile::Hooks::none(),
+                );
                 assert!(report.errors.is_empty(), "{name}: {:?}", report.errors);
                 assert!(dir.join(REPORT_FILE).exists());
                 runs.push((tree(&dir), report.to_json(false)));

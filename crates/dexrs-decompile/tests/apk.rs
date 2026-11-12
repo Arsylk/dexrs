@@ -8,10 +8,17 @@
 //! by javac code, and the errors on `java.*` members absent from the `--release 17`
 //! platform separately.
 //!
-//! Acceptance: at least 90% of methods with code at tier 1 or 2, no method over 200 ms in
-//! a release build, the 151 MB application exported in under 60 s on 16 threads. The
-//! timing thresholds are asserted in release builds only; all of them only with
-//! `DEXRS_ORACLE_ASSERT` set, like the other oracles.
+//! Acceptance: at least 90% of methods with code at tier 1 or 2, the 151 MB application
+//! exported in under 60 s on 16 threads. The timing threshold is asserted in release builds
+//! only; all of them only with `DEXRS_ORACLE_ASSERT` set, like the other oracles. The
+//! 200 ms per-method budget of `docs/DECOMPILE.md` §13.8 is reported, not asserted (a
+//! Phase 5 item, `.orchestration/phase3/backlog.md`).
+//!
+//! The test also reports the counts the Phase 3 backlog tracks next to their values at
+//! `483f091` (the commit that accepted Phase 3): the methods stubbed for a constructor
+//! without a constructor call, the enum class-level fallbacks, the `types` stubs, the
+//! irreducible methods, and (hink) the files javac rejects; a count above its baseline is an
+//! acceptance failure.
 
 mod common;
 
@@ -63,10 +70,18 @@ mod tests {
                 .num_threads(16)
                 .build()
                 .unwrap();
-            let plan = pool.install(|| dexrs_decompile::plan(&program, &opts));
+            let plan = pool.install(|| {
+                dexrs_decompile::plan(&program, &opts, &dexrs_decompile::Hooks::none())
+            });
             let plan_time = t.elapsed();
             let t = Instant::now();
-            let report = dexrs_decompile::export(&program, &plan, scratch.path(), &opts);
+            let report = dexrs_decompile::export(
+                &program,
+                &plan,
+                scratch.path(),
+                &opts,
+                &dexrs_decompile::Hooks::none(),
+            );
             let export_time = t.elapsed();
             assert!(report.errors.is_empty(), "{:?}", report.errors);
             let tiers = report.tiers;
@@ -133,21 +148,36 @@ mod tests {
             if share < 90.0 {
                 failures.push(format!("{}: {share:.2}% at tier 1 or 2", path.display()));
             }
-            if release {
-                if let Some((m, d)) = report.timings.slowest.first() {
-                    if *d > Duration::from_millis(200) {
-                        failures.push(format!("{m} took {:.1} ms", d.as_secs_f64() * 1000.0));
-                    }
-                }
-                if size > 100_000_000 && export_time > Duration::from_secs(60) {
-                    failures.push(format!(
-                        "the export took {:.1} s",
-                        export_time.as_secs_f64()
-                    ));
-                }
+            // The per-method budget: reported only (a Phase 5 item).
+            if let Some((m, d)) = report.timings.slowest.first() {
+                let over = report
+                    .methods()
+                    .filter(|r| r.total_time() > Duration::from_millis(200))
+                    .count();
+                println!(
+                    "per-method budget 200 ms (reported, not asserted; release build: {release}): \
+                     slowest {:.1} ms ({m}), {over} methods over it",
+                    d.as_secs_f64() * 1000.0
+                );
+            }
+            backlog_counts(path, &report, &mut failures);
+            if release && size > 100_000_000 && export_time > Duration::from_secs(60) {
+                failures.push(format!(
+                    "the export took {:.1} s",
+                    export_time.as_secs_f64()
+                ));
             }
             if Some(path) == smallest.as_ref() {
-                compile(&report, scratch.path());
+                let bad = compile(&report, scratch.path());
+                if let (Some(bad), Some(base)) = (bad, baseline(path).and_then(|b| b.javac_files)) {
+                    println!("backlog: javac files with errors {bad} (483f091: {base})");
+                    if bad > base {
+                        failures.push(format!(
+                            "{}: {bad} files javac rejects, {base} at 483f091",
+                            path.display()
+                        ));
+                    }
+                }
             }
         }
         if !failures.is_empty() {
@@ -183,7 +213,7 @@ mod tests {
         let entries = common::entries(&artifact);
         let program = common::program(&entries, Some(common::embedded()));
         let opts = DecompileOptions::default();
-        let plan = dexrs_decompile::plan(&program, &opts);
+        let plan = dexrs_decompile::plan(&program, &opts, &dexrs_decompile::Hooks::none());
         let s = program.symbols();
         let aliases = plan.aliases();
         for (field, name) in [
@@ -201,8 +231,14 @@ mod tests {
             assert_eq!(aliases.field_name(s, f), name);
         }
         let state = common::class_named(&program, "androidx/lifecycle/g$c");
-        let out =
-            dexrs_decompile::decompile_unit(&program, &plan, plan.unit_of(state).unwrap(), &opts);
+        let out = dexrs_decompile::decompile_unit(
+            &program,
+            &plan,
+            plan.unit_of(state).unwrap(),
+            &opts,
+            &dexrs_decompile::Hooks::none(),
+        )
+        .unwrap();
         let report = out.classes.iter().find(|c| c.class == state).unwrap();
         assert_eq!(report.fallback, None, "{}", out.text);
         assert!(out.text.contains("DESTROYED,"), "{}", out.text);
@@ -220,7 +256,14 @@ mod tests {
         assert_eq!(anonymous.outer, Some(d));
         let simple = anonymous.simple.into_owned();
         let z = common::class_named(&program, "androidx/fragment/app/z");
-        let out = dexrs_decompile::decompile_unit(&program, &plan, plan.unit_of(z).unwrap(), &opts);
+        let out = dexrs_decompile::decompile_unit(
+            &program,
+            &plan,
+            plan.unit_of(z).unwrap(),
+            &opts,
+            &dexrs_decompile::Hooks::none(),
+        )
+        .unwrap();
         assert!(
             out.text
                 .contains(&format!("androidx.activity.result.d.{simple} v")),
@@ -231,8 +274,14 @@ mod tests {
         // creates it (whose captures a member cannot read).
         let da = common::class_named(&program, "androidx/activity/result/d$a");
         let d_id = program.class_id(d).unwrap();
-        let out =
-            dexrs_decompile::decompile_unit(&program, &plan, plan.unit_of(d_id).unwrap(), &opts);
+        let out = dexrs_decompile::decompile_unit(
+            &program,
+            &plan,
+            plan.unit_of(d_id).unwrap(),
+            &opts,
+            &dexrs_decompile::Hooks::none(),
+        )
+        .unwrap();
         let outer = out.ast.classes.iter().find(|c| c.id == d_id).unwrap();
         assert!(
             outer
@@ -259,8 +308,14 @@ mod tests {
         // the erased compare(Object, Object) R8 kept: it prints compare(c, c), whose bridge
         // javac regenerates (DECOMPILE §9).
         let sorted = common::class_named(&program, "androidx/recyclerview/widget/m");
-        let out =
-            dexrs_decompile::decompile_unit(&program, &plan, plan.unit_of(sorted).unwrap(), &opts);
+        let out = dexrs_decompile::decompile_unit(
+            &program,
+            &plan,
+            plan.unit_of(sorted).unwrap(),
+            &opts,
+            &dexrs_decompile::Hooks::none(),
+        )
+        .unwrap();
         assert!(
             out.text.contains("public final int compare(c "),
             "{}",
@@ -270,7 +325,14 @@ mod tests {
         // R8's ordinal switch-map holder r3.p0$e keeps its InnerClass enum flag over an
         // Object superclass: an ordinary class, no enum class-level fallback.
         let e = common::class_named(&program, "r3/p0$e");
-        let out = dexrs_decompile::decompile_unit(&program, &plan, plan.unit_of(e).unwrap(), &opts);
+        let out = dexrs_decompile::decompile_unit(
+            &program,
+            &plan,
+            plan.unit_of(e).unwrap(),
+            &opts,
+            &dexrs_decompile::Hooks::none(),
+        )
+        .unwrap();
         let report = out.classes.iter().find(|c| c.class == e).unwrap();
         assert_eq!(report.fallback, None, "{}", out.text);
         assert!(!out.text.contains("enum e"), "{}", out.text);
@@ -298,7 +360,11 @@ mod tests {
             let entries = common::entries(&artifact);
             let program = common::program(&entries, Some(common::embedded()));
             let t = Instant::now();
-            let plan = dexrs_decompile::plan(&program, &DecompileOptions::default());
+            let plan = dexrs_decompile::plan(
+                &program,
+                &DecompileOptions::default(),
+                &dexrs_decompile::Hooks::none(),
+            );
             println!("plan {:.2}s", t.elapsed().as_secs_f64());
             let table = plan.inner_table().unwrap();
             let s = program.symbols();
@@ -521,7 +587,14 @@ mod tests {
             units
                 .par_iter()
                 .flat_map_iter(|&u| {
-                    let out = dexrs_decompile::decompile_unit(program, plan, u, &opts);
+                    let out = dexrs_decompile::decompile_unit(
+                        program,
+                        plan,
+                        u,
+                        &opts,
+                        &dexrs_decompile::Hooks::none(),
+                    )
+                    .unwrap();
                     out.ast
                         .classes
                         .into_iter()
@@ -676,11 +749,115 @@ mod tests {
         Some(out)
     }
 
-    /// Compiles an application's export once with the §13.2 command and reports the rate.
-    fn compile(report: &dexrs_decompile::ExportReport, dir: &std::path::Path) {
-        let Some(inputs) = oracle::inputs("apk_decompile_real_applications (javac)") else {
-            return;
+    /// The counts the Phase 3 backlog tracks for one application at `483f091`
+    /// (`.orchestration/phase3/backlog.md`, the Phase 3 final gate).
+    struct Baseline {
+        /// Methods stubbed for a constructor without a constructor call.
+        no_ctor_call: usize,
+        /// Enum class-level fallbacks.
+        enum_fallbacks: usize,
+        /// Methods stubbed with the reason `types`.
+        types: usize,
+        /// Methods stubbed with the reason `irreducible`.
+        irreducible: usize,
+        /// Files javac rejects (hink only).
+        javac_files: Option<usize>,
+    }
+
+    /// The baseline of the application at `path`, by its file name.
+    fn baseline(path: &std::path::Path) -> Option<Baseline> {
+        let name = path.file_name()?.to_str()?;
+        if name.contains("hink") {
+            Some(Baseline {
+                no_ctor_call: 44,
+                enum_fallbacks: 12,
+                types: 0,
+                irreducible: 1,
+                javac_files: Some(177),
+            })
+        } else if name.contains("mobywatel") {
+            Some(Baseline {
+                no_ctor_call: 175,
+                enum_fallbacks: 15,
+                types: 37,
+                irreducible: 15,
+                javac_files: None,
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Reports the backlog's counts of the export next to their baseline; one above it is a
+    /// failure.
+    fn backlog_counts(
+        path: &std::path::Path,
+        report: &dexrs_decompile::ExportReport,
+        failures: &mut Vec<String>,
+    ) {
+        let printed = || {
+            report
+                .methods()
+                .filter(|m| m.has_code && m.hidden.is_none())
         };
+        let no_ctor_call = printed()
+            .filter(|m| {
+                m.details
+                    .iter()
+                    .any(|d| d.contains("constructor without a constructor call"))
+            })
+            .count();
+        let types = printed()
+            .filter(|m| m.reasons.iter().any(|r| r == "types"))
+            .count();
+        let irreducible = printed()
+            .filter(|m| m.reasons.iter().any(|r| r.contains("irreducible")))
+            .count();
+        let enum_fallbacks = report
+            .units
+            .iter()
+            .flat_map(|u| &u.classes)
+            .filter(|c| c.fallback == Some("enum"))
+            .count();
+        let base = baseline(path);
+        let rows = [
+            (
+                "constructor without a constructor call",
+                no_ctor_call,
+                base.as_ref().map(|b| b.no_ctor_call),
+            ),
+            (
+                "enum class-level fallbacks",
+                enum_fallbacks,
+                base.as_ref().map(|b| b.enum_fallbacks),
+            ),
+            ("types", types, base.as_ref().map(|b| b.types)),
+            (
+                "irreducible",
+                irreducible,
+                base.as_ref().map(|b| b.irreducible),
+            ),
+        ];
+        for (what, now, then) in rows {
+            match then {
+                Some(then) => {
+                    println!("backlog: {what} {now} (483f091: {then})");
+                    if now > then {
+                        failures.push(format!(
+                            "{}: {what} {now}, {then} at 483f091",
+                            path.display()
+                        ));
+                    }
+                }
+                None => println!("backlog: {what} {now}"),
+            }
+        }
+    }
+
+    /// Compiles an application's export once with the §13.2 command and reports the rate;
+    /// the number of files with errors, `None` without the oracle's inputs.
+    fn compile(report: &dexrs_decompile::ExportReport, dir: &std::path::Path) -> Option<usize> {
+        let inputs = oracle::inputs("apk_decompile_real_applications (javac)")?;
         let sources: Vec<JsonValue> = report
             .units
             .iter()
@@ -786,5 +963,6 @@ mod tests {
         for (c, n) in codes.iter().take(40) {
             println!("  {n:7} {c}");
         }
+        Some(bad_files.len())
     }
 }

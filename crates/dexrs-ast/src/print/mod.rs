@@ -128,6 +128,7 @@ pub fn print_java(unit: &UnitAst, ctx: &PrintContext<'_>) -> JavaOutput {
     let mut source_map = SourceMap {
         spans: std::mem::take(&mut p.out.spans),
         absorbed: p.absorbed(),
+        synthesised: std::mem::take(&mut p.out.synthesised),
     };
     source_map.normalize();
     let path = p.path();

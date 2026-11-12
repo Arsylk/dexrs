@@ -610,7 +610,9 @@ impl<'a> Printer<'a> {
     }
 
     /// Prints a method a pass synthesised: like any method, under its own name, its span
-    /// carrying the id of the member that caused it.
+    /// carrying the id of the member that caused it. A synthesised constructor prints as a
+    /// constructor of `c`, its access modifier alone and the class's simple name, and its
+    /// range is marked synthesised in the source map.
     fn synth_method_decl(&mut self, c: &'a ClassAst, m: &'a SynthMethodAst) {
         let outer_member = self.member.replace(m.cause);
         let start = self.out.start();
@@ -620,7 +622,9 @@ impl<'a> Printer<'a> {
         let params: Vec<LocalId> = m.params.iter().map(|p| p.local).collect();
         self.push_code(&m.body.locals, &params, &m.body.stmts, &[], false, &[]);
         let a = m.access;
-        if c.kind.is_interface() {
+        if m.constructor {
+            self.access_modifier(a, true);
+        } else if c.kind.is_interface() {
             if a.is_private() {
                 self.out.w("private ");
             }
@@ -642,9 +646,14 @@ impl<'a> Printer<'a> {
             self.type_params(&m.type_params);
             self.out.w(" ");
         }
-        self.ty(&m.ret, TyMode::Decl);
-        self.out.w(" ");
-        self.ident(&m.name);
+        if m.constructor {
+            let simple = self.simple_name(c.ty);
+            self.ident(&simple);
+        } else {
+            self.ty(&m.ret, TyMode::Decl);
+            self.out.w(" ");
+            self.ident(&m.name);
+        }
         self.param_list(&m.params, &m.body, a.is_varargs(), None);
         if !m.throws.is_empty() {
             self.out.w(" throws ");
@@ -664,6 +673,9 @@ impl<'a> Printer<'a> {
             MemberKey::Method(x) => SpanId::Method(x),
         };
         self.out.span(start, id);
+        if m.constructor {
+            self.out.mark_synthesised(start, id);
+        }
         self.out.nl();
         self.member = outer_member;
     }

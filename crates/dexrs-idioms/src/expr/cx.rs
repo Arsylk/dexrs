@@ -13,7 +13,8 @@
 use std::cell::{Cell, RefCell};
 
 use dexrs_ast::{
-    ClassAst, Expr, FieldAst, JType, LocalDecl, LocalId, MemberAst, MethodAst, Stmt, Tier, UnitAst,
+    ClassAst, Expr, FieldAst, JType, LocalDecl, LocalId, MemberAst, MethodAst, Stmt,
+    SynthMethodAst, Tier, UnitAst,
 };
 use dexrs_ir::Fuel;
 use dexrs_model::{Prim, Program, Subtype, Symbols, TypeId};
@@ -38,6 +39,9 @@ pub(crate) enum Owner<'a> {
     Field(&'a FieldAst),
     /// An enum constant's arguments (the class is the enum).
     EnumConstant,
+    /// The body of a synthesised method that holds code a pass moved out of a method
+    /// (only the drivers that are asked to visit it, [`rewrite_code`]).
+    Synth(&'a SynthMethodAst),
 }
 
 /// The context of one body (or initialiser) during one pass run: the unit as the pass
@@ -76,11 +80,32 @@ impl<'a> Cx<'a> {
         self.facts.program.symbols()
     }
 
-    /// The method whose body this is, `None` for an initialiser.
+    /// The method whose body this is, `None` for an initialiser or a synthesised method.
     pub(crate) const fn method(&self) -> Option<&'a MethodAst> {
         match self.owner {
             Owner::Method(m) => Some(m),
+            Owner::Field(_) | Owner::EnumConstant | Owner::Synth(_) => None,
+        }
+    }
+
+    /// The type a `return` statement of the code must fit: the method's (or synthesised
+    /// method's) result, `None` for an initialiser.
+    pub(crate) const fn ret_type(&self) -> Option<&'a JType> {
+        match self.owner {
+            Owner::Method(m) => Some(&m.ret),
+            Owner::Synth(s) => Some(&s.ret),
             Owner::Field(_) | Owner::EnumConstant => None,
+        }
+    }
+
+    /// Whether the code is static: a static method's, a static field's initialiser, an
+    /// enum constant's arguments or a static synthesised method's.
+    pub(crate) const fn is_static_code(&self) -> bool {
+        match self.owner {
+            Owner::Method(m) => m.access.is_static(),
+            Owner::Field(f) => f.access.is_static(),
+            Owner::EnumConstant => true,
+            Owner::Synth(s) => s.access.is_static(),
         }
     }
 
@@ -90,6 +115,7 @@ impl<'a> Cx<'a> {
             Owner::Method(m) => Scope::for_method(self.facts, self.unit, self.class, m),
             Owner::Field(f) => Scope::for_field(self.facts, self.unit, self.class, f),
             Owner::EnumConstant => Scope::new(self.facts, self.class.ty).with_unit(self.unit),
+            Owner::Synth(m) => Scope::for_synth(self.facts, self.unit, self.class, m),
         };
         s.with_index(self.index).with_locals(&self.locals)
     }
@@ -223,6 +249,20 @@ pub(crate) fn rewrite_methods(
     facts: &UnitFacts<'_>,
     fuel: &mut Fuel,
     pick: impl Fn(&MethodAst) -> bool,
+    f: impl FnMut(&mut Cx<'_>, &mut Vec<Stmt>) -> bool,
+) -> bool {
+    rewrite_code(unit, facts, fuel, pick, |_| false, f)
+}
+
+/// [`rewrite_methods`], visiting as well, in member order, the non-empty body of every
+/// synthesised method that `synths` accepts (with [`Owner::Synth`]: its own local table, and
+/// `return` typed by its result).
+pub(crate) fn rewrite_code(
+    unit: &mut UnitAst,
+    facts: &UnitFacts<'_>,
+    fuel: &mut Fuel,
+    pick: impl Fn(&MethodAst) -> bool,
+    synths: impl Fn(&SynthMethodAst) -> bool,
     mut f: impl FnMut(&mut Cx<'_>, &mut Vec<Stmt>) -> bool,
 ) -> bool {
     let fuel_cell = Cell::new(*fuel);
@@ -234,31 +274,32 @@ pub(crate) fn rewrite_methods(
         let index = UnitIndex::new(shared);
         'classes: for (ci, class) in shared.classes.iter().enumerate() {
             for (mi, member) in class.members.iter().enumerate() {
-                let MemberAst::Method(m) = member else {
-                    continue;
+                let (owner, body) = match member {
+                    MemberAst::Method(m) if rewritable(m) && pick(m) => (Owner::Method(m), &m.body),
+                    MemberAst::Synth(s) if !s.body.stmts.is_empty() && synths(s) => {
+                        (Owner::Synth(s), &s.body)
+                    }
+                    _ => continue,
                 };
-                if !rewritable(m) || !pick(m) {
-                    continue;
-                }
                 let mut cx = Cx {
                     facts,
                     unit: shared,
                     index: &index,
                     class,
-                    owner: Owner::Method(m),
-                    locals: m.body.locals.clone(),
-                    body_depth: walk::nesting(&m.body.stmts, walk::WALK_DEPTH),
+                    owner,
+                    locals: body.locals.clone(),
+                    body_depth: walk::nesting(&body.stmts, walk::WALK_DEPTH),
                     overloads: &overloads,
                     fuel: &fuel_cell,
                     out: &out,
                 };
                 // Copying the body and measuring its nesting before and after is work
                 // beyond the driver's one visit.
-                let size = walk::node_count(&m.body.stmts) as u64;
+                let size = walk::node_count(&body.stmts) as u64;
                 if !cx.charge(size.saturating_mul(3).saturating_add(1)) {
                     break 'classes;
                 }
-                let mut stmts = m.body.stmts.clone();
+                let mut stmts = body.stmts.clone();
                 if f(&mut cx, &mut stmts)
                     && fits_depth(cx.body_depth, walk::nesting(&stmts, walk::WALK_DEPTH))
                 {
@@ -272,12 +313,13 @@ pub(crate) fn rewrite_methods(
     }
     let changed = !changes.is_empty();
     for (ci, mi, stmts, locals) in changes {
-        if let Some(MemberAst::Method(m)) =
-            unit.classes.get_mut(ci).and_then(|c| c.members.get_mut(mi))
-        {
-            m.body.stmts = stmts;
-            m.body.locals = locals;
-        }
+        let body = match unit.classes.get_mut(ci).and_then(|c| c.members.get_mut(mi)) {
+            Some(MemberAst::Method(m)) => &mut m.body,
+            Some(MemberAst::Synth(s)) => &mut s.body,
+            _ => continue,
+        };
+        body.stmts = stmts;
+        body.locals = locals;
     }
     *fuel = fuel_cell.get();
     if out.get() {

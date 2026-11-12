@@ -40,6 +40,22 @@ use dexrs_ir::{
 use dexrs_model::{FieldId, MethodId, Program, Symbols, TypeId};
 
 use crate::driver::Cx;
+use crate::stage::{StageIr, StageIrs};
+
+/// What the stage made of a method, for the caches below: `None` when it left the method
+/// alone (it is lifted as before), else the cached entry, its cleaned IR or nothing when the
+/// stage's rerun failed.
+#[allow(
+    clippy::option_option,
+    reason = "the outer option says whether to lift, the inner one is the cache entry"
+)]
+fn cleaned_ir(stage: StageIr<'_>) -> Option<Option<std::borrow::Cow<'_, MethodIr>>> {
+    match stage {
+        StageIr::Left => None,
+        StageIr::Cleaned(ir) => Some(Some(ir)),
+        StageIr::Failed => Some(None),
+    }
+}
 
 /// The longest constructor chain followed from a constant's creation to
 /// `java.lang.Enum(String, int)`: the enum's constructor, an access constructor, a constant
@@ -133,18 +149,23 @@ impl IrSource for UnitIrs<'_, '_, '_> {
 }
 
 /// IRs lifted from the program on one budget, each method once: what the plan reads of an
-/// enum's `<clinit>` and constructors before any unit has an IR.
+/// enum's `<clinit>` and constructors before any unit has an IR. A method the IR stage
+/// cleaned reads as its cleaned IR (`ir_of`, `docs/DEOBF.md` §1.2), which costs the budget
+/// nothing.
 pub(crate) struct Lifter<'p, 'a> {
     program: &'p Program<'a>,
+    irs: &'p StageIrs<'p>,
     lifted: RefCell<BTreeMap<MethodId, Option<Rc<MethodIr>>>>,
     fuel: Cell<Fuel>,
 }
 
 impl<'p, 'a> Lifter<'p, 'a> {
-    /// A lifter of `program`'s methods whose lifts and analyses share `budget` units.
-    pub(crate) fn new(program: &'p Program<'a>, budget: u64) -> Self {
+    /// A lifter of `program`'s methods whose lifts and analyses share `budget` units, reading
+    /// the methods the IR stage cleaned from `irs`.
+    pub(crate) fn new(program: &'p Program<'a>, budget: u64, irs: &'p StageIrs<'p>) -> Self {
         Self {
             program,
+            irs,
             lifted: RefCell::new(BTreeMap::new()),
             fuel: Cell::new(Fuel::new(budget)),
         }
@@ -155,6 +176,11 @@ impl IrSource for Lifter<'_, '_> {
     fn ir(&self, m: MethodId) -> Option<IrRef<'_>> {
         if let Some(known) = self.lifted.borrow().get(&m) {
             return known.clone().map(IrRef::Lifted);
+        }
+        if let Some(cleaned) = cleaned_ir(self.irs.cleaned(self.program, m)) {
+            let ir = cleaned.map(|ir| Rc::new(ir.into_owned()));
+            self.lifted.borrow_mut().insert(m, ir.clone());
+            return ir.map(IrRef::Lifted);
         }
         let mut fuel = self.fuel.get();
         let ir = dexrs_lift::lift_method(self.program, m, &mut fuel)
@@ -214,6 +240,11 @@ impl OnDemand {
         }
         if let Some(known) = self.lifted.borrow().get(&m) {
             return known.clone().map(IrRef::Lifted);
+        }
+        if let Some(cleaned) = cleaned_ir(cx.irs.cleaned(cx.program, m)) {
+            let ir = cleaned.map(|ir| Rc::new(ir.into_owned()));
+            self.lifted.borrow_mut().insert(m, ir.clone());
+            return ir.map(IrRef::Lifted);
         }
         let s = cx.program.symbols();
         let in_unit = s

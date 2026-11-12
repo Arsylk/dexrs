@@ -4,6 +4,11 @@
 //!
 //! The clauses, in the order they run on a unit:
 //!
+//! - **Invoke-super through a parameter** ([`supers`]): the last rule of the accessors row.
+//!   An `invoke-super` whose receiver is a parameter of a static method of the class prints
+//!   as a call of a synthesised private instance helper, `p.dexrs$super$m(..)`, whose body is
+//!   `return super.m(..);`. It runs after the fixpoint, once the accessors pass has folded
+//!   every accessor call it could into `super.m(..)`.
 //! 0. **Captured types** ([`captured`]): a variable an anonymous or local class captures
 //!    takes, in the class's code, the declared type of the variable it names where the
 //!    synthetic field held only its erasure (`List` for a `List<T>`), so that the slots
@@ -40,12 +45,20 @@
 //!    cannot be shown to throw keeps its type, and the body gains a first statement `if
 //!    (false) { throw (E) null; }`, which javac compiles to nothing.
 //!
+//! Clauses 2 to 8 rewrite as well the bodies of an interface's `dexrs$clinit` helpers
+//! ([`rewrites_synth`]): the field-initialisers pass moves statements of `<clinit>` into
+//! them during the fixpoint, before legalise runs, and they need what any body needs (a
+//! cast on a `null` argument of an overloaded call, on a `null` receiver, the `if (false)`
+//! throw of a catch clause, a final copy for a capture). The other synthesised methods
+//! (`dexrs$arg`, `dexrs$sneaky`, `dexrs$super$..`, finish's) are built typed by the pass that
+//! adds them and are left alone.
+//!
 //! Two clauses of the row are the printer's (`dexrs-ast`): a hidden static field read by
 //! its simple name, and a read in a field initialiser or initializer block of a field
 //! declared after it, both print qualified (`Cls.f`, `this.f`) wherever the printer writes
 //! static fields in an initialiser context; legalise has nothing to add for them.
 
-use dexrs_ast::UnitAst;
+use dexrs_ast::{SynthMethodAst, UnitAst};
 use dexrs_ir::Fuel;
 
 use crate::driver::Pass;
@@ -60,6 +73,14 @@ mod nulls;
 mod receivers;
 mod slots;
 mod sneaky;
+mod supers;
+
+/// Whether the clauses rewrite the body of synthesised method `s` as they rewrite a
+/// method's: an interface's `dexrs$clinit` helper, which holds statements of `<clinit>`
+/// (see the module documentation).
+pub(crate) fn rewrites_synth(s: &SynthMethodAst) -> bool {
+    crate::class::iface_init::is_helper_name(&s.name)
+}
 
 /// The legalise pass.
 pub(crate) struct Legalise;
@@ -70,7 +91,8 @@ impl Pass for Legalise {
     }
 
     fn run(&self, unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
-        let mut changed = captured::run(unit, facts, fuel);
+        let mut changed = supers::run(unit, facts, fuel);
+        changed |= captured::run(unit, facts, fuel);
         changed |= sneaky::run(unit, facts, fuel);
         changed |= slots::run(unit, facts, fuel);
         changed |= calls::run(unit, facts, fuel);

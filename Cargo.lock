@@ -128,6 +128,7 @@ dependencies = [
  "dexrs-ir",
  "dexrs-lift",
  "dexrs-model",
+ "dexrs-plugin",
  "dexrs-smali",
  "dexrs-structure",
  "dexrs-testkit",

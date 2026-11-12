@@ -1116,6 +1116,31 @@ impl<'s, 'a> Typer<'s, 'a> {
         )
     }
 
+    /// Whether the declared result of method `m` invoked as `kind` mentions a type variable
+    /// `m` declares itself (`<U> U pick(U u)`); `None` when the program does not describe
+    /// `m`.
+    pub(crate) fn ret_with_method_vars(&self, m: MethodId, kind: InvokeKind) -> Option<bool> {
+        let sig = self.method_sig(m, kind)?;
+        Some(sig.type_params > 0 && mentions_method_vars(&sig.ret, m))
+    }
+
+    /// The declared result of method `m` invoked as `kind` on a receiver of type `recv`: the
+    /// receiver's type arguments substituted, as [`params_of`](Self::params_of) gives the
+    /// parameters (the method's own type variables are left as they are: a caller that
+    /// cannot infer them uses the erasure, see
+    /// [`ret_with_method_vars`](Self::ret_with_method_vars)). `None` when the program does
+    /// not describe `m`.
+    pub(crate) fn ret_of(&self, m: MethodId, kind: InvokeKind, recv: &Typed) -> Option<Typed> {
+        let sig = self.method_sig(m, kind)?;
+        let (t, sure) = if sig.is_static {
+            (sig.ret.clone(), sig.sure)
+        } else {
+            let (x, s) = self.through_receiver(&sig.ret, sig.declaring, recv);
+            (x, s && sig.sure)
+        };
+        Some(self.scoped(&t, sure))
+    }
+
     /// The parameter types of a call of `m` invoked as `kind` on a receiver of type `recv`
     /// with `args`: the receiver's type arguments and the method's bound type parameters
     /// substituted, unbound ones erased; and whether the last parameter is

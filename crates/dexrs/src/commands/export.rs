@@ -107,7 +107,15 @@ pub fn export(args: &ExportArgs, out: &mut dyn Write) -> Result<ExportReport> {
 /// Plans and exports `program` with the options of `args`, on the current thread pool,
 /// which already has `--threads` threads.
 fn run(args: &ExportArgs, program: &dexrs_model::Program<'_>) -> Result<ExportReport> {
-    let mut opts = DecompileOptions::default();
+    let mut opts = DecompileOptions {
+        plugins: args.plugins.clone(),
+        rename_short: args.rename_short,
+        keep_stage_irs: args.keep_stage_irs,
+        ..DecompileOptions::default()
+    };
+    // The hooks of the enabled plugins under their options (already checked when the
+    // command line was read; a refusal is still a usage error).
+    let hooks = crate::plugins::hooks(&opts.plugins)?;
     if let Some(p) = &args.force_fallback {
         opts.force_fallback = read_method_list(program, p)?;
     }
@@ -121,11 +129,12 @@ fn run(args: &ExportArgs, program: &dexrs_model::Program<'_>) -> Result<ExportRe
         input: args.out_dir.display().to_string(),
         reason: e.to_string(),
     })?;
-    let plan = dexrs_decompile::plan(program, &opts);
+    let plan = dexrs_decompile::plan(program, &opts, &hooks);
     Ok(dexrs_decompile::export(
         program,
         &plan,
         &args.out_dir,
         &opts,
+        &hooks,
     ))
 }

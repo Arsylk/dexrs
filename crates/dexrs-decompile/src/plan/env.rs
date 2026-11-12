@@ -79,6 +79,8 @@ pub(crate) fn compute(program: &Program<'_>, aliases: &AliasTable) -> NameEnv {
 /// - Every class enclosing a member type the unit names (or one of the unit's classes)
 ///   gets those of its inherited field names that equal one of its own member types' names:
 ///   the printer asks whether `Outer.Inner` would read a field `Inner` of `Outer`.
+/// - Every interface the unit declares or names is recorded as one
+///   (`NameEnv::add_interface`).
 /// - The unit's package gets those of its top-level types whose simple name is the name of
 ///   a `java.lang` type, of a type the unit names, of the first segment of the package of
 ///   a type the unit names, or of a class of the unit: a type of the package shadows a
@@ -113,6 +115,17 @@ pub(crate) fn for_unit(
     for n in &names {
         if base.package_has(package, n) {
             env.add_package_type(package, n);
+        }
+    }
+    // The interfaces the unit declares or names (`docs/DECOMPILE.md` §2): a static method
+    // of one is qualified only by its name (JLS §15.12.3), which the printer must know when a
+    // field obscures it.
+    for &t in classes.iter().chain(referenced) {
+        if program
+            .class_decl(t)
+            .is_some_and(|d| d.access.is_interface())
+        {
+            env.add_interface(t);
         }
     }
     // The unit's classes: everything they declare or inherit.

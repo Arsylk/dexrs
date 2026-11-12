@@ -66,9 +66,16 @@ mod tests {
             force_fallback: forced,
             ..DecompileOptions::default()
         };
-        let plan = dexrs_decompile::plan(program, &opts);
+        let plan = dexrs_decompile::plan(program, &opts, &dexrs_decompile::Hooks::none());
         let c = common::class_named(program, name);
-        decompile_unit(program, &plan, plan.unit_of(c).unwrap(), &opts)
+        decompile_unit(
+            program,
+            &plan,
+            plan.unit_of(c).unwrap(),
+            &opts,
+            &dexrs_decompile::Hooks::none(),
+        )
+        .unwrap()
     }
 
     fn field_name(program: &Program<'_>, f: FieldId) -> String {
@@ -231,9 +238,16 @@ mod tests {
             // A lift budget of one unit: no method lifts, <clinit> included.
             let mut opts = DecompileOptions::default();
             opts.budgets.lift = 1;
-            let plan = dexrs_decompile::plan(program, &opts);
+            let plan = dexrs_decompile::plan(program, &opts, &dexrs_decompile::Hooks::none());
             let c = common::class_named(program, "t/Arr");
-            let out = decompile_unit(program, &plan, plan.unit_of(c).unwrap(), &opts);
+            let out = decompile_unit(
+                program,
+                &plan,
+                plan.unit_of(c).unwrap(),
+                &opts,
+                &dexrs_decompile::Hooks::none(),
+            )
+            .unwrap();
             assert_eq!(
                 fallback(program, &out, "t/Arr"),
                 (Some("enum"), Some("fields")),

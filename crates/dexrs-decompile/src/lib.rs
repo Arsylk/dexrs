@@ -6,11 +6,17 @@
 //! registries list, so a new pass plugs in without a change here.
 //!
 //! ```text
-//! plan(program, opts)            once per program: units, aliases, name environment, throws
-//! decompile_unit(.., unit, ..)   per unit: lift, signatures, infer, structure, skeleton,
-//!                                idioms, legalise, finish, print
+//! plan(program, opts, hooks)     once per program: the IR stage (when a plugin offers one),
+//!                                units, aliases, name environment, throws
+//! decompile_unit(.., unit, ..)   per unit: lift (or the stage's cleaned IR), signatures,
+//!                                infer, structure, skeleton, idioms, legalise, finish, print
 //! export(program, plan, dir, ..) every unit in parallel: .java, .java.map, report.json
 //! ```
+//!
+//! Plugins attach only through the hooks of `docs/PLUGINS.md` ([`Hooks`]; [`Hooks::none`]
+//! is the Phase 3 pipeline): an IR stage between lift and infer whose results the plan
+//! holds ([`StageRun`], [`ir_of`], [`stage_records`]), idiom passes, and the numbering of
+//! local names. This crate never names a plugin crate.
 //!
 //! Whoever builds the [`Program`](dexrs_model::Program) owns the framework class set
 //! ([`embedded_framework`] inflates the one this crate carries), calls
@@ -52,12 +58,13 @@ mod plan;
 mod record_order;
 mod report;
 mod skeleton;
+mod stage;
 mod stubs;
 mod supertypes;
 mod values;
 
 pub use driver::{UnitOutput, decompile_unit};
-pub use error::{Error, Result};
+pub use error::{DecompileError, Error, Result};
 pub use export::{
     ExportReport, ExportTimings, REPORT_FILE, UnitSummary, decompile_units, export, with_threads,
 };
@@ -65,6 +72,13 @@ pub use finish::FinishRounds;
 pub use options::{Budgets, DecompileOptions};
 pub use plan::{plan, plan_units};
 pub use report::{ClassReport, MethodReport, TierCounts};
+pub use stage::{HooksRecord, LiftFailure, StageRun, ir_of, stage_records};
+
+/// The hooks of a run's enabled plugins (`dexrs_plugin::Hooks`), which [`plan()`],
+/// [`decompile_unit`], [`decompile_units`] and [`export()`] take; [`Hooks::none`] gives the
+/// Phase 3 pipeline. Re-exported so that a caller without plugins needs no dependency on
+/// `dexrs-plugin`.
+pub use dexrs_plugin::Hooks;
 
 use dexrs_model::classset::ClassSet;
 

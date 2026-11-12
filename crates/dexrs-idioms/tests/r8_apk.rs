@@ -9,6 +9,14 @@
 //! applications gave before this unit (commit 6e75840, measured with its `dexrs export`).
 //! It requires no count to be worse than before. The machine is shared: times are as
 //! measured.
+//!
+//! It also reports the stub counts the Phase 3 backlog lists (the plugin phase's stage 1,
+//! `docs/ROADMAP.md`), next to their values at the Phase 3 commit 483f091 (its final gate's
+//! report), none of which may be higher: constructors without a constructor call, enum
+//! class-level fallbacks, 'types', irreducible methods, invoke-super on another object and
+//! classes named outside their enclosing class; and that hink's
+//! `androidx.activity.result.d$a.<init>`, which finish stubbed while the inner-classes pass
+//! placed that class as a local class, prints at tier 1 or 2.
 
 #![allow(
     clippy::unwrap_used,
@@ -40,7 +48,25 @@ struct Counts {
     no_ctor_call: u64,
     /// Classes printed through the enum class-level fallback.
     enum_fallbacks: u64,
+    /// Methods whose reasons name the type check, an irreducible region, an invoke-super on
+    /// another object, and a class named outside its enclosing class.
+    types: u64,
+    irreducible: u64,
+    invoke_super: u64,
+    named_outside: u64,
 }
+
+/// The backlog's counts at the Phase 3 commit 483f091 (its final gate's report):
+/// (file name, constructors without a constructor call, enum fallbacks, 'types',
+/// irreducible, invoke-super on another object, class named outside its enclosing class).
+const AT_483F091: &[(&str, u64, u64, u64, u64, u64, u64)] = &[
+    ("com.hddoc.hink.apk", 44, 12, 0, 1, 3, 1),
+    ("pl.nask.mobywatel.apk", 175, 15, 37, 15, 21, 0),
+];
+
+/// The constructor of hink that finish stubbed at 483f091 (reason `no Java form: class
+/// named outside its enclosing class`).
+const HINK_NAMED_OUTSIDE: &str = "Landroidx/activity/result/d$a;-><init>";
 
 /// The counts of commit 6e75840 (before this unit), from its `dexrs export` report:
 /// (file name, tier 1 + 2, constructors without a constructor call, enum fallbacks).
@@ -81,7 +107,7 @@ fn apk_r8_shapes_before_and_after() {
         program.finish().expect("finish");
         program.build_xrefs();
         let opts = DecompileOptions::default();
-        let plan = dexrs_decompile::plan(&program, &opts);
+        let plan = dexrs_decompile::plan(&program, &opts, &dexrs_decompile::Hooks::none());
         let units: Vec<_> = plan.unit_ids().collect();
         let mut c = Counts::default();
         let mut reasons: BTreeMap<String, u64> = BTreeMap::new();
@@ -91,61 +117,79 @@ fn apk_r8_shapes_before_and_after() {
         let mut interface_clinits = 0u64;
         // The 'types' stubs by what the type check found, each method once.
         let mut types: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        decompile_units(&program, &plan, &units, &opts, |out| {
-            for m in &out.methods {
-                if m.has_code
-                    && m.reasons
+        // The tiers of the constructor finish stubbed at 483f091.
+        let mut named_outside_ctor: Vec<(String, Tier)> = Vec::new();
+        decompile_units(
+            &program,
+            &plan,
+            &units,
+            &opts,
+            &dexrs_decompile::Hooks::none(),
+            |out| {
+                for m in &out.methods {
+                    if m.has_code
+                        && m.reasons
+                            .iter()
+                            .any(|r| r.contains("static initializer of an interface"))
+                    {
+                        interface_clinits += 1;
+                    }
+                    if !m.has_code || m.hidden.is_some() {
+                        continue;
+                    }
+                    if m.name.starts_with(HINK_NAMED_OUTSIDE) {
+                        named_outside_ctor.push((m.name.clone(), m.tier));
+                    }
+                    let has = |key: &str| m.reasons.iter().any(|r| r.contains(key));
+                    c.types += u64::from(m.reasons.iter().any(|r| r == "types"));
+                    c.irreducible += u64::from(has("irreducible"));
+                    c.invoke_super += u64::from(has("invoke-super on another object"));
+                    c.named_outside += u64::from(has("class named outside its enclosing class"));
+                    match m.tier {
+                        Tier::Expression | Tier::Statement => c.structured += 1,
+                        Tier::Listing => c.listing += 1,
+                        Tier::Bytecode => c.bytecode += 1,
+                    }
+                    if m.details
                         .iter()
-                        .any(|r| r.contains("static initializer of an interface"))
-                {
-                    interface_clinits += 1;
-                }
-                if !m.has_code || m.hidden.is_some() {
-                    continue;
-                }
-                match m.tier {
-                    Tier::Expression | Tier::Statement => c.structured += 1,
-                    Tier::Listing => c.listing += 1,
-                    Tier::Bytecode => c.bytecode += 1,
-                }
-                if m.details
-                    .iter()
-                    .any(|d| d.contains("constructor without a constructor call"))
-                {
-                    c.no_ctor_call += 1;
-                }
-                if let Some(d) = m
-                    .reasons
-                    .iter()
-                    .zip(&m.details)
-                    .find(|(r, _)| r.as_str() == "types")
-                    .map(|(_, d)| d)
-                {
-                    let short: String = d.split(" at statement").next().unwrap_or(d).into();
-                    types.entry(short).or_default().push(m.name.clone());
-                }
-                for (i, r) in m.reasons.iter().enumerate() {
-                    let detail = m.details.get(i).filter(|_| r == "verify").map_or_else(
-                        || r.clone(),
-                        |d| {
-                            let short: String = d.split(" at statement").next().unwrap_or(d).into();
-                            format!("verify: {short}")
-                        },
-                    );
-                    *reasons.entry(detail.clone()).or_default() += 1;
-                    let e = examples.entry(detail).or_default();
-                    if e.len() < EXAMPLES {
-                        e.push(m.name.clone());
+                        .any(|d| d.contains("constructor without a constructor call"))
+                    {
+                        c.no_ctor_call += 1;
+                    }
+                    if let Some(d) = m
+                        .reasons
+                        .iter()
+                        .zip(&m.details)
+                        .find(|(r, _)| r.as_str() == "types")
+                        .map(|(_, d)| d)
+                    {
+                        let short: String = d.split(" at statement").next().unwrap_or(d).into();
+                        types.entry(short).or_default().push(m.name.clone());
+                    }
+                    for (i, r) in m.reasons.iter().enumerate() {
+                        let detail = m.details.get(i).filter(|_| r == "verify").map_or_else(
+                            || r.clone(),
+                            |d| {
+                                let short: String =
+                                    d.split(" at statement").next().unwrap_or(d).into();
+                                format!("verify: {short}")
+                            },
+                        );
+                        *reasons.entry(detail.clone()).or_default() += 1;
+                        let e = examples.entry(detail).or_default();
+                        if e.len() < EXAMPLES {
+                            e.push(m.name.clone());
+                        }
                     }
                 }
-            }
-            c.enum_fallbacks += out
-                .classes
-                .iter()
-                .filter(|k| k.fallback == Some("enum"))
-                .count() as u64;
-            Ok::<(), ()>(())
-        })
+                c.enum_fallbacks += out
+                    .classes
+                    .iter()
+                    .filter(|k| k.fallback == Some("enum"))
+                    .count() as u64;
+                Ok::<(), dexrs_decompile::DecompileError>(())
+            },
+        )
         .expect("decompile");
         let name = path
             .file_name()
@@ -191,6 +235,56 @@ fn apk_r8_shapes_before_and_after() {
         for (k, ms) in by_kind {
             let e: Vec<&str> = ms.iter().take(EXAMPLES).map(String::as_str).collect();
             println!("      {} {k} (e.g. {})", ms.len(), e.join(", "));
+        }
+        println!(
+            "   backlog counts: constructors without a call {}, enum fallbacks {}, 'types' {}, \
+             irreducible {}, invoke-super on another object {}, class named outside {}",
+            c.no_ctor_call,
+            c.enum_fallbacks,
+            c.types,
+            c.irreducible,
+            c.invoke_super,
+            c.named_outside
+        );
+        if let Some((_, k, e, ty, irr, sup, out)) = AT_483F091.iter().find(|b| b.0 == name) {
+            println!(
+                "   at 483f091: constructors without a call {k}, enum fallbacks {e}, 'types' {ty}, \
+                 irreducible {irr}, invoke-super on another object {sup}, class named outside {out}"
+            );
+            assert!(
+                c.no_ctor_call <= *k,
+                "more constructors without a call than at 483f091"
+            );
+            assert!(
+                c.enum_fallbacks <= *e,
+                "more enum fallbacks than at 483f091"
+            );
+            assert!(c.types <= *ty, "more 'types' stubs than at 483f091");
+            assert!(
+                c.irreducible <= *irr,
+                "more irreducible methods than at 483f091"
+            );
+            assert!(
+                c.invoke_super <= *sup,
+                "more invoke-super stubs than at 483f091"
+            );
+            assert!(
+                c.named_outside <= *out,
+                "more classes named outside than at 483f091"
+            );
+        }
+        if name == "com.hddoc.hink.apk" {
+            println!("   {HINK_NAMED_OUTSIDE}: {named_outside_ctor:?}");
+            assert!(
+                !named_outside_ctor.is_empty(),
+                "{HINK_NAMED_OUTSIDE} not found"
+            );
+            for (m, tier) in &named_outside_ctor {
+                assert!(
+                    matches!(tier, Tier::Expression | Tier::Statement),
+                    "{m} printed at {tier:?}"
+                );
+            }
         }
         if let Some((_, s, k, e)) = BEFORE.iter().find(|b| b.0 == name) {
             println!(

@@ -119,10 +119,17 @@ fn every_unit_prints_in_unit_order_as_decompile_unit_prints_it() {
     let text = String::from_utf8(out).unwrap();
     let expected = with_program(&path, &FrameworkChoice::Embedded, |program| {
         let opts = dexrs_decompile::DecompileOptions::default();
-        let plan = dexrs_decompile::plan(program, &opts);
+        let plan = dexrs_decompile::plan(program, &opts, &dexrs_decompile::Hooks::none());
         let mut s = String::new();
         for id in plan.unit_ids() {
-            let u = dexrs_decompile::decompile_unit(program, &plan, id, &opts);
+            let u = dexrs_decompile::decompile_unit(
+                program,
+                &plan,
+                id,
+                &opts,
+                &dexrs_decompile::Hooks::none(),
+            )
+            .unwrap();
             write!(s, "// {}\n{}\n", u.path, u.text).unwrap();
         }
         Ok(s)

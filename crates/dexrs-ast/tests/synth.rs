@@ -2,7 +2,9 @@
 //! helper, `docs/DECOMPILE.md` §8) prints like any other method under its own name, calls
 //! to it print unqualified inside its class and qualified elsewhere, `verify` checks its
 //! body and calls, the source map attributes it to the member that caused it, and javac
-//! compiles the result (when `java` is on `PATH`).
+//! compiles the result (when `java` is on `PATH`). A synthesised constructor (the private
+//! constructor of a class R8 left without one, `docs/DECOMPILE.md` §9) prints as a
+//! constructor of its class, its span carries the class's id and is marked synthesised.
 
 #![allow(
     clippy::unwrap_used,
@@ -21,8 +23,9 @@ use std::process::Command;
 
 use common::{Mb, PUB, STATIC, World};
 use dexrs_ast::{
-    BodyErrorKind, ClassAst, Expr, ExprKind, JParam, JType, JTypeParam, JTypeVarOwner, Literal,
-    LocalDecl, MemberAst, MemberKey, MethodKind, SpanId, Stmt, SynthMethodAst, UnitAst, verify,
+    BodyErrorKind, ClassAst, CtorKind, Expr, ExprKind, JParam, JType, JTypeParam, JTypeVarOwner,
+    Literal, LocalDecl, MemberAst, MemberKey, MethodKind, SpanId, Stmt, SynthMethodAst, UnitAst,
+    verify,
 };
 use dexrs_model::{AccessFlags, MethodId, TypeId};
 
@@ -261,6 +264,153 @@ fn javac_compiles_the_helper_and_blames_its_cause() {
         assert_eq!(
             out.source_map.attribute(pos),
             Some(MemberKey::Method(run)),
+            "error at {pos}\n{}",
+            out.text
+        );
+    }
+}
+
+/// `public class Sneaky extends java.io.FileInputStream { public static int one() { return 1; }
+/// private Sneaky() throws FileNotFoundException { super((String) null); throw new
+/// AssertionError("dex-rs: no constructor in the input"); } }`, the constructor synthesised
+/// for a class R8 left without one; without its `throws` clause when `broken` (javac then
+/// rejects the call of `FileInputStream(String)`).
+fn ctor_unit(w: &mut World, broken: bool) -> UnitAst {
+    let cls = "Lcom/example/Sneaky;";
+    let fis = "Ljava/io/FileInputStream;";
+    let mut c: ClassAst = w.class(cls, PUB);
+    c.superclass = Some(w.j(fis));
+    let one = w.m(cls, "one", "()I");
+    let mut mb = Mb::new(one, MethodKind::Static, PUB.with(STATIC), JType::INT);
+    mb.push(Stmt::Return(Some(Expr::lit(Literal::Int(1), JType::INT))));
+    c.members.push(mb.done());
+    let string = w.j("Ljava/lang/String;");
+    let sup = w.m(fis, "<init>", "(Ljava/lang/String;)V");
+    let mut ctor = SynthMethodAst::constructor(MemberKey::Class(c.id), AccessFlags::PRIVATE);
+    let text = w.string("dex-rs: no constructor in the input");
+    let error = w.new_obj(
+        "Ljava/lang/AssertionError;",
+        "(Ljava/lang/Object;)V",
+        vec![text],
+    );
+    ctor.body.stmts = vec![
+        Stmt::CtorCall {
+            kind: CtorKind::Super,
+            outer: None,
+            ctor: Some(sup),
+            args: vec![Expr::synth(
+                ExprKind::Cast {
+                    ty: string.clone(),
+                    e: Box::new(Expr::lit(Literal::Null, JType::Null)),
+                },
+                string,
+            )],
+            implicit: false,
+        },
+        Stmt::Throw(error),
+    ];
+    if !broken {
+        ctor.throws.push(w.j("Ljava/io/FileNotFoundException;"));
+    }
+    c.members.push(MemberAst::Synth(ctor));
+    UnitAst {
+        top: c.id,
+        classes: vec![c],
+    }
+}
+
+#[test]
+fn a_synthesised_constructor_prints_as_a_constructor_of_its_class() {
+    let mut w = World::new();
+    let u = ctor_unit(&mut w, false);
+    let top = u.top_class().unwrap();
+    let ctor = top.synth_constructor().unwrap();
+    assert_eq!(ctor.kind(), MethodKind::Constructor);
+    assert_eq!(&*ctor.name, SynthMethodAst::CONSTRUCTOR_NAME);
+    assert_eq!(verify(&ctor.body, ctor.kind()), Ok(()));
+    // A constructor's body must start with its constructor call.
+    let mut late = ctor.body.clone();
+    late.stmts.reverse();
+    assert_eq!(
+        verify(&late, ctor.kind()).map_err(|e| e.kind),
+        Err(BodyErrorKind::MissingCtorCall)
+    );
+    assert!(top.synth_method("one").is_none());
+    let out = w.print(&u);
+    println!("{}", out.text);
+    assert!(
+        out.text
+            .contains("    private Sneaky() throws FileNotFoundException {\n        super((String) null);\n        throw new AssertionError(\"dex-rs: no constructor in the input\");\n    }"),
+        "{}",
+        out.text
+    );
+    assert!(!out.text.contains("<init>"), "{}", out.text);
+    // Its span carries the class's id and is marked synthesised; the map says so in text.
+    let at = out.text.find("private Sneaky()").unwrap();
+    let pos = u32::try_from(out.text[..at].encode_utf16().count()).unwrap();
+    let class = SpanId::Class(top.id);
+    let inner = out
+        .source_map
+        .innermost(pos, |id| id == class)
+        .copied()
+        .unwrap();
+    assert_eq!(inner.start, pos);
+    assert!(out.source_map.is_synthesised(&inner));
+    assert_eq!(out.source_map.synthesised, vec![inner]);
+    assert_eq!(
+        out.source_map.attribute(pos),
+        Some(MemberKey::Class(top.id))
+    );
+    let line = format!(
+        "synthesised class {} {} {}\n",
+        inner.start, inner.end, top.id.0
+    );
+    assert!(
+        out.source_map.to_text().contains(&line),
+        "{}",
+        out.source_map.to_text()
+    );
+    // The class's own span is not marked.
+    let whole = out
+        .source_map
+        .spans_of(class)
+        .find(|s| s.start == 0)
+        .copied();
+    assert!(whole.is_none_or(|s| !out.source_map.is_synthesised(&s)));
+}
+
+#[test]
+fn javac_compiles_the_synthesised_constructor_and_blames_its_class() {
+    if !java_available() {
+        println!("skipping: no `java` on PATH to run javac");
+        return;
+    }
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let mut w = World::new();
+    let good = ctor_unit(&mut w, false);
+    let out = w.print(&good);
+    let (ok, errors) = javac(&base.join("dexrs-ast-synth-ctor-good"), &out.text);
+    assert!(ok && errors.is_empty(), "{errors:?}\n{}", out.text);
+
+    let mut w = World::new();
+    let bad = ctor_unit(&mut w, true);
+    let class = bad.top;
+    let out = w.print(&bad);
+    let (ok, errors) = javac(&base.join("dexrs-ast-synth-ctor-bad"), &out.text);
+    assert!(!ok && !errors.is_empty(), "{}", out.text);
+    for pos in errors {
+        assert_eq!(
+            out.source_map.attribute(pos),
+            Some(MemberKey::Class(class)),
+            "error at {pos}\n{}",
+            out.text
+        );
+        let span = out
+            .source_map
+            .innermost(pos, |id| id == SpanId::Class(class))
+            .unwrap();
+        assert!(
+            out.source_map.is_synthesised(span),
             "error at {pos}\n{}",
             out.text
         );

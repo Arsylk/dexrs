@@ -26,7 +26,10 @@ pub fn assemble(name: &str, classes: &[(String, String)]) -> Option<(ScratchDir,
         std::fs::write(src.join(file), text).expect("write a smali file");
     }
     let dex = scratch.join("classes.dex");
+    // The assembler writes a class after its superclass, recursively: a deep superclass
+    // chain needs a deep stack.
     let out = Command::new("java")
+        .arg("-Xss512m")
         .arg("-cp")
         .arg(format!("{}/*", lib.display()))
         .arg("com.android.tools.smali.smali.Main")

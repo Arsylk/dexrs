@@ -45,12 +45,13 @@ use dexrs_ast::{
     PrintContext, Stmt, Tier, UnitAst, print_java, verify, verify_method,
 };
 use dexrs_idioms::{
-    FixpointReport, IdiomTarget, Pass, Scope, UnitFacts, UnitIndex, check_expr, check_synth,
-    check_types_with_fuel, common_passes, hide, pass_list, printed_classes, printed_refs,
-    printed_refs_without, run_fixpoint, run_legalise, walk,
+    COMMON_ORDER, FixpointReport, IdiomTarget, Pass, Scope, UnitFacts, UnitIndex, check_expr,
+    check_synth, check_types_with_fuel, common_passes, hide, printed_classes, printed_refs,
+    printed_refs_without, run_fixpoint, run_legalise, target_passes, walk,
 };
 use dexrs_ir::{Fuel, InvokeTarget};
 use dexrs_model::{AccessFlags, ClassId, Enclosing, FieldId, MethodId};
+use dexrs_plugin::{Hooks, PassScope};
 
 use crate::classlevel;
 use crate::driver::{Cx, MethodState, restructure};
@@ -118,18 +119,26 @@ struct Base {
 /// marked implicit) and which an incremental round therefore runs on the rebuilt bodies.
 const BODY_CLASS_PASS: &str = "constructors";
 
-/// The passes an incremental round runs on rebuilt bodies, and the names of the class
-/// passes whose changes to a method make its rebuild a whole-unit round.
+/// The pass lists of a unit's rounds, the plugin passes of the run's hooks merged in
+/// (`docs/PLUGINS.md` §4.2): the whole-unit list, the passes an incremental round runs on
+/// rebuilt bodies, and the names of the class passes whose changes to a method make its
+/// rebuild a whole-unit round.
 struct PassSets {
-    /// `COMMON`'s expression and statement passes and [`BODY_CLASS_PASS`], in table order.
+    /// `pass_list(Java)` with every plugin pass: `COMMON`'s rows, then the passes no table
+    /// row names (the plugin passes among them) in name order, then `JAVA`'s rows, as
+    /// `dexrs_idioms`'s list orders a pass it does not know.
+    whole: Vec<&'static dyn Pass>,
+    /// `COMMON`'s expression and statement passes and [`BODY_CLASS_PASS`], in table order,
+    /// then the plugin passes of scope `Body` in name order.
     bodies: Vec<&'static dyn Pass>,
-    /// The names of the other class-structure passes.
+    /// The names of the other class-structure passes, and of the plugin passes of scope
+    /// `Class`.
     class: BTreeSet<&'static str>,
 }
 
 impl PassSets {
-    fn new() -> Self {
-        let class: BTreeSet<&'static str> = dexrs_idioms::class::passes()
+    fn new(hooks: &Hooks<'_>) -> Self {
+        let mut class: BTreeSet<&'static str> = dexrs_idioms::class::passes()
             .iter()
             .map(|p| p.name())
             .filter(|n| *n != BODY_CLASS_PASS)
@@ -138,11 +147,34 @@ impl PassSets {
             .iter()
             .map(|p| p.name())
             .collect();
-        let bodies = common_passes()
+        let mut plugin: Vec<(&'static dyn Pass, PassScope)> = hooks.passes.clone();
+        plugin.sort_by(|a, b| a.0.name().cmp(b.0.name()));
+        let mut bodies: Vec<&'static dyn Pass> = common_passes()
             .into_iter()
             .filter(|p| expr.contains(p.name()) || p.name() == BODY_CLASS_PASS)
             .collect();
-        Self { bodies, class }
+        for &(p, scope) in &plugin {
+            match scope {
+                PassScope::Body => bodies.push(p),
+                PassScope::Class => {
+                    class.insert(p.name());
+                }
+            }
+        }
+        // The whole list: COMMON's known rows, then every pass no row names, by name.
+        let common = common_passes();
+        let (mut whole, mut unknown): (Vec<&'static dyn Pass>, Vec<&'static dyn Pass>) = common
+            .into_iter()
+            .partition(|p| COMMON_ORDER.contains(&p.name()));
+        unknown.extend(plugin.iter().map(|&(p, _)| p));
+        unknown.sort_by(|a, b| a.name().cmp(b.name()));
+        whole.extend(unknown);
+        whole.extend(target_passes(IdiomTarget::Java));
+        Self {
+            whole,
+            bodies,
+            class,
+        }
     }
 }
 
@@ -160,7 +192,7 @@ pub(crate) fn run(
     states: &mut [MethodState],
     budgets_hit: &mut BTreeSet<&'static str>,
 ) -> Finished {
-    let sets = PassSets::new();
+    let sets = PassSets::new(cx.hooks);
     let mut rounds = FinishRounds::default();
     let mut base: Option<Base> = None;
     // The methods the last round dropped, and whether a budget dropped them.
@@ -183,8 +215,12 @@ pub(crate) fn run(
         }
         let lift_budget = cx.opts.budgets.lift;
         let program = cx.program;
+        let irs = cx.irs;
+        // `ir_of` (`docs/PLUGINS.md` §3.3): a method the IR stage cleaned is its cleaned IR;
+        // a JVM helper failure is kept in `irs` and reads as a failed lift.
         let lift_other = move |m: MethodId| {
-            dexrs_lift::lift_method(program, m, &mut Fuel::new(lift_budget)).ok()
+            irs.ir(program, m, &mut Fuel::new(lift_budget))
+                .map(std::borrow::Cow::into_owned)
         };
         let facts = UnitFacts {
             program: cx.program,
@@ -231,7 +267,7 @@ pub(crate) fn run(
             (ast, report)
         } else {
             rounds.whole = rounds.whole.saturating_add(1);
-            let (ast, report) = whole(cx, &facts, states, budgets_hit, &mut failures);
+            let (ast, report) = whole(cx, &facts, states, &sets, budgets_hit, &mut failures);
             base = (!report.budget_exhausted).then(|| Base {
                 ast: ast.clone(),
                 report: report.clone(),
@@ -343,17 +379,13 @@ fn whole(
     cx: &Cx<'_, '_>,
     facts: &UnitFacts<'_>,
     states: &[MethodState],
+    sets: &PassSets,
     budgets_hit: &mut BTreeSet<&'static str>,
     failures: &mut Vec<Failure>,
 ) -> (UnitAst, FixpointReport) {
     let mut ast = crate::skeleton::build(cx, states);
     let budget = idiom_budget(cx, &ast);
-    let mut report = run_fixpoint(
-        &mut ast,
-        facts,
-        &pass_list(IdiomTarget::Java),
-        &mut Fuel::new(budget),
-    );
+    let mut report = run_fixpoint(&mut ast, facts, &sets.whole, &mut Fuel::new(budget));
     if report.budget_exhausted {
         budgets_hit.insert("idioms");
         let changed: Vec<MethodId> = if report.changed.is_empty() {
@@ -847,7 +879,7 @@ fn print(cx: &Cx<'_, '_>, ast: &UnitAst) -> JavaOutput {
         symbols: s,
         aliases,
         env: &env,
-        options: &cx.opts.print,
+        options: &cx.print,
     };
     print_java(ast, &ctx)
 }

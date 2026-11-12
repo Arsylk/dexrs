@@ -57,7 +57,11 @@ fn run(program: &Program<'_>, full: bool) -> Run {
 /// R8-renamed enum constants after their `<clinit>` strings, and it holds the inner-class
 /// table), over the units whose top-level descriptor contains `only`.
 fn run_planned(program: &Program<'_>, full: bool, only: Option<&str>) -> Run {
-    let mut plan = dexrs_decompile::plan(program, &dexrs_decompile::DecompileOptions::default());
+    let mut plan = dexrs_decompile::plan(
+        program,
+        &dexrs_decompile::DecompileOptions::default(),
+        &dexrs_decompile::Hooks::none(),
+    );
     if plan.inner_table().is_none() {
         // The table `plan()` attaches (docs/DECOMPILE.md §8, inner row), built the same way.
         let lift = |m| class_common::lift_one(program, m);

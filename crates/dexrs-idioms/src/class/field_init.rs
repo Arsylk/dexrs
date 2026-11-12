@@ -18,7 +18,9 @@
 //! or constructor declaring a checked exception `<clinit>` raises (equal, a subtype or a
 //! supertype of one the plan lists for it) stays in the static block, which legalise wraps
 //! (an initialiser cannot be, JLS §11.2.3). In an interface every `<clinit>` statement must
-//! become an initialiser, otherwise `<clinit>` is left whole (and falls back).
+//! become an initialiser; when one cannot, each field's initialiser calls a synthesised
+//! helper that runs the statements before its store ([`super::iface_init`], which states its
+//! conditions), and otherwise `<clinit>` is left whole (and falls back).
 //!
 //! **Rewrite.** The stores leave their code and become the fields' initialisers. Fields
 //! print in the order their initialisers run: the fields this pass gives an initialiser
@@ -230,14 +232,7 @@ fn statics(
             // this is the only store into it the program has (a final field too, since
             // bytecode may store one twice in `<clinit>`). Otherwise the pair folds only
             // when nothing else reads x.
-            let only_store = facts
-                .program
-                .xrefs_to_field(f)
-                .iter()
-                .filter(|site| site.op.name().starts_with("sput"))
-                .count()
-                == 1;
-            if only_store {
+            if super::iface_init::only_store(facts, f) {
                 alias.insert(
                     x,
                     Expr::synth(
@@ -267,22 +262,86 @@ fn statics(
     }
     let key = MemberKey::Method(clinit.id);
     if folds.is_empty() {
+        if interface && stop.is_some_and(|w| w != "budget") {
+            return iface_helpers(unit, facts, ci, fuel, log);
+        }
         if let Some(why) = stop {
             log.skipped(FieldInit::NAME, key, why);
         }
         return false;
     }
     if interface && stop.is_some() {
+        // Not all initialisers: each field's initialiser through a helper, or the fallback
+        // (not when the fuel ran out).
+        if stop == Some("budget") {
+            log.skipped(FieldInit::NAME, key, "budget");
+            return false;
+        }
+        return iface_helpers(unit, facts, ci, fuel, log);
+    }
+    let clinit_id = clinit.id;
+    apply_folds(unit, ci, clinit_id, folds, &alias);
+    log.fired(FieldInit::NAME, key, "static stores became initialisers");
+    true
+}
+
+/// The interface `ci`, whose `<clinit>` is not all initialisers: every field's initialiser
+/// through a synthesised helper where statements run before its store
+/// ([`super::iface_init`]), or the fallback. The statements it reads are charged to `fuel`.
+fn iface_helpers(
+    unit: &mut UnitAst,
+    facts: &UnitFacts<'_>,
+    ci: usize,
+    fuel: &mut Fuel,
+    log: &mut Log,
+) -> bool {
+    let Some(c) = unit.classes.get(ci) else {
+        return false;
+    };
+    let Some(clinit) = c
+        .methods()
+        .find(|m| m.kind == MethodKind::StaticInit && m.hidden.is_none())
+    else {
+        return false;
+    };
+    let key = MemberKey::Method(clinit.id);
+    let src = clinit.id;
+    // An annotation type declares nothing but its elements and constants: no helper.
+    if c.kind != JClassKind::Interface {
         log.skipped(
             FieldInit::NAME,
             key,
             "interface static initialiser not all initialisers",
         );
+        log.skipped(FieldInit::NAME, key, "an annotation type takes no helper");
         return false;
     }
-    let clinit_id = clinit.id;
-    apply_folds(unit, ci, clinit_id, folds, &alias);
-    log.fired(FieldInit::NAME, key, "static stores became initialisers");
+    let plan = match super::iface_init::plan(unit, facts, ci, clinit, fuel) {
+        Ok(p) => p,
+        Err(super::iface_init::BUDGET) => {
+            log.skipped(FieldInit::NAME, key, super::iface_init::BUDGET);
+            return false;
+        }
+        Err(why) => {
+            log.skipped(
+                FieldInit::NAME,
+                key,
+                "interface static initialiser not all initialisers",
+            );
+            log.skipped(FieldInit::NAME, key, why);
+            return false;
+        }
+    };
+    let Some(values) = super::iface_init::apply(unit, facts, ci, src, plan) else {
+        log.skipped(FieldInit::NAME, key, "helpers cannot be named");
+        return false;
+    };
+    set_inits(unit, ci, values, true);
+    log.fired(
+        FieldInit::NAME,
+        key,
+        "interface static initialiser became initialisers through helpers",
+    );
     true
 }
 
@@ -300,7 +359,9 @@ struct Fold {
     clippy::type_complexity,
     reason = "two counts per local, returned together from one walk"
 )]
-fn local_counts(stmts: &[Stmt]) -> Option<(BTreeMap<LocalId, usize>, BTreeMap<LocalId, usize>)> {
+pub(super) fn local_counts(
+    stmts: &[Stmt],
+) -> Option<(BTreeMap<LocalId, usize>, BTreeMap<LocalId, usize>)> {
     let mut declared: BTreeMap<LocalId, usize> = BTreeMap::new();
     let mut writes: BTreeMap<LocalId, usize> = BTreeMap::new();
     let mut targets: BTreeMap<LocalId, usize> = BTreeMap::new();
@@ -346,13 +407,22 @@ fn local_counts(stmts: &[Stmt]) -> Option<(BTreeMap<LocalId, usize>, BTreeMap<Lo
 
 /// Whether `v` calls a method or creates through a constructor that declares a checked
 /// exception related to one of `raised` (equal, a subtype or a supertype, as finish tests
-/// it): the `throws` the plan prints for a program method, the declaration's otherwise. A
-/// walk too deep to finish counts as one.
+/// it): the `throws` the plan prints for a program method, the declaration's otherwise; for
+/// an extern call (`docs/DEOBF.md` §2.2), the declaration JVM method resolution finds in the
+/// class set (an extern whose declaration is not found counts as declaring one). A walk too
+/// deep to finish counts as one.
 fn declares_raised(facts: &UnitFacts<'_>, v: &Expr, raised: &[TypeId]) -> bool {
     if raised.is_empty() {
         return false;
     }
     let p = facts.program;
+    let related = |declared: &[TypeId]| {
+        declared.iter().any(|&d| {
+            raised.iter().any(|&e| {
+                e == d || p.is_subtype(e, d) == Subtype::Yes || p.is_subtype(d, e) == Subtype::Yes
+            })
+        })
+    };
     let declares = |m: MethodId| {
         let declared: Vec<TypeId> = match facts.plan.throws(m) {
             Some(t) => t.printed.to_vec(),
@@ -361,25 +431,25 @@ fn declares_raised(facts: &UnitFacts<'_>, v: &Expr, raised: &[TypeId]) -> bool {
                 .map(|d| d.throws.to_vec())
                 .unwrap_or_default(),
         };
-        declared.iter().any(|&d| {
-            raised.iter().any(|&e| {
-                e == d || p.is_subtype(e, d) == Subtype::Yes || p.is_subtype(d, e) == Subtype::Yes
-            })
-        })
+        related(&declared)
     };
     let mut hit = false;
-    let w = walk::for_each_expr_in(v, &mut |e| {
-        let target = match &e.kind {
-            ExprKind::Call {
-                target: InvokeTarget::Method(m),
-                ..
-            }
-            | ExprKind::New { ctor: Some(m), .. } => Some(*m),
-            _ => None,
-        };
-        if let Some(m) = target {
-            hit |= declares(m);
+    let w = walk::for_each_expr_in(v, &mut |e| match &e.kind {
+        ExprKind::Call {
+            target: InvokeTarget::Method(m),
+            ..
         }
+        | ExprKind::New { ctor: Some(m), .. } => hit |= declares(*m),
+        ExprKind::ExternCall {
+            class,
+            name,
+            descriptor,
+            ..
+        } => {
+            hit |= dexrs_types::resolve_framework_method(p, *class, name, descriptor)
+                .is_none_or(|(_, d)| related(&d.throws));
+        }
+        _ => {}
     });
     hit || w.truncated
 }
@@ -517,7 +587,7 @@ fn is_record_shaped(facts: &UnitFacts<'_>, c: &ClassAst) -> bool {
 
 /// Whether giving field `f` the initialiser `v` makes it a constant variable it was not: a
 /// final field of a primitive or `String` type with a constant expression.
-fn becomes_constant(facts: &UnitFacts<'_>, f: &dexrs_ast::FieldAst, v: &Expr) -> bool {
+pub(super) fn becomes_constant(facts: &UnitFacts<'_>, f: &dexrs_ast::FieldAst, v: &Expr) -> bool {
     if !f.access.is_final() {
         return false;
     }
@@ -555,93 +625,132 @@ fn is_constant_expr(e: &Expr, depth: usize) -> bool {
 
 /// Whether `v`, the value stored into `field`, may be its initialiser: see the module
 /// documentation. `has_init` says whether a field already has an initialiser; `instance`
-/// allows `this.f` reads of such fields.
-fn rhs_ok(
+/// allows `this.f` reads of such fields. Linear in the nodes of `v`, lambda bodies included
+/// (each node is visited once), which the callers charge with the statement that holds it.
+pub(super) fn rhs_ok(
     v: &Expr,
     field: FieldId,
     has_init: &dyn Fn(FieldId) -> bool,
     instance: bool,
     unit: &UnitAst,
 ) -> Result<(), &'static str> {
-    let own = lambda_locals(v);
-    check(v, field, has_init, instance, unit, &own, 0)
+    rhs_check(v, field, has_init, instance, unit).0
 }
 
-fn check(
-    e: &Expr,
+/// [`rhs_ok`], and the number of expressions and statements it visited.
+fn rhs_check(
+    v: &Expr,
     field: FieldId,
     has_init: &dyn Fn(FieldId) -> bool,
     instance: bool,
     unit: &UnitAst,
-    own: &[LocalId],
-    depth: usize,
-) -> Result<(), &'static str> {
-    if depth > WALK_DEPTH {
-        return Err("too deep");
-    }
-    match &e.kind {
-        ExprKind::Local(l) => {
-            return if own.contains(l) {
-                Ok(())
-            } else {
-                Err("reads a variable")
-            };
+) -> (Result<(), &'static str>, usize) {
+    let mut c = RhsCheck {
+        field,
+        has_init,
+        instance,
+        unit,
+        own: lambda_locals(v).into_iter().collect(),
+        visited: 0,
+    };
+    let r = c.expr(v, 0);
+    (r, c.visited)
+}
+
+/// The walk of [`rhs_ok`]: the value's expressions, and the statements of the block
+/// lambdas inside it, each visited once.
+struct RhsCheck<'u> {
+    field: FieldId,
+    has_init: &'u dyn Fn(FieldId) -> bool,
+    instance: bool,
+    unit: &'u UnitAst,
+    /// The locals the value's lambdas declare.
+    own: BTreeSet<LocalId>,
+    /// The expressions and statements visited.
+    visited: usize,
+}
+
+impl RhsCheck<'_> {
+    /// Checks expression `e` and everything inside it, block lambda bodies included.
+    fn expr(&mut self, e: &Expr, depth: usize) -> Result<(), &'static str> {
+        if depth > WALK_DEPTH {
+            return Err("too deep");
         }
-        ExprKind::Field { obj, field: f } => {
-            if *f == field {
-                return Err("reads the field itself");
+        self.visited = self.visited.saturating_add(1);
+        match &e.kind {
+            ExprKind::Local(l) => {
+                return if self.own.contains(l) {
+                    Ok(())
+                } else {
+                    Err("reads a variable")
+                };
             }
-            if let Some(o) = obj {
-                if matches!(o.kind, ExprKind::This) {
-                    return if instance && has_init(*f) {
-                        Ok(())
-                    } else {
-                        Err("reads a field without initialiser")
-                    };
+            ExprKind::Field { obj, field: f } => {
+                if *f == self.field {
+                    return Err("reads the field itself");
+                }
+                if let Some(o) = obj {
+                    if matches!(o.kind, ExprKind::This) {
+                        return if self.instance && (self.has_init)(*f) {
+                            Ok(())
+                        } else {
+                            Err("reads a field without initialiser")
+                        };
+                    }
                 }
             }
-        }
-        ExprKind::This | ExprKind::Super | ExprKind::OuterSuper(_) | ExprKind::OuterThis(_) => {
-            return Err("uses this");
-        }
-        ExprKind::Assign { .. } => return Err("assigns"),
-        ExprKind::Unary { op, .. } if op.is_increment() => return Err("assigns"),
-        ExprKind::New { body: Some(b), .. } if captures(unit, *b) => {
-            return Err("anonymous class captures variables");
-        }
-        ExprKind::SynthCall { .. } => return Err("calls a synthesised method"),
-        k if k.raw_name().is_some() => return Err("raw node"),
-        _ => {}
-    }
-    let mut r = Ok(());
-    walk::expr_parts(e, &mut |p| {
-        if r.is_err() {
-            return;
-        }
-        r = match p {
-            walk::Part::Expr(x) => check(x, field, has_init, instance, unit, own, depth + 1),
-            walk::Part::Stmts(list) => {
-                // A lambda's block body: its expressions follow the same rules.
-                let mut inner = Ok(());
-                let w = walk::for_each_stmt(list, &mut |s| {
-                    if inner.is_err() {
-                        return;
-                    }
-                    s.for_each_expr(|x| {
-                        if inner.is_ok() {
-                            inner = check(x, field, has_init, instance, unit, own, depth + 1);
-                        }
-                    });
-                });
-                if w.truncated { Err("too deep") } else { inner }
+            ExprKind::This | ExprKind::Super | ExprKind::OuterSuper(_) | ExprKind::OuterThis(_) => {
+                return Err("uses this");
             }
-        };
-    });
-    r
+            ExprKind::Assign { .. } => return Err("assigns"),
+            ExprKind::Unary { op, .. } if op.is_increment() => return Err("assigns"),
+            ExprKind::New { body: Some(b), .. } if captures(self.unit, *b) => {
+                return Err("anonymous class captures variables");
+            }
+            ExprKind::SynthCall { .. } => return Err("calls a synthesised method"),
+            k if k.raw_name().is_some() => return Err("raw node"),
+            _ => {}
+        }
+        let mut r = Ok(());
+        walk::expr_parts(e, &mut |p| {
+            if r.is_err() {
+                return;
+            }
+            r = match p {
+                walk::Part::Expr(x) => self.expr(x, depth + 1),
+                // A lambda's block body: its expressions follow the same rules.
+                walk::Part::Stmts(list) => self.stmts(list, depth + 1),
+            };
+        });
+        r
+    }
+
+    /// Checks the statements of a block lambda's body: each statement's own expressions
+    /// (whose block lambdas [`expr`](Self::expr) enters), then its nested statement lists,
+    /// so that no statement or expression is visited twice.
+    fn stmts(&mut self, list: &[Stmt], depth: usize) -> Result<(), &'static str> {
+        if depth > WALK_DEPTH {
+            return Err("too deep");
+        }
+        for s in list {
+            self.visited = self.visited.saturating_add(1);
+            let mut r = Ok(());
+            s.for_each_expr(|x| {
+                if r.is_ok() {
+                    r = self.expr(x, depth + 1);
+                }
+            });
+            r?;
+            for nested in s.child_lists() {
+                self.stmts(nested, depth + 1)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Whether the anonymous class `id` captures variables of the code creating it.
-fn captures(unit: &UnitAst, id: dexrs_model::ClassId) -> bool {
+pub(super) fn captures(unit: &UnitAst, id: dexrs_model::ClassId) -> bool {
     unit.class(id).is_none_or(|c| {
         c.methods().any(|m| {
             m.body
@@ -693,7 +802,7 @@ fn collect_declared(e: &Expr, out: &mut Vec<LocalId>, depth: usize, in_lambda: b
 
 /// Moves `v` (code of a body with table `locals`) into a field initialiser: its lambda
 /// locals are copied into a fresh table and renumbered.
-fn detach(mut v: Expr, locals: &[LocalDecl]) -> (Expr, Vec<LocalDecl>) {
+pub(super) fn detach(mut v: Expr, locals: &[LocalDecl]) -> (Expr, Vec<LocalDecl>) {
     let own = lambda_locals(&v);
     if own.is_empty() {
         return (v, Vec::new());
@@ -803,7 +912,7 @@ fn apply_instance(
 /// Gives the fields their initialisers and moves them, in order, after the last field of
 /// their kind that already had one; `<clinit>` follows the static ones. Linear in the
 /// members (and logarithmic per field folded).
-fn set_inits(
+pub(super) fn set_inits(
     unit: &mut UnitAst,
     ci: usize,
     values: Vec<(FieldId, Expr, Vec<LocalDecl>)>,
@@ -868,4 +977,66 @@ fn set_inits(
         }
     }
     c.members = rest;
+}
+
+#[cfg(test)]
+mod tests {
+    use dexrs_ast::{Expr, ExprKind, JType, LambdaBody, LocalId, Stmt, UnitAst};
+    use dexrs_model::{ClassId, FieldId, TypeId};
+
+    use super::rhs_check;
+
+    /// `() -> { Runnable r<k> = <the lambda one level down>; r<k>; r<k>; }`, `k` levels of
+    /// block lambdas, each declaring a variable it reads twice (javac and d8's shape of
+    /// nested `Runnable`s), and the number of expressions and statements in it.
+    fn nested(k: u32) -> (Expr, usize) {
+        let runnable = JType::class(TypeId(1));
+        let lambda = |stmts: Vec<Stmt>| {
+            Expr::synth(
+                ExprKind::Lambda {
+                    params: Vec::new(),
+                    typed_params: false,
+                    body: LambdaBody::Block(stmts),
+                },
+                runnable.clone(),
+            )
+        };
+        let mut e = lambda(Vec::new());
+        let mut nodes = 1;
+        for level in 0..k {
+            let l = LocalId(level);
+            e = lambda(vec![
+                Stmt::Declare {
+                    local: l,
+                    init: Some(e),
+                },
+                Stmt::Expr(Expr::local(l, runnable.clone())),
+                Stmt::Expr(Expr::local(l, runnable.clone())),
+            ]);
+            nodes += 6;
+        }
+        (e, nodes)
+    }
+
+    #[test]
+    fn nested_block_lambdas_are_checked_once_each() {
+        let unit = UnitAst {
+            top: ClassId(0),
+            classes: Vec::new(),
+        };
+        let no_init = |_: FieldId| false;
+        // Each node once: the visits grow with the code, not with 2^depth (the walk used to
+        // enter every nested lambda body once per enclosing level).
+        for k in [1, 8, 16, 24] {
+            let (v, nodes) = nested(k);
+            let (r, visited) = rhs_check(&v, FieldId(0), &no_init, false, &unit);
+            assert_eq!(r, Ok(()), "k={k}");
+            assert_eq!(visited, nodes, "k={k}");
+        }
+        // Deeper than anything a body may hold still answers at once.
+        let (v, nodes) = nested(60);
+        let (r, visited) = rhs_check(&v, FieldId(0), &no_init, false, &unit);
+        assert_eq!(r, Ok(()));
+        assert_eq!(visited, nodes);
+    }
 }

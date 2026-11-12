@@ -24,7 +24,7 @@ use dexrs_ast::{CtorKind, Expr, ExprKind, JType, JTypeArg, Stmt, UnitAst};
 use dexrs_ir::Fuel;
 use dexrs_model::{InvokeKind, MethodId, TypeId};
 
-use crate::expr::cx::{Cx, rewrite_inits, rewrite_methods};
+use crate::expr::cx::{Cx, rewrite_code, rewrite_inits};
 use crate::expr::overload::{
     OverloadSet, arg_types, candidates, extern_candidates, key_of, key_of_descriptor,
     more_specific, phase,
@@ -290,11 +290,12 @@ fn rewrite_ctor_calls(cx: &Cx<'_>, stmts: &mut [Stmt]) -> bool {
 
 /// Runs the clause over every body and initialiser of `unit`.
 pub(crate) fn run(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
-    let a = rewrite_methods(
+    let a = rewrite_code(
         unit,
         facts,
         fuel,
         |_| true,
+        super::rewrites_synth,
         |cx, stmts| {
             let cx: &Cx<'_> = cx;
             let x = walk::rewrite_exprs(stmts, |e| rewrite_expr(cx, e)).changed;

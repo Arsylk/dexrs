@@ -102,7 +102,11 @@ fn apk_class_passes_over_real_applications() {
         // The pipeline's own plan: its alias table names R8-renamed enum constants after
         // their `<clinit>` strings, and it holds the inner-class table when the plan builds
         // one; the units are its units.
-        let plan = dexrs_decompile::plan(&program, &dexrs_decompile::DecompileOptions::default());
+        let plan = dexrs_decompile::plan(
+            &program,
+            &dexrs_decompile::DecompileOptions::default(),
+            &dexrs_decompile::Hooks::none(),
+        );
         let groups: Vec<_> = plan
             .unit_ids()
             .filter_map(|id| plan.unit(id).map(|u| (id, u.top(), u.classes().to_vec())))

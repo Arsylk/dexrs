@@ -61,10 +61,10 @@ fn main() -> ExitCode {
         Command::Plugins => run(|out| dexrs::plugins::list(out)),
         Command::Export(options) => run(|out| {
             dexrs::commands::export(&options, out).and_then(|r| {
-                verdict(
-                    r.first_error()
-                        .map(|e| Error::Io(io::Error::other(e.to_string()))),
-                )
+                verdict(r.first_error().map(|e| match e {
+                    dexrs_decompile::Error::Decompile(e) => Error::Decompile(e),
+                    e => Error::Io(io::Error::other(e.to_string())),
+                }))
             })
         }),
     }

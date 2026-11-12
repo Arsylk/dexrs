@@ -121,6 +121,23 @@ impl Writer {
         self.key(k);
         self.out.push_str("null");
     }
+
+    /// Writes `json`, JSON text written elsewhere and indented by two spaces per level
+    /// (`dexrs_json::JsonValue::to_pretty`), at the writer's indentation.
+    pub(crate) fn raw(&mut self, k: Option<&str>, json: &str) {
+        self.key(k);
+        let mut lines = json.trim_end_matches('\n').split('\n');
+        if let Some(first) = lines.next() {
+            self.out.push_str(first);
+        }
+        for line in lines {
+            self.out.push('\n');
+            for _ in 0..self.indent {
+                self.out.push_str("  ");
+            }
+            self.out.push_str(line);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -132,6 +149,15 @@ mod tests {
         let mut s = String::new();
         string(&mut s, "a\"b\\c\nd\u{1}é");
         assert_eq!(s, "\"a\\\"b\\\\c\\nd\\u0001é\"");
+    }
+
+    #[test]
+    fn raw_text_is_indented_at_its_place() {
+        let mut w = Writer::new();
+        w.open_object(None);
+        w.raw(Some("a"), "{\n  \"b\": 1\n}\n");
+        w.close_object();
+        assert_eq!(w.out, "{\n  \"a\": {\n    \"b\": 1\n  }\n}");
     }
 
     #[test]

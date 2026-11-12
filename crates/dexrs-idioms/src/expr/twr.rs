@@ -433,6 +433,7 @@ fn derefs_first(stmts: &[Stmt], r: LocalId, cx: &Cx<'_>) -> bool {
                 walk::rewrite_expr_tree(&mut probe, |x| {
                     let on_r = match &x.kind {
                         ExprKind::Call { recv: Some(o), .. }
+                        | ExprKind::ExternCall { recv: Some(o), .. }
                         | ExprKind::Field { obj: Some(o), .. } => walk::as_local(o) == Some(r),
                         _ => false,
                     };

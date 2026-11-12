@@ -18,7 +18,7 @@ use dexrs_ast::{
 use dexrs_ir::Fuel;
 use dexrs_model::ClassId;
 
-use crate::expr::cx::{Cx, rewrite_methods};
+use crate::expr::cx::{Cx, rewrite_code};
 use crate::expr::for_each::{uses_of, writes};
 use crate::expr::for_loop::declared_locals;
 use crate::expr::util::{head_expr, head_expr_mut};
@@ -236,7 +236,7 @@ fn class_captures(unit: &UnitAst) -> BTreeMap<ClassId, Vec<LocalId>> {
 pub(crate) fn run(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
     let captured = class_captures(unit);
     let mut remaps: Remaps = Vec::new();
-    let changed = rewrite_methods(
+    let changed = rewrite_code(
         unit,
         facts,
         fuel,
@@ -253,6 +253,7 @@ pub(crate) fn run(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) ->
                     .items
                     .is_empty()
         },
+        super::rewrites_synth,
         |cx, stmts| {
             let (uses, complete) = uses_of(cx, stmts);
             if !complete {

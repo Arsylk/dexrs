@@ -1188,6 +1188,142 @@ fn try_with_resources_needs_a_body_without_jumps_and_a_null_check() {
     });
 }
 
+/// The extern call (`docs/DEOBF.md` §2.2) of method `name` with descriptor `descriptor` of
+/// framework class `class`, on `recv`.
+fn extern_call(
+    class: dexrs_model::TypeId,
+    name: &str,
+    descriptor: &str,
+    kind: InvokeKind,
+    recv: Option<Expr>,
+    ty: JType,
+) -> Expr {
+    Expr::synth(
+        ExprKind::ExternCall {
+            class,
+            name: name.into(),
+            descriptor: descriptor.into(),
+            kind,
+            recv: recv.map(Box::new),
+            args: vec![],
+            type_args: vec![],
+        },
+        ty,
+    )
+}
+
+#[test]
+fn try_with_resources_counts_an_extern_call_on_the_resource_as_its_dereference() {
+    // R8 drops the normal exit's null check where the body dereferences the resource first;
+    // an extern call on it (a framework method the program has no id for) dereferences it
+    // like a call does.
+    with("java-trycatch", "Lfx/java/trycatch/TryCatch;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let res = h.class("Lfx/java/trycatch/TryCatch$Res;");
+        let throwable = h.class("Ljava/lang/Throwable;");
+        let closeable = h.ty("Ljava/lang/AutoCloseable;");
+        let m = h.m("Lfx/java/trycatch/TryCatch;->oneResource(Lfx/java/trycatch/TryCatch$Res;)I");
+        let locals = vec![JType::INT, throwable.clone(), throwable];
+        // The expansion with its null checks, the normal exit's then dropped, and the body's
+        // first statement `r.close()` as an extern call (first) or a read of nothing.
+        let shape = |first: Option<Expr>| {
+            let mut stmts = expansion(h, vec![], true);
+            if let Some(Stmt::If { then, .. }) = stmts.get(2).cloned() {
+                stmts[2] = then[0].clone();
+            }
+            if let Some(Stmt::Try { body, .. }) = stmts.get_mut(1) {
+                match first {
+                    Some(e) => body.insert(0, Stmt::Expr(e)),
+                    None => body.insert(0, assign(local(1, JType::INT), int(1))),
+                }
+            }
+            stmts
+        };
+        let deref = extern_call(
+            closeable,
+            "close",
+            "()V",
+            InvokeKind::Interface,
+            Some(local(0, res.clone())),
+            JType::VOID,
+        );
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::INT,
+            vec![res.clone()],
+            locals.clone(),
+            shape(Some(deref)),
+        );
+        assert!(
+            run("try-with-resources", &mut unit, &facts),
+            "{}",
+            h.java(&unit)
+        );
+        assert!(h.java(&unit).contains("try (res) {"), "{}", h.java(&unit));
+        // Without the dereference first, a null resource would throw at the close the
+        // statement skips: no statement.
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::INT,
+            vec![res],
+            locals,
+            shape(None),
+        );
+        assert!(
+            !run("try-with-resources", &mut unit, &facts),
+            "{}",
+            h.java(&unit)
+        );
+    });
+}
+
+#[test]
+fn legalise_counts_what_an_extern_call_declares_for_a_catch_clause() {
+    // `AutoCloseable.close()` declares Exception, a superclass of the IOException caught: as
+    // a call, an extern call of it needs no `if (false) { throw (IOException) null; }`.
+    with("java-trycatch", "Lfx/java/trycatch/TryCatch;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let res = h.class("Lfx/java/trycatch/TryCatch$Res;");
+        let ioe = h.class("Ljava/io/IOException;");
+        let closeable = h.ty("Ljava/lang/AutoCloseable;");
+        let m = h.m("Lfx/java/trycatch/TryCatch;->oneResource(Lfx/java/trycatch/TryCatch$Res;)I");
+        let stmts = vec![
+            Stmt::Try {
+                resources: vec![],
+                body: vec![Stmt::Expr(extern_call(
+                    closeable,
+                    "close",
+                    "()V",
+                    InvokeKind::Interface,
+                    Some(local(0, res.clone())),
+                    JType::VOID,
+                ))],
+                catches: vec![CatchClause {
+                    types: vec![ioe.clone()],
+                    param: LocalId(1),
+                    body: vec![Stmt::Return(Some(int(-1)))],
+                }],
+                finally: None,
+            },
+            Stmt::Return(Some(int(0))),
+        ];
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::INT,
+            vec![res],
+            vec![ioe],
+            stmts,
+        );
+        run(LEGALISE, &mut unit, &facts);
+        assert!(!h.java(&unit).contains("if (false)"), "{}", h.java(&unit));
+    });
+}
+
 // ---------------------------------------------------------------------------------------
 // For loops and for-each
 

@@ -20,14 +20,16 @@ use std::time::{Duration, Instant};
 use dexrs_ast::{ClassAst, PrintContext, Tier, UnitAst, print_java};
 use dexrs_idioms::{FrameworkInfo, Plan, UnitId};
 use dexrs_model::{ClassId, Program};
+use dexrs_plugin::{Hooks, StageReport};
 use rayon::prelude::*;
 
-use crate::driver::decompile_unit;
-use crate::error::Error;
+use crate::driver::decompile_checked;
+use crate::error::{DecompileError, Error};
 use crate::finish::FinishRounds;
 use crate::json::Writer;
 use crate::options::DecompileOptions;
 use crate::report::{ClassReport, MethodReport, TierCounts};
+use crate::stage::{HooksRecord, StageRun};
 
 /// The name of the report file at the export root.
 pub const REPORT_FILE: &str = "report.json";
@@ -53,6 +55,9 @@ pub struct UnitSummary {
     pub budgets_hit: Vec<&'static str>,
     /// The rounds finishing it took.
     pub rounds: FinishRounds,
+    /// The classes its printer could not name somewhere (`UnitOutput::obscured`): the
+    /// unit does not compile.
+    pub obscured: Vec<String>,
     /// The time the unit took (excluded from comparisons).
     pub time: Duration,
 }
@@ -87,6 +92,17 @@ pub struct ExportReport {
     pub hidden: u64,
     /// The framework class set the program joined.
     pub framework: Option<FrameworkInfo>,
+    /// The run's hooks as the plan recorded them (`docs/DECOMPILE.md` §12: the enabled
+    /// plugins with their versions and options, the JVM helper's identity or absence, the
+    /// registered pipelines with their versions); `None` for a run without plugins or
+    /// hooks, whose `report.json` lists none of these.
+    pub hooks: Option<HooksRecord>,
+    /// The IR stage's section (`docs/DEOBF.md` §12.3), when an IR stage ran.
+    pub stage: Option<StageReport>,
+    /// Why the export did not run, when it did not (`docs/PLUGINS.md` §3.2): the hooks
+    /// differ from the plan's, or a JVM helper failure stopped the run. It is also the
+    /// first of [`errors`](Self::errors).
+    pub stopped: Option<DecompileError>,
     /// Files that could not be written, with the error.
     pub errors: Vec<(PathBuf, String)>,
     /// Timings.
@@ -99,9 +115,13 @@ impl ExportReport {
         self.units.iter().flat_map(|u| u.methods.iter())
     }
 
-    /// The first error, as the CLI reports it.
+    /// The first error, as the CLI reports it: why the export stopped, else the first file
+    /// that could not be written.
     #[must_use]
     pub fn first_error(&self) -> Option<Error> {
+        if let Some(e) = &self.stopped {
+            return Some(Error::Decompile(e.clone()));
+        }
         self.errors.first().map(|(path, e)| Error::Io {
             path: path.clone(),
             source: std::io::Error::other(e.clone()),
@@ -217,11 +237,55 @@ impl ExportReport {
             }
         }
         w.close_array();
+        let obscured: Vec<&UnitSummary> = self
+            .units
+            .iter()
+            .filter(|u| !u.obscured.is_empty())
+            .collect();
+        if !obscured.is_empty() {
+            // The units whose printer could not name a class (`docs/DECOMPILE.md` §7);
+            // listed only when there is one, so that a report without any is Phase 3's.
+            w.open_array(Some("obscured"));
+            for u in obscured {
+                w.open_object(None);
+                w.str(Some("file"), &u.path);
+                w.open_array(Some("classes"));
+                for c in &u.obscured {
+                    w.str(None, c);
+                }
+                w.close_array();
+                w.close_object();
+            }
+            w.close_array();
+        }
+        let synthesised: Vec<&ClassReport> = self
+            .units
+            .iter()
+            .flat_map(|u| u.classes.iter())
+            .filter(|c| c.synthesised_constructor)
+            .collect();
+        if !synthesised.is_empty() {
+            // The classes printing a constructor dex-rs synthesised (`docs/DECOMPILE.md` §9);
+            // listed only when there is one, so that a report without any is Phase 3's.
+            w.open_array(Some("synthesised_constructors"));
+            for c in synthesised {
+                w.str(None, &c.name);
+            }
+            w.close_array();
+        }
         w.open_array(Some("errors"));
         for (p, e) in &self.errors {
             w.str(None, &format!("{}: {e}", p.display()));
         }
         w.close_array();
+        // The plugin entries and the stage's section (`docs/DECOMPILE.md` §12), before the
+        // timings, which comparisons strip last; absent without plugins or hooks.
+        if let Some(h) = &self.hooks {
+            write_hooks(&mut w, h);
+        }
+        if let Some(stage) = &self.stage {
+            w.raw(Some("stage"), &stage.to_json().to_pretty());
+        }
         if timings {
             w.open_object(Some("timings"));
             w.millis(Some("total_ms"), self.timings.total);
@@ -254,30 +318,77 @@ impl ExportReport {
     }
 }
 
+/// Writes the plugin entries of `report.json` (`docs/DECOMPILE.md` §12): the enabled
+/// plugins with their versions and options, the JVM helper's identity or absence, the
+/// registered pipelines with their versions.
+fn write_hooks(w: &mut Writer, h: &HooksRecord) {
+    w.open_array(Some("plugins"));
+    for id in &h.enabled {
+        w.open_object(None);
+        w.str(Some("id"), id);
+        match h.plugins.iter().find(|(p, _)| p == id) {
+            Some((_, v)) => w.str(Some("version"), v),
+            None => w.null(Some("version")),
+        }
+        w.open_object(Some("options"));
+        let prefix = format!("{id}.");
+        for (k, v) in &h.options {
+            if let Some(name) = k.strip_prefix(&prefix) {
+                w.str(Some(name), v);
+            }
+        }
+        w.close_object();
+        w.close_object();
+    }
+    w.close_array();
+    match &h.jdk {
+        Some((vendor, version)) => {
+            w.open_object(Some("jdk_helper"));
+            w.str(Some("vendor"), vendor);
+            w.str(Some("version"), version);
+            w.close_object();
+        }
+        None => w.null(Some("jdk_helper")),
+    }
+    w.open_array(Some("pipelines"));
+    for (name, version) in &h.pipelines {
+        w.open_object(None);
+        w.str(Some("name"), name);
+        w.str(Some("version"), version);
+        w.close_object();
+    }
+    w.close_array();
+}
+
 /// How many units [`decompile_units`] holds at once.
 const UNITS_IN_FLIGHT: usize = 256;
 
-/// Decompiles `units` of `plan` in parallel and hands each output to `each` in the order of
-/// `units`, holding at most a few hundred outputs at once. Stops at the first error `each`
-/// returns.
+/// Decompiles `units` of `plan` with the run's `hooks` in parallel and hands each output to
+/// `each` in the order of `units`, holding at most a few hundred outputs at once. Stops at
+/// the first error `each` returns, and before any unit when the hooks or the plan refuse
+/// the run.
 ///
 /// # Errors
 ///
-/// The first error `each` returns.
-pub fn decompile_units<E>(
+/// [`DecompileError::HooksMismatch`] or [`DecompileError::Stage`] (converted into `E`) as
+/// [`decompile_unit`](crate::decompile_unit()) returns them, the first of a unit in
+/// `units` order; else the first error `each` returns.
+pub fn decompile_units<E: From<DecompileError>>(
     program: &Program<'_>,
     plan: &Plan,
     units: &[UnitId],
     opts: &DecompileOptions,
+    hooks: &Hooks<'_>,
     mut each: impl FnMut(crate::UnitOutput) -> std::result::Result<(), E>,
 ) -> std::result::Result<(), E> {
+    crate::stage::check(plan, opts, hooks)?;
     for chunk in units.chunks(UNITS_IN_FLIGHT) {
-        let outs: Vec<crate::UnitOutput> = chunk
+        let outs: Vec<Result<crate::UnitOutput, DecompileError>> = chunk
             .par_iter()
-            .map(|&id| decompile_unit(program, plan, id, opts))
+            .map(|&id| decompile_checked(program, plan, id, opts, hooks))
             .collect();
         for out in outs {
-            each(out)?;
+            each(out?)?;
         }
     }
     Ok(())
@@ -296,19 +407,35 @@ pub fn with_threads<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> R 
     }
 }
 
-/// Exports every unit of `plan` under `out_dir` (`docs/DECOMPILE.md` §12): one `.java` per
-/// unit under its package path, a `.java.map` beside each, and `report.json`. Units run in
-/// parallel on `opts.threads` threads (rayon's default when 0). Files that cannot be
-/// written are listed in the report's errors; the export goes on past them.
+/// Exports every unit of `plan` with the run's `hooks` under `out_dir`
+/// (`docs/DECOMPILE.md` §12): one `.java` per unit under its package path, a `.java.map`
+/// beside each, and `report.json`. Units run in parallel on `opts.threads` threads (rayon's
+/// default when 0). Files that cannot be written are listed in the report's errors; the
+/// export goes on past them.
+///
+/// Before writing anything it checks the hooks and options against the plan and the plan's
+/// fatal error (`docs/PLUGINS.md` §3.2): either stops the export with nothing written, and
+/// is the report's [`stopped`](ExportReport::stopped) reason and first error. A JVM helper
+/// failure the IR stage meets while units are written leaves those units unwritten and is
+/// recorded the same way.
 pub fn export(
     program: &Program<'_>,
     plan: &Plan,
     out_dir: &Path,
     opts: &DecompileOptions,
+    hooks: &Hooks<'_>,
 ) -> ExportReport {
+    if let Err(e) = crate::stage::check(plan, opts, hooks) {
+        return ExportReport {
+            framework: plan.framework().cloned(),
+            errors: vec![(out_dir.to_path_buf(), e.to_string())],
+            stopped: Some(e),
+            ..ExportReport::default()
+        };
+    }
     let start = Instant::now();
-    let run = || export_units(program, plan, out_dir, opts);
-    let (units, mut errors) = if opts.threads > 0 {
+    let run = || export_units(program, plan, out_dir, opts, hooks);
+    let (units, mut errors, stopped) = if opts.threads > 0 {
         match rayon::ThreadPoolBuilder::new()
             .num_threads(opts.threads)
             .build()
@@ -319,10 +446,17 @@ pub fn export(
     } else {
         run()
     };
+    let record = StageRun::of(plan);
     let mut report = ExportReport {
         framework: plan.framework().cloned(),
+        hooks: record.map(|r| r.hooks().clone()),
+        stage: record.and_then(StageRun::report).cloned(),
         ..ExportReport::default()
     };
+    if let Some(e) = &stopped {
+        errors.insert(0, (out_dir.to_path_buf(), e.to_string()));
+    }
+    report.stopped = stopped;
     let mut slowest: Vec<(String, Duration)> = Vec::new();
     for u in &units {
         for b in &u.budgets_hit {
@@ -368,20 +502,36 @@ pub fn export(
     };
     let path = out_dir.join(REPORT_FILE);
     report.timings.total = start.elapsed();
-    if let Err(e) = std::fs::write(&path, report.to_json(true)) {
-        errors.push((path, e.to_string()));
-    }
+    // The report lists what went wrong before it: files not written, and a unit's failure
+    // that stopped the export.
     report.errors = errors;
+    if let Err(e) = std::fs::write(&path, report.to_json(true)) {
+        report.errors.push((path, e.to_string()));
+    }
     report
 }
 
-/// Decompiles and writes every unit; the summaries in unit order and the write errors.
+/// What [`export_units`] returns: the summaries in unit order, the write errors, and the
+/// first unit's failure in unit order.
+type Exported = (
+    Vec<UnitSummary>,
+    Vec<(PathBuf, String)>,
+    Option<DecompileError>,
+);
+
+/// One unit decompiled and written: its summary and its write errors, or why it stopped.
+type UnitResult = Result<(UnitSummary, Vec<(PathBuf, String)>), DecompileError>;
+
+/// Decompiles and writes every unit; the summaries in unit order, the write errors, and the
+/// first failure of a unit (a JVM helper failure of the IR stage's rerun), whose unit is not
+/// written.
 fn export_units(
     program: &Program<'_>,
     plan: &Plan,
     out_dir: &Path,
     opts: &DecompileOptions,
-) -> (Vec<UnitSummary>, Vec<(PathBuf, String)>) {
+    hooks: &Hooks<'_>,
+) -> Exported {
     let ids: Vec<UnitId> = plan.unit_ids().collect();
     let mut errors = Vec::new();
     if let Err(e) = std::fs::create_dir_all(out_dir) {
@@ -393,12 +543,12 @@ fn export_units(
         .map(|&id| unit_path(program, plan, id, opts))
         .collect();
     let paths = assign_paths(&ids, &planned, fold);
-    let results: Vec<(UnitSummary, Vec<(PathBuf, String)>)> = ids
+    let results: Vec<UnitResult> = ids
         .par_iter()
         .zip(&paths)
         .map(|(&id, path)| {
             let start = Instant::now();
-            let out = decompile_unit(program, plan, id, opts);
+            let out = decompile_checked(program, plan, id, opts, hooks)?;
             let mut errors = Vec::new();
             write_unit(
                 out_dir,
@@ -415,17 +565,26 @@ fn export_units(
                 classes: out.classes,
                 budgets_hit: out.budgets_hit.into_iter().collect(),
                 rounds: out.rounds,
+                obscured: out.obscured,
                 time: start.elapsed(),
             };
-            (summary, errors)
+            Ok((summary, errors))
         })
         .collect();
     let mut units = Vec::with_capacity(results.len());
-    for (u, e) in results {
-        units.push(u);
-        errors.extend(e);
+    let mut stopped = None;
+    for r in results {
+        match r {
+            Ok((u, e)) => {
+                units.push(u);
+                errors.extend(e);
+            }
+            Err(e) => {
+                stopped.get_or_insert(e);
+            }
+        }
     }
-    (units, errors)
+    (units, errors, stopped)
 }
 
 /// The file the printer gives unit `id`: the package path and name of its top-level class

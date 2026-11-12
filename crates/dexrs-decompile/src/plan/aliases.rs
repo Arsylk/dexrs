@@ -12,16 +12,18 @@
 //! new name derives from its key: `C` and the class id, `f` and the field id, `m` and the
 //! smallest method id of the group, so every unit agrees.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 use dexrs_ast::{
     AliasTable, ClassAlias, ClassNesting, RESTRICTED_IDENTIFIERS, is_java_identifier,
     is_reserved_word,
 };
-use dexrs_idioms::{DeclRefs, RefKey, referring_classes};
+use dexrs_idioms::{DeclRefs, RefKey, StagePlan, referring_classes};
 use dexrs_model::{
-    ClassDef, ClassId, Enclosing, FieldId, InvokeKind, MethodId, Overridden, Program, ProtoId,
-    Resolution, StringId, TypeId,
+    ClassDef, ClassId, Enclosing, FieldDef, FieldId, InvokeKind, MethodId, Overridden, Program,
+    ProtoId, Resolution, StringId, TypeId,
 };
 
 use rayon::prelude::*;
@@ -30,25 +32,39 @@ use super::bridges::Bridges;
 use super::units::{Membership, Units};
 use crate::enum_order::{self, IrSource, Lifter};
 use crate::names::binary_name;
+use crate::stage::StageIrs;
 
 /// The package the unnamed package is printed as when classes of named packages refer to
 /// its classes (Java cannot import from the unnamed package).
 pub(crate) const DEFAULT_PACKAGE: &str = "defpackage";
 
-/// Builds the alias table; `lift_budget` bounds what reading one enum's `<clinit>` for its
-/// constants' names may lift and analyse.
+/// What the alias table is computed with.
+pub(crate) struct AliasOptions {
+    /// What reading one enum's `<clinit>` for its constants' names may lift and analyse.
+    pub lift_budget: u64,
+    /// Whether names shorter than 3 or longer than 64 UTF-16 code units are renamed too
+    /// (`DecompileOptions::rename_short`, `docs/PLUGINS.md` §6.2).
+    pub rename_short: bool,
+}
+
+/// Builds the alias table, reading the IRs the stage cleaned from `irs`.
 pub(crate) fn compute(
     program: &Program<'_>,
     units: &Units,
     decl_refs: &DeclRefs,
     bridges: &Bridges,
-    lift_budget: u64,
+    opts: &AliasOptions,
+    irs: &StageIrs<'_>,
 ) -> AliasTable {
     let mut t = AliasTable::default();
-    classes(program, units, decl_refs, &mut t);
+    let short = opts
+        .rename_short
+        .then(|| ShortRule::new(program, units, irs));
+    let short = short.as_ref();
+    classes(program, units, decl_refs, short, &mut t);
     framework_classes(program, &mut t);
-    let constants = enum_constant_names(program, lift_budget);
-    let kept = fields(program, units, decl_refs, &constants, &mut t);
+    let constants = enum_constant_names(program, opts.lift_budget, irs);
+    let kept = fields(program, units, decl_refs, &constants, short, &mut t);
     // The enum constants named like a root package obscure it in their units; the classes
     // under it are renamed instead where that makes them printable.
     let unit_top = |c: ClassId| units.top.get(c.index()).copied().unwrap_or(c);
@@ -59,7 +75,9 @@ pub(crate) fn compute(
             .or_default()
             .insert(root.clone());
     }
-    let obscured = super::obscured::rename(program, units, decl_refs, &variables, &mut t);
+    let stage_refs = irs.run().map(StagePlan::added_refs);
+    let obscured =
+        super::obscured::rename(program, units, decl_refs, stage_refs, &variables, &mut t);
     let mut renamed = kept.renamed;
     let s = program.symbols();
     for (f, class, root) in kept.constants {
@@ -73,8 +91,351 @@ pub(crate) fn compute(
         }
     }
     resolve_renamed_fields(program, &renamed, &mut t);
-    methods(program, bridges, &mut t);
+    methods(program, bridges, short, &mut t);
     t
+}
+
+/// The rename of short and long names (`DecompileOptions::rename_short`, `docs/DECOMPILE.md`
+/// §2, `docs/PLUGINS.md` §6.2): a class, field or method whose name is shorter than 3 or
+/// longer than 64 UTF-16 code units is renamed to its derived name, except an override
+/// group holding a framework method, a constructor or static initialiser, an enum constant,
+/// a native method and the class declaring one (JNI binds by name), a field of a class that
+/// is `java.io.Serializable`, and a class whose dotted binary name, or a member whose name,
+/// equals a loaded string: one a `const-string` instruction loads, or a `Text` constant the
+/// IR stage folded (a reflective lookup would no longer find it). A class that encloses such
+/// a class, or one declaring a native method, at any depth keeps its name too: a nested
+/// class's binary name starts with its enclosing class's (`p.Ab$Ld`), so renaming `Ab`
+/// would change the name a `Class.forName` looks up and the JNI symbols the native methods
+/// bind to. It also leaves alone a record's components: an instance field of a record class
+/// and a method of it without parameters named like one. A component's name is its
+/// field's, its accessor's and its canonical constructor parameter's (JLS §8.10.3), which
+/// two derived names would part, and `Class.getRecordComponents` returns it at run time.
+pub(crate) struct ShortRule<'a> {
+    /// The strings some `const-string` loads, by their (lossy) text.
+    loaded: BTreeSet<&'a str>,
+    /// The IR stage's run, for the `Text` constants it folded.
+    run: Option<&'a crate::stage::StageRun>,
+    /// The classes that keep their names: those declaring a native method or whose dotted
+    /// binary name is loaded, and every class they are nested in by the units' nesting,
+    /// which the printed binary names follow.
+    protected: BTreeSet<ClassId>,
+    /// The names of the instance fields of every record class, by class: its components'
+    /// names, which an accessor shares.
+    components: BTreeMap<ClassId, BTreeSet<&'a str>>,
+    /// `java.io.Serializable`, when the program names it.
+    serializable: Option<TypeId>,
+    /// Whether each class is serializable, for every class asked about and every class
+    /// passed on the way up its superclass chain.
+    serializable_classes: RefCell<BTreeMap<TypeId, bool>>,
+    /// Whether each interface list names `java.io.Serializable` or an interface whose own
+    /// list does, at any depth, for every list explored.
+    serializable_lists: RefCell<BTreeMap<ListKey, bool>>,
+    /// The UTF-16 form of the last text [`loaded`](Self::loaded) looked up among the stage's
+    /// texts, reused so that a lookup does not allocate.
+    units: RefCell<Vec<u16>>,
+}
+
+/// An interface list, as [`ShortRule::reaches_serializable`] remembers it: a defined class's
+/// list by its identity (the classes of one entry that share an `interfaces_off` share one
+/// list, which is then explored once), a framework class's list by the class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum ListKey {
+    /// The address of a defined class's list, which the program holds for the rule's
+    /// lifetime; only identity is read from it.
+    Defined(usize),
+    /// The list of the framework class of this type, or the empty list of a type that
+    /// neither an entry nor the framework defines.
+    Framework(TypeId),
+}
+
+impl ListKey {
+    /// The key of the list class `ty` declares.
+    fn of(program: &Program<'_>, ty: TypeId) -> Self {
+        match program.class(ty) {
+            Some(def) => Self::Defined(Arc::as_ptr(&def.interfaces).cast::<TypeId>().addr()),
+            None => Self::Framework(ty),
+        }
+    }
+}
+
+/// The interfaces class `ty` declares: a defined class's own list, else the framework
+/// class's (what `Program::class_decl` gives), else none.
+fn interface_list(program: &Program<'_>, ty: TypeId) -> Arc<[TypeId]> {
+    match program.class(ty) {
+        Some(def) => Arc::clone(&def.interfaces),
+        None => program
+            .class_decl(ty)
+            .map_or_else(|| Arc::from([]), |d| Arc::from(d.interfaces)),
+    }
+}
+
+/// One interface list of the region [`ShortRule::reaches_serializable`] explores.
+struct ListNode {
+    /// The list's key.
+    key: ListKey,
+    /// The interfaces it names.
+    list: Arc<[TypeId]>,
+    /// Whether it reaches `java.io.Serializable`, as far as known.
+    reaches: bool,
+    /// The lists of the region that name an interface declaring this list.
+    named_by: Vec<usize>,
+}
+
+impl<'a> ShortRule<'a> {
+    /// The rule over `program` with its `units`, with the stage's folded strings from `irs`.
+    pub(crate) fn new(program: &'a Program<'_>, units: &Units, irs: &StageIrs<'a>) -> Self {
+        let s = program.symbols();
+        let loaded = s
+            .string_ids()
+            .filter(|&id| !program.xrefs_to_string(id).is_empty())
+            .filter_map(|id| s.get_string(id))
+            .collect();
+        let components = program
+            .classes()
+            .filter(|c| is_record(program, c))
+            .map(|c| {
+                let names = c
+                    .fields
+                    .iter()
+                    .filter(|f| !f.access.is_static())
+                    .filter_map(|f| s.get_field(f.id).and_then(|x| s.get_string(x.name)))
+                    .collect();
+                (c.id, names)
+            })
+            .collect();
+        let mut rule = Self {
+            loaded,
+            run: irs.run(),
+            protected: BTreeSet::new(),
+            components,
+            serializable: s.lookup_type("Ljava/io/Serializable;"),
+            serializable_classes: RefCell::new(BTreeMap::new()),
+            serializable_lists: RefCell::new(BTreeMap::new()),
+            units: RefCell::new(Vec::new()),
+        };
+        let seeds: Vec<ClassId> = program
+            .classes()
+            .filter(|c| {
+                c.methods.iter().any(|m| m.access.is_native())
+                    || rule.loaded(&binary_name(s, c.ty).replace('/', "."))
+            })
+            .map(|c| c.id)
+            .collect();
+        for c in seeds {
+            // Up the nesting to the unit's top-level class, stopping at a class already
+            // protected (its own chain is): every step protects one more class, so all the
+            // walks together visit each class once.
+            let mut at = c;
+            for _ in 0..=units.membership.len() {
+                if !rule.protected.insert(at) {
+                    break;
+                }
+                match units.membership.get(at.index()) {
+                    Some(
+                        Membership::Enclosed(p) | Membership::EnumBody(p) | Membership::Joined(p),
+                    ) => at = *p,
+                    _ => break,
+                }
+            }
+        }
+        rule
+    }
+
+    /// Whether `name` is shorter than 3 or longer than 64 UTF-16 code units.
+    pub(crate) fn is_short(name: &str) -> bool {
+        let n = name.encode_utf16().count();
+        !(3..=64).contains(&n)
+    }
+
+    /// Whether `text` is a loaded string.
+    fn loaded(&self, text: &str) -> bool {
+        if self.loaded.contains(text) {
+            return true;
+        }
+        let Some(run) = self.run.filter(|r| r.has_texts()) else {
+            return false;
+        };
+        let mut units = self.units.borrow_mut();
+        units.clear();
+        units.extend(text.encode_utf16());
+        run.loads_text(&units)
+    }
+
+    /// Whether the rule renames class `def`, printed under `name`.
+    fn class(&self, def: &ClassDef, name: &str) -> bool {
+        Self::is_short(name) && !self.protected.contains(&def.id)
+    }
+
+    /// Whether the rule renames field `decl`, named `name`, of class `c`.
+    fn field(&self, program: &Program<'_>, c: &ClassDef, decl: &FieldDef, name: &str) -> bool {
+        if !Self::is_short(name) || self.loaded(name) {
+            return false;
+        }
+        let constant = c.access.is_enum() && decl.access.is_static() && decl.access.is_enum();
+        let component = is_record(program, c) && !decl.access.is_static();
+        !constant && !component && !self.is_serializable(program, c.ty)
+    }
+
+    /// Whether class `ty` is `java.io.Serializable`: a class among it and its superclasses
+    /// ([`Program::superclass_chain`]) lists `java.io.Serializable` or an interface extending
+    /// it at any depth ([`superinterfaces`] contains it).
+    ///
+    /// The walk up the chain stops at the first class whose answer is known, and every class
+    /// it passed gets the answer: a class is serializable when its own list reaches
+    /// `java.io.Serializable` or its superclass is serializable, and the walk stops at the
+    /// first class whose list does. So every class is examined once over the rule, however
+    /// deep the hierarchy, and every interface list once
+    /// ([`reaches_serializable`](Self::reaches_serializable)).
+    fn is_serializable(&self, program: &Program<'_>, ty: TypeId) -> bool {
+        let Some(ser) = self.serializable else {
+            return false;
+        };
+        let mut passed = Vec::new();
+        let mut answer = false;
+        for c in std::iter::once(ty).chain(program.superclass_chain(ty)) {
+            let known = self.serializable_classes.borrow().get(&c).copied();
+            if let Some(known) = known {
+                answer = known;
+                break;
+            }
+            passed.push(c);
+            if self.reaches_serializable(program, ser, c) {
+                answer = true;
+                break;
+            }
+        }
+        let mut known = self.serializable_classes.borrow_mut();
+        for c in passed {
+            known.insert(c, answer);
+        }
+        answer
+    }
+
+    /// Whether the interface list class `ty` declares names `ser` or an interface whose own
+    /// list reaches it, at any depth.
+    ///
+    /// A list not yet known is explored with every list not yet known that it reaches, and
+    /// that region is decided as a whole: a list reaches `ser` when it names `ser` or an
+    /// interface whose list is known to reach it, or names an interface whose list in the
+    /// region reaches it. Every list of the region is then known, so each list is explored
+    /// once over the rule: a cyclic interface graph ends, and a list many interfaces share
+    /// costs its length once.
+    fn reaches_serializable(&self, program: &Program<'_>, ser: TypeId, ty: TypeId) -> bool {
+        let start = ListKey::of(program, ty);
+        if let Some(&known) = self.serializable_lists.borrow().get(&start) {
+            return known;
+        }
+        let mut index: BTreeMap<ListKey, usize> = BTreeMap::from([(start, 0)]);
+        let mut region = vec![ListNode {
+            key: start,
+            list: interface_list(program, ty),
+            reaches: false,
+            named_by: Vec::new(),
+        }];
+        {
+            let known = self.serializable_lists.borrow();
+            // Every list joins the region once, so the walk ends after the region's size.
+            let mut at = 0;
+            while let Some(list) = region.get(at).map(|n| Arc::clone(&n.list)) {
+                for &i in list.iter() {
+                    let key = ListKey::of(program, i);
+                    let reaches = match known.get(&key) {
+                        _ if i == ser => true,
+                        Some(&k) => k,
+                        None => {
+                            let next = *index.entry(key).or_insert_with(|| {
+                                region.push(ListNode {
+                                    key,
+                                    list: interface_list(program, i),
+                                    reaches: false,
+                                    named_by: Vec::new(),
+                                });
+                                region.len() - 1
+                            });
+                            if let Some(n) = region.get_mut(next) {
+                                n.named_by.push(at);
+                            }
+                            false
+                        }
+                    };
+                    if reaches {
+                        if let Some(n) = region.get_mut(at) {
+                            n.reaches = true;
+                        }
+                    }
+                }
+                at += 1;
+            }
+        }
+        // From the lists known to reach `ser`, back along the lists naming them.
+        let mut work: Vec<usize> = (0..region.len())
+            .filter(|&n| region.get(n).is_some_and(|n| n.reaches))
+            .collect();
+        while let Some(n) = work.pop() {
+            let named_by = region
+                .get_mut(n)
+                .map(|n| std::mem::take(&mut n.named_by))
+                .unwrap_or_default();
+            for p in named_by {
+                if let Some(node) = region.get_mut(p) {
+                    if !node.reaches {
+                        node.reaches = true;
+                        work.push(p);
+                    }
+                }
+            }
+        }
+        let answer = region.first().is_some_and(|n| n.reaches);
+        let mut known = self.serializable_lists.borrow_mut();
+        for n in region {
+            known.insert(n.key, n.reaches);
+        }
+        answer
+    }
+
+    /// Whether the rule may rename the override group `group`: none of its methods is
+    /// native, named like a loaded string or a record component's accessor.
+    fn group(&self, program: &Program<'_>, group: &[MethodId]) -> bool {
+        group.iter().all(|&m| {
+            let name = method_name(program, m);
+            let Some((class, def)) = program
+                .method_def(m)
+                .and_then(|(c, i)| Some((c, c.methods.get(i)?)))
+            else {
+                return !self.loaded(name);
+            };
+            !self.loaded(name)
+                && !def.access.is_native()
+                && !self.is_accessor(program, class, m, name)
+        })
+    }
+
+    /// Whether method `m`, named `name`, of class `c` is a record component's accessor: `c`
+    /// is a record class, the method takes no parameter and an instance field of `c` has its
+    /// name.
+    fn is_accessor(&self, program: &Program<'_>, c: &ClassDef, m: MethodId, name: &str) -> bool {
+        let Some(names) = self.components.get(&c.id) else {
+            return false;
+        };
+        let s = program.symbols();
+        let no_params = s
+            .get_method(m)
+            .and_then(|x| s.get_proto(x.proto))
+            .is_some_and(|p| p.params.is_empty());
+        no_params && names.contains(name)
+    }
+}
+
+/// Whether `c` is a record class: its superclass is `java.lang.Record` or d8's
+/// `com.android.tools.r8.RecordTag`.
+fn is_record(program: &Program<'_>, c: &ClassDef) -> bool {
+    let s = program.symbols();
+    c.superclass.is_some_and(|sup| {
+        matches!(
+            s.type_desc(sup),
+            "Ljava/lang/Record;" | "Lcom/android/tools/r8/RecordTag;"
+        )
+    })
 }
 
 /// What [`fields`] leaves for the obscured-package rule.
@@ -103,7 +464,11 @@ fn is_constant_name(name: &str) -> bool {
 /// lift budget (its `<clinit>` and the constructors of the chain each lifted once), in
 /// parallel over the enums and merged in `ClassId` order; an enum whose `<clinit>` does not
 /// lift names nothing.
-fn enum_constant_names(program: &Program<'_>, lift_budget: u64) -> BTreeMap<FieldId, String> {
+fn enum_constant_names(
+    program: &Program<'_>,
+    lift_budget: u64,
+    irs: &StageIrs<'_>,
+) -> BTreeMap<FieldId, String> {
     let s = program.symbols();
     let enums: Vec<&ClassDef> = program.classes().filter(|c| c.access.is_enum()).collect();
     let per_enum: Vec<Vec<(FieldId, String)>> = enums
@@ -124,7 +489,7 @@ fn enum_constant_names(program: &Program<'_>, lift_budget: u64) -> BTreeMap<Fiel
             }) else {
                 return Vec::new();
             };
-            let lifter = Lifter::new(program, lift_budget);
+            let lifter = Lifter::new(program, lift_budget, irs);
             let Some(ir) = lifter.ir(clinit.id) else {
                 return Vec::new();
             };
@@ -215,7 +580,13 @@ pub(crate) fn class_rename(c: ClassId, taken: &BTreeSet<String>) -> String {
 /// did not change claim their names first. Nested classes are named in a depth-first walk
 /// of the nesting forest, each after its enclosing classes and its earlier siblings, with
 /// the enclosing classes' names counted along the walk: no class pays for its depth.
-fn classes(program: &Program<'_>, units: &Units, decl_refs: &DeclRefs, table: &mut AliasTable) {
+fn classes(
+    program: &Program<'_>,
+    units: &Units,
+    decl_refs: &DeclRefs,
+    short: Option<&ShortRule<'_>>,
+    table: &mut AliasTable,
+) {
     let symbols = program.symbols();
     let count = units.membership.len();
     // Packages of the top-level classes; the unnamed package moves to `defpackage` when a
@@ -322,6 +693,7 @@ fn classes(program: &Program<'_>, units: &Units, decl_refs: &DeclRefs, table: &m
         let qualified = qualify(&last);
         let rename = !is_valid_type_name(&last)
             || prefixes.contains(&qualified)
+            || short.is_some_and(|r| r.class(def, &last))
             || !claimed.insert(qualified.clone());
         let name = if rename {
             let taken = simple_taken.entry(pkg.clone()).or_default();
@@ -393,6 +765,7 @@ fn classes(program: &Program<'_>, units: &Units, decl_refs: &DeclRefs, table: &m
             nested_alias(
                 program,
                 units,
+                short,
                 &named,
                 child,
                 at,
@@ -512,6 +885,7 @@ const MAX_NESTING_WALK: usize = 256;
 fn nested_alias(
     program: &Program<'_>,
     units: &Units,
+    short: Option<&ShortRule<'_>>,
     named: &BTreeSet<ClassId>,
     i: usize,
     outer: usize,
@@ -562,7 +936,8 @@ fn nested_alias(
         Some(nm)
             if is_valid_type_name(nm)
                 && !on_path.contains_key(nm)
-                && (nesting != ClassNesting::Member || !siblings.contains(nm)) =>
+                && (nesting != ClassNesting::Member || !siblings.contains(nm))
+                && !short.is_some_and(|r| r.class(def, nm)) =>
         {
             nm.clone()
         }
@@ -653,6 +1028,7 @@ fn fields(
     units: &Units,
     decl_refs: &DeclRefs,
     constants: &BTreeMap<FieldId, String>,
+    short: Option<&ShortRule<'_>>,
     t: &mut AliasTable,
 ) -> KeptFields {
     let s = program.symbols();
@@ -663,24 +1039,21 @@ fn fields(
     let mut renamed: BTreeSet<FieldId> = BTreeSet::new();
     for c in program.classes() {
         let mut ids: BTreeSet<FieldId> = BTreeSet::new();
-        let fields: Vec<FieldId> = c
-            .fields
-            .iter()
-            .map(|f| f.id)
-            .filter(|&f| ids.insert(f))
-            .collect();
+        // Each declaration once, the first of a repeated id.
+        let fields: Vec<&FieldDef> = c.fields.iter().filter(|d| ids.insert(d.id)).collect();
         // The names the class's fields print under, claimed in turn: enum constants with
         // their creation name first, so that a field R8 gave that name yields it.
         let mut taken: BTreeSet<&str> = BTreeSet::new();
         let mut claimed: BTreeMap<FieldId, &str> = BTreeMap::new();
-        for f in &fields {
-            if let Some(n) = constants.get(f).map(String::as_str) {
+        for d in &fields {
+            if let Some(n) = constants.get(&d.id).map(String::as_str) {
                 if is_constant_name(n) && taken.insert(n) {
-                    claimed.insert(*f, n);
+                    claimed.insert(d.id, n);
                 }
             }
         }
-        for &f in &fields {
+        for &decl in &fields {
+            let f = decl.id;
             let Some(sym) = s.get_field(f) else {
                 continue;
             };
@@ -697,6 +1070,7 @@ fn fields(
                     || !is_valid_name(name)
                     || name == "$assertionsDisabled"
                     || name.starts_with("val$")
+                    || short.is_some_and(|r| r.field(program, c, decl, name))
                 {
                     t.rename_field(f, &format!("f{}", f.0), name);
                     renamed.insert(f);
@@ -916,9 +1290,16 @@ fn method_name<'s>(program: &'s Program<'_>, m: MethodId) -> &'s str {
 
 /// Method renames by override group, at the declarations and under every id resolving to
 /// a renamed declaration.
-fn methods(program: &Program<'_>, bridges: &Bridges, t: &mut AliasTable) {
+fn methods(
+    program: &Program<'_>,
+    bridges: &Bridges,
+    short: Option<&ShortRule<'_>>,
+    t: &mut AliasTable,
+) {
     let s = program.symbols();
     let mut seeds: BTreeSet<MethodId> = BTreeSet::new();
+    // The methods the short-name rule would rename, by group once the groups are known.
+    let mut short_seeds: BTreeSet<MethodId> = BTreeSet::new();
     let mut duplicates: Vec<Vec<MethodId>> = Vec::new();
     for c in program.classes() {
         let mut by_params: BTreeMap<(StringId, Box<[TypeId]>), Vec<MethodId>> = BTreeMap::new();
@@ -937,6 +1318,8 @@ fn methods(program: &Program<'_>, bridges: &Bridges, t: &mut AliasTable) {
             if !is_valid_name(name) || name == "$deserializeLambda$" || name.starts_with("lambda$")
             {
                 seeds.insert(m.id);
+            } else if short.is_some() && ShortRule::is_short(name) {
+                short_seeds.insert(m.id);
             }
             if bridges.target(m.id).is_some() {
                 // A regenerated bridge and its target are one source method.
@@ -951,10 +1334,27 @@ fn methods(program: &Program<'_>, bridges: &Bridges, t: &mut AliasTable) {
         }
         duplicates.extend(by_params.into_values().filter(|same| same.len() > 1));
     }
-    if seeds.is_empty() && duplicates.is_empty() {
+    if seeds.is_empty() && duplicates.is_empty() && short_seeds.is_empty() {
         return;
     }
     let groups = OverrideGroups::compute(program, bridges);
+    if let Some(rule) = short {
+        // A group is renamed for its short name only when no method of it is native or named
+        // like a loaded string; each group is decided once, under its smallest method id,
+        // however many of its methods are short.
+        let mut decided: BTreeMap<MethodId, bool> = BTreeMap::new();
+        for m in short_seeds {
+            let Some(g) = groups.renamable_group(m) else {
+                continue;
+            };
+            let Some(&rep) = g.first() else {
+                continue;
+            };
+            if *decided.entry(rep).or_insert_with(|| rule.group(program, g)) {
+                seeds.insert(m);
+            }
+        }
+    }
     // Of methods sharing one parameter list, one keeps its name: the first whose group may
     // not be renamed (it overrides a framework method), else the first; the others are
     // renamed.

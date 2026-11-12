@@ -101,6 +101,10 @@ pub enum Error {
         /// What the model reported.
         source: dexrs_model::Error,
     },
+    /// The decompiler refused the run before writing anything: the hooks
+    /// differ from those the plan was computed with, or a JVM helper failure
+    /// stopped it (`docs/PLUGINS.md` §3.2).
+    Decompile(dexrs_decompile::DecompileError),
 }
 
 impl Error {
@@ -167,6 +171,7 @@ impl fmt::Display for Message<'_> {
             } => write!(f, "{input}: {entry}: {source}"),
             Error::ClassSetInput { input, reason } => write!(f, "{input}: {reason}"),
             Error::ClassSet { path, source } => write!(f, "{path}: {source}"),
+            Error::Decompile(e) => write!(f, "{e}"),
         }
     }
 }
@@ -179,6 +184,7 @@ impl std::error::Error for Error {
             Self::Format { source, .. } | Self::Invalid { source, .. } => Some(source),
             Self::ClassFile { source, .. } => Some(source),
             Self::ClassRecord { source, .. } | Self::ClassSet { source, .. } => Some(source),
+            Self::Decompile(e) => Some(e),
             Self::Usage(_)
             | Self::ChecksumMismatch { .. }
             | Self::ClassNotFound { .. }
@@ -250,6 +256,12 @@ impl Fault {
                 computed,
             },
         }
+    }
+}
+
+impl From<dexrs_decompile::DecompileError> for Error {
+    fn from(e: dexrs_decompile::DecompileError) -> Self {
+        Self::Decompile(e)
     }
 }
 

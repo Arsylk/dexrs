@@ -19,15 +19,23 @@
 //! are left alone, except that a private or static method of the receiver's own class with
 //! the same name and descriptor always takes the cast. An extern call (`docs/DEOBF.md`
 //! §2.2) is judged the same way, keyed on the class, name and descriptor it names.
+//!
+//! Lookup is by printed name (`docs/DECOMPILE.md` §8, "Legalise and printed names"): the
+//! called method's alias against each DEX class's methods under their aliases, so that a
+//! method the alias table renamed to the name of another class's method is seen as javac
+//! sees it; which method dispatch reaches stays the model's resolution of the reference.
+//! Methods of the called method's DEX name count too ([`LookupNames`]): they can only add a
+//! cast, and keep the output with no plugin what it was before lookups went by printed
+//! names.
 
 use dexrs_ast::{Expr, ExprKind, JType, UnitAst};
 use dexrs_ir::Fuel;
 use std::collections::BTreeMap;
 
-use dexrs_model::{AccessFlags, InvokeKind, MethodId, StringId, Subtype, TypeId};
+use dexrs_model::{AccessFlags, InvokeKind, MethodId, Subtype, TypeId};
 
-use crate::expr::cx::{Cx, rewrite_inits, rewrite_methods};
-use crate::expr::overload::methods_named;
+use crate::expr::cx::{Cx, rewrite_code, rewrite_inits};
+use crate::expr::overload::{LookupNames, methods_named};
 use crate::expr::util::cast;
 use crate::facts::UnitFacts;
 use crate::walk;
@@ -56,35 +64,28 @@ enum Declared {
     Method(AccessFlags),
 }
 
-/// The method named `name` (string `name_id`, `None` when the program does not intern it,
-/// so that no DEX class declares such a method) with descriptor `desc` that class `ty`
-/// declares itself; a DEX class's methods are found through the pass run's index by name.
-fn declared(
-    cx: &Cx<'_>,
-    ty: TypeId,
-    name_id: Option<StringId>,
-    name: &str,
-    desc: &str,
-) -> Declared {
+/// The method named as `names` say with descriptor `desc` that class `ty` declares itself;
+/// a DEX class's methods are found through the pass run's index by printed and DEX name, a
+/// framework class's by their own names.
+fn declared(cx: &Cx<'_>, ty: TypeId, names: LookupNames<'_>, desc: &str) -> Declared {
     let symbols = cx.symbols();
     let program = cx.program();
     let found = if let Some(def) = program.class(ty) {
-        name_id
-            .map_or_else(Vec::new, |n| methods_named(cx, ty, def, n))
-            .into_iter()
-            .find_map(|i| {
-                let md = def.methods.get(i)?;
-                cx.charge(1);
-                let s = symbols.get_method(md.id)?;
-                (symbols.proto_descriptor(s.proto) == desc).then_some(md.access)
-            })
+        methods_named(cx, ty, def, names).into_iter().find_map(|i| {
+            let md = def.methods.get(i)?;
+            cx.charge(1);
+            let s = symbols.get_method(md.id)?;
+            (symbols.proto_descriptor(s.proto) == desc).then_some(md.access)
+        })
     } else if program.class_decl(ty).is_some() {
-        let methods = program.framework_methods(ty, name);
-        cx.charge(methods.len() as u64 + 1);
-        methods
-            .iter()
-            .find(|fm| &*fm.descriptor == desc)
-            .map(|fm| fm.decl.access)
+        names.iter().find_map(|name| {
+            let methods = program.framework_methods(ty, name);
+            cx.charge(methods.len() as u64 + 1);
+            methods
+                .iter()
+                .find(|fm| &*fm.descriptor == desc)
+                .map(|fm| fm.decl.access)
+        })
     } else {
         return Declared::Unknown;
     };
@@ -102,26 +103,19 @@ fn binds_elsewhere(
 ) -> Option<bool> {
     let symbols = cx.symbols();
     let sym = symbols.get_method(m)?;
-    let name = symbols.get_string(sym.name)?;
+    let names = LookupNames::of_method(cx, m)?;
     let desc = symbols.proto_descriptor(sym.proto);
     // The called method's declaration decides what can override it.
     let target = cx.program().resolve_method_decl(m, kind);
-    lookup_binds_elsewhere(
-        cx,
-        (Some(sym.name), name, &desc),
-        kind,
-        target.as_ref(),
-        from,
-        owner,
-    )
+    lookup_binds_elsewhere(cx, (names, &desc), kind, target.as_ref(), from, owner)
 }
 
-/// Whether a call of the method `name` (string `name_id`) with descriptor `desc`, invoked
-/// as `kind`, whose declaration is `target`, would bind another method from a receiver of
+/// Whether a call of the method named as `names` say with descriptor `desc`, invoked as
+/// `kind`, whose declaration is `target`, would bind another method from a receiver of
 /// class `from` than from the reference's class `owner`; `None` when it cannot tell.
 fn lookup_binds_elsewhere(
     cx: &Cx<'_>,
-    (name_id, name, desc): (Option<StringId>, &str, &str),
+    (names, desc): (LookupNames<'_>, &str),
     kind: InvokeKind,
     target: Option<&(TypeId, dexrs_model::MethodDecl)>,
     from: TypeId,
@@ -145,7 +139,7 @@ fn lookup_binds_elsewhere(
         if cur == owner {
             return Some(false);
         }
-        match declared(cx, cur, name_id, name, desc) {
+        match declared(cx, cur, names, desc) {
             Declared::Unknown => return None,
             Declared::Nothing => {}
             Declared::Method(access) => {
@@ -221,8 +215,7 @@ fn rewrite_extern(cx: &Cx<'_>, e: &mut Expr) -> bool {
         return false;
     }
     let target = dexrs_types::resolve_framework_method(cx.program(), owner, name, descriptor);
-    let name_id = cx.symbols().lookup_string(name);
-    let key = (name_id, &**name, &**descriptor);
+    let key = (LookupNames::new(name, None), &**descriptor);
     if lookup_binds_elsewhere(cx, key, *kind, target.as_ref(), from, owner) != Some(true) {
         return false;
     }
@@ -281,7 +274,7 @@ fn rewrite_expr(cx: &Cx<'_>, e: &mut Expr, answers: &mut Answers) -> bool {
 /// Runs the clause over every body and initialiser of `unit`.
 pub(crate) fn run(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
     let mut answers = Answers::new();
-    let a = rewrite_methods(
+    let a = rewrite_code(
         unit,
         facts,
         fuel,
@@ -296,6 +289,7 @@ pub(crate) fn run(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) ->
             .items
             .is_empty()
         },
+        super::rewrites_synth,
         |cx, stmts| {
             let cx: &Cx<'_> = cx;
             walk::rewrite_exprs(stmts, |e| rewrite_expr(cx, e, &mut answers)).changed

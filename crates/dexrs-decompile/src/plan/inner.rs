@@ -19,9 +19,18 @@ use dexrs_ir::{Fuel, MethodIr};
 use dexrs_model::{ClassId, Enclosing, MethodId, Program};
 use rayon::prelude::*;
 
+use crate::stage::StageIrs;
+
 /// Computes the inner-class decisions of the classes of `plan`'s units; `lift_budget` is
-/// each method's lift budget.
-pub(crate) fn table(program: &Program<'_>, plan: &Plan, lift_budget: u64) -> InnerTable {
+/// each method's lift budget. A method the IR stage cleaned is read as its cleaned IR from
+/// `irs` (`docs/DEOBF.md` §1.2); a JVM helper failure is kept there and the method read as
+/// one that does not lift.
+pub(crate) fn table(
+    program: &Program<'_>,
+    plan: &Plan,
+    lift_budget: u64,
+    irs: &StageIrs<'_>,
+) -> InnerTable {
     let classes: Vec<ClassId> = plan
         .units()
         .iter()
@@ -33,22 +42,23 @@ pub(crate) fn table(program: &Program<'_>, plan: &Plan, lift_budget: u64) -> Inn
         .collect();
     let lifted: BTreeMap<MethodId, MethodIr> = ctors
         .par_iter()
-        .filter_map(|&m| Some((m, lift(program, m, lift_budget)?)))
+        .filter_map(|&m| Some((m, ir_of(program, m, lift_budget, irs)?)))
         .collect();
     let cache = Mutex::new(lifted);
     let lift = |m: MethodId| -> Option<MethodIr> {
         // A constructor lifted ahead is handed out once; anything else (or a poisoned
         // lock) lifts on demand, which gives the same IR.
         let ahead = cache.lock().ok().and_then(|mut c| c.remove(&m));
-        ahead.or_else(|| lift(program, m, lift_budget))
+        ahead.or_else(|| ir_of(program, m, lift_budget, irs))
     };
     dexrs_idioms::inner_table(program, plan, &lift)
 }
 
-/// The IR of method `m` lifted on a fresh budget of `budget` units, `None` when it does not
-/// lift.
-fn lift(program: &Program<'_>, m: MethodId, budget: u64) -> Option<MethodIr> {
-    dexrs_lift::lift_method(program, m, &mut Fuel::new(budget)).ok()
+/// The IR of method `m`: its cleaned IR when the stage cleaned it, else the method lifted on
+/// a fresh budget of `budget` units; `None` when it does not lift.
+fn ir_of(program: &Program<'_>, m: MethodId, budget: u64, irs: &StageIrs<'_>) -> Option<MethodIr> {
+    irs.ir(program, m, &mut Fuel::new(budget))
+        .map(std::borrow::Cow::into_owned)
 }
 
 /// The constructors of class `c` when it may be inner: a named member class of a class, not

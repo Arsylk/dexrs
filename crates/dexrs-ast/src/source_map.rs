@@ -16,6 +16,7 @@
 //! field <start> <end> <FieldId>
 //! method <start> <end> <MethodId>
 //! expr <start> <end> <MethodId> <CodeUnit>
+//! synthesised <kind> <start> <end> <id>
 //! absorbed <kind> <id> <kind> <id>
 //! ```
 //!
@@ -23,11 +24,15 @@
 //! `method`, `expr`) follow, sorted by start, then by end descending (an enclosing span
 //! before the spans it contains), then in the order of the four kinds above, then by id.
 //! An `expr` line names its provenance: the method and the code unit of the instruction.
-//! `absorbed` lines come last, sorted: the kind (`class`, `field`, `method`) and id of a
-//! hidden member, then the kind and id of the member that absorbed it; a diagnostic
-//! attributed to the hidden member belongs to the absorbing one. A hidden member is
-//! absorbed by one member: [`SourceMap::parse`] rejects a second `absorbed` line for it,
-//! and puts what it reads in the canonical order.
+//! `synthesised` lines follow the spans, in the same order: each repeats the span line of
+//! a member dex-rs synthesised, which the input does not have (the private constructor of
+//! a class R8 left without one, `docs/DECOMPILE.md` §9, whose span carries its class's
+//! id), after the word `synthesised`; its kind is `class`, `field` or `method`. A map
+//! without such a member has none. `absorbed` lines come last, sorted: the kind (`class`,
+//! `field`, `method`) and id of a hidden member, then the kind and id of the member that
+//! absorbed it; a diagnostic attributed to the hidden member belongs to the absorbing
+//! one. A hidden member is absorbed by one member: [`SourceMap::parse`] rejects a second
+//! `absorbed` line for it, and puts what it reads in the canonical order.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -99,24 +104,36 @@ pub struct SourceMap {
     pub spans: Vec<SourceSpan>,
     /// Hidden members and the members that absorbed them, sorted.
     pub absorbed: Vec<(MemberKey, MemberKey)>,
+    /// The spans of the members dex-rs synthesised (`synthesised` lines), each also one of
+    /// [`spans`](Self::spans), in the canonical order; never an expression's.
+    pub synthesised: Vec<SourceSpan>,
 }
 
 /// The longest chain of absorptions followed by [`SourceMap::attribute`].
 const MAX_ABSORPTION_CHAIN: usize = 64;
 
 impl SourceMap {
-    /// Puts spans and absorptions in the canonical order and removes duplicates.
+    /// Puts spans, synthesised marks and absorptions in the canonical order and removes
+    /// duplicates.
     pub fn normalize(&mut self) {
-        self.spans.sort_by(|a, b| {
-            a.start
-                .cmp(&b.start)
-                .then(b.end.cmp(&a.end))
-                .then(a.id.order().cmp(&b.id.order()))
-                .then(a.id.cmp(&b.id))
-        });
-        self.spans.dedup();
+        for spans in [&mut self.spans, &mut self.synthesised] {
+            spans.sort_by(|a, b| {
+                a.start
+                    .cmp(&b.start)
+                    .then(b.end.cmp(&a.end))
+                    .then(a.id.order().cmp(&b.id.order()))
+                    .then(a.id.cmp(&b.id))
+            });
+            spans.dedup();
+        }
         self.absorbed.sort_unstable();
         self.absorbed.dedup();
+    }
+
+    /// Whether `span` is the span of a member dex-rs synthesised (`synthesised` lines).
+    #[must_use]
+    pub fn is_synthesised(&self, span: &SourceSpan) -> bool {
+        self.synthesised.contains(span)
     }
 
     /// The innermost span containing `pos` whose id satisfies `keep`.
@@ -180,6 +197,16 @@ impl SourceMap {
                 }
             };
         }
+        for s in &self.synthesised {
+            // An expression is never synthesised (the parser makes none).
+            let (kind, id) = match s.id {
+                SpanId::Class(c) => ("class", c.0),
+                SpanId::Field(f) => ("field", f.0),
+                SpanId::Method(m) => ("method", m.0),
+                SpanId::Expr(_) => continue,
+            };
+            let _ = writeln!(out, "synthesised {kind} {} {} {id}", s.start, s.end);
+        }
         for (hidden, by) in &self.absorbed {
             let (hk, hi) = key_parts(*hidden);
             let (bk, bi) = key_parts(*by);
@@ -221,6 +248,21 @@ impl SourceMap {
                     };
                     map.spans
                         .push(span(n, num(n, start)?, num(n, end)?, SpanId::Expr(prov))?);
+                }
+                [
+                    "synthesised",
+                    kind @ ("class" | "field" | "method"),
+                    start,
+                    end,
+                    id,
+                ] => {
+                    let (start, end) = (num(n, start)?, num(n, end)?);
+                    let id = match key(n, kind, id)? {
+                        MemberKey::Class(c) => SpanId::Class(c),
+                        MemberKey::Field(f) => SpanId::Field(f),
+                        MemberKey::Method(m) => SpanId::Method(m),
+                    };
+                    map.synthesised.push(span(n, start, end, id)?);
                 }
                 ["absorbed", hk, hi, bk, bi] => {
                     let hidden = key(n, hk, hi)?;
@@ -323,6 +365,7 @@ mod tests {
                 MemberKey::Method(MethodId(9)),
                 MemberKey::Method(MethodId(7)),
             )],
+            synthesised: Vec::new(),
         };
         m.normalize();
         m
@@ -343,6 +386,44 @@ mod tests {
              absorbed method 9 method 7\n"
         );
         assert_eq!(SourceMap::parse(&text), Ok(m));
+    }
+
+    #[test]
+    fn a_synthesised_member_is_marked_after_the_spans() {
+        // The private constructor of class 1, synthesised (`docs/DECOMPILE.md` §9), between
+        // its method and its field: its span carries the class's id.
+        let ctor = SourceSpan {
+            start: 90,
+            end: 92,
+            id: SpanId::Class(ClassId(1)),
+        };
+        let mut m = sample();
+        m.spans.push(ctor);
+        m.synthesised.push(ctor);
+        m.normalize();
+        let text = m.to_text();
+        assert_eq!(
+            text,
+            "dexrs-java-map 1\n\
+             class 0 100 1\n\
+             method 10 90 7\n\
+             expr 20 25 7 4\n\
+             expr 30 40 9 0\n\
+             class 90 92 1\n\
+             field 92 99 3\n\
+             synthesised class 90 92 1\n\
+             absorbed method 9 method 7\n"
+        );
+        let parsed = SourceMap::parse(&text).unwrap();
+        assert_eq!(parsed, m);
+        assert!(parsed.is_synthesised(&ctor));
+        assert!(!parsed.is_synthesised(&parsed.spans[0]));
+        // A diagnostic inside it is the class's.
+        assert_eq!(parsed.attribute(91), Some(MemberKey::Class(ClassId(1))));
+        // An unmarked map writes no such line.
+        assert!(!sample().to_text().contains("synthesised"));
+        assert!(SourceMap::parse("dexrs-java-map 1\nsynthesised expr 1 2 3\n").is_err());
+        assert!(SourceMap::parse("dexrs-java-map 1\nsynthesised class 5 2 1\n").is_err());
     }
 
     #[test]

@@ -12,7 +12,7 @@ use dexrs_ast::{Expr, ExprKind, JType, Literal, UnitAst};
 use dexrs_ir::{Fuel, InvokeTarget};
 use dexrs_model::Subtype;
 
-use crate::expr::cx::{Cx, rewrite_inits, rewrite_methods};
+use crate::expr::cx::{Cx, rewrite_code, rewrite_inits};
 use crate::expr::util::cast;
 use crate::facts::UnitFacts;
 use crate::walk;
@@ -99,7 +99,7 @@ fn has_null_receiver(e: &Expr) -> bool {
 
 /// Runs the clause over every body and initialiser of `unit`.
 pub(crate) fn run(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
-    let a = rewrite_methods(
+    let a = rewrite_code(
         unit,
         facts,
         fuel,
@@ -108,6 +108,7 @@ pub(crate) fn run(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) ->
                 .items
                 .is_empty()
         },
+        super::rewrites_synth,
         |cx, stmts| {
             let cx: &Cx<'_> = cx;
             walk::rewrite_exprs(stmts, |e| rewrite_expr(cx, e)).changed

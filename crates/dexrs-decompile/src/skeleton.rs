@@ -32,6 +32,16 @@
 //! - **Supertypes R8 left unimplemented.** The erased form R8 kept of a method a generic
 //!   supertype requires prints with the supertype's substituted types
 //!   ([`crate::supertypes`]).
+//! - **Classes R8 left without a constructor.** A class (not an interface, enum, enum
+//!   constant body or record) without a constructor whose superclass has no accessible
+//!   constructor without parameters, so that javac's default constructor would not compile,
+//!   gets a synthesised constructor without parameters, among its constructors: `private`,
+//!   or `protected` when a program class extends it (javac's default constructor of a
+//!   subclass R8 left without one as well calls it); the stub's `super(<cast defaults>)`
+//!   (`docs/DECOMPILE.md` §11) followed by `throw new AssertionError("dex-rs: no
+//!   constructor in the input")`, declaring what the superclass constructor declares.
+//!   Nothing runs it, since no instance of the class is ever created (it has no constructor
+//!   in the input); the source map marks it and `report.json` lists its class.
 //! - **Stubs.** A record's canonical constructor stubbed at tier 3 or 4 keeps the compact
 //!   form when its `MethodParameters` mark every parameter `MANDATED` (javac's sign of a
 //!   compact constructor), since its throwing body is a valid compact body. A stubbed
@@ -46,7 +56,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dexrs_ast::{
     Body, ClassAst, ClassNesting, FieldAst, HiddenReason, HideKind, JParam, JType, JTypeParam,
-    LocalDecl, LocalId, MemberAst, MemberKey, MethodAst, MethodKind, Tier, UnitAst,
+    LocalDecl, LocalId, MemberAst, MemberKey, MethodAst, MethodKind, SynthMethodAst, Tier, UnitAst,
 };
 use dexrs_idioms::{RefKey, referring_classes, type_to_jtype};
 use dexrs_ir::Op;
@@ -250,8 +260,46 @@ fn class_ast(
         }
     }
     c.members.extend(clinit);
+    if let Some(ctor) = synthesised_ctor(cx, info) {
+        c.members.push(MemberAst::Synth(ctor));
+    }
     c.members.extend(methods);
     c
+}
+
+/// The constructor synthesised for class `info` when the input has none
+/// (`docs/DECOMPILE.md` §9: R8 removes every constructor of a class it proves never
+/// instantiated) and javac's default constructor would not compile, the superclass having
+/// no accessible constructor without parameters: `private C() throws .. { super(<cast
+/// defaults>); throw new AssertionError("dex-rs: no constructor in the input"); }`
+/// ([`stubs::synthesised_ctor`]), caused by the class; `protected` when a program class
+/// extends the class, so that javac's default constructor of a subclass R8 left without
+/// one as well can call it. An interface, an enum, an enum constant's body (which cannot
+/// declare one) and a record (whose canonical constructor Java declares implicitly) get
+/// none.
+fn synthesised_ctor(cx: &Cx<'_, '_>, info: &ClassInfo<'_>) -> Option<SynthMethodAst> {
+    let def = info.def;
+    let s = cx.program.symbols();
+    if def.access.is_interface() || info.record.is_some() || extends_an_enum(cx, def) {
+        return None;
+    }
+    let has_ctor = def
+        .methods
+        .iter()
+        .any(|m| s.get_method(m.id).and_then(|x| s.get_string(x.name)) == Some("<init>"));
+    if has_ctor {
+        return None;
+    }
+    let (stmts, throws) = stubs::synthesised_ctor(cx, info, stubs::no_constructor_throw(cx))?;
+    let access = if cx.program.subclasses(def.ty).is_empty() {
+        AccessFlags::PRIVATE
+    } else {
+        AccessFlags::PROTECTED
+    };
+    let mut ctor = SynthMethodAst::constructor(MemberKey::Class(def.id), access);
+    ctor.body.stmts = stmts;
+    ctor.throws = throws.into_iter().map(JType::class).collect();
+    Some(ctor)
 }
 
 /// The generic header of class `info` (type parameters, superclass, interfaces) from its
@@ -630,6 +678,11 @@ fn method_ast(
     match (&st.structured, st.tier) {
         (Some(sb), Tier::Expression | Tier::Statement) if !m.has_no_body() => {
             m.body = sb.body.clone();
+            // The IR stage's comment lines of a method printed from its cleaned IR
+            // (`docs/DEOBF.md` §12.2), and of no other.
+            if let Some(stage) = cx.plan.stage().filter(|_| st.stage_ir) {
+                m.notes = stage.notes(st.id).to_vec();
+            }
             if let Some(r) = &narrowed_ret {
                 crate::supertypes::cast_returns(p, &mut m.body.stmts, r);
             }

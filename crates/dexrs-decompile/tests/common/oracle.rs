@@ -115,6 +115,9 @@ pub struct SetOutcome {
     pub methods: Vec<MethodOutcome>,
     /// Classes (binary names, dotted) and whether their unit compiled.
     pub classes: Vec<(String, bool)>,
+    /// Classes (binary names, dotted) printing a constructor dex-rs synthesised, the input
+    /// having none (`docs/DECOMPILE.md` §9), in the last export.
+    pub synthesised_ctors: BTreeSet<String>,
     /// The tier counts of the last export.
     pub tiers: TierCounts,
     /// Removed units: top-level class (dotted) and why.
@@ -217,6 +220,10 @@ impl SetOutcome {
                 ),
             ),
             ("compiled_units", JsonValue::strs(&self.compiled_units)),
+            (
+                "synthesised_ctors",
+                JsonValue::strs(&self.synthesised_ctors),
+            ),
             ("forced", JsonValue::strs(&self.forced)),
             ("rounds", n(self.rounds)),
             (
@@ -320,6 +327,7 @@ impl SetOutcome {
             unreported,
             final_classes: final_classes.to_path_buf(),
             compiled_units: strs(j.get("compiled_units")?)?.into_iter().collect(),
+            synthesised_ctors: strs(j.get("synthesised_ctors")?)?.into_iter().collect(),
             forced: strs(j.get("forced")?)?.into_iter().collect(),
             rounds: usize::try_from(j.get("rounds")?.as_u64()?).ok()?,
             export_time: ms("export_ms")?,
@@ -569,7 +577,8 @@ pub fn recompile(
         let _ = std::fs::remove_dir_all(&src);
         std::fs::create_dir_all(&src).unwrap();
         let t = Instant::now();
-        report = dexrs_decompile::export(program, plan, &src, &opts);
+        report =
+            dexrs_decompile::export(program, plan, &src, &opts, &dexrs_decompile::Hooks::none());
         export_time += t.elapsed();
         assert!(
             report.errors.is_empty(),
@@ -815,10 +824,14 @@ pub fn recompile(
     };
     let mut methods = Vec::new();
     let mut classes = Vec::new();
+    let mut synthesised_ctors = BTreeSet::new();
     for u in &report.units {
         let ok = compiled_ids.contains(&u.unit);
         for c in &u.classes {
             classes.push((c.name.clone(), ok));
+            if c.synthesised_constructor {
+                synthesised_ctors.insert(c.name.clone());
+            }
         }
         for m in &u.methods {
             methods.push(MethodOutcome {
@@ -839,6 +852,7 @@ pub fn recompile(
         variant: variant.name,
         methods,
         classes,
+        synthesised_ctors,
         tiers: report.tiers,
         removed: removed
             .iter()
@@ -1010,6 +1024,12 @@ fn publish(tmp: &Path, place: &Path) -> PathBuf {
         let _ = std::fs::remove_dir_all(tmp);
     }
     place.to_path_buf()
+}
+
+/// The original classes of `set`: compiled once per cache key, or into `scratch` with
+/// `DEXRS_ORACLE_FRESH` set.
+pub fn originals(inputs: &Inputs, scratch: &Path, set: &str) -> PathBuf {
+    originals_of(inputs, cache_root(inputs).as_deref(), scratch, set)
 }
 
 /// The original classes of `set`, compiled once per cache key (or into `scratch`).

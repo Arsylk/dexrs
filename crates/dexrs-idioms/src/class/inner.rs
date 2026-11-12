@@ -1047,6 +1047,20 @@ fn plan(
     // they are in scope, as a local class, until the anonymous-classes pass (or nothing,
     // when it creates itself) puts it at its creation site.
     if nesting == Nesting::Local || (nesting == Nesting::Anonymous && has_captures) {
+        // The plan's aliases name a local or anonymous class that code outside its
+        // enclosing class refers to as a member class (`docs/DECOMPILE.md` §2, §10 step 3):
+        // that is the binding decision, so the class keeps its captures and outer instance
+        // as constructor parameters and finish places it as a member, as the
+        // anonymous-classes pass refuses one another unit names.
+        if facts
+            .plan
+            .aliases()
+            .class_name(facts.symbols(), c.ty)
+            .nesting
+            == dexrs_ast::ClassNesting::Member
+        {
+            return Err("named outside its enclosing class");
+        }
         let placed = (|| -> Result<MethodId, &'static str> {
             let (sm, _) = p
                 .captures
@@ -1921,7 +1935,7 @@ fn rewrite_sites(
                     if let Some(l) = walk::as_local(&o) {
                         qualified.push((l, owner));
                     }
-                    *outer = Some(Box::new(o));
+                    *outer = Some(Box::new(qualifier(o, found.map(|x| x.1))));
                 }
             }
             true
@@ -1962,7 +1976,8 @@ fn rewrite_sites(
             util::drop_args(args, &drop);
             if let Some(o) = o {
                 if !implicit_super_outer(facts, &o, class, found.map(|x| x.1)) {
-                    *outer = Some(o);
+                    // A stub's or a synthesised constructor's `super(null, ..)`.
+                    *outer = Some(qualifier(o, found.map(|x| x.1)));
                 }
             }
         }

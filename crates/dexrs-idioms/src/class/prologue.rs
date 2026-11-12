@@ -115,7 +115,22 @@
 //! superclass has an accessible constructor without parameters, the chain that constructor
 //! runs satisfies (i) (or is `java.lang.Object`'s own), and no class the object can have
 //! declares `finalize()`: running that chain first is unobservable, the object staying
-//! unreachable, so `private l() { throw null; }` behaves as the original. Otherwise the
+//! unreachable, so `private l() { throw null; }` behaves as the original. A constructor
+//! whose whole body is `throw null;` (R8's body of a constructor it proved is never called,
+//! its `super(..)` dropped), when the superclass has no accessible constructor without
+//! parameters, instead calls the accessible superclass constructor the stub rule of
+//! `docs/DECOMPILE.md` §11 chooses (the fewest parameters among the public and protected
+//! ones, then those of its package or, private, of its unit; a framework superclass's public
+//! and protected ones), among those declaring no checked exception (the constructor
+//! declares none, JLS §11.2.3), with cast default arguments, `super((String) null, 0);
+//! throw null;` (a `null` is cast when another constructor takes as many arguments, to the
+//! parameter's type as the class sees it through its generic superclass, `(Integer) null`
+//! for `Base(T)` of `Base<Integer>`, else to its erasure): the superclass constructor now
+//! runs before the exception, which the
+//! original program never observes since it never calls the constructor. The pass checks
+//! that premise: the reverse index must be complete and show no invoke of the constructor
+//! and no method handle naming it. The choice is made once per class (its constructors
+//! share it), charged to the fuel per superclass constructor read. Otherwise the
 //! constructor keeps its tier drop.
 //!
 //! **Rewrite.** The moved statements follow the call in their order. A wrapped check
@@ -243,6 +258,9 @@ struct Chains {
     finalizers: BTreeMap<TypeId, Result<(), &'static str>>,
     /// Per class: the helpers it has or the plans gave it, by name.
     helpers: BTreeMap<TypeId, Vec<SynthMethodAst>>,
+    /// Per class: the `super(<cast defaults>)` its `throw null` constructors get
+    /// ([`stub_super`]), or why they get none.
+    stubs: BTreeMap<TypeId, Result<SuperFirst, &'static str>>,
 }
 
 impl ClassPass for Prologue {
@@ -288,7 +306,7 @@ impl ClassPass for Prologue {
         }
         let w = Where::new(unit);
         let mut chains = Chains::default();
-        let mut implicit: Vec<(MethodId, Option<MethodId>)> = Vec::new();
+        let mut implicit: Vec<(MethodId, SuperFirst)> = Vec::new();
         for (ci, id) in bare {
             let Some(c) = unit.classes.get(ci) else {
                 continue;
@@ -305,6 +323,9 @@ impl ClassPass for Prologue {
             match implicit_super(facts, c.ty, m, &mut chains, fuel) {
                 Ok(sup) => implicit.push((id, sup)),
                 Err(why) => log.skipped(Self::NAME, MemberKey::Method(id), why),
+            }
+            if fuel.is_exhausted() {
+                return false;
             }
         }
         let mut plans: Vec<Plan> = Vec::new();
@@ -353,14 +374,18 @@ impl ClassPass for Prologue {
                     continue;
                 };
                 if never_calls(&m.body.stmts) {
+                    let (ctor, args, implicit) = match sup {
+                        SuperFirst::Implicit(c) => (*c, Vec::new(), true),
+                        SuperFirst::Defaults(c, args) => (*c, args.clone(), false),
+                    };
                     m.body.stmts.insert(
                         0,
                         Stmt::CtorCall {
                             kind: CtorKind::Super,
                             outer: None,
-                            ctor: *sup,
-                            args: Vec::new(),
-                            implicit: true,
+                            ctor,
+                            args,
+                            implicit,
                         },
                     );
                     supered.insert(*id);
@@ -372,13 +397,20 @@ impl ClassPass for Prologue {
             done.clear();
             supered.clear();
         }
-        for (id, _) in &implicit {
+        for (id, sup) in &implicit {
             let key = MemberKey::Method(*id);
             if supered.contains(id) {
                 log.fired(
                     Self::NAME,
                     key,
-                    "implicit super() before a body that only throws",
+                    match sup {
+                        SuperFirst::Implicit(_) => {
+                            "implicit super() before a body that only throws"
+                        }
+                        SuperFirst::Defaults(..) => {
+                            "super(<cast defaults>) before the throw null of a constructor never called"
+                        }
+                    },
                 );
             } else {
                 log.skipped(
@@ -416,15 +448,88 @@ fn never_calls(stmts: &[Stmt]) -> bool {
     found.surely_none() && !dexrs_ast::can_complete_normally(stmts)
 }
 
-/// The superclass constructor an implicit `super()` before constructor `m` of class
-/// `class` (whose body reaches no constructor call) runs, `None` for `java.lang.Object`'s
-/// when the program names none: the body does not use `this`, the superclass has an
-/// accessible constructor without parameters, and the chain it runs satisfies condition
-/// (i) (program code that only stores parameters or constants, up to `java.lang.Object`,
-/// or `java.lang.Object` itself), with no finalizer on any class the object can have.
-/// Running that chain first is then unobservable: the object stays unreachable, and the
-/// body throws as before.
+/// The constructor call a constructor whose body reaches none gets first.
+#[derive(Clone, Debug)]
+enum SuperFirst {
+    /// An implicit `super()` running this superclass constructor (`None` for
+    /// `java.lang.Object`'s when the program names none).
+    Implicit(Option<MethodId>),
+    /// `super(<cast defaults>)` through this superclass constructor (`None` for a framework
+    /// constructor the program does not reference), before a `throw null;` body.
+    Defaults(Option<MethodId>, Vec<Expr>),
+}
+
+/// Why a constructor reaching no constructor call gets none: no superclass constructor
+/// without parameters is accessible.
+const NO_PLAIN_SUPER: &str =
+    "a constructor without a constructor call, and no superclass constructor without parameters";
+
+/// Why a `throw null` constructor gets no `super(<cast defaults>)`: the program may call it.
+const CALLED: &str = "a constructor without a constructor call that the program may call";
+
+/// Why a `throw null` constructor gets no `super(<cast defaults>)`: every superclass
+/// constructor it could call declares a checked exception, which it may not.
+const ALL_THROW: &str = "a constructor without a constructor call, and every accessible \
+     superclass constructor declares a checked exception";
+
+/// Why a pass stops when its fuel ran out.
+const BUDGET: &str = "budget";
+
+/// The constructor call a constructor `m` of class `class` (whose body reaches no
+/// constructor call) gets first. An implicit `super()`: the body does not use `this`, the
+/// superclass has an accessible constructor without parameters, and the chain it runs
+/// satisfies condition (i) (program code that only stores parameters or constants, up to
+/// `java.lang.Object`, or `java.lang.Object` itself), with no finalizer on any class the
+/// object can have; running that chain first is then unobservable (the object stays
+/// unreachable, and the body throws as before). Otherwise, for a body that is exactly
+/// `throw null;` whose superclass has no accessible constructor without parameters,
+/// `super(<cast defaults>)` through the constructor [`stub_super`] chooses.
 fn implicit_super(
+    facts: &UnitFacts<'_>,
+    class: TypeId,
+    m: &MethodAst,
+    chains: &mut Chains,
+    fuel: &mut Fuel,
+) -> Result<SuperFirst, &'static str> {
+    match plain_super(facts, class, m, chains, fuel) {
+        Err(NO_PLAIN_SUPER) if only_throws_null(&m.body.stmts) => {
+            if !never_called(facts, m.id) {
+                return Err(CALLED);
+            }
+            stub_super(facts, class, chains, fuel)
+        }
+        r => r.map(SuperFirst::Implicit),
+    }
+}
+
+/// Whether the program surely never calls constructor `ctor` (the premise of the `throw
+/// null` rule): the reverse index is built and complete, and holds no invoke of it and no
+/// method handle naming it.
+fn never_called(facts: &UnitFacts<'_>, ctor: MethodId) -> bool {
+    let p = facts.program;
+    p.has_xrefs()
+        && p.xref_stats().is_some_and(|s| s.skipped_definitions == 0)
+        && p.xrefs_to_method(ctor).is_empty()
+        && p.handle_refs_to_method(ctor).is_empty()
+}
+
+/// Whether a `throws` clause listing `throws` names a checked exception class: one that is
+/// not surely a `RuntimeException` or an `Error` (an unknown hierarchy counts as checked).
+fn declares_checked(facts: &UnitFacts<'_>, throws: &[TypeId]) -> bool {
+    let known = facts.plan.known();
+    let unchecked = [known.runtime_exception, known.error];
+    throws.iter().any(|&t| {
+        !unchecked
+            .iter()
+            .flatten()
+            .any(|&u| t == u || facts.program.is_subtype(t, u) == dexrs_model::Subtype::Yes)
+    })
+}
+
+/// The superclass constructor an implicit `super()` runs, as [`implicit_super`] states its
+/// conditions; [`NO_PLAIN_SUPER`] when the superclass has no accessible constructor without
+/// parameters.
+fn plain_super(
     facts: &UnitFacts<'_>,
     class: TypeId,
     m: &MethodAst,
@@ -442,28 +547,286 @@ fn implicit_super(
         no_finalizer(facts, class, chains, fuel)?;
         return Ok(symbols.lookup_method_desc("Ljava/lang/Object;-><init>()V"));
     }
-    let def = p
-        .class(sup)
-        .ok_or("a constructor without a constructor call of a framework subclass")?;
-    let proto = symbols.lookup_proto_desc("()V").ok_or(NO_CALL)?;
+    let Some(def) = p.class(sup) else {
+        // A framework superclass: only the `throw null` rule can apply, when it has no
+        // accessible constructor without parameters.
+        let plain = p.framework_methods(sup, "<init>").iter().any(|f| {
+            &*f.descriptor == "()V" && (f.decl.access.is_public() || f.decl.access.is_protected())
+        });
+        return Err(if plain {
+            "a constructor without a constructor call of a framework subclass"
+        } else {
+            NO_PLAIN_SUPER
+        });
+    };
+    let proto = symbols.lookup_proto_desc("()V").ok_or(NO_PLAIN_SUPER)?;
     let ctor = symbols
         .lookup_method(sup, "<init>", proto)
         .filter(|x| p.method_def(*x).is_some())
-        .ok_or("a constructor without a constructor call, and no superclass constructor without parameters")?;
+        .ok_or(NO_PLAIN_SUPER)?;
     let access = util::method_access(facts, ctor).ok_or(NO_CALL)?;
-    let package = |t: TypeId| util::desc(facts, t).rsplit_once('/').map(|(a, _)| a);
-    let accessible = access.is_public()
-        || access.is_protected()
-        || (access.is_private() && facts.in_unit(def.id) && facts.type_in_unit(class))
-        || (!access.is_private() && package(sup) == package(class));
-    if !accessible {
-        return Err(
-            "a constructor without a constructor call, and no superclass constructor without parameters",
-        );
+    if accessible_rank(facts, class, sup, def.id, access) > 1 {
+        return Err(NO_PLAIN_SUPER);
     }
     chain_pure(facts, ctor, true, chains, fuel)?;
     no_finalizer(facts, class, chains, fuel)?;
     Ok(Some(ctor))
+}
+
+/// How accessible a constructor with flags `access` of program class `sup` (id `sup_id`) is
+/// from its subclass `class`, as the stub rule of `docs/DECOMPILE.md` §11 ranks it: 0 for a
+/// public or protected one, 1 for a package-private one of the same package or a private
+/// one of the same unit, 3 for one the subclass cannot call.
+fn accessible_rank(
+    facts: &UnitFacts<'_>,
+    class: TypeId,
+    sup: TypeId,
+    sup_id: dexrs_model::ClassId,
+    access: AccessFlags,
+) -> u8 {
+    let package = |t: TypeId| util::desc(facts, t).rsplit_once('/').map_or("", |(a, _)| a);
+    if access.is_public() || access.is_protected() {
+        0
+    } else if access.is_private() {
+        if facts.in_unit(sup_id) && facts.type_in_unit(class) {
+            1
+        } else {
+            3
+        }
+    } else if package(sup) == package(class) {
+        1
+    } else {
+        3
+    }
+}
+
+/// Whether constructor body `stmts` is exactly `throw null;` (comments aside): R8's body of
+/// a constructor it proved is never called.
+fn only_throws_null(stmts: &[Stmt]) -> bool {
+    let mut rest = stmts.iter().filter(|s| !matches!(s, Stmt::Comment(_)));
+    matches!(
+        (rest.next(), rest.next()),
+        (Some(Stmt::Throw(e)), None) if matches!(walk::strip_casts(e).kind, ExprKind::Lit(dexrs_ast::Literal::Null))
+    )
+}
+
+/// `super(<cast defaults>)` for a `throw null` constructor of class `class`: the
+/// accessible superclass constructor the stub rule of `docs/DECOMPILE.md` §11 chooses (rank
+/// by [`accessible_rank`], then the fewest parameters, then declaration order; a framework
+/// superclass's public and protected constructors in the class set's order) among those
+/// declaring no checked exception (a program constructor by the `throws` clause it prints,
+/// a framework one by its declaration), with every primitive argument its type's zero
+/// (`(byte) 0`, `0L`, `false`, ..) and every reference argument `null`, cast to its
+/// parameter's type when another constructor of the superclass has the same number of
+/// parameters: the type as the class sees it through its generic superclass
+/// ([`seen_ctor_params`]: `Base(T)` of `Sub extends Base<Integer>` takes `(Integer) null`),
+/// else the descriptor's erasure. Computed once per class ([`Chains::stubs`]), the
+/// superclass constructors and the signatures it reads charged to `fuel`. `Err` when the superclass is an enum or has no accessible
+/// constructor the program can name, when every one declares a checked exception, or with
+/// [`BUDGET`] when the fuel ran out.
+fn stub_super(
+    facts: &UnitFacts<'_>,
+    class: TypeId,
+    chains: &mut Chains,
+    fuel: &mut Fuel,
+) -> Result<SuperFirst, &'static str> {
+    if let Some(r) = chains.stubs.get(&class) {
+        return r.clone();
+    }
+    let p = facts.program;
+    let sup = p
+        .class(class)
+        .and_then(|d| d.superclass)
+        .ok_or(NO_PLAIN_SUPER)?;
+    let methods = p.class(sup).map_or_else(
+        || p.framework_methods(sup, "<init>").len(),
+        |d| d.methods.len(),
+    );
+    if fuel.consume(methods as u64 + 1).is_err() {
+        return Err(BUDGET);
+    }
+    let r = choose_stub_super(facts, class, sup, fuel);
+    chains.stubs.insert(class, r.clone());
+    r
+}
+
+/// A candidate of [`choose_stub_super`]: whether it declares a checked exception, its rank,
+/// its parameter count, the constructor and its parameter types (erased).
+type StubCandidate = (bool, u8, usize, Option<MethodId>, Vec<JType>);
+
+/// The work one reading of the signatures [`seen_ctor_params`] needs may take at most.
+const SEEN_WORK: u64 = 1 << 12;
+
+/// The parameter types of superclass constructor `ctor` as class `class`, a direct
+/// subclass of its declaring class, sees them through its generic superclass (JLS §4.5.2:
+/// `Base(T)` seen from `Sub extends Base<Integer>` is `Base(Integer)`), from the classes'
+/// and the constructor's signatures, read once (their work charged to `fuel`). A type that
+/// names a type variable the constructor of `class` cannot name (the superclass
+/// constructor's own), or that cannot be written in a cast, is `None`; so is every
+/// parameter when the signatures do not say or `fuel` ran out. The caller then uses the
+/// descriptor's erasure.
+fn seen_ctor_params(
+    facts: &UnitFacts<'_>,
+    class: TypeId,
+    ctor: MethodId,
+    fuel: &mut Fuel,
+) -> Vec<Option<JType>> {
+    let mut b = dexrs_types::UnitSignatures::builder(facts.program)
+        .with_limit(SEEN_WORK.min(fuel.remaining()));
+    b.add_class(class);
+    b.add_callee(ctor, InvokeKind::Direct);
+    let sigs = b.finish_charged(fuel);
+    if sigs.budget_exhausted() {
+        return Vec::new();
+    }
+    let Some(g) = sigs.method(ctor) else {
+        return Vec::new();
+    };
+    let Some(args) = sigs.as_super(&sigs.this_type(class), g.declaring) else {
+        return Vec::new();
+    };
+    g.params
+        .iter()
+        .map(|p| {
+            let t = sigs.substitute_class_args(
+                p,
+                dexrs_types::TypeVarOwner::Class(g.declaring),
+                &args,
+            )?;
+            let j = crate::typing::convert::type_to_jtype(&t, &sigs)?;
+            util::writable(&j, true, 0).then_some(j)
+        })
+        .collect()
+}
+
+/// The choice [`stub_super`] makes for class `class` with superclass `sup`.
+fn choose_stub_super(
+    facts: &UnitFacts<'_>,
+    class: TypeId,
+    sup: TypeId,
+    fuel: &mut Fuel,
+) -> Result<SuperFirst, &'static str> {
+    let p = facts.program;
+    if p.class_decl(sup).is_some_and(|d| d.class_access.is_enum()) {
+        return Err(NO_PLAIN_SUPER);
+    }
+    // The best accessible candidate: (declares a checked exception, rank, parameter count,
+    // constructor, parameter types); and every constructor's arity, which decides the casts
+    // (javac's overload resolution reads no `throws` clause).
+    let mut best: Option<StubCandidate> = None;
+    let mut arities: Vec<usize> = Vec::new();
+    let mut consider = |throws: bool, rank: u8, id: Option<MethodId>, params: Vec<JType>| {
+        if rank > 1 {
+            return;
+        }
+        let key = (throws, rank, params.len());
+        if best.as_ref().is_none_or(|b| key < (b.0, b.1, b.2)) {
+            best = Some((throws, rank, params.len(), id, params));
+        }
+    };
+    if let Some(def) = p.class(sup) {
+        for md in &def.methods {
+            if !util::is_ctor(facts, md.id) {
+                continue;
+            }
+            let rank = accessible_rank(facts, class, sup, def.id, md.access);
+            let params = util::param_types(facts, md.id)
+                .iter()
+                .map(|&t| util::erased_type(facts, t))
+                .collect::<Option<Vec<_>>>()
+                .ok_or(NO_PLAIN_SUPER)?;
+            arities.push(params.len());
+            let throws = facts
+                .plan
+                .throws(md.id)
+                .is_some_and(|t| declares_checked(facts, &t.printed));
+            consider(throws, rank, Some(md.id), params);
+        }
+    } else {
+        for f in p.framework_methods(sup, "<init>") {
+            let a = f.decl.access;
+            if !(a.is_public() || a.is_protected()) {
+                continue;
+            }
+            // Every accessible constructor counts for the casts, also one whose parameter
+            // types the program cannot name (it cannot be chosen).
+            if let Some((ps, _)) = dexrs_ir::split_method_descriptor(&f.descriptor) {
+                arities.push(ps.len());
+            }
+            let Some(params) = descriptor_params(facts, &f.descriptor) else {
+                continue;
+            };
+            consider(declares_checked(facts, &f.decl.throws), 0, f.id, params);
+        }
+    }
+    let (throws, _, n, ctor, params) = best.ok_or(NO_PLAIN_SUPER)?;
+    if throws {
+        return Err(ALL_THROW);
+    }
+    let ambiguous = arities.iter().filter(|&&a| a == n).count() > 1;
+    // The cast types, as the class sees the constructor's parameters (an erasure would not
+    // convert to a type argument the class binds: `(Number) null` for `Base<Integer>`'s
+    // `Base(T extends Number)`).
+    let seen = match ctor {
+        Some(c) if ambiguous && params.iter().any(JType::is_reference) => {
+            seen_ctor_params(facts, class, c, fuel)
+        }
+        _ => Vec::new(),
+    };
+    let args = params
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            if t.is_primitive() {
+                crate::expr::util::default_value(t)
+            } else if ambiguous {
+                let ty = seen
+                    .get(i)
+                    .cloned()
+                    .flatten()
+                    .filter(JType::is_reference)
+                    .unwrap_or_else(|| t.clone());
+                Expr::synth(
+                    ExprKind::Cast {
+                        ty: ty.clone(),
+                        e: Box::new(walk::null_of(JType::Null)),
+                    },
+                    ty,
+                )
+            } else {
+                walk::null_of(JType::Null)
+            }
+        })
+        .collect();
+    Ok(SuperFirst::Defaults(ctor, args))
+}
+
+/// The erased parameter types of method descriptor `desc`, `None` when one names a class
+/// the program does not intern.
+fn descriptor_params(facts: &UnitFacts<'_>, desc: &str) -> Option<Vec<JType>> {
+    let (params, _) = dexrs_ir::split_method_descriptor(desc)?;
+    params
+        .into_iter()
+        .map(|d| {
+            let elem = d.trim_start_matches('[');
+            let dims = d.len().saturating_sub(elem.len());
+            let mut t = match elem {
+                "Z" => JType::BOOLEAN,
+                "B" => JType::BYTE,
+                "S" => JType::SHORT,
+                "C" => JType::CHAR,
+                "I" => JType::INT,
+                "J" => JType::LONG,
+                "F" => JType::FLOAT,
+                "D" => JType::DOUBLE,
+                _ => JType::class(facts.symbols().lookup_type(elem)?),
+            };
+            for _ in 0..dims {
+                t = t.array_of();
+            }
+            Some(t)
+        })
+        .collect()
 }
 
 /// The number of top-level statements before the constructor call of `stmts`, comments
@@ -1532,6 +1895,7 @@ fn group_helper(
             }
             ExprKind::Call { type_args, .. }
             | ExprKind::SynthCall { type_args, .. }
+            | ExprKind::ExternCall { type_args, .. }
             | ExprKind::MethodRef { type_args, .. }
                 if type_args.iter().any(|t| mentions_vars(t, 0)) =>
             {

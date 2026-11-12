@@ -36,7 +36,9 @@ mod tests {
             let mut tiers = TierCounts::default();
             common::with_fixture(&name, Some(framework), &opts, |program, plan| {
                 for id in plan.unit_ids() {
-                    let out = decompile_unit(program, plan, id, &opts);
+                    let out =
+                        decompile_unit(program, plan, id, &opts, &dexrs_decompile::Hooks::none())
+                            .unwrap();
                     assert!(!out.text.is_empty(), "{name}: {id} printed nothing");
                     assert!(
                         std::path::Path::new(&out.path)
@@ -181,7 +183,8 @@ mod tests {
                     ..DecompileOptions::default()
                 };
                 let id = plan.unit_ids().next().unwrap();
-                let out = decompile_unit(program, plan, id, &opts);
+                let out = decompile_unit(program, plan, id, &opts, &dexrs_decompile::Hooks::none())
+                    .unwrap();
                 let text = &out.text;
                 assert!(
                     text.contains("anonymous class placed as a local class by dex-rs"),
@@ -224,7 +227,14 @@ mod tests {
                 &DecompileOptions::default(),
                 |program, plan| {
                     let c = common::class_named(program, "fx/java/generics/Generics");
-                    let out = decompile_unit(program, plan, plan.unit_of(c).unwrap(), &opts());
+                    let out = decompile_unit(
+                        program,
+                        plan,
+                        plan.unit_of(c).unwrap(),
+                        &opts(),
+                        &dexrs_decompile::Hooks::none(),
+                    )
+                    .unwrap();
                     let text = &out.text;
                     for expected in [
                         "double sum(List<? extends Number> xs)",

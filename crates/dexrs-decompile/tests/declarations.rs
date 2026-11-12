@@ -12,7 +12,9 @@
 //! protected in the original, public in the recompiled class and in the DEX, which R8
 //! writes so even under `-keep`) are compared with the DEX's flags instead and listed under
 //! a separate "R8 widening" heading, not as differences: no decompiler can recover the
-//! original access from that input.
+//! original access from that input. A constructor dex-rs synthesised for a class the input
+//! leaves without one (`docs/DECOMPILE.md` §9; the export reports its class) is left out of
+//! the recompiled class's declarations.
 //!
 //! Acceptance: no difference on classes that compile. The test prints every difference
 //! per set and variant and asserts only with `DEXRS_ORACLE_ASSERT` set, since the
@@ -143,6 +145,10 @@ mod tests {
             }
         }
     }
+
+    /// The key [`describe`] gives the constructor dex-rs synthesises for a class the input
+    /// leaves without one (`docs/DECOMPILE.md` §9): it takes no parameters.
+    const SYNTHESISED_CTOR: &str = "method <init>()V";
 
     /// The access flags' visibility bits: public, private, protected.
     const VISIBILITY: u16 = 0x0007;
@@ -385,7 +391,10 @@ mod tests {
                     let rb = std::fs::read(rp).unwrap();
                     let rc = ClassFile::parse(&rb).unwrap();
                     let sealed = permitted.contains(name);
-                    let (orig, recomp) = (describe(&oc, sealed), describe(&rc, sealed));
+                    let (orig, mut recomp) = (describe(&oc, sealed), describe(&rc, sealed));
+                    if o.synthesised_ctors.contains(name) {
+                        recomp.remove(SYNTHESISED_CTOR);
+                    }
                     let keys: BTreeSet<&String> = orig.keys().chain(recomp.keys()).collect();
                     for key in keys {
                         let (before, after) = (orig.get(key), recomp.get(key));

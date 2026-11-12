@@ -60,7 +60,13 @@ mod tests {
                         force_fallback: all.clone(),
                         ..DecompileOptions::default()
                     };
-                    let report = dexrs_decompile::export(program, plan, &dir, &opts);
+                    let report = dexrs_decompile::export(
+                        program,
+                        plan,
+                        &dir,
+                        &opts,
+                        &dexrs_decompile::Hooks::none(),
+                    );
                     let stubs = report
                         .methods()
                         .filter(|m| m.has_code && m.hidden.is_none())

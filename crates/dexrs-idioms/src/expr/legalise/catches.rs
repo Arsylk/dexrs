@@ -7,7 +7,8 @@
 //! The statement is added unless the body surely throws a checked exception that is a
 //! subclass or a superclass of `E`: a call or instance creation declaring one (the unit's
 //! methods as they print their `throws`, other program methods as the plan's throws table
-//! has them, framework methods by their declarations), or a `throw` of a value whose type is
+//! has them, framework methods by their declarations, extern calls by the declaration JVM
+//! method resolution finds in the class set), or a `throw` of a value whose type is
 //! decided and is not a variable (a rethrown variable's precise type is javac's to compute),
 //! not caught on the way by a nested catch clause. Adding it where javac would not need it
 //! changes nothing, so every doubt adds it. `Exception`, `Throwable`, and unchecked classes
@@ -17,13 +18,13 @@ use dexrs_ast::{CatchClause, Expr, ExprKind, JType, Literal, Stmt, UnitAst};
 use dexrs_ir::{Fuel, InvokeTarget};
 use dexrs_model::{InvokeKind, MethodId, Subtype, TypeId};
 
-use crate::expr::cx::{Cx, rewrite_methods};
+use crate::expr::cx::{Cx, rewrite_code};
 use crate::expr::util::cast;
 use crate::facts::UnitFacts;
 use crate::walk;
 
 /// The checked exception types `m` declares, as far as they are known.
-fn declared_throws(cx: &Cx<'_>, m: MethodId, kind: InvokeKind) -> Vec<JType> {
+pub(crate) fn declared_throws(cx: &Cx<'_>, m: MethodId, kind: InvokeKind) -> Vec<JType> {
     if let Some((_, ast)) = cx.index.method(m) {
         return ast.throws.clone();
     }
@@ -167,6 +168,21 @@ impl Thrown<'_, '_> {
                 ExprKind::New { ctor: Some(c), .. } => {
                     found.extend(declared_throws(self.cx, *c, InvokeKind::Direct));
                 }
+                ExprKind::ExternCall {
+                    class,
+                    name,
+                    descriptor,
+                    ..
+                } => {
+                    if let Some((_, d)) = dexrs_types::resolve_framework_method(
+                        self.cx.program(),
+                        *class,
+                        name,
+                        descriptor,
+                    ) {
+                        found.extend(d.throws.iter().map(|x| JType::class(*x)));
+                    }
+                }
                 _ => {}
             }
             walk::expr_parts(x, &mut |p| {
@@ -258,7 +274,7 @@ fn fix_try(cx: &Cx<'_>, s: &mut Stmt, exception: Option<TypeId>) -> bool {
 /// Runs the clause over every body of `unit`.
 pub(crate) fn run(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
     let exception = facts.symbols().lookup_type("Ljava/lang/Exception;");
-    rewrite_methods(
+    rewrite_code(
         unit,
         facts,
         fuel,
@@ -270,6 +286,7 @@ pub(crate) fn run(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) ->
             .items
             .is_empty()
         },
+        super::rewrites_synth,
         |cx, stmts| {
             let cx: &Cx<'_> = cx;
             walk::rewrite_stmt_lists(stmts, |list| {

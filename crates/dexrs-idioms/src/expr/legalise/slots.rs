@@ -48,7 +48,7 @@ use dexrs_ast::{Expr, ExprKind, JBinOp, JType, JTypeArg, JUnOp, Literal, Stmt, U
 use dexrs_ir::Fuel;
 use dexrs_model::{InvokeKind, Prim, Subtype};
 
-use crate::expr::cx::{Cx, rewrite_inits, rewrite_methods};
+use crate::expr::cx::{Cx, rewrite_code, rewrite_inits};
 use crate::expr::util::{binary, cast};
 use crate::facts::UnitFacts;
 use crate::walk;
@@ -305,7 +305,10 @@ fn vars_in_scope(cx: &Cx<'_>, t: &JType, depth: usize) -> bool {
             dexrs_ast::JTypeVarOwner::Class(c) => {
                 (*c == cx.class.ty && !static_code(cx)) || enclosing_owns(cx, *owner)
             }
-            dexrs_ast::JTypeVarOwner::Synth => false,
+            // A synthesised method's own variables, in its body.
+            dexrs_ast::JTypeVarOwner::Synth => {
+                matches!(cx.owner, crate::expr::cx::Owner::Synth(_))
+            }
         },
         JType::Array(c) => vars_in_scope(cx, c, depth + 1),
         JType::Class { args, outer, .. } => {
@@ -321,14 +324,10 @@ fn vars_in_scope(cx: &Cx<'_>, t: &JType, depth: usize) -> bool {
     }
 }
 
-/// Whether the code `cx` rewrites is static: a static method or field initialiser, or an
-/// enum constant's arguments.
-fn static_code(cx: &Cx<'_>) -> bool {
-    match cx.owner {
-        crate::expr::cx::Owner::Method(m) => m.access.is_static(),
-        crate::expr::cx::Owner::Field(f) => f.access.is_static(),
-        crate::expr::cx::Owner::EnumConstant => true,
-    }
+/// Whether the code `cx` rewrites is static: a static method, field initialiser or
+/// synthesised method, or an enum constant's arguments.
+const fn static_code(cx: &Cx<'_>) -> bool {
+    cx.is_static_code()
 }
 
 /// The most enclosing classes and methods [`enclosing_owns`] follows.
@@ -620,7 +619,7 @@ fn through_object(cx: &Cx<'_>, ty: &JType, x: &mut Expr) -> bool {
 
 /// Fits the slots statements hold directly.
 fn rewrite_stmts(cx: &Cx<'_>, stmts: &mut Vec<Stmt>) -> bool {
-    let ret = cx.method().map(|m| m.ret.clone());
+    let ret = cx.ret_type().cloned();
     crate::expr::util::rewrite_lists_in_context(stmts, &mut |list, in_lambda| {
         let mut changed = false;
         for s in list.iter_mut() {
@@ -678,11 +677,12 @@ fn rewrite_stmts(cx: &Cx<'_>, stmts: &mut Vec<Stmt>) -> bool {
 
 /// Runs the clause over every body and initialiser of `unit`.
 pub(crate) fn run(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
-    let a = rewrite_methods(
+    let a = rewrite_code(
         unit,
         facts,
         fuel,
         |_| true,
+        super::rewrites_synth,
         |cx, stmts| {
             let cx: &Cx<'_> = cx;
             let x = walk::rewrite_exprs(stmts, |e| rewrite_expr(cx, e)).changed;

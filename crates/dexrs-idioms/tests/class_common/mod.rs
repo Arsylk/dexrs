@@ -214,6 +214,26 @@ pub fn plan_units(
     program: &Program<'_>,
     only: Option<&str>,
 ) -> (Plan, Vec<(UnitId, ClassId, Vec<ClassId>)>) {
+    plan_units_with(program, only, dexrs_ast::AliasTable::new())
+}
+
+/// [`plan_units`] with the alias table `aliases` (a test that renames members as a name
+/// provider would, `docs/PLUGINS.md` §4.3).
+pub fn plan_units_with(
+    program: &Program<'_>,
+    only: Option<&str>,
+    aliases: dexrs_ast::AliasTable,
+) -> (Plan, Vec<(UnitId, ClassId, Vec<ClassId>)>) {
+    plan_units_edited(program, only, |parts| parts.aliases = aliases)
+}
+
+/// [`plan_units`] with the plan's parts changed by `edit` before the plan is built (an
+/// alias table, a throws table).
+pub fn plan_units_edited(
+    program: &Program<'_>,
+    only: Option<&str>,
+    edit: impl FnOnce(&mut PlanParts),
+) -> (Plan, Vec<(UnitId, ClassId, Vec<ClassId>)>) {
     let decl = decl_refs(program);
     let mut groups = groups(program, &decl);
     if let Some(o) = only {
@@ -222,7 +242,7 @@ pub fn plan_units(
             program.symbols().type_desc(ty).contains(o)
         });
     }
-    let parts = PlanParts {
+    let mut parts = PlanParts {
         units: groups
             .iter()
             .map(|(top, classes)| UnitParts {
@@ -233,6 +253,7 @@ pub fn plan_units(
         decl_refs: decl,
         ..PlanParts::default()
     };
+    edit(&mut parts);
     let plan = Plan::new(program, parts).expect("plan");
     let units = groups
         .into_iter()

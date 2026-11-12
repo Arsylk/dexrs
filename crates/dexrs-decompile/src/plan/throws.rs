@@ -46,6 +46,7 @@ use dexrs_model::{ClassDef, InvokeKind, MethodId, Overridden, Program, Subtype, 
 use rayon::prelude::*;
 
 use crate::options::Budgets;
+use crate::stage::{StageIr, StageIrs};
 
 /// How many method evaluations the fixpoint makes per summarised method at most.
 const ROUNDS_PER_METHOD: usize = 64;
@@ -103,10 +104,12 @@ struct Decl {
     declares_nothing: bool,
 }
 
-/// Computes the throws table of every method of `program`.
+/// Computes the throws table of every method of `program`; a method the IR stage cleaned is
+/// summarised from its cleaned IR (`docs/DEOBF.md` §1.2), read from `irs`.
 pub(crate) fn compute(
     program: &Program<'_>,
     budgets: &Budgets,
+    irs: &StageIrs<'_>,
 ) -> BTreeMap<MethodId, MethodThrows> {
     let mut cx = Checked::new(program);
     let classes: Vec<&ClassDef> = program.classes().collect();
@@ -129,11 +132,16 @@ pub(crate) fn compute(
             };
             let decl = declaration(program, m.id);
             let summary = m.code.and_then(|off| {
-                let dex = program.get_dex(c.dex)?;
-                let code = dex.code(off).ok()?;
                 // One budget for the lift and the summary: a method whose fuel runs out is
                 // treated like one whose lift failed.
                 let mut fuel = Fuel::new(fuel_per_method);
+                match irs.cleaned(program, m.id) {
+                    StageIr::Cleaned(ir) => return summarise(program, &ir, &mut fuel).ok(),
+                    StageIr::Failed => return None,
+                    StageIr::Left => {}
+                }
+                let dex = program.get_dex(c.dex)?;
+                let code = dex.code(off).ok()?;
                 let ir = dexrs_lift::lift(program, c.dex, c, m, &code, &mut fuel).ok()?;
                 summarise(program, &ir, &mut fuel).ok()
             });
