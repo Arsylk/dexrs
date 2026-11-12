@@ -35,10 +35,21 @@
 //!   shadows prints qualified, so under an obscured root it is renamed too (package `j0`
 //!   holding an interface `j0.j0`, a class of `j0` with a member type `a` naming `j0.a`).
 //!
-//! The units are read in parallel, the renamed classes merged and named in `ClassId` order;
+//! The units are read in parallel, the renamed classes merged and named in `TypeId` order;
 //! a framework class cannot be renamed and is left as it is. A unit whose enum constant
 //! obscures a root under which such a framework class would need the rename is reported
 //! back, so that the constant is renamed instead.
+//!
+//! A renamed class takes a derived name, so the run's name provider is asked about it as
+//! about the other renames of `docs/DECOMPILE.md` §2 (`docs/PLUGINS.md` §4.3: the plan asks
+//! wherever the table would print a derived name). Its proposal stands in for the original
+//! name: one the class rules would rename (no valid type name, a short name under the
+//! short-name rule, a qualified name that is a package) is ignored, and the proposal must
+//! be as unique as the derived name, no printed simple name of any class, no root package
+//! and no original simple name of any class. Else the proposal followed by the class's
+//! number is tried, then the derived name. The renamed classes take their names in key
+//! order, by `TypeId` (`docs/PLUGINS.md` §4.3), so of two classes given the same proposal
+//! the one whose type sorts first keeps it unnumbered.
 //!
 //! Each unit pays for its references and the member types its classes see; the top-level
 //! types of its package are looked up, never copied, so a program repackaged into one
@@ -51,7 +62,9 @@ use dexrs_idioms::{DeclRefs, RefKey};
 use dexrs_model::{ClassId, Program, TypeId};
 use rayon::prelude::*;
 
-use super::aliases::class_rename;
+use dexrs_plugin::NameProvider;
+
+use super::aliases::{ShortRule, class_rename, is_valid_type_name, java_package, last_segment};
 use super::units::Units;
 use crate::names::binary_name;
 
@@ -81,18 +94,31 @@ pub(crate) struct Renamed {
     pub unresolved: BTreeSet<(ClassId, String)>,
 }
 
+/// What the renames ask the run's name provider (module docs).
+#[derive(Clone, Copy)]
+pub(crate) struct Proposals<'r, 'a> {
+    /// The run's name provider (`Hooks::names`).
+    pub provider: Option<&'r dyn NameProvider>,
+    /// The short-name rule, when it is on: a proposal it would rename is ignored.
+    pub short: Option<&'r ShortRule<'a>>,
+}
+
 /// Renames the classes that obscured root packages make unprintable (module docs) in `t`.
 /// `stage_refs` holds the references the IR stage's cleaned IRs add (`None` when no stage
 /// ran), whose class keys `decl_refs` holds too; `variables` lists, per unit (by top-level
-/// class), the root packages that enum constants of the unit obscure.
+/// class), the root packages that enum constants of the unit obscure; `proposals` says whom
+/// to ask for the new names' bases.
 pub(crate) fn rename(
     program: &Program<'_>,
     units: &Units,
     decl_refs: &DeclRefs,
     stage_refs: Option<&DeclRefs>,
     variables: &BTreeMap<ClassId, BTreeSet<String>>,
+    proposals: Proposals<'_, '_>,
     t: &mut AliasTable,
 ) -> Renamed {
+    // The per-unit lists below shadow the name.
+    let unit_table = units;
     let s = program.symbols();
     // The top-level class of every member class, and the printed member types of each
     // class, by the alias table (framework member classes included).
@@ -331,13 +357,25 @@ pub(crate) fn rename(
             }
         }
     }
-    let mut aliases: Vec<(TypeId, ClassAlias)> = Vec::with_capacity(renamed.len());
-    for &c in &renamed {
+    let asked = ask(program, unit_table, &renamed, proposals);
+    // The names are decided in key order, classes by `TypeId` (`docs/PLUGINS.md` §4.3), as
+    // the alias table's other class renames are: the first class to claim a proposal keeps
+    // it unnumbered.
+    let mut order: Vec<(TypeId, ClassId)> = renamed
+        .iter()
+        .filter_map(|&c| Some((program.get_class_by_id(c)?.ty, c)))
+        .collect();
+    order.sort_unstable();
+    let mut aliases: Vec<(TypeId, ClassAlias)> = Vec::with_capacity(order.len());
+    for &(_, c) in &order {
         let Some(def) = program.get_class_by_id(c) else {
             continue;
         };
         let p = printed(def.ty);
-        let name = class_rename(c, &taken);
+        let name = asked
+            .as_ref()
+            .and_then(|a| a.name(c, def, &p.package, proposals.short, &taken))
+            .unwrap_or_else(|| class_rename(c, &taken));
         taken.insert(name.clone());
         let original = binary_name(s, def.ty).replace('/', ".");
         aliases.push((
@@ -350,6 +388,107 @@ pub(crate) fn rename(
         t.set_class(ty, a);
     }
     out
+}
+
+/// The name provider's answers about the classes the rule renames, with what a proposal is
+/// checked against beyond the printed names.
+struct Asked {
+    /// The proposal for each renamed class that got one.
+    bases: BTreeMap<ClassId, Box<str>>,
+    /// Every package prefix of a top-level class, original (made printable) and printed: a
+    /// class whose qualified name is one would clash with the package (JLS §7.1).
+    prefixes: BTreeSet<String>,
+    /// The original simple name of every class.
+    originals: BTreeSet<String>,
+}
+
+impl Asked {
+    /// The name class `c` (`def`, in printed package `package`) takes from its proposal:
+    /// the proposal, else the proposal followed by the class's number, when free; `None`
+    /// when it has no proposal, the class rules would rename the proposal, or neither form
+    /// is free. A name is free when it is no printed simple name and no root package
+    /// (`taken`) and no original simple name of any class.
+    fn name(
+        &self,
+        c: ClassId,
+        def: &dexrs_model::ClassDef,
+        package: &str,
+        short: Option<&ShortRule<'_>>,
+        taken: &BTreeSet<String>,
+    ) -> Option<String> {
+        let base = self.bases.get(&c)?;
+        let legal = |name: &str| {
+            is_valid_type_name(name)
+                && !short.is_some_and(|r| r.class(def, name))
+                && !self.prefixes.contains(&if package.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{package}.{name}")
+                })
+        };
+        if !legal(base) {
+            return None;
+        }
+        let free =
+            |name: &str| legal(name) && !taken.contains(name) && !self.originals.contains(name);
+        [base.to_string(), format!("{base}{}", c.0)]
+            .into_iter()
+            .find(|n| free(n))
+    }
+}
+
+/// Asks the name provider about every class of `renamed`, in parallel; `None` when there
+/// is no provider or it proposes nothing, so that no index is built.
+fn ask(
+    program: &Program<'_>,
+    units: &Units,
+    renamed: &BTreeSet<ClassId>,
+    proposals: Proposals<'_, '_>,
+) -> Option<Asked> {
+    let provider = proposals.provider?;
+    let s = program.symbols();
+    let order: Vec<(ClassId, TypeId)> = renamed
+        .iter()
+        .filter_map(|&c| Some((c, program.get_class_by_id(c)?.ty)))
+        .collect();
+    let answers: Vec<Option<Box<str>>> = order
+        .par_iter()
+        .map(|&(_, ty)| provider.class_base(program, ty))
+        .collect();
+    let bases: BTreeMap<ClassId, Box<str>> = order
+        .iter()
+        .zip(answers)
+        .filter_map(|(&(c, _), a)| Some((c, a?)))
+        .collect();
+    if bases.is_empty() {
+        return None;
+    }
+    let mut prefixes: BTreeSet<String> = BTreeSet::new();
+    let mut originals: BTreeSet<String> = BTreeSet::new();
+    for c in program.classes() {
+        let binary = binary_name(s, c.ty);
+        originals.insert(last_segment(binary).to_owned());
+        if let Some(n) = program.class_decl(c.ty).and_then(|d| d.simple_name.clone()) {
+            originals.insert(n.to_string());
+        }
+        if units.top.get(c.id.index()) != Some(&c.id) {
+            continue;
+        }
+        let (pkg, _) = java_package(binary);
+        let mut acc = String::new();
+        for seg in pkg.split('.').filter(|x| !x.is_empty()) {
+            if !acc.is_empty() {
+                acc.push('.');
+            }
+            acc.push_str(seg);
+            prefixes.insert(acc.clone());
+        }
+    }
+    Some(Asked {
+        bases,
+        prefixes,
+        originals,
+    })
 }
 
 /// A referenced type and its printed identity.

@@ -15,7 +15,7 @@ use dexrs_model::{Prim, Subtype, TypeId};
 
 use super::{Cx, RefBound};
 use crate::lattice::{Candidates, Type, TypeArg, TypeVar, TypeVarOwner, Variance};
-use crate::sigs::{ExternGeneric, Growth, SUBST_WORK, WALK_WORK, erased_subtype};
+use crate::sigs::{ExternGeneric, Growth, SUBST_WORK, WALK_WORK};
 use crate::table::{Conversion, ErasureCast, Marks, Repair, RepairKind, TypeTable, UseAt, UseSite};
 
 /// How many times one value is re-evaluated at most.
@@ -374,7 +374,7 @@ impl Cx<'_, '_> {
                 .find(|b| {
                     bounds
                         .iter()
-                        .all(|o| erased_subtype(self.program, self.sigs, b, o) == Subtype::Yes)
+                        .all(|o| self.erased_subtype(b, o) == Subtype::Yes)
                 })
                 .cloned()
                 .unwrap_or(first),
@@ -437,7 +437,7 @@ impl Cx<'_, '_> {
         };
         let base = match (base, hint_ty) {
             (Some((t, w)), Some(h)) if !matches!(h, Type::Null) => {
-                if t == h || erased_subtype(self.program, self.sigs, &t, &h) == Subtype::Yes {
+                if t == h || self.erased_subtype(&t, &h) == Subtype::Yes {
                     Some((t, w))
                 } else {
                     Some((h, false))
@@ -475,7 +475,7 @@ impl Cx<'_, '_> {
             None => Some((d.clone(), false)),
             Some((t, w)) if w || t.is_hole() || matches!(t, Type::Null) => Some((d.clone(), false)),
             Some((t, w)) => {
-                if erased_subtype(self.program, self.sigs, &t, d) == Subtype::No {
+                if self.erased_subtype(&t, d) == Subtype::No {
                     Some((t, w))
                 } else {
                     Some((d.clone(), false))
@@ -540,16 +540,15 @@ impl Cx<'_, '_> {
             let Some(b) = self.static_bound(&u.bound) else {
                 continue;
             };
-            if erased_subtype(self.program, self.sigs, &joined, &b) == Subtype::Yes {
+            if self.erased_subtype(&joined, &b) == Subtype::Yes {
                 continue;
             }
             if !self.charge_len(operands.len()) {
                 break;
             }
-            let all = operands.iter().all(|o| {
-                matches!(o, Type::Null)
-                    || erased_subtype(self.program, self.sigs, o, &b) == Subtype::Yes
-            });
+            let all = operands
+                .iter()
+                .all(|o| matches!(o, Type::Null) || self.erased_subtype(o, &b) == Subtype::Yes);
             if all {
                 return Some((b, false));
             }
@@ -1310,7 +1309,7 @@ impl Cx<'_, '_> {
                     (self.in_scope(&bound) && !self.reaches_var(&vt, &bound)).then_some(bound)
                 }
                 b if b.class_id() == Some(self.object) => None,
-                b => match erased_subtype(self.program, self.sigs, &vt, b) {
+                b => match self.erased_subtype(&vt, b) {
                     Subtype::Yes if self.conforms(&vt, b, 0) => None,
                     // The class fits but the arguments provably do not (JLS §4.10.2):
                     // through the raw type, which converts unchecked.
@@ -1349,7 +1348,7 @@ impl Cx<'_, '_> {
     /// a type variable whose erasure it meets), so javac checks nothing.
     fn cannot_fail(&self, vt: &Type, cast: &Type) -> bool {
         let target = self.sigs.erasure(self.program, cast);
-        erased_subtype(self.program, self.sigs, vt, &target) == Subtype::Yes
+        self.erased_subtype(vt, &target) == Subtype::Yes
     }
 
     /// Repair 2 at a covariant store (`docs/TYPES.md` §4): the stored value does not
@@ -1419,8 +1418,7 @@ impl Cx<'_, '_> {
             return true;
         }
         let sub = |a: &Type, b: &Type| {
-            erased_subtype(self.program, self.sigs, a, b) != Subtype::No
-                && self.conforms(a, b, depth)
+            self.erased_subtype(a, b) != Subtype::No && self.conforms(a, b, depth)
         };
         match (w, h) {
             (TypeArg::Wildcard(None), _) => true,
@@ -1434,7 +1432,7 @@ impl Cx<'_, '_> {
             (
                 TypeArg::Wildcard(Some((Variance::Super, x))),
                 TypeArg::Type(y) | TypeArg::Wildcard(Some((Variance::Super, y))),
-            ) => erased_subtype(self.program, self.sigs, x, y) != Subtype::No,
+            ) => self.erased_subtype(x, y) != Subtype::No,
             // An exact argument contains only itself; a lower bound no upper one.
             (TypeArg::Type(_) | TypeArg::Wildcard(Some((Variance::Super, _))), _) => false,
         }

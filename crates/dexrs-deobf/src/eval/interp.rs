@@ -757,7 +757,8 @@ impl<'a> Evaluator<'a, '_> {
                 if let Some(v) = self.statics.get(&fd.id) {
                     return Ok(v.clone());
                 }
-                let Some(w) = self.cx.facts.static_value(fd.id, site) else {
+                let facts: &'a crate::facts::EvalFacts = self.cx.facts;
+                let Some(w) = facts.static_value(fd.id, site) else {
                     return if self.cx.facts.static_fact(fd.id).is_some() {
                         refuse(
                             Reason::ClinitOrder,
@@ -767,8 +768,7 @@ impl<'a> Evaluator<'a, '_> {
                         refuse(Reason::Mutable, "static without a recorded value")
                     };
                 };
-                let w = w.clone();
-                let v = self.heap.import_with(&w, Origin::Static(fd.id))?;
+                let v = self.heap.import_with(w, Origin::Static(fd.id))?;
                 self.statics.insert(fd.id, v.clone());
                 Ok(v)
             }

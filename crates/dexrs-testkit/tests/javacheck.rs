@@ -1327,14 +1327,42 @@ fn exec_reports_unloadable_classes_missing_members_and_keeps_its_time_bounds() {
         assert_eq!(text(x, "status"), "unrun", "{}", x.to_json());
     }
 
-    // The Rust side bounds its wait too: a run past its timeout is killed and reported.
+    // The Rust side bounds its wait too: a run past its timeout is killed and reported. The
+    // input is slow on any machine: its one subject never returns on either side, so exec
+    // cannot finish before that call's deadline (2 s), ten times the 200 ms the wait allows.
+    // The subject sleeps rather than spins, and the child exec leaves behind halts at the
+    // deadline (its parent gone), so nothing keeps a core busy after the kill.
+    let (slow_orig, slow_rec) = (dir.join("slow-orig"), dir.join("slow-rec"));
+    for (side, out) in [("so", &slow_orig), ("sr", &slow_rec)] {
+        javac(
+            tool,
+            &["--release", "17"],
+            &[write(&dir.join(format!("{side}/q/Slow.java")), SLOW)],
+            out,
+        );
+    }
+    let slow = JsonValue::object([
+        ("variant", JsonValue::str("bounds-slow")),
+        ("deadline_ms", JsonValue::int(2000)),
+        (
+            "sets",
+            JsonValue::Array(vec![JsonValue::object([
+                ("name", JsonValue::str("q")),
+                ("original", JsonValue::strs([path_str(&slow_orig)])),
+                ("recompiled", JsonValue::strs([path_str(&slow_rec)])),
+            ])]),
+        ),
+    ]);
     let started = Instant::now();
     let err = tool
-        .run_with_timeout("exec", &input(0), Duration::from_millis(200))
+        .run_with_timeout("exec", &slow, Duration::from_millis(200))
         .unwrap_err();
     assert!(err.contains("did not finish within"), "{err}");
     assert!(started.elapsed() < Duration::from_secs(60), "{err}");
 }
+
+/// A subject that never returns: it sleeps for ever (without using a core), on both sides.
+const SLOW: &str = "package q;\n\npublic class Slow {\n    public static int never(int a) {\n        while (true) {\n            try {\n                Thread.sleep(1000);\n            } catch (InterruptedException e) {\n                return a;\n            }\n        }\n    }\n}\n";
 
 /// A sealed one-method interface, a method taking it, and a functional value whose method
 /// takes it. The JDK refuses to proxy a sealed interface, so the original can never receive

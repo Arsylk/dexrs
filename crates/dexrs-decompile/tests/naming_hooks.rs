@@ -1203,4 +1203,335 @@ mod tests {
             },
         );
     }
+
+    /// A local name provider that records the method of every IR it is given, with the
+    /// declared type of the local, and proposes `zz`.
+    #[derive(Default)]
+    struct IrLocals {
+        asked: Mutex<Vec<(MethodId, dexrs_ast::JType)>>,
+    }
+
+    impl LocalNameProvider for IrLocals {
+        fn propose(
+            &self,
+            _: &Program<'_>,
+            _: &dyn NameView,
+            ir: &MethodIr,
+            decl: &LocalDecl,
+        ) -> Option<Box<str>> {
+            self.asked
+                .lock()
+                .unwrap()
+                .push((ir.method, decl.ty.clone()));
+            Some("zz".into())
+        }
+    }
+
+    /// `fo/K`: `<clinit>` stores `make()` into `PREFIX` and then a d8 lambda class bound to
+    /// that same value, `PREFIX::startsWith`, into `P`. The bound receiver may be null, so
+    /// the lambdas pass prints a lambda `str -> v.startsWith(str)` whose parameter is a new
+    /// local of `<clinit>`; the field-initialisers pass then moves it into `P`'s initialiser.
+    fn bound_receiver_initialiser() -> Vec<(String, String)> {
+        vec![
+            class(
+                "fo/K",
+                ".class public Lfo/K;\n.super Ljava/lang/Object;\n\n\
+                 .field public static final PREFIX:Ljava/lang/String;\n\
+                 .field public static final P:Ljava/util/function/Function;\n\n\
+                 .method static constructor <clinit>()V\n    .registers 2\n\
+                 \x20   invoke-static {}, Lfo/K;->make()Ljava/lang/String;\n\
+                 \x20   move-result-object v0\n\
+                 \x20   sput-object v0, Lfo/K;->PREFIX:Ljava/lang/String;\n\
+                 \x20   new-instance v1, Lfo/K$$ExternalSyntheticLambda0;\n\
+                 \x20   invoke-direct {v1, v0}, Lfo/K$$ExternalSyntheticLambda0;-><init>(Ljava/lang/String;)V\n\
+                 \x20   sput-object v1, Lfo/K;->P:Ljava/util/function/Function;\n\
+                 \x20   return-void\n.end method\n\n\
+                 .method public constructor <init>()V\n    .registers 1\n\
+                 \x20   invoke-direct {p0}, Ljava/lang/Object;-><init>()V\n\
+                 \x20   return-void\n.end method\n\n\
+                 .method public static make()Ljava/lang/String;\n    .registers 1\n\
+                 \x20   const-string v0, \"ab\"\n    return-object v0\n.end method\n",
+            ),
+            class(
+                "fo/K$$ExternalSyntheticLambda0",
+                ".class public final synthetic Lfo/K$$ExternalSyntheticLambda0;\n\
+                 .super Ljava/lang/Object;\n.implements Ljava/util/function/Function;\n\
+                 .source \"D8$$SyntheticClass\"\n\n\
+                 .field public final synthetic f$0:Ljava/lang/String;\n\n\
+                 .method public synthetic constructor <init>(Ljava/lang/String;)V\n    .registers 2\n\
+                 \x20   invoke-direct {p0}, Ljava/lang/Object;-><init>()V\n\
+                 \x20   iput-object p1, p0, Lfo/K$$ExternalSyntheticLambda0;->f$0:Ljava/lang/String;\n\
+                 \x20   return-void\n.end method\n\n\
+                 .method public final apply(Ljava/lang/Object;)Ljava/lang/Object;\n    .registers 3\n\
+                 \x20   iget-object v0, p0, Lfo/K$$ExternalSyntheticLambda0;->f$0:Ljava/lang/String;\n\
+                 \x20   check-cast p1, Ljava/lang/String;\n\
+                 \x20   invoke-virtual {v0, p1}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z\n\
+                 \x20   move-result p1\n\
+                 \x20   invoke-static {p1}, Ljava/lang/Boolean;->valueOf(Z)Ljava/lang/Boolean;\n\
+                 \x20   move-result-object p1\n    return-object p1\n.end method\n",
+            ),
+        ]
+    }
+
+    #[test]
+    fn locals_a_field_initialiser_takes_from_clinit_are_asked_with_its_ir() {
+        // The lambda's parameter moved from `<clinit>` into `P`'s initialiser carries
+        // `<clinit>` as its origin (`docs/PLUGINS.md` §4.3), so finish asks about it with
+        // `<clinit>`'s IR and the proposal prints; without an origin a field initialiser's
+        // local is never asked about.
+        let locals = IrLocals::default();
+        let h = Hooks {
+            locals: Some(&locals),
+            ..Hooks::none()
+        };
+        let none = Hooks::none();
+        let o = opts(false);
+        let mut seen = 0;
+        with_generated(
+            "field-init-origin",
+            &bound_receiver_initialiser(),
+            true,
+            &o,
+            &[&none, &h],
+            |program, k, plan, _| {
+                let hooks = if k == 0 { &none } else { &h };
+                let out = printed(program, plan, &o, hooks);
+                let text = &out["fo/K.java"];
+                let clinit = program
+                    .symbols()
+                    .lookup_method_desc("Lfo/K;-><clinit>()V")
+                    .unwrap();
+                if k == 0 {
+                    assert!(
+                        text.contains("public static final Function P = str -> "),
+                        "{text}"
+                    );
+                    return;
+                }
+                assert!(
+                    text.contains(
+                        "public static final Function P = zz -> K.PREFIX.startsWith(zz);"
+                    ),
+                    "{text}"
+                );
+                let asked = locals.asked.lock().unwrap().clone();
+                let string = dexrs_ast::JType::class(
+                    program.symbols().lookup_type("Ljava/lang/String;").unwrap(),
+                );
+                assert!(asked.contains(&(clinit, string)), "{asked:?}\n{text}");
+                seen += 1;
+            },
+        );
+        // Nothing ran when smali is missing.
+        assert!(seen <= 1);
+    }
+
+    /// A static class `<name>` with one static method `m()V` that calls `calls`' `m()V`.
+    fn calling(name: &str, calls: &[&str]) -> (String, String) {
+        let body: String = calls
+            .iter()
+            .map(|c| ["    invoke-static {}, L", c, ";->m()V\n"].concat())
+            .collect();
+        class(
+            name,
+            &format!(
+                ".class public L{name};\n.super Ljava/lang/Object;\n\n\
+                 .method public static m()V\n    .registers 1\n{body}    return-void\n\
+                 .end method\n"
+            ),
+        )
+    }
+
+    /// A name provider proposing `answer` for every class it is asked about, recording what
+    /// it is asked.
+    struct ClassNames {
+        answer: &'static str,
+        asked: Mutex<Vec<TypeId>>,
+    }
+
+    impl NameProvider for ClassNames {
+        fn class_base(&self, _: &Program<'_>, ty: TypeId) -> Option<Box<str>> {
+            self.asked.lock().unwrap().push(ty);
+            Some(self.answer.into())
+        }
+
+        fn field_base(&self, _: &Program<'_>, _: &dyn NameView, _: FieldId) -> Option<Box<str>> {
+            None
+        }
+
+        fn accessor(&self, _: &Program<'_>, _: MethodId, _: &MethodIr) -> Option<Accessor> {
+            None
+        }
+    }
+
+    #[test]
+    fn obscured_root_renames_ask_the_provider_like_the_other_renames() {
+        // `docs/DECOMPILE.md` §7 (obscured packages): in `p.k`, whose own name obscures the
+        // root package `k`, the referenced `k.d` collides with `q.d` and `k.f` with `p.f`, so
+        // both get a class alias. Those are derived names the table prints, so the provider
+        // is asked about them (`docs/PLUGINS.md` §4.3), and its proposal follows the table's
+        // ladder: the first in type order takes it, the next its number. A proposal the class
+        // rules would rename (a keyword, a restricted identifier) leaves the derived name; one
+        // that is not unique (a root package, another class's printed or original name)
+        // takes the number.
+        let classes = [
+            calling("p/k", &["k/d", "q/d", "k/e", "k/f"]),
+            calling("p/f", &[]),
+            calling("k/d", &[]),
+            calling("k/e", &[]),
+            calling("k/f", &[]),
+            calling("q/d", &[]),
+        ];
+        let options = opts(false);
+        let none = Hooks::none();
+        for (answer, d_want, f_want) in [
+            ("Widget", "Widget", "Widget{f}"),
+            // A keyword and a restricted identifier: ignored.
+            ("class", "C{d}", "C{f}"),
+            ("record", "C{d}", "C{f}"),
+            // A root package, another class's printed name, and an original name (`k.d`
+            // was `d`): numbered.
+            ("q", "q{d}", "q{f}"),
+            ("e", "e{d}", "e{f}"),
+            ("d", "d{d}", "d{f}"),
+        ] {
+            let names = ClassNames {
+                answer,
+                asked: Mutex::new(Vec::new()),
+            };
+            let with = Hooks {
+                names: Some(&names),
+                ..Hooks::none()
+            };
+            with_generated(
+                "obscured-proposals",
+                &classes,
+                true,
+                &options,
+                &[&none, &with],
+                |program, k, plan, _| {
+                    let symbols = program.symbols();
+                    let printed = |d: &str| {
+                        let ty = symbols.lookup_type(d).unwrap();
+                        let a = plan.aliases().class_name(symbols, ty);
+                        format!("{}.{}", a.package, a.simple)
+                    };
+                    let kd = common::class_named(program, "k/d").0;
+                    let kf = common::class_named(program, "k/f").0;
+                    let want = |w: &str| {
+                        format!(
+                            "k.{}",
+                            w.replace("{d}", &kd.to_string())
+                                .replace("{f}", &kf.to_string())
+                        )
+                    };
+                    if k == 0 {
+                        assert_eq!(printed("Lk/d;"), format!("k.C{kd}"));
+                        assert_eq!(printed("Lk/f;"), format!("k.C{kf}"));
+                        return;
+                    }
+                    assert_eq!(printed("Lk/d;"), want(d_want), "{answer}");
+                    assert_eq!(printed("Lk/f;"), want(f_want), "{answer}");
+                    let alias = plan
+                        .aliases()
+                        .class(symbols.lookup_type("Lk/d;").unwrap())
+                        .unwrap();
+                    assert_eq!(alias.renamed_from.as_deref(), Some("k.d"));
+                    for (desc, kept) in [
+                        ("Lq/d;", "q.d"),
+                        ("Lk/e;", "k.e"),
+                        ("Lp/k;", "p.k"),
+                        ("Lp/f;", "p.f"),
+                    ] {
+                        assert_eq!(printed(desc), kept, "{answer}");
+                    }
+                    let asked = names.asked.lock().unwrap().clone();
+                    for desc in ["Lk/d;", "Lk/f;"] {
+                        let ty = symbols.lookup_type(desc).unwrap();
+                        assert!(asked.contains(&ty), "{answer}: {desc} not asked");
+                    }
+                    // What prints compiles: `p.k` imports both renamed classes.
+                    let out = printed_units(program, plan, &options, &with);
+                    let pk = &out["p/k.java"];
+                    assert!(pk.contains(&format!("import {};", want(d_want))), "{pk}");
+                    let sources: Vec<(&str, &str)> =
+                        out.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+                    if let Some(r) = common::javac("obscured-proposals", &sources) {
+                        r.unwrap_or_else(|e| panic!("{answer}: javac rejects:\n{pk}\n{e}"));
+                    }
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn obscured_root_renames_take_proposals_in_type_order() {
+        // `docs/PLUGINS.md` §4.3: the alias table decides in key order, classes by `TypeId`.
+        // `k.d` extends `k.f`, so smali writes `k.f` first and `k.f` has the lower `ClassId`
+        // while `Lk/d;` sorts before `Lk/f;`. Both are renamed (`k.d` collides with `q.d`,
+        // `k.f` with `p.f`) and given the same proposal: `k.d` keeps it unnumbered and `k.f`
+        // takes its number, as the alias table's other class renames would decide.
+        let static_m = ".method public static m()V\n    .registers 1\n    return-void\n\
+                        .end method\n";
+        let classes = [
+            calling("p/k", &["k/d", "q/d", "k/f", "p/f"]),
+            calling("p/f", &[]),
+            class(
+                "k/d",
+                &format!(".class public Lk/d;\n.super Lk/f;\n\n{static_m}"),
+            ),
+            calling("k/f", &[]),
+            calling("q/d", &[]),
+        ];
+        let options = opts(false);
+        let names = ClassNames {
+            answer: "Widget",
+            asked: Mutex::new(Vec::new()),
+        };
+        let with = Hooks {
+            names: Some(&names),
+            ..Hooks::none()
+        };
+        with_generated(
+            "obscured-type-order",
+            &classes,
+            true,
+            &options,
+            &[&with],
+            |program, _, plan, _| {
+                let symbols = program.symbols();
+                let printed = |d: &str| {
+                    let ty = symbols.lookup_type(d).unwrap();
+                    let a = plan.aliases().class_name(symbols, ty);
+                    format!("{}.{}", a.package, a.simple)
+                };
+                let kd = common::class_named(program, "k/d");
+                let kf = common::class_named(program, "k/f");
+                let (td, tf) = (
+                    symbols.lookup_type("Lk/d;").unwrap(),
+                    symbols.lookup_type("Lk/f;").unwrap(),
+                );
+                // The shape the rule is about: id order and type order disagree.
+                assert!(kf < kd && td < tf, "{kf:?} {kd:?} {td:?} {tf:?}");
+                assert_eq!(printed("Lk/d;"), "k.Widget");
+                assert_eq!(printed("Lk/f;"), format!("k.Widget{}", kf.0));
+                let out = printed_units(program, plan, &options, &with);
+                let sources: Vec<(&str, &str)> =
+                    out.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+                if let Some(r) = common::javac("obscured-type-order", &sources) {
+                    r.unwrap_or_else(|e| panic!("javac rejects:\n{}\n{e}", out["p/k.java"]));
+                }
+            },
+        );
+    }
+
+    /// [`printed`] under another name, for the closures that shadow it.
+    fn printed_units(
+        program: &Program<'_>,
+        plan: &Plan,
+        opts: &DecompileOptions,
+        hooks: &Hooks<'_>,
+    ) -> BTreeMap<String, String> {
+        printed(program, plan, opts, hooks)
+    }
 }

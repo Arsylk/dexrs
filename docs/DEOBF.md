@@ -151,13 +151,31 @@ reference the plan knew about.
 ### 1.5 Fuel and memo
 
 The stage charges one unit per IR instruction it scans or rewrites, one per instruction the
-evaluator executes, and per JDK call the call's own charge (§3.3, §3.4). The facts charge one
-unit per instruction scanned and per fixpoint step. A method that runs out keeps its lifted
-IR. The evaluator's memo of call results lives for one `clean` call only. A hit charges the
-fuel the miss charged, recorded with the entry, so removing the memo changes no result and no
-fuel count. No memo, cache or table is shared between methods except the plan's facts, which
-are immutable once computed, and the per-run reply caches of the helper (§3.4) and of the
-pipeline host (`docs/PLUGINS.md` §4.4), whose hits charge as misses do.
+evaluator executes, and per JDK call the call's own charge (§3.3, §3.4). It also charges each
+sweep round by its instructions and blocks, the rebuild by its instructions, values and blocks,
+the work of its use walks and path searches as it goes, and, when a replay imports a static
+table (§5.3), one unit per element. The facts charge one unit per instruction scanned and per
+fixpoint step, the cost of each lift, and in the merge one unit per scan entry read, per step of
+each graph search and hierarchy walk, and per array element and string code unit of every value
+recorded. A method that runs out keeps its lifted IR. The evaluator's memo of call results
+lives for one `clean` call only. A hit charges the fuel the miss charged, recorded with the
+entry, so removing the memo changes no result and no fuel count. No memo, cache or table is
+shared between methods except the plan's facts, which are immutable once computed, and the
+per-run reply caches of the helper (§3.4) and of the pipeline host (`docs/PLUGINS.md` §4.4),
+whose hits charge as misses do.
+
+Within their budgets the facts bound their own parts, so that one hostile class cannot spend
+the rest. One `<clinit>` simulation uses at most 20,000,000 units of its class's scan budget
+(`SIM_FUEL`; past it the simulation records what it proved). One class's init-purity decision,
+its runs together (at most 8, decisions nested at most 64 deep), uses at most 20,000,000
+(`PURITY_FUEL`; past it the class is not init-pure), and the init-purity decisions together use
+at most half of the merge fuel left when they start, past which the classes not yet decided are
+not init-pure and the merge goes on with what it has recorded. One class's scan keeps at most
+2^24 array elements and string code units of simulated values (`SIM_KEEP`, the evaluator's heap
+limit), a value held by several fields counting once per field; past it the values are unknown.
+A hierarchy walk past its bound (4,096 superclasses or interface steps, 65,536 subtypes) answers
+conservatively: the class's initialisation may run every method, and no instance string is
+recorded. §4.2 bounds `during(D)`.
 
 ## 2. Representation
 
@@ -699,12 +717,13 @@ JDK, and only `clean` can meet a helper failure.
 
 ### 4.1 Completeness
 
-A method that cannot be scanned (lift error, budget, a class the reverse-reference index left
-out past `MAX_SITES`, a code item it could not decode) is *unscanned*. If any method is
-unscanned, no field it could access counts as immutable, junk or parity-only: the private
-fields of its own class and nestmates, the package-private fields of its package, and every
-protected and public field. A class with an unscanned method gets no table, scalar, pool or
-singleton facts. The report lists the unscanned methods and counts the fields and classes
+A method that cannot be scanned (its lift fails, a code item it could not decode included, or
+its class's scan runs out of budget) is *unscanned*. The scan reads the lifted IR of every
+method of every class, never the reverse-reference index, so no `MAX_SITES` truncation hides a
+write. If any method is unscanned, no field of the program counts as immutable, junk or
+parity-only, and no table, scalar, pool, singleton or instance string is recorded: the method
+may write any field by reflection, so what Java access lets it reach does not bound what it
+writes. The report lists the unscanned methods and counts the fields and classes
 they disabled, so the cost of one unscanned method is visible.
 
 The stage rests on four assumptions that no scan can check. The report header states them:
@@ -760,7 +779,10 @@ methods that its initialisation initialises (JLS §12.4.1). It also has these ed
   `getCanonicalName`, `getTypeName`, `isInstance`, `isAssignableFrom`, `getModifiers`,
   `isArray`, `isInterface`, `getComponentType`, `getSuperclass` and `getInterfaces`, which run
   no program code and initialise no class) adds no edge and, for a `Class` reference, counts as
-  no reflective invocation. Every `invoke-custom` has an edge to its implementation method,
+  no reflective invocation. A modelled constructor counts so only when every parameter it
+  declares has a type no program class can extend; otherwise this bullet's rule decides from
+  its arguments' types (`new StringBuilder(cs)` with a program `CharSequence` may call
+  `cs.length()`). Every `invoke-custom` has an edge to its implementation method,
   since the framework may call it back.
 - From a reflective or method-handle invocation whose target the facts cannot resolve from
   `const-string` names and `const-class` values (`Method.invoke`, `Constructor.newInstance`,
@@ -772,11 +794,20 @@ methods that its initialisation initialises (JLS §12.4.1). It also has these ed
   name is not a `const-string` has an edge to every `<clinit>`. The facts run on lifted IR
   before anything folds (§1.3), so in obfuscated code most lookups are unresolved here; the
   report counts the classes whose `during(D)` such an edge enlarges and names the instruction.
+- From an unresolved reflective field access (`Field.get*` and `Field.set*`, not `setAccessible`
+  or `getName`) and from `Unsafe.allocateInstance`, which initialise the class they reach: to
+  the `<clinit>`s of the initialisation of every class the `Field` or the `Class` argument may
+  denote (every `<clinit>` for an unknown one), whatever the receiver. The report counts these
+  enlargements with those of unresolved reflection.
 
 The *initialisation* of a class D runs the `<clinit>` of every superclass and every
 superinterface with default methods not yet initialised (JLS §12.4.2 step 7), then D's own, and
 D is in progress throughout. `during(D)` is the set of methods reachable in the init graph from
-all of those `<clinit>`s. The graph and the sets are computed once, in `ClassId` order.
+all of those `<clinit>`s. The graph and the sets are computed once, in `ClassId` order. A set
+is computed only for a class with a recorded static (§4.6 rule 2 is its only reader) and holds
+at most 4,096 methods; past that, when the search reaches an unscanned or native method or an
+edge to every class, and for every other class, D's initialisation counts as possibly running
+every method.
 
 A class's initialisation is *init-pure* when the evaluator runs each `<clinit>` it starts, in
 the order of JLS §12.4.2 step 7 (a missing one counts as pure), to normal completion with no
@@ -816,6 +847,22 @@ from `Program::field_writes` and confirmed on the lifted IR.
 - A call to an `Unsafe` `put*` method, a `VarHandle` or an `Atomic*FieldUpdater` whose target
   field does not resolve is an untrusted write of every field of the program, static or
   instance.
+- `MethodHandles.Lookup.findSetter`, `findStaticSetter`, `findVarHandle`, `findStaticVarHandle`,
+  `unreflectSetter` and `unreflectVarHandle` are untrusted writes of every field of every class
+  their `Class` argument, or their unreflected `Field`, may denote, recorded at the lookup site
+  so that invoking a handle that is not a `const-method-handle` need not poison every field.
+  `findGetter`, `findStaticGetter`, `unreflectGetter` and the `VarHandle` lookups are
+  reflective lookups of those classes (§4.4). A `find*` whose name is not a `const-string`
+  takes a computed name (§4.7).
+
+Until stage 4b resolves reflective lookups (§8.1), no `Unsafe`, `VarHandle` or
+`Atomic*FieldUpdater` target resolves, so a single such write poisons every field, as does an
+unresolvable `Field.set*` whose `Class` value is unknown. Real applications have some:
+libraries write through `Unsafe`, `VarHandle` and `Atomic*FieldUpdater` (kryo,
+`androidx.concurrent`, kotlinx), and both applications of the apk test have unresolved writes
+at stage 3. Their facts therefore record no static value and no instance string, and table,
+scalar and pool folds do not appear on real applications before stage 4b; init-purity does not
+depend on these writes.
 
 ### 4.4 Static arrays
 
@@ -836,7 +883,8 @@ resolvable or unresolvable reflective lookup of the field (§4.3).
 The rule applies to the array, not to one field. When several fields hold the same array (the
 simulation records which do, §4.5), a use that makes one of them mutable makes all of them
 mutable, and so does a disallowed use, anywhere in `<clinit>` or its init helpers, of a value
-that holds the array.
+that holds the array; the writes of the prefix that §4.5 evaluates exactly are allowed there,
+a program method call never is.
 
 ### 4.5 Tables, scalars and pools from `<clinit>`
 
@@ -863,7 +911,11 @@ the prefix, before it, unless one of these holds:
   fails the class's initialisation, every later access to the class throws
   `NoClassDefFoundError`, that access stays (§6.2), and no fold is observed. In a constructor, a throw there fails the
   construction, and the instance whose field §4.7 folds is never returned to anyone: §4.7
-  keeps `this` from escaping before the store and excludes classes with a finaliser.
+  keeps `this` from escaping before the store and excludes classes with a finaliser. An
+  instruction of a constructor's prefix before the store whose catch handlers can reach a use
+  of `this` other than as the object of a `check-cast` (a handler that reads the field, or
+  publishes `this`, before it rethrows) makes the constructor establish no field, as an escape
+  of `this` does.
 
 Handler blocks are never in the prefix. The same definition gives the prefixes of class-init
 helpers (§10.4), constructors (§4.7) and singleton `<clinit>`s (§10.6). `op.Guarded.init$0`
@@ -878,16 +930,37 @@ value, `filled-new-array` of `String`, `sput`, moves (already gone in the IR), t
 idiom (`"..".getBytes(cs)` then `ByteBuffer.wrap(..).asCharBuffer().get(char[], off, len)`,
 big-endian), class-init helpers in place (§10.4), and the pure calls the Rust side of §3.2
 evaluates. A value is forgotten when anything redefines it. An array is tainted, with every
-field holding it, when it is passed to an unmodelled call (except the read-only list), written
-at an unresolved index or with an unresolved value, stored into another array or object, or
-written through a value that an unmodelled call returned.
+field holding it, when it is passed to a call other than a member of the read-only list (§4.4)
+or an exact framework writer (below), written at an unresolved index or with an unresolved
+value, stored into another array or object, or written through a value that an unmodelled call
+returned. A framework call the simulation evaluates exactly may take a tracked array only at a
+parameter the member writes without keeping it, with a result that cannot alias it, and only
+before the prefix's first inexact write (below): the destination of `CharBuffer.get(char[], ..)`,
+`ByteBuffer.get(byte[], ..)`, `String.getChars` and `System.arraycopy`, and the array of
+`Arrays.fill`. That is the char-pool idiom's `get`; its `ByteBuffer.wrap` wraps the bytes
+`getBytes` returned. A view that keeps the array (`ByteBuffer.wrap`, `CharBuffer.wrap`) taints
+it, and a program method never writes a tracked array without tainting it (§4.4's `fill(KEY)`).
+
+A simulated value must not be stale. The first prefix instruction the simulation does not
+evaluate exactly and that may write memory (an invoke, `sput`, `aput`, `iput` or
+`fill-array-data`) starts a stale region: every value computed from a memory read after it
+(`aget`, `array-length`, `iget`, `sget`, an invoke) is unknown, an array written there with such
+a value is tainted, and a static whose last store was not evaluated exactly is unknown, since
+its simulated value is an earlier one. Once the simulation may have read an own static that has
+an untrusted write (§4.3), such as a store by a superclass's `<clinit>` the simulation did not
+see, every value that settles at or after that read is dropped; a value settles at its last
+store, an array also at the last instruction that may write an array, and a read counts where
+the prefix, an entered helper or a method of the class the simulation evaluated makes it, or at
+the first point from which code of another program class may read the static. The rule is
+conservative: in `A = 5; Log.d(..); B = A + 1;` `B` is unknown although `A` is trusted.
 
 Beyond the prefix the simulation records nothing, but it still visits every instruction of
 `<clinit>` and of the init helpers it entered, handler blocks included. An `sput` makes its
 field mutable (`poisonField`). An `aput` or `fill-array-data` on an array the simulation
 tracks, or any use of a value holding it that §4.4 does not allow, taints the array together
 with every field holding it (the plugin's `uncertain` flag). The result per field is a constant
-scalar, string or array; arrays longer than `max-table-size` are not recorded.
+scalar, string or one-dimensional array of primitives or strings; arrays longer than
+`max-table-size` are not recorded.
 
 A static field that no instruction stores to keeps its `static_values` entry (§10.5).
 
@@ -931,7 +1004,8 @@ before the store; no `const-class` instruction names the class or a subclass; no
 `const-string` (the facts are computed before `clean` folds anything, §1.3, so a computed name
 may denote this class, and `Unsafe.allocateInstance`, Gson and similar libraries create
 instances from such a `Class` without a constructor); and no `const-string`
-(`xrefs_to_string` has a site) equals the class's dotted binary name (`a.b.C$D`). Pool names
+(`xrefs_to_string` has a site) equals the dotted binary name (`a.b.C$D`) of the class or of a
+program subclass. Pool names
 that only `field_id`, `method_id` and `type_id` entries reference do not count. Otherwise
 instance-field reads are not folded. The plugin's own check
 (`Eval.buildInstanceStringFields:1408`) scanned each constructor in offset order and checked
@@ -1029,7 +1103,11 @@ are no-ops; on anything else they refuse. `throw` refuses.
   §5.5's condition. A caller array passed in two argument positions is passed once and
   repeated with `CallArg::same_as` (the later position names the earlier one's slot), so the
   callee sees one array; a call whose argument values hold one array nested in two of them is
-  not evaluated, since the value form cannot express the sharing.
+  not evaluated, since the value form cannot express the sharing. A static table (§4.5) never
+  enters as a copy, since the callee's own `sget` of the field would return another array
+  (`a == TABLE` would fold to `false`): a call with a table argument is replayed (§5.4), the
+  table entering the evaluation once, shared with what `static-get` reads, and only when its
+  result is used and is a primitive, a `String`, a `Class` or a box.
 - A callee that would perform a static store outside §4.8, an instance store into anything but
   a scratch object, or an array store into an array that existed before the evaluation (a
   static table, a frozen singleton's field, an opaque value, a caller's array outside §5.5's
@@ -1040,7 +1118,7 @@ are no-ops; on anything else they refuse. `throw` refuses.
   data runs until it ends or the fuel does.
 - The call depth is at most 16 (`MAX_DEPTH`, `PureFold.java:53`).
 
-### 5.4 `StringBuilder` replay
+### 5.4 Replay
 
 When the caller's IR observes a builder (`sb.toString()`, `sb.length()`), the evaluator folds the
 observation by replaying the builder's construction and its mutators on a copy. That is
@@ -1049,6 +1127,22 @@ construction and every mutator dominate the observer (in the sense of §7.1) and
 loops as the observer (`ObjectEvaluator.replayMutableStringBuilderObserver:763`). A builder that
 is passed as a value, stored, or returned is never read as its construction. Negative sites:
 `builderCond`, `builderLoop`, `builderTwice`, `builderAsArg`; positive: `builderLinear`.
+
+The same rule, applied to every object of the replay and not only to builders, folds a value
+computed from any other object the method builds (`new Random(42).nextInt(..)`, a
+`MessageDigest` and the `byte[]` of its `digest`, `new String(chars)`), which has no value form
+to pass to a root call (§5.3). The value's *slice* is the instructions it depends on, together
+with every use of every object of the slice that can execute on a path from that object's
+creation to the fold site; one evaluation runs it in dominance order. Every instruction that
+takes an object of the slice, whether the scan of the object's uses or a chain of definitions
+brought it in, must be replayable, dominate the fold site through its normal completion and lie
+in the same loops as the site, and so must each object's creation (`k = r.nextInt(..)` in a loop
+body is refused: it runs once per iteration, the replay once). A phi or terminator that takes
+an object of the slice on such a path refuses the fold, and so does a slice of more than 4,096
+instructions (`size`). Instructions that take no object of the slice and only compute values
+need no such condition: in SSA form they give the same value on every execution. The object of
+a `String` constructor folds after its `<init>`, which keeps its receiver, when every other use
+is dominated by it. Builder observers keep the rule of the paragraph above.
 
 ### 5.5 Local arrays
 
@@ -1067,7 +1161,11 @@ dominance order:
    into a field, array or object, and no return or throw.
 
 A store after P does not count. A store that does not dominate P, or whose index or value is
-not known, makes the contents unknown, and nothing that reads them folds. An evaluated call
+not known, makes the contents unknown, and nothing that reads them folds. When P can execute
+again without A executing in between (P in a loop that A is outside of), P's own earlier
+executions lie on a path from A to P, so condition 3 requires P itself to be one of those reads:
+a call at P to a program method (`next(state)` in a loop over a `state` built before it) makes
+the contents unknown even when the callee only reads. An evaluated call
 receives a copy of the known contents. A program callee the evaluator interprets may write that
 copy in place only when the method does not use V after the call except through the call's
 result; otherwise the evaluation refuses at the store. So `StringFog.decrypt(new byte[]{..},
@@ -1113,7 +1211,12 @@ conditions (§7.4). Calls declared to return `Object` or `CharSequence` fold onl
 `fold-object-invokes`, and only to a value whose type is assignable to every use (a `check-cast`
 that follows stays and must succeed). A call whose value is discarded (`dst: None`) is never
 replaced by its value; the stage evaluates it only to decide whether the folded-calls sweep of
-§7.3 may remove it.
+§7.3 may remove it. A call declared to return any other reference type than `String`, `Class`,
+a box, an array, `Object` or `CharSequence` does not fold (`unrepresentable`). A value folds
+only where a use of it stays in the cleaned IR. A phi is constant only when every argument is
+the same constant (an argument over a back edge counting as unknown); it is not folded at the
+start of a block with catch edges, whose entry state those edges carry, nor in a block that
+holds no code (`unrepresentable`), and what is computed from it still folds.
 
 ### 6.3 Representable values
 
@@ -1130,7 +1233,9 @@ A folded array must be fresh: an array the evaluation itself allocated, or a loc
 §5.5 that the method does not use after the evaluated call. An array result that is, or may be,
 a static table's array, a frozen singleton's field, an argument array still used after the call,
 or any other array the program holds is not folded, because a literal allocated at the site
-would no longer alias it (`byte[] x = id(arr); x[0] = 5;` writes `arr` in the original).
+would no longer alias it (`byte[] x = id(arr); x[0] = 5;` writes `arr` in the original). Nor is
+an array folded in a block with catch edges: the literal can throw, and the block already holds
+its one throwing instruction (`docs/IR.md` §2).
 
 ### 6.4 Object identity
 
@@ -1175,16 +1280,22 @@ An instruction leaves the cleaned IR only if:
   call's site. An instance call with an opaque receiver, or a call with an opaque argument that
   the evaluated path used as a receiver (§5.1), may throw `NullPointerException` and satisfies
   (b) only when that value is proven non-null at the call; any other opaque argument does not
-  block removal, and its producer is judged on its own;
+  block removal, and its producer is judged on its own. A replayed call (§5.4) satisfies (b)
+  only when no object of its slice is used after it. An `sget` of a field that does not resolve
+  to a static field, of the program or the framework, never satisfies (b): its resolution throws
+  a linkage error (`IncompatibleClassChangeError` when it finds an instance field);
 - (c) it starts no class initialisation that is not already guaranteed. The class C an
   instruction initialises is the declaring class of the resolved field or method for `sget`,
   `sput` and `invoke-static` (JLS §12.4.1), and the instantiated class for `new-instance`. The
   instruction is removable only when C is the method's own class or a superclass of it; or an
-  access that initialises C dominates the site; or C's initialisation is init-pure (§4.2);
+  instruction of the lifted IR that initialises C or a subclass of C dominates the site, whether
+  or not the stage removes it too (its own removal rests on a reason that covers the later site
+  as well); or C's initialisation is init-pure (§4.2);
 - (d) it is not a store (`sput`, `iput`, an `aput` or `fill-array-data` into an array that
   outlives the method), a `monitor-enter`/`monitor-exit` or a `throw`, and it is not a
   `new-instance`, or the constructor call on it, of a class that declares or inherits a
-  `finalize()` other than `Object`'s.
+  `finalize()` other than `Object`'s. The stage removes a `new-instance` and its constructor
+  call only for a folded `String` construction (§5.4) and a dead builder (§7.3).
 
 Here and in §5.4, §5.5, §8.2 (4), §9 and §10.1, an instruction A dominates a site B only
 through its normal completion: B is reachable and is no longer reachable once the normal
@@ -1203,12 +1314,14 @@ invariant 8.
 When an instruction leaves a block inside a try range, the block's catch edges are recomputed
 from the instructions that remain: a handler that no remaining throwing instruction reaches is
 removed with the blocks only it reached, and phis are updated (`docs/IR.md` §2, handler
-reachability). A reflective lookup (`getMethod`, `getField`, `getConstructor` and their
-`Declared` forms) satisfies (b) only when it resolves (§8.1) to a program member. A framework
-member may be missing at the device's API level, which the class set does not record, and the
-lookup then throws `NoSuchMethodException` into the original's handler; such a lookup is never
-removed, so the direct call it dominates (§8.2) is not reached on that device (that the direct
-call fails only when executed, and not its whole class, is to be confirmed, §3.6, P16).
+reachability). A block that lost no instruction keeps the lifter's edges, and a handler left
+with only some of its edges takes the `Exception` hint of `docs/IR.md` §2. A reflective lookup
+(`getMethod`, `getField`, `getConstructor` and their `Declared` forms) satisfies (b) only when
+it resolves (§8.1) to a program member. A framework member may be missing at the device's API
+level, which the class set does not record, and the lookup then throws `NoSuchMethodException`
+into the original's handler; such a lookup is never removed, so the direct call it dominates
+(§8.2) is not reached on that device (that the direct call fails only when executed, and not
+its whole class, is to be confirmed, §3.6, P16).
 
 ### 7.2 Stores are kept
 
@@ -1227,8 +1340,8 @@ The plugin's post-fold sweeps run under §7.1 and §7.2, each with its own condi
 | sweep | plugin | condition beyond §7.1 |
 |---|---|---|
 | folded calls | `tryReplace` with `BlockUtils.replaceInsn` in `StringDecryptPass.visit`, `isPureValueInsn` | a call whose result has no remaining use after its folds, or whose result is discarded (`dst: None`), when the evaluator ran it with these arguments to normal completion with no effect (§7.1 (b)); it writes no array the caller's IR reads afterwards (§5.5) |
-| dead pure instructions | `removeDeadPureInsns:382` | table reads, folded arithmetic, conversions, `check-cast`; repeated to a fixpoint so a chain (xor, conversion, `aget`, `sget`) collapses |
-| dead builders | `removeDeadBuilders:523` | a `StringBuilder` whose every observer folded and whose mutator arguments have no effect |
+| dead pure instructions | `removeDeadPureInsns:382` | table reads, folded arithmetic, conversions, `check-cast`; repeated to a fixpoint so a chain (xor, conversion, `aget`, `sget`) collapses; also unused constants and phis (no plugin counterpart; the seedpool rows need it) |
+| dead builders | `removeDeadBuilders:523` | a `StringBuilder` whose every observer folded or is a `toString()` or `length()` whose result is unread (neither can throw on a builder), whose every mutator dominates an observer, and whose mutator arguments have no effect; an observer that did not fold and may throw (`charAt`, `substring`, `indexOf`, `lastIndexOf`) keeps the builder |
 | dead array builds | `removeDeadArrayBuilds:653`, `cleanup-orphan-arrays` | every write targets the array itself with effect-free index and value, and the array never escapes (opaque `escapingSlot` is the negative) |
 | consumed blob builds | `cleanupArrayBuild:1405` | the array build that fed a folded call, once nothing else reads it |
 | reflective scaffolding | `removeDeadReflectiveScaffold:724`, `cleanup-reflection` | class-literal rooted lookups that resolve to a program member (§8.1, §7.1) and whose only use is `setAccessible`; a `Class.forName`-rooted lookup is never removed, since `forName` initialises the class |
@@ -1237,14 +1350,17 @@ The plugin's post-fold sweeps run under §7.1 and §7.2, each with its own condi
 | out-param calls | `removeDeadOutParamCalls:419` | §10.1; never when the callee performs a store §7.2 keeps |
 
 The folded-calls sweep runs first, in one fixpoint with the dead-pure, dead-array and
-consumed-blob sweeps, so the arrays a removed call frees are swept in the same pass.
+consumed-blob sweeps, so the arrays a removed call frees are swept in the same pass. The
+fixpoint runs at most 16 rounds; what a further round would remove stays.
 
 ### 7.4 Opaque branches
 
 An `If` whose condition the evaluator proves constant becomes a `Goto` to the taken successor,
 and a `Switch` with a constant key a `Goto` to its case; blocks no longer reachable are removed
-and phis lose the corresponding operands. A condition proven only under an assumption of §11
-does this only in that mode.
+and phis lose the corresponding operands. The `Goto` takes the branch's position, and a phi
+left with one operand is replaced by that value. The branch's record holds the deciding
+constant: a `boolean` for an `If`, the `int` key for a `Switch`, also when it selects the
+default. A condition proven only under an assumption of §11 does this only in that mode.
 
 ## 8. Reflection
 
@@ -1413,15 +1529,21 @@ Negative site: `notOpaque`.
 
 An argument-less static method of the same class called from the straight-line prefix of
 `<clinit>` (`static { init$0(); }`) is simulated in place, over its own prefix (§4.5). Its
-stores are trusted only when every call to it comes from that `<clinit>` or from another such
-helper (`KeyData.resolveInitHelperWrites`), and no unresolved reflective invocation (§4.2) may
-denote it.
+stores are trusted only when every call to it (an `invoke-static` or a method handle naming it)
+comes from that `<clinit>` or from another such helper (`KeyData.resolveInitHelperWrites`),
+among the instructions the simulation evaluated exactly, and no unresolved reflective invocation
+(§4.2) may denote it: a helper that `<clinit>` or a helper also calls outside those
+instructions may run again and store other values. A helper whose stores are not trusted makes
+every own static array it writes mutable, even where its simulated prefix wrote it exactly.
 
 ### 10.5 Dex static values
 
 A static field that no instruction stores to keeps its `static_values` entry
-(`recordStaticInitialValues:618`), folded through §4.6 rule 1. A field that is stored to never
-falls back to its initial value.
+(`recordStaticInitialValues:618`), or its type's default when it has none, folded through §4.6
+rules 1 and 2. Rule 2 applies because ART appears to apply static values only after the
+superclass's initialisation (`class_linker.cc`, `InitializeClass`; not confirmed), so a read
+during a circular initialisation through a superclass could see the default; the stricter rule
+is sound either way. A field that is stored to never falls back to its initial value.
 
 ### 10.6 Singletons
 
@@ -1516,6 +1638,8 @@ cleaned IRs the plan keeps, which is `DecompileOptions::keep_stage_irs` (§1.3),
 
 Each fold, removal and de-indirection is a record `{ at, kind, value, root, assumption }` in the
 method's `MethodDeobf`, in the order the stage made them, which is `at` order within one sweep.
+Only folds that reach the cleaned IR are recorded, and the constants and phis the dead-pure
+sweep removes have no removal record.
 `root` is one of: `Call { class, name, descriptor, receiver, args }`, the outermost call whose
 evaluation produced the value, with its receiver and arguments as values (an opaque one as
 `unknown` with its type, and `receiver: true` when the evaluation used it as a receiver, §5.1);
@@ -1529,30 +1653,34 @@ before its declaration, rendered by `IrStage::notes` (§1.1), when its records i
 a `byte[]` listed as UTF-8, an assumption or a pipeline note. A method whose folds are all
 numeric gets none, as in the plugin (`if (!decrypted.isEmpty())` in `StringDecryptPass.visit`);
 the report still counts its folds. A method at tier 3 or 4 prints its lifted IR or smali and gets
-none. The comment is `/* dex-rs deobf: <n> folds; strings: "..", ".." */`, the strings in record
-order, each truncated to 80 code units with `..`, at most 20 listed, followed by one line per
+none. The comment is `/* dex-rs deobf: <n> folds; strings: "..", ".." */`, `<n>` counting every
+record but removals (branch folds included), the strings in record order, each truncated to 80
+code units with `..`, at most 20 listed, followed by one line per
 assumption the method relies on (`assumes ViewConfiguration.getScrollBarSize() in [0, 255] (AOSP
 frameworks/base core/res/res/values/dimens.xml, android-14.0.0_r1)`, or `pipeline <name>
 <version> replaced <call>`) and one per pipeline note (never truncated, `docs/PLUGINS.md` §4.4). A
 folded `byte[]` whose bytes are well-formed UTF-8 text is listed as `bytes as UTF-8: ".."`. The
 text follows the comment rule of `docs/DECOMPILE.md` §7 (backslashes doubled, `*/` written
-`* /`); newlines are written `\n`. `MethodAst` gains `notes: Vec<Box<str>>` for it
-(`docs/DECOMPILE.md` §4, §7).
+`* /`); newlines are written `\n` and a lone surrogate `\uXXXX`. `MethodAst` gains
+`notes: Vec<Box<str>>` for it (`docs/DECOMPILE.md` §4, §7).
 
 ### 12.3 Report
 
 When the stage runs, `report.json` gains the stage's section: the `StageReport` that
 `IrStage::report` returns (§1.1), which `export` writes unchanged. It holds the assumptions of
 §4.1, with the number of removals and of init-purity decisions that rest on the
-framework-initialisation assumption; per category (constant, helper call, JDK call, reflective
+framework-initialisation assumption (a reachable removal counts once per framework class whose
+initialisation it may skip, unless an access to that class that stays in the cleaned IR
+dominates it); per category (constant, helper call, JDK call, reflective
 chain, out-param, builder, branch, de-indirection, inlined wrapper, assumption, pipeline) the
 fold count; refusals by reason (`budget`, `verify`, `unrepresentable`, `helper-refused`,
-`helper-absent`, `locale`, `identity`, `clinit-order`, `mutable`, `api-level`, ...); the
+`helper-absent`, `locale`, `identity`, `decoy`, `clinit-order`, `mutable`, `api-level`, ...); the
 unscanned methods; the fields each unresolvable write poisoned; the classes whose `during(D)`
 unresolved reflection or a framework-callback edge (§4.2, first bullet) enlarged, with the
 instruction or call and the number of methods it added; the methods that construct class
 loaders or call `loadDex`; the sites the assumption modes would fold, and §11.2's discards; per
-method its outcome and its `MethodDeobf` counts. The helper's identity or absence (§3.4) and
+method the stage did not leave unchanged, its outcome and its `MethodDeobf` counts, refusals
+totalled per method. The helper's identity or absence (§3.4) and
 the plugin's options, `min-sdk` among them, are not in the section: `export` writes them at the top level, with the
 enabled plugins and their versions (`docs/DECOMPILE.md` §12). Everything in the report is
 deterministic.
@@ -1610,8 +1738,11 @@ scope unless copied into the fixtures.
   which returns nothing, and the record does not name the slot it filled. This is the fixed
   decision's comparison of each folded constant with the original's result.
 - **Execution equivalence.** `docs/DECOMPILE.md` §13.3, run on each deobf set with the stage on:
-  the original against the recompiled deobfuscated output. No difference is allowed. This also
-  covers folds with other roots, removed branches and removals.
+  the original against the recompiled deobfuscated output. No difference is allowed, except one
+  that the same export with the stage off shows with the same content (the differing
+  components with their original and recompiled values, or the same missing one): that is a
+  Phase 3 defect, listed with its method (`docs/ROADMAP.md`, stage 3). This also covers folds
+  with other roots, removed branches and removals.
 - **Manifest.** Each assertion of the plugin's fixture tests (`OverhaulFixtureTest`,
   `OpaqueFixtureTest`, `SeedPoolFoldTest`, `ScratchObjectFoldTest`, `StringFogTest`,
   `CryptoDecryptorTest`) is a row `(set, class, method, kind, text)` with kind `folds-to`,

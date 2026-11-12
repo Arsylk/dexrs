@@ -69,7 +69,7 @@ pub(crate) mod iface_init;
 mod inner;
 mod lambdas;
 mod outer;
-mod prologue;
+pub(crate) mod prologue;
 mod records;
 pub(crate) mod util;
 

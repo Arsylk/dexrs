@@ -3,11 +3,19 @@
 //! constants, decrypts strings through a bounded evaluator, removes reflective indirection and
 //! dead feeder code, and runs replacement pipelines.
 //!
-//! The plugin offers no hook yet: the IR stage (`clean`, folds, removals, comments and the
-//! report) arrives with the rest of plugin stage 3, the JVM helper calls, reflection and the
-//! pipelines with stage 4. What this crate holds so far is the stage's evaluator and the Rust
-//! side of the JDK boundary, and the seam the facts and the stage build on:
+//! The plugin offers one hook, the IR stage ([`IrStage`](dexrs_plugin::IrStage), implemented
+//! by [`StringDecrypt`] itself, so that `--plugins string-decrypt` runs it): the facts' scan
+//! and merge ([`scan_class`], [`merge_scans`]), [`clean_method`] (folds, opaque branches and
+//! removals, `docs/DEOBF.md` §1 to §7), [`method_notes`] (the method comment, §12.2) and
+//! [`stage_report`] (the stage's section of `report.json`, §12.3). The JVM helper calls,
+//! reflection, forwarder inlining, the out-param and singleton features and the assumption
+//! modes arrive with stage 4b. The crate's parts:
 //!
+//! - **The stage** ([`clean_method`]): one pass proves values constant (arithmetic, static
+//!   and instance reads the facts allow, table and local-array elements, root calls of
+//!   program methods and JDK members, builder observers, and the objects a method builds
+//!   itself, replayed under §5.4's rule), then the fold boundary of §6, the sweeps of §7 and
+//!   a rebuilt IR; the records of §12.2 say what changed.
 //! - **Options** (§12.1): [`OPTIONS`] is the schema, [`DeobfOptions`] the typed value
 //!   ([`DeobfOptions::from_plugin`]).
 //! - **Facts** (§4): [`EvalFacts`] is what the evaluator reads of the whole-program facts,
@@ -72,6 +80,8 @@ pub mod platform;
 mod prefix;
 mod refusal;
 mod replay;
+mod scan;
+mod stage;
 mod value;
 
 pub use dexrs_plugin::{StageFacts, WireArray, WireValue};
@@ -86,6 +96,11 @@ pub use options::DeobfOptions;
 pub use prefix::{PrefixRun, PrefixStop, can_throw, handler_always_throws};
 pub use refusal::{EvalResult, Reason, Refusal};
 pub use replay::replay_builder;
+pub use scan::{
+    ClinitOrderRefusal, DuringEnlargement, EnlargeCause, UnresolvedWrite, UnscannedReason,
+    merge_scans, scan_class,
+};
+pub use stage::{FRAMEWORK_INIT_KEY, clean_method, method_notes, stage_report};
 pub use value::{
     ArrData, ArrayObj, B64Variant, BoxKind, CharsetKind, DigestAlg, EXPORT_LIMIT, EvalValue,
     Exported, HEAP_LIMIT, Heap, Obj, ObjId, OpaqueId, Origin, ScratchObj, box_value, wire_units,
@@ -245,8 +260,10 @@ impl Plugin for StringDecrypt {
         OPTIONS.as_slice()
     }
 
-    /// Offers nothing yet: the stage arrives with plugin stage 3.
-    fn hooks<'h>(&'h self, _opts: &PluginOptions, _hooks: &mut HookSet<'h>) {}
+    /// Offers the IR stage (`docs/DEOBF.md` §1.1): the plugin itself is the stage.
+    fn hooks<'h>(&'h self, _opts: &PluginOptions, hooks: &mut HookSet<'h>) {
+        hooks.stage(self);
+    }
 }
 
 #[cfg(test)]
@@ -294,7 +311,7 @@ mod tests {
     }
 
     #[test]
-    fn enabled_it_fills_its_defaults_and_offers_no_hook() {
+    fn enabled_it_fills_its_defaults_and_offers_its_stage() {
         let opts =
             PluginOptions::resolve(&[&PLUGIN], &[ID], &["string-decrypt.min-sdk=21"]).unwrap();
         assert_eq!(opts.int(ID, "min-sdk"), Some(21));
@@ -302,7 +319,12 @@ mod tests {
         assert_eq!(opts.iter().count(), 20);
         let hooks = HookSet::collect(&[&PLUGIN], &opts).unwrap();
         assert_eq!(hooks.plugins, [(ID, VERSION)]);
-        assert!(hooks.stage.is_none() && hooks.passes.is_empty());
+        assert!(hooks.stage.is_some() && hooks.passes.is_empty());
+        assert!(hooks.names.is_none() && hooks.locals.is_none());
+        // Not enabled, it offers nothing.
+        let off = PluginOptions::resolve(&[&PLUGIN], &[], &[]).unwrap();
+        let none = HookSet::collect(&[&PLUGIN], &off).unwrap();
+        assert!(none.stage.is_none() && none.plugins.is_empty());
         for bad in [
             "string-decrypt.min-sdk=0",
             "string-decrypt.max-table-size=-1",

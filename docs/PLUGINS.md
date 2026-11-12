@@ -195,10 +195,11 @@ pub trait NameProvider: Send + Sync {
 ```
 
 The plan asks it only where the table would otherwise print a derived name (`C<id>`, `f<id>`,
-`m<id>`): the names the rules of §2 rename and, with the rename option of §6.2, short
-obfuscated names. It never asks for an enum constant, whose name comes from `<clinit>`, or for
-any other alias the table takes from the program. The table decides every class alias before it
-asks for any field, so a field's type already has its printed name when `field_base` runs.
+`m<id>`): the names the rules of §2 rename, the classes the obscured-package rule of
+`docs/DECOMPILE.md` §7 renames and, with the rename option of §6.2, short obfuscated names. It
+never asks for an enum constant, whose name comes from `<clinit>`, or for any other alias the
+table takes from the program. The table decides every class alias before it asks for any field,
+so a field's type already has its printed name when `field_base` runs.
 
 A proposal that is not a Java identifier, is a keyword or a restricted identifier is ignored.
 A proposal stands in for the original name in every rule of `docs/DECOMPILE.md` §2: a proposal

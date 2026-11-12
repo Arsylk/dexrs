@@ -137,4 +137,335 @@ mod tests {
         }
         assert!(failed.is_empty(), "stubs that do not compile in {failed:?}");
     }
+
+    /// A smali class `name` (internal name) extending `sup`, with the lines `body` after its
+    /// header.
+    fn smali(name: &str, sup: &str, body: &str) -> (String, String) {
+        (
+            format!("{}.smali", name.replace('/', "_")),
+            format!(".class public L{name};\n.super L{sup};\n\n{body}"),
+        )
+    }
+
+    /// A constructor `<init><desc>V` calling `Object()`, with `access` and the annotations
+    /// `anns`.
+    fn ctor(access: &str, params: &str, regs: usize, anns: &str) -> String {
+        format!(
+            ".method {access} constructor <init>({params})V\n    .registers {regs}\n{anns}\
+             \x20   invoke-direct {{p0}}, Ljava/lang/Object;-><init>()V\n    return-void\n\
+             .end method\n\n"
+        )
+    }
+
+    /// A `Throws` annotation of `exception` (a descriptor).
+    fn throws(exception: &str) -> String {
+        format!(
+            "    .annotation system Ldalvik/annotation/Throws;\n        value = {{\n\
+             \x20           {exception}\n        }}\n    .end annotation\n"
+        )
+    }
+
+    /// Package `st`:
+    ///
+    /// - `Base<T extends Number>` has `Base(T)` and `Base(String)`; `Sub extends Base<Integer>`
+    ///   has a constructor (forced to a stub by the test) and `NoCtorG extends Base<Integer>`
+    ///   none: their `super(..)` casts the `null` to `Integer`, the type `Sub` sees, since
+    ///   `(Number) null` converts to neither constructor's parameter;
+    /// - `Top` has only `protected Top(String) throws IOException`; `Mid extends Top`, `Low
+    ///   extends Mid` and `Lower extends Low` have no constructor: `Mid` gets the
+    ///   synthesised `protected Mid() throws IOException`, which javac's default
+    ///   constructor of `Low` could not call, so `Low` gets one too (`super()`, the same
+    ///   clause), and so does `Lower`;
+    /// - `Thr` has `public Thr() throws IOException` and `ThrSub extends Thr` no constructor;
+    ///   `Unc` has `public Unc() throws IllegalStateException` and `UncSub extends Unc` no
+    ///   constructor: javac's default constructor compiles for `UncSub` only.
+    fn stub_classes() -> Vec<(String, String)> {
+        let base_integer = ".annotation system Ldalvik/annotation/Signature;\n    value = {\n\
+                            \x20       \"Lst/Base<\",\n        \"Ljava/lang/Integer;\",\n\
+                            \x20       \">;\"\n    }\n.end annotation\n";
+        let t_param = "    .annotation system Ldalvik/annotation/Signature;\n        value = {\n\
+                       \x20           \"(TT;)V\"\n        }\n    .end annotation\n";
+        let io = throws("Ljava/io/IOException;");
+        vec![
+            smali(
+                "st/Base",
+                "java/lang/Object",
+                &format!(
+                    ".annotation system Ldalvik/annotation/Signature;\n    value = {{\n\
+                     \x20       \"<T:\",\n        \"Ljava/lang/Number;\",\n        \">\",\n\
+                     \x20       \"Ljava/lang/Object;\"\n    }}\n.end annotation\n\n{}{}",
+                    ctor("public", "Ljava/lang/Number;", 2, t_param),
+                    ctor("public", "Ljava/lang/String;", 2, ""),
+                ),
+            ),
+            smali(
+                "st/Sub",
+                "st/Base",
+                &format!(
+                    "{base_integer}\n.method public constructor <init>(I)V\n    .registers 3\n\
+                     \x20   const/4 v0, 0x0\n\
+                     \x20   invoke-direct {{p0, v0}}, Lst/Base;-><init>(Ljava/lang/String;)V\n\
+                     \x20   return-void\n.end method\n",
+                ),
+            ),
+            smali("st/NoCtorG", "st/Base", base_integer),
+            smali(
+                "st/Top",
+                "java/lang/Object",
+                &ctor("protected", "Ljava/lang/String;", 2, &io),
+            ),
+            smali("st/Mid", "st/Top", ""),
+            smali("st/Low", "st/Mid", ""),
+            smali("st/Lower", "st/Low", ""),
+            smali("st/Thr", "java/lang/Object", &ctor("public", "", 1, &io)),
+            smali("st/ThrSub", "st/Thr", ""),
+            smali(
+                "st/Unc",
+                "java/lang/Object",
+                &ctor(
+                    "public",
+                    "",
+                    1,
+                    &throws("Ljava/lang/IllegalStateException;"),
+                ),
+            ),
+            smali("st/UncSub", "st/Unc", ""),
+        ]
+    }
+
+    /// The constructor the export synthesises for a class without one.
+    fn synthesised(access: &str, simple: &str, throws: &str, call: &str) -> String {
+        format!(
+            "    {access} {simple}(){throws} {{\n        {call}\n        \
+             throw new AssertionError(\"dex-rs: no constructor in the input\");\n    }}"
+        )
+    }
+
+    #[test]
+    fn stub_super_calls_cast_through_the_generic_superclass_and_chains_declare_throws() {
+        // `docs/DECOMPILE.md` §11 (the cast defaults as the class sees the superclass
+        // constructor) and §9 (a class R8 left without a constructor whose superclass's
+        // constructor without parameters, its own or the synthesised one, declares a
+        // checked exception gets a synthesised constructor declaring it).
+        let Some((_scratch, dex)) = common::smali::assemble("stub-generic", &stub_classes()) else {
+            return;
+        };
+        let artifact = common::open(&dex);
+        let entries = common::entries(&artifact);
+        let program = common::program(&entries, Some(common::embedded()));
+        let sub_ctor = program
+            .symbols()
+            .lookup_method_desc("Lst/Sub;-><init>(I)V")
+            .unwrap();
+        let opts = DecompileOptions {
+            force_fallback: BTreeSet::from([sub_ctor]),
+            ..DecompileOptions::default()
+        };
+        let hooks = dexrs_decompile::Hooks::none();
+        let plan = dexrs_decompile::plan(&program, &opts, &hooks);
+        let mut units: Vec<(String, String)> = Vec::new();
+        for u in plan.unit_ids() {
+            let o = dexrs_decompile::decompile_unit(&program, &plan, u, &opts, &hooks).unwrap();
+            units.push((o.path, o.text));
+        }
+        let text = |file: &str| {
+            units
+                .iter()
+                .find(|(p, _)| p == file)
+                .map_or_else(|| panic!("no {file}"), |(_, t)| t.as_str())
+        };
+        let sub = text("st/Sub.java");
+        assert!(sub.contains("super((Integer) null);"), "{sub}");
+        assert!(!sub.contains("(Number) null"), "{sub}");
+        let g = text("st/NoCtorG.java");
+        assert!(
+            g.contains(&synthesised(
+                "private",
+                "NoCtorG",
+                "",
+                "super((Integer) null);"
+            )),
+            "{g}"
+        );
+        let mid = text("st/Mid.java");
+        assert!(
+            mid.contains(&synthesised(
+                "protected",
+                "Mid",
+                " throws IOException",
+                "super(null);"
+            )),
+            "{mid}"
+        );
+        for (file, access, simple) in [
+            ("st/Low.java", "protected", "Low"),
+            ("st/Lower.java", "private", "Lower"),
+            ("st/ThrSub.java", "private", "ThrSub"),
+        ] {
+            let t = text(file);
+            assert!(
+                t.contains(&synthesised(
+                    access,
+                    simple,
+                    " throws IOException",
+                    "super();"
+                )),
+                "{t}"
+            );
+        }
+        let unc = text("st/UncSub.java");
+        assert!(!unc.contains("UncSub("), "{unc}");
+        assert!(!unc.contains("AssertionError"), "{unc}");
+        let sources: Vec<(&str, &str)> = units
+            .iter()
+            .map(|(p, t)| (p.as_str(), t.as_str()))
+            .collect();
+        if let Some(r) = common::javac("stub-generic", &sources) {
+            let all: Vec<&str> = units.iter().map(|(_, t)| t.as_str()).collect();
+            r.unwrap_or_else(|e| panic!("javac rejects:\n{}\n{e}", all.join("\n")));
+        }
+    }
+
+    /// A class `Signature` annotation of the concatenated `parts`, indented by `indent`.
+    fn signature(indent: &str, parts: &[&str]) -> String {
+        let values: Vec<String> = parts
+            .iter()
+            .map(|p| format!("{indent}    \"{p}\""))
+            .collect();
+        format!(
+            "{indent}.annotation system Ldalvik/annotation/Signature;\n{indent}    value = {{\n\
+             {}\n{indent}    }}\n{indent}.end annotation\n",
+            values.join(",\n")
+        )
+    }
+
+    /// Package `er`: `Base<T extends Number>` has `Base(T)` and `Base(Constable)`; `Sub
+    /// extends Base<Integer>` and `GSub<U extends Number> extends Base<U>` have a constructor
+    /// (forced to a stub by the test), `NoCtorI extends Base<Integer>` and `GNoCtor<U extends
+    /// Number> extends Base<U>` none.
+    fn erased_classes() -> Vec<(String, String)> {
+        let base_integer = signature("", &["Ler/Base<", "Ljava/lang/Integer;", ">;"]);
+        let base_u = signature(
+            "",
+            &["<U:", "Ljava/lang/Number;", ">", "Ler/Base<", "TU;", ">;"],
+        );
+        let sub_ctor = "\n.method public constructor <init>(I)V\n    .registers 3\n\
+                        \x20   const/4 v0, 0x0\n\
+                        \x20   invoke-direct {p0, v0}, Ler/Base;-><init>(Ljava/lang/constant/Constable;)V\n\
+                        \x20   return-void\n.end method\n";
+        vec![
+            smali(
+                "er/Base",
+                "java/lang/Object",
+                &format!(
+                    "{}\n{}{}",
+                    signature(
+                        "",
+                        &["<T:", "Ljava/lang/Number;", ">", "Ljava/lang/Object;"]
+                    ),
+                    ctor(
+                        "public",
+                        "Ljava/lang/Number;",
+                        2,
+                        &signature("    ", &["(TT;)V"])
+                    ),
+                    ctor("public", "Ljava/lang/constant/Constable;", 2, ""),
+                ),
+            ),
+            smali("er/Sub", "er/Base", &format!("{base_integer}{sub_ctor}")),
+            smali("er/GSub", "er/Base", &format!("{base_u}{sub_ctor}")),
+            smali("er/NoCtorI", "er/Base", &base_integer),
+            smali("er/GNoCtor", "er/Base", &base_u),
+        ]
+    }
+
+    #[test]
+    fn stub_super_calls_of_a_class_printed_raw_cast_to_the_erasure() {
+        // `docs/DECOMPILE.md` §11: the defaults are cast to the types the class sees through
+        // its generic superclass only when it prints that superclass. A class in
+        // `erase_class` prints `extends Base`, where `(U) null` names a type variable it no
+        // longer declares and `(Integer) null` fits both `Base(Number)` and
+        // `Base(Constable)`: the erasure `(Number) null` selects the one constructor. The
+        // same program printed generic keeps the seen types.
+        let Some((_scratch, dex)) = common::smali::assemble("stub-erased", &erased_classes())
+        else {
+            return;
+        };
+        let artifact = common::open(&dex);
+        let entries = common::entries(&artifact);
+        let program = common::program(&entries, Some(common::embedded()));
+        let s = program.symbols();
+        let forced = BTreeSet::from(["Ler/Sub;-><init>(I)V", "Ler/GSub;-><init>(I)V"].map(|d| {
+            s.lookup_method_desc(d)
+                .unwrap_or_else(|| panic!("no method {d}"))
+        }));
+        let erased = BTreeSet::from(
+            ["er/Sub", "er/GSub", "er/NoCtorI", "er/GNoCtor"]
+                .map(|c| common::class_named(&program, c)),
+        );
+        let hooks = dexrs_decompile::Hooks::none();
+        for (erase, integer, u) in [
+            (true, "(Number) null", "(Number) null"),
+            (false, "(Integer) null", "(U) null"),
+        ] {
+            let opts = DecompileOptions {
+                force_fallback: forced.clone(),
+                erase_class: if erase {
+                    erased.clone()
+                } else {
+                    BTreeSet::new()
+                },
+                ..DecompileOptions::default()
+            };
+            let plan = dexrs_decompile::plan(&program, &opts, &hooks);
+            let mut units: Vec<(String, String)> = Vec::new();
+            for id in plan.unit_ids() {
+                let o =
+                    dexrs_decompile::decompile_unit(&program, &plan, id, &opts, &hooks).unwrap();
+                units.push((o.path, o.text));
+            }
+            let text = |file: &str| {
+                units
+                    .iter()
+                    .find(|(p, _)| p == file)
+                    .map_or_else(|| panic!("no {file}"), |(_, t)| t.as_str())
+            };
+            for (file, simple, cast, stub) in [
+                ("er/Sub.java", "Sub", integer, true),
+                ("er/GSub.java", "GSub", u, true),
+                ("er/NoCtorI.java", "NoCtorI", integer, false),
+                ("er/GNoCtor.java", "GNoCtor", u, false),
+            ] {
+                let t = text(file);
+                let header = if erase {
+                    " extends Base {"
+                } else {
+                    " extends Base<"
+                };
+                assert!(t.contains(header), "erase {erase}:\n{t}");
+                let call = format!("super({cast});");
+                if stub {
+                    assert!(t.contains(&call), "erase {erase}:\n{t}");
+                } else {
+                    let want = synthesised("private", simple, "", &call);
+                    assert!(t.contains(&want), "erase {erase}:\n{t}");
+                }
+                for wrong in ["(U) null", "(Integer) null", "(Number) null"] {
+                    if wrong != cast {
+                        assert!(!t.contains(wrong), "erase {erase}: {wrong}\n{t}");
+                    }
+                }
+            }
+            let sources: Vec<(&str, &str)> = units
+                .iter()
+                .map(|(p, t)| (p.as_str(), t.as_str()))
+                .collect();
+            if let Some(r) = common::javac("stub-erased", &sources) {
+                let all: Vec<&str> = units.iter().map(|(_, t)| t.as_str()).collect();
+                r.unwrap_or_else(|e| {
+                    panic!("erase {erase}: javac rejects:\n{}\n{e}", all.join("\n"))
+                });
+            }
+        }
+    }
 }

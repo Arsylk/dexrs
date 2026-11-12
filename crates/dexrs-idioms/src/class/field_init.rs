@@ -800,9 +800,16 @@ fn collect_declared(e: &Expr, out: &mut Vec<LocalId>, depth: usize, in_lambda: b
     });
 }
 
-/// Moves `v` (code of a body with table `locals`) into a field initialiser: its lambda
-/// locals are copied into a fresh table and renumbered.
-pub(super) fn detach(mut v: Expr, locals: &[LocalDecl]) -> (Expr, Vec<LocalDecl>) {
+/// Moves `v` (code of method `origin`'s body, with table `locals`) into a field
+/// initialiser: its lambda locals are copied into a fresh table and renumbered, each with
+/// [`LocalDecl::origin`] set to `origin` unless it has one already (a lambda inlined into
+/// `origin` brought it from its implementation method), so that finish asks the local name
+/// provider about it with the IR its values index (`docs/PLUGINS.md` §4.3).
+pub(super) fn detach(
+    mut v: Expr,
+    locals: &[LocalDecl],
+    origin: MethodId,
+) -> (Expr, Vec<LocalDecl>) {
     let own = lambda_locals(&v);
     if own.is_empty() {
         return (v, Vec::new());
@@ -819,7 +826,9 @@ pub(super) fn detach(mut v: Expr, locals: &[LocalDecl]) -> (Expr, Vec<LocalDecl>
         let Some(n) = LocalId::from_index(table.len()) else {
             break;
         };
-        table.push(d.clone());
+        let mut d = d.clone();
+        d.origin.get_or_insert(origin);
+        table.push(d);
         map.insert(l, n);
     }
     util::renumber_expr(&mut v, &map, 0);
@@ -840,7 +849,7 @@ fn apply_folds(
     if let Some(m) = unit.classes.get_mut(ci).and_then(|c| c.method_mut(src)) {
         let locals = m.body.locals.clone();
         for f in folds {
-            let (v, table) = detach(f.value, &locals);
+            let (v, table) = detach(f.value, &locals, src);
             values.push((f.field, v, table));
         }
         let mut kept = Vec::new();
@@ -900,7 +909,7 @@ fn apply_instance(
                     ..
                 }) = s
                 {
-                    let (v, table) = detach(*value, &method.body.locals);
+                    let (v, table) = detach(*value, &method.body.locals, method.id);
                     values.push((*f, v, table));
                 }
             }

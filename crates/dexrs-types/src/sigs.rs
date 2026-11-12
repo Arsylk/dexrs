@@ -842,12 +842,56 @@ pub fn erased_subtype(
     sub: &Type,
     sup: &Type,
 ) -> Subtype {
-    let sub = sigs.erasure(program, sub);
-    let sup = sigs.erasure(program, sup);
-    erased_subtype_of(program, &sub, &sup)
+    erased_subtype_by(program, sigs, sub, sup, |x, y| class_subtype(program, x, y))
 }
 
-fn erased_subtype_of(program: &Program<'_>, sub: &Type, sup: &Type) -> Subtype {
+/// [`erased_subtype`], asking `classes` whether one class type is a subtype of another (a
+/// memo of [`class_subtype`]: type inference keeps one per method).
+pub(crate) fn erased_subtype_by(
+    program: &Program<'_>,
+    sigs: &UnitSignatures,
+    sub: &Type,
+    sup: &Type,
+    classes: impl FnOnce(TypeId, TypeId) -> Subtype,
+) -> Subtype {
+    let sub = sigs.erasure(program, sub);
+    let sup = sigs.erasure(program, sup);
+    erased_subtype_of(program, &sub, &sup, classes)
+}
+
+/// Whether class type `sub` is a subtype of class type `sup`, exactly as
+/// [`Program::is_subtype`] answers, at once when it is because the definition of `sub` lists
+/// `sup`, an interface the program defines, among its interfaces. The model then finds `sup`
+/// among the interfaces of `sub` itself, the first it reads; finding that by the reverse
+/// index ([`Program::implementers`], a short list in class-id order) instead of walking
+/// every interface of `sub` keeps a class implementing thousands of interfaces linear: each
+/// `invoke-super` or `invoke-interface` of one of them asked that walk again. Both types must
+/// be class descriptors: the model gives a `class_def` whose type is an array or primitive
+/// descriptor a class id (an unverified entry) but answers by the array rules for it, so such
+/// a definition, an index the model truncated, or any other shape is left to the model.
+pub(crate) fn class_subtype(program: &Program<'_>, sub: TypeId, sup: TypeId) -> Subtype {
+    let s = program.symbols();
+    if sub != sup
+        && sub != program.object_type()
+        && program.is_finished()
+        && s.is_class(sub)
+        && s.is_class(sup)
+    {
+        if let (Some(c), Some(d)) = (program.class_id(sub), program.class(sup)) {
+            if d.access.is_interface() && program.implementers(sup).binary_search(&c).is_ok() {
+                return Subtype::Yes;
+            }
+        }
+    }
+    program.is_subtype(sub, sup)
+}
+
+fn erased_subtype_of(
+    program: &Program<'_>,
+    sub: &Type,
+    sup: &Type,
+    classes: impl FnOnce(TypeId, TypeId) -> Subtype,
+) -> Subtype {
     let object = program.object_type();
     let symbols = program.symbols();
     let (mut a, mut b) = (sub, sup);
@@ -861,7 +905,7 @@ fn erased_subtype_of(program: &Program<'_>, sub: &Type, sup: &Type) -> Subtype {
                 return Subtype::Yes;
             }
             (Type::Class { ty: x, .. }, Type::Class { ty: y, .. }) => {
-                return program.is_subtype(*x, *y);
+                return classes(*x, *y);
             }
             (Type::Array(_), Type::Class { ty, .. }) => {
                 let d = symbols.get_type_string(*ty).map(|_| symbols.type_desc(*ty));
@@ -1759,7 +1803,177 @@ fn align(sig: usize, desc: usize, decl: &MethodDecl) -> Result<Vec<usize>, Ignor
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dexrs_model::ParamDecl;
+    use dexrs_model::{Dex, ParamDecl, Role};
+
+    #[test]
+    fn class_subtyping_answers_as_the_model_does() {
+        // The fast path of `class_subtype` (a class listing an interface it defines) and the
+        // model agree on every pair of class types of fixtures with interface hierarchies,
+        // shared lists, R8's merged ones and a program class extending the framework.
+        let mut yes = 0usize;
+        for name in [
+            "java-interfaces.dex",
+            "java-interfaces.r8.dex",
+            "java-generics.dex",
+            "java-inner.r8.dex",
+            "smali-misc.dex",
+        ] {
+            let bytes = std::fs::read(dexrs_testkit::fixtures_dir().join(name)).unwrap();
+            let mut p = Program::new();
+            p.add_dex(name, Dex::open(&bytes).unwrap(), Role::Primary)
+                .unwrap();
+            p.finish().unwrap();
+            let s = p.symbols();
+            let types: Vec<TypeId> = s
+                .type_ids()
+                .filter(|&t| s.type_desc(t).starts_with('L'))
+                .collect();
+            for &x in &types {
+                for &y in &types {
+                    let got = class_subtype(&p, x, y);
+                    assert_eq!(
+                        got,
+                        p.is_subtype(x, y),
+                        "{name}: {} <: {}",
+                        s.type_desc(x),
+                        s.type_desc(y)
+                    );
+                    yes += usize::from(got == Subtype::Yes && x != y);
+                }
+            }
+        }
+        assert!(yes > 0);
+    }
+
+    #[test]
+    fn class_subtyping_answers_as_the_model_does_for_every_listed_interface() {
+        // Every (class, interface it lists) pair of every DEX file and APK under
+        // fixtures/dex, the pairs the fast path answers, and every pair the reverse index
+        // lists: the fast path and the model agree on each.
+        let mut listed = 0usize;
+        for f in dexrs_testkit::fixtures() {
+            let artifact = dexrs_container::Artifact::open(&f.path)
+                .unwrap_or_else(|e| panic!("{}: {e}", f.name));
+            let entries = artifact
+                .dex_entries()
+                .unwrap_or_else(|e| panic!("{}: {e}", f.name));
+            let mut p = Program::new();
+            for e in &entries {
+                let dex = e.open().unwrap_or_else(|err| panic!("{e}: {err}"));
+                p.add_dex(&e.to_string(), dex, Role::Primary)
+                    .unwrap_or_else(|err| panic!("{e}: {err}"));
+            }
+            p.finish().unwrap();
+            let s = p.symbols();
+            let check = |sub: TypeId, sup: TypeId| {
+                assert_eq!(
+                    class_subtype(&p, sub, sup),
+                    p.is_subtype(sub, sup),
+                    "{}: {} <: {}",
+                    f.name,
+                    s.type_desc(sub),
+                    s.type_desc(sup)
+                );
+            };
+            for c in p.classes() {
+                for &t in c.interfaces.iter() {
+                    check(c.ty, t);
+                    listed += usize::from(p.class(t).is_some_and(|d| d.access.is_interface()));
+                }
+            }
+            for i in p.classes().filter(|d| d.access.is_interface()) {
+                for &c in p.implementers(i.ty) {
+                    check(p.class_by_id(c).ty, i.ty);
+                }
+            }
+        }
+        assert!(listed > 0, "no fixture lists a defined interface");
+    }
+
+    /// `bytes` with the `class_idx` of `class_def` `def` set to type `ty`.
+    fn with_class_idx(bytes: &[u8], def: u32, ty: u32) -> Vec<u8> {
+        let dex = Dex::open(bytes).unwrap();
+        let at = dex
+            .class_defs()
+            .record_offset(dexrs_model::ClassDefIdx(def))
+            .unwrap()
+            .0 as usize;
+        let mut out = bytes.to_vec();
+        out[at..at + 4].copy_from_slice(&ty.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn class_subtyping_leaves_definitions_of_array_types_to_the_model() {
+        // An unverified entry can give an array type a `class_def` (`Dex::verify` refuses
+        // it, the model accepts it): the model then answers by the array rules, and so must
+        // the fast path, whether the array-typed definition lists the interface or is the
+        // interface another class lists.
+        let bytes =
+            std::fs::read(dexrs_testkit::fixtures_dir().join("java-interfaces.dex")).unwrap();
+        let dex = Dex::open(&bytes).unwrap();
+        let defs: Vec<_> = dex.class_defs().iter().collect();
+        let desc =
+            |t: dexrs_model::TypeIdx| dex.type_desc(t).unwrap().to_string_lossy().into_owned();
+        let ifaces: Vec<(usize, dexrs_model::TypeIdx)> = defs
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.access.is_interface())
+            .map(|(i, d)| (i, d.class))
+            .collect();
+        // A class listing an interface the file defines, and that interface's definition.
+        let (class_def, iface_def, iface, slot) = defs
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| !d.access.is_interface())
+            .find_map(|(i, d)| {
+                let list = dex.interfaces(d).ok()?;
+                list.iter().enumerate().find_map(|(k, t)| {
+                    let &(j, _) = ifaces.iter().find(|&&(_, x)| x == t)?;
+                    let at = d.interfaces_off?.0 as usize + 4 + 2 * k;
+                    Some((i, j, t, at))
+                })
+            })
+            .expect("a class implementing an interface the file defines");
+        let array = (0..dex.type_ids().len())
+            .map(dexrs_model::TypeIdx)
+            .find(|&t| desc(t).starts_with('['))
+            .expect("an array type");
+        let class_desc = desc(defs[class_def].class);
+        let (iface_desc, array_desc) = (desc(iface), desc(array));
+        let as_u32 = |i: usize| u32::try_from(i).unwrap();
+        // The class's definition defines the array type, which lists the interface.
+        let sub_patched = with_class_idx(&bytes, as_u32(class_def), array.0);
+        // The interface's definition defines the array type, which the class lists.
+        let mut sup_patched = with_class_idx(&bytes, as_u32(iface_def), array.0);
+        let entry = u16::try_from(array.0).unwrap().to_le_bytes();
+        sup_patched[slot..slot + 2].copy_from_slice(&entry);
+        for (patched, sub, sup) in [
+            (&sub_patched, &array_desc, &iface_desc),
+            (&sup_patched, &class_desc, &array_desc),
+        ] {
+            let mut p = Program::new();
+            p.add_dex("patched", Dex::open(patched).unwrap(), Role::Primary)
+                .unwrap();
+            p.finish().unwrap();
+            let s = p.symbols();
+            let (sub, sup) = (s.lookup_type(sub).unwrap(), s.lookup_type(sup).unwrap());
+            // The shape the fast path would take: `sub` has a class id and the reverse index
+            // lists it under `sup`, a defined interface.
+            let c = p
+                .class_id(sub)
+                .expect("the patched definition gives a class id");
+            assert!(p.class(sup).is_some_and(|d| d.access.is_interface()));
+            assert!(p.implementers(sup).contains(&c), "{}", s.type_desc(sup));
+            assert_eq!(p.is_subtype(sub, sup), Subtype::No);
+            assert_eq!(class_subtype(&p, sub, sup), Subtype::No);
+            let sigs = UnitSignatures::builder(&p).finish();
+            assert_eq!(
+                erased_subtype(&p, &sigs, &Type::class(sub), &Type::class(sup)),
+                Subtype::No
+            );
+        }
+    }
 
     fn decl(params: Option<&[u32]>) -> MethodDecl {
         MethodDecl {

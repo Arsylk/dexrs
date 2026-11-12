@@ -9,6 +9,12 @@
 //! stores, `aget`, `array-length` and the read-only JDK members of §4.4. The contents are
 //! then the stores applied in dominance order. The plugin's rule (every `aput` on the
 //! variable in program order, unresolved ones skipped) is not ported (§14).
+//!
+//! P's own earlier executions are on such a path too when P can run again before A does (P
+//! lies on a cycle that does not pass A: a call in a loop over an array built before it). P
+//! is then held to the same rule: only a read of the array keeps its contents known, so a
+//! call that may write it (a stateful decoder's `next(state)`) never sees the first
+//! iteration's contents on every iteration.
 
 #![allow(
     clippy::many_single_char_names,
@@ -180,31 +186,9 @@ pub fn known_array(
                 Op::ArrayGet { array, index, .. }
                     if aliases.contains(&array) && !aliases.contains(&index) => {}
                 Op::ArrayLength { .. } | Op::CheckCast { .. } | Op::Phi { .. } => {}
-                Op::Invoke {
-                    target: InvokeTarget::Method(m),
-                    args,
-                    ..
-                } => {
-                    let sym = symbols.get_method(m)?;
-                    let class = symbols.type_desc(sym.class);
-                    let name = symbols.get_string(sym.name)?;
-                    let desc = symbols.proto_descriptor(sym.proto);
-                    let ops = ir.operands_of(args);
-                    // Static calls have no receiver; the read-only list counts parameters.
-                    let skip = usize::from(!matches!(
-                        inst.op,
-                        Op::Invoke {
-                            kind: dexrs_model::InvokeKind::Static,
-                            ..
-                        }
-                    ));
-                    for (k, a) in ops.iter().enumerate() {
-                        if aliases.contains(a) {
-                            let param = k.checked_sub(skip);
-                            if param.is_none_or(|p| !read_only_consumer(class, name, &desc, p)) {
-                                return None;
-                            }
-                        }
+                Op::Invoke { .. } => {
+                    if !invoke_reads_only(ir, symbols, inst, &aliases)? {
+                        return None;
                     }
                 }
                 _ => return None,
@@ -217,6 +201,15 @@ pub fn known_array(
         }
         if let Terminator::If { lhs, rhs, .. } = block.term {
             if aliases.contains(&lhs) || rhs.is_some_and(|r| aliases.contains(&r)) {
+                return None;
+            }
+        }
+    }
+    // 4. P's earlier executions, when P can run again before A: P must only read the array.
+    if let Some(p) = ir.inst(at) {
+        if uses_any(ir, p, &aliases) && !reads_only(ir, symbols, p, &aliases)? {
+            fuel.consume(ir.blocks.len() as u64).ok()?;
+            if reruns_before(flow, def, at)? {
                 return None;
             }
         }
@@ -237,6 +230,96 @@ pub fn known_array(
         def,
         aliases,
     })
+}
+
+/// Whether instruction `inst` only reads the array whose values are `aliases`: an `aget` of
+/// it (not indexed by it), `array-length`, a cast, or a call that passes it only to
+/// parameters of the read-only list of §4.4. `None` when a symbol does not resolve.
+fn reads_only(
+    ir: &MethodIr,
+    symbols: &Symbols,
+    inst: &dexrs_ir::Inst,
+    aliases: &BTreeSet<ValueId>,
+) -> Option<bool> {
+    Some(match inst.op {
+        Op::ArrayGet { array, index, .. } => aliases.contains(&array) && !aliases.contains(&index),
+        Op::ArrayLength { .. } | Op::CheckCast { .. } => true,
+        Op::Invoke { .. } => invoke_reads_only(ir, symbols, inst, aliases)?,
+        _ => false,
+    })
+}
+
+/// Whether call `inst` passes the array whose values are `aliases` only to parameters of the
+/// read-only list of §4.4 (never as a receiver); `None` when its method does not resolve.
+fn invoke_reads_only(
+    ir: &MethodIr,
+    symbols: &Symbols,
+    inst: &dexrs_ir::Inst,
+    aliases: &BTreeSet<ValueId>,
+) -> Option<bool> {
+    let Op::Invoke {
+        kind,
+        target: InvokeTarget::Method(m),
+        args,
+        ..
+    } = inst.op
+    else {
+        return Some(false);
+    };
+    let sym = symbols.get_method(m)?;
+    let class = symbols.type_desc(sym.class);
+    let name = symbols.get_string(sym.name)?;
+    let desc = symbols.proto_descriptor(sym.proto);
+    // Static calls have no receiver; the read-only list counts parameters.
+    let skip = usize::from(kind != dexrs_model::InvokeKind::Static);
+    Some(
+        ir.operands_of(args)
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| aliases.contains(a))
+            .all(|(k, _)| {
+                k.checked_sub(skip)
+                    .is_some_and(|p| read_only_consumer(class, name, &desc, p))
+            }),
+    )
+}
+
+/// Whether instruction `p` can execute again after it completes before `a` does: some path
+/// from `p` back to `p` does not pass `a`'s normal completion. `a` dominates `p`. When both
+/// are in one block, `a` comes first and runs before every later `p` of that block. Entering
+/// `a`'s block otherwise runs `a`, unless an instruction before it throws: its catch edges
+/// are followed. `None` when either has no position.
+fn reruns_before(flow: &Flow<'_>, a: InstId, p: InstId) -> Option<bool> {
+    let ir = flow.ir();
+    let (ab, _) = flow.position(a)?;
+    let (pb, _) = flow.position(p)?;
+    if ab == pb {
+        return Some(false);
+    }
+    let mut seen = vec![false; ir.blocks.len()];
+    let mut work: Vec<dexrs_ir::BlockId> = ir
+        .block(pb)
+        .map(|b| b.succs.iter().map(|s| s.block).collect())
+        .unwrap_or_default();
+    while let Some(b) = work.pop() {
+        let Some(flag) = seen.get_mut(b.index()) else {
+            continue;
+        };
+        if *flag {
+            continue;
+        }
+        *flag = true;
+        if b == pb {
+            return Some(true);
+        }
+        let Some(block) = ir.block(b) else { continue };
+        if b == ab {
+            work.extend(block.catches.iter().map(|c| c.handler));
+        } else {
+            work.extend(block.succs.iter().map(|s| s.block));
+        }
+    }
+    Some(false)
 }
 
 /// A store into the array.

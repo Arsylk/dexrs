@@ -18,6 +18,12 @@ sha2 = { workspace = true }
 dexrs-container = { workspace = true }
 dexrs-decompile = { workspace = true }
 dexrs-lift = { workspace = true }
+dexrs-format = { workspace = true }
+dexrs-insn = { workspace = true }
+dexrs-idioms = { workspace = true }
+dexrs-ast = { workspace = true }
+dexrs-testkit = { workspace = true, features = ["classset"] }
+rayon = { workspace = true }
 
 [lints]
 workspace = true

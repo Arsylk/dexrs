@@ -671,8 +671,38 @@ fn seen_ctor_params(
     ctor: MethodId,
     fuel: &mut Fuel,
 ) -> Vec<Option<JType>> {
-    let mut b = dexrs_types::UnitSignatures::builder(facts.program)
-        .with_limit(SEEN_WORK.min(fuel.remaining()));
+    seen_super_ctor_params(facts.program, class, ctor, fuel)
+}
+
+/// The parameter types of superclass constructor `ctor` as class `class`, a direct subclass
+/// of the constructor's class, sees them through its generic superclass (JLS §4.5.2:
+/// `Base(T extends Number)` seen from `Sub extends Base<Integer>` is `Base(Integer)`), the
+/// types the cast default arguments of a `super(..)` call take (`docs/DECOMPILE.md` §8,
+/// constructor prologue row, and §11): `super((Integer) null)`, where the erasure
+/// `(Number) null` converts to no type argument the class binds and is ambiguous beside a
+/// `Base(String)`. Read from the classes' and the constructor's signatures, once, with at
+/// most 4,096 units of work charged to `fuel`. A parameter whose type names a type variable
+/// the constructor of `class` cannot name (the superclass constructor's own), or that
+/// cannot be written in a cast (a wildcard, an intersection), is `None`; every parameter is
+/// when the signatures do not say (no signature, a raw superclass) or the work ran out. The
+/// caller then casts to the descriptor's erasure. The result is empty or has one entry per
+/// parameter.
+///
+/// The types are those of `class`'s `Signature`, so they fit only a class that prints its
+/// generic header: the caller must cast to the erasure instead when `class` prints raw (an
+/// `erase_class` class, or one whose header falls back to its erasure), where a seen type
+/// can name a type variable the class no longer declares (`(U) null`) or make the call
+/// ambiguous among the raw superclass's constructors (`(Integer) null` beside `Base(Number)`
+/// and `Base(Constable)`).
+#[must_use]
+pub fn seen_super_ctor_params(
+    program: &dexrs_model::Program<'_>,
+    class: TypeId,
+    ctor: MethodId,
+    fuel: &mut Fuel,
+) -> Vec<Option<JType>> {
+    let mut b =
+        dexrs_types::UnitSignatures::builder(program).with_limit(SEEN_WORK.min(fuel.remaining()));
     b.add_class(class);
     b.add_callee(ctor, InvokeKind::Direct);
     let sigs = b.finish_charged(fuel);
@@ -2985,6 +3015,12 @@ fn same_helper(a: &SynthMethodAst, b: &SynthMethodAst) -> bool {
             .iter()
             .zip(&b.body.stmts)
             .all(|(x, y)| util::same_stmt(x, y))
+}
+
+/// Whether `name` is one this pass gives a `dexrs$arg` helper (`dexrs$arg`, `dexrs$arg$2`,
+/// ..), whose body legalise rewrites (`crate::expr::legalise::rewrites_synth`).
+pub(crate) fn is_arg_helper_name(name: &str) -> bool {
+    is_helper_name(name, ARG)
 }
 
 /// Whether `name` is one this pass gives its helpers of base `base` (`dexrs$pre`,

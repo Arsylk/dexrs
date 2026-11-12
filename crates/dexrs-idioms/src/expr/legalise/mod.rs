@@ -45,13 +45,16 @@
 //!    cannot be shown to throw keeps its type, and the body gains a first statement `if
 //!    (false) { throw (E) null; }`, which javac compiles to nothing.
 //!
-//! Clauses 2 to 8 rewrite as well the bodies of an interface's `dexrs$clinit` helpers
-//! ([`rewrites_synth`]): the field-initialisers pass moves statements of `<clinit>` into
-//! them during the fixpoint, before legalise runs, and they need what any body needs (a
-//! cast on a `null` argument of an overloaded call, on a `null` receiver, the `if (false)`
-//! throw of a catch clause, a final copy for a capture). The other synthesised methods
-//! (`dexrs$arg`, `dexrs$sneaky`, `dexrs$super$..`, finish's) are built typed by the pass that
-//! adds them and are left alone.
+//! Clauses 2 to 8 rewrite as well the bodies of the helpers that hold code of another body
+//! ([`rewrites_synth`]): an interface's `dexrs$clinit` helpers, into which the
+//! field-initialisers pass moves statements of `<clinit>` during the fixpoint, before
+//! legalise runs; the constructor prologue's `dexrs$arg` helpers, into which it moves the
+//! statements that compute an argument of the constructor call; and the `dexrs$super$..`
+//! helpers of the first clause, whose `super` call takes the static method's arguments.
+//! They need what any body needs (a cast on a `null` argument of an overloaded call, on a
+//! `null` receiver, the `if (false)` throw of a catch clause, a final copy for a capture).
+//! The other synthesised methods (`dexrs$pre`, `dexrs$sneaky`, finish's) are built typed by
+//! the pass that adds them, hold no code of the input beyond one call, and are left alone.
 //!
 //! Two clauses of the row are the printer's (`dexrs-ast`): a hidden static field read by
 //! its simple name, and a read in a field initialiser or initializer block of a field
@@ -76,10 +79,13 @@ mod sneaky;
 mod supers;
 
 /// Whether the clauses rewrite the body of synthesised method `s` as they rewrite a
-/// method's: an interface's `dexrs$clinit` helper, which holds statements of `<clinit>`
-/// (see the module documentation).
+/// method's: an interface's `dexrs$clinit` helper, which holds statements of `<clinit>`, a
+/// constructor's `dexrs$arg` helper, which holds statements of its prologue, and a
+/// `dexrs$super$..` helper (see the module documentation).
 pub(crate) fn rewrites_synth(s: &SynthMethodAst) -> bool {
     crate::class::iface_init::is_helper_name(&s.name)
+        || crate::class::prologue::is_arg_helper_name(&s.name)
+        || s.name.starts_with(supers::SUPER_PREFIX)
 }
 
 /// The legalise pass.

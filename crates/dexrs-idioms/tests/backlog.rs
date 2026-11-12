@@ -1580,6 +1580,36 @@ fn a_throw_null_constructor_casts_through_the_generic_superclass() {
 }
 
 #[test]
+fn a_constructor_argument_helper_is_legalised() {
+    // `docs/DECOMPILE.md` §8, legalise row: C's constructor calls the overloaded `H.over`
+    // with `null` before computing the argument of `super(..)`; the constructor prologue
+    // moves both statements into a `dexrs$arg` helper during the fixpoint, and legalise,
+    // which runs after it, casts the argument there as it would in a method body
+    // (`H.over(null)` is ambiguous). The export compiles.
+    let Some((_s, dex)) = assemble("arg-helper-legalise", "ag") else {
+        return;
+    };
+    let set = framework();
+    let e = with_program(&dex, &set, export);
+    let c = e.unit("ag/C.java");
+    assert!(c.contains("super(dexrs$arg());"), "{c}");
+    let helper = member_text(c, "private static String dexrs$arg()");
+    assert!(helper.contains("H.over((String) null);"), "{helper}");
+    assert!(helper.contains("return H.make(\"x\");"), "{helper}");
+    assert!(e.low.is_empty(), "{:?}", e.low);
+    let Some(jc) = dexrs_testkit::javacheck_or_skip("a_constructor_argument_helper_is_legalised")
+    else {
+        return;
+    };
+    let scratch = ScratchDir::new("idioms-arg-helper-recompile");
+    let mut classpath = Vec::new();
+    if let Ok(android) = dexrs_testkit::android_jar() {
+        classpath.push(android);
+    }
+    compile(jc, &scratch.join("recompiled"), &e.sources, &classpath);
+}
+
+#[test]
 fn the_review_shapes_recompile() {
     // `docs/DECOMPILE.md` §13.2: the export of the rv program (the interface helper with a
     // legalised call, the shared super helper of a parameterised receiver, the throw-null

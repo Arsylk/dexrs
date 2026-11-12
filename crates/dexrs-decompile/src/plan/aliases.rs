@@ -125,8 +125,18 @@ pub(crate) fn compute(
             .insert(root.clone());
     }
     let stage_refs = irs.run().map(StagePlan::added_refs);
-    let obscured =
-        super::obscured::rename(program, units, decl_refs, stage_refs, &variables, &mut t);
+    let obscured = super::obscured::rename(
+        program,
+        units,
+        decl_refs,
+        stage_refs,
+        &variables,
+        super::obscured::Proposals {
+            provider: opts.names,
+            short,
+        },
+        &mut t,
+    );
     let mut renamed = kept.renamed;
     let s = program.symbols();
     for (f, class, root) in kept.constants {
@@ -332,7 +342,7 @@ impl<'a> ShortRule<'a> {
     }
 
     /// Whether the rule renames class `def`, printed under `name`.
-    fn class(&self, def: &ClassDef, name: &str) -> bool {
+    pub(crate) fn class(&self, def: &ClassDef, name: &str) -> bool {
         Self::is_short(name) && !self.protected.contains(&def.id)
     }
 
@@ -632,7 +642,7 @@ pub(crate) fn java_package(binary: &str) -> (String, bool) {
 }
 
 /// The part of a binary name after its last `/`.
-fn last_segment(binary: &str) -> &str {
+pub(crate) fn last_segment(binary: &str) -> &str {
     binary.rsplit_once('/').map_or(binary, |(_, s)| s)
 }
 

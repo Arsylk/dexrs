@@ -60,7 +60,7 @@ use dexrs_ast::{
 };
 use dexrs_idioms::{RefKey, referring_classes, type_to_jtype};
 use dexrs_ir::Op;
-use dexrs_model::{AccessFlags, ClassDef, FieldId, MethodId, Resolution, TypeId};
+use dexrs_model::{AccessFlags, ClassDef, FieldId, MethodId, Program, Resolution, TypeId};
 use dexrs_types::{Type, TypeParam};
 
 use crate::annotations::{self, Val};
@@ -260,7 +260,7 @@ fn class_ast(
         }
     }
     c.members.extend(clinit);
-    if let Some(ctor) = synthesised_ctor(cx, info) {
+    if let Some(ctor) = synthesised_ctor(cx, info, header_done) {
         c.members.push(MemberAst::Synth(ctor));
     }
     c.members.extend(methods);
@@ -270,27 +270,32 @@ fn class_ast(
 /// The constructor synthesised for class `info` when the input has none
 /// (`docs/DECOMPILE.md` §9: R8 removes every constructor of a class it proves never
 /// instantiated) and javac's default constructor would not compile, the superclass having
-/// no accessible constructor without parameters: `private C() throws .. { super(<cast
+/// no accessible constructor without parameters, or only one declaring a checked exception
+/// (a default constructor declares none), the one this rule synthesises for a superclass
+/// R8 left without a constructor included: `private C() throws .. { super(<cast
 /// defaults>); throw new AssertionError("dex-rs: no constructor in the input"); }`
 /// ([`stubs::synthesised_ctor`]), caused by the class; `protected` when a program class
 /// extends the class, so that javac's default constructor of a subclass R8 left without
 /// one as well can call it. An interface, an enum, an enum constant's body (which cannot
 /// declare one) and a record (whose canonical constructor Java declares implicitly) get
-/// none.
-fn synthesised_ctor(cx: &Cx<'_, '_>, info: &ClassInfo<'_>) -> Option<SynthMethodAst> {
+/// none. `generic` says whether the class prints its generic header (the `super(..)`
+/// defaults are cast through it only then). The plan decides which classes get one
+/// (`stubs::synthesised_table`), the same conditions read once for the whole program.
+fn synthesised_ctor(
+    cx: &Cx<'_, '_>,
+    info: &ClassInfo<'_>,
+    generic: bool,
+) -> Option<SynthMethodAst> {
     let def = info.def;
-    let s = cx.program.symbols();
-    if def.access.is_interface() || info.record.is_some() || extends_an_enum(cx, def) {
+    if def.access.is_interface()
+        || info.record.is_some()
+        || extends_an_enum(cx, def)
+        || stubs::has_ctor(cx.program, def)
+    {
         return None;
     }
-    let has_ctor = def
-        .methods
-        .iter()
-        .any(|m| s.get_method(m.id).and_then(|x| s.get_string(x.name)) == Some("<init>"));
-    if has_ctor {
-        return None;
-    }
-    let (stmts, throws) = stubs::synthesised_ctor(cx, info, stubs::no_constructor_throw(cx))?;
+    let (stmts, throws) =
+        stubs::synthesised_ctor(cx, info, stubs::no_constructor_throw(cx), generic)?;
     let access = if cx.program.subclasses(def.ty).is_empty() {
         AccessFlags::PRIVATE
     } else {
@@ -329,13 +334,19 @@ fn header(
 /// Whether class `def` extends `java.lang.Enum` (an enum) or an `ACC_ENUM` class (a
 /// constant body): only those take the `ACC_ENUM` flag of their `class_def` or `InnerClass`
 /// annotation as an enum declaration.
-fn extends_an_enum(cx: &Cx<'_, '_>, def: &ClassDef) -> bool {
-    cx.is_enum_base(def.superclass)
-        || def.superclass.is_some_and(|sup| {
-            cx.program
-                .class_decl(sup)
-                .is_some_and(|d| d.access.is_enum())
-        })
+pub(crate) fn extends_an_enum(cx: &Cx<'_, '_>, def: &ClassDef) -> bool {
+    extends_an_enum_of(cx.program, cx.known.enum_, def)
+}
+
+/// [`extends_an_enum`] outside a unit, `enum_` being `java.lang.Enum` when interned.
+pub(crate) fn extends_an_enum_of(
+    program: &Program<'_>,
+    enum_: Option<TypeId>,
+    def: &ClassDef,
+) -> bool {
+    def.superclass.is_some_and(|sup| {
+        Some(sup) == enum_ || program.class_decl(sup).is_some_and(|d| d.access.is_enum())
+    })
 }
 
 /// Whether some constructor of the class takes its enclosing class as its first parameter.
@@ -727,7 +738,7 @@ fn method_ast(
                 m.tier = Tier::Expression;
             } else {
                 let shape = stubs::shape_of(cx, info, &m);
-                stubs::fill(cx, info, &mut m, &mut body, shape, st);
+                stubs::fill(cx, info, &mut m, &mut body, shape, st, generic_header);
                 m.compact = compact_stub(info, &m, params_decl.as_deref());
             }
             m.body = body;

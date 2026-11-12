@@ -30,7 +30,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dexrs_model::{FieldId, MethodId, TypeId};
+use dexrs_model::{CodeUnit, FieldId, MethodId, TypeId};
 use dexrs_plugin::{StageFacts, WireValue};
 
 /// A static the junk-static scan of §4.8 classified.
@@ -65,6 +65,109 @@ pub struct StaticFact {
     pub class: TypeId,
     /// The value after the class's initialisation.
     pub value: WireValue,
+}
+
+/// Why the facts could not scan a method (`docs/DEOBF.md` §4.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum UnscannedReason {
+    /// The method has a code item that did not decode or lift.
+    Lift,
+    /// The scan of its class ran out of fuel (§1.3: the class counts as having every method
+    /// unscanned).
+    Budget,
+}
+
+impl UnscannedReason {
+    /// The reason's name in `report.json`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Lift => "lift",
+            Self::Budget => "budget",
+        }
+    }
+}
+
+/// What kind of init-graph edge enlarged a class's `during(D)` (§4.2, §12.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum EnlargeCause {
+    /// An unresolved reflective or method-handle invocation, or a `Class.forName` with
+    /// initialisation whose name is not a `const-string` (§4.2, second bullet).
+    Reflection,
+    /// A call to a framework member that receives a reference the evaluator does not model or
+    /// of a type a program class extends or implements (§4.2, first bullet).
+    FrameworkCallback,
+}
+
+impl EnlargeCause {
+    /// The cause's name in `report.json`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Reflection => "reflection",
+            Self::FrameworkCallback => "framework-callback",
+        }
+    }
+}
+
+/// One instruction whose unresolved init-graph edge enlarged a class's `during(D)` (§12.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DuringEnlargement {
+    /// The class D whose `during(D)` the edge enlarged.
+    pub class: TypeId,
+    /// The method holding the instruction.
+    pub method: MethodId,
+    /// The instruction's code unit in that method.
+    pub at: CodeUnit,
+    /// The kind of edge.
+    pub cause: EnlargeCause,
+    /// The number of methods the edge added to `during(D)` when the search of the init graph
+    /// first crossed it (methods reached through it and not reached before).
+    pub added: u64,
+}
+
+/// A write the facts could not resolve to a field, and how many fields it poisoned (§4.3,
+/// §12.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct UnresolvedWrite {
+    /// The method holding the write.
+    pub method: MethodId,
+    /// The write's code unit in that method.
+    pub at: CodeUnit,
+    /// The number of program fields it counts as an untrusted write of.
+    pub fields: u64,
+}
+
+/// A value or init-purity decision the facts refused because of the order of class
+/// initialisation (the `clinit-order` refusals of §12.3 that the facts make).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ClinitOrderRefusal {
+    /// The class whose initialisation the refusal concerns.
+    pub class: TypeId,
+    /// The static whose value was not recorded (§4.6 rule 3, §4.5), or `None` when the
+    /// class's init-purity was refused (§4.2: a run reached the initialisation of a class
+    /// whose init-purity was being decided, or of a class that is neither guaranteed nor
+    /// init-pure).
+    pub field: Option<FieldId>,
+    /// The instruction that refused, when one is known: the method and code unit.
+    pub site: Option<(MethodId, CodeUnit)>,
+    /// What refused, in words.
+    pub detail: &'static str,
+}
+
+/// What the facts report about themselves (`docs/DEOBF.md` §12.3), kept beside the facts the
+/// evaluator reads.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct FactsDiagnostics {
+    unscanned: BTreeMap<MethodId, UnscannedReason>,
+    disabled_fields: u64,
+    disabled_classes: u64,
+    unresolved_writes: Vec<UnresolvedWrite>,
+    enlargements: Vec<DuringEnlargement>,
+    clinit_order: Vec<ClinitOrderRefusal>,
+    loaders: BTreeSet<MethodId>,
+    framework_init: u64,
+    exhausted: bool,
 }
 
 /// The facts the evaluator reads.
@@ -104,6 +207,7 @@ pub struct EvalFacts {
     statics: BTreeMap<FieldId, StaticFact>,
     instance_strings: BTreeMap<FieldId, Box<[u16]>>,
     kinds: BTreeMap<FieldId, StaticKind>,
+    diagnostics: FactsDiagnostics,
 }
 
 impl StageFacts for EvalFacts {
@@ -119,7 +223,8 @@ impl EvalFacts {
         Self::default()
     }
 
-    /// Whether nothing is recorded.
+    /// Whether no fact is recorded that a query answers from (the report's entries do not
+    /// count).
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.classes.is_empty()
@@ -208,6 +313,120 @@ impl EvalFacts {
     /// The recorded static fields, in `FieldId` order.
     pub fn statics(&self) -> impl ExactSizeIterator<Item = (FieldId, &StaticFact)> {
         self.statics.iter().map(|(f, s)| (*f, s))
+    }
+
+    /// The recorded instance `String` fields (§4.7), in `FieldId` order.
+    pub fn instance_strings(&self) -> impl ExactSizeIterator<Item = (FieldId, &[u16])> {
+        self.instance_strings.iter().map(|(f, t)| (*f, &t[..]))
+    }
+
+    /// The classes the facts know, in `TypeId` order.
+    pub fn classes(&self) -> impl ExactSizeIterator<Item = (TypeId, &ClassFacts)> {
+        self.classes.iter().map(|(t, c)| (*t, c))
+    }
+
+    // What §12.3 reports of the facts. None of it changes a query's answer.
+
+    /// Records that method `m` could not be scanned, and why (§4.1). The first reason
+    /// recorded for a method stays.
+    pub fn insert_unscanned(&mut self, m: MethodId, reason: UnscannedReason) {
+        self.diagnostics.unscanned.entry(m).or_insert(reason);
+    }
+
+    /// Records how many fields and classes the unscanned methods disqualified (§4.1).
+    pub fn set_disabled(&mut self, fields: u64, classes: u64) {
+        self.diagnostics.disabled_fields = fields;
+        self.diagnostics.disabled_classes = classes;
+    }
+
+    /// Records an unresolved write and the number of fields it poisoned (§4.3).
+    pub fn push_unresolved_write(&mut self, write: UnresolvedWrite) {
+        self.diagnostics.unresolved_writes.push(write);
+    }
+
+    /// Records an enlargement of a class's `during(D)` (§4.2).
+    pub fn push_enlargement(&mut self, e: DuringEnlargement) {
+        self.diagnostics.enlargements.push(e);
+    }
+
+    /// Records a `clinit-order` refusal of the facts.
+    pub fn push_clinit_order(&mut self, r: ClinitOrderRefusal) {
+        self.diagnostics.clinit_order.push(r);
+    }
+
+    /// Records a method that constructs a class loader or calls `loadDex` (§4.1).
+    pub fn insert_loader_method(&mut self, m: MethodId) {
+        self.diagnostics.loaders.insert(m);
+    }
+
+    /// Records the number of init-purity decisions that rest on the framework-initialisation
+    /// assumption (§4.1).
+    pub fn set_framework_init_decisions(&mut self, n: u64) {
+        self.diagnostics.framework_init = n;
+    }
+
+    /// Records that the scan or the merge ran out of fuel, so the facts are a sound subset.
+    pub fn set_exhausted(&mut self) {
+        self.diagnostics.exhausted = true;
+    }
+
+    /// The methods that could not be scanned, with their reasons, in `MethodId` order (§4.1).
+    pub fn unscanned(&self) -> impl ExactSizeIterator<Item = (MethodId, UnscannedReason)> {
+        self.diagnostics.unscanned.iter().map(|(m, r)| (*m, *r))
+    }
+
+    /// The number of fields the unscanned methods disqualified (§4.1): fields that could
+    /// otherwise have counted as immutable.
+    #[must_use]
+    pub fn disabled_fields(&self) -> u64 {
+        self.diagnostics.disabled_fields
+    }
+
+    /// The number of classes the unscanned methods disqualified (§4.1): classes that get no
+    /// table, scalar or pool facts because one of their methods is unscanned.
+    #[must_use]
+    pub fn disabled_classes(&self) -> u64 {
+        self.diagnostics.disabled_classes
+    }
+
+    /// The unresolved writes and the fields each poisoned (§4.3), in the order of their
+    /// methods and code units.
+    #[must_use]
+    pub fn unresolved_writes(&self) -> &[UnresolvedWrite] {
+        &self.diagnostics.unresolved_writes
+    }
+
+    /// The `during(D)` enlargements by unresolved reflection or framework callbacks (§4.2),
+    /// in the order of their classes, then methods and code units.
+    #[must_use]
+    pub fn enlargements(&self) -> &[DuringEnlargement] {
+        &self.diagnostics.enlargements
+    }
+
+    /// The facts' `clinit-order` refusals, in class order.
+    #[must_use]
+    pub fn clinit_order_refusals(&self) -> &[ClinitOrderRefusal] {
+        &self.diagnostics.clinit_order
+    }
+
+    /// The methods that construct class loaders or call `loadDex` (§4.1), in `MethodId`
+    /// order.
+    pub fn loader_methods(&self) -> impl ExactSizeIterator<Item = MethodId> + '_ {
+        self.diagnostics.loaders.iter().copied()
+    }
+
+    /// The number of init-purity decisions that rest on the framework-initialisation
+    /// assumption (§4.1).
+    #[must_use]
+    pub fn framework_init_decisions(&self) -> u64 {
+        self.diagnostics.framework_init
+    }
+
+    /// Whether the scan or the merge ran out of fuel (§1.5): the facts are then the subset
+    /// it could prove sound.
+    #[must_use]
+    pub fn exhausted(&self) -> bool {
+        self.diagnostics.exhausted
     }
 }
 

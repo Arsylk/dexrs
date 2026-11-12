@@ -387,6 +387,9 @@ pub struct Plan {
     inner: Option<InnerTable>,
     this_keeping: ThisKeepingCtors,
     stage: Option<Arc<dyn StagePlan>>,
+    /// The `throws` clause of the constructor `docs/DECOMPILE.md` §9 synthesises for each
+    /// class that gets one, `None` when the plan holds no such table.
+    synthesised_ctors: Option<BTreeMap<ClassId, Box<[TypeId]>>>,
 }
 
 impl Plan {
@@ -483,6 +486,7 @@ impl Plan {
             inner: None,
             this_keeping: ThisKeepingCtors::builtin(),
             stage: None,
+            synthesised_ctors: None,
         })
     }
 
@@ -524,6 +528,30 @@ impl Plan {
     #[must_use]
     pub const fn this_keeping_ctors(&self) -> &ThisKeepingCtors {
         &self.this_keeping
+    }
+
+    /// The plan with `table` as the classes R8 left without a constructor that get one
+    /// synthesised (`docs/DECOMPILE.md` §9), each with the `throws` clause of that
+    /// constructor: decided once for the program, so that a class and its subclasses read the
+    /// same answer and no unit walks a chain of such superclasses again. Without it (the
+    /// default) a superclass without a constructor offers none.
+    #[must_use]
+    pub fn with_synthesised_ctors(mut self, table: BTreeMap<ClassId, Box<[TypeId]>>) -> Self {
+        self.synthesised_ctors = Some(table);
+        self
+    }
+
+    /// Whether the plan holds the table of [`with_synthesised_ctors`](Self::with_synthesised_ctors).
+    #[must_use]
+    pub const fn has_synthesised_ctors(&self) -> bool {
+        self.synthesised_ctors.is_some()
+    }
+
+    /// The `throws` clause of the constructor `docs/DECOMPILE.md` §9 synthesises for `class`,
+    /// `None` when the class gets none or the plan holds no table.
+    #[must_use]
+    pub fn synthesised_ctor(&self, class: ClassId) -> Option<&[TypeId]> {
+        self.synthesised_ctors.as_ref()?.get(&class).map(|t| &**t)
     }
 
     /// The plan's decision that `class` is inner, `None` when the plan holds no table or

@@ -554,7 +554,7 @@ pub(crate) fn apply(
     for (g, helper) in plan.groups {
         let fa = fields.get(&g.field)?;
         if !helper {
-            let (v, table) = super::field_init::detach(g.value, locals);
+            let (v, table) = super::field_init::detach(g.value, locals, src);
             values.push((g.field, v, table));
             continue;
         }

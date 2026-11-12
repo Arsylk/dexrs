@@ -876,4 +876,296 @@ mod tests {
             );
         });
     }
+
+    /// `is/Sub` implementing `n` interfaces `is/I<k>`, each declaring a default `m<k>()V`,
+    /// with two static methods taking a `Sub`: `same` calls the last interface's method `n`
+    /// times through `invoke-super`, `each` calls every interface's once.
+    fn interface_calls(n: usize) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = (0..n)
+            .map(|k| {
+                class(
+                    &format!("is/I{k}"),
+                    &format!(
+                        ".class public interface abstract Lis/I{k};\n.super Ljava/lang/Object;\n\n\
+                         .method public m{k}()V\n    .registers 1\n    return-void\n.end method\n"
+                    ),
+                )
+            })
+            .collect();
+        let mut sub = String::from(".class public Lis/Sub;\n.super Ljava/lang/Object;\n");
+        for k in 0..n {
+            let _ = writeln!(sub, ".implements Lis/I{k};");
+        }
+        let last = n - 1;
+        sub.push_str("\n.method public static same(Lis/Sub;)V\n    .registers 1\n");
+        for _ in 0..n {
+            let _ = writeln!(sub, "    invoke-super {{p0}}, Lis/I{last};->m{last}()V");
+        }
+        sub.push_str("    return-void\n.end method\n\n");
+        sub.push_str(".method public static each(Lis/Sub;)V\n    .registers 1\n");
+        for k in 0..n {
+            let _ = writeln!(sub, "    invoke-super {{p0}}, Lis/I{k};->m{k}()V");
+        }
+        sub.push_str("    return-void\n.end method\n");
+        out.push(class("is/Sub", &sub));
+        out
+    }
+
+    #[test]
+    fn super_calls_on_a_class_with_many_interfaces_are_typed_in_linear_time() {
+        // Every `invoke-super` receiver use asks whether `Sub` is a subtype of the interface
+        // named; the model walks `Sub`'s 20,000 interfaces for each, which took 12 s in a
+        // release build for one method (the P1b robust review). The answers are the same
+        // (`dexrs-types` checks the fast path against the model), each pair is asked once,
+        // and a directly listed interface is found through the reverse index.
+        let count = 20_000;
+        let Some((_scratch, dex)) =
+            common::smali::assemble("many-interfaces", &interface_calls(count))
+        else {
+            return;
+        };
+        let artifact = common::open(&dex);
+        let entries = common::entries(&artifact);
+        let program = common::program(&entries, None);
+        let symbols = program.symbols();
+        for name in ["same", "each"] {
+            let method = symbols
+                .lookup_method_desc(&format!("Lis/Sub;->{name}(Lis/Sub;)V"))
+                .unwrap();
+            let ir =
+                dexrs_lift::lift_method(&program, method, &mut dexrs_ir::Fuel::new(u64::MAX / 4))
+                    .unwrap();
+            let mut builder = dexrs_types::UnitSignatures::builder(&program);
+            builder.add_class(symbols.lookup_type("Lis/Sub;").unwrap());
+            builder.add_ir(&ir);
+            let sigs = builder.finish_charged(&mut dexrs_ir::Fuel::new(u64::MAX / 4));
+            let decl = dexrs_types::DeclaredTypes::of_method(&ir, &program, &sigs);
+            let start = Instant::now();
+            let table = dexrs_types::infer(
+                &ir,
+                &program,
+                &decl,
+                &sigs,
+                &mut dexrs_ir::Fuel::new(DecompileOptions::default().budgets.infer),
+            );
+            let t = start.elapsed();
+            println!(
+                "{name}: infer {:.2} s over {count} interfaces",
+                t.as_secs_f64()
+            );
+            assert!(!table.budget_exhausted(), "{name}");
+            assert!(t < Duration::from_secs(20), "{name}: infer took {t:?}");
+        }
+    }
+
+    /// `c/R` with only `protected R(String) throws IOException`; a chain of `levels` abstract
+    /// classes `c/L1` (extending `c/R`) to `c/L<levels>`, none with a constructor, `c/L1`
+    /// declaring `methods` abstract methods; and `leaves` abstract classes `c/X<k>` without a
+    /// constructor extending `c/L<levels>`, or, when `anchored`, extending `c/Top extends
+    /// c/L<levels>`, which has a constructor without parameters. Every class of the chain
+    /// and every leaf under it gets a synthesised constructor declaring `IOException`
+    /// (`docs/DECOMPILE.md` §9) while the chain is at most 64 classes long; a leaf under
+    /// `c/Top` gets none.
+    fn ctorless_chain(
+        levels: usize,
+        methods: usize,
+        leaves: usize,
+        anchored: bool,
+    ) -> Vec<(String, String)> {
+        let mut out = vec![class(
+            "c/R",
+            ".class public Lc/R;\n.super Ljava/lang/Object;\n\n\
+             .method protected constructor <init>(Ljava/lang/String;)V\n    .registers 2\n\
+             \x20   .annotation system Ldalvik/annotation/Throws;\n        value = {\n\
+             \x20           Ljava/io/IOException;\n        }\n    .end annotation\n\
+             \x20   invoke-direct {p0}, Ljava/lang/Object;-><init>()V\n    return-void\n\
+             .end method\n",
+        )];
+        for k in 1..=levels {
+            let sup = if k == 1 {
+                "Lc/R;".to_owned()
+            } else {
+                format!("Lc/L{};", k - 1)
+            };
+            let mut c = format!(".class public abstract Lc/L{k};\n.super {sup}\n\n");
+            if k == 1 {
+                for i in 0..methods {
+                    let _ = writeln!(c, ".method public abstract m{i}()V\n.end method\n");
+                }
+            }
+            out.push(class(&format!("c/L{k}"), &c));
+        }
+        let parent = if anchored {
+            out.push(class(
+                "c/Top",
+                &format!(
+                    ".class public abstract Lc/Top;\n.super Lc/L{levels};\n\n\
+                     .method public constructor <init>()V\n    .registers 1\n    return-void\n\
+                     .end method\n"
+                ),
+            ));
+            "Top".to_owned()
+        } else {
+            format!("L{levels}")
+        };
+        for k in 0..leaves {
+            out.push(class(
+                &format!("c/X{k}"),
+                &format!(".class public abstract Lc/X{k};\n.super Lc/{parent};\n"),
+            ));
+        }
+        out
+    }
+
+    /// The time the units of the leaves `c/X<k>` of `program` take, the faster of two runs
+    /// on `pool`, and the text of the first leaf's unit.
+    fn leaves_time(
+        program: &Program<'_>,
+        plan: &Plan,
+        pool: &rayon::ThreadPool,
+    ) -> (Duration, String) {
+        let s = program.symbols();
+        let leaves: Vec<dexrs_idioms::UnitId> = program
+            .classes()
+            .filter(|c| s.type_desc(c.ty).starts_with("Lc/X"))
+            .filter_map(|c| plan.unit_of(c.id))
+            .collect();
+        let opts = DecompileOptions::default();
+        let hooks = dexrs_decompile::Hooks::none();
+        let mut best = Duration::MAX;
+        let mut first = String::new();
+        for _ in 0..2 {
+            let start = Instant::now();
+            let mut texts: Vec<String> = Vec::new();
+            pool.install(|| {
+                dexrs_decompile::decompile_units(program, plan, &leaves, &opts, &hooks, |o| {
+                    if texts.is_empty() {
+                        texts.push(o.text);
+                    }
+                    Ok::<(), dexrs_decompile::DecompileError>(())
+                })
+            })
+            .unwrap();
+            best = best.min(start.elapsed());
+            first = texts.pop().unwrap_or_default();
+        }
+        (best, first)
+    }
+
+    #[test]
+    fn subclasses_of_a_chain_without_constructors_never_walk_it_again() {
+        // Each class R8 left without a constructor asked, for its synthesised constructor,
+        // the chain of superclasses without one above it (up to 64), scanning every method
+        // of every class on it twice: 60,000 leaves under 64 such classes, one with 60,000
+        // methods, took 30.1 s against 7.2 s (release, the P3 robust review). The plan now
+        // decides every class once, so a leaf's unit costs about the same whether the chain
+        // is right above it or behind a class with a constructor (which asks nothing of the
+        // chain): at most twice as much and a second. (A debug build of the walk took 19.1 s
+        // against 3.6 s here, a loaded machine.)
+        const LEVELS: usize = 64;
+        const LEAVES: usize = 4_000;
+        const METHODS: usize = 40_000;
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        let mut times = Vec::new();
+        for anchored in [true, false] {
+            let name = format!(
+                "ctorless-chain-{}",
+                if anchored { "anchored" } else { "walked" }
+            );
+            let classes = ctorless_chain(LEVELS, METHODS, LEAVES, anchored);
+            let Some((_scratch, dex)) = common::smali::assemble(&name, &classes) else {
+                return;
+            };
+            let artifact = common::open(&dex);
+            let entries = common::entries(&artifact);
+            let program = common::program(&entries, Some(common::embedded()));
+            let start = Instant::now();
+            let plan = pool.install(|| {
+                dexrs_decompile::plan(
+                    &program,
+                    &DecompileOptions::default(),
+                    &dexrs_decompile::Hooks::none(),
+                )
+            });
+            let planned = start.elapsed();
+            let (t, leaf) = leaves_time(&program, &plan, &pool);
+            println!(
+                "{name}: {LEAVES} leaves under {LEVELS} classes, plan {:.2} s, leaves {:.2} s",
+                planned.as_secs_f64(),
+                t.as_secs_f64()
+            );
+            // Under the chain the leaf is the 65th class without a constructor and gets one;
+            // under `Top` it needs none.
+            assert_eq!(leaf.contains("throws IOException {"), !anchored, "{leaf}");
+            assert_eq!(
+                leaf.contains("dex-rs: no constructor in the input"),
+                !anchored,
+                "{leaf}"
+            );
+            times.push(t);
+        }
+        let (anchored, walked) = (times[0], times[1]);
+        assert!(
+            walked < anchored.saturating_mul(2) + Duration::from_secs(1),
+            "the leaves took {anchored:?} under a constructor, {walked:?} under the chain"
+        );
+    }
+
+    #[test]
+    fn chains_without_constructors_end_at_the_bound_and_on_cycles() {
+        // `docs/DECOMPILE.md` §9: a class with at most 64 superclasses without a constructor
+        // above it gets a synthesised constructor declaring what the chain's top calls; the
+        // next one counts as getting none, as does every class on or below a cycle of such
+        // classes (also one that is its own superclass). Every class is decided once, so the
+        // class and its subclasses agree whichever unit asks.
+        let mut classes = ctorless_chain(66, 0, 0, false);
+        let plain = |name: &str, sup: &str| {
+            class(
+                name,
+                &format!(".class public abstract L{name};\n.super L{sup};\n"),
+            )
+        };
+        classes.extend([
+            plain("y/A", "y/B"),
+            plain("y/B", "y/A"),
+            plain("y/T", "y/A"),
+            plain("y/S", "y/S"),
+            plain("y/U", "y/S"),
+        ]);
+        with_generated_on("ctorless-bound", &classes, true, |program, plan, t| {
+            assert!(t < Duration::from_secs(60), "plan took {t:?}");
+            let mut sources: Vec<(String, String)> = Vec::new();
+            for desc in (1..=66)
+                .map(|k| format!("Lc/L{k};"))
+                .chain(["Lc/R;", "Ly/A;", "Ly/B;", "Ly/T;", "Ly/S;", "Ly/U;"].map(String::from))
+            {
+                let (out, _) = unit_of(program, plan, &desc);
+                let synthesised = out.text.contains("dex-rs: no constructor in the input");
+                let want = match desc.as_str() {
+                    "Lc/R;" | "Lc/L66;" => false,
+                    d if d.starts_with("Lc/L") => true,
+                    _ => false,
+                };
+                assert_eq!(synthesised, want, "{desc}:\n{}", out.text);
+                if want {
+                    assert!(out.text.contains("throws IOException {"), "{}", out.text);
+                }
+                if desc.starts_with("Lc/") && desc != "Lc/L66;" {
+                    sources.push((out.path, out.text));
+                }
+            }
+            // The chain's 65 constructors call each other: `super(null)` from `L1`, then
+            // `super()`, each declaring the exception it lets through.
+            let sources: Vec<(&str, &str)> = sources
+                .iter()
+                .map(|(p, t)| (p.as_str(), t.as_str()))
+                .collect();
+            if let Some(r) = common::javac("ctorless-bound", &sources) {
+                r.unwrap_or_else(|e| panic!("javac rejects the chain:\n{e}"));
+            }
+        });
+    }
 }

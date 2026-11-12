@@ -15,8 +15,8 @@
 mod refs;
 mod solver;
 
-use std::cell::Cell;
-use std::collections::VecDeque;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
 
 use dexrs_ir::{
     BinOp, Block, Cond, ConstValue, ElemKind, ExternId, Fuel, InstId, InvokeKind, InvokeTarget,
@@ -214,6 +214,33 @@ struct Cx<'c, 'a> {
     work: Cell<u64>,
     limit: u64,
     work_exhausted: Cell<bool>,
+    /// The answers of [`crate::sigs::class_subtype`] given so far: the reference plane asks
+    /// the same pair again for every use of a value (an `invoke-super` of one interface
+    /// method, called thousands of times on one receiver), and the model walks the class's
+    /// interfaces for each.
+    subtypes: RefCell<HashMap<(TypeId, TypeId), dexrs_model::Subtype>>,
+}
+
+/// How many answers [`Cx::subtypes`] keeps; past that it stops remembering, which changes
+/// no answer.
+const MAX_SUBTYPE_MEMO: usize = 1 << 16;
+
+impl Cx<'_, '_> {
+    /// [`crate::sigs::erased_subtype`] with this method's memo of class subtyping
+    /// ([`Self::subtypes`]): the same answer, each class pair asked of the model once.
+    fn erased_subtype(&self, sub: &Type, sup: &Type) -> dexrs_model::Subtype {
+        crate::sigs::erased_subtype_by(self.program, self.sigs, sub, sup, |x, y| {
+            if let Some(&a) = self.subtypes.borrow().get(&(x, y)) {
+                return a;
+            }
+            let a = crate::sigs::class_subtype(self.program, x, y);
+            let mut memo = self.subtypes.borrow_mut();
+            if memo.len() < MAX_SUBTYPE_MEMO {
+                memo.insert((x, y), a);
+            }
+            a
+        })
+    }
 }
 
 impl<'c, 'a> Cx<'c, 'a> {
@@ -258,6 +285,7 @@ impl<'c, 'a> Cx<'c, 'a> {
             work: Cell::new(0),
             limit,
             work_exhausted: Cell::new(false),
+            subtypes: RefCell::new(HashMap::new()),
         }
     }
 
@@ -724,8 +752,7 @@ impl<'c, 'a> Cx<'c, 'a> {
             && own.is_reference()
             && !matches!(own, Type::Null)
             && self.sigs.erasure(self.program, own) != self.sigs.erasure(self.program, d)
-            && crate::sigs::erased_subtype(self.program, self.sigs, own, d)
-                == dexrs_model::Subtype::Yes
+            && self.erased_subtype(own, d) == dexrs_model::Subtype::Yes
     }
 
     // ---- constraint generation (docs/TYPES.md §3) ----
@@ -1858,8 +1885,7 @@ impl<'c, 'a> Cx<'c, 'a> {
     fn reference_conflict(&self, v: ValueId, t: &Type) -> bool {
         match self.declared(v) {
             Some(d) if d.is_reference() && t.is_reference() && *t != Type::Null => {
-                crate::sigs::erased_subtype(self.program, self.sigs, t, d)
-                    == dexrs_model::Subtype::No
+                self.erased_subtype(t, d) == dexrs_model::Subtype::No
             }
             _ => false,
         }

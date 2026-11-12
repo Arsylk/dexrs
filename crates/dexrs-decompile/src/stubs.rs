@@ -6,17 +6,27 @@
 //!
 //! - a method throws `new UnsupportedOperationException("dex-rs: <reason>")`;
 //! - a constructor (not of an enum or record) first calls an accessible `super(..)` with
-//!   every argument cast to its parameter type, then `if (true) { throw ..; }`;
+//!   every argument cast to its parameter type as the class sees it through its generic
+//!   superclass (to its erasure when the class prints its header raw), then `if (true) {
+//!   throw ..; }`;
 //! - an enum constructor and a record's canonical constructor only throw; another record
 //!   constructor calls the canonical one through `this(..)` first;
 //! - a static initialiser is `static { if (true) { throw ..; } }`.
+//!
+//! The constructor `docs/DECOMPILE.md` §9 synthesises for a class R8 left without one calls
+//! the same `super(..)`. Which classes get one, and the `throws` clause of each, is decided
+//! once for the program at plan time ([`synthesised_table`]), so that a chain of such classes
+//! is walked once, not again from each subclass, and a class and its subclasses agree.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use dexrs_ast::{
     Body, CtorKind, Expr, ExprKind, JType, Literal, MethodAst, MethodKind, Stmt, Tier,
 };
-use dexrs_model::{MethodId, TypeId};
+use dexrs_idioms::Plan;
+use dexrs_ir::Fuel;
+use dexrs_model::{ClassDef, ClassId, MethodDef, MethodId, Program, Subtype, TypeId};
 
 use crate::driver::{ClassInfo, Cx, MethodState};
 use crate::names::{default_value, jtype_of, string_lit};
@@ -67,7 +77,9 @@ fn reason_text(st: &MethodState) -> String {
 }
 
 /// Fills `body` (holding the parameters already) with the stub of `shape` for method
-/// `m` at the state's tier, and the listing or smali comment.
+/// `m` at the state's tier, and the listing or smali comment; `generic` says whether the
+/// class prints its generic header (a constructor's `super(..)` defaults are cast through it
+/// only then, [`SuperCtor::call`]).
 pub(crate) fn fill(
     cx: &Cx<'_, '_>,
     info: &ClassInfo<'_>,
@@ -75,6 +87,7 @@ pub(crate) fn fill(
     body: &mut Body,
     shape: Shape,
     st: &MethodState,
+    generic: bool,
 ) {
     let reason = reason_text(st);
     let comment = match st.tier {
@@ -97,7 +110,7 @@ pub(crate) fn fill(
         Shape::Method | Shape::ThrowOnly => stmts.push(throw),
         Shape::StaticInit => stmts.push(guarded),
         Shape::Ctor => {
-            stmts.push(super_call(cx, info));
+            stmts.push(super_call(cx, info, generic));
             stmts.push(guarded);
         }
         Shape::RecordCtor(canonical, types) => {
@@ -169,21 +182,29 @@ pub(crate) fn no_constructor_throw(cx: &Cx<'_, '_>) -> Stmt {
 
 /// An accessible `super(..)` call of class `info`'s superclass with cast default
 /// arguments: the accessible constructor with the fewest parameters, in id or descriptor
-/// order; `super()` when the superclass has no constructor the program can name.
-fn super_call(cx: &Cx<'_, '_>, info: &ClassInfo<'_>) -> Stmt {
-    super_ctors(cx, info)
-        .best
-        .map_or_else(|| ctor_call(None, &[], 0), |b| b.call())
+/// order; `super()` when the superclass has no constructor the program can name. `generic`
+/// says whether the class prints its generic header ([`SuperCtor::call`]).
+fn super_call(cx: &Cx<'_, '_>, info: &ClassInfo<'_>, generic: bool) -> Stmt {
+    View::of(cx).in_unit(info.def).best.map_or_else(
+        || ctor_call(None, &[], &[], 0),
+        |b| b.call(cx.program, generic),
+    )
 }
 
-/// `super(<defaults>)` of constructor `ctor` with parameters `params`, the defaults cast
+/// `super(<defaults>)` of constructor `ctor` with parameters `params` (as the class sees
+/// them through its generic superclass: `seen`, else their erasures), the defaults cast
 /// when `rivals` other constructors have as many parameters.
-fn ctor_call(ctor: Option<MethodId>, params: &[JType], rivals: usize) -> Stmt {
+fn ctor_call(
+    ctor: Option<MethodId>,
+    params: &[JType],
+    seen: &[Option<JType>],
+    rivals: usize,
+) -> Stmt {
     Stmt::CtorCall {
         kind: CtorKind::Super,
         outer: None,
         ctor,
-        args: default_args(params, rivals > 0),
+        args: seen_default_args(params, seen, rivals > 0),
         implicit: false,
     }
 }
@@ -191,33 +212,224 @@ fn ctor_call(ctor: Option<MethodId>, params: &[JType], rivals: usize) -> Stmt {
 /// The body of the constructor synthesised for class `info`, which the input
 /// leaves without one (`docs/DECOMPILE.md` §9: R8 removes every constructor of a class it
 /// proves never instantiated), and its `throws` clause: the stub's `super(<cast
-/// defaults>)` of [`super_call`]'s choice, then `throw`ing `exception` (`throw new
-/// AssertionError("dex-rs: no constructor in the input")`), declaring what that
+/// defaults>)` of [`super_call`]'s choice (`generic` as there), then `throw`ing `exception`
+/// (`throw new AssertionError("dex-rs: no constructor in the input")`), declaring what that
 /// superclass constructor declares (nothing calls the constructor, so the clause only has
-/// to let it compile). `None` when javac's default constructor compiles, the superclass
-/// having an accessible constructor without parameters, or when no superclass constructor
-/// is accessible or the superclass is unknown: there is then nothing better to print than
-/// the default.
+/// to let it compile). A superclass R8 left without a constructor either offers the one
+/// this rule synthesises for it, `super()` with its clause. `None` when javac's default
+/// constructor compiles, the superclass having an accessible constructor without
+/// parameters that declares no checked exception, or when no superclass constructor is
+/// accessible or the superclass is unknown: there is then nothing better to print than
+/// the default. When the plan holds the program's decisions ([`synthesised_table`]) the
+/// class gets one only when the plan says so, which is what its subclasses read.
 pub(crate) fn synthesised_ctor(
     cx: &Cx<'_, '_>,
     info: &ClassInfo<'_>,
     exception: Stmt,
+    generic: bool,
 ) -> Option<(Vec<Stmt>, Vec<TypeId>)> {
-    let SuperCtors { best, plain } = super_ctors(cx, info);
-    let best = best.filter(|b| !plain && b.rank <= ACCESSIBLE)?;
-    Some((vec![best.call(), exception], best.throws))
+    let v = View::of(cx);
+    if v.plan.has_synthesised_ctors() && v.plan.synthesised_ctor(info.def.id).is_none() {
+        return None;
+    }
+    let best = synthesised_choice(v.in_unit(info.def))?;
+    Some((vec![best.call(cx.program, generic), exception], best.throws))
 }
 
-/// The worst rank of [`super_ctors`] at which a constructor is accessible from the
+/// The superclass constructor the constructor synthesised for a class calls, of the class's
+/// candidates `ctors`: `None` when javac's default constructor compiles or nothing better
+/// can be printed ([`synthesised_ctor`]).
+fn synthesised_choice(ctors: SuperCtors) -> Option<SuperCtor> {
+    let SuperCtors { best, plain } = ctors;
+    best.filter(|b| !plain && b.rank <= ACCESSIBLE)
+}
+
+/// How many superclasses without a constructor a class may have above it (up to the chain's
+/// top, whose superclass has a constructor or is not a program class) for the constructor
+/// `docs/DECOMPILE.md` §9 synthesises for it to be decided: a class with more, or on or below
+/// a cycle of such classes, counts as getting none, and so does every class below it. This
+/// is the answer of following at most that many such superclasses up from the class itself.
+const MAX_SYNTHESISED_CHAIN: u32 = 64;
+
+/// The constructors `docs/DECOMPILE.md` §9 synthesises for the classes R8 left without one,
+/// decided once for the whole program at plan time ([`Plan::with_synthesised_ctors`]): every
+/// class that gets one, with that constructor's `throws` clause. A class gets one under the
+/// skeleton's conditions (`skeleton::synthesised_ctor`: not an interface, a record, an enum
+/// or an enum constant's body; no constructor of its own) by the same choice
+/// ([`synthesised_choice`]), a superclass without a constructor offering the one decided for
+/// it, so the class and its subclasses agree. Each class is decided after its superclass,
+/// along an iterative walk up each chain of superclasses without a constructor that stops
+/// at the first class already decided; every class's constructors are listed once. The
+/// cost is linear in the classes and their methods however long the chains are or however
+/// many classes extend one; a chain longer than [`MAX_SYNTHESISED_CHAIN`] and a cycle end
+/// in classes that get none.
+pub(crate) fn synthesised_table(
+    program: &Program<'_>,
+    plan: &Plan,
+) -> BTreeMap<ClassId, Box<[TypeId]>> {
+    let v = View {
+        program,
+        plan,
+        enum_: program.symbols().lookup_type("Ljava/lang/Enum;"),
+    };
+    let mut chains = Chains::default();
+    for def in program.classes() {
+        chains.resolve(v, def);
+    }
+    chains
+        .state
+        .into_iter()
+        .filter_map(|(c, st)| match st {
+            Decision::Decided {
+                throws: Some(t), ..
+            } => Some((c, t.into_boxed_slice())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What [`synthesised_table`] knows about a class it reached.
+enum Decision {
+    /// On the walk being resolved.
+    OnChain,
+    /// Decided: how many superclasses without a constructor it has above it (`u32::MAX` on a
+    /// cycle) and the `throws` clause of the constructor it gets, `None` for none.
+    Decided {
+        height: u32,
+        throws: Option<Vec<TypeId>>,
+    },
+}
+
+/// The memo of [`synthesised_table`].
+#[derive(Default)]
+struct Chains<'d> {
+    /// The constructors of each class asked about as a superclass, in declaration order.
+    ctors: BTreeMap<ClassId, Vec<&'d MethodDef>>,
+    /// The decision for each class reached.
+    state: BTreeMap<ClassId, Decision>,
+}
+
+impl<'d> Chains<'d> {
+    /// The constructors of class `def`, listed once.
+    fn ctors(&mut self, program: &Program<'_>, def: &'d ClassDef) -> &[&'d MethodDef] {
+        self.ctors
+            .entry(def.id)
+            .or_insert_with(|| ctors_of(program, def).collect())
+    }
+
+    /// Whether class `def` may get a synthesised constructor: it has none of its own and is
+    /// not a class that never gets one.
+    fn may_get_one(&self, v: View<'_, '_>, def: &ClassDef) -> bool {
+        if v.never_synthesised(def) {
+            return false;
+        }
+        match self.ctors.get(&def.id) {
+            Some(list) => list.is_empty(),
+            None => !has_ctor(v.program, def),
+        }
+    }
+
+    /// The `throws` clause of the constructor decided for class `def`, `None` when it gets
+    /// none or is not decided.
+    fn throws_of(&self, def: &ClassDef) -> Option<Vec<TypeId>> {
+        match self.state.get(&def.id) {
+            Some(Decision::Decided { throws, .. }) => throws.clone(),
+            _ => None,
+        }
+    }
+
+    /// Decides class `start` and the superclasses without a constructor above it that are not
+    /// decided yet, top first.
+    fn resolve(&mut self, v: View<'d, '_>, start: &'d ClassDef) {
+        if self.state.contains_key(&start.id) || !self.may_get_one(v, start) {
+            return;
+        }
+        let mut chain: Vec<&'d ClassDef> = Vec::new();
+        let mut cur = start;
+        // The height of the last class of the walk.
+        let top = loop {
+            self.state.insert(cur.id, Decision::OnChain);
+            chain.push(cur);
+            let Some(sup) = cur.superclass.and_then(|t| v.program.class(t)) else {
+                break 0;
+            };
+            if !self.ctors(v.program, sup).is_empty() {
+                break 0;
+            }
+            match self.state.get(&sup.id) {
+                Some(Decision::Decided { height, .. }) => break height.saturating_add(1),
+                Some(Decision::OnChain) => break u32::MAX,
+                None => {}
+            }
+            if !self.may_get_one(v, sup) {
+                self.state.insert(
+                    sup.id,
+                    Decision::Decided {
+                        height: 0,
+                        throws: None,
+                    },
+                );
+                break 1;
+            }
+            cur = sup;
+        };
+        let mut height = top;
+        while let Some(c) = chain.pop() {
+            let throws = if height > MAX_SYNTHESISED_CHAIN {
+                None
+            } else {
+                let sup = c.superclass.and_then(|t| v.program.class(t));
+                let ctors = sup.map_or_else(Vec::new, |d| self.ctors(v.program, d).to_vec());
+                let ctors = v.super_ctors(c, &ctors, |d| self.throws_of(d));
+                synthesised_choice(ctors).map(|b| b.throws)
+            };
+            self.state
+                .insert(c.id, Decision::Decided { height, throws });
+            height = height.saturating_add(1);
+        }
+    }
+}
+
+/// The constructors class `def` declares, in declaration order.
+fn ctors_of<'d>(program: &Program<'_>, def: &'d ClassDef) -> impl Iterator<Item = &'d MethodDef> {
+    let s = program.symbols();
+    def.methods
+        .iter()
+        .filter(move |m| s.get_method(m.id).and_then(|x| s.get_string(x.name)) == Some("<init>"))
+}
+
+/// Whether class `def` declares a constructor.
+pub(crate) fn has_ctor(program: &Program<'_>, def: &ClassDef) -> bool {
+    ctors_of(program, def).next().is_some()
+}
+
+/// Whether class `def`'s superclass makes it a record (`java.lang.Record`, or R8's
+/// `RecordTag`), as the driver's record shape requires.
+fn is_record_class(program: &Program<'_>, def: &ClassDef) -> bool {
+    let s = program.symbols();
+    def.superclass.is_some_and(|sup| {
+        matches!(
+            s.type_desc(sup),
+            "Ljava/lang/Record;" | "Lcom/android/tools/r8/RecordTag;"
+        )
+    })
+}
+
+/// The worst rank of [`View::super_ctors`] at which a constructor is accessible from the
 /// subclass.
 const ACCESSIBLE: u8 = 1;
 
-/// The superclass constructor a stub calls: one candidate of [`super_ctors`].
+/// The superclass constructor a stub calls: one candidate of [`View::super_ctors`].
 struct SuperCtor {
-    /// The constructor, `None` for a framework one the program does not reference.
+    /// The constructor, `None` for a framework one the program does not reference or for
+    /// the one `docs/DECOMPILE.md` §9 synthesises for a superclass without one.
     ctor: Option<MethodId>,
     /// Its parameter types (erased).
     params: Vec<JType>,
+    /// The class whose `super(..)` calls it, through whose generic superclass its
+    /// parameter types are seen ([`dexrs_idioms::seen_super_ctor_params`]) when the call's
+    /// defaults are cast.
+    class: TypeId,
     /// How many other candidates have as many parameters.
     rivals: usize,
     /// How accessible it is from the subclass: 0 public or protected, 1 package-private
@@ -228,19 +440,40 @@ struct SuperCtor {
 }
 
 impl SuperCtor {
-    /// The `super(<defaults>)` call of it.
-    fn call(&self) -> Stmt {
-        ctor_call(self.ctor, &self.params, self.rivals)
+    /// The `super(<defaults>)` call of it in a constructor of [`Self::class`], its `null`
+    /// defaults cast when another constructor of the superclass has as many parameters
+    /// (`docs/DECOMPILE.md` §11): to the parameter types that class sees through its generic
+    /// superclass when it prints its generic header (`generic`), else to their erasures. A
+    /// class printed raw (listed in `erase_class`, or whose header falls back to its
+    /// erasure) extends the raw superclass, where a seen type can name a type variable the
+    /// class no longer declares (`(U) null`) or make the call ambiguous among the erased
+    /// constructors, while the erasure selects the one constructor.
+    fn call(&self, program: &Program<'_>, generic: bool) -> Stmt {
+        let seen = match self.ctor {
+            Some(c)
+                if generic && self.rivals > 0 && self.params.iter().any(JType::is_reference) =>
+            {
+                dexrs_idioms::seen_super_ctor_params(
+                    program,
+                    self.class,
+                    c,
+                    &mut Fuel::new(SEEN_FUEL),
+                )
+            }
+            _ => Vec::new(),
+        };
+        ctor_call(self.ctor, &self.params, &seen, self.rivals)
     }
 }
 
-/// The superclass constructors of class `info` as the stub rule sees them.
+/// The superclass constructors of a class as the stub rule sees them.
 struct SuperCtors {
     /// The one a stub calls: the most accessible, then with the fewest parameters, then the
     /// first in id or descriptor order.
     best: Option<SuperCtor>,
-    /// Whether one without parameters is accessible ([`ACCESSIBLE`]): javac's default
-    /// constructor of the class compiles.
+    /// Whether one without parameters is accessible ([`ACCESSIBLE`]) and declares no
+    /// checked exception: javac's default constructor of the class compiles (it can
+    /// declare none, JLS §8.8.9).
     plain: bool,
 }
 
@@ -249,17 +482,36 @@ struct SuperCtors {
 /// makes the call ambiguous (a plain `null` fits a generic parameter, which a cast to the
 /// erasure would not).
 fn default_args(types: &[JType], ambiguous: bool) -> Vec<Expr> {
+    seen_default_args(types, &[], ambiguous)
+}
+
+/// [`default_args`], a reference cast to the type the class sees (`seen`, by position) when
+/// the signatures give one: `(Integer) null` for `Base(T extends Number)` under `extends
+/// Base<Integer>`, where the erasure `(Number) null` would fit neither `Base(T)` nor a
+/// `Base(String)` beside it (`docs/DECOMPILE.md` §11).
+fn seen_default_args(types: &[JType], seen: &[Option<JType>], ambiguous: bool) -> Vec<Expr> {
     types
         .iter()
-        .map(|t| {
-            if t.is_primitive() || ambiguous {
+        .enumerate()
+        .map(|(i, t)| {
+            if t.is_primitive() {
                 default_value(t)
+            } else if ambiguous {
+                let ty = seen
+                    .get(i)
+                    .and_then(Option::as_ref)
+                    .filter(|x| x.is_reference())
+                    .unwrap_or(t);
+                default_value(ty)
             } else {
                 Expr::lit(Literal::Null, JType::Null)
             }
         })
         .collect()
 }
+
+/// The work [`dexrs_idioms::seen_super_ctor_params`] may take for one stub's call.
+const SEEN_FUEL: u64 = 1 << 12;
 
 /// The parameter count of method `m`.
 fn arity(cx: &Cx<'_, '_>, m: MethodId) -> Option<usize> {
@@ -276,85 +528,156 @@ fn is_ctor(cx: &Cx<'_, '_>, m: Option<MethodId>) -> bool {
     m.and_then(|m| arity(cx, m)).is_some()
 }
 
-/// The constructors of the superclass of class `info` a stub may call: the one it calls,
-/// with its parameter types, rank, `throws` clause and how many other candidate
-/// constructors have its arity, and whether one without parameters is accessible.
-fn super_ctors(cx: &Cx<'_, '_>, info: &ClassInfo<'_>) -> SuperCtors {
-    let p = cx.program;
-    let s = p.symbols();
-    let Some(sup) = info.def.superclass else {
-        return SuperCtors {
-            best: None,
-            plain: false,
-        };
-    };
-    let own_pkg = package_of(s.type_desc(info.def.ty));
-    let mut best: Option<SuperCtor> = None;
-    let mut arities: Vec<usize> = Vec::new();
-    let mut plain = false;
-    let mut consider = |rank: u8, ctor: Option<MethodId>, params: Vec<JType>, throws: &[TypeId]| {
-        arities.push(params.len());
-        plain |= params.is_empty() && rank <= ACCESSIBLE;
-        let key = (rank, params.len());
-        if best.as_ref().is_none_or(|b| key < (b.rank, b.params.len())) {
-            best = Some(SuperCtor {
-                ctor,
-                params,
-                rivals: 0,
-                rank,
-                throws: throws.to_vec(),
-            });
-        }
-    };
-    if let Some(def) = p.class(sup) {
-        let same_unit = cx.plan.unit_of(def.id) == Some(cx.unit);
-        let same_pkg = package_of(s.type_desc(sup)) == own_pkg;
-        for m in &def.methods {
-            let Some(sym) = s.get_method(m.id) else {
-                continue;
-            };
-            if s.get_string(sym.name) != Some("<init>") {
-                continue;
-            }
-            let a = m.access;
-            let rank = if a.is_public() || a.is_protected() {
-                0
-            } else if a.is_private() {
-                if same_unit { 1 } else { 3 }
-            } else if same_pkg {
-                1
-            } else {
-                3
-            };
-            let params = s
-                .get_proto(sym.proto)
-                .map(|pr| pr.params.iter().map(|&t| jtype_of(s, t)).collect())
-                .unwrap_or_default();
-            let throws = cx.plan.throws(m.id).map_or(&[][..], |t| &t.printed);
-            consider(rank, Some(m.id), params, throws);
-        }
-    } else {
-        for f in p.framework_methods(sup, "<init>") {
-            let a = f.decl.access;
-            if !(a.is_public() || a.is_protected()) {
-                continue;
-            }
-            let Some(params) = descriptor_params(s, &f.descriptor) else {
-                continue;
-            };
-            consider(0, f.id, params, &f.decl.throws);
+/// The program-wide facts a stub's choice of superclass constructor reads: the same in a
+/// unit and at plan time ([`synthesised_table`]), so that both choose alike.
+#[derive(Clone, Copy)]
+struct View<'p, 'a> {
+    program: &'p Program<'a>,
+    plan: &'p Plan,
+    /// `java.lang.Enum`.
+    enum_: Option<TypeId>,
+}
+
+impl<'p, 'a> View<'p, 'a> {
+    /// The view of unit `cx`.
+    fn of(cx: &Cx<'p, 'a>) -> Self {
+        Self {
+            program: cx.program,
+            plan: cx.plan,
+            enum_: cx.known.enum_,
         }
     }
-    let best = best.map(|b| {
-        let n = b.params.len();
-        let rivals = arities
-            .iter()
-            .filter(|&&a| a == n)
-            .count()
-            .saturating_sub(1);
-        SuperCtor { rivals, ..b }
-    });
-    SuperCtors { best, plain }
+
+    /// Whether class `def` never gets a synthesised constructor, whatever its superclass
+    /// offers: an interface, a record, an enum or an enum constant's body.
+    fn never_synthesised(self, def: &ClassDef) -> bool {
+        def.access.is_interface()
+            || is_record_class(self.program, def)
+            || crate::skeleton::extends_an_enum_of(self.program, self.enum_, def)
+    }
+
+    /// Whether `throws` names a checked exception: one that is neither a `RuntimeException`
+    /// nor an `Error` (nor a subclass of one).
+    fn declares_checked(self, throws: &[TypeId]) -> bool {
+        let known = self.plan.known();
+        let unchecked = [known.runtime_exception, known.error];
+        throws.iter().any(|&t| {
+            !unchecked
+                .iter()
+                .flatten()
+                .any(|&u| t == u || self.program.is_subtype(t, u) == Subtype::Yes)
+        })
+    }
+
+    /// [`super_ctors`](Self::super_ctors) of class `def` in a unit: the superclass's
+    /// constructors read from its definition, a superclass without one offering the
+    /// constructor the plan synthesises for it.
+    fn in_unit(self, def: &ClassDef) -> SuperCtors {
+        let ctors: Vec<&MethodDef> = def
+            .superclass
+            .and_then(|t| self.program.class(t))
+            .map_or_else(Vec::new, |d| ctors_of(self.program, d).collect());
+        self.super_ctors(def, &ctors, |d| {
+            self.plan.synthesised_ctor(d.id).map(<[TypeId]>::to_vec)
+        })
+    }
+
+    /// The constructors of the superclass of class `def` a stub may call: the one it calls,
+    /// with its parameter types, rank, `throws` clause and how many other candidate
+    /// constructors have its arity, and whether one without parameters is accessible and
+    /// declares no checked exception. `ctors` are the constructors of a program superclass
+    /// (in declaration order); one without any offers the one `docs/DECOMPILE.md` §9
+    /// synthesises for it when `synthesised` says it gets one, with its `throws` clause:
+    /// `protected` (`def` extends it), without parameters, called as `super()`.
+    fn super_ctors(
+        self,
+        def: &ClassDef,
+        ctors: &[&MethodDef],
+        synthesised: impl FnOnce(&ClassDef) -> Option<Vec<TypeId>>,
+    ) -> SuperCtors {
+        let p = self.program;
+        let s = p.symbols();
+        let Some(sup) = def.superclass else {
+            return SuperCtors {
+                best: None,
+                plain: false,
+            };
+        };
+        let own_pkg = package_of(s.type_desc(def.ty));
+        let mut best: Option<SuperCtor> = None;
+        let mut arities: Vec<usize> = Vec::new();
+        let mut plain = false;
+        let mut consider =
+            |rank: u8, ctor: Option<MethodId>, params: Vec<JType>, throws: &[TypeId]| {
+                arities.push(params.len());
+                plain |= params.is_empty() && rank <= ACCESSIBLE && !self.declares_checked(throws);
+                let key = (rank, params.len());
+                if best.as_ref().is_none_or(|b| key < (b.rank, b.params.len())) {
+                    best = Some(SuperCtor {
+                        ctor,
+                        params,
+                        class: def.ty,
+                        rivals: 0,
+                        rank,
+                        throws: throws.to_vec(),
+                    });
+                }
+            };
+        if let Some(sdef) = p.class(sup) {
+            let same_unit = self
+                .plan
+                .unit_of(sdef.id)
+                .is_some_and(|u| self.plan.unit_of(def.id) == Some(u));
+            let same_pkg = package_of(s.type_desc(sup)) == own_pkg;
+            for m in ctors {
+                let Some(sym) = s.get_method(m.id) else {
+                    continue;
+                };
+                let a = m.access;
+                let rank = if a.is_public() || a.is_protected() {
+                    0
+                } else if a.is_private() {
+                    if same_unit { 1 } else { 3 }
+                } else if same_pkg {
+                    1
+                } else {
+                    3
+                };
+                let params = s
+                    .get_proto(sym.proto)
+                    .map(|pr| pr.params.iter().map(|&t| jtype_of(s, t)).collect())
+                    .unwrap_or_default();
+                let throws = self.plan.throws(m.id).map_or(&[][..], |t| &t.printed);
+                consider(rank, Some(m.id), params, throws);
+            }
+            if ctors.is_empty() {
+                if let Some(throws) = synthesised(sdef) {
+                    consider(0, None, Vec::new(), &throws);
+                }
+            }
+        } else {
+            for f in p.framework_methods(sup, "<init>") {
+                let a = f.decl.access;
+                if !(a.is_public() || a.is_protected()) {
+                    continue;
+                }
+                let Some(params) = descriptor_params(s, &f.descriptor) else {
+                    continue;
+                };
+                consider(0, f.id, params, &f.decl.throws);
+            }
+        }
+        let best = best.map(|b| {
+            let n = b.params.len();
+            let rivals = arities
+                .iter()
+                .filter(|&&a| a == n)
+                .count()
+                .saturating_sub(1);
+            SuperCtor { rivals, ..b }
+        });
+        SuperCtors { best, plain }
+    }
 }
 
 /// The package part of a class descriptor.

@@ -33,9 +33,12 @@ use crate::stage::{HooksRecord, StageIrs, StageRun};
 /// versions and options, the registered pipelines with their versions and the JVM helper's
 /// identity: the units (rule (2) applied to a fixpoint), the alias table with its override
 /// groups, the name environment, the throws summaries with their call-graph fixpoint, the
-/// framework class set's identity, and the inner-class decisions of the member classes
+/// framework class set's identity, the inner-class decisions of the member classes
 /// (`docs/DECOMPILE.md` §8, [`Plan::inner`]), made once from each class's own constructors
-/// so that every unit that creates or extends a class applies the same one.
+/// so that every unit that creates or extends a class applies the same one, and the
+/// constructors synthesised for the classes R8 left without one (§9,
+/// [`Plan::synthesised_ctor`]), decided once so that a class and its subclasses in other
+/// units agree.
 ///
 /// With an IR stage (`docs/DEOBF.md` §1.3) it runs, in order: the declaration references;
 /// the stage's facts; the stage over every method with code; the references the cleaned IRs
@@ -119,7 +122,10 @@ pub fn plan(program: &Program<'_>, opts: &DecompileOptions, hooks: &Hooks<'_>) -
         run.note_fatal(f);
     }
     drop(irs);
-    plan.with_inner(table)
+    // The constructors `docs/DECOMPILE.md` §9 synthesises read the units and the throws
+    // table, so they are decided once the plan holds both.
+    let synthesised = crate::stubs::synthesised_table(program, &plan);
+    plan.with_inner(table).with_synthesised_ctors(synthesised)
 }
 
 /// The units of `program` (`docs/DECOMPILE.md` §2, "Units"), as [`plan`] computes them:

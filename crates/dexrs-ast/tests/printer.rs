@@ -393,6 +393,85 @@ fn lambda_parameters_avoid_enclosing_locals() {
 }
 
 #[test]
+fn a_lambda_in_an_initialiser_never_redeclares_the_local_it_initialises() {
+    // `Runnable r = () -> { Runnable r = ..; };`: the outer local's scope starts with its own
+    // initialiser (JLS §6.3, §6.4), so the locals of the nested block lambdas, all of type
+    // Runnable and without a hint, each get a name of their own (javac: "variable runnable
+    // is already defined"). The same holds for a try-with-resources variable. A declaration
+    // whose initialiser's lambdas took no name it would get keeps its name (the test
+    // `lambda_parameters_avoid_enclosing_locals` and the printer goldens).
+    let mut w = World::new();
+    let runnable = w.j("Ljava/lang/Runnable;");
+    let closeable = w.j("Ljava/lang/AutoCloseable;");
+    let t = text_of(&mut w, |w, mb| {
+        let levels: Vec<LocalId> = (0..3).map(|_| mb.var(w, runnable.clone(), None)).collect();
+        let print = w.call(InvokeKind::Static, None, CLS, "touch", "()V", vec![]);
+        let mut body = vec![expr(print)];
+        for &l in levels.iter().rev() {
+            let lambda = Expr::synth(
+                ExprKind::Lambda {
+                    params: vec![],
+                    typed_params: false,
+                    body: LambdaBody::Block(body),
+                },
+                runnable.clone(),
+            );
+            let run = w.call(
+                InvokeKind::Interface,
+                Some(local(l, &runnable)),
+                "Ljava/lang/Runnable;",
+                "run",
+                "()V",
+                vec![],
+            );
+            body = vec![decl(l, Some(lambda)), expr(run)];
+        }
+        mb.m.body.stmts.extend(body);
+        // try (AutoCloseable c = open(() -> { AutoCloseable c2 = null; })) {}
+        let outer = mb.var(w, closeable.clone(), None);
+        let inner = mb.var(w, closeable.clone(), None);
+        let lambda = Expr::synth(
+            ExprKind::Lambda {
+                params: vec![],
+                typed_params: false,
+                body: LambdaBody::Block(vec![decl(
+                    inner,
+                    Some(Expr::lit(Literal::Null, JType::Null)),
+                )]),
+            },
+            runnable.clone(),
+        );
+        let open = w.call(
+            InvokeKind::Static,
+            None,
+            CLS,
+            "open",
+            "(Ljava/lang/Runnable;)Ljava/lang/AutoCloseable;",
+            vec![lambda],
+        );
+        mb.push(Stmt::Try {
+            resources: vec![dexrs_ast::TryResource {
+                local: outer,
+                init: Some(open),
+            }],
+            body: vec![],
+            catches: vec![],
+            finally: None,
+        });
+        mb.push(ret(int(0)));
+    });
+    // The innermost lambda's local is named first and keeps the type's name; each
+    // enclosing declaration avoids what its initialiser's lambdas declared.
+    assert!(t.contains("Runnable runnable3 = () -> {"), "{t}");
+    assert!(t.contains("Runnable runnable2 = () -> {"), "{t}");
+    assert!(t.contains("Runnable runnable = () -> "), "{t}");
+    assert!(t.contains("runnable3.run();"), "{t}");
+    assert_eq!(t.matches("Runnable runnable = ").count(), 1, "{t}");
+    assert!(t.contains("try (AutoCloseable autoCloseable2 = "), "{t}");
+    assert!(t.contains("AutoCloseable autoCloseable = null;"), "{t}");
+}
+
+#[test]
 fn static_fields_by_simple_name_are_never_shadowed() {
     let mut w = World::new();
     let f = w.f(CLS, "count", "I");

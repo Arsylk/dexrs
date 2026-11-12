@@ -25,8 +25,10 @@
 //!   ([`UnitIndex`]) that the scopes of one unit share.
 //! - **Helpers for the passes**: walking, finding and rewriting statements and expressions
 //!   ([`walk`]), reference queries ([`referring_classes`],
-//!   [`UnitFacts::all_refs_in_unit`], [`printed_refs`], [`printed_refs_without`]), and
-//!   hiding with reasons ([`hide`]).
+//!   [`UnitFacts::all_refs_in_unit`], [`printed_refs`], [`printed_refs_without`]), hiding
+//!   with reasons ([`hide`]), and the parameter types of a superclass constructor as a
+//!   subclass sees them ([`seen_super_ctor_params`]), which the constructor prologue's
+//!   `super(..)` defaults and `dexrs-decompile`'s stubs cast to.
 //!
 //! # Determinism and bounds
 //!
@@ -68,6 +70,7 @@ pub use check::{
     check_types_with_fuel,
 };
 pub use class::framework_ctors::{FRAMEWORK_CTORS, ThisKeepingCtor, ThisKeepingCtors};
+pub use class::prologue::seen_super_ctor_params;
 pub use driver::{
     COMMON_ORDER, FixpointReport, IdiomTarget, JAVA_ORDER, LEGALISE, MAX_ROUNDS, Pass, PassRun,
     common_passes, legalise_pass, pass_list, run_fixpoint, run_idioms, run_legalise, target_passes,

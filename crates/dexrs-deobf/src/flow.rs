@@ -101,9 +101,31 @@ impl<'a> Flow<'a> {
         if !has_catches {
             return a != b && self.dom.dominates(a, b);
         }
-        self.split
-            .get_or_init(|| SplitDom::new(self.ir))
-            .dominates(2 * a.index() + 1, 2 * b.index())
+        self.split_dom().dominates(2 * a.index() + 1, 2 * b.index())
+    }
+
+    /// The split graph's dominator tree, built on first use.
+    fn split_dom(&self) -> &SplitDom {
+        self.split.get_or_init(|| SplitDom::new(self.ir))
+    }
+
+    /// The preorder span `(first, last)` of the subtree of block `a`'s normal completion in
+    /// the dominator tree of the split graph ([`block_dominates_normally`]), `None` when `a`
+    /// is unreachable. Block `a` dominates block `b` through its normal completion exactly
+    /// when [`start_order`](Self::start_order) of `b` lies in the span, so a set of blocks
+    /// answers "does one of them dominate `b`" by a search over their sorted spans.
+    ///
+    /// [`block_dominates_normally`]: Self::block_dominates_normally
+    #[must_use]
+    pub fn completion_span(&self, a: BlockId) -> Option<(u32, u32)> {
+        self.split_dom().span(2 * a.index() + 1)
+    }
+
+    /// The preorder number of block `b`'s start in the dominator tree of the split graph
+    /// (see [`completion_span`](Self::completion_span)), `None` when `b` is unreachable.
+    #[must_use]
+    pub fn start_order(&self, b: BlockId) -> Option<u32> {
+        self.split_dom().span(2 * b.index()).map(|(first, _)| first)
     }
 
     /// The blocks on some path from block `a` to block `b` (both included when such a path
@@ -267,10 +289,11 @@ fn cyclic_blocks(ir: &MethodIr) -> Vec<bool> {
 /// reverse postorder, and queried by the preorder interval of each node in the tree.
 #[derive(Debug)]
 struct SplitDom {
-    /// Each node's preorder and postorder number in the dominator tree; `u32::MAX` for an
-    /// unreachable node.
+    /// Each node's preorder and postorder number in the dominator tree, and the greatest
+    /// preorder number in its subtree; `u32::MAX` for an unreachable node.
     pre: Vec<u32>,
     post: Vec<u32>,
+    last: Vec<u32>,
 }
 
 impl SplitDom {
@@ -381,6 +404,7 @@ impl SplitDom {
         }
         let mut pre = vec![u32::MAX; n];
         let mut post = vec![u32::MAX; n];
+        let mut last = vec![u32::MAX; n];
         let (mut clock_pre, mut clock_post) = (0u32, 0u32);
         if seen.get(entry).copied().unwrap_or(false) {
             let mut stack: Vec<(usize, usize)> = vec![(entry, 0)];
@@ -400,12 +424,22 @@ impl SplitDom {
                     if let Some(p) = post.get_mut(x) {
                         *p = clock_post;
                     }
+                    if let Some(l) = last.get_mut(x) {
+                        *l = clock_pre - 1;
+                    }
                     clock_post += 1;
                     stack.pop();
                 }
             }
         }
-        Self { pre, post }
+        Self { pre, post, last }
+    }
+
+    /// The preorder span of node `x`'s subtree; `None` when it is unreachable.
+    fn span(&self, x: usize) -> Option<(u32, u32)> {
+        let first = self.pre.get(x).copied().filter(|&p| p != u32::MAX)?;
+        let last = self.last.get(x).copied().filter(|&l| l != u32::MAX)?;
+        Some((first, last))
     }
 
     /// Whether node `a` dominates node `b`; `false` when either is unreachable.

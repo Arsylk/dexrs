@@ -143,12 +143,18 @@ dependencies = [
 name = "dexrs-deobf"
 version = "0.1.0"
 dependencies = [
+ "dexrs-ast",
  "dexrs-container",
  "dexrs-decompile",
+ "dexrs-format",
+ "dexrs-idioms",
+ "dexrs-insn",
  "dexrs-ir",
  "dexrs-lift",
  "dexrs-model",
  "dexrs-plugin",
+ "dexrs-testkit",
+ "rayon",
  "sha2",
 ]
 

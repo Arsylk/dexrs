@@ -134,6 +134,8 @@ pub(crate) fn name_locals(
         numbered: HashSet::new(),
         hoisted,
         unused: HashMap::new(),
+        given: Vec::new(),
+        also_taken: HashSet::new(),
         depth: 0,
         limit: inputs.limit,
     };
@@ -365,6 +367,12 @@ struct Namer<'a> {
     numbered: HashSet<Box<str>>,
     hoisted: HashSet<usize>,
     unused: HashMap<usize, Box<str>>,
+    /// Every name [`Self::fresh_from`] gave, in order: the names an initialiser's lambdas
+    /// declare are those given while it was walked.
+    given: Vec<Box<str>>,
+    /// Names a declaration avoids besides the live ones (those its initialiser's lambdas
+    /// declared), set only while it is named.
+    also_taken: HashSet<Box<str>>,
     depth: usize,
     limit: usize,
 }
@@ -384,6 +392,7 @@ impl Namer<'_> {
 
     fn taken(&self, c: &str) -> bool {
         self.live.contains(c)
+            || self.also_taken.contains(c)
             || self.inputs.avoid.contains(c)
             || self.statics.contains(c)
             || !is_java_identifier(c)
@@ -454,7 +463,23 @@ impl Namer<'_> {
         if let Some(s) = self.scopes.last_mut() {
             s.push(name.clone());
         }
+        self.given.push(name.clone());
         name
+    }
+
+    /// Declares `id`, whose initialiser was walked after `mark` names had been given: the
+    /// local's scope includes its own initialiser (JLS §6.3, and a resource's §14.20.3), so
+    /// it may not take a name a lambda there declared (§6.4), which that lambda's scope no
+    /// longer holds live. Where no lambda took the name it would get, it gets that name.
+    fn declare_after_init(&mut self, id: LocalId, mark: usize) {
+        let inner = self.given.get(mark..).unwrap_or(&[]);
+        if inner.is_empty() {
+            self.declare(id, false);
+            return;
+        }
+        self.also_taken = inner.iter().cloned().collect();
+        self.declare(id, false);
+        self.also_taken.clear();
     }
 
     fn declare(&mut self, id: LocalId, catch_param: bool) {
@@ -571,10 +596,11 @@ impl Namer<'_> {
                 }
             }
             Stmt::Declare { local, init } => {
+                let mark = self.given.len();
                 if let Some(e) = init {
                     self.expr(e);
                 }
-                self.declare(*local, false);
+                self.declare_after_init(*local, mark);
             }
             Stmt::If { cond, then, else_ } => {
                 self.expr(cond);
@@ -638,8 +664,9 @@ impl Namer<'_> {
                 self.push();
                 for r in resources {
                     if let Some(e) = &r.init {
+                        let mark = self.given.len();
                         self.expr(e);
-                        self.declare(r.local, false);
+                        self.declare_after_init(r.local, mark);
                     }
                 }
                 self.block(body);
