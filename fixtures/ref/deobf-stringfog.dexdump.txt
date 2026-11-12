@@ -1,0 +1,413 @@
+Processing 'fixtures/dex/deobf-stringfog.dex'...
+Opened 'fixtures/dex/deobf-stringfog.dex', DEX version '035'
+DEX file header:
+magic               : 'dex\n035\0'
+checksum            : f0f19dec
+signature           : 28db...9ea1
+file_size           : 2824
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 47
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 13
+type_ids_off        : 300 (0x00012c)
+proto_ids_size      : 8
+proto_ids_off       : 352 (0x000160)
+field_ids_size      : 2
+field_ids_off       : 448 (0x0001c0)
+method_ids_size     : 19
+method_ids_off      : 464 (0x0001d0)
+class_defs_size     : 4
+class_defs_off      : 616 (0x000268)
+data_size           : 2080
+data_off            : 744 (0x0002e8)
+
+Class #0            -
+  Class descriptor  : 'Lcom/github/megatronking/stringfog/IStringFog;'
+  Access flags      : 0x0601 (PUBLIC INTERFACE ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lcom/github/megatronking/stringfog/IStringFog;)
+      name          : 'decrypt'
+      type          : '([B[B)Ljava/lang/String;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #1              : (in Lcom/github/megatronking/stringfog/IStringFog;)
+      name          : 'encrypt'
+      type          : '(Ljava/lang/String;[B)[B'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #2              : (in Lcom/github/megatronking/stringfog/IStringFog;)
+      name          : 'shouldFog'
+      type          : '(Ljava/lang/String;)Z'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+  source_file_idx   : 4 (IStringFog.java)
+
+Class #1            -
+  Class descriptor  : 'Lcom/github/megatronking/stringfog/xor/StringFogImpl;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lcom/github/megatronking/stringfog/IStringFog;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lcom/github/megatronking/stringfog/xor/StringFogImpl;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+00038c:                                        |[00038c] com.github.megatronking.stringfog.xor.StringFogImpl.<init>:()V
+00039c: 7010 0b00 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@000b
+0003a2: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=6
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lcom/github/megatronking/stringfog/xor/StringFogImpl;
+
+    #1              : (in Lcom/github/megatronking/stringfog/xor/StringFogImpl;)
+      name          : 'xor'
+      type          : '([B[B)[B'
+      access        : 0x000a (PRIVATE STATIC)
+      code          -
+      registers     : 8
+      ins           : 2
+      outs          : 0
+      insns size    : 23 16-bit code units
+000324:                                        |[000324] com.github.megatronking.stringfog.xor.StringFogImpl.xor:([B[B)[B
+000334: 2160                                   |0000: array-length v0, v6
+000336: 2171                                   |0001: array-length v1, v7
+000338: 1202                                   |0002: const/4 v2, #int 0 // #0
+00033a: 1203                                   |0003: const/4 v3, #int 0 // #0
+00033c: 3502 1200                              |0004: if-ge v2, v0, 0016 // +0012
+000340: 3413 0300                              |0006: if-lt v3, v1, 0009 // +0003
+000344: 1203                                   |0008: const/4 v3, #int 0 // #0
+000346: 4804 0602                              |0009: aget-byte v4, v6, v2
+00034a: 4805 0703                              |000b: aget-byte v5, v7, v3
+00034e: b754                                   |000d: xor-int/2addr v4, v5
+000350: 8d44                                   |000e: int-to-byte v4, v4
+000352: 4f04 0602                              |000f: aput-byte v4, v6, v2
+000356: d802 0201                              |0011: add-int/lit8 v2, v2, #int 1 // #01
+00035a: d803 0301                              |0013: add-int/lit8 v3, v3, #int 1 // #01
+00035e: 28ef                                   |0015: goto 0004 // -0011
+000360: 1106                                   |0016: return-object v6
+      catches       : (none)
+      positions     :
+        0x0000 line=23
+        0x0001 line=24
+        0x0002 line=25
+        0x0003 line=26
+        0x0004 line=27
+        0x0006 line=28
+        0x0008 line=29
+        0x0009 line=31
+        0x0011 line=32
+        0x0013 line=33
+        0x0016 line=35
+      locals        :
+        0x0001 - 0x0017 reg=0 length I
+        0x0002 - 0x0017 reg=1 length2 I
+        0x0003 - 0x0017 reg=2 i I
+        0x0004 - 0x0017 reg=3 i2 I
+        0x0000 - 0x0017 reg=6 bArr [B
+        0x0000 - 0x0017 reg=7 bArr2 [B
+
+  Virtual methods   -
+    #0              : (in Lcom/github/megatronking/stringfog/xor/StringFogImpl;)
+      name          : 'decrypt'
+      type          : '([B[B)Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 6
+      ins           : 3
+      outs          : 3
+      insns size    : 12 16-bit code units
+000364:                                        |[000364] com.github.megatronking.stringfog.xor.StringFogImpl.decrypt:([B[B)Ljava/lang/String;
+000374: 2200 0600                              |0000: new-instance v0, Ljava/lang/String; // type@0006
+000378: 7120 0700 5400                         |0002: invoke-static {v4, v5}, Lcom/github/megatronking/stringfog/xor/StringFogImpl;.xor:([B[B)[B // method@0007
+00037e: 0c01                                   |0005: move-result-object v1
+000380: 6202 0100                              |0006: sget-object v2, Ljava/nio/charset/StandardCharsets;.UTF_8:Ljava/nio/charset/Charset; // field@0001
+000384: 7030 0c00 1002                         |0008: invoke-direct {v0, v1, v2}, Ljava/lang/String;.<init>:([BLjava/nio/charset/Charset;)V // method@000c
+00038a: 1100                                   |000b: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=19
+      locals        :
+        0x0000 - 0x000c reg=3 this Lcom/github/megatronking/stringfog/xor/StringFogImpl;
+        0x0000 - 0x000c reg=4 bArr [B
+        0x0000 - 0x000c reg=5 bArr2 [B
+
+    #1              : (in Lcom/github/megatronking/stringfog/xor/StringFogImpl;)
+      name          : 'encrypt'
+      type          : '(Ljava/lang/String;[B)[B'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 4
+      ins           : 3
+      outs          : 2
+      insns size    : 11 16-bit code units
+0002fc:                                        |[0002fc] com.github.megatronking.stringfog.xor.StringFogImpl.encrypt:(Ljava/lang/String;[B)[B
+00030c: 6200 0100                              |0000: sget-object v0, Ljava/nio/charset/StandardCharsets;.UTF_8:Ljava/nio/charset/Charset; // field@0001
+000310: 6e20 0d00 0200                         |0002: invoke-virtual {v2, v0}, Ljava/lang/String;.getBytes:(Ljava/nio/charset/Charset;)[B // method@000d
+000316: 0c00                                   |0005: move-result-object v0
+000318: 7120 0700 3000                         |0006: invoke-static {v0, v3}, Lcom/github/megatronking/stringfog/xor/StringFogImpl;.xor:([B[B)[B // method@0007
+00031e: 0c00                                   |0009: move-result-object v0
+000320: 1100                                   |000a: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=14
+      locals        :
+        0x0000 - 0x000b reg=1 this Lcom/github/megatronking/stringfog/xor/StringFogImpl;
+        0x0000 - 0x000b reg=2 str Ljava/lang/String;
+        0x0000 - 0x000b reg=3 bArr [B
+
+    #2              : (in Lcom/github/megatronking/stringfog/xor/StringFogImpl;)
+      name          : 'shouldFog'
+      type          : '(Ljava/lang/String;)Z'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 0
+      insns size    : 2 16-bit code units
+0002e8:                                        |[0002e8] com.github.megatronking.stringfog.xor.StringFogImpl.shouldFog:(Ljava/lang/String;)Z
+0002f8: 1210                                   |0000: const/4 v0, #int 1 // #1
+0002fa: 0f00                                   |0001: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=9
+      locals        :
+        0x0000 - 0x0002 reg=1 this Lcom/github/megatronking/stringfog/xor/StringFogImpl;
+        0x0000 - 0x0002 reg=2 str Ljava/lang/String;
+
+  source_file_idx   : 18 (StringFogImpl.java)
+
+Class #2            -
+  Class descriptor  : 'Lcom/yausername/youtubedl_android/StringFog;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lcom/yausername/youtubedl_android/StringFog;)
+      name          : 'IMPL'
+      type          : 'Lcom/github/megatronking/stringfog/xor/StringFogImpl;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lcom/yausername/youtubedl_android/StringFog;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 8 16-bit code units
+0003c4:                                        |[0003c4] com.yausername.youtubedl_android.StringFog.<clinit>:()V
+0003d4: 2200 0200                              |0000: new-instance v0, Lcom/github/megatronking/stringfog/xor/StringFogImpl; // type@0002
+0003d8: 7010 0300 0000                         |0002: invoke-direct {v0}, Lcom/github/megatronking/stringfog/xor/StringFogImpl;.<init>:()V // method@0003
+0003de: 6900 0000                              |0005: sput-object v0, Lcom/yausername/youtubedl_android/StringFog;.IMPL:Lcom/github/megatronking/stringfog/xor/StringFogImpl; // field@0000
+0003e2: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=6
+      locals        :
+
+    #1              : (in Lcom/yausername/youtubedl_android/StringFog;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0003e4:                                        |[0003e4] com.yausername.youtubedl_android.StringFog.<init>:()V
+0003f4: 7010 0b00 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@000b
+0003fa: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=5
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lcom/yausername/youtubedl_android/StringFog;
+
+    #2              : (in Lcom/yausername/youtubedl_android/StringFog;)
+      name          : 'decrypt'
+      type          : '([B[B)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 3
+      insns size    : 7 16-bit code units
+0003a4:                                        |[0003a4] com.yausername.youtubedl_android.StringFog.decrypt:([B[B)Ljava/lang/String;
+0003b4: 6200 0000                              |0000: sget-object v0, Lcom/yausername/youtubedl_android/StringFog;.IMPL:Lcom/github/megatronking/stringfog/xor/StringFogImpl; // field@0000
+0003b8: 6e30 0400 1002                         |0002: invoke-virtual {v0, v1, v2}, Lcom/github/megatronking/stringfog/xor/StringFogImpl;.decrypt:([B[B)Ljava/lang/String; // method@0004
+0003be: 0c00                                   |0005: move-result-object v0
+0003c0: 1100                                   |0006: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=9
+      locals        :
+        0x0000 - 0x0007 reg=1 value [B
+        0x0000 - 0x0007 reg=2 key [B
+
+  Virtual methods   -
+  source_file_idx   : 17 (StringFog.java)
+
+Class #3            -
+  Class descriptor  : 'Lsf/fixture/Use;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lsf/fixture/Use;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+00057c:                                        |[00057c] sf.fixture.Use.<init>:()V
+00058c: 7010 0b00 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@000b
+000592: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=9
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lsf/fixture/Use;
+
+    #1              : (in Lsf/fixture/Use;)
+      name          : 'action'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 46 16-bit code units
+0003fc:                                        |[0003fc] sf.fixture.Use.action:()Ljava/lang/String;
+00040c: 1300 1a00                              |0000: const/16 v0, #int 26 // #1a
+000410: 2300 0c00                              |0002: new-array v0, v0, [B // type@000c
+000414: 2600 1000 0000                         |0004: fill-array-data v0, 00000014 // +00000010
+00041a: 1301 0800                              |0007: const/16 v1, #int 8 // #8
+00041e: 2311 0c00                              |0009: new-array v1, v1, [B // type@000c
+000422: 2601 1b00 0000                         |000b: fill-array-data v1, 00000026 // +0000001b
+000428: 7120 0a00 1000                         |000e: invoke-static {v0, v1}, Lcom/yausername/youtubedl_android/StringFog;.decrypt:([B[B)Ljava/lang/String; // method@000a
+00042e: 0c00                                   |0011: move-result-object v0
+000430: 1100                                   |0012: return-object v0
+000432: 0000                                   |0013: nop // spacer
+000434: 0003 0100 1a00 0000 d16b 24b8 4f0d ... |0014: array-data (17 units)
+000456: 0000                                   |0025: nop // spacer
+000458: 0003 0100 0800 0000 b005 40ca 2064 ... |0026: array-data (8 units)
+      catches       : (none)
+      positions     :
+        0x0000 line=16
+      locals        :
+
+    #2              : (in Lsf/fixture/Use;)
+      name          : 'param'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 32 16-bit code units
+000468:                                        |[000468] sf.fixture.Use.param:()Ljava/lang/String;
+000478: 1220                                   |0000: const/4 v0, #int 2 // #2
+00047a: 2300 0c00                              |0001: new-array v0, v0, [B // type@000c
+00047e: 2600 0f00 0000                         |0003: fill-array-data v0, 00000012 // +0000000f
+000484: 1301 0800                              |0006: const/16 v1, #int 8 // #8
+000488: 2311 0c00                              |0008: new-array v1, v1, [B // type@000c
+00048c: 2601 0e00 0000                         |000a: fill-array-data v1, 00000018 // +0000000e
+000492: 7120 0a00 1000                         |000d: invoke-static {v0, v1}, Lcom/yausername/youtubedl_android/StringFog;.decrypt:([B[B)Ljava/lang/String; // method@000a
+000498: 0c00                                   |0010: move-result-object v0
+00049a: 1100                                   |0011: return-object v0
+00049c: 0003 0100 0200 0000 d961               |0012: array-data (5 units)
+0004a6: 0000                                   |0017: nop // spacer
+0004a8: 0003 0100 0800 0000 b005 40ca 2064 ... |0018: array-data (8 units)
+      catches       : (none)
+      positions     :
+        0x0000 line=11
+      locals        :
+
+    #3              : (in Lsf/fixture/Use;)
+      name          : 'secret'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 44 16-bit code units
+0004b8:                                        |[0004b8] sf.fixture.Use.secret:()Ljava/lang/String;
+0004c8: 1300 1600                              |0000: const/16 v0, #int 22 // #16
+0004cc: 2300 0c00                              |0002: new-array v0, v0, [B // type@000c
+0004d0: 2600 1000 0000                         |0004: fill-array-data v0, 00000014 // +00000010
+0004d6: 1301 0800                              |0007: const/16 v1, #int 8 // #8
+0004da: 2311 0c00                              |0009: new-array v1, v1, [B // type@000c
+0004de: 2601 1900 0000                         |000b: fill-array-data v1, 00000024 // +00000019
+0004e4: 7120 0a00 1000                         |000e: invoke-static {v0, v1}, Lcom/yausername/youtubedl_android/StringFog;.decrypt:([B[B)Ljava/lang/String; // method@000a
+0004ea: 0c00                                   |0011: move-result-object v0
+0004ec: 1100                                   |0012: return-object v0
+0004ee: 0000                                   |0013: nop // spacer
+0004f0: 0003 0100 1600 0000 4098 6096 b77a ... |0014: array-data (15 units)
+00050e: 0000                                   |0023: nop // spacer
+000510: 0003 0100 0800 0000 33ec 12ff d91d ... |0024: array-data (8 units)
+      catches       : (none)
+      positions     :
+        0x0000 line=24
+      locals        :
+
+    #4              : (in Lsf/fixture/Use;)
+      name          : 'viaImpl'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 0
+      outs          : 3
+      insns size    : 38 16-bit code units
+000520:                                        |[000520] sf.fixture.Use.viaImpl:()Ljava/lang/String;
+000530: 2200 0200                              |0000: new-instance v0, Lcom/github/megatronking/stringfog/xor/StringFogImpl; // type@0002
+000534: 7010 0300 0000                         |0002: invoke-direct {v0}, Lcom/github/megatronking/stringfog/xor/StringFogImpl;.<init>:()V // method@0003
+00053a: 1221                                   |0005: const/4 v1, #int 2 // #2
+00053c: 2311 0c00                              |0006: new-array v1, v1, [B // type@000c
+000540: 2601 1000 0000                         |0008: fill-array-data v1, 00000018 // +00000010
+000546: 1302 0800                              |000b: const/16 v2, #int 8 // #8
+00054a: 2322 0c00                              |000d: new-array v2, v2, [B // type@000c
+00054e: 2602 0f00 0000                         |000f: fill-array-data v2, 0000001e // +0000000f
+000554: 6e30 0400 1002                         |0012: invoke-virtual {v0, v1, v2}, Lcom/github/megatronking/stringfog/xor/StringFogImpl;.decrypt:([B[B)Ljava/lang/String; // method@0004
+00055a: 0c00                                   |0015: move-result-object v0
+00055c: 1100                                   |0016: return-object v0
+00055e: 0000                                   |0017: nop // spacer
+000560: 0003 0100 0200 0000 d961               |0018: array-data (5 units)
+00056a: 0000                                   |001d: nop // spacer
+00056c: 0003 0100 0800 0000 b005 40ca 2064 ... |001e: array-data (8 units)
+      catches       : (none)
+      positions     :
+        0x0000 line=31
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 20 (Use.java)
+

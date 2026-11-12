@@ -75,6 +75,10 @@ echo "== clippy"
 cargo clippy --workspace --all-targets -- -D warnings
 echo "== test"
 cargo test --workspace
+# The evaluator's arithmetic must not depend on the optimiser (P2: LLVM folded away a NaN
+# canonicalisation that only a release build lost), so its tests also run optimised.
+echo "== test (release: dexrs-deobf)"
+cargo test --release -p dexrs-deobf
 echo "== doc"
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 neutrality

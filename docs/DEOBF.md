@@ -256,10 +256,9 @@ libcore on both sides of the API 24 change. Each Rust emulation and each helper 
 cites the libcore files and tags it was checked against on both sides, and lists the inputs it
 refuses because of a difference; that the implementation changed only at API 24 in what the
 entry folds is a fact each entry confirms (§3.6, P2). For example, Harmony's `Math.round` is
-believed to be `(long) floor(x + 0.5)` (to be confirmed, §3.6, P1): once confirmed, the inputs
-where that differs from JDK 7's definition (0.49999999999999994, odd values of magnitude 2^52
-and above) are refused when `min-sdk` is below 24; until then every `round` is refused when
-`min-sdk` is below 24.
+`(long) floor(x + 0.5)` (confirmed from API 4, §3.6, P1): the inputs where that differs from
+JDK 7's definition (0.49999999999999994, odd values of magnitude 2^52 and above) are refused
+when `min-sdk` is below 24, and every `round` is refused when `min-sdk` is below 4.
 
 A framework member also has an API level. An instruction that names one (invoke, field
 access, `new-instance`, `const-class`, `check-cast`, `instance-of`) throws
@@ -325,7 +324,7 @@ evaluated as its specification says, for instance `Integer.rotateLeft`, `bitCoun
   the evaluation.
 - **Floating arithmetic.** `Binary` over `Float` and `Double` in IEEE 754 binary32/binary64
   with round-to-nearest, each operation rounded to its own width (Dalvik and ART have no
-  extended precision on any ABI; to be confirmed, §3.6, P5). Conversions follow JLS §5.1.3
+  extended precision on any ABI; confirmed, §3.6, P5). Conversions follow JLS §5.1.3
   (NaN to 0, saturation), `cmpl`/`cmpg` their NaN bias. Float and double values are kept as
   bits. Every NaN an evaluator operation produces is
   canonicalised to 0x7fc00000 (float) or 0x7ff8000000000000 (double), since the JLS leaves the
@@ -341,20 +340,20 @@ evaluated as its specification says, for instance `Integer.rotateLeft`, `bitCoun
   char arrays, `insert`, `reverse` (with surrogate-pair handling as specified), `setLength`,
   `setCharAt`, `deleteCharAt`, `toString`, and the `String` constructors above. `split` with a
   pattern of one literal character, or of a backslash and a metacharacter, is evaluated here
-  (Android's `split` agrees with the JDK there; to be confirmed, §3.6, P9); every other regex
+  (Android's `split` agrees with the JDK there; confirmed from API 9, §3.6, P9); every other regex
   call follows §3.4. `trim` and `strip` differ: `trim` is code-unit based and
   evaluated, `strip` and `isBlank` need `Character.isWhitespace` and go to the helper. Case
   conversion of a string whose code units are all ASCII needs no table (its mapping is the same
   in every Unicode version) and is evaluated in Rust under the locale rule of §3.5; any other
   case conversion goes to the helper.
 - **Charsets.** UTF-8, UTF-16 (with its BOM rules), UTF-16BE, UTF-16LE, ISO-8859-1 and US-ASCII,
-  by name (any case, the canonical names and the aliases `Charset.forName` accepts on every
-  release from `min-sdk` on; to be confirmed, §3.6, P4) and through `StandardCharsets`. Only
+  by name (any case; the canonical names only, since that `Charset.forName` accepts the same
+  aliases on every release is not confirmed, §3.6, P4) and through `StandardCharsets`. Only
   well-formed input folds: a decode of malformed bytes, or an encode of a string with an
   unpaired surrogate or with a code unit the charset cannot
   represent (above U+007F for US-ASCII, above U+00FF for ISO-8859-1), is refused, because the
   JDK leaves the replacement behaviour of `String(byte[], ..)` and `getBytes` unspecified. The
-  default charset is UTF-8 (fixed on Android; to be confirmed for every release, §3.6, P3), so
+  default charset is UTF-8 (fixed on Android; confirmed from API 9, §3.6, P3), so
   `getBytes()` and `String(byte[])` fold as UTF-8.
 - **Parsing and formatting of the boxed types.** `Integer`, `Long`, `Short`, `Byte`
   `parseX`/`valueOf`/`decode`/`toString`/`toHexString`/`toOctalString`/`toBinaryString` with
@@ -442,8 +441,10 @@ as its key bytes and algorithm, a `Cipher` as its transformation, mode, key and 
 a `BigInteger` as its two's-complement bytes). No class, object, bytecode or class name from the
 APK crosses, and the helper never calls `Class.forName` on anything but its own whitelist. A
 reply is a value of the same kinds, a refusal with its reason, or the JDK exception's class
-(which the stage treats as a refusal, §3.1). A reply is a pure function of the request and of
-the helper's identity (JDK vendor and version).
+(which the stage treats as a refusal, §3.1). A reply is a pure function of the request, of the
+run's API range, which every call frame carries (see Protocol), and of the helper's identity
+(JDK vendor and version). Every NaN the helper computes in a reply is canonical (0x7fc00000,
+0x7ff8000000000000), as §3.2 asks of evaluator values.
 
 **The whitelist** is a table in `tools/jdkhelper`. It is derived from the plugin's handlers but
 holds only members that meet §3.1, each row citing the libcore files it was checked against,
@@ -451,10 +452,11 @@ and the helper enforces it itself, not only its caller: public members of public
 public method declared by a non-public class, such as `AbstractStringBuilder`, is re-homed on
 its public subtype), never `setAccessible`. Plugin entries that do not meet §3.1 are refused:
 `hashCode` of `BigInteger` and `BigDecimal` (the API leaves the formula open, and libcore's
-`java.math` is not OpenJDK's; a reason for refusing, §3.6, P14); every member whose result is
-defined through `Float.toString` or `Double.toString` (`BigDecimal.valueOf(double)`, and the
-members §3.2 lists); and `BigDecimal.doubleValue` and `floatValue` unless both implementations
-are shown to round correctly.
+`java.math` is not OpenJDK's below API 31, a reason for refusing, §3.6, P14; the refusal is kept
+from API 31 on, where libcore's is OpenJDK's); every member whose result is defined through
+`Float.toString` or `Double.toString` (`BigDecimal.valueOf(double)`, and the members §3.2
+lists); and `BigDecimal.doubleValue` and `floatValue` unless both implementations are shown to
+round correctly.
 
 - `javax.crypto.Cipher` with symmetric transformations only, `init` in `DECRYPT_MODE` or
   `UNWRAP_MODE` only (encryption may draw a random IV), `SecretKeySpec`, `IvParameterSpec`,
@@ -465,28 +467,30 @@ are shown to round correctly.
   helper carries those tables, citing their source and date. Availability on one side is not
   enough: the plugin's `CipherHandler` also lists `RC2`, `RC5`, `CAST5`, `BLOWFISH`, `CHACHA20`,
   `IDEA`, `SEED`, `ARIA`, `CAMELLIA` and `SM4`, SunJCE accepts modes such as `PCBC` and `CFB8`,
-  and where the device lacks one the original throws `NoSuchAlgorithmException` there. An
-  algorithm-only name folds only when it means the same transformation on both (`AES`, `DES`
-  and `DESede` mean `/ECB/PKCS5Padding` on SunJCE and, to be confirmed for every release from
-  `min-sdk` on, on Android's providers, §3.6, P10).
-- `BigInteger`, `BigDecimal` (with an explicit `MathContext` or exact operations; an operation
-  whose default rounding differs between ART and OpenJDK is refused), less the refusals above.
+  and where the device lacks one the original throws `NoSuchAlgorithmException` there. The
+  helper takes `Cipher` and `Mac` from the SunJCE provider and `MessageDigest` from SUN by name,
+  so an extra provider on the host JDK changes nothing. An algorithm-only name would fold only
+  when it means the same transformation on both (`AES`, `DES` and `DESede` mean
+  `/ECB/PKCS5Padding` on SunJCE); that Android's providers agree on every release from
+  `min-sdk` on is not confirmed (§3.6, P10), so every algorithm-only name is refused.
+- `BigInteger`, `BigDecimal` (exact operations without a `MathContext`, whose members are
+  refused where releases differ, §3.6, P2; an operation whose default rounding differs between
+  ART and OpenJDK is refused), less the refusals above.
 - `StrictMath` transcendental methods. A `java.lang.Math` transcendental method (`sin`, `cos`,
   `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `log`, `log10`, `cbrt`, `sinh`, `cosh`, `tanh`,
   `expm1`, `log1p`, `hypot`, `pow` with non-integral arguments) may differ from `StrictMath` by
-  one ulp on the host JVM and, to be confirmed for ART, by no more there (§3.6, P15); its call
-  folds only when every constant it feeds is the
-  same for `StrictMath`'s result s and for `Math.nextDown(s)` and `Math.nextUp(s)` (not
-  `s ± Math.ulp(s)`, which skips the neighbour below a power of two); the stage evaluates the
-  consumer three times.
+  one ulp on the host JVM, and by no more on ART if §3.6, P15 holds; P15 is not confirmed, so
+  such a call is refused (the row's fallback). Once it is confirmed, the call folds only when
+  every constant it feeds is the same for `StrictMath`'s result s and for `Math.nextDown(s)`
+  and `Math.nextUp(s)` (not `s ± Math.ulp(s)`, which skips the neighbour below a power of two);
+  the stage evaluates the consumer three times.
 - Unicode-table methods of `Character` and `String` (`isLetter`, `isDigit`, `digit`,
   `getNumericValue`, `getType`, `getDirectionality`, `isAlphabetic`, `isUpperCase`,
   `isLowerCase`, `isIdeographic`, `isWhitespace`, `toUpperCase`/`toLowerCase` of code points and
   strings, `strip`, `isBlank`, `Normalizer`), only when every release from `min-sdk` on
   implements Unicode 6.0 or later (the helper carries each release's ICU and Unicode version,
   citing AOSP's `external/icu` tags; below that, every table method is refused; the first such
-  API level, believed to be 14 (Android 4.0), and each release's version are to be confirmed,
-  §3.6, P8), and only for
+  API level is 14 (Android 4.0), and each release's version is cited, §3.6, P8), and only for
   code points whose answer is the same in every Unicode version from 6.0 to the helper JDK's.
   For each method the helper carries the code points for which a property the method reads
   changed in that span: general category; simple and full case mappings; numeric type and value
@@ -495,34 +499,64 @@ are shown to round correctly.
   them since JDK 7); `Ideographic`. It refuses those and every code point unassigned in 6.0, all
   derived from the Unicode Character Database. A method whose ART implementation reads a
   different property from OpenJDK's, checked against libcore's `Character.java` and its ICU
-  natives, is refused.
+  natives, is refused (`isUpperCase`, `isLowerCase`, `getNumericValue`).
 - Regex methods (`matches`, `replaceAll`, `replaceFirst`, `split`, `Pattern`, `Matcher`) fold
   only in a subset both engines agree on: Android implements `java.util.regex` over ICU4C, the
   helper is OpenJDK, and the two differ on `\w`, `\d`, `\s` and `\b` (Unicode-aware in ICU), on
   POSIX and property classes, on the line terminators `.`, `^` and `$` respect, on set syntax
   and on `CANON_EQ`. A call folds only when (1) the input, the pattern and the replacement are
-  printable ASCII (U+0020 to U+007E); (2) the pattern uses only literal characters,
-  backslash-escaped metacharacters, bracket classes of literal characters and ranges without
-  nested brackets or `&&`, greedy and reluctant quantifiers, capturing and non-capturing groups,
-  alternation, and `^` and `$` without flags, with no predefined, POSIX or property class (`\w`,
-  `\d`, `\s`, `\b`, `\p{..}`), no inline flag and no flag argument; (3) the replacement uses only
-  `$n`, n a group of the pattern, and backslash escapes; and (4) for `split`, the pattern cannot
-  match the empty string. That the two engines agree on this subset, `$n` parsing and `split`
-  included, on every release from `min-sdk` on is to be confirmed (§3.6, P9). Such calls run in
-  the helper over a character sequence that counts
+  printable ASCII (U+0020 to U+007E); (2) the pattern uses only literal characters, a backslash
+  before a printable character that is neither a letter nor a digit, bracket classes of literal
+  characters, quoted characters and ranges (no negation, no nested brackets, no `&&`, and no
+  unquoted space, quote, `:` or `-` outside a range: ICU reads `[:digit:]` as a POSIX class),
+  greedy and reluctant quantifiers, capturing and non-capturing groups nested at most 16 deep,
+  alternation, and `^` and `$` without flags, with no `.`, no predefined, POSIX or property class
+  (`\w`, `\d`, `\s`, `\b`, `\p{..}`), no back reference, no inline flag and no flag argument; a
+  quantifier applies only to an atom that cannot match the empty string, and at most one
+  alternative of an alternation can match it, so that every loop iteration reads the input;
+  (3) the replacement uses only `$d`, one digit naming a group of the pattern and not followed
+  by a digit, and backslash escapes, and every group it names stands outside every quantifier
+  and takes part in every match (libcore reads one digit where OpenJDK reads as many as name a
+  group, and below API 30 appends `"null"` for a group without a match); and (4) for `split`,
+  `replaceAll` and `replaceFirst`, the pattern cannot match the empty string. The two engines
+  agree on this subset, `$d` parsing and `split` included, from API 14 on (§3.6, P9). Such calls
+  run in the helper over a character sequence that counts
   reads and refuses after 2,000,000 (`jdk/BoundedRegex`), so a catastrophic pattern is refused,
-  not timed out. Rust's `split` case is §3.2. Every other regex call is refused.
+  not timed out. The other bounds are static, functions of the pattern's shape and the input's
+  length only, so that no refusal depends on the machine: a pattern of at most 8192 characters
+  and 1024 engine nodes; an input of at most 65,536 characters; (input length + 2) × nodes at
+  most 2^20 (OpenJDK's recursion depth, on the helper's 512 MiB serve stack); and (input
+  length + 2) × (quantifiers + alternatives + 1) × (2 + 3 × capture groups + 2 × quantifiers) at
+  most 2^20 slots (ICU's backtrack stack, whose overflow past its default 2,000,000 libcore
+  turns into a failed match). `Regex.java` in `tools/jdkhelper` states the grammar exactly.
+  Rust's `split` case is §3.2. Every other regex call is refused.
 - `KeyGenerator`, `SecureRandom`, unseeded `Random`, and every member that touches files, the
   network, time, the environment, system properties or the default locale are refused.
 
+**Work bounds.** Beyond §3.3 and the regex bounds above, the helper refuses, as deterministic
+refusals, `BigInteger` operands of more than 2^16 bits or results of more than 2^17 (`pow` and
+shifts estimated before the call), `modPow` over more than 8192 bits, `BigDecimal` scales and
+scale changes beyond 20,000, requests of more than 4096 recipe steps, and key material of more
+than 4096 bytes.
+
 **Availability** is decided once per run, before `plan()`, and only when `string-decrypt` is
 enabled; otherwise the binary starts no helper, and `report.json` and the cache key record none.
-The `dexrs` binary embeds the helper's sources (`include_str!`), compiles them with the `javac`
-beside the chosen `java` into `$XDG_CACHE_HOME/dexrs/jdkhelper/<digest of the sources and the
-JDK identity>/` unless that directory exists, starts the helper, checks its version and runs its
-self-test. When there is no JDK 17 or newer, the build fails, or the handshake fails, the run has
-no helper and every helper call is not folded, as the fixed decision says. The result (absent,
-or the JDK vendor and version) is written to `report.json` and is part of the cache key
+`--jdk` names the JDK by its home directory or by its `java`, with the `javac` beside it (after
+symbolic links are resolved); without it the binary takes `$JAVACHECK_JAVA_HOME/bin/java` when
+that variable is set and not empty, else the `java` on `PATH`. `JAVA_HOME` is not consulted.
+Both flags, or either twice, is a usage error (`docs/DECOMPILE.md` §12); a path that names no
+JDK, given by `--jdk` or by the variable, is not: the run has no helper, and the reason goes to
+standard error. The `dexrs` binary embeds the helper's sources (`include_str!`), compiles them
+with the `javac` beside the chosen `java` into `$XDG_CACHE_HOME/dexrs/jdkhelper/<digest of the
+sources and the JDK identity>/` unless that directory exists, starts the helper, checks its
+version and runs its self-test (the `hello` and `self-test` frames, sent again at every
+restart). When there is no JDK 17 or newer, the build fails, or the handshake fails, the run has
+no helper and every helper call is not folded, as the fixed decision says. The helper JVM runs
+with a fixed `-Xmx2g` and `-XX:+ExitOnOutOfMemoryError`, and without `JAVA_TOOL_OPTIONS`,
+`JDK_JAVA_OPTIONS` and `_JAVA_OPTIONS` in its environment, so that no reply depends on the
+machine's memory or the user's JVM options; it serves on a thread with a 512 MiB stack, and a
+`VirtualMachineError` ends it (status 70), an infrastructure failure for the client. The result
+(absent, or the JDK vendor and version) is written to `report.json` and is part of the cache key
 (`docs/ARCHITECTURE.md` §4.10).
 
 **Failures after the handshake.** Two classes, kept apart:
@@ -531,10 +565,12 @@ or the JDK vendor and version) is written to `report.json` and is part of the ca
   key, `NumberFormatException`), a budget or size cap, a transformation outside the whitelist.
   The call is not folded, the same way on every run, and the report counts it.
 - An *infrastructure failure* is anything that is not a reply: a crash, a closed pipe, a
-  malformed frame, a reply that misses the per-request deadline (60 s, so that only a hung
-  helper reaches it; work is bounded by §3.3, not by the deadline). The binary restarts the
-  helper and sends the request again, at most three times; if it still fails, the call returns
-  `JdkFailure` and the stage returns `Fatal`. `plan` keeps the first such failure in `MethodId`
+  malformed frame, a reply that misses the per-request deadline (60 s, see Protocol, so that
+  only a hung helper reaches it; work is bounded by §3.3, not by the deadline). The client
+  sends the request once and, after such a failure, at most three times more, each time to a
+  newly started helper that has passed the handshake (a restart that fails counts as an
+  attempt); if the last attempt fails too, the call returns `JdkFailure` and the stage returns
+  `Fatal`. `plan` keeps the first such failure in `MethodId`
   order as the plan's fatal error (`StagePlan::fatal`, `docs/PLUGINS.md` §3.3), and
   `decompile_unit`, `decompile_units` and `export` return it before writing any output. The
   reply cache keeps every reply for the run, so a recomputation (§1.3) repeats only answered
@@ -543,12 +579,31 @@ or the JDK vendor and version) is written to `report.json` and is part of the ca
   depend on machine load.
 
 **Protocol.** A frame is a 4-byte big-endian byte count followed by that many bytes of UTF-8
-JSON; a count above 256 MiB is a malformed frame. The client drains the helper's standard error
-continuously into the run's log, so a full pipe never blocks the helper. A request's deadline
-runs from the moment its frame is written, not while it waits for the lock. Once one request
-has failed after its retries, the client answers every later request with that `JdkFailure`
-without contacting the helper; the plan's error is still the first failing request in
-`MethodId` order among those that failed.
+JSON; a count above 256 MiB is a malformed frame. A client frame is one JSON object with an
+`id` and an `op`: `hello` or `self-test` (the handshake), or `call`, whose frame also holds the
+`JdkRequest`'s members (class, name, descriptor, receiver, arguments) and `api` `{min, max}`,
+the run's API range from `string-decrypt.min-sdk` to the class set's level (37, also under
+`--framework <file>` and `--no-framework`, which record no level: the widest range is the
+conservative one); the rules of this section that depend on the API level read it. A reply is
+the `JdkReply`'s members with the request's `id`. `tools/jdkhelper/README.md` gives every field.
+The helper refuses a frame of more than 2^24 JSON values or 2^20 objects and arrays while it
+reads it, replying with the id the frame starts with, so that no frame runs its heap out. Since
+the helper reads a frame whole before its own caps apply, the client refuses before sending a
+request of more than 4096 recipe steps (`MAX_RECIPE_STEPS`), one holding a value of more than
+2^22 elements (`MAX_VALUE_ELEMENTS`), and one of more than 2^23 elements
+(`MAX_REQUEST_ELEMENTS`) or 2^18 values (`MAX_REQUEST_VALUES`) in all; a request within them
+makes a frame inside the reader's budget. The client drains the helper's standard error
+continuously into the run's log (the binary's standard error, each line as
+`dexrs: jdkhelper: <line>`), so a full pipe never blocks the helper. Writing a frame has a
+deadline of 60 s, and its reply one of 60 s from the moment the write completes; neither runs
+while the request waits for the lock.
+
+The client answers a call in this order. A request that fails `JdkRequest::check`, exceeds a
+client cap or does not fit in a frame is refused without the helper, whatever the client's
+state; the refusal is recomputed on every call, not cached. Otherwise a cached reply is served,
+after a failure too. Otherwise, once one request has failed after its retries, the client
+answers with that `JdkFailure` without contacting the helper; the plan's error is still the
+first failing request in `MethodId` order among those that failed.
 
 Replies are cached for the run by request. A hit charges the fuel the request's charge rule
 gives (§3.3), so the cache changes no result. The process, its framing, its restart policy and
@@ -563,8 +618,8 @@ contradicts: `"title".toUpperCase()` is `"TİTLE"` there). They fold only when e
 is ASCII and none is U+0049 or U+0069; the result is then the same under every locale ART
 tailors (`tr` and `az` map the dotted and dotless i, `lt` changes only letters followed by a
 combining mark, and `el`, through ICU's `el-Upper` transliterator in libcore's `CaseMapper`,
-drops Greek accents; these tailorings, and that no other locale changes an ASCII letter, on
-every release from `min-sdk` on, are to be confirmed, §3.6, P6). A no-argument case conversion
+drops Greek accents; these tailorings, and that no other locale changes an ASCII letter, are
+confirmed from API 4, §3.6, P6). A no-argument case conversion
 of any other string is refused. With a
 constant `Locale` argument (`Locale.ROOT`, `Locale.US`, `Locale.ENGLISH`, ...) they fold under
 that locale: in Rust for an ASCII string (only `tr` and `az` change an ASCII letter, U+0049 and
@@ -604,6 +659,33 @@ assumptions that no source can confirm are §4.1's, not this table's.
 | P15 | On every release from `min-sdk` on, each `java.lang.Math` transcendental method returns `StrictMath`'s result or one of its two neighbours | libcore's `Math.java` and its natives (bionic's `libm`), and the intrinsics ART's compilers emit for them, at each tag | §3.4 `Math` transcendentals | `java.lang.Math` transcendental calls are refused; `StrictMath` calls still fold | 4a |
 | P16 | ART's and Dalvik's verifiers soft-fail an instruction that names a framework class, method or field missing on the device: it throws its linkage error when executed, and the rest of the class loads and runs | `art/runtime/verifier/method_verifier.cc` and Dalvik's `vm/analysis/CodeVerify.cpp` at each tag | §7.1 (the kept lookup guards the direct call), §8.2 | §8.2 de-indirects to a framework target only when the target and its class are in §3.1's API-level table at or below `min-sdk` | 4b |
 | P17 | ART's and Dalvik's `Method.invoke` and `Constructor.newInstance` accept an argument exactly when the JDK's unboxing-and-widening rule does, and wrap every throwable of the target in `InvocationTargetException` | `art/runtime/reflection.cc` (`InvokeMethod`, `UnboxPrimitiveForArgument`) and Dalvik's `java_lang_reflect_Method.cpp` at each tag | §8.1 (3), (4); §8.2 (4), (6) | a primitive parameter accepts only its own wrapper type; §8.2 (6) uses only its first case | 4b |
+
+**Status (2026-11-12).** Stage 3 read the AOSP tags android-1.6_r1 to android-9.0.0_r1 and
+API 37's SDK sources, recorded with the files in `dexrs-deobf`'s `platform::ROWS` and
+`jdk::CITATIONS`; stage 4a read the tags android-4.0.1_r1 to android-17.0.0_r1, the same SDK
+sources and `api-versions.xml`, recorded in `tools/jdkhelper`'s `Whitelist.CITES` and `TAGS` and
+in the comments of its `Unicode`, `Regex` and `Crypto` classes.
+
+Confirmed: P1, P6 (Rust) and P7 from API 4; P3 and P9 (`split`) from API 9; P5; P8, with the
+floor at API 14 (API 11 to 13 have no tag, and API 9 and 10 implement Unicode 5.2); P9 (the
+subset, as narrowed in §3.4) from API 14, against libcore's wrappers at every tag and the ICU
+User Guide, and differentially against ICU4C 78.3 (API 37) only, so that older ICU versions rest
+on the documentation; P6 (helper) at every tag, `CaseMapper` tailoring `tr`, `az`, `lt` and `el`
+only, which the helper refuses; P13 (refusal only) for ART at android-4.4, 5.0, 7.0 and 9.0,
+without Dalvik's file, on which nothing depends; P14 (refusal only), `java.math` being OpenJDK's
+from API 31 on, where the refusal is kept. P2 is confirmed in part: the Rust entries per group
+at sampled tags (1.6, 2.2, 2.3, 4.0, 4.4, 6.0, 7.0, 9.0 and API 37), not at every release, each
+group from the lowest tag read, below which `jdk::call` refuses with `Reason::Platform` (with
+the default `min-sdk` 1, every group confirmed from a later level refuses); the helper whitelist
+per family, with refusals where releases differ (the `isWhitespace` and `isSpaceChar` lists,
+`isUpperCase`, `isLowerCase` and `getNumericValue`, the `hashCode` of `BigInteger` and
+`BigDecimal` below API 31, `stripTrailingZeros` of zero, the `MathContext` members).
+
+On their fallbacks: P4 (only the six canonical charset names fold), P10 (algorithm-only cipher
+names are refused) and P15 (`java.lang.Math` transcendentals are refused; `StrictMath` folds,
+Android's `external/fdlibm` being the same source at every tag read, and API 23's Java
+translations differing only for `atan2` of a NaN, refused when the range holds API 23). P11,
+P12, P16 and P17 are stage 4b's.
 
 ## 4. Whole-program facts
 
@@ -728,7 +810,7 @@ from `Program::field_writes` and confirmed on the lifted IR.
   every class its receiver's `Class` value may denote (a `const-class` names one class;
   `getClass()` on a value of static type T names T and its subclasses; anything else names every
   class). ART checks finality in `Field.set` only for a field that is not accessible
-  (`java_lang_reflect_Field.cc`, `VerifyFieldAccess`; refusal only, to be confirmed, §3.6,
+  (`java_lang_reflect_Field.cc`, `VerifyFieldAccess`; refusal only, confirmed for ART, §3.6,
   P13), so a final field can be written after `setAccessible(true)`. The report counts the
   fields each unresolvable write poisoned, as it does for unscanned methods (§4.1).
 - A call to an `Unsafe` `put*` method, a `VarHandle` or an `Atomic*FieldUpdater` whose target
@@ -944,7 +1026,10 @@ are no-ops; on anything else they refuse. `throw` refuses.
   `viaFinal` folds to `7` (the call stays as a statement, since `f` may be null, §7.1).
 - Within one evaluation, arrays pass to callees by reference. An array of the caller's IR
   enters as a copy of the contents §5.5 knows, and a callee may write that copy only under
-  §5.5's condition.
+  §5.5's condition. A caller array passed in two argument positions is passed once and
+  repeated with `CallArg::same_as` (the later position names the earlier one's slot), so the
+  callee sees one array; a call whose argument values hold one array nested in two of them is
+  not evaluated, since the value form cannot express the sharing.
 - A callee that would perform a static store outside §4.8, an instance store into anything but
   a scratch object, or an array store into an array that existed before the evaluation (a
   static table, a frozen singleton's field, an opaque value, a caller's array outside §5.5's
@@ -1059,8 +1144,8 @@ assumes that the program does not observe the identity of a string it folded; th
 header states this with the other assumptions (§4.1).
 
 A box the original obtains from a constructor (`new Integer(..)`), or from `valueOf` outside
-the cached range (−128 to 127 for `Short`, `Integer` and `Long`, for `Short` and `Long` to be
-confirmed below API 24, §3.6, P7; 0 to 127 for `Character`; `Byte` and `Boolean` always
+the cached range (−128 to 127 for `Short`, `Integer` and `Long`, for `Short` and `Long` below
+API 24 confirmed from API 4, §3.6, P7; 0 to 127 for `Character`; `Byte` and `Boolean` always
 cached), is a fresh object. Its fold to a `valueOf` call falls under the same in-method rule
 and the same assumption. A folded array is fresh by §6.3.
 `String.intern()` results and string literals are canonical in the original too and fold
@@ -1101,10 +1186,13 @@ An instruction leaves the cleaned IR only if:
   `new-instance`, or the constructor call on it, of a class that declares or inherits a
   `finalize()` other than `Object`'s.
 
-Here and in §5.4, §5.5, §8.2 (4), §9 and §10.1, an instruction dominates a site only through its
-normal completion: dominance is computed without the catch edges of the instruction's own
-block, so a handler entered from that block is not dominated by it. (IR.md §2 splits blocks
-before every throwing instruction inside a try range, so a block dominates its own handler.)
+Here and in §5.4, §5.5, §8.2 (4), §9 and §10.1, an instruction A dominates a site B only
+through its normal completion: B is reachable and is no longer reachable once the normal
+out-edges of A's block are removed (equivalently, dominance in the graph that splits each block
+into its start, which its catch edges leave, and its normal completion, which its normal edges
+leave). Neither a handler entered from A's block nor a join that such a handler also reaches is
+dominated by A. (IR.md §2 splits blocks before every throwing instruction inside a try range,
+so a block dominates its own handler.)
 
 A local binding (`MethodIr::local_bindings`) is not a use. Removing an instruction drops the
 bindings of its value. A fold that replaces every use of a value with a new constant moves that
@@ -1419,7 +1507,7 @@ Options are `-P string-decrypt.<name>=<value>` (`docs/PLUGINS.md` §5); the plug
 
 The plugin's `enabled` is `--plugins`. `decrypt-strings` is not an option: decryption is
 evaluation, governed by `fold-helper-calls`, and the shape-based path is §11.2. The JVM helper
-is not a plugin option: the CLI's `--jdk <java>` names the `java` that runs it and
+is not a plugin option: the CLI's `--jdk <path>` names the JDK that runs it (§3.4) and
 `--no-jdk-helper` disables it for the run (`docs/DECOMPILE.md` §12). Nor is the number of
 cleaned IRs the plan keeps, which is `DecompileOptions::keep_stage_irs` (§1.3), since
 `dexrs-decompile` never names a plugin's option.
@@ -1482,13 +1570,20 @@ on a fixture set built from the plugin's test samples with d8 and R8 by an exec-
 Each is compiled with the fixture command of `docs/TESTING.md` (`javac --release 17`; the plugin
 used `--release 11`, which changes no shape the samples rely on) and dexed three ways, d8
 `--debug`, d8 `--release` and R8 keep-all, at `--min-api 21` as the samples' READMEs say; the
-tests run the stage with `min-sdk` 21. Each set's `stubs/` holds oracle-only classes that
-compile and run the originals and are never dexed: the plugin's `opaque-src/stubs/android/**`,
+tests run the stage with `min-sdk` 21 (`-P string-decrypt.min-sdk=21`, `DEOBF_MIN_SDK`, added to
+the options of every manifest mode that enables the plugin; with the default 1, every §3.2
+group §3.6 confirms only from a later level refuses). Each set's `stubs/` holds oracle-only
+classes that compile and run the originals and are never dexed: the plugin's
+`opaque-src/stubs/android/**`,
 and an AOSP-exact port of `android.util.Base64` for `crypto` (its `Dec.java` imports it and the
 plugin ships no stub). Each stub is AOSP's implementation, cited by file and tag, or returns a
 constant; the Rust emulation of the same member is checked against the same stub.
 `SystemClock`'s stub returns `System.nanoTime()/1e6+1`; values that depend on it are
-nondeterministic and excluded from comparison.
+nondeterministic and excluded from comparison explicitly: the subjects whose values depend on
+it (`DeobfSet::clock_subjects()`) are `exec`'s `nondeterministic` list (`docs/TESTING.md`), run
+on every side with none of their components compared, since two runs cannot always tell such a
+value apart (`(char) (uptimeMillis() % 7)` repeats one run in seven, and O1 and O2 often fall in
+one millisecond).
 
 R8 under keep-all can still inline or fold a decoder on its own. A manifest row whose site R8
 folded tests nothing in that variant and is marked so; the test checks that the decoders and
@@ -1510,8 +1605,10 @@ scope unless copied into the fixtures.
   is passed as `null` or zero, since the value does not depend on it. A fold whose root call has
   an opaque receiver, or an `unknown` argument with `receiver: true`, is covered by execution
   equivalence only; so is a fold whose root is `Other`, which includes a call with a scratch
-  object or a frozen singleton as an operand (§12.2). This is the fixed decision's comparison
-  of each folded constant with the original's result.
+  object or a frozen singleton as an operand (§12.2), and a fold whose root is a call to a `void`
+  method other than a constructor: the root of an out-param fold (§10.1) is the writer call,
+  which returns nothing, and the record does not name the slot it filled. This is the fixed
+  decision's comparison of each folded constant with the original's result.
 - **Execution equivalence.** `docs/DECOMPILE.md` §13.3, run on each deobf set with the stage on:
   the original against the recompiled deobfuscated output. No difference is allowed. This also
   covers folds with other roots, removed branches and removals.
@@ -1521,10 +1618,12 @@ scope unless copied into the fixtures.
   `keeps` or `does-not-contain`, checked on dexrs output for every variant. Rows are written
   against dexrs's printer, not jadx's. A row whose text names a local or a parameter uses a
   pattern that accepts both the debug-info name and the type-derived one (`unbox`:
-  `return Integer\.parseInt\((s|str)\);`; `builderAsArg`: the outer builder by either name). A
-  row the plugin asserted on a whole class has method `*`. Matching ignores comment lines. Each
-  row has a `stage` (the ROADMAP stage whose features it needs) and a `mode` (`default`,
-  `device-ranges` or `appended-key-cipher`). Rows that need the helper (crypto, `regexOk`,
+  `return Integer\.parseInt\((s|str)\);`; `builderAsArg`: the inner builder by either name, since
+  dexrs prints the outer one as `"tag:" + inner`). A row the plugin asserted on a whole class has
+  method `*`. Matching ignores comment lines. Each row has a `stage` (the ROADMAP stage whose
+  features it needs; for a `keeps` or `does-not-contain` row, the first stage at which it must
+  hold) and a `mode` (`default`, `device-ranges`, `appended-key-cipher`, `disabled` or
+  `<option>=<value>`, `docs/TESTING.md`). Rows that need the helper (crypto, `regexOk`,
   BigInteger and BigDecimal sites, Unicode-table and non-SHA-2 digest sites) are required only
   when a JDK is present; every other row is required without one. The manifest records these
   changes from the plugin's expectations, each row with the plugin's text and the reason:
@@ -1536,7 +1635,9 @@ scope unless copied into the fixtures.
   are `keeps` rows, and in the mode `device-ranges` they are `folds-to` rows on the read, checked
   under §13.4; `use2` and `use4` fold with the default options; `pool.Use.joined` becomes
   `folds-to "vbox86/goldfish"`, because the plugin's `"vbox86"` row passed only through its
-  summary comment. A row whose fold rests on a §3.6 row names it. If the stage that confirms
+  summary comment; crypto `Use` keeps `Dec.b(`, which reads `java.util.Base64` (API 26, above
+  `min-sdk` 21), so §7.1 (b) keeps the call while its value folds. A row whose fold rests on a
+  §3.6 row names it. If the stage that confirms
   that row finds it does not hold at API 21, the manifest row becomes a `keeps` row with the
   finding and the sources read as its reason; a §3.6 row left unconfirmed leaves its manifest
   rows required, so the stage's acceptance fails until it is read.

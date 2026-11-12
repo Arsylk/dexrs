@@ -29,7 +29,9 @@
 use std::path::{Path, PathBuf};
 
 mod classset;
+mod deobf;
 mod javacheck;
+mod jdkhelper;
 /// The JSON reader and writer, which lives in `dexrs-json` (strings as UTF-16 code units).
 pub use dexrs_json as json;
 
@@ -37,10 +39,22 @@ pub use classset::{ANDROID_PLATFORM, PLATFORM_RELEASE, android_jar, class_sets_d
 #[cfg(feature = "classset")]
 pub use classset::{platform_class_set, platform_class_set_or_skip};
 
+pub use deobf::{
+    DEOBF_ENCODING_OPTIONS, DEOBF_MANIFEST_COLUMNS, DEOBF_MIN_SDK, DEOBF_SETS, DeobfCompiled,
+    DeobfExecOptions, DeobfExecSet, DeobfLocale, DeobfManifestRow, DeobfPattern, DeobfProbeInput,
+    DeobfProbeRecord, DeobfProbeReport, DeobfProbeResult, DeobfProbeStatus, DeobfProbeTotals,
+    DeobfRowKind, DeobfRowMode, DeobfRowText, DeobfSet, DeobfSkipped, DeobfStubs, DeobfVariant,
+    deobf_exec, deobf_exec_input, deobf_manifest, deobf_manifest_path, deobf_method_source,
+    deobf_probe, deobf_probe_records, deobf_probe_skip, deobf_sets, deobf_strip_comments,
+    parse_deobf_manifest,
+};
 pub use javacheck::{
     Javacheck, Jdk, MIN_JDK_FEATURE, ScratchDir, compile_java_fixture, copy_tree,
     fixture_set_flags, fixture_src_dir, java_fixture_harness_sources, java_fixture_javac_args,
     java_fixture_sets, java_fixture_sources, javacheck, javacheck_or_skip, jdk, jdk_feature,
+};
+pub use jdkhelper::{
+    JdkHelperBuild, jdkhelper, jdkhelper_dir, jdkhelper_or_skip, jdkhelper_sources,
 };
 pub use json::{JsonError, JsonValue, MAX_JSON_DEPTH};
 

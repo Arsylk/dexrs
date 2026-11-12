@@ -1,0 +1,1569 @@
+Processing 'fixtures/dex/deobf-overhaul.dex'...
+Opened 'fixtures/dex/deobf-overhaul.dex', DEX version '035'
+DEX file header:
+magic               : 'dex\n035\0'
+checksum            : 7585c630
+signature           : 5f66...5d47
+file_size           : 8660
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 177
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 35
+type_ids_off        : 820 (0x000334)
+proto_ids_size      : 40
+proto_ids_off       : 960 (0x0003c0)
+field_ids_size      : 3
+field_ids_off       : 1440 (0x0005a0)
+method_ids_size     : 95
+method_ids_off      : 1464 (0x0005b8)
+class_defs_size     : 8
+class_defs_off      : 2224 (0x0008b0)
+data_size           : 6180
+data_off            : 2480 (0x0009b0)
+
+Class #0            -
+  Class descriptor  : 'Lov/Base;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lov/Base;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0009c4:                                        |[0009c4] ov.Base.<init>:()V
+0009d4: 7010 0900 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0009
+0009da: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=4
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lov/Base;
+
+  Virtual methods   -
+    #0              : (in Lov/Base;)
+      name          : 'code'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 2 16-bit code units
+0009b0:                                        |[0009b0] ov.Base.code:()I
+0009c0: 1270                                   |0000: const/4 v0, #int 7 // #7
+0009c2: 0f00                                   |0001: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=6
+      locals        :
+        0x0000 - 0x0002 reg=1 this Lov/Base;
+
+  source_file_idx   : 9 (Base.java)
+
+Class #1            -
+  Class descriptor  : 'Lov/FinalBase;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lov/FinalBase;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0009f0:                                        |[0009f0] ov.FinalBase.<init>:()V
+000a00: 7010 0900 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0009
+000a06: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=4
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lov/FinalBase;
+
+  Virtual methods   -
+    #0              : (in Lov/FinalBase;)
+      name          : 'code'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 2 16-bit code units
+0009dc:                                        |[0009dc] ov.FinalBase.code:()I
+0009ec: 1270                                   |0000: const/4 v0, #int 7 // #7
+0009ee: 0f00                                   |0001: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=6
+      locals        :
+        0x0000 - 0x0002 reg=1 this Lov/FinalBase;
+
+  source_file_idx   : 12 (FinalBase.java)
+
+Class #2            -
+  Class descriptor  : 'Lov/Mix;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lov/Mix;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000bb4:                                        |[000bb4] ov.Mix.<init>:()V
+000bc4: 7010 0900 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0009
+000bca: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=5
+        0x0003 line=6
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lov/Mix;
+
+    #1              : (in Lov/Mix;)
+      name          : 'hashMod'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 0
+      insns size    : 8 16-bit code units
+000a08:                                        |[000a08] ov.Mix.hashMod:(I)I
+000a18: 1400 b979 379e                         |0000: const v0, #float -9.71311e-21 // #9e3779b9
+000a1e: 9200 0002                              |0003: mul-int v0, v0, v2
+000a22: dc01 0064                              |0005: rem-int/lit8 v1, v0, #int 100 // #64
+000a26: 0f01                                   |0007: return v1
+      catches       : (none)
+      positions     :
+        0x0000 line=9
+        0x0005 line=10
+      locals        :
+        0x0005 - 0x0008 reg=0 h I
+        0x0000 - 0x0008 reg=2 x I
+
+    #2              : (in Lov/Mix;)
+      name          : 'longLoop'
+      type          : '(JLjava/lang/String;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 8
+      ins           : 3
+      outs          : 2
+      insns size    : 35 16-bit code units
+000a74:                                        |[000a74] ov.Mix.longLoop:(JLjava/lang/String;)Ljava/lang/String;
+000a84: 2200 0d00                              |0000: new-instance v0, Ljava/lang/StringBuilder; // type@000d
+000a88: 7010 1400 0000                         |0002: invoke-direct {v0}, Ljava/lang/StringBuilder;.<init>:()V // method@0014
+000a8e: 1601 0000                              |0005: const-wide/16 v1, #int 0 // #0
+000a92: 3103 0105                              |0007: cmp-long v3, v1, v5
+000a96: 3b03 1500                              |0009: if-gez v3, 001e // +0015
+000a9a: 6e10 1000 0700                         |000b: invoke-virtual {v7}, Ljava/lang/String;.length:()I // method@0010
+000aa0: 0a03                                   |000e: move-result v3
+000aa2: 8133                                   |000f: int-to-long v3, v3
+000aa4: 9f03 0103                              |0010: rem-long v3, v1, v3
+000aa8: 8434                                   |0012: long-to-int v4, v3
+000aaa: 6e20 0c00 4700                         |0013: invoke-virtual {v7, v4}, Ljava/lang/String;.charAt:(I)C // method@000c
+000ab0: 0a03                                   |0016: move-result v3
+000ab2: 6e20 1600 3000                         |0017: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@0016
+000ab8: 1603 0100                              |001a: const-wide/16 v3, #int 1 // #1
+000abc: bb31                                   |001c: add-long/2addr v1, v3
+000abe: 28ea                                   |001d: goto 0007 // -0016
+000ac0: 6e10 1b00 0000                         |001e: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@001b
+000ac6: 0c01                                   |0021: move-result-object v1
+000ac8: 1101                                   |0022: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=60
+        0x0005 line=61
+        0x000b line=62
+        0x001a line=61
+        0x001e line=64
+      locals        :
+        0x0007 - 0x001e reg=1 i J
+        0x0005 - 0x0023 reg=0 sb Ljava/lang/StringBuilder;
+        0x0000 - 0x0023 reg=5 n J
+        0x0000 - 0x0023 reg=7 s Ljava/lang/String;
+
+    #3              : (in Lov/Mix;)
+      name          : 'longMix'
+      type          : '(J)J'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 6
+      ins           : 2
+      outs          : 0
+      insns size    : 17 16-bit code units
+000b80:                                        |[000b80] ov.Mix.longMix:(J)J
+000b90: 1800 2d7f 954c 2df4 5158               |0000: const-wide v0, #double 2.82967e+117 // #5851f42d4c957f2d
+000b9a: 9d00 0004                              |0005: mul-long v0, v0, v4
+000b9e: 1802 4f81 67f7 7e7b 0514               |0007: const-wide v2, #double 3.19063e-212 // #14057b7ef767814f
+000ba8: bb20                                   |000c: add-long/2addr v0, v2
+000baa: 1302 2100                              |000d: const/16 v2, #int 33 // #21
+000bae: c520                                   |000f: ushr-long/2addr v0, v2
+000bb0: 1000                                   |0010: return-wide v0
+      catches       : (none)
+      positions     :
+        0x0000 line=27
+      locals        :
+        0x0000 - 0x0011 reg=4 x J
+
+    #4              : (in Lov/Mix;)
+      name          : 'negMin'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 2 16-bit code units
+000a28:                                        |[000a28] ov.Mix.negMin:(I)I
+000a38: 7b10                                   |0000: neg-int v0, v1
+000a3a: 0f00                                   |0001: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=23
+      locals        :
+        0x0000 - 0x0002 reg=1 x I
+
+    #5              : (in Lov/Mix;)
+      name          : 'overflowBranch'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 0
+      insns size    : 8 16-bit code units
+000a3c:                                        |[000a3c] ov.Mix.overflowBranch:(I)I
+000a4c: d800 0201                              |0000: add-int/lit8 v0, v2, #int 1 // #01
+000a50: 3b00 0400                              |0002: if-gez v0, 0006 // +0004
+000a54: 1211                                   |0004: const/4 v1, #int 1 // #1
+000a56: 2802                                   |0005: goto 0007 // +0002
+000a58: 1221                                   |0006: const/4 v1, #int 2 // #2
+000a5a: 0f01                                   |0007: return v1
+      catches       : (none)
+      positions     :
+        0x0000 line=14
+        0x0002 line=15
+      locals        :
+        0x0002 - 0x0008 reg=0 a I
+        0x0000 - 0x0008 reg=2 x I
+
+    #6              : (in Lov/Mix;)
+      name          : 'shiftMask'
+      type          : '(II)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 0
+      insns size    : 3 16-bit code units
+000a5c:                                        |[000a5c] ov.Mix.shiftMask:(II)I
+000a6c: 9800 0102                              |0000: shl-int v0, v1, v2
+000a70: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=19
+      locals        :
+        0x0000 - 0x0003 reg=1 x I
+        0x0000 - 0x0003 reg=2 n I
+
+    #7              : (in Lov/Mix;)
+      name          : 'sparse'
+      type          : '(I)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 30 16-bit code units
+000acc:                                        |[000acc] ov.Mix.sparse:(I)Ljava/lang/String;
+000adc: 2c01 1000 0000                         |0000: sparse-switch v1, 00000010 // +00000010
+000ae2: 1a00 8500                              |0003: const-string v0, "other" // string@0085
+000ae6: 1100                                   |0005: return-object v0
+000ae8: 1a00 6b00                              |0006: const-string v0, "five-k" // string@006b
+000aec: 1100                                   |0008: return-object v0
+000aee: 1a00 7200                              |0009: const-string v0, "hundred" // string@0072
+000af2: 1100                                   |000b: return-object v0
+000af4: 1a00 7e00                              |000c: const-string v0, "minus-three" // string@007e
+000af8: 1100                                   |000e: return-object v0
+000afa: 0000                                   |000f: nop // spacer
+000afc: 0002 0300 fdff ffff 6400 0000 8813 ... |0010: sparse-switch-data (14 units)
+      catches       : (none)
+      positions     :
+        0x0000 line=46
+        0x0003 line=54
+        0x0006 line=50
+        0x0009 line=48
+        0x000c line=52
+      locals        :
+        0x0000 - 0x001e reg=1 k I
+
+    #8              : (in Lov/Mix;)
+      name          : 'sw'
+      type          : '(I)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 44 16-bit code units
+000b18:                                        |[000b18] ov.Mix.sw:(I)Ljava/lang/String;
+000b28: 1300 7a00                              |0000: const/16 v0, #int 122 // #7a
+000b2c: 2c02 1c00 0000                         |0002: sparse-switch v2, 0000001e // +0000001c
+000b32: 1a00 8400                              |0005: const-string v0, "none" // string@0084
+000b36: 1100                                   |0007: return-object v0
+000b38: 1a01 0000                              |0008: const-string v1, "\020\035" // string@0000
+000b3c: 7120 5d00 0100                         |000a: invoke-static {v1, v0}, Lov/Xor;.dec:(Ljava/lang/String;I)Ljava/lang/String; // method@005d
+000b42: 0c00                                   |000d: move-result-object v0
+000b44: 1100                                   |000e: return-object v0
+000b46: 1a01 0100                              |000f: const-string v1, "\021\037\003" // string@0001
+000b4a: 7120 5d00 0100                         |0011: invoke-static {v1, v0}, Lov/Xor;.dec:(Ljava/lang/String;I)Ljava/lang/String; // method@005d
+000b50: 0c00                                   |0014: move-result-object v0
+000b52: 1100                                   |0015: return-object v0
+000b54: 1a01 0300                              |0016: const-string v1, "\035\037\016" // string@0003
+000b58: 7120 5d00 0100                         |0018: invoke-static {v1, v0}, Lov/Xor;.dec:(Ljava/lang/String;I)Ljava/lang/String; // method@005d
+000b5e: 0c00                                   |001b: move-result-object v0
+000b60: 1100                                   |001c: return-object v0
+000b62: 0000                                   |001d: nop // spacer
+000b64: 0002 0300 0100 0000 0200 0000 0700 ... |001e: sparse-switch-data (14 units)
+      catches       : (none)
+      positions     :
+        0x0000 line=32
+        0x0005 line=40
+        0x0008 line=38
+        0x000f line=36
+        0x0016 line=34
+      locals        :
+        0x0000 - 0x002c reg=2 k I
+
+  Virtual methods   -
+  source_file_idx   : 53 (Mix.java)
+
+Class #3            -
+  Class descriptor  : 'Lov/Refl;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lov/Refl;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000c74:                                        |[000c74] ov.Refl.<init>:()V
+000c84: 7010 0900 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0009
+000c8a: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=7
+        0x0003 line=8
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lov/Refl;
+
+    #1              : (in Lov/Refl;)
+      name          : 'clearVia'
+      type          : '(Ljava/lang/StringBuilder;)V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 6
+      ins           : 1
+      outs          : 3
+      insns size    : 28 16-bit code units
+000c8c:                                        |[000c8c] ov.Refl.clearVia:(Ljava/lang/StringBuilder;)V
+000c9c: 1c00 0d00                              |0000: const-class v0, Ljava/lang/StringBuilder; // type@000d
+000ca0: 1211                                   |0002: const/4 v1, #int 1 // #1
+000ca2: 2312 2100                              |0003: new-array v2, v1, [Ljava/lang/Class; // type@0021
+000ca6: 6203 0000                              |0005: sget-object v3, Ljava/lang/Integer;.TYPE:Ljava/lang/Class; // field@0000
+000caa: 1204                                   |0007: const/4 v4, #int 0 // #0
+000cac: 4d03 0204                              |0008: aput-object v3, v2, v4
+000cb0: 1a03 9300                              |000a: const-string v3, "setLength" // string@0093
+000cb4: 6e30 0400 3002                         |000c: invoke-virtual {v0, v3, v2}, Ljava/lang/Class;.getMethod:(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method; // method@0004
+000cba: 0c00                                   |000f: move-result-object v0
+000cbc: 7110 0800 0400                         |0010: invoke-static {v4}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@0008
+000cc2: 0c02                                   |0013: move-result-object v2
+000cc4: 2311 2200                              |0014: new-array v1, v1, [Ljava/lang/Object; // type@0022
+000cc8: 4d02 0104                              |0016: aput-object v2, v1, v4
+000ccc: 6e30 1c00 5001                         |0018: invoke-virtual {v0, v5, v1}, Ljava/lang/reflect/Method;.invoke:(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object; // method@001c
+000cd2: 0e00                                   |001b: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=20
+        0x0010 line=21
+        0x001b line=22
+      locals        :
+        0x0010 - 0x001c reg=0 m Ljava/lang/reflect/Method;
+        0x0000 - 0x001c reg=5 sb Ljava/lang/StringBuilder;
+
+    #2              : (in Lov/Refl;)
+      name          : 'trimVia'
+      type          : '(Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 5
+      ins           : 1
+      outs          : 3
+      insns size    : 24 16-bit code units
+000c28:                                        |[000c28] ov.Refl.trimVia:(Ljava/lang/String;)Ljava/lang/String;
+000c38: 1200                                   |0000: const/4 v0, #int 0 // #0
+000c3a: 1c01 0c00                              |0001: const-class v1, Ljava/lang/String; // type@000c
+000c3e: 1a02 a300                              |0003: const-string v2, "trim" // string@00a3
+000c42: 0703                                   |0005: move-object v3, v0
+000c44: 1f03 2100                              |0006: check-cast v3, [Ljava/lang/Class; // type@0021
+000c48: 6e30 0400 2100                         |0008: invoke-virtual {v1, v2, v0}, Ljava/lang/Class;.getMethod:(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method; // method@0004
+000c4e: 0c01                                   |000b: move-result-object v1
+000c50: 0702                                   |000c: move-object v2, v0
+000c52: 1f02 2200                              |000d: check-cast v2, [Ljava/lang/Object; // type@0022
+000c56: 6e30 1c00 4100                         |000f: invoke-virtual {v1, v4, v0}, Ljava/lang/reflect/Method;.invoke:(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object; // method@001c
+000c5c: 0c02                                   |0012: move-result-object v2
+000c5e: 1f02 0c00                              |0013: check-cast v2, Ljava/lang/String; // type@000c
+000c62: 1102                                   |0015: return-object v2
+000c64: 0d01                                   |0016: move-exception v1
+000c66: 1100                                   |0017: return-object v0
+      catches       : 1
+        0x0001 - 0x0015
+          Ljava/lang/Exception; -> 0x0016
+      positions     :
+        0x0000 line=12
+        0x000c line=13
+        0x0016 line=14
+        0x0017 line=15
+      locals        :
+        0x000c - 0x0016 reg=1 m Ljava/lang/reflect/Method;
+        0x0017 - 0x0018 reg=1 e Ljava/lang/Exception;
+        0x0000 - 0x0018 reg=4 s Ljava/lang/String;
+
+    #3              : (in Lov/Refl;)
+      name          : 'unbox'
+      type          : '(Ljava/lang/String;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 13 16-bit code units
+000bfc:                                        |[000bfc] ov.Refl.unbox:(Ljava/lang/String;)I
+000c0c: 7110 0600 0100                         |0000: invoke-static {v1}, Ljava/lang/Integer;.parseInt:(Ljava/lang/String;)I // method@0006
+000c12: 0a00                                   |0003: move-result v0
+000c14: 7110 0800 0000                         |0004: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@0008
+000c1a: 0c00                                   |0007: move-result-object v0
+000c1c: 6e10 0500 0000                         |0008: invoke-virtual {v0}, Ljava/lang/Integer;.intValue:()I // method@0005
+000c22: 0a00                                   |000b: move-result v0
+000c24: 0f00                                   |000c: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=25
+      locals        :
+        0x0000 - 0x000d reg=1 s Ljava/lang/String;
+
+    #4              : (in Lov/Refl;)
+      name          : 'unboxBool'
+      type          : '(Ljava/lang/String;)Z'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 15 16-bit code units
+000bcc:                                        |[000bcc] ov.Refl.unboxBool:(Ljava/lang/String;)Z
+000bdc: 1a00 ae00                              |0000: const-string v0, "x" // string@00ae
+000be0: 6e20 0d00 2000                         |0002: invoke-virtual {v0, v2}, Ljava/lang/String;.equals:(Ljava/lang/Object;)Z // method@000d
+000be6: 0a00                                   |0005: move-result v0
+000be8: 7110 0100 0000                         |0006: invoke-static {v0}, Ljava/lang/Boolean;.valueOf:(Z)Ljava/lang/Boolean; // method@0001
+000bee: 0c00                                   |0009: move-result-object v0
+000bf0: 6e10 0000 0000                         |000a: invoke-virtual {v0}, Ljava/lang/Boolean;.booleanValue:()Z // method@0000
+000bf6: 0a01                                   |000d: move-result v1
+000bf8: 0f01                                   |000e: return v1
+      catches       : (none)
+      positions     :
+        0x0000 line=29
+        0x000a line=30
+      locals        :
+        0x000a - 0x000f reg=0 b Ljava/lang/Boolean;
+        0x0000 - 0x000f reg=2 s Ljava/lang/String;
+
+  Virtual methods   -
+  source_file_idx   : 54 (Refl.java)
+
+Class #4            -
+  Class descriptor  : 'Lov/Sub;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Lov/Base;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lov/Sub;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000cec:                                        |[000cec] ov.Sub.<init>:()V
+000cfc: 7010 2200 0000                         |0000: invoke-direct {v0}, Lov/Base;.<init>:()V // method@0022
+000d02: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=3
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lov/Sub;
+
+  Virtual methods   -
+    #0              : (in Lov/Sub;)
+      name          : 'code'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+000cd4:                                        |[000cd4] ov.Sub.code:()I
+000ce4: 1300 0900                              |0000: const/16 v0, #int 9 // #9
+000ce8: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=6
+      locals        :
+        0x0000 - 0x0003 reg=1 this Lov/Sub;
+
+  source_file_idx   : 56 (Sub.java)
+
+Class #5            -
+  Class descriptor  : 'Lov/Tables;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lov/Tables;)
+      name          : 'KEY'
+      type          : '[I'
+      access        : 0x0018 (STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lov/Tables;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 11 16-bit code units
+000d24:                                        |[000d24] ov.Tables.<clinit>:()V
+000d34: 1240                                   |0000: const/4 v0, #int 4 // #4
+000d36: 2300 2000                              |0001: new-array v0, v0, [I // type@0020
+000d3a: 6900 0200                              |0003: sput-object v0, Lov/Tables;.KEY:[I // field@0002
+000d3e: 6200 0200                              |0005: sget-object v0, Lov/Tables;.KEY:[I // field@0002
+000d42: 7110 3800 0000                         |0007: invoke-static {v0}, Lov/Tables;.fill:([I)V // method@0038
+000d48: 0e00                                   |000a: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=5
+        0x0005 line=8
+        0x000a line=9
+      locals        :
+
+    #1              : (in Lov/Tables;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000d4c:                                        |[000d4c] ov.Tables.<init>:()V
+000d5c: 7010 0900 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0009
+000d62: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=17
+        0x0003 line=18
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lov/Tables;
+
+    #2              : (in Lov/Tables;)
+      name          : 'fill'
+      type          : '([I)V'
+      access        : 0x000a (PRIVATE STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 0
+      insns size    : 14 16-bit code units
+000d64:                                        |[000d64] ov.Tables.fill:([I)V
+000d74: 1200                                   |0000: const/4 v0, #int 0 // #0
+000d76: 2121                                   |0001: array-length v1, v2
+000d78: 3510 0b00                              |0002: if-ge v0, v1, 000d // +000b
+000d7c: da01 0003                              |0004: mul-int/lit8 v1, v0, #int 3 // #03
+000d80: d801 0101                              |0006: add-int/lit8 v1, v1, #int 1 // #01
+000d84: 4b01 0200                              |0008: aput v1, v2, v0
+000d88: d800 0001                              |000a: add-int/lit8 v0, v0, #int 1 // #01
+000d8c: 28f5                                   |000c: goto 0001 // -000b
+000d8e: 0e00                                   |000d: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=12
+        0x0004 line=13
+        0x000a line=12
+        0x000d line=15
+      locals        :
+        0x0001 - 0x000d reg=0 i I
+        0x0000 - 0x000e reg=2 k [I
+
+    #3              : (in Lov/Tables;)
+      name          : 'viaCall'
+      type          : '()I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 0
+      insns size    : 8 16-bit code units
+000d04:                                        |[000d04] ov.Tables.viaCall:()I
+000d14: 6200 0200                              |0000: sget-object v0, Lov/Tables;.KEY:[I // field@0002
+000d18: 1221                                   |0002: const/4 v1, #int 2 // #2
+000d1a: 4400 0001                              |0003: aget v0, v0, v1
+000d1e: df00 0005                              |0005: xor-int/lit8 v0, v0, #int 5 // #05
+000d22: 0f00                                   |0007: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=21
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 58 (Tables.java)
+
+Class #6            -
+  Class descriptor  : 'Lov/Use;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lov/Use;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001308:                                        |[001308] ov.Use.<init>:()V
+001318: 7010 0900 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0009
+00131e: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=10
+        0x0003 line=11
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lov/Use;
+
+    #1              : (in Lov/Use;)
+      name          : 'appendChar'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 19 16-bit code units
+000f30:                                        |[000f30] ov.Use.appendChar:()Ljava/lang/String;
+000f40: 2200 0d00                              |0000: new-instance v0, Ljava/lang/StringBuilder; // type@000d
+000f44: 7010 1400 0000                         |0002: invoke-direct {v0}, Ljava/lang/StringBuilder;.<init>:()V // method@0014
+000f4a: 1301 6100                              |0005: const/16 v1, #int 97 // #61
+000f4e: 7110 0300 0100                         |0007: invoke-static {v1}, Ljava/lang/Character;.valueOf:(C)Ljava/lang/Character; // method@0003
+000f54: 0c01                                   |000a: move-result-object v1
+000f56: 6e20 1800 1000                         |000b: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0018
+000f5c: 6e10 1b00 0000                         |000e: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@001b
+000f62: 0c01                                   |0011: move-result-object v1
+000f64: 1101                                   |0012: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=178
+        0x0005 line=179
+        0x000e line=180
+      locals        :
+        0x0005 - 0x0013 reg=0 sb Ljava/lang/StringBuilder;
+
+    #2              : (in Lov/Use;)
+      name          : 'builderAsArg'
+      type          : '(I)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 2
+      insns size    : 31 16-bit code units
+000f68:                                        |[000f68] ov.Use.builderAsArg:(I)Ljava/lang/String;
+000f78: 2200 0d00                              |0000: new-instance v0, Ljava/lang/StringBuilder; // type@000d
+000f7c: 7010 1400 0000                         |0002: invoke-direct {v0}, Ljava/lang/StringBuilder;.<init>:()V // method@0014
+000f82: 1201                                   |0005: const/4 v1, #int 0 // #0
+000f84: 3531 0a00                              |0006: if-ge v1, v3, 0010 // +000a
+000f88: 1a02 7300                              |0008: const-string v2, "i" // string@0073
+000f8c: 6e20 1900 2000                         |000a: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0019
+000f92: d801 0101                              |000d: add-int/lit8 v1, v1, #int 1 // #01
+000f96: 28f7                                   |000f: goto 0006 // -0009
+000f98: 2201 0d00                              |0010: new-instance v1, Ljava/lang/StringBuilder; // type@000d
+000f9c: 1a02 9d00                              |0012: const-string v2, "tag:" // string@009d
+000fa0: 7020 1500 2100                         |0014: invoke-direct {v1, v2}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0015
+000fa6: 6e20 1800 0100                         |0017: invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0018
+000fac: 6e10 1b00 0100                         |001a: invoke-virtual {v1}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@001b
+000fb2: 0c02                                   |001d: move-result-object v2
+000fb4: 1102                                   |001e: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=101
+        0x0005 line=102
+        0x0008 line=103
+        0x000d line=102
+        0x0010 line=105
+        0x0017 line=106
+        0x001a line=107
+      locals        :
+        0x0006 - 0x0010 reg=1 i I
+        0x0005 - 0x001f reg=0 inner Ljava/lang/StringBuilder;
+        0x0017 - 0x001f reg=1 outer Ljava/lang/StringBuilder;
+        0x0000 - 0x001f reg=3 n I
+
+    #3              : (in Lov/Use;)
+      name          : 'builderCond'
+      type          : '(Z)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 19 16-bit code units
+000fb8:                                        |[000fb8] ov.Use.builderCond:(Z)Ljava/lang/String;
+000fc8: 2200 0d00                              |0000: new-instance v0, Ljava/lang/StringBuilder; // type@000d
+000fcc: 1a01 4900                              |0002: const-string v1, "a" // string@0049
+000fd0: 7020 1500 1000                         |0004: invoke-direct {v0, v1}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0015
+000fd6: 3802 0700                              |0007: if-eqz v2, 000e // +0007
+000fda: 1a01 5200                              |0009: const-string v1, "b" // string@0052
+000fde: 6e20 1900 1000                         |000b: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0019
+000fe4: 6e10 1b00 0000                         |000e: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@001b
+000fea: 0c01                                   |0011: move-result-object v1
+000fec: 1101                                   |0012: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=71
+        0x0007 line=72
+        0x0009 line=73
+        0x000e line=75
+      locals        :
+        0x0007 - 0x0013 reg=0 sb Ljava/lang/StringBuilder;
+        0x0000 - 0x0013 reg=2 c Z
+
+    #4              : (in Lov/Use;)
+      name          : 'builderLinear'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 21 16-bit code units
+000ff0:                                        |[000ff0] ov.Use.builderLinear:()Ljava/lang/String;
+001000: 2200 0d00                              |0000: new-instance v0, Ljava/lang/StringBuilder; // type@000d
+001004: 1a01 4900                              |0002: const-string v1, "a" // string@0049
+001008: 7020 1500 1000                         |0004: invoke-direct {v0, v1}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0015
+00100e: 1a01 5200                              |0007: const-string v1, "b" // string@0052
+001012: 6e20 1900 1000                         |0009: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0019
+001018: 1211                                   |000c: const/4 v1, #int 1 // #1
+00101a: 6e20 1700 1000                         |000d: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0017
+001020: 6e10 1b00 0000                         |0010: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@001b
+001026: 0c01                                   |0013: move-result-object v1
+001028: 1101                                   |0014: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=87
+        0x0007 line=88
+        0x000c line=89
+        0x0010 line=90
+      locals        :
+        0x0007 - 0x0015 reg=0 sb Ljava/lang/StringBuilder;
+
+    #5              : (in Lov/Use;)
+      name          : 'builderLoop'
+      type          : '(I)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 2
+      insns size    : 21 16-bit code units
+00102c:                                        |[00102c] ov.Use.builderLoop:(I)Ljava/lang/String;
+00103c: 2200 0d00                              |0000: new-instance v0, Ljava/lang/StringBuilder; // type@000d
+001040: 7010 1400 0000                         |0002: invoke-direct {v0}, Ljava/lang/StringBuilder;.<init>:()V // method@0014
+001046: 1201                                   |0005: const/4 v1, #int 0 // #0
+001048: 3531 0a00                              |0006: if-ge v1, v3, 0010 // +000a
+00104c: 1a02 ae00                              |0008: const-string v2, "x" // string@00ae
+001050: 6e20 1900 2000                         |000a: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0019
+001056: d801 0101                              |000d: add-int/lit8 v1, v1, #int 1 // #01
+00105a: 28f7                                   |000f: goto 0006 // -0009
+00105c: 6e10 1b00 0000                         |0010: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@001b
+001062: 0c01                                   |0013: move-result-object v1
+001064: 1101                                   |0014: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=79
+        0x0005 line=80
+        0x0008 line=81
+        0x000d line=80
+        0x0010 line=83
+      locals        :
+        0x0006 - 0x0010 reg=1 i I
+        0x0005 - 0x0015 reg=0 sb Ljava/lang/StringBuilder;
+        0x0000 - 0x0015 reg=3 n I
+
+    #6              : (in Lov/Use;)
+      name          : 'builderTwice'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 0
+      outs          : 2
+      insns size    : 36 16-bit code units
+001068:                                        |[001068] ov.Use.builderTwice:()Ljava/lang/String;
+001078: 2200 0d00                              |0000: new-instance v0, Ljava/lang/StringBuilder; // type@000d
+00107c: 7010 1400 0000                         |0002: invoke-direct {v0}, Ljava/lang/StringBuilder;.<init>:()V // method@0014
+001082: 1a01 4d00                              |0005: const-string v1, "ab" // string@004d
+001086: 6e20 1900 1000                         |0007: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0019
+00108c: 6e10 1b00 0000                         |000a: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@001b
+001092: 0c01                                   |000d: move-result-object v1
+001094: 6e10 1a00 0000                         |000e: invoke-virtual {v0}, Ljava/lang/StringBuilder;.length:()I // method@001a
+00109a: 0a02                                   |0011: move-result v2
+00109c: 2203 0d00                              |0012: new-instance v3, Ljava/lang/StringBuilder; // type@000d
+0010a0: 7010 1400 0300                         |0014: invoke-direct {v3}, Ljava/lang/StringBuilder;.<init>:()V // method@0014
+0010a6: 6e20 1900 1300                         |0017: invoke-virtual {v3, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0019
+0010ac: 0c03                                   |001a: move-result-object v3
+0010ae: 6e20 1700 2300                         |001b: invoke-virtual {v3, v2}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0017
+0010b4: 0c02                                   |001e: move-result-object v2
+0010b6: 6e10 1b00 0200                         |001f: invoke-virtual {v2}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@001b
+0010bc: 0c02                                   |0022: move-result-object v2
+0010be: 1102                                   |0023: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=94
+        0x0005 line=95
+        0x000a line=96
+        0x000e line=97
+      locals        :
+        0x0005 - 0x0024 reg=0 sb Ljava/lang/StringBuilder;
+        0x000e - 0x0024 reg=1 first Ljava/lang/String;
+
+    #7              : (in Lov/Use;)
+      name          : 'bytesRoundTrip'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 0
+      outs          : 4
+      insns size    : 14 16-bit code units
+0010c0:                                        |[0010c0] ov.Use.bytesRoundTrip:()Ljava/lang/String;
+0010d0: 2200 0c00                              |0000: new-instance v0, Ljava/lang/String; // type@000c
+0010d4: 1a01 5b00                              |0002: const-string v1, "caf√©" // string@005b
+0010d8: 6e10 0e00 0100                         |0004: invoke-virtual {v1}, Ljava/lang/String;.getBytes:()[B // method@000e
+0010de: 0c01                                   |0007: move-result-object v1
+0010e0: 1202                                   |0008: const/4 v2, #int 0 // #0
+0010e2: 1253                                   |0009: const/4 v3, #int 5 // #5
+0010e4: 7040 0a00 1032                         |000a: invoke-direct {v0, v1, v2, v3}, Ljava/lang/String;.<init>:([BII)V // method@000a
+0010ea: 1100                                   |000d: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=174
+      locals        :
+
+    #8              : (in Lov/Use;)
+      name          : 'charSequenceLen'
+      type          : '()I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 1
+      insns size    : 7 16-bit code units
+000df4:                                        |[000df4] ov.Use.charSequenceLen:()I
+000e04: 1a00 7100                              |0000: const-string v0, "hello" // string@0071
+000e08: 7210 0200 0000                         |0002: invoke-interface {v0}, Ljava/lang/CharSequence;.length:()I // method@0002
+000e0e: 0a01                                   |0005: move-result v1
+000e10: 0f01                                   |0006: return v1
+      catches       : (none)
+      positions     :
+        0x0000 line=153
+        0x0002 line=154
+      locals        :
+        0x0002 - 0x0007 reg=0 c Ljava/lang/CharSequence;
+
+    #9              : (in Lov/Use;)
+      name          : 'clear'
+      type          : '(Ljava/lang/StringBuilder;)V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001320:                                        |[001320] ov.Use.clear:(Ljava/lang/StringBuilder;)V
+001330: 7110 3000 0000                         |0000: invoke-static {v0}, Lov/Refl;.clearVia:(Ljava/lang/StringBuilder;)V // method@0030
+001336: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=125
+        0x0003 line=126
+      locals        :
+        0x0000 - 0x0004 reg=0 sb Ljava/lang/StringBuilder;
+
+    #10              : (in Lov/Use;)
+      name          : 'emoji'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 8 16-bit code units
+0010ec:                                        |[0010ec] ov.Use.emoji:()Ljava/lang/String;
+0010fc: 1a00 b000                              |0000: const-string v0, "Ì†ΩÌ∏ÄC" // string@00b0
+001100: 1201                                   |0002: const/4 v1, #int 0 // #0
+001102: 7120 5d00 1000                         |0003: invoke-static {v0, v1}, Lov/Xor;.dec:(Ljava/lang/String;I)Ljava/lang/String; // method@005d
+001108: 0c00                                   |0006: move-result-object v0
+00110a: 1100                                   |0007: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=112
+      locals        :
+
+    #11              : (in Lov/Use;)
+      name          : 'hashMod'
+      type          : '()I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 7 16-bit code units
+000e14:                                        |[000e14] ov.Use.hashMod:()I
+000e24: 1300 3930                              |0000: const/16 v0, #int 12345 // #3039
+000e28: 7110 2700 0000                         |0002: invoke-static {v0}, Lov/Mix;.hashMod:(I)I // method@0027
+000e2e: 0a00                                   |0005: move-result v0
+000e30: 0f00                                   |0006: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=24
+      locals        :
+
+    #12              : (in Lov/Use;)
+      name          : 'longLoop'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 0
+      outs          : 3
+      insns size    : 9 16-bit code units
+00110c:                                        |[00110c] ov.Use.longLoop:()Ljava/lang/String;
+00111c: 1600 0500                              |0000: const-wide/16 v0, #int 5 // #5
+001120: 1a02 4d00                              |0002: const-string v2, "ab" // string@004d
+001124: 7130 2800 1002                         |0004: invoke-static {v0, v1, v2}, Lov/Mix;.longLoop:(JLjava/lang/String;)Ljava/lang/String; // method@0028
+00112a: 0c00                                   |0007: move-result-object v0
+00112c: 1100                                   |0008: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=61
+      locals        :
+
+    #13              : (in Lov/Use;)
+      name          : 'longMix'
+      type          : '()J'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 7 16-bit code units
+0012e8:                                        |[0012e8] ov.Use.longMix:()J
+0012f8: 1600 2a00                              |0000: const-wide/16 v0, #int 42 // #2a
+0012fc: 7120 2900 1000                         |0002: invoke-static {v0, v1}, Lov/Mix;.longMix:(J)J // method@0029
+001302: 0b00                                   |0005: move-result-wide v0
+001304: 1000                                   |0006: return-wide v0
+      catches       : (none)
+      positions     :
+        0x0000 line=40
+      locals        :
+
+    #14              : (in Lov/Use;)
+      name          : 'negMin'
+      type          : '()I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 7 16-bit code units
+000e34:                                        |[000e34] ov.Use.negMin:()I
+000e44: 1500 0080                              |0000: const/high16 v0, #int -2147483648 // #8000
+000e48: 7110 2a00 0000                         |0002: invoke-static {v0}, Lov/Mix;.negMin:(I)I // method@002a
+000e4e: 0a00                                   |0005: move-result v0
+000e50: 0f00                                   |0006: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=36
+      locals        :
+
+    #15              : (in Lov/Use;)
+      name          : 'overflow'
+      type          : '()I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 8 16-bit code units
+000e54:                                        |[000e54] ov.Use.overflow:()I
+000e64: 1400 ffff ff7f                         |0000: const v0, #float nan // #7fffffff
+000e6a: 7110 2b00 0000                         |0003: invoke-static {v0}, Lov/Mix;.overflowBranch:(I)I // method@002b
+000e70: 0a00                                   |0006: move-result v0
+000e72: 0f00                                   |0007: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=28
+      locals        :
+
+    #16              : (in Lov/Use;)
+      name          : 'regexBomb'
+      type          : '()Z'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 9 16-bit code units
+000d90:                                        |[000d90] ov.Use.regexBomb:()Z
+000da0: 1a00 4c00                              |0000: const-string v0, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!" // string@004c
+000da4: 1a01 0500                              |0002: const-string v1, "(a+)+$" // string@0005
+000da8: 6e20 1100 1000                         |0004: invoke-virtual {v0, v1}, Ljava/lang/String;.matches:(Ljava/lang/String;)Z // method@0011
+000dae: 0a00                                   |0007: move-result v0
+000db0: 0f00                                   |0008: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=166
+      locals        :
+
+    #17              : (in Lov/Use;)
+      name          : 'regexOk'
+      type          : '()Z'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 9 16-bit code units
+000db4:                                        |[000db4] ov.Use.regexOk:()Z
+000dc4: 1a00 4b00                              |0000: const-string v0, "aaaa" // string@004b
+000dc8: 1a01 4a00                              |0002: const-string v1, "a+" // string@004a
+000dcc: 6e20 1100 1000                         |0004: invoke-virtual {v0, v1}, Ljava/lang/String;.matches:(Ljava/lang/String;)Z // method@0011
+000dd2: 0a00                                   |0007: move-result v0
+000dd4: 0f00                                   |0008: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=162
+      locals        :
+
+    #18              : (in Lov/Use;)
+      name          : 'requireStatement'
+      type          : '()V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 8 16-bit code units
+001338:                                        |[001338] ov.Use.requireStatement:()V
+001348: 1a00 ae00                              |0000: const-string v0, "x" // string@00ae
+00134c: 1a01 8200                              |0002: const-string v1, "never null" // string@0082
+001350: 7120 1f00 1000                         |0004: invoke-static {v0, v1}, Ljava/util/Objects;.requireNonNull:(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object; // method@001f
+001356: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=158
+        0x0007 line=159
+      locals        :
+
+    #19              : (in Lov/Use;)
+      name          : 'rot'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 9 16-bit code units
+001130:                                        |[001130] ov.Use.rot:()Ljava/lang/String;
+001140: 1a00 0200                              |0000: const-string v0, "\022\037\026\026\025" // string@0002
+001144: 1301 7a00                              |0002: const/16 v1, #int 122 // #7a
+001148: 7120 5d00 1000                         |0004: invoke-static {v0, v1}, Lov/Xor;.dec:(Ljava/lang/String;I)Ljava/lang/String; // method@005d
+00114e: 0c00                                   |0007: move-result-object v0
+001150: 1100                                   |0008: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=116
+      locals        :
+
+    #20              : (in Lov/Use;)
+      name          : 'seededRandom'
+      type          : '()I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 0
+      outs          : 3
+      insns size    : 14 16-bit code units
+000e74:                                        |[000e74] ov.Use.seededRandom:()I
+000e84: 2200 1300                              |0000: new-instance v0, Ljava/util/Random; // type@0013
+000e88: 1601 2a00                              |0002: const-wide/16 v1, #int 42 // #2a
+000e8c: 7030 2000 1002                         |0004: invoke-direct {v0, v1, v2}, Ljava/util/Random;.<init>:(J)V // method@0020
+000e92: 1301 e803                              |0007: const/16 v1, #int 1000 // #3e8
+000e96: 6e20 2100 1000                         |0009: invoke-virtual {v0, v1}, Ljava/util/Random;.nextInt:(I)I // method@0021
+000e9c: 0a01                                   |000c: move-result v1
+000e9e: 0f01                                   |000d: return v1
+      catches       : (none)
+      positions     :
+        0x0000 line=138
+        0x0007 line=139
+      locals        :
+        0x0007 - 0x000e reg=0 r Ljava/util/Random;
+
+    #21              : (in Lov/Use;)
+      name          : 'sha256Head'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 5
+      ins           : 0
+      outs          : 2
+      insns size    : 57 16-bit code units
+001154:                                        |[001154] ov.Use.sha256Head:()Ljava/lang/String;
+001164: 1a00 3700                              |0000: const-string v0, "SHA-256" // string@0037
+001168: 7110 1e00 0000                         |0002: invoke-static {v0}, Ljava/security/MessageDigest;.getInstance:(Ljava/lang/String;)Ljava/security/MessageDigest; // method@001e
+00116e: 0c00                                   |0005: move-result-object v0
+001170: 1a01 4e00                              |0006: const-string v1, "abc" // string@004e
+001174: 6202 0100                              |0008: sget-object v2, Ljava/nio/charset/StandardCharsets;.UTF_8:Ljava/nio/charset/Charset; // field@0001
+001178: 6e20 0f00 2100                         |000a: invoke-virtual {v1, v2}, Ljava/lang/String;.getBytes:(Ljava/nio/charset/Charset;)[B // method@000f
+00117e: 0c01                                   |000d: move-result-object v1
+001180: 6e20 1d00 1000                         |000e: invoke-virtual {v0, v1}, Ljava/security/MessageDigest;.digest:([B)[B // method@001d
+001186: 0c01                                   |0011: move-result-object v1
+001188: 1202                                   |0012: const/4 v2, #int 0 // #0
+00118a: 4802 0102                              |0013: aget-byte v2, v1, v2
+00118e: d522 ff00                              |0015: and-int/lit16 v2, v2, #int 255 // #00ff
+001192: 7110 0700 0200                         |0017: invoke-static {v2}, Ljava/lang/Integer;.toHexString:(I)Ljava/lang/String; // method@0007
+001198: 0c02                                   |001a: move-result-object v2
+00119a: 1213                                   |001b: const/4 v3, #int 1 // #1
+00119c: 4803 0103                              |001c: aget-byte v3, v1, v3
+0011a0: d533 ff00                              |001e: and-int/lit16 v3, v3, #int 255 // #00ff
+0011a4: 7110 0700 0300                         |0020: invoke-static {v3}, Ljava/lang/Integer;.toHexString:(I)Ljava/lang/String; // method@0007
+0011aa: 0c03                                   |0023: move-result-object v3
+0011ac: 2204 0d00                              |0024: new-instance v4, Ljava/lang/StringBuilder; // type@000d
+0011b0: 7010 1400 0400                         |0026: invoke-direct {v4}, Ljava/lang/StringBuilder;.<init>:()V // method@0014
+0011b6: 6e20 1900 2400                         |0029: invoke-virtual {v4, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0019
+0011bc: 0c02                                   |002c: move-result-object v2
+0011be: 6e20 1900 3200                         |002d: invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0019
+0011c4: 0c02                                   |0030: move-result-object v2
+0011c6: 6e10 1b00 0200                         |0031: invoke-virtual {v2}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@001b
+0011cc: 0c02                                   |0034: move-result-object v2
+0011ce: 1102                                   |0035: return-object v2
+0011d0: 0d00                                   |0036: move-exception v0
+0011d2: 1201                                   |0037: const/4 v1, #int 0 // #0
+0011d4: 1101                                   |0038: return-object v1
+      catches       : 1
+        0x0000 - 0x0035
+          Ljava/lang/Exception; -> 0x0036
+      positions     :
+        0x0000 line=144
+        0x0006 line=145
+        0x0012 line=146
+        0x0036 line=147
+        0x0037 line=148
+      locals        :
+        0x0006 - 0x0036 reg=0 md Ljava/security/MessageDigest;
+        0x0012 - 0x0036 reg=1 d [B
+        0x0037 - 0x0039 reg=0 e Ljava/lang/Exception;
+
+    #22              : (in Lov/Use;)
+      name          : 'shift33'
+      type          : '()I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 8 16-bit code units
+000ea0:                                        |[000ea0] ov.Use.shift33:()I
+000eb0: 1210                                   |0000: const/4 v0, #int 1 // #1
+000eb2: 1301 2100                              |0001: const/16 v1, #int 33 // #21
+000eb6: 7120 2c00 1000                         |0003: invoke-static {v0, v1}, Lov/Mix;.shiftMask:(II)I // method@002c
+000ebc: 0a00                                   |0006: move-result v0
+000ebe: 0f00                                   |0007: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=32
+      locals        :
+
+    #23              : (in Lov/Use;)
+      name          : 'sparse'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 0
+      outs          : 2
+      insns size    : 48 16-bit code units
+0011e4:                                        |[0011e4] ov.Use.sparse:()Ljava/lang/String;
+0011f4: 1300 8813                              |0000: const/16 v0, #int 5000 // #1388
+0011f8: 7110 2d00 0000                         |0002: invoke-static {v0}, Lov/Mix;.sparse:(I)Ljava/lang/String; // method@002d
+0011fe: 0c00                                   |0005: move-result-object v0
+001200: 12d1                                   |0006: const/4 v1, #int -3 // #fd
+001202: 7110 2d00 0100                         |0007: invoke-static {v1}, Lov/Mix;.sparse:(I)Ljava/lang/String; // method@002d
+001208: 0c01                                   |000a: move-result-object v1
+00120a: 1212                                   |000b: const/4 v2, #int 1 // #1
+00120c: 7110 2d00 0200                         |000c: invoke-static {v2}, Lov/Mix;.sparse:(I)Ljava/lang/String; // method@002d
+001212: 0c02                                   |000f: move-result-object v2
+001214: 2203 0d00                              |0010: new-instance v3, Ljava/lang/StringBuilder; // type@000d
+001218: 7010 1400 0300                         |0012: invoke-direct {v3}, Ljava/lang/StringBuilder;.<init>:()V // method@0014
+00121e: 6e20 1900 0300                         |0015: invoke-virtual {v3, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0019
+001224: 0c00                                   |0018: move-result-object v0
+001226: 1a03 0600                              |0019: const-string v3, "/" // string@0006
+00122a: 6e20 1900 3000                         |001b: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0019
+001230: 0c00                                   |001e: move-result-object v0
+001232: 6e20 1900 1000                         |001f: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0019
+001238: 0c00                                   |0022: move-result-object v0
+00123a: 6e20 1900 3000                         |0023: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0019
+001240: 0c00                                   |0026: move-result-object v0
+001242: 6e20 1900 2000                         |0027: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0019
+001248: 0c00                                   |002a: move-result-object v0
+00124a: 6e10 1b00 0000                         |002b: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@001b
+001250: 0c00                                   |002e: move-result-object v0
+001252: 1100                                   |002f: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=57
+      locals        :
+
+    #24              : (in Lov/Use;)
+      name          : 'sw1'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 6 16-bit code units
+001254:                                        |[001254] ov.Use.sw1:()Ljava/lang/String;
+001264: 1210                                   |0000: const/4 v0, #int 1 // #1
+001266: 7110 2e00 0000                         |0001: invoke-static {v0}, Lov/Mix;.sw:(I)Ljava/lang/String; // method@002e
+00126c: 0c00                                   |0004: move-result-object v0
+00126e: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=45
+      locals        :
+
+    #25              : (in Lov/Use;)
+      name          : 'sw7'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 6 16-bit code units
+001270:                                        |[001270] ov.Use.sw7:()Ljava/lang/String;
+001280: 1270                                   |0000: const/4 v0, #int 7 // #7
+001282: 7110 2e00 0000                         |0001: invoke-static {v0}, Lov/Mix;.sw:(I)Ljava/lang/String; // method@002e
+001288: 0c00                                   |0004: move-result-object v0
+00128a: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=49
+      locals        :
+
+    #26              : (in Lov/Use;)
+      name          : 'swDefault'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 6 16-bit code units
+00128c:                                        |[00128c] ov.Use.swDefault:()Ljava/lang/String;
+00129c: 1230                                   |0000: const/4 v0, #int 3 // #3
+00129e: 7110 2e00 0000                         |0001: invoke-static {v0}, Lov/Mix;.sw:(I)Ljava/lang/String; // method@002e
+0012a4: 0c00                                   |0004: move-result-object v0
+0012a6: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=53
+      locals        :
+
+    #27              : (in Lov/Use;)
+      name          : 'tableViaCall'
+      type          : '()I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 5 16-bit code units
+000ec0:                                        |[000ec0] ov.Use.tableViaCall:()I
+000ed0: 7100 3900 0000                         |0000: invoke-static {}, Lov/Tables;.viaCall:()I // method@0039
+000ed6: 0a00                                   |0003: move-result v0
+000ed8: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=66
+      locals        :
+
+    #28              : (in Lov/Use;)
+      name          : 'trimmed'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 7 16-bit code units
+0012a8:                                        |[0012a8] ov.Use.trimmed:()Ljava/lang/String;
+0012b8: 1a00 0400                              |0000: const-string v0, "  padded  " // string@0004
+0012bc: 7110 3100 0000                         |0002: invoke-static {v0}, Lov/Refl;.trimVia:(Ljava/lang/String;)Ljava/lang/String; // method@0031
+0012c2: 0c00                                   |0005: move-result-object v0
+0012c4: 1100                                   |0006: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=121
+      locals        :
+
+    #29              : (in Lov/Use;)
+      name          : 'unbox'
+      type          : '(Ljava/lang/String;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+000edc:                                        |[000edc] ov.Use.unbox:(Ljava/lang/String;)I
+000eec: 7110 3200 0100                         |0000: invoke-static {v1}, Lov/Refl;.unbox:(Ljava/lang/String;)I // method@0032
+000ef2: 0a00                                   |0003: move-result v0
+000ef4: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=129
+      locals        :
+        0x0000 - 0x0005 reg=1 s Ljava/lang/String;
+
+    #30              : (in Lov/Use;)
+      name          : 'unboxBool'
+      type          : '(Ljava/lang/String;)Z'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+000dd8:                                        |[000dd8] ov.Use.unboxBool:(Ljava/lang/String;)Z
+000de8: 7110 3300 0100                         |0000: invoke-static {v1}, Lov/Refl;.unboxBool:(Ljava/lang/String;)Z // method@0033
+000dee: 0a00                                   |0003: move-result v0
+000df0: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=133
+      locals        :
+        0x0000 - 0x0005 reg=1 s Ljava/lang/String;
+
+    #31              : (in Lov/Use;)
+      name          : 'upper'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 7 16-bit code units
+0012c8:                                        |[0012c8] ov.Use.upper:()Ljava/lang/String;
+0012d8: 1a00 9e00                              |0000: const-string v0, "title" // string@009e
+0012dc: 6e10 1300 0000                         |0002: invoke-virtual {v0}, Ljava/lang/String;.toUpperCase:()Ljava/lang/String; // method@0013
+0012e2: 0c00                                   |0005: move-result-object v0
+0012e4: 1100                                   |0006: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=170
+      locals        :
+
+    #32              : (in Lov/Use;)
+      name          : 'viaBase'
+      type          : '(Lov/Base;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+000ef8:                                        |[000ef8] ov.Use.viaBase:(Lov/Base;)I
+000f08: 6e10 2300 0100                         |0000: invoke-virtual {v1}, Lov/Base;.code:()I // method@0023
+000f0e: 0a00                                   |0003: move-result v0
+000f10: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=15
+      locals        :
+        0x0000 - 0x0005 reg=1 b Lov/Base;
+
+    #33              : (in Lov/Use;)
+      name          : 'viaFinal'
+      type          : '(Lov/FinalBase;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+000f14:                                        |[000f14] ov.Use.viaFinal:(Lov/FinalBase;)I
+000f24: 6e10 2500 0100                         |0000: invoke-virtual {v1}, Lov/FinalBase;.code:()I // method@0025
+000f2a: 0a00                                   |0003: move-result v0
+000f2c: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=19
+      locals        :
+        0x0000 - 0x0005 reg=1 f Lov/FinalBase;
+
+  Virtual methods   -
+  source_file_idx   : 60 (Use.java)
+
+Class #7            -
+  Class descriptor  : 'Lov/Xor;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lov/Xor;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0013b4:                                        |[0013b4] ov.Xor.<init>:()V
+0013c4: 7010 0900 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0009
+0013ca: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=5
+        0x0003 line=6
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lov/Xor;
+
+    #1              : (in Lov/Xor;)
+      name          : 'dec'
+      type          : '(Ljava/lang/String;I)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 5
+      ins           : 2
+      outs          : 2
+      insns size    : 23 16-bit code units
+001358:                                        |[001358] ov.Xor.dec:(Ljava/lang/String;I)Ljava/lang/String;
+001368: 6e10 1200 0300                         |0000: invoke-virtual {v3}, Ljava/lang/String;.toCharArray:()[C // method@0012
+00136e: 0c00                                   |0003: move-result-object v0
+001370: 1201                                   |0004: const/4 v1, #int 0 // #0
+001372: 2102                                   |0005: array-length v2, v0
+001374: 3521 0b00                              |0006: if-ge v1, v2, 0011 // +000b
+001378: 4902 0001                              |0008: aget-char v2, v0, v1
+00137c: b742                                   |000a: xor-int/2addr v2, v4
+00137e: 8e22                                   |000b: int-to-char v2, v2
+001380: 5002 0001                              |000c: aput-char v2, v0, v1
+001384: d801 0101                              |000e: add-int/lit8 v1, v1, #int 1 // #01
+001388: 28f5                                   |0010: goto 0005 // -000b
+00138a: 2201 0c00                              |0011: new-instance v1, Ljava/lang/String; // type@000c
+00138e: 7020 0b00 0100                         |0013: invoke-direct {v1, v0}, Ljava/lang/String;.<init>:([C)V // method@000b
+001394: 1101                                   |0016: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=9
+        0x0004 line=10
+        0x0008 line=11
+        0x000e line=10
+        0x0011 line=13
+      locals        :
+        0x0005 - 0x0011 reg=1 i I
+        0x0004 - 0x0017 reg=0 c [C
+        0x0000 - 0x0017 reg=3 s Ljava/lang/String;
+        0x0000 - 0x0017 reg=4 k I
+
+    #2              : (in Lov/Xor;)
+      name          : 'enc'
+      type          : '(Ljava/lang/String;I)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 2
+      insns size    : 5 16-bit code units
+001398:                                        |[001398] ov.Xor.enc:(Ljava/lang/String;I)Ljava/lang/String;
+0013a8: 7120 5d00 2100                         |0000: invoke-static {v1, v2}, Lov/Xor;.dec:(Ljava/lang/String;I)Ljava/lang/String; // method@005d
+0013ae: 0c00                                   |0003: move-result-object v0
+0013b0: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=18
+      locals        :
+        0x0000 - 0x0005 reg=1 s Ljava/lang/String;
+        0x0000 - 0x0005 reg=2 k I
+
+  Virtual methods   -
+  source_file_idx   : 65 (Xor.java)
+

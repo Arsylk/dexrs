@@ -3,10 +3,47 @@
 //! constants, decrypts strings through a bounded evaluator, removes reflective indirection and
 //! dead feeder code, and runs replacement pipelines.
 //!
-//! This is the plugin's skeleton (plugin stage 1): its id, version and option schema, and no
-//! hooks. Stage 3 adds the stage's facts, evaluator, folds and removals, stage 4 the JVM
-//! helper calls, reflection and the pipelines. The `dexrs` binary compiles it in behind its
-//! `string-decrypt` feature.
+//! The plugin offers no hook yet: the IR stage (`clean`, folds, removals, comments and the
+//! report) arrives with the rest of plugin stage 3, the JVM helper calls, reflection and the
+//! pipelines with stage 4. What this crate holds so far is the stage's evaluator and the Rust
+//! side of the JDK boundary, and the seam the facts and the stage build on:
+//!
+//! - **Options** (§12.1): [`OPTIONS`] is the schema, [`DeobfOptions`] the typed value
+//!   ([`DeobfOptions::from_plugin`]).
+//! - **Facts** (§4): [`EvalFacts`] is what the evaluator reads of the whole-program facts,
+//!   as data with query methods: class initialisation ([`EvalFacts::init_pure`],
+//!   [`EvalFacts::may_run_during_init`]), trusted constant static reads, tables, scalars and
+//!   pools ([`EvalFacts::static_value`], rules 1 to 3 of §4.6), instance `String` fields
+//!   ([`EvalFacts::instance_string`], §4.7), and junk and parity statics
+//!   ([`EvalFacts::static_kind`], §4.8). An empty value knows nothing; the facts' `merge`
+//!   builds one with the `insert_*`/`set_*` methods, and it is a [`StageFacts`] itself.
+//! - **The evaluator** (§5): an [`Evaluator`] per `clean` call over an [`EvalCx`] (the
+//!   program, the facts, the options and `StageCx::lift`). [`Evaluator::call`] evaluates one
+//!   call of a program method or a JDK member ([`RootCall`], arguments as [`CallArg`]s in the
+//!   value form: constants, `unknown` opaque values, local arrays, or a repeat of an earlier
+//!   argument's object, [`CallArg::same_as`]) and returns a
+//!   [`CallOutcome`]: the [`Returned`] value with its array [`Provenance`] (§6.3), the
+//!   [`Effects`] of the evaluated path (stores, written argument arrays, class
+//!   initialisations, API levels, opaque values used as receivers; §7.1 (b), §5.1, §5.5),
+//!   and the fuel charged. Calls are memoised for the evaluator's life; a hit charges what
+//!   the miss charged (§1.5). [`Evaluator::begin`], [`Evaluator::step`] and
+//!   [`Evaluator::invoke`] run single instructions of the caller's IR over a [`Frame`];
+//!   [`Evaluator::begin_simulation`] and [`Evaluator::run_prefix`] run a straight-line
+//!   prefix (§4.5) leniently, with a `<clinit>` simulation's statics overlay and class-init
+//!   helpers in place (§10.4), for the facts.
+//! - **Caller-IR analyses**: [`known_array`] (§5.5, local arrays) and [`replay_builder`]
+//!   (§5.4, `StringBuilder` replay) over a [`Flow`] (dominance through normal completion,
+//!   paths, loops), each charging the fuel it is given per instruction it looks at.
+//! - **The JDK table** (§3.2): [`jdk::MEMBERS`], one row per candidate member with its
+//!   plugin handler, [`jdk::Home`], API level and citation ([`jdk::CITATIONS`]), and the Rust
+//!   emulations of the rows whose home is Rust. [`platform::ROWS`] records the §3.6 rows
+//!   this stage confirmed.
+//! - **Refusals**: every evaluation that stops without a value says why ([`Refusal`],
+//!   [`Reason`]); none is ever read as "the original throws" (§3.1).
+//!
+//! The values crossing the boundary are `dexrs_plugin`'s value form ([`WireValue`]), the
+//! same as fold roots and JVM helper frames carry. Strings are UTF-16 code units throughout.
+//! The `dexrs` binary compiles this crate in behind its `string-decrypt` feature.
 
 #![forbid(unsafe_code)]
 // Tests assert on inputs they built themselves, so unwrap, indexing and panic are the intended
@@ -24,6 +61,35 @@
 use std::sync::LazyLock;
 
 use dexrs_plugin::{HookSet, OptionKind, OptionSpec, Plugin, PluginOptions, PluginValue};
+
+mod eval;
+mod facts;
+mod flow;
+pub mod jdk;
+mod local;
+mod options;
+pub mod platform;
+mod prefix;
+mod refusal;
+mod replay;
+mod value;
+
+pub use dexrs_plugin::{StageFacts, WireArray, WireValue};
+pub use eval::{
+    CallArg, CallOutcome, Effects, EvalCx, Evaluator, Frame, MAX_DEPTH, MEMO_LIMIT, Provenance,
+    Returned, RootCall, arith,
+};
+pub use facts::{ClassFacts, EvalFacts, StaticFact, StaticKind};
+pub use flow::Flow;
+pub use local::{KnownArray, known_array, read_only_consumer};
+pub use options::DeobfOptions;
+pub use prefix::{PrefixRun, PrefixStop, can_throw, handler_always_throws};
+pub use refusal::{EvalResult, Reason, Refusal};
+pub use replay::replay_builder;
+pub use value::{
+    ArrData, ArrayObj, B64Variant, BoxKind, CharsetKind, DigestAlg, EXPORT_LIMIT, EvalValue,
+    Exported, HEAP_LIMIT, Heap, Obj, ObjId, OpaqueId, Origin, ScratchObj, box_value, wire_units,
+};
 
 /// The plugin's id, which `--plugins` and `-P string-decrypt.<option>` name.
 pub const ID: &str = "string-decrypt";

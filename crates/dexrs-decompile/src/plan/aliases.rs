@@ -11,8 +11,24 @@
 //! inherits for it. A group that holds a framework or unknown method is never renamed. A
 //! new name derives from its key: `C` and the class id, `f` and the field id, `m` and the
 //! smallest method id of the group, so every unit agrees.
+//!
+//! With a name provider (`docs/PLUGINS.md` §4.3) the table asks it for a base name wherever
+//! it would print a derived name, after deciding every derived name: classes in `TypeId`
+//! order once the class rules have run, fields by declaration in class order once every
+//! class alias is decided, and verified accessors in method id order once the method
+//! groups are renamed. A proposal passes the rules of the original name it stands in for,
+//! the short-name rule included, checked against every name already decided and every
+//! original name of its scope (for a field or an accessor, the declaring class's hierarchy:
+//! the class, its supertypes, its subtypes and their supertypes); a collision tries the
+//! base followed by the key's number, then keeps the derived name. Anonymous classes, which
+//! print no name, are not asked about. Each kind of proposal is bounded: the class checks
+//! are lookups in an index of the nesting forest, and the hierarchy walks and name lookups
+//! of the field and accessor proposals are charged to a work budget past which the
+//! remaining proposals keep their derived names.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
@@ -21,10 +37,12 @@ use dexrs_ast::{
     is_reserved_word,
 };
 use dexrs_idioms::{DeclRefs, RefKey, StagePlan, referring_classes};
+use dexrs_ir::Fuel;
 use dexrs_model::{
     ClassDef, ClassId, Enclosing, FieldDef, FieldId, InvokeKind, MethodId, Overridden, Program,
-    ProtoId, Resolution, StringId, TypeId,
+    ProtoId, Resolution, StringId, Symbols, TypeId,
 };
+use dexrs_plugin::{NameProvider, NameView};
 
 use rayon::prelude::*;
 
@@ -39,12 +57,40 @@ use crate::stage::StageIrs;
 pub(crate) const DEFAULT_PACKAGE: &str = "defpackage";
 
 /// What the alias table is computed with.
-pub(crate) struct AliasOptions {
-    /// What reading one enum's `<clinit>` for its constants' names may lift and analyse.
+pub(crate) struct AliasOptions<'a> {
+    /// What reading one enum's `<clinit>` for its constants' names may lift and analyse,
+    /// and what reading one method's IR for an accessor may lift.
     pub lift_budget: u64,
     /// Whether names shorter than 3 or longer than 64 UTF-16 code units are renamed too
     /// (`DecompileOptions::rename_short`, `docs/PLUGINS.md` §6.2).
     pub rename_short: bool,
+    /// The run's name provider (`Hooks::names`, `docs/PLUGINS.md` §4.3).
+    pub names: Option<&'a dyn NameProvider>,
+}
+
+/// The alias table as a provider reads it (`NameView`, `docs/PLUGINS.md` §4.3): the printed
+/// simple name of a class.
+pub(crate) struct TableNames<'a> {
+    table: &'a AliasTable,
+    symbols: &'a Symbols,
+}
+
+impl<'a> TableNames<'a> {
+    /// The view of `table` over `symbols`.
+    pub(crate) const fn new(table: &'a AliasTable, symbols: &'a Symbols) -> Self {
+        Self { table, symbols }
+    }
+}
+
+impl NameView for TableNames<'_> {
+    /// The class's simple name as the printer prints it; empty for an id the symbols do
+    /// not hold.
+    fn class_simple_name(&self, ty: TypeId) -> &str {
+        match self.table.class_name(self.symbols, ty).simple {
+            Cow::Borrowed(s) => s,
+            Cow::Owned(_) => "",
+        }
+    }
 }
 
 /// Builds the alias table, reading the IRs the stage cleaned from `irs`.
@@ -53,7 +99,7 @@ pub(crate) fn compute(
     units: &Units,
     decl_refs: &DeclRefs,
     bridges: &Bridges,
-    opts: &AliasOptions,
+    opts: &AliasOptions<'_>,
     irs: &StageIrs<'_>,
 ) -> AliasTable {
     let mut t = AliasTable::default();
@@ -61,8 +107,11 @@ pub(crate) fn compute(
         .rename_short
         .then(|| ShortRule::new(program, units, irs));
     let short = short.as_ref();
-    classes(program, units, decl_refs, short, &mut t);
+    let renamed_classes = classes(program, units, decl_refs, short, &mut t);
     framework_classes(program, &mut t);
+    if let Some(p) = opts.names {
+        propose_classes(program, units, p, short, &renamed_classes, &mut t);
+    }
     let constants = enum_constant_names(program, opts.lift_budget, irs);
     let kept = fields(program, units, decl_refs, &constants, short, &mut t);
     // The enum constants named like a root package obscure it in their units; the classes
@@ -90,8 +139,29 @@ pub(crate) fn compute(
             renamed.insert(f);
         }
     }
+    // The hierarchy the field and accessor proposals are checked against, shared by both.
+    let mut hierarchy = Hierarchy::default();
+    if let Some(p) = opts.names {
+        let fields = FieldProposals {
+            units,
+            decl_refs,
+            provider: p,
+            short,
+        };
+        propose_fields(program, &fields, &kept.derived, &mut hierarchy, &mut t);
+    }
     resolve_renamed_fields(program, &renamed, &mut t);
-    methods(program, bridges, short, &mut t);
+    let mut accessors = opts
+        .names
+        .filter(|p| p.infers_accessors())
+        .map(|p| Accessors {
+            provider: p,
+            irs,
+            lift_budget: opts.lift_budget,
+            short,
+            hierarchy,
+        });
+    methods(program, bridges, short, accessors.as_mut(), &mut t);
     t
 }
 
@@ -264,6 +334,12 @@ impl<'a> ShortRule<'a> {
     /// Whether the rule renames class `def`, printed under `name`.
     fn class(&self, def: &ClassDef, name: &str) -> bool {
         Self::is_short(name) && !self.protected.contains(&def.id)
+    }
+
+    /// Whether the rule would rename a method of a group it may rename, were the method
+    /// named `name`: the name is short or long and no loaded string.
+    fn renames_method(&self, name: &str) -> bool {
+        Self::is_short(name) && !self.loaded(name)
     }
 
     /// Whether the rule renames field `decl`, named `name`, of class `c`.
@@ -445,6 +521,9 @@ struct KeptFields {
     /// The enum constants printed under the name of a root package used in their scope,
     /// with their classes and that root: they keep the name, which `name()` returns.
     constants: Vec<(FieldId, ClassId, String)>,
+    /// The fields given their derived name (`f<id>`), none of them an enum constant: those
+    /// a name provider is asked about.
+    derived: Vec<FieldId>,
 }
 
 /// Whether `name` can be an enum constant's alias: a valid name that is no restricted
@@ -580,13 +659,16 @@ pub(crate) fn class_rename(c: ClassId, taken: &BTreeSet<String>) -> String {
 /// did not change claim their names first. Nested classes are named in a depth-first walk
 /// of the nesting forest, each after its enclosing classes and its earlier siblings, with
 /// the enclosing classes' names counted along the walk: no class pays for its depth.
+/// Returns the classes given their derived name (`C<id>`) that print it, in the order they
+/// got it: an anonymous class, which never prints its name, is not among them.
 fn classes(
     program: &Program<'_>,
     units: &Units,
     decl_refs: &DeclRefs,
     short: Option<&ShortRule<'_>>,
     table: &mut AliasTable,
-) {
+) -> Vec<ClassId> {
+    let mut derived: Vec<ClassId> = Vec::new();
     let symbols = program.symbols();
     let count = units.membership.len();
     // Packages of the top-level classes; the unnamed package moves to `defpackage` when a
@@ -700,6 +782,7 @@ fn classes(
             let n = class_rename(id, taken);
             taken.insert(n.clone());
             claimed.insert(qualify(&n));
+            derived.push(id);
             n
         } else {
             last.clone()
@@ -762,7 +845,7 @@ fn classes(
             if let Some(v) = visited.get_mut(child) {
                 *v = true;
             }
-            nested_alias(
+            if nested_alias(
                 program,
                 units,
                 short,
@@ -774,13 +857,18 @@ fn classes(
                 &mut simple,
                 &mut package,
                 table,
-            );
+            ) {
+                if let Some(c) = u32::try_from(child).ok().map(ClassId) {
+                    derived.push(c);
+                }
+            }
             if let Some(Some(nm)) = simple.get(child) {
                 *on_path.entry(nm.clone()).or_default() += 1;
             }
             stack.push((child, 0));
         }
     }
+    derived
 }
 
 /// The local and anonymous classes (by their declarations, rule (1) of the units placing
@@ -877,7 +965,9 @@ const MAX_NESTING_WALK: usize = 256;
 
 /// The alias of nested class `i`, enclosed in class `outer`, with the names of its
 /// enclosing classes counted in `on_path` and the member names each outer class's members
-/// took in `taken`.
+/// took in `taken`. Returns whether it gave the class its derived name (`C<id>`) and the
+/// class prints it: an anonymous class's name is never printed, so a name provider is
+/// not asked about it (`docs/PLUGINS.md` §4.3).
 #[allow(
     clippy::too_many_arguments,
     reason = "the walk's state, shared by every nested class"
@@ -894,16 +984,16 @@ fn nested_alias(
     simple: &mut [Option<String>],
     package: &mut [String],
     table: &mut AliasTable,
-) {
+) -> bool {
     let symbols = program.symbols();
     let (Some(id), Some(outer_id)) = (
         u32::try_from(i).ok().map(ClassId),
         u32::try_from(outer).ok().map(ClassId),
     ) else {
-        return;
+        return false;
     };
     let Some(def) = program.get_class_by_id(id) else {
-        return;
+        return false;
     };
     let binary = binary_name(symbols, def.ty).to_owned();
     let last = last_segment(&binary).to_owned();
@@ -932,16 +1022,16 @@ fn nested_alias(
     };
     let pkg = package.get(outer).cloned().unwrap_or_default();
     let siblings = taken.entry(outer).or_default();
-    let name = match &own {
+    let (name, derived) = match &own {
         Some(nm)
             if is_valid_type_name(nm)
                 && !on_path.contains_key(nm)
                 && (nesting != ClassNesting::Member || !siblings.contains(nm))
                 && !short.is_some_and(|r| r.class(def, nm)) =>
         {
-            nm.clone()
+            (nm.clone(), false)
         }
-        _ => class_rename(id, siblings),
+        _ => (class_rename(id, siblings), true),
     };
     if nesting == ClassNesting::Member {
         siblings.insert(name.clone());
@@ -959,6 +1049,7 @@ fn nested_alias(
     if let Some(slot) = simple.get_mut(i) {
         *slot = Some(name);
     }
+    derived && nesting != ClassNesting::Anonymous
 }
 
 /// Member class aliases of the framework class set's classes.
@@ -1037,6 +1128,7 @@ fn fields(
     let mut by_root: Vec<(FieldId, TypeId, String)> = Vec::new();
     let mut kept: Vec<(FieldId, ClassId, String)> = Vec::new();
     let mut renamed: BTreeSet<FieldId> = BTreeSet::new();
+    let mut derived: Vec<FieldId> = Vec::new();
     for c in program.classes() {
         let mut ids: BTreeSet<FieldId> = BTreeSet::new();
         // Each declaration once, the first of a repeated id.
@@ -1074,16 +1166,15 @@ fn fields(
                 {
                     t.rename_field(f, &format!("f{}", f.0), name);
                     renamed.insert(f);
+                    if !is_enum_constant(c, f) {
+                        derived.push(f);
+                    }
                     continue;
                 }
                 name
             };
             if roots.contains(printed) {
-                let constant = c.access.is_enum()
-                    && c.fields
-                        .iter()
-                        .any(|d| d.id == f && d.access.is_static() && d.access.is_enum());
-                if constant {
+                if is_enum_constant(c, f) {
                     kept.push((f, c.id, printed.to_owned()));
                 } else {
                     by_root.push((f, c.ty, printed.to_owned()));
@@ -1105,13 +1196,24 @@ fn fields(
                     .unwrap_or("");
                 t.rename_field(f, &format!("f{}", f.0), original);
                 renamed.insert(f);
+                derived.push(f);
             }
         }
     }
     KeptFields {
         renamed,
         constants: kept,
+        derived,
     }
+}
+
+/// Whether field `f` is an enum constant of class `c`: a static `ACC_ENUM` field of an
+/// `ACC_ENUM` class.
+fn is_enum_constant(c: &ClassDef, f: FieldId) -> bool {
+    c.access.is_enum()
+        && c.fields
+            .iter()
+            .any(|d| d.id == f && d.access.is_static() && d.access.is_enum())
 }
 
 /// Renames every field id that resolves to a declaration of `renamed` (one naming it
@@ -1289,11 +1391,13 @@ fn method_name<'s>(program: &'s Program<'_>, m: MethodId) -> &'s str {
 }
 
 /// Method renames by override group, at the declarations and under every id resolving to
-/// a renamed declaration.
+/// a renamed declaration. With `accessors`, a verified accessor among the renamed methods
+/// is named after its field ([`name_accessors`]) before the ids resolving to it are.
 fn methods(
     program: &Program<'_>,
     bridges: &Bridges,
     short: Option<&ShortRule<'_>>,
+    accessors: Option<&mut Accessors<'_, '_, '_>>,
     t: &mut AliasTable,
 ) {
     let s = program.symbols();
@@ -1390,6 +1494,9 @@ fn methods(
     if renamed.is_empty() {
         return;
     }
+    if let Some(a) = accessors {
+        name_accessors(program, &groups, &renamed, a, t);
+    }
     let kinds = [
         InvokeKind::Virtual,
         InvokeKind::Interface,
@@ -1409,6 +1516,822 @@ fn methods(
             if let Some(alias) = t.method(d).map(|a| a.name.clone()) {
                 t.rename_method(m, &alias, method_name(program, m));
             }
+        }
+    }
+}
+
+/// The original simple name of class `i`, as [`nested_alias`] reads it: a member, local or
+/// anonymous class its `InnerClass` name (`None` for an anonymous one), any other class the
+/// last segment of its binary name.
+fn own_name(program: &Program<'_>, units: &Units, i: usize) -> Option<String> {
+    let id = ClassId(u32::try_from(i).ok()?);
+    let def = program.get_class_by_id(id)?;
+    let last = last_segment(binary_name(program.symbols(), def.ty)).to_owned();
+    let membership = units.membership.get(i).copied().unwrap_or(Membership::Top);
+    match (membership, program.class_decl(def.ty)) {
+        (Membership::Top | Membership::Joined(_) | Membership::EnumBody(_), _) | (_, None) => {
+            Some(last)
+        }
+        (_, Some(d)) if d.nested => d.simple_name.as_deref().map(str::to_owned),
+        (_, Some(_)) => Some(last),
+    }
+}
+
+/// The class a class is nested in by the units' nesting, by index.
+fn nesting_parent(units: &Units, i: usize) -> Option<usize> {
+    match units.membership.get(i)? {
+        Membership::Enclosed(p) | Membership::EnumBody(p) | Membership::Joined(p) => {
+            Some(p.index())
+        }
+        Membership::Top => None,
+    }
+}
+
+/// Class names from the name provider (`docs/PLUGINS.md` §4.3) for the classes `derived`
+/// that the class rules gave their derived name and print it, asked in `TypeId` order once
+/// every class rule has run. A proposal stands in for the original name, so one the class
+/// rules would rename is ignored and the derived name stays: one that is no valid type name
+/// (a keyword or a restricted identifier included), one the short-name rule renames
+/// (`short`), a nested class's named like an enclosing class, and a top-level class's whose
+/// qualified name is a package. A proposal colliding with the printed or original name of
+/// another class of its scope (a top-level class's package, a nested class's siblings under
+/// the same enclosing class) or of a class nested in it at any depth is resolved by the
+/// table's scheme: the base, then the base and the class's number, else the derived name.
+///
+/// **Cost.** The nesting forest is numbered once by a depth-first walk, each class with the
+/// interval of entry numbers its subtree covers ([`NestingIntervals`]). The classes enclosing
+/// a class are then the intervals holding its number, and those nested in it the numbers its
+/// interval holds, so each check is a lookup by name ([`NameBearers`]) rather than a walk of
+/// the enclosing classes or of the subtree: the classes and their names are indexed once, and
+/// every proposal costs a few logarithmic lookups whatever the depth.
+fn propose_classes(
+    program: &Program<'_>,
+    units: &Units,
+    provider: &dyn NameProvider,
+    short: Option<&ShortRule<'_>>,
+    derived: &[ClassId],
+    t: &mut AliasTable,
+) {
+    if derived.is_empty() {
+        return;
+    }
+    let s = program.symbols();
+    let mut order: Vec<(TypeId, ClassId)> = derived
+        .iter()
+        .filter_map(|&c| Some((program.get_class_by_id(c)?.ty, c)))
+        .collect();
+    order.sort_unstable();
+    order.dedup();
+    let asked: Vec<Option<Box<str>>> = order
+        .par_iter()
+        .map(|&(ty, _)| provider.class_base(program, ty))
+        .collect();
+    if asked.iter().all(Option::is_none) {
+        return;
+    }
+    let count = units.membership.len();
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); count];
+    for i in 0..count {
+        if let Some(p) = nesting_parent(units, i) {
+            if let Some(list) = children.get_mut(p) {
+                list.push(i);
+            }
+        }
+    }
+    let intervals = NestingIntervals::number(units, &children);
+    let ty_of = |i: usize| -> Option<TypeId> {
+        Some(program.get_class_by_id(ClassId(u32::try_from(i).ok()?))?.ty)
+    };
+    let printed = |t: &AliasTable, i: usize| -> Option<String> {
+        ty_of(i).map(|ty| t.class_name(s, ty).simple.into_owned())
+    };
+    // The names of each scope: a printed package's top-level classes, keyed by the package,
+    // and the classes nested in each class, keyed by its index.
+    let mut packages: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut prefixes: BTreeSet<String> = BTreeSet::new();
+    for c in program.classes() {
+        let i = c.id.index();
+        if nesting_parent(units, i).is_some() {
+            continue;
+        }
+        let name = t.class_name(s, c.ty);
+        let set = packages.entry(name.package.to_string()).or_default();
+        set.insert(name.simple.to_string());
+        set.extend(own_name(program, units, i));
+        let (pkg, _) = java_package(binary_name(s, c.ty));
+        let mut acc = String::new();
+        for seg in pkg.split('.').filter(|x| !x.is_empty()) {
+            if !acc.is_empty() {
+                acc.push('.');
+            }
+            acc.push_str(seg);
+            prefixes.insert(acc.clone());
+        }
+    }
+    let mut nested: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
+    for (p, list) in children.iter().enumerate() {
+        if list.is_empty() {
+            continue;
+        }
+        let set = nested.entry(p).or_default();
+        for &i in list {
+            set.extend(printed(t, i));
+            set.extend(own_name(program, units, i));
+        }
+    }
+    // Every numbered class under its printed name (what an enclosing class is checked by)
+    // and under its printed and original names (what a nested class is checked by).
+    let mut bearers = NameBearers::default();
+    for i in 0..count {
+        let Some(span) = intervals.of(i) else {
+            continue;
+        };
+        if let Some(name) = printed(t, i) {
+            bearers.add_printed(&name, span);
+        }
+        if let Some(name) = own_name(program, units, i) {
+            bearers.add_original(&name, span);
+        }
+    }
+    for (&(ty, c), base) in order.iter().zip(asked) {
+        let Some(base) = base else {
+            continue;
+        };
+        let Some(alias) = t.class(ty).cloned() else {
+            continue;
+        };
+        let i = c.index();
+        // A class outside the numbered forest (none is: the units' nesting is a forest)
+        // keeps its derived name.
+        let (Some(span), Some(def)) = (intervals.of(i), program.get_class_by_id(c)) else {
+            continue;
+        };
+        let parent = nesting_parent(units, i);
+        let package = alias.package.to_string();
+        // What the class rules rename: an invalid name, a short one under the short-name
+        // rule, a nested class named like an enclosing class, a top-level class whose
+        // qualified name is a package.
+        let legal = |name: &str| {
+            is_valid_type_name(name)
+                && !short.is_some_and(|r| r.class(def, name))
+                && !bearers.encloses(name, span)
+                && (parent.is_some()
+                    || !prefixes.contains(&if package.is_empty() {
+                        name.to_owned()
+                    } else {
+                        format!("{package}.{name}")
+                    }))
+        };
+        if !legal(&base) {
+            continue;
+        }
+        let scope = match parent {
+            Some(p) => nested.get(&p),
+            None => packages.get(&package),
+        };
+        let free = |name: &str| {
+            legal(name)
+                && !scope.is_some_and(|x| x.contains(name))
+                && !bearers.nested_in(name, span)
+        };
+        let numbered = format!("{base}{}", c.0);
+        let Some(name) = [base.to_string(), numbered].into_iter().find(|n| free(n)) else {
+            continue;
+        };
+        let slot = match parent {
+            Some(p) => nested.entry(p).or_default(),
+            None => packages.entry(package).or_default(),
+        };
+        slot.insert(name.clone());
+        bearers.add_printed(&name, span);
+        bearers.add_original(&name, span);
+        let mut alias = alias;
+        alias.simple = name.into();
+        t.set_class(ty, alias);
+    }
+}
+
+/// The classes of the units' nesting forest numbered by a depth-first walk from its roots:
+/// each class's entry number and the last entry number of its subtree, so that the classes
+/// nested in a class at any depth are those whose numbers its interval holds.
+struct NestingIntervals {
+    /// Per class index: its entry number and the last of its subtree, `None` for a class
+    /// the walk from the roots does not reach.
+    spans: Vec<Option<(usize, usize)>>,
+}
+
+impl NestingIntervals {
+    /// Numbers the forest whose roots are the classes without an enclosing class and whose
+    /// edges are `children`. Each class is entered once (a visited flag stops a cycle, which
+    /// the units do not have), so the walk is linear in the classes.
+    fn number(units: &Units, children: &[Vec<usize>]) -> Self {
+        let count = children.len();
+        let mut spans: Vec<Option<(usize, usize)>> = vec![None; count];
+        let mut next = 0usize;
+        for root in 0..count {
+            if nesting_parent(units, root).is_some() {
+                continue;
+            }
+            let Some(slot) = spans.get_mut(root) else {
+                continue;
+            };
+            if slot.is_some() {
+                continue;
+            }
+            *slot = Some((next, next));
+            next += 1;
+            // Each frame: a class and the index of its next child.
+            let mut stack: Vec<(usize, usize)> = vec![(root, 0)];
+            while let Some(&mut (at, ref mut k)) = stack.last_mut() {
+                let child = children.get(at).and_then(|c| c.get(*k)).copied();
+                *k += 1;
+                let Some(child) = child else {
+                    // Leaving `at`: its subtree ends with the last number given.
+                    if let Some(Some((_, last))) = spans.get_mut(at) {
+                        *last = next.saturating_sub(1);
+                    }
+                    stack.pop();
+                    continue;
+                };
+                if let Some(slot) = spans.get_mut(child) {
+                    if slot.is_none() {
+                        *slot = Some((next, next));
+                        next += 1;
+                        stack.push((child, 0));
+                    }
+                }
+            }
+        }
+        Self { spans }
+    }
+
+    /// The interval of class index `i`.
+    fn of(&self, i: usize) -> Option<(usize, usize)> {
+        self.spans.get(i).copied().flatten()
+    }
+}
+
+/// The numbered classes by name ([`NestingIntervals`]): under every name a class prints, the
+/// outermost of their intervals, and under every name a class prints or had, their entry
+/// numbers. Names are only added (a class's derived name stays listed after a proposal
+/// replaces it), which can only refuse more.
+#[derive(Default)]
+struct NameBearers {
+    /// Per printed name: the intervals of the classes printed under it that no other such
+    /// class encloses, by entry number. Intervals of a forest are nested or disjoint, so
+    /// these are disjoint, and a class is enclosed by a class of the name exactly when it is
+    /// by one of them.
+    printed: BTreeMap<String, BTreeMap<usize, usize>>,
+    /// Per printed or original name: the entry numbers of the classes bearing it.
+    any: BTreeMap<String, BTreeSet<usize>>,
+}
+
+impl NameBearers {
+    /// Records that the class of interval `span` prints as `name`.
+    fn add_printed(&mut self, name: &str, (first, last): (usize, usize)) {
+        let outer = self.printed.entry(name.to_owned()).or_default();
+        // An interval starting at or before `first` that reaches it encloses this one.
+        if outer
+            .range(..=first)
+            .next_back()
+            .is_some_and(|(_, &end)| end >= first)
+        {
+            return;
+        }
+        let inside: Vec<usize> = outer.range(first..=last).map(|(&k, _)| k).collect();
+        for k in inside {
+            outer.remove(&k);
+        }
+        outer.insert(first, last);
+    }
+
+    /// Records that the class of interval `span` prints or had `name`.
+    fn add_original(&mut self, name: &str, (first, _): (usize, usize)) {
+        self.any.entry(name.to_owned()).or_default().insert(first);
+    }
+
+    /// Whether a class enclosing the class of interval `span` (at any depth, not the class
+    /// itself) prints as `name`.
+    fn encloses(&self, name: &str, (first, _): (usize, usize)) -> bool {
+        self.printed.get(name).is_some_and(|outer| {
+            outer
+                .range(..=first)
+                .next_back()
+                .is_some_and(|(&start, &end)| start < first && end >= first)
+        })
+    }
+
+    /// Whether a class nested in the class of interval `span` (at any depth) prints or had
+    /// `name`.
+    fn nested_in(&self, name: &str, (first, last): (usize, usize)) -> bool {
+        first < last
+            && self
+                .any
+                .get(name)
+                .is_some_and(|set| set.range(first.saturating_add(1)..=last).next().is_some())
+    }
+}
+
+/// What the field proposals read besides the program: the units and declaration references
+/// (for the root-package rule's scopes), the provider, and the short-name rule.
+struct FieldProposals<'a> {
+    units: &'a Units,
+    decl_refs: &'a DeclRefs,
+    provider: &'a dyn NameProvider,
+    short: Option<&'a ShortRule<'a>>,
+}
+
+/// Field names from the name provider (`docs/PLUGINS.md` §4.3) for the fields `derived`
+/// that the field rules gave their derived name (none an enum constant), asked once every
+/// class alias is decided, with the table as the provider's view, and decided by
+/// declaration in class order. A proposal stands in for the original name, so one the field
+/// rules would rename is ignored and the derived name stays: one that is no valid name or is
+/// a restricted identifier, `$assertionsDisabled` or `val$..`, one the short-name rule
+/// renames, or a root package that a qualified name in the field's scope starts with
+/// ([`root_scopes`]).
+///
+/// A field name's scope is the declaring class's hierarchy, the related types of
+/// [`related_types`] (the class, its supertypes, its subtypes and their supertypes,
+/// framework classes included): a field printed like a field of a supertype hides it from
+/// the class and its subtypes (JLS §8.3), one printed like a subtype's field is hidden there,
+/// and one printed like a field a subtype inherits from another supertype makes the simple
+/// name ambiguous there (JLS §8.3.3). A static field read by its simple name or through a
+/// subclass's name, and a protected framework field, have no cast to restore them. So a
+/// proposal colliding with the printed or original name of a field of any related type is
+/// resolved by the table's scheme: the base, then the base and the field's number, else the
+/// derived name; a class one of whose related types is unknown keeps its fields' derived
+/// names. The derived names (`f<id>`) are unique in the program and never collide.
+///
+/// **Cost.** Each related type's field names are indexed once ([`FieldIndex`]), and each
+/// class's related types are walked once ([`Hierarchy`]); every type walked, every field
+/// indexed and every type a candidate is looked up in is charged to the stage's work budget
+/// ([`PROPOSAL_WORK`]), past which the remaining fields keep their derived names.
+fn propose_fields(
+    program: &Program<'_>,
+    fp: &FieldProposals<'_>,
+    derived: &[FieldId],
+    hierarchy: &mut Hierarchy,
+    t: &mut AliasTable,
+) {
+    if derived.is_empty() {
+        return;
+    }
+    let s = program.symbols();
+    let asked: BTreeMap<FieldId, Box<str>> = {
+        let view = TableNames::new(t, s);
+        let found: Vec<(FieldId, Option<Box<str>>)> = derived
+            .par_iter()
+            .map(|&f| (f, fp.provider.field_base(program, &view, f)))
+            .collect();
+        found
+            .into_iter()
+            .filter_map(|(f, p)| Some((f, p?)))
+            .collect()
+    };
+    if asked.is_empty() {
+        return;
+    }
+    let candidates = |f: FieldId, base: &str| [base.to_owned(), format!("{base}{}", f.0)];
+    let roots = root_packages(program);
+    let wanted: BTreeSet<String> = asked
+        .iter()
+        .flat_map(|(&f, b)| candidates(f, b))
+        .filter(|n| roots.contains(n))
+        .collect();
+    let scopes = if wanted.is_empty() {
+        BTreeMap::new()
+    } else {
+        root_scopes(program, fp.units, fp.decl_refs, &wanted)
+    };
+    hierarchy.start();
+    let mut index = FieldIndex::default();
+    for c in program.classes() {
+        let mut ids: BTreeSet<FieldId> = BTreeSet::new();
+        let fields: Vec<&FieldDef> = c.fields.iter().filter(|d| ids.insert(d.id)).collect();
+        if !fields.iter().any(|d| asked.contains_key(&d.id)) {
+            continue;
+        }
+        let Some(related) = hierarchy.related(program, c.ty) else {
+            continue;
+        };
+        for &decl in &fields {
+            let f = decl.id;
+            let Some(base) = asked.get(&f) else {
+                continue;
+            };
+            let legal = |n: &str| {
+                is_constant_name(n)
+                    && !fp.short.is_some_and(|r| r.field(program, c, decl, n))
+                    && !(roots.contains(n)
+                        && scopes.get(n).is_some_and(|marked| marked.contains(&c.ty)))
+            };
+            if !legal(base) {
+                continue;
+            }
+            let mut chosen = None;
+            for n in candidates(f, base) {
+                if !legal(&n) {
+                    continue;
+                }
+                let taken = related
+                    .iter()
+                    .any(|&ty| index.holds(program, t, hierarchy, ty, &n));
+                if !taken {
+                    chosen = Some(n);
+                    break;
+                }
+            }
+            let Some(name) = chosen else {
+                continue;
+            };
+            let original = s
+                .get_field(f)
+                .and_then(|x| s.get_string(x.name))
+                .unwrap_or("");
+            t.rename_field(f, &name, original);
+            index.add(c.ty, &name);
+        }
+    }
+}
+
+/// How much work one kind of member proposal (fields, accessors) may do on the hierarchy:
+/// one unit for each type a related-types walk visits, for each field or method a type's
+/// name index takes in, and for each type a candidate name is looked up in. Past it the
+/// remaining proposals of the kind are refused and keep their derived names, as a class
+/// whose related types are unknown does. The largest application measured (112,887 classes,
+/// with `--rename-short`) used 148,892 units for its fields and 39,742 for its accessors.
+const PROPOSAL_WORK: u64 = 4_000_000;
+
+/// The related types ([`related_types`]) of each class the member proposals asked about,
+/// walked once and shared by the field and accessor proposals, and what is left of the
+/// current kind's work budget ([`PROPOSAL_WORK`]).
+#[derive(Default)]
+struct Hierarchy {
+    /// The related types of each class asked about, `None` when one is unknown or there
+    /// are more than [`MAX_RELATED_TYPES`].
+    related: BTreeMap<TypeId, Option<Arc<[TypeId]>>>,
+    /// The work the current kind of proposal may still do.
+    left: u64,
+}
+
+impl Hierarchy {
+    /// Starts a kind of proposal with the whole budget.
+    fn start(&mut self) {
+        self.left = PROPOSAL_WORK;
+    }
+
+    /// Takes `n` units of work; false, and nothing left, when the budget cannot pay them.
+    fn charge(&mut self, n: usize) -> bool {
+        let n = u64::try_from(n).unwrap_or(u64::MAX);
+        if n > self.left {
+            self.left = 0;
+            return false;
+        }
+        self.left -= n;
+        true
+    }
+
+    /// The related types of class `ty`, walked on the first question (a walk the budget
+    /// stopped is not remembered); `None` when they are unknown, too many, or the budget is
+    /// spent.
+    fn related(&mut self, program: &Program<'_>, ty: TypeId) -> Option<Arc<[TypeId]>> {
+        if let Some(known) = self.related.get(&ty) {
+            return known.clone();
+        }
+        if self.left == 0 {
+            return None;
+        }
+        match related_types(program, ty, &mut self.left) {
+            Walk::Done(set) => {
+                let set: Arc<[TypeId]> = set.into_iter().collect();
+                self.related.insert(ty, Some(Arc::clone(&set)));
+                Some(set)
+            }
+            Walk::Refused => {
+                self.related.insert(ty, None);
+                None
+            }
+            Walk::Spent => None,
+        }
+    }
+}
+
+/// The field names of each type the field proposals looked a name up in: a program class's
+/// fields under their printed and their original names, a framework class's by name;
+/// `None` for a type neither defines.
+#[derive(Default)]
+struct FieldIndex {
+    names: BTreeMap<TypeId, Option<BTreeSet<Box<str>>>>,
+}
+
+impl FieldIndex {
+    /// Whether a field of type `ty` is printed or named `name`, or the answer is unknown
+    /// (`ty` is neither defined nor in the class set, or the budget is spent). The type's
+    /// names are indexed on the first question, charging its field count.
+    fn holds(
+        &mut self,
+        program: &Program<'_>,
+        t: &AliasTable,
+        hierarchy: &mut Hierarchy,
+        ty: TypeId,
+        name: &str,
+    ) -> bool {
+        let names = match self.names.entry(ty) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => {
+                let names = Self::of(program, t, ty);
+                if !hierarchy.charge(names.as_ref().map_or(1, |n| n.len().max(1))) {
+                    return true;
+                }
+                e.insert(names)
+            }
+        };
+        if !hierarchy.charge(1) {
+            return true;
+        }
+        names.as_ref().is_none_or(|n| n.contains(name))
+    }
+
+    /// The field names of type `ty`.
+    fn of(program: &Program<'_>, t: &AliasTable, ty: TypeId) -> Option<BTreeSet<Box<str>>> {
+        let s = program.symbols();
+        if let Some(def) = program.class(ty) {
+            let mut out = BTreeSet::new();
+            for d in &def.fields {
+                out.insert(t.field_name(s, d.id).into());
+                if let Some(n) = s.get_field(d.id).and_then(|x| s.get_string(x.name)) {
+                    out.insert(n.into());
+                }
+            }
+            return Some(out);
+        }
+        let class = program.framework()?.find(s.type_desc(ty))?;
+        Some(class.fields().map(|f| f.name().into()).collect())
+    }
+
+    /// Records that a field of type `ty` now prints as `name`.
+    fn add(&mut self, ty: TypeId, name: &str) {
+        if let Some(Some(names)) = self.names.get_mut(&ty) {
+            names.insert(name.into());
+        }
+    }
+}
+
+/// What naming accessors needs (`docs/PLUGINS.md` §6.4): the provider, the IRs with the
+/// plan's lift budget, the short-name rule, and the hierarchy the field proposals walked.
+pub(crate) struct Accessors<'p, 'i, 's> {
+    provider: &'p dyn NameProvider,
+    irs: &'i StageIrs<'i>,
+    lift_budget: u64,
+    short: Option<&'s ShortRule<'s>>,
+    hierarchy: Hierarchy,
+}
+
+/// How many types the walk for one class's related types (its supertypes, its subtypes and
+/// theirs) visits at most; past it the class's accessors keep their derived names.
+const MAX_RELATED_TYPES: usize = 50_000;
+
+/// Names verified trivial accessors `get<Field>`/`set<Field>` (`docs/PLUGINS.md` §6.4): a
+/// method of `renamed` whose override group is itself alone, not a constructor, with code
+/// and the prototype of an accessor, whose `ir_of` the provider recognises as one. Each is
+/// decided in method id order: the name is `get` or `set` and the field's printed name with
+/// its first character capitalised (ASCII), refused when the short-name rule would rename it
+/// or when it equals the printed name of a method with a matching arity in a related type
+/// of its class ([`MethodIndex`]); a refused accessor keeps its derived name. The IRs are
+/// read in parallel, each on its own lift budget.
+///
+/// **Cost.** Each related type's `get`/`set` methods are indexed by printed name once, and
+/// each class's related types are walked once ([`Hierarchy`]), so a candidate costs one
+/// lookup per related type; the walks, the indexing and the lookups are charged to the
+/// stage's work budget ([`PROPOSAL_WORK`]), past which the remaining accessors keep their
+/// derived names.
+fn name_accessors(
+    program: &Program<'_>,
+    groups: &OverrideGroups,
+    renamed: &BTreeSet<MethodId>,
+    a: &mut Accessors<'_, '_, '_>,
+    t: &mut AliasTable,
+) {
+    let s = program.symbols();
+    let candidates: Vec<MethodId> = renamed
+        .iter()
+        .copied()
+        .filter(|&m| {
+            let alone = groups.renamable_group(m).is_some_and(|g| g == [m]);
+            let def = program
+                .method_def(m)
+                .and_then(|(c, i)| c.methods.get(i))
+                .is_some_and(|d| d.code.is_some() && !d.access.is_constructor());
+            let shape = s
+                .get_method(m)
+                .and_then(|x| s.get_proto(x.proto))
+                .is_some_and(|p| {
+                    let void = s.get_type_string(p.ret).and_then(|x| s.get_string(x)) == Some("V");
+                    (p.params.is_empty() && !void) || (p.params.len() == 1 && void)
+                });
+            alone && def && shape
+        })
+        .collect();
+    if candidates.is_empty() {
+        return;
+    }
+    let found: Vec<Option<dexrs_plugin::Accessor>> = candidates
+        .par_iter()
+        .map(|&m| {
+            let ir = a.irs.ir(program, m, &mut Fuel::new(a.lift_budget))?;
+            a.provider.accessor(program, m, &ir)
+        })
+        .collect();
+    a.hierarchy.start();
+    let mut index = MethodIndex::default();
+    for (&m, acc) in candidates.iter().zip(found) {
+        let Some(acc) = acc else {
+            continue;
+        };
+        let Some((class, i)) = program.method_def(m) else {
+            continue;
+        };
+        let field = t.field_name(s, acc.field);
+        let mut chars = field.chars();
+        let Some(first) = chars.next() else {
+            continue;
+        };
+        let prefix = if acc.setter { "set" } else { "get" };
+        let name = format!("{prefix}{}{}", first.to_ascii_uppercase(), chars.as_str());
+        if !is_constant_name(&name) || a.short.is_some_and(|r| r.renames_method(&name)) {
+            continue;
+        }
+        let Some(related) = a.hierarchy.related(program, class.ty) else {
+            continue;
+        };
+        let count = arity(program, m);
+        let taken = related
+            .iter()
+            .any(|&ty| index.clashes(program, t, &mut a.hierarchy, ty, m, &name, count));
+        if !taken {
+            t.rename_method(m, &name, method_name(program, m));
+            let varargs = class.methods.get(i).is_some_and(|d| d.access.is_varargs());
+            index.add(class.ty, &name, (m, count, varargs));
+        }
+    }
+}
+
+/// How the walk of [`related_types`] ended.
+enum Walk {
+    /// The related types.
+    Done(BTreeSet<TypeId>),
+    /// One of them is neither defined nor in the framework class set, or there are more
+    /// than [`MAX_RELATED_TYPES`].
+    Refused,
+    /// The work budget ran out first.
+    Spent,
+}
+
+/// The types a renamed member of class `ty` can meet in name lookup (`docs/PLUGINS.md`
+/// §4.3): the class, its supertypes, its subtypes and every supertype of those, framework
+/// ones included. Refused when one of them is neither defined nor in the framework class
+/// set (its members are unknown), or past [`MAX_RELATED_TYPES`]. Every type the walks visit
+/// takes one unit of `work`.
+fn related_types(program: &Program<'_>, ty: TypeId, work: &mut u64) -> Walk {
+    let mut take = || {
+        if *work == 0 {
+            return false;
+        }
+        *work -= 1;
+        true
+    };
+    let mut out: BTreeSet<TypeId> = BTreeSet::new();
+    // The type and its subtypes, then every supertype of each.
+    let mut subtypes: Vec<TypeId> = vec![ty];
+    let mut seen: BTreeSet<TypeId> = BTreeSet::from([ty]);
+    let mut at = 0;
+    while let Some(&t) = subtypes.get(at) {
+        at += 1;
+        if seen.len() > MAX_RELATED_TYPES {
+            return Walk::Refused;
+        }
+        for &c in program.subclasses(t).iter().chain(program.implementers(t)) {
+            if !take() {
+                return Walk::Spent;
+            }
+            let Some(d) = program.get_class_by_id(c) else {
+                continue;
+            };
+            if seen.insert(d.ty) {
+                subtypes.push(d.ty);
+            }
+        }
+    }
+    let mut stack: Vec<TypeId> = subtypes;
+    while let Some(t) = stack.pop() {
+        if !take() {
+            return Walk::Spent;
+        }
+        if !out.insert(t) {
+            continue;
+        }
+        if out.len() > MAX_RELATED_TYPES {
+            return Walk::Refused;
+        }
+        let Some(decl) = program.class_decl(t) else {
+            return Walk::Refused;
+        };
+        stack.extend(
+            decl.superclass
+                .into_iter()
+                .chain(decl.interfaces.iter().copied())
+                .filter(|x| !out.contains(x)),
+        );
+    }
+    Walk::Done(out)
+}
+
+/// The parameter count of method `m`.
+fn arity(program: &Program<'_>, m: MethodId) -> usize {
+    let s = program.symbols();
+    s.get_method(m)
+        .and_then(|x| s.get_proto(x.proto))
+        .map_or(0, |p| p.params.len())
+}
+
+/// One method as [`MethodIndex`] lists it: its id, parameter count and whether it takes
+/// variable arity.
+type IndexedMethod = (MethodId, usize, bool);
+
+/// The methods of each program class the accessor names looked a name up in whose printed
+/// names start with `get` or `set` (the only names an accessor takes), by printed name.
+#[derive(Default)]
+struct MethodIndex {
+    by_type: BTreeMap<TypeId, BTreeMap<Box<str>, Vec<IndexedMethod>>>,
+}
+
+impl MethodIndex {
+    /// Whether a method of type `ty` other than `m` prints as `name` with `count`
+    /// parameters, or as a variable-arity method with no more fixed parameters than that
+    /// (`docs/PLUGINS.md` §4.3), or the budget is spent. A program class's methods are read
+    /// under their printed names, indexed on the first question at the cost of its method
+    /// count; a framework class's by name.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the lookup's state, the table and the candidate"
+    )]
+    fn clashes(
+        &mut self,
+        program: &Program<'_>,
+        t: &AliasTable,
+        hierarchy: &mut Hierarchy,
+        ty: TypeId,
+        m: MethodId,
+        name: &str,
+        count: usize,
+    ) -> bool {
+        let clash = |params: usize, varargs: bool| {
+            params == count || (varargs && params.saturating_sub(1) <= count)
+        };
+        let Some(def) = program.class(ty) else {
+            if !hierarchy.charge(1) {
+                return true;
+            }
+            return program.framework_methods(ty, name).iter().any(|fm| {
+                let params =
+                    dexrs_ir::split_method_descriptor(&fm.descriptor).map_or(0, |(p, _)| p.len());
+                clash(params, fm.decl.access.is_varargs())
+            });
+        };
+        let names = match self.by_type.entry(ty) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => {
+                if !hierarchy.charge(def.methods.len().max(1)) {
+                    return true;
+                }
+                let s = program.symbols();
+                let mut names: BTreeMap<Box<str>, Vec<IndexedMethod>> = BTreeMap::new();
+                for d in &def.methods {
+                    let printed = t.method_name(s, d.id);
+                    if printed.starts_with("get") || printed.starts_with("set") {
+                        names.entry(printed.into()).or_default().push((
+                            d.id,
+                            arity(program, d.id),
+                            d.access.is_varargs(),
+                        ));
+                    }
+                }
+                e.insert(names)
+            }
+        };
+        if !hierarchy.charge(1) {
+            return true;
+        }
+        names.get(name).is_some_and(|list| {
+            list.iter()
+                .any(|&(id, params, varargs)| id != m && clash(params, varargs))
+        })
+    }
+
+    /// Records that method `entry.0` of program class `ty` now prints as `name`.
+    fn add(&mut self, ty: TypeId, name: &str, entry: IndexedMethod) {
+        if let Some(names) = self.by_type.get_mut(&ty) {
+            names.entry(name.into()).or_default().push(entry);
         }
     }
 }

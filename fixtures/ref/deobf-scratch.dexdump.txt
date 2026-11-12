@@ -1,0 +1,459 @@
+Processing 'fixtures/dex/deobf-scratch.dex'...
+Opened 'fixtures/dex/deobf-scratch.dex', DEX version '035'
+DEX file header:
+magic               : 'dex\n035\0'
+checksum            : 40c49d12
+signature           : a0d1...9e78
+file_size           : 3124
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 65
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 16
+type_ids_off        : 372 (0x000174)
+proto_ids_size      : 13
+proto_ids_off       : 436 (0x0001b4)
+field_ids_size      : 6
+field_ids_off       : 592 (0x000250)
+method_ids_size     : 19
+method_ids_off      : 640 (0x000280)
+class_defs_size     : 5
+class_defs_off      : 792 (0x000318)
+data_size           : 2172
+data_off            : 952 (0x0003b8)
+
+Class #0            -
+  Class descriptor  : 'Lobf/Api;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lobf/Api;)
+      name          : 'IMPL'
+      type          : 'Lobf/Unfog;'
+      access        : 0x0018 (STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lobf/Api;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 8 16-bit code units
+0003e8:                                        |[0003e8] obf.Api.<clinit>:()V
+0003f8: 2200 0b00                              |0000: new-instance v0, Lobf/Unfog; // type@000b
+0003fc: 7010 0c00 0000                         |0002: invoke-direct {v0}, Lobf/Unfog;.<init>:()V // method@000c
+000402: 6900 0100                              |0005: sput-object v0, Lobf/Api;.IMPL:Lobf/Unfog; // field@0001
+000406: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=6
+      locals        :
+
+    #1              : (in Lobf/Api;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000408:                                        |[000408] obf.Api.<init>:()V
+000418: 7010 0000 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0000
+00041e: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=4
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lobf/Api;
+
+    #2              : (in Lobf/Api;)
+      name          : 'get'
+      type          : '(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 5
+      ins           : 2
+      outs          : 3
+      insns size    : 15 16-bit code units
+0003b8:                                        |[0003b8] obf.Api.get:(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+0003c8: 6200 0100                              |0000: sget-object v0, Lobf/Api;.IMPL:Lobf/Unfog; // field@0001
+0003cc: 7110 0900 0300                         |0002: invoke-static {v3}, Lobf/Codec;.decode:(Ljava/lang/String;)[B // method@0009
+0003d2: 0c01                                   |0005: move-result-object v1
+0003d4: 7110 0900 0400                         |0006: invoke-static {v4}, Lobf/Codec;.decode:(Ljava/lang/String;)[B // method@0009
+0003da: 0c02                                   |0009: move-result-object v2
+0003dc: 6e30 0d00 1002                         |000a: invoke-virtual {v0, v1, v2}, Lobf/Unfog;.unwrap:([B[B)Ljava/lang/String; // method@000d
+0003e2: 0c00                                   |000d: move-result-object v0
+0003e4: 1100                                   |000e: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=9
+      locals        :
+        0x0000 - 0x000f reg=3 value Ljava/lang/String;
+        0x0000 - 0x000f reg=4 key Ljava/lang/String;
+
+  Virtual methods   -
+  source_file_idx   : 6 (Api.java)
+
+Class #1            -
+  Class descriptor  : 'Lobf/Codec;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lobf/Codec;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000498:                                        |[000498] obf.Codec.<init>:()V
+0004a8: 7010 0000 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0000
+0004ae: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=18
+        0x0003 line=19
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lobf/Codec;
+
+    #1              : (in Lobf/Codec;)
+      name          : 'decode'
+      type          : '(Ljava/lang/String;)[B'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 6
+      ins           : 1
+      outs          : 5
+      insns size    : 52 16-bit code units
+000420:                                        |[000420] obf.Codec.decode:(Ljava/lang/String;)[B
+000430: 2200 0a00                              |0000: new-instance v0, Lobf/HexSink; // type@000a
+000434: 6e10 0300 0500                         |0002: invoke-virtual {v5}, Ljava/lang/String;.length:()I // method@0003
+00043a: 0a01                                   |0005: move-result v1
+00043c: 2311 0f00                              |0006: new-array v1, v1, [B // type@000f
+000440: 7020 0a00 1000                         |0008: invoke-direct {v0, v1}, Lobf/HexSink;.<init>:([B)V // method@000a
+000446: 1201                                   |000b: const/4 v1, #int 0 // #0
+000448: 6e10 0300 0500                         |000c: invoke-virtual {v5}, Ljava/lang/String;.length:()I // method@0003
+00044e: 0a02                                   |000f: move-result v2
+000450: 3521 1700                              |0010: if-ge v1, v2, 0027 // +0017
+000454: 6e20 0200 1500                         |0012: invoke-virtual {v5, v1}, Ljava/lang/String;.charAt:(I)C // method@0002
+00045a: 0a02                                   |0015: move-result v2
+00045c: 1303 3900                              |0016: const/16 v3, #int 57 // #39
+000460: 3632 0500                              |0018: if-gt v2, v3, 001d // +0005
+000464: d803 02d0                              |001a: add-int/lit8 v3, v2, #int -48 // #d0
+000468: 2805                                   |001c: goto 0021 // +0005
+00046a: d803 029f                              |001d: add-int/lit8 v3, v2, #int -97 // #9f
+00046e: d803 030a                              |001f: add-int/lit8 v3, v3, #int 10 // #0a
+000472: 6e20 0b00 3000                         |0021: invoke-virtual {v0, v3}, Lobf/HexSink;.push:(I)V // method@000b
+000478: d801 0101                              |0024: add-int/lit8 v1, v1, #int 1 // #01
+00047c: 28e6                                   |0026: goto 000c // -001a
+00047e: 5201 0400                              |0027: iget v1, v0, Lobf/HexSink;.op:I // field@0004
+000482: 2311 0f00                              |0029: new-array v1, v1, [B // type@000f
+000486: 5402 0500                              |002b: iget-object v2, v0, Lobf/HexSink;.out:[B // field@0005
+00048a: 5203 0400                              |002d: iget v3, v0, Lobf/HexSink;.op:I // field@0004
+00048e: 1204                                   |002f: const/4 v4, #int 0 // #0
+000490: 7153 0400 4241                         |0030: invoke-static {v2, v4, v1, v4, v3}, Ljava/lang/System;.arraycopy:(Ljava/lang/Object;ILjava/lang/Object;II)V // method@0004
+000496: 1101                                   |0033: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=7
+        0x000b line=8
+        0x0012 line=9
+        0x0016 line=10
+        0x0021 line=11
+        0x0024 line=8
+        0x0027 line=13
+        0x002b line=14
+        0x0033 line=15
+      locals        :
+        0x0016 - 0x0024 reg=2 c C
+        0x0021 - 0x0024 reg=3 v I
+        0x000c - 0x0027 reg=1 i I
+        0x000b - 0x0034 reg=0 sink Lobf/HexSink;
+        0x002b - 0x0034 reg=1 trimmed [B
+        0x0000 - 0x0034 reg=5 hex Ljava/lang/String;
+
+  Virtual methods   -
+  source_file_idx   : 9 (Codec.java)
+
+Class #2            -
+  Class descriptor  : 'Lobf/HexSink;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lobf/HexSink;)
+      name          : 'half'
+      type          : 'I'
+      access        : 0x0002 (PRIVATE)
+    #1              : (in Lobf/HexSink;)
+      name          : 'have'
+      type          : 'Z'
+      access        : 0x0002 (PRIVATE)
+    #2              : (in Lobf/HexSink;)
+      name          : 'op'
+      type          : 'I'
+      access        : 0x0000 ()
+    #3              : (in Lobf/HexSink;)
+      name          : 'out'
+      type          : '[B'
+      access        : 0x0010 (FINAL)
+  Direct methods    -
+    #0              : (in Lobf/HexSink;)
+      name          : '<init>'
+      type          : '([B)V'
+      access        : 0x10000 (CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+0004b0:                                        |[0004b0] obf.HexSink.<init>:([B)V
+0004c0: 7010 0000 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0000
+0004c6: 5b01 0500                              |0003: iput-object v1, v0, Lobf/HexSink;.out:[B // field@0005
+0004ca: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=16
+        0x0003 line=17
+        0x0005 line=18
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lobf/HexSink;
+        0x0000 - 0x0006 reg=1 out [B
+
+  Virtual methods   -
+    #0              : (in Lobf/HexSink;)
+      name          : 'push'
+      type          : '(I)V'
+      access        : 0x0000 ()
+      code          -
+      registers     : 6
+      ins           : 2
+      outs          : 0
+      insns size    : 31 16-bit code units
+0004cc:                                        |[0004cc] obf.HexSink.push:(I)V
+0004dc: 5540 0300                              |0000: iget-boolean v0, v4, Lobf/HexSink;.have:Z // field@0003
+0004e0: 1211                                   |0002: const/4 v1, #int 1 // #1
+0004e2: 3900 0700                              |0003: if-nez v0, 000a // +0007
+0004e6: 5945 0200                              |0005: iput v5, v4, Lobf/HexSink;.half:I // field@0002
+0004ea: 5c41 0300                              |0007: iput-boolean v1, v4, Lobf/HexSink;.have:Z // field@0003
+0004ee: 2815                                   |0009: goto 001e // +0015
+0004f0: 5440 0500                              |000a: iget-object v0, v4, Lobf/HexSink;.out:[B // field@0005
+0004f4: 5242 0400                              |000c: iget v2, v4, Lobf/HexSink;.op:I // field@0004
+0004f8: 5243 0200                              |000e: iget v3, v4, Lobf/HexSink;.half:I // field@0002
+0004fc: e003 0304                              |0010: shl-int/lit8 v3, v3, #int 4 // #04
+000500: b653                                   |0012: or-int/2addr v3, v5
+000502: 8d33                                   |0013: int-to-byte v3, v3
+000504: 4f03 0002                              |0014: aput-byte v3, v0, v2
+000508: 5240 0400                              |0016: iget v0, v4, Lobf/HexSink;.op:I // field@0004
+00050c: b010                                   |0018: add-int/2addr v0, v1
+00050e: 5940 0400                              |0019: iput v0, v4, Lobf/HexSink;.op:I // field@0004
+000512: 1200                                   |001b: const/4 v0, #int 0 // #0
+000514: 5c40 0300                              |001c: iput-boolean v0, v4, Lobf/HexSink;.have:Z // field@0003
+000518: 0e00                                   |001e: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=21
+        0x0005 line=22
+        0x0007 line=23
+        0x000a line=25
+        0x0016 line=26
+        0x001b line=27
+        0x001e line=29
+      locals        :
+        0x0000 - 0x001f reg=4 this Lobf/HexSink;
+        0x0000 - 0x001f reg=5 nibble I
+
+  source_file_idx   : 10 (HexSink.java)
+
+Class #3            -
+  Class descriptor  : 'Lobf/Unfog;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lobf/Unfog;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000580:                                        |[000580] obf.Unfog.<init>:()V
+000590: 7010 0000 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0000
+000596: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=9
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lobf/Unfog;
+
+    #1              : (in Lobf/Unfog;)
+      name          : 'xor'
+      type          : '([B[B)[B'
+      access        : 0x000a (PRIVATE STATIC)
+      code          -
+      registers     : 6
+      ins           : 2
+      outs          : 0
+      insns size    : 22 16-bit code units
+00051c:                                        |[00051c] obf.Unfog.xor:([B[B)[B
+00052c: 2140                                   |0000: array-length v0, v4
+00052e: 2300 0f00                              |0001: new-array v0, v0, [B // type@000f
+000532: 1201                                   |0003: const/4 v1, #int 0 // #0
+000534: 2142                                   |0004: array-length v2, v4
+000536: 3521 1000                              |0005: if-ge v1, v2, 0015 // +0010
+00053a: 4802 0401                              |0007: aget-byte v2, v4, v1
+00053e: 2153                                   |0009: array-length v3, v5
+000540: 9403 0103                              |000a: rem-int v3, v1, v3
+000544: 4803 0503                              |000c: aget-byte v3, v5, v3
+000548: b732                                   |000e: xor-int/2addr v2, v3
+00054a: 8d22                                   |000f: int-to-byte v2, v2
+00054c: 4f02 0001                              |0010: aput-byte v2, v0, v1
+000550: d801 0101                              |0012: add-int/lit8 v1, v1, #int 1 // #01
+000554: 28f0                                   |0014: goto 0004 // -0010
+000556: 1100                                   |0015: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=16
+        0x0003 line=17
+        0x0007 line=18
+        0x0012 line=17
+        0x0015 line=20
+      locals        :
+        0x0004 - 0x0015 reg=1 i I
+        0x0003 - 0x0016 reg=0 out [B
+        0x0000 - 0x0016 reg=4 value [B
+        0x0000 - 0x0016 reg=5 key [B
+
+  Virtual methods   -
+    #0              : (in Lobf/Unfog;)
+      name          : 'unwrap'
+      type          : '([B[B)Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 6
+      ins           : 3
+      outs          : 3
+      insns size    : 12 16-bit code units
+000558:                                        |[000558] obf.Unfog.unwrap:([B[B)Ljava/lang/String;
+000568: 2200 0400                              |0000: new-instance v0, Ljava/lang/String; // type@0004
+00056c: 7120 0e00 5400                         |0002: invoke-static {v4, v5}, Lobf/Unfog;.xor:([B[B)[B // method@000e
+000572: 0c01                                   |0005: move-result-object v1
+000574: 6202 0000                              |0006: sget-object v2, Ljava/nio/charset/StandardCharsets;.UTF_8:Ljava/nio/charset/Charset; // field@0000
+000578: 7030 0100 1002                         |0008: invoke-direct {v0, v1, v2}, Ljava/lang/String;.<init>:([BLjava/nio/charset/Charset;)V // method@0001
+00057e: 1100                                   |000b: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=12
+      locals        :
+        0x0000 - 0x000c reg=3 this Lobf/Unfog;
+        0x0000 - 0x000c reg=4 value [B
+        0x0000 - 0x000c reg=5 key [B
+
+  source_file_idx   : 28 (Unfog.java)
+
+Class #4            -
+  Class descriptor  : 'Lobf/Use;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lobf/Use;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000600:                                        |[000600] obf.Use.<init>:()V
+000610: 7010 0000 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0000
+000616: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=4
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lobf/Use;
+
+    #1              : (in Lobf/Use;)
+      name          : 'dynamic'
+      type          : '(Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 7 16-bit code units
+000598:                                        |[000598] obf.Use.dynamic:(Ljava/lang/String;)Ljava/lang/String;
+0005a8: 1a00 0200                              |0000: const-string v0, "4b3379" // string@0002
+0005ac: 7120 0700 0100                         |0002: invoke-static {v1, v0}, Lobf/Api;.get:(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String; // method@0007
+0005b2: 0c00                                   |0005: move-result-object v0
+0005b4: 1100                                   |0006: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=17
+      locals        :
+        0x0000 - 0x0007 reg=1 runtimeValue Ljava/lang/String;
+
+    #2              : (in Lobf/Use;)
+      name          : 'first'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 9 16-bit code units
+0005b8:                                        |[0005b8] obf.Use.first:()Ljava/lang/String;
+0005c8: 1a00 0100                              |0000: const-string v0, "2c56172e411028130a2841183f50116b5c1b21561a3f131f245f1d" // string@0001
+0005cc: 1a01 0200                              |0002: const-string v1, "4b3379" // string@0002
+0005d0: 7120 0700 1000                         |0004: invoke-static {v0, v1}, Lobf/Api;.get:(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String; // method@0007
+0005d6: 0c00                                   |0007: move-result-object v0
+0005d8: 1100                                   |0008: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=7
+      locals        :
+
+    #3              : (in Lobf/Use;)
+      name          : 'second'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 9 16-bit code units
+0005dc:                                        |[0005dc] obf.Use.second:()Ljava/lang/String;
+0005ec: 1a00 0000                              |0000: const-string v0, "09345a153f5d5a3a5c0371491f231919305516714a13255c" // string@0000
+0005f0: 1a01 0300                              |0002: const-string v1, "7a5139" // string@0003
+0005f4: 7120 0700 1000                         |0004: invoke-static {v0, v1}, Lobf/Api;.get:(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String; // method@0007
+0005fa: 0c00                                   |0007: move-result-object v0
+0005fc: 1100                                   |0008: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=12
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 29 (Use.java)
+

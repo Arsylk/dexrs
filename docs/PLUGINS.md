@@ -205,13 +205,25 @@ A proposal stands in for the original name in every rule of `docs/DECOMPILE.md` 
 that one of those rules would rename (a nested class named like an enclosing class, a field
 named like a root package used in its scope, a name javac synthesises such as
 `$assertionsDisabled`, `val$x`, `lambda$..` or `$deserializeLambda$`, a qualified-name
-collision) is ignored, and the derived name is used. The alias table decides in key order
+collision, or, when that option is on, a name the short-name rule of §6.2 renames) is ignored,
+and the derived name is used. The alias table decides in key order
 (classes by `TypeId`, fields by declaration in class and field-id order, methods by group
 representative), checks each candidate against every name already decided and every original
 name in the scope the rule concerns, and resolves a collision by its own scheme: the base, then
 the base followed by the key's number (`context412`), then the derived name (`f412`). A
 per-provider counter, such as the plugin's `SmartAliasProvider.unique`, is not used: its result
 depended on visit order, and `name` + `2` could collide with a real member `name2`.
+
+A field proposal's scope is the declaring class's hierarchy, the types of the method rule below
+(the class, its supertypes, its subtypes and every supertype of those, framework included): a
+field printed like a field of one of them would hide it (JLS §8.3), so that a static or
+interface field read by its simple name or through a subclass binds to another field and a
+protected framework field no longer compiles, or would make a simple name ambiguous (JLS
+§8.3.3). A class one of whose related types is neither defined nor in the class set keeps its
+fields' derived names. An anonymous class prints no name and is never asked about. Each kind of
+member proposal (fields, accessors) is bounded by a work budget (types walked, members indexed,
+names looked up; 4,000,000 units per kind, spent in key order); past it the remaining proposals
+keep their derived names.
 
 For methods the plan also refuses a name that would change dispatch or overload resolution: it
 never renames a group containing a framework method (already a §2 rule). It rejects a proposal

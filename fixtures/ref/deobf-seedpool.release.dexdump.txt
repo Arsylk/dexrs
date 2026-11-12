@@ -1,0 +1,365 @@
+Processing 'fixtures/dex/deobf-seedpool.release.dex'...
+Opened 'fixtures/dex/deobf-seedpool.release.dex', DEX version '035'
+DEX file header:
+magic               : 'dex\n035\0'
+checksum            : 4e7efaf0
+signature           : b962...9087
+file_size           : 2596
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 46
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 14
+type_ids_off        : 296 (0x000128)
+proto_ids_size      : 9
+proto_ids_off       : 352 (0x000160)
+field_ids_size      : 2
+field_ids_off       : 460 (0x0001cc)
+method_ids_size     : 17
+method_ids_off      : 476 (0x0001dc)
+class_defs_size     : 2
+class_defs_off      : 612 (0x000264)
+data_size           : 1920
+data_off            : 676 (0x0002a4)
+
+Class #0            -
+  Class descriptor  : 'Lpool/Fog;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lpool/Fog;)
+      name          : 'CHUNK'
+      type          : 'I'
+      access        : 0x0018 (STATIC FINAL)
+      value         : 64
+    #1              : (in Lpool/Fog;)
+      name          : 'POOL'
+      type          : '[Ljava/lang/String;'
+      access        : 0x0018 (STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lpool/Fog;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 9 16-bit code units
+000424:                                        |[000424] pool.Fog.<clinit>:()V
+000434: 1a00 2d00                              |0000: const-string v0, "蜋ஷ⥩ᅭ஠⥴ᅣன⤨ᅣந⥳#￷ﾘﾐﾓﾛﾙﾖﾌﾗ#⡲ﾽﾊ䢊௨❠瞪ᝂ觊❊矃ᝁ觑❔矖ᝍ觍❐#￹ﾉﾝﾐﾇￇ￉############" // string@002d
+000438: 2410 0d00 0000                         |0002: filled-new-array {v0}, [Ljava/lang/String; // type@000d
+00043e: 0c00                                   |0005: move-result-object v0
+000440: 6900 0100                              |0006: sput-object v0, Lpool/Fog;.POOL:[Ljava/lang/String; // field@0001
+000444: 0e00                                   |0008: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=19
+      locals        :
+
+    #1              : (in Lpool/Fog;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000448:                                        |[000448] pool.Fog.<init>:()V
+000458: 7010 0000 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0000
+00045e: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=15
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lpool/Fog;
+
+    #2              : (in Lpool/Fog;)
+      name          : 'mix'
+      type          : '(J)J'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 8
+      ins           : 2
+      outs          : 0
+      insns size    : 52 16-bit code units
+0003ac:                                        |[0003ac] pool.Fog.mix:(J)J
+0003bc: 1700 ffff 0000                         |0000: const-wide/32 v0, #float 9.18341e-41 // #0000ffff
+0003c2: a002 0600                              |0003: and-long v2, v6, v0
+0003c6: 8423                                   |0005: long-to-int v3, v2
+0003c8: 8f32                                   |0006: int-to-short v2, v3
+0003ca: 1303 1000                              |0007: const/16 v3, #int 16 // #10
+0003ce: c536                                   |0009: ushr-long/2addr v6, v3
+0003d0: c006                                   |000a: and-long/2addr v6, v0
+0003d2: 8467                                   |000b: long-to-int v7, v6
+0003d4: 8f76                                   |000c: int-to-short v6, v7
+0003d6: 9007 0206                              |000d: add-int v7, v2, v6
+0003da: 8f77                                   |000f: int-to-short v7, v7
+0003dc: b726                                   |0010: xor-int/2addr v6, v2
+0003de: 8f66                                   |0011: int-to-short v6, v6
+0003e0: e000 060a                              |0012: shl-int/lit8 v0, v6, #int 10 // #0a
+0003e4: e201 0616                              |0014: ushr-int/lit8 v1, v6, #int 22 // #16
+0003e8: b610                                   |0016: or-int/2addr v0, v1
+0003ea: 8f00                                   |0017: int-to-short v0, v0
+0003ec: 8100                                   |0018: int-to-long v0, v0
+0003ee: e004 0709                              |0019: shl-int/lit8 v4, v7, #int 9 // #09
+0003f2: e207 0717                              |001b: ushr-int/lit8 v7, v7, #int 23 // #17
+0003f6: b647                                   |001d: or-int/2addr v7, v4
+0003f8: 8f77                                   |001e: int-to-short v7, v7
+0003fa: b027                                   |001f: add-int/2addr v7, v2
+0003fc: 8f77                                   |0020: int-to-short v7, v7
+0003fe: 8174                                   |0021: int-to-long v4, v7
+000400: c334                                   |0022: shl-long/2addr v4, v3
+000402: c140                                   |0023: or-long/2addr v0, v4
+000404: c330                                   |0024: shl-long/2addr v0, v3
+000406: e007 020d                              |0025: shl-int/lit8 v7, v2, #int 13 // #0d
+00040a: e202 0213                              |0027: ushr-int/lit8 v2, v2, #int 19 // #13
+00040e: b627                                   |0029: or-int/2addr v7, v2
+000410: 8f77                                   |002a: int-to-short v7, v7
+000412: b767                                   |002b: xor-int/2addr v7, v6
+000414: 8f77                                   |002c: int-to-short v7, v7
+000416: e006 0605                              |002d: shl-int/lit8 v6, v6, #int 5 // #05
+00041a: b776                                   |002f: xor-int/2addr v6, v7
+00041c: 8f66                                   |0030: int-to-short v6, v6
+00041e: 8166                                   |0031: int-to-long v6, v6
+000420: c106                                   |0032: or-long/2addr v6, v0
+000422: 1006                                   |0033: return-wide v6
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #3              : (in Lpool/Fog;)
+      name          : 's'
+      type          : '(J)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 12
+      ins           : 2
+      outs          : 2
+      insns size    : 124 16-bit code units
+0002a4:                                        |[0002a4] pool.Fog.s:(J)Ljava/lang/String;
+0002b4: 1800 ffff ffff 0000 0000               |0000: const-wide v0, #double 2.122e-314 // #00000000ffffffff
+0002be: c0a0                                   |0005: and-long/2addr v0, v10
+0002c0: 1302 2100                              |0006: const/16 v2, #int 33 // #21
+0002c4: a502 0002                              |0008: ushr-long v2, v0, v2
+0002c8: c220                                   |000a: xor-long/2addr v0, v2
+0002ca: 1802 f505 9779 edd9 a962               |000b: const-wide v2, #double 1.9055e+167 // #62a9d9ed799705f5
+0002d4: 9d00 0002                              |0010: mul-long v0, v0, v2
+0002d8: 1302 1c00                              |0012: const/16 v2, #int 28 // #1c
+0002dc: a502 0002                              |0014: ushr-long v2, v0, v2
+0002e0: c220                                   |0016: xor-long/2addr v0, v2
+0002e2: 1802 b335 8cc8 a5d0 24cb               |0017: const-wide v2, #double -9.96842e+53 // #cb24d0a5c88c35b3
+0002ec: 9d00 0002                              |001c: mul-long v0, v0, v2
+0002f0: 1302 2000                              |001e: const/16 v2, #int 32 // #20
+0002f4: c520                                   |0020: ushr-long/2addr v0, v2
+0002f6: 7120 0900 1000                         |0021: invoke-static {v0, v1}, Lpool/Fog;.mix:(J)J // method@0009
+0002fc: 0b00                                   |0024: move-result-wide v0
+0002fe: a503 0002                              |0025: ushr-long v3, v0, v2
+000302: 1705 ffff 0000                         |0027: const-wide/32 v5, #float 9.18341e-41 // #0000ffff
+000308: c053                                   |002a: and-long/2addr v3, v5
+00030a: 7120 0900 1000                         |002b: invoke-static {v0, v1}, Lpool/Fog;.mix:(J)J // method@0009
+000310: 0b00                                   |002e: move-result-wide v0
+000312: c52a                                   |002f: ushr-long/2addr v10, v2
+000314: c23a                                   |0030: xor-long/2addr v10, v3
+000316: 1303 1000                              |0031: const/16 v3, #int 16 // #10
+00031a: a503 0003                              |0033: ushr-long v3, v0, v3
+00031e: 1707 0000 ffff                         |0035: const-wide/32 v7, #float -nan // #ffff0000
+000324: c073                                   |0038: and-long/2addr v3, v7
+000326: c23a                                   |0039: xor-long/2addr v10, v3
+000328: 84ab                                   |003a: long-to-int v11, v10
+00032a: 620a 0100                              |003b: sget-object v10, Lpool/Fog;.POOL:[Ljava/lang/String; // field@0001
+00032e: 7120 0900 1000                         |003d: invoke-static {v0, v1}, Lpool/Fog;.mix:(J)J // method@0009
+000334: 0b00                                   |0040: move-result-wide v0
+000336: db03 0b40                              |0041: div-int/lit8 v3, v11, #int 64 // #40
+00033a: 4603 0a03                              |0043: aget-object v3, v10, v3
+00033e: dc04 0b40                              |0045: rem-int/lit8 v4, v11, #int 64 // #40
+000342: 6e20 0200 4300                         |0047: invoke-virtual {v3, v4}, Ljava/lang/String;.charAt:(I)C // method@0002
+000348: 0a03                                   |004a: move-result v3
+00034a: 8133                                   |004b: int-to-long v3, v3
+00034c: c323                                   |004c: shl-long/2addr v3, v2
+00034e: c230                                   |004d: xor-long/2addr v0, v3
+000350: a503 0002                              |004e: ushr-long v3, v0, v2
+000354: c053                                   |0050: and-long/2addr v3, v5
+000356: 8434                                   |0051: long-to-int v4, v3
+000358: 2343 0c00                              |0052: new-array v3, v4, [C // type@000c
+00035c: 1207                                   |0054: const/4 v7, #int 0 // #0
+00035e: 3547 2100                              |0055: if-ge v7, v4, 0076 // +0021
+000362: 9008 0b07                              |0057: add-int v8, v11, v7
+000366: d808 0801                              |0059: add-int/lit8 v8, v8, #int 1 // #01
+00036a: 7120 0900 1000                         |005b: invoke-static {v0, v1}, Lpool/Fog;.mix:(J)J // method@0009
+000370: 0b00                                   |005e: move-result-wide v0
+000372: db09 0840                              |005f: div-int/lit8 v9, v8, #int 64 // #40
+000376: 4609 0a09                              |0061: aget-object v9, v10, v9
+00037a: dc08 0840                              |0063: rem-int/lit8 v8, v8, #int 64 // #40
+00037e: 6e20 0200 8900                         |0065: invoke-virtual {v9, v8}, Ljava/lang/String;.charAt:(I)C // method@0002
+000384: 0a08                                   |0068: move-result v8
+000386: 8188                                   |0069: int-to-long v8, v8
+000388: c328                                   |006a: shl-long/2addr v8, v2
+00038a: c280                                   |006b: xor-long/2addr v0, v8
+00038c: a508 0002                              |006c: ushr-long v8, v0, v2
+000390: c058                                   |006e: and-long/2addr v8, v5
+000392: 8489                                   |006f: long-to-int v9, v8
+000394: 8e98                                   |0070: int-to-char v8, v9
+000396: 5008 0307                              |0071: aput-char v8, v3, v7
+00039a: d807 0701                              |0073: add-int/lit8 v7, v7, #int 1 // #01
+00039e: 28e0                                   |0075: goto 0055 // -0020
+0003a0: 220a 0600                              |0076: new-instance v10, Ljava/lang/String; // type@0006
+0003a4: 7020 0100 3a00                         |0078: invoke-direct {v10, v3}, Ljava/lang/String;.<init>:([C)V // method@0001
+0003aa: 110a                                   |007b: return-object v10
+      catches       : (none)
+      positions     :
+        0x0021 line=26
+        0x002b line=28
+        0x003b line=30
+        0x003d line=31
+        0x0052 line=33
+        0x005b line=36
+        0x0071 line=37
+        0x0076 line=39
+      locals        :
+        0x0000 - 0x007c reg=10 (null) J
+
+  Virtual methods   -
+  source_file_idx   : 6 (Fog.java)
+
+Class #1            -
+  Class descriptor  : 'Lpool/Use;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lpool/Use;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000534:                                        |[000534] pool.Use.<init>:()V
+000544: 7010 0000 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0000
+00054a: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=4
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lpool/Use;
+
+    #1              : (in Lpool/Use;)
+      name          : 'isEmulator'
+      type          : '(Ljava/lang/String;)Z'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 14 16-bit code units
+000460:                                        |[000460] pool.Use.isEmulator:(Ljava/lang/String;)Z
+000470: 1800 f013 b1b2 e5ff ffff               |0000: const-wide v0, #double -nan // #ffffffe5b2b113f0
+00047a: 7120 0a00 1000                         |0005: invoke-static {v0, v1}, Lpool/Fog;.s:(J)Ljava/lang/String; // method@000a
+000480: 0c00                                   |0008: move-result-object v0
+000482: 6e20 0300 0200                         |0009: invoke-virtual {v2, v0}, Ljava/lang/String;.contains:(Ljava/lang/CharSequence;)Z // method@0003
+000488: 0a02                                   |000c: move-result v2
+00048a: 0f02                                   |000d: return v2
+      catches       : (none)
+      positions     :
+        0x0005 line=15
+      locals        :
+        0x0000 - 0x000e reg=2 (null) Ljava/lang/String;
+
+    #2              : (in Lpool/Use;)
+      name          : 'joined'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 0
+      outs          : 2
+      insns size    : 39 16-bit code units
+00048c:                                        |[00048c] pool.Use.joined:()Ljava/lang/String;
+00049c: 1800 a18d e850 d2ff ffff               |0000: const-wide v0, #double -nan // #ffffffd250e88da1
+0004a6: 7120 0a00 1000                         |0005: invoke-static {v0, v1}, Lpool/Fog;.s:(J)Ljava/lang/String; // method@000a
+0004ac: 0c00                                   |0008: move-result-object v0
+0004ae: 1801 3f9a 7914 efff ffff               |0009: const-wide v1, #double -nan // #ffffffef14799a3f
+0004b8: 7120 0a00 2100                         |000e: invoke-static {v1, v2}, Lpool/Fog;.s:(J)Ljava/lang/String; // method@000a
+0004be: 0c01                                   |0011: move-result-object v1
+0004c0: 2202 0700                              |0012: new-instance v2, Ljava/lang/StringBuilder; // type@0007
+0004c4: 7010 0400 0200                         |0014: invoke-direct {v2}, Ljava/lang/StringBuilder;.<init>:()V // method@0004
+0004ca: 6e20 0500 0200                         |0017: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0005
+0004d0: 1a00 0000                              |001a: const-string v0, "/" // string@0000
+0004d4: 6e20 0500 0200                         |001c: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0005
+0004da: 6e20 0500 1200                         |001f: invoke-virtual {v2, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0005
+0004e0: 6e10 0600 0200                         |0022: invoke-virtual {v2}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0006
+0004e6: 0c00                                   |0025: move-result-object v0
+0004e8: 1100                                   |0026: return-object v0
+      catches       : (none)
+      positions     :
+        0x0005 line=19
+      locals        :
+
+    #3              : (in Lpool/Use;)
+      name          : 'qemuProp'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 10 16-bit code units
+0004ec:                                        |[0004ec] pool.Use.qemuProp:()Ljava/lang/String;
+0004fc: 1800 8e20 4276 ffff 252e               |0000: const-wide v0, #double 2.21184e-86 // #2e25ffff7642208e
+000506: 7120 0a00 1000                         |0005: invoke-static {v0, v1}, Lpool/Fog;.s:(J)Ljava/lang/String; // method@000a
+00050c: 0c00                                   |0008: move-result-object v0
+00050e: 1100                                   |0009: return-object v0
+      catches       : (none)
+      positions     :
+        0x0005 line=7
+      locals        :
+
+    #4              : (in Lpool/Use;)
+      name          : 'tag'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 10 16-bit code units
+000510:                                        |[000510] pool.Use.tag:()Ljava/lang/String;
+000520: 1800 3f9a 7914 efff ffff               |0000: const-wide v0, #double -nan // #ffffffef14799a3f
+00052a: 7120 0a00 1000                         |0005: invoke-static {v0, v1}, Lpool/Fog;.s:(J)Ljava/lang/String; // method@000a
+000530: 0c00                                   |0008: move-result-object v0
+000532: 1100                                   |0009: return-object v0
+      catches       : (none)
+      positions     :
+        0x0005 line=11
+      locals        :
+
+    #5              : (in Lpool/Use;)
+      name          : 'warmUp'
+      type          : '()V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 9 16-bit code units
+00054c:                                        |[00054c] pool.Use.warmUp:()V
+00055c: 1800 8e20 4276 ffff 252e               |0000: const-wide v0, #double 2.21184e-86 // #2e25ffff7642208e
+000566: 7120 0a00 1000                         |0005: invoke-static {v0, v1}, Lpool/Fog;.s:(J)Ljava/lang/String; // method@000a
+00056c: 0e00                                   |0008: return-void
+      catches       : (none)
+      positions     :
+        0x0005 line=23
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 21 (Use.java)
+

@@ -1,0 +1,108 @@
+# docs/DEOBF.md §13.2 and docs/TESTING.md "Plugin phase oracles": one row per assertion of the plugin's
+# six fixture tests; fixtures/src/deobf/README.md gives the columns. Tab-separated; "-" is empty.
+id	set	class	method	kind	text	helper	r8-folded	facts	stage	mode	source	plugin	reason
+overhaul-01	overhaul	ov.Use	viaBase	keeps	.code()	no	no	-	3 §5.3	default	OverhaulFixtureTest.java:24	-	-
+overhaul-02	overhaul	ov.Use	viaBase	does-not-contain	return 7;	no	no	-	3 §5.3	default	OverhaulFixtureTest.java:24	-	-
+overhaul-03	overhaul	ov.Use	viaFinal	folds-to	return 7;	no	no	-	3 §5.1 §5.3 §6.2	default	OverhaulFixtureTest.java:25	-	-
+overhaul-04	overhaul	ov.Use	hashMod	folds-to	return -75;	no	no	-	3 §3.2 §5.3 §6.2	default	OverhaulFixtureTest.java:31	-	-
+overhaul-05	overhaul	ov.Use	overflow	folds-to	return 1;	no	no	-	3 §3.2 §5.2 §5.3 §6.2	default	OverhaulFixtureTest.java:32	-	-
+overhaul-06	overhaul	ov.Use	shift33	folds-to	return 2;	no	no	-	3 §3.2 §5.3 §6.2	default	OverhaulFixtureTest.java:33	-	-
+overhaul-07	overhaul	ov.Use	negMin	folds-to	return Integer.MIN_VALUE;	no	no	-	3 §3.2 §5.3 §6.2	default	OverhaulFixtureTest.java:34	contains("Integer.MIN_VALUE")	the call's argument already prints as Integer.MIN_VALUE (dexrs names the extremes), so the row requires the folded return
+overhaul-08	overhaul	ov.Use	longMix	folds-to	return 1220265334L;	no	no	-	3 §3.2 §5.3 §6.2	default	OverhaulFixtureTest.java:35	-	-
+overhaul-09	overhaul	ov.Use	sw1	folds-to	"get"	no	no	P2	3 §3.2 §5.2 §5.3 §6.2	default	OverhaulFixtureTest.java:41	-	-
+overhaul-10	overhaul	ov.Use	sw7	folds-to	"jg"	no	no	P2	3 §3.2 §5.2 §5.3 §6.2	default	OverhaulFixtureTest.java:42	-	-
+overhaul-11	overhaul	ov.Use	swDefault	folds-to	"none"	no	no	-	3 §5.2 §5.3 §6.2	default	OverhaulFixtureTest.java:43	-	-
+overhaul-12	overhaul	ov.Use	sparse	folds-to	"five-k/minus-three/other"	no	no	P2	3 §3.2 §5.2 §5.3 §5.4 §6.2	default	OverhaulFixtureTest.java:44	-	-
+overhaul-13	overhaul	ov.Use	longLoop	folds-to	"ababa"	no	no	P2	3 §3.2 §5.2 §5.3 §6.2	default	OverhaulFixtureTest.java:45	-	-
+overhaul-14	overhaul	ov.Use	tableViaCall	does-not-contain	return 5;	no	no	-	3 §4.4 §4.6	default	OverhaulFixtureTest.java:52	-	-
+overhaul-15	overhaul	ov.Use	tableViaCall	does-not-contain	return 2;	no	no	-	3 §4.4 §4.6	default	OverhaulFixtureTest.java:52	-	-
+overhaul-16	overhaul	ov.Tables	viaCall	keeps	KEY[2]	no	no	-	3 §4.4 §4.6	default	OverhaulFixtureTest.java:54	-	-
+overhaul-17	overhaul	ov.Use	builderCond	does-not-contain	return "a";	no	no	-	3 §5.4	default	OverhaulFixtureTest.java:60	-	-
+overhaul-18	overhaul	ov.Use	builderCond	does-not-contain	return "ab";	no	no	-	3 §5.4	default	OverhaulFixtureTest.java:60	-	-
+overhaul-19	overhaul	ov.Use	builderLoop	does-not-contain	return "";	no	no	-	3 §5.4	default	OverhaulFixtureTest.java:61	-	-
+overhaul-20	overhaul	ov.Use	builderLoop	does-not-contain	return "x";	no	no	-	3 §5.4	default	OverhaulFixtureTest.java:61	-	-
+overhaul-21	overhaul	ov.Use	builderLinear	folds-to	"ab1"	no	yes:Ljava/lang/StringBuilder;->toString()Ljava/lang/String;	P2	3 §3.2 §5.4 §6.2	default	OverhaulFixtureTest.java:62	-	d8 --release folds this constant builder chain too, so the row tests nothing in that variant either
+overhaul-22	overhaul	ov.Use	builderTwice	does-not-contain	"ab4"	no	no	-	3 §5.4	default	OverhaulFixtureTest.java:63	-	-
+overhaul-23	overhaul	ov.Use	builderTwice	does-not-contain	"abab	no	no	-	3 §5.4	default	OverhaulFixtureTest.java:63	-	-
+overhaul-24	overhaul	ov.Use	builderAsArg	does-not-contain	return "tag:";	no	no	-	3 §5.4	default	OverhaulFixtureTest.java:64	-	-
+overhaul-25	overhaul	ov.Use	builderAsArg	keeps	re:"tag:" \+ (inner|sb\d*);	no	no	-	3 §5.4	default	OverhaulFixtureTest.java:64	contains("sb")	dexrs prints the outer builder as the concatenation "tag:" + inner, so the row names the loop-built inner builder by its debug-info or type-derived name (docs/DEOBF.md §13.2 named the outer one)
+overhaul-26	overhaul	ov.Use	emoji	folds-to	return "😀C";	no	no	P2	3 §3.2 §5.3 §6.2	default	OverhaulFixtureTest.java:70	contains("😀C")	the call's argument already prints as "😀C", so the row requires the folded return
+overhaul-27	overhaul	ov.Use	rot	folds-to	"hello"	no	no	P2	3 §3.2 §5.3 §6.2	default	OverhaulFixtureTest.java:71	-	-
+overhaul-28	overhaul	ov.Use	trimmed	folds-to	"padded"	no	no	P2,P11,P17	4b §8.1 §3.2 §5.3 §6.2	default	OverhaulFixtureTest.java:77	-	-
+overhaul-29	overhaul	ov.Refl	clearVia	folds-to	sb.setLength(0)	no	no	P12,P16,P17	4b §8.2	default	OverhaulFixtureTest.java:79	-	-
+overhaul-30	overhaul	ov.Refl	clearVia	does-not-contain	.invoke(	no	no	P12,P16,P17	4b §8.2	default	OverhaulFixtureTest.java:79	-	-
+overhaul-31	overhaul	ov.Refl	unbox	folds-to	re:return Integer\.parseInt\((s|str)\);|Integer\.valueOf\(\w+\)\.getClass\(\);	no	yes:Ljava/lang/Integer;->intValue()I	-	4b §8.2	default	OverhaulFixtureTest.java:80	contains("return Integer.parseInt(str);")	the parameter by its debug-info or type-derived name (docs/DEOBF.md §13.2); d8 --release already rewrites the pair to the null check Integer.valueOf(i).getClass(), which §8.2's collapse does not cover and §7.1 cannot remove (its receiver is not constant), so that variant's form is accepted too
+overhaul-32	overhaul	ov.Refl	unbox	does-not-contain	intValue	no	yes:Ljava/lang/Integer;->intValue()I	-	3 -	default	OverhaulFixtureTest.java:80	-	holds without the stage: dexrs prints the unboxing implicitly (return Integer.valueOf(..);), d8 --release and R8 drop the call
+overhaul-33	overhaul	ov.Refl	unboxBool	folds-to	re:return "x"\.equals\((s|str)\);|Boolean\.valueOf\(\w+\)\.getClass\(\);	no	yes:Ljava/lang/Boolean;->booleanValue()Z	-	4b §8.2	default	OverhaulFixtureTest.java:81	contains("return \"x\".equals(str);")	as for unbox: the parameter by either name, and d8 --release's null-check form accepted
+overhaul-34	overhaul	ov.Refl	unboxBool	does-not-contain	booleanValue	no	yes:Ljava/lang/Boolean;->booleanValue()Z	-	3 -	default	OverhaulFixtureTest.java:81	-	holds without the stage: dexrs prints the unboxing implicitly, d8 --release and R8 drop the call
+overhaul-35	overhaul	ov.Use	seededRandom	folds-to	return 130;	no	no	P2	3 §3.2 §5.1 §6.2	default	OverhaulFixtureTest.java:87	-	-
+overhaul-36	overhaul	ov.Use	sha256Head	folds-to	"ba78"	no	no	P2	3 §3.2 §5.4 §6.2	default	OverhaulFixtureTest.java:88	-	-
+overhaul-37	overhaul	ov.Use	charSequenceLen	folds-to	return 5;	no	yes:Ljava/lang/CharSequence;->length()I	P2	3 §3.2 §6.2	default	OverhaulFixtureTest.java:89	-	-
+overhaul-38	overhaul	ov.Use	regexOk	folds-to	return true;	yes	no	P2,P9	4b §3.4	default	OverhaulFixtureTest.java:90	-	-
+overhaul-39	overhaul	ov.Use	upper	keeps	"title".toUpperCase()	no	no	-	3 §3.5	default	OverhaulFixtureTest.java:91	contains("\"TITLE\"")	§3.5: a no-argument case conversion of a string holding U+0069 depends on the device locale ("TİTLE" under tr), so it is refused
+overhaul-40	overhaul	ov.Use	bytesRoundTrip	folds-to	return "café";	no	no	P2,P3	3 §3.2 §6.2	default	OverhaulFixtureTest.java:92	contains("\"café\"")	the receiver of getBytes() already prints as "café", so the row requires the folded return
+overhaul-41	overhaul	ov.Use	appendChar	folds-to	"a"	no	no	P2	3 §3.2 §3.3 §5.4 §6.2	default	OverhaulFixtureTest.java:93	-	-
+overhaul-42	overhaul	ov.Use	appendChar	does-not-contain	"97"	no	no	-	3 §3.3	default	OverhaulFixtureTest.java:93	-	-
+overhaul-43	overhaul	ov.Use	regexBomb	does-not-contain	return true;	no	no	-	3 §3.4	default	OverhaulFixtureTest.java:101	-	-
+overhaul-44	overhaul	ov.Use	requireStatement	does-not-contain	re:^\s*"x";$	no	yes:Ljava/util/Objects;->requireNonNull(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;	-	3 §6.2	default	OverhaulFixtureTest.java:102	doesNotContain("\n        \"x\";")	jadx's indentation in the plugin's text; the row is a line holding only the statement "x";. d8 --release and R8 remove the requireNonNull call on their own, so the row tests only the d8 debug variant
+overhaul-45	overhaul	ov.Use	rot	keeps	Xor.dec(	no	no	-	3 §13.2	disabled	OverhaulFixtureTest.java:108	-	-
+overhaul-46	overhaul	ov.Use	hashMod	keeps	Mix.hashMod(12345)	no	no	-	3 §13.2	disabled	OverhaulFixtureTest.java:109	-	-
+overhaul-47	overhaul	ov.Use	*	does-not-contain	dex-rs deobf:	no	no	-	3 §12.2 §13.2	disabled	OverhaulFixtureTest.java:110	doesNotContain("String decrypt:")	the plugin's summary comment is dexrs's method comment (§12.2); matching ignores comment lines, so the neutrality check of §13.2 (byte-identical export) is what enforces this row
+overhaul-48	overhaul	ov.Use	rot	keeps	Xor.dec(	no	no	-	3 §6.2 §12.1	fold-helper-calls=false	OverhaulFixtureTest.java:116	-	-
+overhaul-49	overhaul	ov.Use	viaFinal	keeps	re:return \w+\.code\(\);	no	no	-	3 §5.3 §6.2 §12.1	fold-helper-calls=false	OverhaulFixtureTest.java:117	contains(".code()")	§5.3 keeps the call f.code() as a statement when viaFinal folds to 7 (f may be null), so .code() survives a fold too; the row requires the unfolded return
+opaque-01	opaque	op.Guarded	use1	keeps	re:\(\(String\) \w+\[0\]\)\.intern\(\)	no	no	-	3 §5.1 §11.1	default	OpaqueFixtureTest.java:26	contains("return \"https:\";")	with the default options the decoder's argument reads ViewConfiguration.getTouchSlop(), a device range (§11.1), so nothing folds and the read of the out-param slot stays; the folds-to row runs in the mode device-ranges
+opaque-02	opaque	op.Guarded	use1	folds-to	return "https:";	no	no	P2,P4	4b §11.1 §10.1 §10.2 §4.8 §3.2 §4.5 §10.4 §10.7	device-ranges	OpaqueFixtureTest.java:26	-	checked under §13.4 (stubs-low and stubs-high)
+opaque-03	opaque	op.Guarded	use1	keeps	new Object[1]	no	no	-	3 §7.2	default	OpaqueFixtureTest.java:26	doesNotContain("new Object[1]")	the decoder a updates the counters $10 and $11, so its call stays with its out array (§7.2, §10.1)
+opaque-04	opaque	op.Guarded	use1	keeps	new Object[1]	no	no	-	4b §7.2 §10.1 §11.1	device-ranges	OpaqueFixtureTest.java:26	doesNotContain("new Object[1]")	the decoder a updates the counters $10 and $11, so its call stays with its out array (§7.2, §10.1) after its result folds
+opaque-05	opaque	op.Guarded	use1	keeps	re:\ba\(	no	no	-	3 §7.2	default	OpaqueFixtureTest.java:26	doesNotContain(" a(")	the decoder a updates the counters $10 and $11, so its call stays (§7.2, §10.1)
+opaque-06	opaque	op.Guarded	use1	keeps	re:\ba\(	no	no	-	4b §7.2 §10.1 §11.1	device-ranges	OpaqueFixtureTest.java:26	doesNotContain(" a(")	the decoder a updates the counters $10 and $11, so its call stays (§7.2, §10.1) after its result folds
+opaque-07	opaque	op.Guarded	use2	folds-to	return "decoded";	no	no	P2,P4	4b §10.1 §10.2 §4.8 §3.2 §4.5 §10.4 §10.7	default	OpaqueFixtureTest.java:32	-	-
+opaque-08	opaque	op.Guarded	use3	keeps	re:\(\(String\) \w+\[0\]\)\.intern\(\)	no	no	-	3 §5.1 §11.1	default	OpaqueFixtureTest.java:33	contains("return \"android.os.Build\";")	with the default options the decoder's argument reads ViewConfiguration.getDoubleTapTimeout(), a device range (§11.1), so nothing folds and the read of the out-param slot stays; the folds-to row runs in the mode device-ranges
+opaque-09	opaque	op.Guarded	use3	folds-to	return "android.os.Build";	no	no	P2,P4	4b §11.1 §10.1 §10.2 §4.8 §3.2 §4.5 §10.4 §10.7	device-ranges	OpaqueFixtureTest.java:33	-	checked under §13.4 (stubs-low and stubs-high)
+opaque-10	opaque	op.Guarded	escapingSlot	keeps	re:\(\(String\) \w+\[0\]\)\.intern\(\)	no	no	-	3 §5.1 §11.1	default	OpaqueFixtureTest.java:40	contains("\"https:\"")	with the default options the decoder's argument reads ViewConfiguration.getTouchSlop(), a device range (§11.1), so nothing folds and the read of the out-param slot stays; the folds-to row runs in the mode device-ranges
+opaque-11	opaque	op.Guarded	escapingSlot	folds-to	"https:"	no	no	P2,P4	4b §11.1 §10.1 §10.2 §4.8 §3.2 §4.5 §10.4 §10.7	device-ranges	OpaqueFixtureTest.java:40	-	checked under §13.4 (stubs-low and stubs-high)
+opaque-12	opaque	op.Guarded	escapingSlot	keeps	[0] = 7;	no	no	-	3 §7.2 §7.3	default	OpaqueFixtureTest.java:41	-	-
+opaque-13	opaque	op.Guarded	escapingSlot	keeps	[0] = 7;	no	no	-	4b §7.2 §7.3 §11.1	device-ranges	OpaqueFixtureTest.java:41	-	-
+opaque-14	opaque	op.Guarded	escapingSlot	keeps	re:box\[0\] = (slot|arr\d*);	no	no	-	3 §7.2 §7.3	default	OpaqueFixtureTest.java:42	containsPattern("\\w+\\[0\\] = \\w+;")	the plugin's pattern also matches slot[0] = 7;, so it did not test the store of the slot into box; the row requires that store
+opaque-15	opaque	op.Guarded	escapingSlot	keeps	re:box\[0\] = (slot|arr\d*);	no	no	-	4b §7.2 §7.3 §11.1	device-ranges	OpaqueFixtureTest.java:42	containsPattern("\\w+\\[0\\] = \\w+;")	the plugin's pattern also matches slot[0] = 7;, so it did not test the store of the slot into box; the row requires that store
+opaque-16	opaque	op.Guarded	notOpaque	keeps	SystemClock.uptimeMillis()	no	no	-	3 §5.1	default	OpaqueFixtureTest.java:47	-	-
+opaque-17	opaque	op.Guarded	notOpaque	keeps	SystemClock.uptimeMillis()	no	no	-	4b §10.2 §11.1	device-ranges	OpaqueFixtureTest.java:47	-	-
+opaque-18	opaque	op.Guarded	notOpaque	keeps	re:\ba\(	no	no	-	3 §5.1	default	OpaqueFixtureTest.java:47	-	-
+opaque-19	opaque	op.Guarded	notOpaque	keeps	re:\ba\(	no	no	-	4b §10.2 §11.1	device-ranges	OpaqueFixtureTest.java:47	-	-
+opaque-27	opaque	op.Guarded	notOpaque	keeps	re:return \(String\) \w+\[0\];	no	no	-	3 §5.1	default	OpaqueFixtureTest.java:47	contains("SystemClock.uptimeMillis()").contains(" a(")	the decoder a updates the counters $10 and $11, so its call stays with its arguments when its result folds (§7.2, §10.1) and opaque-16 and -18 hold on a fold too; this row pins the read of the out-param slot, which a fold of the clock-dependent value replaces (§10.2: the negative site)
+opaque-28	opaque	op.Guarded	notOpaque	keeps	re:return \(String\) \w+\[0\];	no	no	-	4b §10.2 §11.1	device-ranges	OpaqueFixtureTest.java:47	contains("SystemClock.uptimeMillis()").contains(" a(")	the decoder a updates the counters $10 and $11, so its call stays with its arguments when its result folds (§7.2, §10.1) and opaque-17 and -19 hold on a fold too; this row pins the read of the out-param slot: the clock is a range that % 7 does not collapse to one value (§11.1), so nothing folds (§10.2: the negative site)
+opaque-20	opaque	op.Guarded	observedCounter	keeps	re:\bb\(	no	no	-	3 §4.6 §4.8	default	OpaqueFixtureTest.java:52	-	-
+opaque-29	opaque	op.Guarded	observedCounter	keeps	re:return \(String\) \w+\[0\];	no	no	-	3 §4.6 §4.8	default	OpaqueFixtureTest.java:52	contains(" b(")	the decoder b updates the counter $12, so its call stays when its result folds (§7.2, §10.1) and opaque-20 holds on a fold too; this row pins the read of the out-param slot, which a fold replaces
+opaque-21	opaque	op.Guarded	brokenParity	keeps	re:\bd\(	no	no	-	3 §4.6 §4.8	default	OpaqueFixtureTest.java:57	-	-
+opaque-30	opaque	op.Guarded	brokenParity	keeps	re:return \(String\) \w+\[0\];	no	no	-	3 §4.6 §4.8	default	OpaqueFixtureTest.java:57	contains(" d(")	the decoder d updates the counter $20, so its call stays when its result folds (§7.2, §10.1) and opaque-21 holds on a fold too; this row pins the read of the out-param slot, which a fold replaces
+opaque-22	opaque	op.Guarded	use4	folds-to	return "sbox-ok";	no	no	P2	4b §10.1 §10.6 §3.2 §5.5	default	OpaqueFixtureTest.java:64	-	-
+opaque-23	opaque	op.Guarded	leakySingleton	keeps	re:\bl\(	no	no	-	3 §5.2 §10.6	default	OpaqueFixtureTest.java:70	-	-
+opaque-24	opaque	op.Guarded	leakySingleton	does-not-contain	"leak"	no	no	-	3 §5.2 §10.6	default	OpaqueFixtureTest.java:70	-	-
+opaque-25	opaque	op.Guarded	loopPool	keeps	re:\be\(	no	no	-	3 §4.5 §10.7	default	OpaqueFixtureTest.java:76	-	-
+opaque-26	opaque	op.Guarded	loopPool	does-not-contain	"abcd"	no	no	-	3 §4.5 §10.7	default	OpaqueFixtureTest.java:76	-	-
+seedpool-01	seedpool	pool.Use	*	folds-to	"ro.kernel.qemu"	no	no	P2	3 §4.4 §4.5 §10.7 §3.2 §5.3 §6.2	default	SeedPoolFoldTest.java:42	-	-
+seedpool-02	seedpool	pool.Use	*	folds-to	"goldfish"	no	no	P2	3 §4.4 §4.5 §10.7 §3.2 §5.3 §6.2	default	SeedPoolFoldTest.java:43	-	-
+seedpool-03	seedpool	pool.Use	*	folds-to	"Build.FINGERPRINT"	no	no	P2	3 §4.4 §4.5 §10.7 §3.2 §5.3 §6.2	default	SeedPoolFoldTest.java:44	-	-
+seedpool-04	seedpool	pool.Use	joined	folds-to	"vbox86/goldfish"	no	no	P2	3 §4.4 §4.5 §10.7 §3.2 §5.3 §6.2 §5.4	default	SeedPoolFoldTest.java:45	contains("\"vbox86\"")	joined concatenates both decodes into one constant; the plugin's row passed only through its summary comment (docs/DEOBF.md §13.2)
+seedpool-05	seedpool	pool.Use	*	does-not-contain	Fog.s(	no	no	P2	3 §4.2 §7.1 §7.3 §4.4 §4.5 §10.7	default	SeedPoolFoldTest.java:50	-	-
+seedpool-06	seedpool	pool.Use	*	does-not-contain	3325345372548767886L	no	no	P2	3 §4.2 §7.1 §7.3 §4.4 §4.5 §10.7	default	SeedPoolFoldTest.java:51	-	-
+seedpool-07	seedpool	pool.Use	*	does-not-contain	-72670930369L	no	no	P2	3 §4.2 §7.1 §7.3 §4.4 §4.5 §10.7	default	SeedPoolFoldTest.java:52	-	-
+seedpool-08	seedpool	pool.Use	*	does-not-contain	-112966167568L	no	no	P2	3 §4.2 §7.1 §7.3 §4.4 §4.5 §10.7	default	SeedPoolFoldTest.java:53	-	-
+seedpool-09	seedpool	pool.Use	*	does-not-contain	-196211077727L	no	no	P2	3 §4.2 §7.1 §7.3 §4.4 §4.5 §10.7	default	SeedPoolFoldTest.java:54	-	-
+seedpool-10	seedpool	pool.Fog	*	keeps	POOL	no	no	-	3 §4.5 §10.7	default	SeedPoolFoldTest.java:64	-	-
+seedpool-11	seedpool	pool.Fog	*	keeps	String[]	no	no	-	3 §4.5 §10.7	default	SeedPoolFoldTest.java:65	-	-
+scratch-01	scratch	obf.Use	*	folds-to	"generic scratch object fold"	no	no	P2	4b §10.6 §4.2 §5.1 §5.3 §5.5 §3.2 §6.2	default	ScratchObjectFoldTest.java:40	-	-
+scratch-02	scratch	obf.Use	*	folds-to	"second key per call site"	no	no	P2	4b §10.6 §4.2 §5.1 §5.3 §5.5 §3.2 §6.2	default	ScratchObjectFoldTest.java:42	-	-
+scratch-03	scratch	obf.Use	*	does-not-contain	Api.get("	no	no	P2	4b §10.6 §4.2 §5.1 §5.3 §5.5 §3.2 §6.2 §7.1 §7.3	default	ScratchObjectFoldTest.java:46	-	-
+scratch-04	scratch	obf.Use	*	keeps	re:return Api\.get\(\w+, "4b3379"\);	no	no	-	3 §5.1	default	ScratchObjectFoldTest.java:55	-	-
+stringfog-01	stringfog	sf.fixture.Use	param	folds-to	"id"	no	no	P2	4b §10.6 §4.2 §5.1 §5.3 §5.5 §3.2 §6.2	default	StringFogTest.java:37	contains("\"id\"") on the whole class	the plugin asserted "id" twice on the whole class, meaning param's and viaImpl's (its comment); each row names its method so that each site is checked
+stringfog-02	stringfog	sf.fixture.Use	*	folds-to	"android.intent.action.VIEW"	no	no	P2	4b §10.6 §4.2 §5.1 §5.3 §5.5 §3.2 §6.2	default	StringFogTest.java:38	-	-
+stringfog-03	stringfog	sf.fixture.Use	*	folds-to	"stringfog secret value"	no	no	P2	4b §10.6 §4.2 §5.1 §5.3 §5.5 §3.2 §6.2	default	StringFogTest.java:40	-	-
+stringfog-04	stringfog	sf.fixture.Use	viaImpl	folds-to	"id"	no	no	P2	3 §4.2 §5.1 §5.3 §5.5 §3.2 §6.2	default	StringFogTest.java:42	contains("\"id\"") on the whole class	the plugin asserted "id" twice on the whole class, meaning param's and viaImpl's (its comment); each row names its method so that each site is checked
+stringfog-05	stringfog	sf.fixture.Use	*	does-not-contain	StringFog.decrypt(	no	no	P2	4b §10.6 §4.2 §5.1 §5.3 §5.5 §3.2 §6.2 §7.1 §7.3	default	StringFogTest.java:46	-	-
+stringfog-06	stringfog	sf.fixture.Use	*	does-not-contain	new byte[]	no	no	P2	4b §10.6 §4.2 §5.1 §5.3 §5.5 §3.2 §6.2 §7.1 §7.3	default	StringFogTest.java:47	-	-
+crypto-01	crypto	crypto.fixture.Use	*	folds-to	"DECRYPTED_BY_PLUGIN"	yes	no	P2,P4,P10	4b §3.4 §3.2 §5.3 §6.2	default	CryptoDecryptorTest.java:35	-	-
+crypto-02	crypto	crypto.fixture.Use	*	folds-to	"android.intent.action.VIEW"	yes	no	P2,P4,P10	4b §3.4 §3.2 §5.3 §6.2	default	CryptoDecryptorTest.java:36	-	-
+crypto-03	crypto	crypto.fixture.Use	*	folds-to	"aes-cbc secret value"	yes	no	P2,P4	4b §3.4 §3.2 §5.3 §6.2	default	CryptoDecryptorTest.java:38	-	-
+crypto-04	crypto	crypto.fixture.Use	*	does-not-contain	Dec.a(	yes	no	P2,P4,P10	4b §3.4 §3.1 §4.1 §7.1 §7.3	default	CryptoDecryptorTest.java:43	-	-
+crypto-05	crypto	crypto.fixture.Use	*	keeps	Dec.b(	no	no	-	3 §3.1 §7.1	default	CryptoDecryptorTest.java:44	doesNotContain("Dec.b(")	Dec.b reads java.util.Base64, API 26, above min-sdk 21: its value folds (§3.1, §6.2) but §7.1 (b) keeps the call, which throws NoClassDefFoundError on API 21 to 25

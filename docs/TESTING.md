@@ -370,7 +370,9 @@ which git ignores. Every command reads one JSON document and writes one;
 
 Every test skips with its reason when no JDK 17 is present.
 
-- `javacheck_self_test_passes`: 141 checks, and the exit statuses of a usage
+- `javacheck_self_test_passes`: 238 checks (the plugin phase's `jvm_options`
+  rule, probe refusals, value conversions, in-process probes, classification
+  and declared nondeterminism among them), and the exit statuses of a usage
   and an input error.
 - `parse_reports_syntax_errors_with_utf16_positions`: a syntax error after a
   character outside the BMP is reported at its UTF-16 offset, line and
@@ -458,10 +460,22 @@ tests. The pieces:
   Android's table for the requested API range, a non-public member, the
   `hashCode` of `BigInteger`), the regex subset and read budget, the size
   caps, the Unicode stability lists per method and the round trip of lone
-  surrogates. The client in `dexrs` is tested against a fake helper, a child
-  that crashes, hangs, sends a malformed frame or an oversized length:
-  restarts, the three retries, the fatal failure and the answer every later
-  request gets.
+  surrogates: 956 checks with the `self-test` command (the handshake runs a
+  quick form without the checks that build 2^22-element values). The Unicode
+  checks run twice, as the running JDK answers them and as a JDK the lists do
+  not know answers them (every table method refused), so that a newer JDK
+  still passes the handshake. `crates/dexrs/tests/jdkhelper.rs` runs the
+  self-test, the client over the real helper, the client caps, the binary's
+  availability decision (`--jdk`, `--no-jdk-helper`, the identity in
+  `report.json`) and `jdkhelper_regex_agrees_with_icu`, which runs
+  `tools/jdkhelper/gen/icu_regex_check.sh` on 20,000 cases against ICU4C and
+  skips without a C compiler or ICU4C's development files. The client in
+  `dexrs` is tested against a fake helper (`crates/dexrs/tests/jdkhelper_client.rs`,
+  `harness = false`, no JDK needed), a child that crashes, hangs, sends a
+  malformed frame or an oversized length, or fails the handshake: restarts,
+  the three retries, the fatal failure and the answer every later request
+  gets, the cache, the frame limit both ways, and the JVM option variables
+  removed from the child's environment.
 - **`javacheck probe`**: a new command. It reads the `root` and `value` of
   each fold record (`docs/DEOBF.md` §12.2), which the test writes from the
   plan's records (`stage_records`, `docs/PLUGINS.md` §3.3), and, for each,
@@ -470,31 +484,69 @@ tests. The pieces:
   `Class.forName(name, true, loader)`, and reports the projection of
   `docs/DECOMPILE.md` §13.3 next to the folded value; an `unknown` argument
   is passed as `null` or zero; the test writes no record whose root is
-  `Other`, has an opaque receiver, or has an `unknown` argument with
-  `receiver: true`. `exec` and `probe` accept
-  JVM options for the child (`jvm_options`), which the deobfuscation tests
-  use for `-Dfile.encoding=UTF-8 -Dsun.jnu.encoding=UTF-8` and the two
-  locales (`en_US`, `tr_TR`). They also accept `stubs`, a list of class
-  directories or JARs appended to every loader the child makes: O1, O2 and R
-  for `exec`, the probe's fresh loader for `probe`, and the reflection-only
-  loader. Stub classes are never subjects and never counted.
-- **Manifest** (`fixtures/src/deobf/manifest.tsv`): one row per assertion of
-  the plugin's six fixture tests, `set class method kind text`, kind
-  `folds-to`, `keeps` or `does-not-contain`; method `*` for a row the plugin
-  asserted on a whole class; text a literal or a regex, matched outside
-  comments. It has a `helper` column for rows that need the JVM helper, an
-  `r8-folded` column for rows R8 folds on its own, a `facts` column (the §3.6
-  rows the fold rests on), a `stage` column (the first ROADMAP stage whose
-  scope holds every feature the row's fold uses, written with the DEOBF
-  sections it uses, such as `4b §10.6`, so that a review can check it) and a
-  `mode` column
-  (`default`, `device-ranges` or `appended-key-cipher`, the options the row
-  runs with). Rows that differ from the plugin's expectations give the
-  plugin's text and say why (`docs/DEOBF.md` §13.2).
+  `Other`, has an opaque receiver, has an `unknown` argument with
+  `receiver: true`, or is a call to a `void` method other than a constructor
+  (an out-param fold's writer), and `probe` refuses such a record with its
+  reason. Each record runs twice in fresh loaders; a probe whose two runs
+  differ is a failure, not an exclusion (`docs/DEOBF.md` §13.3). `exec` and
+  `probe` accept system properties for the child (`jvm_options`, each one
+  argument `-D<property>[=<value>]` outside the `java.`, `jdk.` and `sun.`
+  namespaces, `sun.jnu.encoding` excepted; no VM option), which the
+  deobfuscation tests use for `-Dfile.encoding=UTF-8 -Dsun.jnu.encoding=UTF-8`
+  and the two locales (`en_US`, `tr_TR`). They also accept `stubs`, a list of
+  class directories or JARs appended to every loader the child makes: O1, O2
+  and R for `exec`, the probe's fresh loader for `probe`, and the
+  reflection-only loader. Stub classes are never subjects and never counted.
+  `exec` also takes, per set, a `nondeterministic` list of subjects whose
+  results depend on a varying source (the deobfuscation sets' clock subjects,
+  `docs/DEOBF.md` §13.1): they run on every side and none of their components
+  is compared. Its output gains a `jvm_options` key, the options alone
+  (`child_flags` lists the fixed flags followed by them). Without these keys
+  `exec` runs as in Phase 3. `tools/javacheck/README.md` specifies `probe`'s
+  input and output, and these keys, field by field.
+- **Manifest** (`fixtures/src/deobf/manifest.tsv`; `fixtures/src/deobf/README.md`
+  gives its columns): one row per assertion of the plugin's six fixture
+  tests, those that disable the plugin or change an option included, with
+  the columns `id set class method kind text helper r8-folded facts stage
+  mode source plugin reason`. `id` is `<set>-<nn>`; kind `folds-to`, `keeps`
+  or `does-not-contain`; method `*` for a row the plugin asserted on a whole
+  class; text a literal, or `re:` and a pattern of the subset `DeobfPattern`
+  implements, matched outside comments. `helper` marks rows that need the JVM
+  helper. `r8-folded` is `no`, or `yes:<invoke>` when R8 removed that invoke
+  from the site on its own, which the test checks on the d8 and R8 variants.
+  `facts` lists the §3.6 rows the fold rests on. `stage` is, for a
+  `folds-to` row, the first ROADMAP stage whose scope holds every feature
+  the fold uses, and for a `keeps` or `does-not-contain` row the first stage
+  at which the row must hold, written with the DEOBF sections it uses, such
+  as `4b §10.6`, so that a review can check it; `3 -` marks a row dexrs's
+  printer satisfies without the stage. `mode` is the options the row runs
+  with: `default`, `device-ranges`, `appended-key-cipher`, `disabled` (the
+  plugin not enabled) or `<option>=<value>` (one option changed, such as
+  `fold-helper-calls=false`); every mode that enables the plugin also sets
+  `-P string-decrypt.min-sdk=21` (`docs/DEOBF.md` §13.1). `source` is the
+  plugin's assertion (`<Test>.java:<line>`); `plugin` and `reason` give, for
+  a row that differs from the plugin's expectations, the plugin's text and
+  why (`docs/DEOBF.md` §13.2). A negative site whose plugin assertion names
+  only a call dexrs keeps for its stores also has a row pinning the read the
+  fold would replace.
 - **Stub sets**: `stubs/` (AOSP behaviour) and, for the assumption mode,
   `stubs-low/` and `stubs-high/` returning each end of every modelled range
   (`docs/DEOBF.md` §11.1, §13.4). One run gives the same stub set to the
   original and the recompiled side.
+- **Test files.** `dexrs-deobf`: `tests/eval.rs` (the evaluator of
+  `docs/DEOBF.md` §5 over smali-assembled methods; needs `java` and the jadx
+  distribution's smali jar, or `SMALI_LIB`) and `tests/jdk_diff.rs` (the
+  Rust JDK table of §3.2 against the JVM on generated inputs under `en_US`
+  and `tr_TR`: every fold equals the JVM's result, and every call refused as
+  throwing throws there). `dexrs-naming`: `tests/oracle.rs` (the naming
+  tests of `docs/PLUGINS.md` §7), `proposals.rs`, `determinism.rs` and
+  `apk.rs` (run by `scripts/check.sh --apk`). `dexrs-decompile`:
+  `tests/naming_hooks.rs` (the naming hooks' call sites with test-only
+  providers). `dexrs`: `tests/jdkhelper.rs` and `tests/jdkhelper_client.rs`
+  (above). `dexrs-testkit`'s `deobf` module: the fixture build, the
+  manifest's parsing and its `r8-folded` marks, `probe` and the `exec` keys
+  above, and `exec` on identical copies of every deobf set under both
+  locales.
 - **Without a JDK** the probe, execution and helper rows skip with their
   reason, as every Phase 3 oracle does, and the crackme test reports its
   counts without asserting (`docs/DEOBF.md` §13.4); the other manifest rows,

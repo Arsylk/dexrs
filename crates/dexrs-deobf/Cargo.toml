@@ -10,6 +10,14 @@ authors.workspace = true
 
 [dependencies]
 dexrs-plugin = { workspace = true }
+dexrs-model = { workspace = true }
+dexrs-ir = { workspace = true }
+sha2 = { workspace = true }
+
+[dev-dependencies]
+dexrs-container = { workspace = true }
+dexrs-decompile = { workspace = true }
+dexrs-lift = { workspace = true }
 
 [lints]
 workspace = true

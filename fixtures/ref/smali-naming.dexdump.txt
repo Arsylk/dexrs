@@ -1,0 +1,104 @@
+Processing 'fixtures/dex/smali-naming.dex'...
+Opened 'fixtures/dex/smali-naming.dex', DEX version '038'
+DEX file header:
+magic               : 'dex\n038\0'
+checksum            : 788289da
+signature           : 6c91...4914
+file_size           : 1028
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 23
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 7
+type_ids_off        : 204 (0x0000cc)
+proto_ids_size      : 6
+proto_ids_off       : 232 (0x0000e8)
+field_ids_size      : 0
+field_ids_off       : 0 (0x000000)
+method_ids_size     : 9
+method_ids_off      : 304 (0x000130)
+class_defs_size     : 1
+class_defs_off      : 376 (0x000178)
+data_size           : 620
+data_off            : 408 (0x000198)
+
+Class #0            -
+  Class descriptor  : 'Lfx/smali/naming/Names;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/smali/naming/Names;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0002e8:                                        |[0002e8] fx.smali.naming.Names.<init>:()V
+0002f8: 7010 0400 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0004
+0002fe: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=5
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/smali/naming/Names;
+
+    #1              : (in Lfx/smali/naming/Names;)
+      name          : 'count'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 13 16-bit code units
+000300:                                        |[000300] fx.smali.naming.Names.count:(I)I
+000310: 2200 0500                              |0000: new-instance v0, Ljava/util/concurrent/atomic/AtomicInteger; // type@0005
+000314: 7020 0600 2000                         |0002: invoke-direct {v0, v2}, Ljava/util/concurrent/atomic/AtomicInteger;.<init>:(I)V // method@0006
+00031a: 6e10 0800 0000                         |0005: invoke-virtual {v0}, Ljava/util/concurrent/atomic/AtomicInteger;.incrementAndGet:()I // method@0008
+000320: 6e10 0700 0000                         |0008: invoke-virtual {v0}, Ljava/util/concurrent/atomic/AtomicInteger;.get:()I // method@0007
+000326: 0a01                                   |000b: move-result v1
+000328: 0f01                                   |000c: return v1
+      catches       : (none)
+      positions     :
+        0x0000 line=20
+        0x0005 line=21
+        0x000c line=22
+      locals        :
+        0x0005 - 0x000d reg=0 class Ljava/util/concurrent/atomic/AtomicInteger;
+        0x0000 - 0x000d reg=2 n I
+
+    #2              : (in Lfx/smali/naming/Names;)
+      name          : 'read'
+      type          : '(Landroid/content/Intent;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 11 16-bit code units
+00032c:                                        |[00032c] fx.smali.naming.Names.read:(Landroid/content/Intent;)Ljava/lang/String;
+00033c: 1a00 1600                              |0000: const-string v0, "user_id" // string@0016
+000340: 6e20 0000 0200                         |0002: invoke-virtual {v2, v0}, Landroid/content/Intent;.getStringExtra:(Ljava/lang/String;)Ljava/lang/String; // method@0000
+000346: 0c00                                   |0005: move-result-object v0
+000348: 6e20 0500 0000                         |0006: invoke-virtual {v0, v0}, Ljava/lang/String;.concat:(Ljava/lang/String;)Ljava/lang/String; // method@0005
+00034e: 0c01                                   |0009: move-result-object v1
+000350: 1101                                   |000a: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=10
+        0x0006 line=11
+        0x000a line=12
+      locals        :
+        0x0006 - 0x000b reg=0 user-id Ljava/lang/String;
+        0x0000 - 0x000b reg=2 intent Landroid/content/Intent;
+
+  Virtual methods   -
+  source_file_idx   : 9 (Names.java)
+

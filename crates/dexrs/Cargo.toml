@@ -39,11 +39,20 @@ dexrs-plugin = { workspace = true }
 dexrs-naming = { workspace = true, optional = true }
 dexrs-deobf = { workspace = true, optional = true }
 miniz_oxide = { workspace = true }
+# The digest that names the JVM helper's build directory (docs/DEOBF.md §3.4).
+sha2 = { workspace = true }
 
 [dev-dependencies]
 # `classset` gives the tests the platform-matched class set of docs/DECOMPILE.md §3, which the
 # test kit builds with this crate's `classset` command.
 dexrs-testkit = { workspace = true, features = ["classset"] }
+
+# The client of the JVM helper against a fake helper: the test binary is its own fake (a child
+# started with DEXRS_FAKE_JDKHELPER set), which libtest's output on standard output would break.
+[[test]]
+name = "jdkhelper_client"
+path = "tests/jdkhelper_client.rs"
+harness = false
 
 [lints]
 workspace = true

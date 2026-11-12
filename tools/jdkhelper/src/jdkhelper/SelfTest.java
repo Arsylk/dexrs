@@ -1,0 +1,616 @@
+package jdkhelper;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.lang.reflect.Member;
+import java.lang.reflect.Modifier;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * The helper's self-test ({@code docs/TESTING.md}, plugin phase oracles): the framing, every
+ * whitelist refusal of {@code docs/DEOBF.md} §3.4 ({@code Cipher.init} outside the decrypt and
+ * unwrap modes, {@code SecureRandom}, a transformation outside Android's table for the
+ * requested API range, a non-public member, {@code BigInteger.hashCode}), the regex subset and
+ * read budget, the size caps, the Unicode stability lists per method, and the round trip of
+ * lone surrogates. Every check runs a frame through {@link Server#handle} where it can, so the
+ * test covers the path the client takes. The handshake runs the quick form; the
+ * {@code self-test} command adds the checks that build 4 MiB values. The Unicode checks run
+ * twice: as the running JDK answers them, and as a JDK the lists do not know answers them
+ * (every table method refused, {@link Unicode#asIfUnknownJdk}), so that a newer JDK still
+ * passes the handshake and only loses the table methods. The regex checks include the deepest
+ * pattern the stack bounds accept, run on the serve thread: a platform that ignores the thread's
+ * stack size fails the handshake instead of a call.
+ */
+final class SelfTest {
+    private SelfTest() {}
+
+    /** How many checks passed, and the description of every one that failed. */
+    static final class Result {
+        int passed;
+        final List<Object> failed = new ArrayList<>();
+    }
+
+    private static Result result;
+
+    private static void check(boolean ok, String what) {
+        if (ok) {
+            result.passed++;
+        } else {
+            result.failed.add(what);
+        }
+    }
+
+    /** Runs every check; {@code full} adds the ones that build values of 2^22 elements. */
+    static synchronized Result run(boolean full) {
+        result = new Result();
+        try {
+            boolean known = Unicode.jdkUnicode() != null;
+            framing();
+            json();
+            surrogates(known);
+            table();
+            crypto();
+            bigNumbers();
+            strictMath();
+            regex(full);
+            unicodeLists();
+            unicode(known);
+            if (known) {
+                Unicode.asIfUnknownJdk(() -> {
+                    surrogates(false);
+                    unicode(false);
+                });
+            }
+            caps(full);
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) {
+                throw (VirtualMachineError) t;
+            }
+            result.failed.add("the self-test threw " + t);
+        }
+        return result;
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Requests
+
+    private static Map<String, Object> member(String cls, String name, String desc) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("class", cls);
+        m.put("name", name);
+        m.put("descriptor", desc);
+        return m;
+    }
+
+    /** A call frame's reply, the frame run through {@link Server#handle}. */
+    private static Map<String, Object> call(int min, String member, Object receiver, Object... args) {
+        int arrow = member.indexOf("->");
+        int paren = member.indexOf('(');
+        Map<String, Object> f = new LinkedHashMap<>();
+        f.put("id", 7L);
+        f.put("op", "call");
+        Map<String, Object> api = new LinkedHashMap<>();
+        api.put("min", (long) min);
+        api.put("max", 37L);
+        f.put("api", api);
+        f.putAll(member(member.substring(0, arrow), member.substring(arrow + 2, paren), member.substring(paren)));
+        f.put("receiver", receiver);
+        List<Object> a = new ArrayList<>();
+        for (Object x : args) {
+            a.add(x);
+        }
+        f.put("args", a);
+        Map<String, Object> reply = Server.handle(Json.write(f).getBytes(StandardCharsets.US_ASCII));
+        if (!Long.valueOf(7).equals(reply.get("id"))) {
+            throw new IllegalStateException("the reply lost its id: " + reply);
+        }
+        return reply;
+    }
+
+    private static Map<String, Object> call(String member, Object receiver, Object... args) {
+        return call(21, member, receiver, args);
+    }
+
+    private static boolean refused(Map<String, Object> r, String because) {
+        return "refused".equals(r.get("reply")) && String.valueOf(r.get("reason")).contains(because);
+    }
+
+    private static Object valueOf(Map<String, Object> r) {
+        return "value".equals(r.get("reply")) ? r.get("value") : null;
+    }
+
+    private static Map<String, Object> obj(String type, Object... steps) {
+        List<Object> s = new ArrayList<>();
+        for (Object x : steps) {
+            s.add(x);
+        }
+        return Wire.object(type, s);
+    }
+
+    private static Map<String, Object> step(String member, Object... args) {
+        int arrow = member.indexOf("->");
+        int paren = member.indexOf('(');
+        List<Object> a = new ArrayList<>();
+        for (Object x : args) {
+            a.add(x);
+        }
+        return Wire.step(member.substring(0, arrow), member.substring(arrow + 2, paren), member.substring(paren), a);
+    }
+
+    private static Map<String, Object> bytes(String hex) {
+        byte[] b = new byte[hex.length() / 2];
+        for (int i = 0; i < b.length; i++) {
+            b[i] = (byte) Integer.parseInt(hex.substring(2 * i, 2 * i + 2), 16);
+        }
+        return Wire.primArray("[B", b);
+    }
+
+    private static Map<String, Object> str(String s) {
+        return Wire.string(s);
+    }
+
+    private static Map<String, Object> i(int n) {
+        return Wire.prim("I", n);
+    }
+
+    // -----------------------------------------------------------------------------------
+    // The checks
+
+    private static void framing() throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        Server.writeFrame(out, "{\"id\":1}".getBytes(StandardCharsets.US_ASCII));
+        Server.writeFrame(out, new byte[0]);
+        DataInputStream in = new DataInputStream(new ByteArrayInputStream(out.toByteArray()));
+        check(new String(Server.readFrame(in), StandardCharsets.US_ASCII).equals("{\"id\":1}"), "framing: a frame round trip");
+        check(Server.readFrame(in).length == 0, "framing: an empty frame");
+        check(Server.readFrame(in) == null, "framing: the end of the input");
+        boolean oversized = false;
+        try {
+            Server.readFrame(new DataInputStream(new ByteArrayInputStream(new byte[] {(byte) 0xff, -1, -1, -1})));
+        } catch (Server.FrameException e) {
+            oversized = true;
+        }
+        check(oversized, "framing: a count over 256 MiB is refused before reading");
+        boolean truncated = false;
+        try {
+            Server.readFrame(new DataInputStream(new ByteArrayInputStream(new byte[] {0, 0, 0, 5, 'x'})));
+        } catch (Server.FrameException e) {
+            truncated = true;
+        }
+        check(truncated, "framing: a frame cut short is an error");
+        Map<String, Object> bad = Server.handle("{\"id\":".getBytes(StandardCharsets.US_ASCII));
+        check(bad.containsKey("error") && bad.get("id") == null, "framing: malformed JSON is an error reply without an id");
+        Map<String, Object> badUtf8 = Server.handle(new byte[] {'"', (byte) 0xc3, '"'});
+        check(badUtf8.containsKey("error"), "framing: malformed UTF-8 is an error reply");
+        Map<String, Object> hello = Server.handle("{\"id\":0,\"op\":\"hello\"}".getBytes(StandardCharsets.US_ASCII));
+        check(Long.valueOf(0).equals(hello.get("id")) && "dexrs-jdkhelper".equals(hello.get("helper"))
+                && Main.VERSION.equals(hello.get("version")) && hello.get("vendor") instanceof String,
+                "framing: hello names the helper, its version and the JDK");
+        Map<String, Object> op = Server.handle("{\"id\":4,\"op\":\"other\"}".getBytes(StandardCharsets.US_ASCII));
+        check(refused(op, "unknown op"), "framing: an unknown op is refused");
+        check(Long.valueOf(42).equals(Server.leadingId(ascii("{\"id\":42,\"op\":\"call\"}")))
+                && Long.valueOf(0).equals(Server.leadingId(ascii("{\"id\":0}")))
+                && Server.leadingId(ascii("{\"id\":042,")) == null && Server.leadingId(ascii("{\"op\":1}")) == null
+                && Server.leadingId(ascii("{\"id\":7")) == null, "framing: the leading id of a frame");
+        check(utf8("a\u00e9\u20ac\ud83d\ude00".getBytes(StandardCharsets.UTF_8)), "framing: UTF-8 of one to four bytes reads");
+        int[][] malformed = {{0xc0, 0x80}, {0xc3}, {0xe0, 0x80, 0x80}, {0xed, 0xa0, 0x80}, {0xf4, 0x90, 0x80, 0x80},
+            {0xf8, 0x88, 0x80, 0x80, 0x80}, {0x80}, {0xe2, 0x82}, {0xe2, 0x28, 0xa1}};
+        for (int[] b : malformed) {
+            byte[] bytes = new byte[b.length];
+            for (int k = 0; k < b.length; k++) {
+                bytes[k] = (byte) b[k];
+            }
+            check(!utf8(bytes), "framing: malformed UTF-8 is refused: " + java.util.Arrays.toString(b));
+        }
+    }
+
+    private static byte[] ascii(String s) {
+        return s.getBytes(StandardCharsets.US_ASCII);
+    }
+
+    /** Whether {@code b} reads as UTF-8 to the string Java's decoder makes of it. */
+    private static boolean utf8(byte[] b) {
+        try {
+            return Json.utf8(b).equals(new String(b, StandardCharsets.UTF_8));
+        } catch (Json.ParseException e) {
+            return false;
+        }
+    }
+
+    private static void json() throws Json.ParseException {
+        String lone = "a\ud800b\udc00􏿿";
+        String text = Json.write(Wire.string(lone));
+        check(text.equals("{\"t\":\"string\",\"v\":\"a\\ud800b\\udc00\\udbff\\udfff\"}"),
+                "lone surrogates are written as \\u escapes: " + text);
+        Object back = Json.parse(text);
+        check(back instanceof Map && lone.equals(((Map<?, ?>) back).get("v")), "lone surrogates read back unchanged");
+        check(refused(call("Ljava/lang/Character;->isLetter(I)Z", null,
+                Wire.kind("unknown", "type", "I")), "cannot cross"), "an unknown value is refused");
+        Map<String, Object> badLong = Wire.kind("long", "v", "01");
+        check(refused(call("Ljava/math/BigInteger;->valueOf(J)Ljava/math/BigInteger;", null, badLong),
+                "canonical"), "a long that is not canonical decimal is refused");
+    }
+
+    /** The reason every table method gets on a JDK the Unicode lists do not know. */
+    private static final String UNKNOWN_JDK = "Unicode version is not known";
+
+    /** Whether {@code r} is refused because of {@code because}, or, on an unknown JDK, refused as such. */
+    private static boolean refusedOn(boolean known, Map<String, Object> r, String because) {
+        return refused(r, known ? because : UNKNOWN_JDK);
+    }
+
+    /** Whether {@code r} is the value {@code want}, or, on an unknown JDK, refused as such. */
+    private static boolean answersOn(boolean known, Map<String, Object> r, Object want) {
+        return known ? Json.write(want).equals(Json.write(valueOf(r))) : refused(r, UNKNOWN_JDK);
+    }
+
+    private static void surrogates(boolean known) {
+        // Through a call: strip() returns its receiver's lone surrogate unchanged.
+        Map<String, Object> r = call(33, "Ljava/lang/String;->strip()Ljava/lang/String;", str(" \udc01x\ud802 "));
+        check(answersOn(known, r, str("\udc01x\ud802")), "lone surrogates cross a call both ways: " + r);
+    }
+
+    private static void table() throws Wire.Refusal {
+        check(Whitelist.tableErrors().isEmpty(), "the whitelist table reads: " + Whitelist.tableErrors());
+        int rows = 0;
+        for (Whitelist.Row r : Whitelist.rows()) {
+            rows++;
+            Member m;
+            try {
+                m = r.member();
+            } catch (Wire.Refusal e) {
+                check(false, "row " + r.key() + " resolves on this JDK: " + e.getMessage());
+                continue;
+            }
+            check(Modifier.isPublic(m.getModifiers()) && Modifier.isPublic(m.getDeclaringClass().getModifiers()),
+                    "row " + r.key() + " is a public member of a public class");
+            check(Whitelist.CITES.containsKey(r.family), "row " + r.key() + " has sources");
+            check(r.since >= 1 && r.since <= Unicode.KNOWN_API, "row " + r.key() + " has an API level");
+            check(!Whitelist.REFUSED.containsKey(r.key()), "row " + r.key() + " is not also refused");
+            if (r.isField()) {
+                check(r.use == Whitelist.BUILD, "field row " + r.key() + " is a build step only");
+            }
+        }
+        check(rows > 150, "the whitelist has its rows");
+        // Non-public members are refused: by the table, and by the resolution itself.
+        check(refused(call("Ljava/lang/String;->coder()B", str("x")), "not on the helper's whitelist"),
+                "a non-public member is refused");
+        check(Whitelist.publicMethod(String.class, "coder", new Class<?>[0]) == null,
+                "a package-private method does not resolve");
+        check(Whitelist.publicConstructor(StringBuilder.class.getSuperclass(), new Class<?>[0]) == null,
+                "a constructor of a non-public class does not resolve");
+        check(refused(call("Ljava/lang/AbstractStringBuilder;->length()I", str("x")), "whitelist"),
+                "a member of a non-public class is refused");
+        check(refused(call("Ljava/math/BigInteger;->hashCode()I",
+                obj("Ljava/math/BigInteger;", step("Ljava/math/BigInteger;->valueOf(J)Ljava/math/BigInteger;",
+                        Wire.prim("J", 5L)))), "P14"), "BigInteger.hashCode is refused");
+        check(refused(call("Ljava/math/BigDecimal;->hashCode()I", null), "P14"), "BigDecimal.hashCode is refused");
+        check(refused(call("Ljava/security/SecureRandom;-><init>()V", null), "not deterministic"),
+                "SecureRandom is refused");
+        check(refused(call("Ljavax/crypto/KeyGenerator;->generateKey()Ljavax/crypto/SecretKey;", null),
+                "not deterministic"), "KeyGenerator is refused");
+        check(refused(call("Ljava/lang/Math;->sin(D)D", null, Wire.prim("D", 1.0)), "P15"),
+                "java.lang.Math transcendentals are refused");
+        check(refused(call("Ljavax/crypto/Cipher;->doFinal([B)[B", null, bytes("00")), "receiver"),
+                "an instance member without a receiver is refused");
+        check(refused(call("Ljava/util/Locale;->ROOT()Ljava/util/Locale;", null), "whitelist"),
+                "a field is not a call");
+        check(refused(call("Ljava/lang/String;->strip()Ljava/lang/String;",
+                Wire.kind("class", "v", "Ljava/lang/String;")), "cannot cross"), "a class literal is refused");
+    }
+
+    private static final String KEY = "2b7e151628aed2a6abf7158809cf4f3c";
+    private static final String IV = "000102030405060708090a0b0c0d0e0f";
+    private static final String CBC1 = "7649abac8119b246cee98e9b12e9197d";
+    private static final String PLAIN1 = "6bc1bee22e409f96e93d7e117393172a";
+
+    private static Map<String, Object> cipher(String t, int mode, Map<String, Object> key, Map<String, Object> spec) {
+        List<Object> init = new ArrayList<>();
+        init.add(i(mode));
+        init.add(key);
+        String desc = "(ILjava/security/Key;)V";
+        if (spec != null) {
+            init.add(spec);
+            desc = "(ILjava/security/Key;Ljava/security/spec/AlgorithmParameterSpec;)V";
+        }
+        return obj("Ljavax/crypto/Cipher;",
+                step("Ljavax/crypto/Cipher;->getInstance(Ljava/lang/String;)Ljavax/crypto/Cipher;", str(t)),
+                Wire.step("Ljavax/crypto/Cipher;", "init", desc, init));
+    }
+
+    private static Map<String, Object> aesKey(String hex) {
+        return obj("Ljavax/crypto/spec/SecretKeySpec;",
+                step("Ljavax/crypto/spec/SecretKeySpec;-><init>([BLjava/lang/String;)V", bytes(hex), str("AES")));
+    }
+
+    private static Map<String, Object> iv(String hex) {
+        return obj("Ljavax/crypto/spec/IvParameterSpec;", step("Ljavax/crypto/spec/IvParameterSpec;-><init>([B)V", bytes(hex)));
+    }
+
+    private static void crypto() {
+        String doFinal = "Ljavax/crypto/Cipher;->doFinal([B)[B";
+        // NIST SP 800-38A F.2.2, CBC-AES128.Decrypt, block 1.
+        Object plain = valueOf(call(doFinal, cipher("AES/CBC/NoPadding", 2, aesKey(KEY), iv(IV)), bytes(CBC1)));
+        check(Json.write(bytes(PLAIN1)).equals(Json.write(plain)), "AES/CBC decrypts SP 800-38A's vector: " + plain);
+        check(refused(call(doFinal, cipher("AES/CBC/NoPadding", 1, aesKey(KEY), iv(IV)), bytes(CBC1)),
+                "DECRYPT_MODE and UNWRAP_MODE only"), "Cipher.init in ENCRYPT_MODE is refused");
+        check(refused(call(doFinal, cipher("AES/CBC/NoPadding", 3, aesKey(KEY), iv(IV)), bytes(CBC1)),
+                "DECRYPT_MODE and UNWRAP_MODE only"), "Cipher.init in WRAP_MODE is refused");
+        check(refused(call(9, doFinal, cipher("AES/GCM/NoPadding", 2, aesKey(KEY), null), bytes(CBC1)),
+                "Android's Cipher table"), "GCM from API 9 is outside Android's table (10+)");
+        check(refused(call(26, doFinal, cipher("AES/CFB8/NoPadding", 2, aesKey(KEY), iv(IV)), bytes(CBC1)),
+                "Android's Cipher table"), "CFB8 is not in Android's table");
+        check(refused(call(26, doFinal, cipher("AES/CTS/NoPadding", 2, aesKey(KEY), iv(IV)), bytes(CBC1)),
+                "Android's Cipher table"), "CTS is left out");
+        check(refused(call(doFinal, cipher("AES", 2, aesKey(KEY), null), bytes(CBC1)), "P10"),
+                "an algorithm-only transformation is refused");
+        check(refused(call(doFinal, cipher("AES/CBC/NoPadding", 2, aesKey(KEY), null), bytes(CBC1)), "IvParameterSpec"),
+                "CBC without an IV is refused");
+        Map<String, Object> desKey = obj("Ljavax/crypto/spec/SecretKeySpec;",
+                step("Ljavax/crypto/spec/SecretKeySpec;-><init>([BLjava/lang/String;)V", bytes("0123456789abcdef"), str("DES")));
+        check(refused(call(doFinal, cipher("AES/ECB/NoPadding", 2, desKey, null), bytes(CBC1)), "a key of `DES`"),
+                "a key of another algorithm is refused");
+        Map<String, Object> threw = call(doFinal, cipher("AES/CBC/PKCS5Padding", 2, aesKey(KEY), iv(IV)), bytes(CBC1));
+        check("threw".equals(threw.get("reply")) && String.valueOf(threw.get("class")).endsWith("BadPaddingException;"),
+                "a bad padding is the exception's class: " + threw);
+        Map<String, Object> inst = call("Ljavax/crypto/Cipher;->getInstance(Ljava/lang/String;)Ljavax/crypto/Cipher;",
+                null, str("aes/cbc/pkcs5padding"));
+        check(Json.write(valueOf(inst)).contains("\"aes/cbc/pkcs5padding\""), "a factory answers with its recipe: " + inst);
+        // RFC 2202 test case 2 for HMAC-MD5 and RFC 1321's MD5("abc").
+        Map<String, Object> hmacKey = obj("Ljavax/crypto/spec/SecretKeySpec;",
+                step("Ljavax/crypto/spec/SecretKeySpec;-><init>([BLjava/lang/String;)V", bytes("4a656665"), str("HmacMD5")));
+        Map<String, Object> mac = obj("Ljavax/crypto/Mac;",
+                step("Ljavax/crypto/Mac;->getInstance(Ljava/lang/String;)Ljavax/crypto/Mac;", str("HmacMD5")),
+                step("Ljavax/crypto/Mac;->init(Ljava/security/Key;)V", hmacKey));
+        Object tag = valueOf(call("Ljavax/crypto/Mac;->doFinal([B)[B", mac,
+                bytes("7768617420646f2079612077616e7420666f72206e6f7468696e673f")));
+        check(Json.write(bytes("750c783e6ab0b503eaa86e310a5db738")).equals(Json.write(tag)), "HMAC-MD5 of RFC 2202: " + tag);
+        check(refused(call(9, "Ljavax/crypto/Mac;->getInstance(Ljava/lang/String;)Ljavax/crypto/Mac;", null,
+                str("HmacSHA224")), "Mac table"), "HmacSHA224 at API 9 to 21 is outside Android's table");
+        Map<String, Object> md = obj("Ljava/security/MessageDigest;",
+                step("Ljava/security/MessageDigest;->getInstance(Ljava/lang/String;)Ljava/security/MessageDigest;", str("MD5")),
+                step("Ljava/security/MessageDigest;->update([B)V", bytes("616263")));
+        Object digest = valueOf(call("Ljava/security/MessageDigest;->digest()[B", md));
+        check(Json.write(bytes("900150983cd24fb0d6963f7d28e17f72")).equals(Json.write(digest)), "MD5(abc): " + digest);
+        check(refused(call("Ljava/security/MessageDigest;->getInstance(Ljava/lang/String;)Ljava/security/MessageDigest;",
+                null, str("SHA-256")), "Rust"), "SHA-256 is Rust's");
+    }
+
+    private static Map<String, Object> big(long v) {
+        return obj("Ljava/math/BigInteger;", step("Ljava/math/BigInteger;->valueOf(J)Ljava/math/BigInteger;", Wire.prim("J", v)));
+    }
+
+    private static void bigNumbers() {
+        Object sum = valueOf(call("Ljava/math/BigInteger;->add(Ljava/math/BigInteger;)Ljava/math/BigInteger;",
+                big(Long.MAX_VALUE), big(1)));
+        check(Json.write(sum).equals(Json.write(obj("Ljava/math/BigInteger;",
+                step("Ljava/math/BigInteger;-><init>([B)V", bytes("008000000000000000"))))),
+                "BigInteger.add answers with a canonical recipe: " + sum);
+        Object text = valueOf(call("Ljava/math/BigInteger;->toString(I)Ljava/lang/String;", big(-255), i(16)));
+        check(Json.write(text).equals(Json.write(str("-ff"))), "BigInteger.toString(16): " + text);
+        check(refused(call("Ljava/math/BigInteger;->pow(I)Ljava/math/BigInteger;", big(3), i(1 << 20)), "bits"),
+                "a power past the size cap is refused");
+        check(refused(call("Ljava/math/BigInteger;-><init>(Ljava/lang/String;)V", null, str("+5")), "digits"),
+                "a BigInteger with a plus sign is refused");
+        Map<String, Object> quotient = call("Ljava/math/BigInteger;->divide(Ljava/math/BigInteger;)Ljava/math/BigInteger;",
+                big(1), big(0));
+        check("threw".equals(quotient.get("reply")) && "Ljava/lang/ArithmeticException;".equals(quotient.get("class")),
+                "a division by zero is the exception's class");
+        Map<String, Object> dec = obj("Ljava/math/BigDecimal;",
+                step("Ljava/math/BigDecimal;-><init>(Ljava/lang/String;)V", str("1.50")));
+        Map<String, Object> halfUp = obj("Ljava/math/RoundingMode;", Wire.step("Ljava/math/RoundingMode;", "HALF_UP",
+                "Ljava/math/RoundingMode;", List.of()));
+        Object scaled = valueOf(call("Ljava/math/BigDecimal;->setScale(ILjava/math/RoundingMode;)Ljava/math/BigDecimal;",
+                dec, i(0), halfUp));
+        check(Json.write(scaled).contains("\"[B\",\"v\":[2]") && Json.write(scaled).contains("{\"t\":\"int\",\"v\":0}"),
+                "BigDecimal.setScale(0, HALF_UP) of 1.50 is 2: " + scaled);
+        Object plain = valueOf(call("Ljava/math/BigDecimal;->toPlainString()Ljava/lang/String;", dec));
+        check(Json.write(plain).equals(Json.write(str("1.50"))), "BigDecimal.toPlainString");
+        Map<String, Object> zero = obj("Ljava/math/BigDecimal;",
+                step("Ljava/math/BigDecimal;-><init>(Ljava/lang/String;)V", str("0.00")));
+        check(refused(call("Ljava/math/BigDecimal;->stripTrailingZeros()Ljava/math/BigDecimal;", zero), "zero"),
+                "stripTrailingZeros of zero is refused");
+        check(refused(call("Ljava/math/BigDecimal;->valueOf(D)Ljava/math/BigDecimal;", null, Wire.prim("D", 0.1)),
+                "Double.toString"), "BigDecimal.valueOf(double) is refused");
+    }
+
+    private static void strictMath() {
+        Object sin = valueOf(call("Ljava/lang/StrictMath;->sin(D)D", null, Wire.prim("D", 1.0)));
+        check(Json.write(sin).equals(Json.write(Wire.prim("D", Double.longBitsToDouble(0x3FEAED548F090CEEL)))),
+                "StrictMath.sin(1.0) is fdlibm's: " + sin);
+        Object nan = valueOf(call("Ljava/lang/StrictMath;->log(D)D", null, Wire.prim("D", -1.0)));
+        check(Json.write(nan).equals("{\"t\":\"double\",\"v\":\"9221120237041090560\"}"),
+                "a NaN result is canonical: " + nan);
+        String atan2 = "Ljava/lang/StrictMath;->atan2(DD)D";
+        check(refused(call(21, atan2, null, Wire.prim("D", Double.NaN), Wire.prim("D", 1.0)), "API 23"),
+                "atan2 of a NaN is refused when the range holds API 23");
+        Object nan2 = valueOf(call(24, atan2, null, Wire.prim("D", Double.NaN), Wire.prim("D", 1.0)));
+        check(Json.write(nan2).equals("{\"t\":\"double\",\"v\":\"9221120237041090560\"}"),
+                "atan2 of a NaN folds from API 24: " + nan2);
+        check(refused(call(13, "Ljava/lang/StrictMath;->sin(D)D", null, Wire.prim("D", 1.0)), "from API 14"),
+                "StrictMath below API 14 is refused");
+    }
+
+    private static void regex(boolean full) throws Wire.Refusal {
+        String split = "Ljava/lang/String;->split(Ljava/lang/String;)[Ljava/lang/String;";
+        String matches = "Ljava/lang/String;->matches(Ljava/lang/String;)Z";
+        Object parts = valueOf(call(split, str("a1b22c333"), str("[0-9]+")));
+        check(Json.write(parts).equals("{\"t\":\"[Ljava/lang/String;\",\"v\":[{\"t\":\"string\",\"v\":\"a\"},"
+                + "{\"t\":\"string\",\"v\":\"b\"},{\"t\":\"string\",\"v\":\"c\"}]}"), "split by a class: " + parts);
+        String all = "Ljava/lang/String;->replaceAll(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;";
+        Object swapped = valueOf(call(all, str("k=v; a=b"), str("([a-z])=([a-z])"), str("$2=$1\\$")));
+        check(Json.write(swapped).equals(Json.write(str("v=k$; b=a$"))), "replaceAll with $n and an escape: " + swapped);
+        Object m = valueOf(call(matches, str("abcabc"), str("(?:abc)+")));
+        check(Json.write(m).equals(Json.write(Wire.prim("Z", true))), "matches with a group");
+        Object colon = valueOf(call(split, str("a:b"), str("[\\:]")));
+        check(Json.write(colon).contains("\"v\":\"b\""), "a quoted colon in a class: " + colon);
+        for (String outside : new String[] {".", "\\d", "\\w", "\\s", "\\b", "\\p{L}", "[^a]", "[a[b]]",
+                "[a&&b]", "(?i)a", "(?=a)", "a*+", "\\1", "[a-]", "[a b]", "[']", "a{1001}", "]", "{",
+                // ICU reads `[:` as a POSIX class.
+                "[:digit:]", "[a:]", "[:;:]",
+                // Loops over an empty match: no reads in OpenJDK, no end in ICU.
+                "(?:)*", "()*?", "(a?)*?", "(?:a?)*?b", "x(?:a?)*?y", "(?:a|)*", "(?:^)+",
+                "(?:(?:(?:(?:){1000}){1000}){1000}){1000}b", "(?:(?:(?:^){1000}){1000}){1000}",
+                // Two empty alternatives: paths that double without a read.
+                "(?:|)b", "(?:a?|b?)c", "x|||y",
+                // Lowest counts that multiply past any input.
+                "(?:(?:a{1000}){1000})",
+                "(".repeat(Regex.MAX_NESTING + 1) + "a" + ")".repeat(Regex.MAX_NESTING + 1)}) {
+            check(refused(call(split, str("abc"), str(outside)), "subset"), "outside the subset: " + outside);
+        }
+        check(refused(call(matches, str(""), str("(?:(?:(?:(?:){1000}){1000}){1000}){1000}")), "subset"),
+                "matches refuses a loop over an empty match");
+        check(refused(call(split, str("abc"), str("x*")), "empty string"), "a split pattern matching empty is refused");
+        check(refused(call(all, str("abc"), str("(a)|b"), str("$1")), "takes no part"),
+                "a replacement naming a group that did not match is refused");
+        check(refused(call(all, str("abc"), str("(a)"), str("$12")), "followed by a digit"), "$12 is refused");
+        check(refused(call(all, str("abc"), str("(a)+"), str("$1")), "quantified"),
+                "a replacement naming a quantified group is refused");
+        check(refused(call(all, str("abc"), str("a"), str("$x")), "not `$d`"), "a bare $ is refused");
+        check(refused(call(split, str("é"), str("a")), "printable ASCII"), "non-ASCII input is refused");
+        check(refused(call(9, split, str("abc"), str("b")), "from API 14"), "regex below API 14 is refused");
+        check(refused(call(matches, str("a"), str("a".repeat(Regex.MAX_NODES))), "nodes"),
+                "a pattern of more than " + Regex.MAX_NODES + " nodes is refused");
+        // The stack bounds, from the pattern's shape and the input's length alone.
+        String nested = "(?:" + "(?:".repeat(Regex.MAX_NESTING - 1) + "a|b" + ")".repeat(Regex.MAX_NESTING - 1) + ")*";
+        check(refused(call(matches, str("a".repeat(Regex.MAX_INPUT)), str(nested)), "OpenJDK's stack"),
+                "deep nesting over the longest input is refused");
+        String captures = "((((((((((b))))))))))*c";
+        check(refused(call(matches, str("b".repeat(Regex.MAX_INPUT - 1) + "c"), str(captures)), "stack"),
+                "nested captures over the longest input are refused");
+        String kept = "(?:(?:|(b))(?:|(b))(?:|(b))d)+e";
+        check(refused(call(matches, str("d".repeat(20000) + "e"), str(kept)), "ICU's backtrack stack"),
+                "backtrack frames past ICU's stack are refused");
+        // The deepest recursion the bounds accept runs on this thread's stack.
+        Regex.Shape deepest = Regex.shape(nested);
+        int n = (int) (Regex.MAX_FRAMES / deepest.nodes - 2);
+        try {
+            Map<String, Object> r = call(matches, str("a".repeat(n)), str(nested));
+            check(Json.write(valueOf(r)).equals(Json.write(Wire.prim("Z", true))),
+                    "the deepest pattern the bounds accept answers: " + r);
+        } catch (StackOverflowError e) {
+            check(false, "the deepest pattern the bounds accept overflowed the serve thread's stack");
+        }
+        // A catastrophic pattern runs out of reads instead of time.
+        // (JDK 9 and later memoize simpler nests such as (a+)+b; this one still takes billions.)
+        String as = "a".repeat(30);
+        long start = System.nanoTime();
+        check(refused(call(matches, str(as), str("((a+)+)+b")), "budget"),
+                "a catastrophic pattern is refused at the read budget");
+        check(System.nanoTime() - start < 60_000_000_000L, "the read budget bounds the time");
+        if (full) {
+            // The most work per read the node cap allows: dead ends after every read.
+            String deadEnds = "(?:(?:(?:a(?:" + "^c|".repeat(300) + "))+)+)+b";
+            start = System.nanoTime();
+            check(refused(call(matches, str(as), str(deadEnds)), "budget"),
+                    "a catastrophic pattern with dead ends is refused at the read budget");
+            check(System.nanoTime() - start < 60_000_000_000L, "the node cap bounds the time per read");
+        }
+        check(Regex.shape("(a)((b)c)*").quantified.size() == 2, "quantified groups are known");
+    }
+
+    /** A check of the lists that refuses by throwing. */
+    private interface ListCheck {
+        void run() throws Wire.Refusal;
+    }
+
+    /** Null when {@code c} lets the answer fold, else the refusal's reason. */
+    private static String listReason(ListCheck c) {
+        try {
+            c.run();
+            return null;
+        } catch (Wire.Refusal e) {
+            return e.getMessage();
+        }
+    }
+
+    /** The lists themselves, whatever JDK runs the helper. */
+    private static void unicodeLists() {
+        check(Unicode.UNASSIGNED_6_0.wellFormed() && Unicode.GC.wellFormed() && Unicode.UPPER.wellFormed()
+                && Unicode.LOWER.wellFormed() && Unicode.TITLE.wellFormed() && Unicode.BIDI.wellFormed()
+                && Unicode.DIGIT.wellFormed() && Unicode.ALPHA.wellFormed() && Unicode.SPECIAL_UPPER.wellFormed()
+                && Unicode.SPECIAL_LOWER.wellFormed(), "the Unicode lists are sorted and disjoint");
+        check(Unicode.UNASSIGNED_6_0.count() > 800_000 && !Unicode.UNASSIGNED_6_0.contains('A')
+                && Unicode.UNASSIGNED_6_0.contains(0x20ba), "U+20BA (Unicode 6.2) is unassigned in 6.0");
+        check(listReason(() -> Unicode.checkCodePoint("isLetter", 'A')) == null, "the lists let isLetter('A') fold");
+        check(String.valueOf(listReason(() -> Unicode.checkCodePoint("isLetter", 0x10d0))).contains("changed"),
+                "the lists refuse isLetter of U+10D0");
+        check(String.valueOf(listReason(() -> Unicode.checkCodePoint("toLowerCase", 0x13a0))).contains("changed"),
+                "the lists refuse toLowerCase of U+13A0");
+        check(String.valueOf(listReason(() -> Unicode.checkCodePoint("isWhitespace", 0x200b))).contains("libcore"),
+                "the lists refuse isWhitespace of U+200B");
+        check(String.valueOf(listReason(() -> Unicode.checkCodePoint("getType", 0x20ba))).contains("unassigned"),
+                "the lists refuse getType of U+20BA");
+        check(listReason(() -> Unicode.checkCase("strasse \u00e9", "", true)) == null, "the lists let an ASCII and Latin-1 string fold");
+        check(String.valueOf(listReason(() -> Unicode.checkCase("\u03a3", "", false))).contains("case mapping"),
+                "the lists refuse a capital sigma in lowercase");
+        check(String.valueOf(listReason(() -> Unicode.checkCase("x", "tr", true))).contains("tailors"),
+                "the lists refuse a Turkish locale");
+    }
+
+    /** The table methods through calls, as a JDK the lists know ({@code known}) or another answers them. */
+    private static void unicode(boolean known) {
+        String on = known ? "" : " (an unknown JDK)";
+        String c = "Ljava/lang/Character;->";
+        // Per method: a stable code point folds, a changed one is refused.
+        check(answersOn(known, call(c + "isLetter(I)Z", null, i('A')), Wire.prim("Z", true)), "isLetter('A')" + on);
+        check(answersOn(known, call(c + "digit(II)I", null, i(0x0663), i(10)), i(3)), "digit(U+0663) is 3" + on);
+        check(refusedOn(known, call(c + "isLetter(I)Z", null, i(0x10d0)), "changed"),
+                "isLetter of Georgian U+10D0 (Lo to Ll in 11.0)" + on);
+        check(refusedOn(known, call(c + "toUpperCase(I)I", null, i(0x10d0)), "changed"), "toUpperCase of U+10D0 (11.0)" + on);
+        check(refusedOn(known, call(c + "toLowerCase(I)I", null, i(0x13a0)), "changed"),
+                "toLowerCase of Cherokee U+13A0 (8.0)" + on);
+        check(refusedOn(known, call(c + "isWhitespace(I)Z", null, i(0x180e)), "changed"), "isWhitespace of U+180E (6.3)" + on);
+        check(refusedOn(known, call(c + "isWhitespace(C)Z", null, Wire.prim("C", (char) 0x200b)), "libcore"),
+                "isWhitespace of U+200B (libcore's list at API 14 to 18)" + on);
+        check(refusedOn(known, call(c + "isSpaceChar(I)Z", null, i(0x205f)), "libcore"), "isSpaceChar of U+205F" + on);
+        check(refusedOn(known, call(c + "getType(I)I", null, i(0x20ba)), "unassigned"),
+                "getType of U+20BA (unassigned in 6.0)" + on);
+        check(refusedOn(known, call(c + "isAlphabetic(I)Z", null, i(0x0345)), "changed")
+                || known && !Unicode.ALPHA.contains(0x0345), "isAlphabetic reads its list" + on);
+        // The floor and the refused members answer alike on every JDK.
+        check(refused(call(13, c + "isLetter(I)Z", null, i('A')), "P8"), "table methods below API 14 are refused" + on);
+        check(refused(call(c + "isUpperCase(I)Z", null, i('A')), "Other_Uppercase"), "isUpperCase is refused" + on);
+        check(refused(call(c + "getNumericValue(I)I", null, i('5')), "Unihan"), "getNumericValue is refused" + on);
+        String upper = "Ljava/lang/String;->toUpperCase(Ljava/util/Locale;)Ljava/lang/String;";
+        String lower = "Ljava/lang/String;->toLowerCase(Ljava/util/Locale;)Ljava/lang/String;";
+        Map<String, Object> root = obj("Ljava/util/Locale;", Wire.step("Ljava/util/Locale;", "ROOT", "Ljava/util/Locale;", List.of()));
+        Map<String, Object> tr = obj("Ljava/util/Locale;", step("Ljava/util/Locale;-><init>(Ljava/lang/String;)V", str("tr")));
+        check(answersOn(known, call(upper, str("straße é"), root), str("STRASSE É")), "toUpperCase(ROOT) expands ß" + on);
+        check(refusedOn(known, call(upper, str("title"), tr), "tailors"), "a Turkish locale is refused" + on);
+        check(refusedOn(known, call(lower, str("ΟΣ"), root), "case mapping"), "a capital sigma is refused in lowercase" + on);
+        check(refusedOn(known, call(lower, str("İ"), root), "case mapping"), "U+0130 is refused in lowercase" + on);
+        check(refusedOn(known, call(upper, str("😀"), root), "surrogates"), "a surrogate pair is refused" + on);
+        check(refusedOn(known, call(33, "Ljava/lang/String;->isBlank()Z", str("᠎")), "changed"),
+                "isBlank reads isWhitespace's list" + on);
+    }
+
+    private static void caps(boolean full) {
+        check(refused(call("Ljava/math/BigInteger;->shiftLeft(I)Ljava/math/BigInteger;", big(1), i(1 << 20)), "bit index"),
+                "a size-driving argument past the cap is refused");
+        if (!full) {
+            return;
+        }
+        String big = "a".repeat(Exec.MAX_SIZE + 1);
+        check(refused(call(33, "Ljava/lang/String;->isBlank()Z", str(big)), "2^22"), "a string argument past 2^22 is refused");
+        byte[] block = new byte[Exec.MAX_SIZE + 16];
+        Object r = call("Ljavax/crypto/Cipher;->doFinal([B)[B",
+                cipher("AES/ECB/NoPadding", 2, aesKey(KEY), null), Wire.primArray("[B", block)).get("reason");
+        check(String.valueOf(r).contains("2^22"), "an array argument past 2^22 is refused: " + r);
+        // A frame with more values than the reader builds is refused while it is read, with its id.
+        StringBuilder frame = new StringBuilder("{\"id\":9,\"op\":\"call\",\"args\":[{\"t\":\"[B\",\"v\":[0");
+        for (long k = 0; k < Json.MAX_VALUES; k++) {
+            frame.append(",0");
+        }
+        frame.append("]}]}");
+        Map<String, Object> wide = Server.handle(ascii(frame.toString()));
+        check(Long.valueOf(9).equals(wide.get("id")) && refused(wide, "JSON values"),
+                "a frame past the reader's values is refused with its id: " + wide.get("reason"));
+    }
+}

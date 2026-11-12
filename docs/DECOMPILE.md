@@ -142,9 +142,13 @@ it records all of these (`docs/PLUGINS.md` §3.2).
   rename is ignored. The table checks it against every name already decided
   and every original name of the rule's scope, in key order, and resolves a
   collision with the base followed by the key's number, then the derived
-  name. A method name is refused when it equals the printed name of any
-  method in the group's classes, their supertypes, their subtypes, and every
-  supertype of those subtypes (framework included in each), when that method
+  name. A field proposal is checked against the fields of the declaring
+  class, its supertypes, its subtypes and every supertype of those subtypes
+  (framework included); with `rename_short`, a proposal the short-name rule
+  would rename is ignored like any other. A method name is refused when it
+  equals the printed name of any method in the group's classes, their
+  supertypes, their subtypes, and every supertype of those subtypes
+  (framework included in each), when that method
   has the same parameter count or is a variable-arity method with no more
   fixed parameters than that count (JLS §15.12.2 tries fixed arity first). The
   option `rename_short` (`--rename-short`, off by default) also renames
@@ -785,9 +789,10 @@ directory, are written as `<stem>$unit<N>.java`, decided before writing. `dexrs 
 whatever the thread count.
 
 `decompile` and `export` also take `--plugins <id,..>`, `-P
-<plugin>.<option>=<value>` (repeatable), `--rename-short`, `--jdk <java>`
-(the `java` that runs the JVM helper, default the one on `PATH` or under
-`$JAVACHECK_JAVA_HOME`) and `--no-jdk-helper`. A usage error in them exits
+<plugin>.<option>=<value>` (repeatable), `--rename-short`, `--jdk <path>`
+(the JDK that runs the JVM helper, by its home directory or its `java`;
+default `$JAVACHECK_JAVA_HOME/bin/java` when that variable is set, else the
+`java` on `PATH`, `docs/DEOBF.md` §3.4) and `--no-jdk-helper`. A usage error in them exits
 with status 2 (`docs/PLUGINS.md` §5). When `string-decrypt` is enabled, the
 helper's handshake happens once, before the plan (`docs/DEOBF.md` §3.4). `report.json` then also lists the
 enabled plugins with their versions and options, the helper's identity or

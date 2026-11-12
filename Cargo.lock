@@ -84,6 +84,7 @@ dependencies = [
  "dexrs-smali",
  "dexrs-testkit",
  "miniz_oxide",
+ "sha2",
 ]
 
 [[package]]
@@ -142,7 +143,13 @@ dependencies = [
 name = "dexrs-deobf"
 version = "0.1.0"
 dependencies = [
+ "dexrs-container",
+ "dexrs-decompile",
+ "dexrs-ir",
+ "dexrs-lift",
+ "dexrs-model",
  "dexrs-plugin",
+ "sha2",
 ]
 
 [[package]]
@@ -228,7 +235,20 @@ dependencies = [
 name = "dexrs-naming"
 version = "0.1.0"
 dependencies = [
+ "dexrs-ast",
+ "dexrs-classfile",
+ "dexrs-container",
+ "dexrs-decompile",
+ "dexrs-format",
+ "dexrs-idioms",
+ "dexrs-insn",
+ "dexrs-ir",
+ "dexrs-lift",
+ "dexrs-model",
  "dexrs-plugin",
+ "dexrs-testkit",
+ "rayon",
+ "sha2",
 ]
 
 [[package]]

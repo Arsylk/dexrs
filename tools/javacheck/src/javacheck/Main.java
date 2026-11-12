@@ -19,6 +19,7 @@ import java.util.Map;
  * java -cp tools/javacheck/build/classes javacheck.Main parse     input.json [-o output.json]
  * java -cp tools/javacheck/build/classes javacheck.Main compile   input.json [-o output.json]
  * java -cp tools/javacheck/build/classes javacheck.Main exec      input.json [-o output.json]
+ * java -cp tools/javacheck/build/classes javacheck.Main probe     input.json [-o output.json]
  * java -cp tools/javacheck/build/classes javacheck.Main version
  * java -cp tools/javacheck/build/classes javacheck.Main self-test
  * </pre>
@@ -31,7 +32,7 @@ import java.util.Map;
 public final class Main {
     private Main() {}
 
-    static final String USAGE = "usage: javacheck parse|compile|exec <input.json|-> [-o output.json]\n"
+    static final String USAGE = "usage: javacheck parse|compile|exec|probe <input.json|-> [-o output.json]\n"
             + "       javacheck version | self-test";
 
     /** Input that cannot be used: bad JSON, a missing member, an unreadable file. */
@@ -80,7 +81,7 @@ public final class Main {
             throw new UsageException("no command");
         }
         String command = args[0];
-        if (!List.of("parse", "compile", "exec", "version", "self-test").contains(command)) {
+        if (!List.of("parse", "compile", "exec", "probe", "version", "self-test").contains(command)) {
             throw new UsageException("unknown command " + command);
         }
         if (command.equals("version") || command.equals("self-test")) {
@@ -121,6 +122,9 @@ public final class Main {
                 break;
             case "exec":
                 out = Exec.run(in);
+                break;
+            case "probe":
+                out = Probe.run(in);
                 break;
             default:
                 throw new UsageException("unknown command " + command);

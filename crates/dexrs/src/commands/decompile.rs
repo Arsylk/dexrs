@@ -20,9 +20,10 @@ use std::path::{Path, PathBuf};
 use dexrs_container::Artifact;
 use dexrs_decompile::{DecompileOptions, TierCounts};
 use dexrs_model::{ClassId, ClassSet, MethodId, Program, Role};
-use dexrs_plugin::PluginOptions;
+use dexrs_plugin::{Hooks, JdkOracle, PluginOptions};
 
 use crate::commands::classset::load_class_set;
+use crate::jdkhelper::{JdkChoice, JdkHelper};
 use crate::{Error, Result};
 
 /// Which framework class set the program joins.
@@ -55,6 +56,9 @@ pub struct DecompileArgs {
     /// `--keep-stage-irs`: how many cleaned IRs the plan keeps, 0 for all
     /// (`docs/DEOBF.md` §1.3).
     pub keep_stage_irs: usize,
+    /// `--jdk` and `--no-jdk-helper`: the JDK of the JVM helper a run with `string-decrypt`
+    /// starts (`docs/DEOBF.md` §3.4).
+    pub jdk: JdkChoice,
 }
 
 impl DecompileArgs {
@@ -67,6 +71,7 @@ impl DecompileArgs {
             plugins: PluginOptions::new(),
             rename_short: false,
             keep_stage_irs: 0,
+            jdk: JdkChoice::Auto,
         }
     }
 }
@@ -94,9 +99,11 @@ pub fn decompile(args: &DecompileArgs, out: &mut dyn Write) -> Result<DecompileS
             keep_stage_irs: args.keep_stage_irs,
             ..DecompileOptions::default()
         };
+        // The JVM helper, before the plan, when string-decrypt is enabled (docs/DEOBF.md §3.4).
+        let helper = start_helper(&opts.plugins, &args.jdk);
         // The hooks of the enabled plugins under their options (already checked when the
-        // command line was read; a refusal is still a usage error).
-        let hooks = crate::plugins::hooks(&opts.plugins)?;
+        // command line was read; a refusal is still a usage error), with the helper.
+        let hooks = with_helper(crate::plugins::hooks(&opts.plugins)?, helper.as_ref());
         let plan = dexrs_decompile::plan(program, &opts, &hooks);
         let units: Vec<dexrs_idioms::UnitId> = match &args.class {
             Some(name) => {
@@ -130,6 +137,19 @@ pub fn decompile(args: &DecompileArgs, out: &mut dyn Write) -> Result<DecompileS
         })?;
         Ok(summary)
     })
+}
+
+/// The JVM helper of a run with `plugins` (`docs/DEOBF.md` §3.4): started only when
+/// `string-decrypt` is enabled and `jdk` is not [`JdkChoice::Off`]. Its standard error, and
+/// the reason a run has none, go to standard error.
+pub fn start_helper(plugins: &PluginOptions, jdk: &JdkChoice) -> Option<JdkHelper> {
+    crate::jdkhelper::start_for_run(plugins, jdk, &crate::jdkhelper::stderr_log())
+}
+
+/// `hooks` with `helper` as their JVM helper.
+pub fn with_helper<'h>(mut hooks: Hooks<'h>, helper: Option<&'h JdkHelper>) -> Hooks<'h> {
+    hooks.jdk = helper.map(|h| h as &dyn JdkOracle);
+    hooks
 }
 
 /// Builds the program of the artifact at `path` joined to `framework`, with its

@@ -1,0 +1,292 @@
+Processing 'fixtures/dex/deobf-crypto.r8.dex'...
+Opened 'fixtures/dex/deobf-crypto.r8.dex', DEX version '035'
+DEX file header:
+magic               : 'dex\n035\0'
+checksum            : e307c3c4
+signature           : 0aa1...e9d0
+file_size           : 2804
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 55
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 20
+type_ids_off        : 332 (0x00014c)
+proto_ids_size      : 16
+proto_ids_off       : 412 (0x00019c)
+field_ids_size      : 0
+field_ids_off       : 0 (0x000000)
+method_ids_size     : 21
+method_ids_off      : 604 (0x00025c)
+class_defs_size     : 3
+class_defs_off      : 772 (0x000304)
+data_size           : 1936
+data_off            : 868 (0x000364)
+
+Class #0            -
+  Class descriptor  : 'Lcrypto/fixture/Dec$0;'
+  Access flags      : 0x1401 (PUBLIC ABSTRACT SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lcrypto/fixture/Dec$0;)
+      name          : 'm'
+      type          : '()Ljava/util/Base64$Decoder;'
+      access        : 0x1049 (PUBLIC STATIC BRIDGE SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 5 16-bit code units
+0003c0:                                        |[0003c0] crypto.fixture.Dec$0.m:()Ljava/util/Base64$Decoder;
+0003d0: 7100 0e00 0000                         |0000: invoke-static {}, Ljava/util/Base64;.getDecoder:()Ljava/util/Base64$Decoder; // method@000e
+0003d6: 0c00                                   |0003: move-result-object v0
+0003d8: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lcrypto/fixture/Dec$0;)
+      name          : 'm'
+      type          : '(Ljava/util/Base64$Decoder;)[B'
+      access        : 0x1049 (PUBLIC STATIC BRIDGE SYNTHETIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 7 16-bit code units
+000384:                                        |[000384] crypto.fixture.Dec$0.m:(Ljava/util/Base64$Decoder;)[B
+000394: 1a00 2500                              |0000: const-string v0, "ZGVmZ2hpamtsbW5vcHFycw==" // string@0025
+000398: 6e20 0d00 0100                         |0002: invoke-virtual {v1, v0}, Ljava/util/Base64$Decoder;.decode:(Ljava/lang/String;)[B // method@000d
+00039e: 0c01                                   |0005: move-result-object v1
+0003a0: 1101                                   |0006: return-object v1
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lcrypto/fixture/Dec$0;)
+      name          : 'm'
+      type          : '(Ljava/util/Base64$Decoder;Ljava/lang/String;)[B'
+      access        : 0x1049 (PUBLIC STATIC BRIDGE SYNTHETIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 5 16-bit code units
+0003a4:                                        |[0003a4] crypto.fixture.Dec$0.m:(Ljava/util/Base64$Decoder;Ljava/lang/String;)[B
+0003b4: 6e20 0d00 1000                         |0000: invoke-virtual {v0, v1}, Ljava/util/Base64$Decoder;.decode:(Ljava/lang/String;)[B // method@000d
+0003ba: 0c00                                   |0003: move-result-object v0
+0003bc: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #3              : (in Lcrypto/fixture/Dec$0;)
+      name          : 'm$1'
+      type          : '(Ljava/util/Base64$Decoder;)[B'
+      access        : 0x1049 (PUBLIC STATIC BRIDGE SYNTHETIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 7 16-bit code units
+000364:                                        |[000364] crypto.fixture.Dec$0.m$1:(Ljava/util/Base64$Decoder;)[B
+000374: 1a00 0300                              |0000: const-string v0, "AAECAwQFBgcICQoLDA0ODw==" // string@0003
+000378: 6e20 0d00 0100                         |0002: invoke-virtual {v1, v0}, Ljava/util/Base64$Decoder;.decode:(Ljava/lang/String;)[B // method@000d
+00037e: 0c01                                   |0005: move-result-object v1
+000380: 1101                                   |0006: return-object v1
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 29 (SourceFile)
+
+Class #1            -
+  Class descriptor  : 'Lcrypto/fixture/Dec;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lcrypto/fixture/Dec;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0004ec:                                        |[0004ec] crypto.fixture.Dec.<init>:()V
+0004fc: 7010 0a00 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@000a
+000502: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=11
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lcrypto/fixture/Dec;
+
+    #1              : (in Lcrypto/fixture/Dec;)
+      name          : 'a'
+      type          : '(Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 5
+      ins           : 1
+      outs          : 3
+      insns size    : 44 16-bit code units
+0003dc:                                        |[0003dc] crypto.fixture.Dec.a:(Ljava/lang/String;)Ljava/lang/String;
+0003ec: 1a00 0700                              |0000: const-string v0, "DESede" // string@0007
+0003f0: 2201 1000                              |0002: new-instance v1, Ljavax/crypto/spec/SecretKeySpec; // type@0010
+0003f4: 1a02 0400                              |0004: const-string v2, "AAECAwQFBgcICQoLDA0ODxAREhMUFRYX" // string@0004
+0003f8: 1203                                   |0006: const/4 v3, #int 0 // #0
+0003fa: 7120 0000 3200                         |0007: invoke-static {v2, v3}, Landroid/util/Base64;.decode:(Ljava/lang/String;I)[B // method@0000
+000400: 0c02                                   |000a: move-result-object v2
+000402: 7030 1400 2100                         |000b: invoke-direct {v1, v2, v0}, Ljavax/crypto/spec/SecretKeySpec;.<init>:([BLjava/lang/String;)V // method@0014
+000408: 7110 1000 0000                         |000e: invoke-static {v0}, Ljavax/crypto/Cipher;.getInstance:(Ljava/lang/String;)Ljavax/crypto/Cipher; // method@0010
+00040e: 0c00                                   |0011: move-result-object v0
+000410: 1222                                   |0012: const/4 v2, #int 2 // #2
+000412: 6e30 1100 2001                         |0013: invoke-virtual {v0, v2, v1}, Ljavax/crypto/Cipher;.init:(ILjava/security/Key;)V // method@0011
+000418: 2201 0800                              |0016: new-instance v1, Ljava/lang/String; // type@0008
+00041c: 7120 0000 3400                         |0018: invoke-static {v4, v3}, Landroid/util/Base64;.decode:(Ljava/lang/String;I)[B // method@0000
+000422: 0c04                                   |001b: move-result-object v4
+000424: 6e20 0f00 4000                         |001c: invoke-virtual {v0, v4}, Ljavax/crypto/Cipher;.doFinal:([B)[B // method@000f
+00042a: 0c04                                   |001f: move-result-object v4
+00042c: 1a00 1e00                              |0020: const-string v0, "UTF-8" // string@001e
+000430: 7110 0c00 0000                         |0022: invoke-static {v0}, Ljava/nio/charset/Charset;.forName:(Ljava/lang/String;)Ljava/nio/charset/Charset; // method@000c
+000436: 0c00                                   |0025: move-result-object v0
+000438: 7030 0b00 4100                         |0026: invoke-direct {v1, v4, v0}, Ljava/lang/String;.<init>:([BLjava/nio/charset/Charset;)V // method@000b
+00043e: 1101                                   |0029: return-object v1
+000440: 1204                                   |002a: const/4 v4, #int 0 // #0
+000442: 1104                                   |002b: return-object v4
+      catches       : 1
+        0x0002 - 0x0029
+          Ljava/lang/Exception; -> 0x002a
+      positions     :
+        0x0000 line=15
+        0x000e line=16
+        0x0013 line=17
+        0x0016 line=18
+      locals        :
+        0x0000 - 0x002c reg=4 (null) Ljava/lang/String;
+
+    #2              : (in Lcrypto/fixture/Dec;)
+      name          : 'b'
+      type          : '(Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 5
+      ins           : 1
+      outs          : 4
+      insns size    : 64 16-bit code units
+000450:                                        |[000450] crypto.fixture.Dec.b:(Ljava/lang/String;)Ljava/lang/String;
+000460: 2200 1000                              |0000: new-instance v0, Ljavax/crypto/spec/SecretKeySpec; // type@0010
+000464: 7100 0100 0000                         |0002: invoke-static {}, Lcrypto/fixture/Dec$0;.m:()Ljava/util/Base64$Decoder; // method@0001
+00046a: 0c01                                   |0005: move-result-object v1
+00046c: 7110 0200 0100                         |0006: invoke-static {v1}, Lcrypto/fixture/Dec$0;.m:(Ljava/util/Base64$Decoder;)[B // method@0002
+000472: 0c01                                   |0009: move-result-object v1
+000474: 1a02 0500                              |000a: const-string v2, "AES" // string@0005
+000478: 7030 1400 1002                         |000c: invoke-direct {v0, v1, v2}, Ljavax/crypto/spec/SecretKeySpec;.<init>:([BLjava/lang/String;)V // method@0014
+00047e: 2201 0f00                              |000f: new-instance v1, Ljavax/crypto/spec/IvParameterSpec; // type@000f
+000482: 7100 0100 0000                         |0011: invoke-static {}, Lcrypto/fixture/Dec$0;.m:()Ljava/util/Base64$Decoder; // method@0001
+000488: 0c02                                   |0014: move-result-object v2
+00048a: 7110 0400 0200                         |0015: invoke-static {v2}, Lcrypto/fixture/Dec$0;.m$1:(Ljava/util/Base64$Decoder;)[B // method@0004
+000490: 0c02                                   |0018: move-result-object v2
+000492: 7020 1300 2100                         |0019: invoke-direct {v1, v2}, Ljavax/crypto/spec/IvParameterSpec;.<init>:([B)V // method@0013
+000498: 1a02 0600                              |001c: const-string v2, "AES/CBC/PKCS5Padding" // string@0006
+00049c: 7110 1000 0200                         |001e: invoke-static {v2}, Ljavax/crypto/Cipher;.getInstance:(Ljava/lang/String;)Ljavax/crypto/Cipher; // method@0010
+0004a2: 0c02                                   |0021: move-result-object v2
+0004a4: 1223                                   |0022: const/4 v3, #int 2 // #2
+0004a6: 6e40 1200 3210                         |0023: invoke-virtual {v2, v3, v0, v1}, Ljavax/crypto/Cipher;.init:(ILjava/security/Key;Ljava/security/spec/AlgorithmParameterSpec;)V // method@0012
+0004ac: 2200 0800                              |0026: new-instance v0, Ljava/lang/String; // type@0008
+0004b0: 7100 0100 0000                         |0028: invoke-static {}, Lcrypto/fixture/Dec$0;.m:()Ljava/util/Base64$Decoder; // method@0001
+0004b6: 0c01                                   |002b: move-result-object v1
+0004b8: 7120 0300 4100                         |002c: invoke-static {v1, v4}, Lcrypto/fixture/Dec$0;.m:(Ljava/util/Base64$Decoder;Ljava/lang/String;)[B // method@0003
+0004be: 0c04                                   |002f: move-result-object v4
+0004c0: 6e20 0f00 4200                         |0030: invoke-virtual {v2, v4}, Ljavax/crypto/Cipher;.doFinal:([B)[B // method@000f
+0004c6: 0c04                                   |0033: move-result-object v4
+0004c8: 1a01 1e00                              |0034: const-string v1, "UTF-8" // string@001e
+0004cc: 7110 0c00 0100                         |0036: invoke-static {v1}, Ljava/nio/charset/Charset;.forName:(Ljava/lang/String;)Ljava/nio/charset/Charset; // method@000c
+0004d2: 0c01                                   |0039: move-result-object v1
+0004d4: 7030 0b00 4001                         |003a: invoke-direct {v0, v4, v1}, Ljava/lang/String;.<init>:([BLjava/nio/charset/Charset;)V // method@000b
+0004da: 1100                                   |003d: return-object v0
+0004dc: 1204                                   |003e: const/4 v4, #int 0 // #0
+0004de: 1104                                   |003f: return-object v4
+      catches       : 1
+        0x0000 - 0x003d
+          Ljava/lang/Exception; -> 0x003e
+      positions     :
+        0x0000 line=27
+        0x000f line=28
+        0x001c line=29
+        0x0023 line=30
+        0x0026 line=31
+      locals        :
+        0x0000 - 0x0040 reg=4 (null) Ljava/lang/String;
+
+  Virtual methods   -
+  source_file_idx   : 29 (SourceFile)
+
+Class #2            -
+  Class descriptor  : 'Lcrypto/fixture/Use;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lcrypto/fixture/Use;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000544:                                        |[000544] crypto.fixture.Use.<init>:()V
+000554: 7010 0a00 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@000a
+00055a: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=4
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lcrypto/fixture/Use;
+
+    #1              : (in Lcrypto/fixture/Use;)
+      name          : 'all'
+      type          : '()[Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 0
+      outs          : 3
+      insns size    : 23 16-bit code units
+000504:                                        |[000504] crypto.fixture.Use.all:()[Ljava/lang/String;
+000514: 1a00 2400                              |0000: const-string v0, "Y4VRUCBFiE1+rEvcbTAR3ylYi4fngiHO" // string@0024
+000518: 7110 0600 0000                         |0002: invoke-static {v0}, Lcrypto/fixture/Dec;.a:(Ljava/lang/String;)Ljava/lang/String; // method@0006
+00051e: 0c00                                   |0005: move-result-object v0
+000520: 1a01 0000                              |0006: const-string v1, "0cL3ArQBogTb/tbPjc+50txvlf4MyG8EiczVeQw0ASs=" // string@0000
+000524: 7110 0600 0100                         |0008: invoke-static {v1}, Lcrypto/fixture/Dec;.a:(Ljava/lang/String;)Ljava/lang/String; // method@0006
+00052a: 0c01                                   |000b: move-result-object v1
+00052c: 1a02 0100                              |000c: const-string v2, "79QF4dkUwOEtLWYvDrY+Jl73NpQZ8UDhk6er4JMGr+s=" // string@0001
+000530: 7110 0700 0200                         |000e: invoke-static {v2}, Lcrypto/fixture/Dec;.b:(Ljava/lang/String;)Ljava/lang/String; // method@0007
+000536: 0c02                                   |0011: move-result-object v2
+000538: 2430 1300 1002                         |0012: filled-new-array {v0, v1, v2}, [Ljava/lang/String; // type@0013
+00053e: 0c00                                   |0015: move-result-object v0
+000540: 1100                                   |0016: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=6
+        0x0002 line=7
+        0x0008 line=8
+        0x000e line=9
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 29 (SourceFile)
+

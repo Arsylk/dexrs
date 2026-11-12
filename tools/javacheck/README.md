@@ -1,8 +1,9 @@
 # javacheck
 
 The oracle tooling of `docs/DECOMPILE.md` §13 that needs a JDK but not the
-decompiler: javac's parser and compiler with the §13.2 options, and the
-execution-equivalence harness of §13.3. The Rust oracle drivers build the
+decompiler: javac's parser and compiler with the §13.2 options, the
+execution-equivalence harness of §13.3, and the fold probes of
+`docs/DEOBF.md` §13.2. The Rust oracle drivers build the
 inputs, run javacheck and read its results; `dexrs_testkit::javacheck()` builds
 it once per test process and gives the command line.
 
@@ -15,6 +16,7 @@ tools/javacheck/build.sh                     # javac --release 17 -Xlint:all -We
 java -cp tools/javacheck/build/classes javacheck.Main parse   input.json [-o output.json]
 java -cp tools/javacheck/build/classes javacheck.Main compile input.json [-o output.json]
 java -cp tools/javacheck/build/classes javacheck.Main exec    input.json [-o output.json]
+java -cp tools/javacheck/build/classes javacheck.Main probe   input.json [-o output.json]
 java -cp tools/javacheck/build/classes javacheck.Main version
 java -cp tools/javacheck/build/classes javacheck.Main self-test
 ```
@@ -35,7 +37,9 @@ internal error.
 reader and writer (the nesting bound on balanced documents at and past it),
 the tuple generators (product and all-pairs coverage on several shapes,
 determinism, the tuple budget's cap), the domains of the scalar types and of
-sealed and unsealed one-method interfaces, the classification of a tuple
+sealed and unsealed one-method interfaces, the `jvm_options` rule, the
+probe's refusals, value conversions, in-process runs and classification,
+the classification of a tuple
 (only an original that times out, exhausts the VM or dies diverges; a
 `build-failed` original is compared with R like any other outcome), the
 projection of scalars, collections, cycles, lambdas, throwables and JDK text,
@@ -138,13 +142,17 @@ below).
   "difference_limit": 32,
   "budget_ms": 0,
   "java": "/usr/lib/jvm/java-25/bin/java",
+  "jvm_options": ["-Dfile.encoding=UTF-8", "-Dsun.jnu.encoding=UTF-8"],
+  "stubs": ["/abs/run-stubs"],
   "sets": [{
     "name": "arith",
     "original": ["/abs/orig-classes"],
     "recompiled": ["/abs/final-round-classes"],
     "removed_units": ["fx.java.arith.Arith"],
     "drivers": ["/abs/harness-classes"],
+    "stubs": ["/abs/set-stubs"],
     "fallback_tainted": [{"class": "fx.java.arith.Arith", "name": "intBinary", "descriptor": "(II)I"}],
+    "nondeterministic": [{"class": "op.Guarded", "name": "notOpaque", "descriptor": "()Ljava/lang/String;"}],
     "methods": [{"class": "fx.java.arith.Arith", "name": "intLit8", "descriptor": "(I)I",
                  "ints": [7, 127, 16, 85, 3, -128], "chars": [97], "strings": ["x"],
                  "signature": "<T:Ljava/lang/Object;>(Ljava/util/List<TT;>;)V"}]
@@ -159,7 +167,10 @@ the most tuples of one subject (see Domain), `difference_limit` (32; 0 for
 none) how many differing calls are listed per subject (all are counted),
 `budget_ms` (0: none) a wall-clock budget for the whole run (see Determinism,
 deadlines and re-runs), `java` the child's `java` (default: the one running
-javacheck). Paths are class directories or JARs.
+javacheck), `jvm_options` options of the child JVM (see Environment and
+loaders) and `stubs` class directories or JARs appended to every loader of
+every set (each set's own `stubs` follow them). Paths are class directories
+or JARs.
 
 - `original`: the original classes of the set (javac output of the fixture
   sources with the fixture command).
@@ -170,8 +181,21 @@ javacheck). Paths are class directories or JARs.
   `unit-excluded`.
 - `drivers`: compiled `harness/` drivers of the set, appended to all three
   loaders unchanged; their named classes are subjects too.
+- `stubs`: oracle-only classes (the deobfuscation sets' `android.*` stand-ins,
+  `docs/DEOBF.md` §13.1), appended after everything else to every loader the
+  child makes: O1, O2, R, the constructor probes' fresh loaders and the
+  reflection-only loader. Stub classes are never subjects, never counted and
+  never `r_only_classes`; one run gives the same stubs to both sides.
 - `fallback_tainted`: the subjects that can reach a forced or tier-3/4 method
   through the program model (§13.3); the Rust side computes the set.
+- `nondeterministic`: subjects whose results the caller knows to depend on a
+  varying source, such as the deobfuscation sets' clock stub
+  (`docs/DEOBF.md` §13.1: values that depend on it are excluded from
+  comparison). They run on every side, but none of their components is
+  compared: each tuple whose sides complete counts as `nondeterministic`
+  (not `executed`), whatever the two original runs gave. Two runs cannot
+  always tell such a value apart: `(char) (uptimeMillis() % 7)` repeats one
+  run in seven.
 - `methods`: per method, the DEX constants that extend its domain: `ints`
   (every integer constant: switch keys and literal operands, as 64-bit
   integers), `chars` (UTF-16 units), `strings`, and `signature`, the method's
@@ -187,9 +211,23 @@ javacheck). Paths are class directories or JARs.
 ### Environment and loaders
 
 The child is `java -XX:+UnlockExperimentalVMOptions -XX:hashCode=2
--XX:-ShowCodeDetailsInExceptionMessages -Xmx512m -Xss4m -cp <javacheck>
-javacheck.Child`, started by javacheck with the `java` above; `-XX:hashCode=2`
-makes every identity hash code 1. No `android.jar` is on any path. It talks to
+-XX:-ShowCodeDetailsInExceptionMessages -Xmx512m -Xss4m <jvm_options> -cp
+<javacheck> javacheck.Child`, started by javacheck with the `java` above;
+`-XX:hashCode=2` makes every identity hash code 1. `jvm_options` (none by
+default) follow the fixed flags, in the child that re-runs too: the
+deobfuscation oracles pass `-Dfile.encoding=UTF-8 -Dsun.jnu.encoding=UTF-8`
+and a locale (`-Duser.language=tr -Duser.country=TR`, `docs/DEOBF.md` §13.3).
+Each is one argument, `-D<property>[=<value>]`, the property named with
+`[A-Za-z0-9._-]` and outside the platform's own namespaces (`java.`, `jdk.`,
+and `sun.` but `sun.jnu.encoding`), which the launcher and the VM read at
+startup to choose the class path, the system class loader, the modules or the
+security manager (`-Djava.system.class.loader=..`,
+`-Djava.security.manager=allow` and `-Djdk.module.main=..` end the VM).
+Anything else is an input error: VM options (`-Xinternalversion` and
+`-XX:VMOptionsFile=..` end the VM before the child runs, `-Xbootclasspath/a:..`
+puts classes ahead of every loader, and `-XX:hashCode=0` would override a fixed
+flag, since the last setting wins), `-cp`, `-jar`, `--add-opens`, `-ea`, .... The output's `child_flags` lists the fixed
+flags followed by them, and `jvm_options` lists them alone. No `android.jar` is on any path. It talks to
 javacheck through request and answer lines on its standard input and output;
 `System.out` and `System.err` are replaced inside it, so code under test
 cannot reach that channel.
@@ -402,7 +440,8 @@ died; an original that completed with `build-failed` does not diverge), a
 difference when R still fails after
 the re-run (or, once one has persisted, without one), `fallback_reached` (R
 threw the dex-rs fallback, see below), `fallback_tainted` (the subject is in
-`fallback_tainted`; these subjects run, but no R failure is re-run), then the
+`fallback_tainted`; these subjects run, but no R failure is re-run),
+`nondeterministic` when the subject is listed in `nondeterministic`, then the
 comparison: a call with a nondeterministic component also counts in
 `nondeterministic`, a call with at least one deterministic component is
 `executed`, and an executed call with a deterministic component that differs
@@ -432,7 +471,8 @@ first.
 
 ```json
 {
-  "java": {...}, "variant": "d8-debug", "child_flags": [...], "deadline_ms": 2000, "max_tuples": 512,
+  "java": {...}, "variant": "d8-debug", "child_flags": [...], "jvm_options": [...], "deadline_ms": 2000,
+  "max_tuples": 512,
   "tuple_budget": 2048, "budget_ms": 0, "budget_exhausted": false,
   "totals": {"subjects": 744, "callable": 676, "subjects_executed": 675, "subjects_missing": 0,
              "subjects_unrun": 0, "coverage_callable": 600, "coverage_executed": 599,
@@ -537,3 +577,120 @@ most 40:
   (`coverage_executed` / `coverage_callable`).
 - The harness has been run on JDK 25 (`javac`/`java` on `PATH`) and JDK 21
   (`JAVACHECK_JAVA_HOME=/usr/lib/jvm/java-21-openjdk`).
+
+## probe
+
+The fold probes of `docs/DEOBF.md` §13.2. The deobfuscation tests write the
+`root` and `value` of each fold record (`docs/DEOBF.md` §12.2, read through
+`stage_records`), in the value form of `dexrs_plugin::json`
+(`docs/PLUGINS.md` §4.4); `probe` runs what produced each value on the
+original classes and reports the projection of §13.3 (see `exec`) of the
+result next to the projection of the folded value.
+
+```json
+{
+  "java": "/usr/lib/jvm/java-25/bin/java",
+  "deadline_ms": 2000,
+  "jvm_options": ["-Dfile.encoding=UTF-8", "-Dsun.jnu.encoding=UTF-8", "-Duser.language=en", "-Duser.country=US"],
+  "classes": ["/abs/original-classes"],
+  "stubs": ["/abs/stub-classes"],
+  "records": [
+    {"id": "Lov/Use;.hashMod()I@2",
+     "root": {"kind": "call", "class": "Lov/Mix;", "name": "hashMod", "descriptor": "(I)I",
+              "receiver": null, "args": [{"t": "int", "v": 12345}]},
+     "value": {"t": "int", "v": -75}},
+    {"id": "..", "root": {"kind": "static-element",
+                          "field": {"class": "Lov/Tables;", "name": "KEY", "descriptor": "[I"}, "indices": [2]},
+     "value": {"t": "int", "v": 7}},
+    {"id": "..", "root": {"kind": "singleton-field",
+                          "holder": {"class": "Lop/Sbox;", "name": "INSTANCE", "descriptor": "Lop/Sbox;"},
+                          "field": {"class": "Lop/Sbox;", "name": "t", "descriptor": "[[I"}},
+     "value": {"t": "[[I", "v": [{"t": "[I", "v": [7, 11, 13, 17]}, {"t": "[I", "v": [19, 23, 29, 31]}]}}
+  ]
+}
+```
+
+`classes` (required) are the original classes, `stubs` the oracle-only
+classes appended after them, `jvm_options` and `java` as for `exec`,
+`deadline_ms` (2000) the deadline of each run. `id` is any JSON value the
+result repeats (the record's index when absent).
+
+**Runs.** One child JVM (`exec`'s, with the fixed flags and `jvm_options`)
+serves the run. Each record runs twice, `O1` and `O2`, each in a fresh
+`URLClassLoader` over `classes` and `stubs` with the platform loader as
+parent, on a thread of its own under the deadline:
+
+- `call`: `Class.forName(class, true, loader)`, then the member found by name
+  and erased descriptor (JVM method resolution: the class and its
+  superclasses, then its superinterfaces; `<init>` a constructor of the
+  class), `setAccessible(true)` where the module system allows it, and the
+  call with the receiver and arguments converted below. An instance call
+  needs a receiver; a static call ignores one. A call to a `void` method
+  other than a constructor has no value and is refused (see Refusals).
+- `static-element`: `Class.forName(class, true, loader)`, the static field
+  (JVM field resolution: the class, its superinterfaces, its superclass),
+  then each index in turn.
+- `singleton-field`: the holder's class initialised, its static field read,
+  then the named instance field of the object it holds.
+
+**Values.** A value converts to the declared type of its position (a
+parameter, the receiver, the result): an integral value to a primitive type
+whose range holds it (a DEX register holds a `byte`, `char` or `boolean` as
+an `int`), widening as `Method.invoke` widens; a primitive for a reference
+type to its own box; `string`, `class` (a descriptor, primitives included),
+typed `null` and arrays (`[B`, `[[I`, `[Ljava/lang/String;`, ..., elements
+converted the same way, a primitive kind in a reference array standing for
+its box) to what they name; `long` and `double` from their canonical
+decimal strings, `float` and `double` from their bits. An `unknown`
+argument is passed as `null` or zero, since the evaluation did not use it.
+The folded value converts to the result type and is projected in the `O1`
+loader; a value that does not convert (wrong kind, out of range) makes the
+record `different`.
+
+**Refusals.** Records the tests must not write (`docs/TESTING.md`) are
+refused before anything runs, with the reason: a root of kind `other`
+(covered by execution equivalence only), a call whose receiver is
+`unknown`, an `unknown` argument with `"receiver": true`, a call to a `void`
+method other than a constructor (the root of an out-param fold,
+`docs/DEOBF.md` §10.1 and §12.2: the writer returns nothing and the record
+does not name the slot it filled; covered by execution equivalence only), a
+folded value that is `unknown`, an `object` (a JVM helper request's form) anywhere, a
+record without a root, a kind or a value, a static element without indices
+or with a negative one.
+
+**Classification**, per record:
+
+- `equal`: both runs returned, alike, and the result's projection is the
+  folded value's;
+- `different`: both runs gave the same outcome, and it is a throw (the fold
+  claims a value where the original throws), or a result whose projection
+  differs (with `diff` lines as `exec` writes them, `value: original |
+  folded`), or the folded value does not convert to the result type;
+- `nondeterministic`: the two runs differ (`original2` is the second), as
+  for `exec`'s components. Unlike `exec`, a probe does not exclude it: one
+  folded constant cannot equal both results, so the fold fails
+  `docs/DEOBF.md` §13.3, and the deobfuscation tests count it as a problem
+  (`DeobfProbeReport::problems`);
+- `refused`: not run (`reason`);
+- `failed`: the record could not be run as written (a class or member that is
+  not there, an argument that does not convert to its parameter, a call
+  that reflection refuses), or a run timed out, exhausted the VM or the
+  child died (the child is restarted for the next record).
+
+```json
+{
+  "java": {...}, "child_flags": [...], "jvm_options": [...], "deadline_ms": 2000,
+  "totals": {"records": 10, "probed": 7, "equal": 3, "different": 3, "nondeterministic": 1,
+             "refused": 2, "failed": 1},
+  "child": {"starts": 1, "restarts": 0},
+  "records": [{"id": "..", "status": "equal", "original": {"returned": "int:-75"}, "folded": "int:-75"},
+              {"id": "..", "status": "different", "original": {"returned": "String:T\u0130TLE"},
+               "folded": "String:TITLE", "diff": ["value: String:T\u0130TLE | String:TITLE"]}],
+  "elapsed_ms": 912
+}
+```
+
+`original` is `{"returned": <projection>}` or `{"threw": <throwable>}`. A
+fold is checked under each environment of `docs/DEOBF.md` §13.3 by one run
+per environment (`jvm_options` with each locale); a folded constant must
+equal every result.

@@ -2,6 +2,8 @@ package javacheck;
 
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -36,6 +38,11 @@ final class SelfTest {
         projection();
         signatures();
         diffs();
+        jvmOptions();
+        probeRefusals();
+        probeValues();
+        probeRuns();
+        probeClassification();
         for (String f : FAILURES) {
             System.out.println("FAIL " + f);
         }
@@ -295,6 +302,14 @@ final class SelfTest {
         c = classify(observed(failedBuild), observed(returned), observed(returned), false);
         equal(c.counts(), "executed 0 differences 0 diverges 0 nondet 1",
                 "O1 alone build-failed: the outcome is nondeterministic, not a divergence");
+
+        Map<String, Object> other = Map.of("returned", "int:3");
+        c = classify(observed(returned), observed(returned), observed(other), false, true);
+        equal(c.counts(), "executed 0 differences 0 diverges 0 nondet 1",
+                "a declared nondeterministic subject is never compared");
+        c = classify(observed(returned), observed(returned), timeout, true, true);
+        equal(c.counts(), "executed 1 differences 1 diverges 0 nondet 0",
+                "a declared nondeterministic subject's R failure is still a difference");
     }
 
     /** What {@link #classify} counted for one tuple. */
@@ -329,6 +344,12 @@ final class SelfTest {
     /** Classifies one tuple of a fresh subject {@code sg.Use.use(Lsg/Registry;I)I}. */
     private static Classified classify(Exec.SideResult o1, Exec.SideResult o2, Exec.SideResult r,
             boolean afterRerun) {
+        return classify(o1, o2, r, afterRerun, false);
+    }
+
+    /** As above, the subject declared nondeterministic when {@code declared}. */
+    private static Classified classify(Exec.SideResult o1, Exec.SideResult o2, Exec.SideResult r,
+            boolean afterRerun, boolean declared) {
         Exec.Config cfg = new Exec.Config();
         cfg.differenceLimit = 32;
         Exec.Runner runner = new Exec.Runner(cfg, null, System.nanoTime());
@@ -338,6 +359,7 @@ final class SelfTest {
         id.put("descriptor", "(Lsg/Registry;I)I");
         id.put("kind", "method");
         Exec.Subject sub = new Exec.Subject(id);
+        sub.declaredNondeterministic = declared;
         Exec.TupleResult tr = new Exec.TupleResult();
         tr.sides[0] = o1;
         tr.sides[1] = o2;
@@ -490,5 +512,244 @@ final class SelfTest {
         lines.clear();
         Exec.diff("argument 0", List.of("int:1", "int:2"), List.of("int:1"), lines);
         equal(lines, "[argument 0.size: 2 | 1, argument 0[1]: int:2 | <absent>]", "diff of a list");
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // jvm_options, and the probe command's parts that need no child
+
+    private static void jvmOptions() {
+        for (String ok : new String[] {"-Dfile.encoding=UTF-8", "-Dsun.jnu.encoding=UTF-8", "-Duser.language=tr",
+            "-Duser.country=TR", "-Dflag", "-Dapp.key=a=b c", "-Dx="}) {
+            boolean accepted;
+            try {
+                Exec.jvmOptions(Map.of("jvm_options", List.of(ok)));
+                accepted = true;
+            } catch (Json.ShapeException e) {
+                accepted = false;
+            }
+            check(accepted, "jvm_options accepts " + ok);
+        }
+        for (String bad : new String[] {"-cp", "-jar", "x.jar", "-D", "-D=x", "--add-opens", "-version",
+            "-Xshowsettings:all", "-ea",
+            // VM options: they end the VM before the child runs, put classes ahead of every
+            // loader, or override a fixed flag (the last setting wins).
+            "-Xmx1g", "-XX:+UseSerialGC", "-Xinternalversion", "-XX:VMOptionsFile=/nonexistent",
+            "-XX:Flags=/nonexistent", "-Xbootclasspath/a:/tmp", "-Xshare:dump", "-XX:hashCode=0",
+            "-XX:+ShowCodeDetailsInExceptionMessages", "-Xss1m",
+            // The platform's own properties, read at startup.
+            "-Djava.system.class.loader=no.Such", "-Djava.security.manager=allow", "-Djava.class.path=/tmp",
+            "-Djava.ext.dirs=/tmp", "-Djdk.module.main=x", "-Dsun.boot.library.path=/tmp",
+            "-Da b=c", "-Da\0=b", "-Da=b\0"}) {
+            boolean refused = false;
+            try {
+                Exec.jvmOptions(Map.of("jvm_options", List.of(bad)));
+            } catch (Json.ShapeException e) {
+                refused = true;
+            }
+            check(refused, "jvm_options refuses " + bad);
+        }
+        equal(Exec.flags(List.of("-Xss4m"), List.of("-Da=b")), "[-Xss4m, -Da=b]", "jvm_options follow the fixed flags");
+    }
+
+    private static Map<String, Object> val(String t, Object v) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("t", t);
+        m.put("v", v);
+        return m;
+    }
+
+    private static Map<String, Object> typed(String t, String type, boolean receiver) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("t", t);
+        m.put("type", type);
+        if (receiver) {
+            m.put("receiver", true);
+        }
+        return m;
+    }
+
+    private static Map<String, Object> callRoot(String cls, String name, String desc, Object recv, List<Object> args) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("kind", "call");
+        m.put("class", cls);
+        m.put("name", name);
+        m.put("descriptor", desc);
+        m.put("receiver", recv);
+        m.put("args", args);
+        return m;
+    }
+
+    private static Map<String, Object> rec(Map<String, Object> root, Object value) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("root", root);
+        m.put("value", value);
+        return m;
+    }
+
+    private static Map<String, Object> member(String cls, String name, String desc) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("class", cls);
+        m.put("name", name);
+        m.put("descriptor", desc);
+        return m;
+    }
+
+    private static void probeRefusals() {
+        Map<String, Object> five = val("int", 5L);
+        Map<String, Object> parse = callRoot("Ljava/lang/Integer;", "parseInt", "(Ljava/lang/String;)I", null,
+                List.of(val("string", "5")));
+        check(Probe.refusal(rec(parse, five)) == null, "probe takes a call with constant arguments");
+        check(Probe.refusal(rec(Map.of("kind", "other"), five)) != null, "probe refuses an other root");
+        check(Probe.refusal(rec(callRoot("Ljava/lang/String;", "length", "()I",
+                typed("unknown", "Ljava/lang/String;", false), List.of()), five)) != null,
+                "probe refuses an opaque receiver");
+        Map<String, Object> unknownArg = callRoot("Ljava/util/Objects;", "hashCode", "(Ljava/lang/Object;)I", null,
+                List.of(typed("unknown", "Ljava/lang/Object;", false)));
+        check(Probe.refusal(rec(unknownArg, five)) == null, "probe takes an unknown argument the evaluation did not use");
+        Map<String, Object> usedArg = callRoot("Ljava/util/Objects;", "hashCode", "(Ljava/lang/Object;)I", null,
+                List.of(typed("unknown", "Ljava/lang/Object;", true)));
+        check(Probe.refusal(rec(usedArg, five)) != null, "probe refuses an unknown argument used as a receiver");
+        check(Probe.refusal(rec(parse, typed("unknown", "I", false))) != null, "probe refuses an unknown folded value");
+        check(Probe.refusal(rec(parse, null)) != null, "probe refuses a record without a value");
+        Map<String, Object> elem = new LinkedHashMap<>();
+        elem.put("kind", "static-element");
+        elem.put("field", member("La/B;", "T", "[I"));
+        elem.put("indices", List.of(2L));
+        check(Probe.refusal(rec(elem, five)) == null, "probe takes a static element");
+        elem.put("indices", List.of());
+        check(Probe.refusal(rec(elem, five)) != null, "probe refuses a static element without indices");
+        elem.put("indices", List.of(-1L));
+        check(Probe.refusal(rec(elem, five)) != null, "probe refuses a negative index");
+        Map<String, Object> single = new LinkedHashMap<>();
+        single.put("kind", "singleton-field");
+        single.put("holder", member("La/B;", "INSTANCE", "La/B;"));
+        single.put("field", member("La/B;", "t", "[I"));
+        check(Probe.refusal(rec(single, five)) == null, "probe takes a singleton field");
+        single.remove("holder");
+        check(Probe.refusal(rec(single, five)) != null, "probe refuses a singleton field without a holder");
+        check(Probe.refusal(rec(Map.of("kind", "nothing"), five)) != null, "probe refuses an unknown root kind");
+        // An out-param fold's root is the void writer call (docs/DEOBF.md sections 10.1, 12.2):
+        // it returns nothing and the record does not name the slot, so it is not probed.
+        Map<String, Object> writer = callRoot("Lop/Guarded;", "a", "(CII[Ljava/lang/Object;)V", null,
+                List.of(val("char", 41397L), val("int", 6L), val("int", 0L),
+                        val("[Ljava/lang/Object;", List.of(typed("null", "Ljava/lang/Object;", false)))));
+        String why = Probe.refusal(rec(writer, val("string", "https:")));
+        check(why != null && why.contains("void"), "probe refuses a void call: " + why);
+        check(Probe.refusal(rec(callRoot("Ljava/lang/String;", "<init>", "([C)V", null,
+                List.of(val("[C", List.of(104L, 105L)))), val("string", "hi"))) == null,
+                "probe takes a constructor, whose descriptor returns V");
+    }
+
+    private static Object java(Object v, Class<?> target, boolean argument) {
+        try {
+            return Probe.toJava(v, target, SelfTest.class.getClassLoader(), argument, 0);
+        } catch (Probe.Unprobeable e) {
+            return "unprobeable";
+        }
+    }
+
+    private static void probeValues() {
+        equal(java(val("int", 7L), int.class, false), 7, "int value");
+        check(Byte.valueOf((byte) -3).equals(java(val("int", -3L), byte.class, false)), "an int value for a byte");
+        equal(java(val("int", 300L), byte.class, false), "unprobeable", "an int value a byte cannot hold");
+        check(Character.valueOf('A').equals(java(val("char", 65L), char.class, false)), "char value");
+        check(Integer.valueOf(65).equals(java(val("char", 65L), int.class, false)), "a char value widens to int");
+        check(Boolean.TRUE.equals(java(val("int", 1L), boolean.class, false)), "an int value 1 for a boolean");
+        check(Long.valueOf(-5).equals(java(val("long", "-5"), long.class, false)), "long value");
+        equal(java(val("long", "05"), long.class, false), "unprobeable", "a long value not in canonical decimal");
+        equal(java(val("long", 5L), long.class, false), "unprobeable", "a long value as a JSON number");
+        check(Float.valueOf(1.5f).equals(java(val("float", (long) Float.floatToRawIntBits(1.5f)), float.class, false)),
+                "float value by its bits");
+        check(Double.valueOf(-0.0).equals(java(val("double", Long.toString(Double.doubleToRawLongBits(-0.0))),
+                double.class, false)), "double value by its bits");
+        equal(java(val("string", "x\ud800"), String.class, false), "x\ud800", "string value with a lone surrogate");
+        equal(java(val("string", "x"), Integer.class, false), "unprobeable", "a string for an Integer");
+        check(java(typed("null", "Ljava/lang/String;", false), String.class, false) == null, "null value");
+        equal(java(typed("null", "Ljava/lang/String;", false), int.class, false), "unprobeable", "null for an int");
+        check(Integer.valueOf(0).equals(java(typed("unknown", "I", false), int.class, true)),
+                "an unknown int argument is zero");
+        check(java(typed("unknown", "Ljava/lang/Object;", false), Object.class, true) == null,
+                "an unknown reference argument is null");
+        equal(java(typed("unknown", "I", false), int.class, false), "unprobeable", "an unknown folded value");
+        check(java(val("class", "I"), Class.class, false) == int.class, "class value of a primitive");
+        check(java(val("class", "[Ljava/lang/String;"), Class.class, false) == String[].class, "class value of an array");
+        check(Arrays.equals((byte[]) java(val("[B", List.of(1L, -2L)), byte[].class, false), new byte[] {1, -2}),
+                "byte[] value");
+        check(Arrays.equals((char[]) java(val("[C", List.of(104L, 105L)), char[].class, false), new char[] {'h', 'i'}),
+                "char[] value");
+        check(Arrays.equals((long[]) java(val("[J", List.of("7", "-1")), long[].class, false), new long[] {7, -1}),
+                "long[] value as decimal strings");
+        check(Arrays.equals((String[]) java(val("[Ljava/lang/String;", List.of(val("string", "a"),
+                typed("null", "Ljava/lang/String;", false))), String[].class, false), new String[] {"a", null}),
+                "String[] value");
+        Object nested = java(val("[[I", List.of(val("[I", List.of(1L, 2L)), val("[I", List.of()))), Object.class, false);
+        check(nested instanceof int[][] && Arrays.deepEquals((int[][]) nested, new int[][] {{1, 2}, {}}),
+                "int[][] value");
+        Object boxes = java(val("[Ljava/lang/Object;", List.of(val("char", 97L), val("int", 7L))), Object[].class, false);
+        check(boxes instanceof Object[] && Arrays.equals((Object[]) boxes, new Object[] {'a', 7}),
+                "primitive kinds in an Object[] are their boxes");
+        check(Integer.valueOf(7).equals(java(val("int", 7L), Object.class, false)), "an int value boxed for Object");
+        equal(java(val("[B", List.of(1L, 300L)), byte[].class, false), "unprobeable", "a byte[] element out of range");
+        equal(java(val("object", List.of()), Object.class, true), "unprobeable", "an object value");
+    }
+
+    private static void probeRuns() {
+        ClassLoader l = SelfTest.class.getClassLoader();
+        try {
+            Probe.Result r = Probe.evaluate(callRoot("Ljava/lang/Integer;", "parseInt", "(Ljava/lang/String;)I", null,
+                    List.of(val("string", "-42"))), l);
+            check(Integer.valueOf(-42).equals(r.value) && r.type == int.class, "probe runs a static call");
+            r = Probe.evaluate(callRoot("Ljava/lang/String;", "concat", "(Ljava/lang/String;)Ljava/lang/String;",
+                    val("string", "ab"), List.of(val("string", "c"))), l);
+            equal(r.value, "abc", "probe runs an instance call on its receiver");
+            r = Probe.evaluate(callRoot("Ljava/lang/String;", "<init>", "([C)V", null,
+                    List.of(val("[C", List.of(104L, 105L)))), l);
+            equal(r.value, "hi", "probe runs a constructor");
+            r = Probe.evaluate(callRoot("Ljava/lang/CharSequence;", "length", "()I", val("string", "four"), List.of()),
+                    l);
+            equal(r.value, 4, "probe resolves an interface method on its receiver");
+            r = Probe.evaluate(callRoot("Ljava/util/Objects;", "toString", "(Ljava/lang/Object;)Ljava/lang/String;",
+                    null, List.of(typed("unknown", "Ljava/lang/Object;", false))), l);
+            equal(r.value, "null", "probe passes an unknown argument as null");
+            check(Probe.resultType(callRoot("Ljava/lang/Long;", "valueOf", "(J)Ljava/lang/Long;", null, List.of()), l)
+                    == Long.class, "the result type of a call");
+        } catch (Probe.Unprobeable | Probe.Thrown e) {
+            check(false, "probe runs: " + e);
+        }
+        boolean threw = false;
+        try {
+            Probe.evaluate(callRoot("Ljava/lang/Integer;", "parseInt", "(Ljava/lang/String;)I", null,
+                    List.of(val("string", "x"))), l);
+        } catch (Probe.Thrown e) {
+            threw = e.thrown instanceof NumberFormatException;
+        } catch (Probe.Unprobeable e) {
+            threw = false;
+        }
+        check(threw, "probe reports what the original throws");
+        boolean unprobeable = false;
+        try {
+            Probe.evaluate(callRoot("Lno/Such;", "f", "()I", null, List.of()), l);
+        } catch (Probe.Unprobeable e) {
+            unprobeable = true;
+        } catch (Probe.Thrown e) {
+            unprobeable = false;
+        }
+        check(unprobeable, "a record naming a missing class cannot be probed");
+    }
+
+    private static void probeClassification() {
+        Map<String, Object> seven = Map.of("returned", "int:7");
+        equal(Probe.classify(seven, seven, "int:7", null, null).get("status"), "equal", "probe equal");
+        Map<String, Object> diff = Probe.classify(seven, seven, "int:8", null, null);
+        equal(diff.get("status"), "different", "probe different");
+        equal(diff.get("diff"), "[value: int:7 | int:8]", "probe diff line");
+        equal(Probe.classify(seven, Map.of("returned", "int:9"), "int:7", null, null).get("status"), "nondeterministic",
+                "probe nondeterministic");
+        Map<String, Object> threw = Map.of("threw", Map.of("throwable", "java.lang.ArithmeticException"));
+        equal(Probe.classify(threw, threw, "int:7", null, null).get("status"), "different",
+                "a fold where the original throws");
+        equal(Probe.classify(seven, seven, null, "a string value for int", null).get("status"), "different",
+                "a folded value that does not fit the result type");
+        equal(Probe.classify(null, null, null, null, "no class a.B").get("status"), "failed", "probe failed");
     }
 }

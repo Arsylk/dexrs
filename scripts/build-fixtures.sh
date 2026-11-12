@@ -35,10 +35,24 @@
 #                                        R8 --release -> fixtures/dex/kotlin-<set>.r8.dex
 #                                        (keep-everything config: fixtures/src/kotlin/r8-default.cfg)
 #   fixtures/src/smali/<set>/**/*.smali  smali assemble -> fixtures/dex/smali-<set>.dex
+#   fixtures/src/deobf/<set>/**/*.java   as a Java set, at --min-api $DEOBF_MIN_API (21):
+#     (except harness/**, stubs/**,      d8 --debug   -> fixtures/dex/deobf-<set>.dex
+#      stubs-low/**, stubs-high/**)      d8 --release -> fixtures/dex/deobf-<set>.release.dex
+#                                        R8 --release -> fixtures/dex/deobf-<set>.r8.dex
+#                                        (keep-everything config: fixtures/src/java/r8-default.cfg)
+#   fixtures/src/deobf/<set>/stubs/**    javac -g -parameters --release 17 first, on
+#                                        the class path of the set's javac; never dexed
 #   fixtures/external/*.dex, *.apk       copied as fixtures/dex/external-<name>
 # The harness/ directory of a Java set holds drivers of the execution oracle
 # (docs/DECOMPILE.md section 13.3), which are compiled against the set's classes
 # at test time and are not part of the fixture.
+# The deobfuscation sets (docs/DEOBF.md section 13.1) are the jadx-string-decrypt
+# plugin's test samples. Their stubs/ directory holds oracle-only android.*
+# classes that compile and run the originals; the DEX files reference the real
+# framework classes, which d8 and R8 resolve in the platform library. The
+# stubs-low/ and stubs-high/ sets of docs/DEOBF.md section 13.4 are oracle
+# inputs only and are never compiled here. fixtures/src/deobf/manifest.tsv
+# lists the plugin's assertions on these sets (fixtures/src/deobf/README.md).
 #
 # Optional per-set files in fixtures/src/<lang>/<set>/:
 #   api            API level: d8/R8 --min-api or smali --api (default: $MIN_API)
@@ -77,7 +91,8 @@
 #   scripts/build-fixtures.sh                     rebuild everything
 #   ONLY="java/arith smali" scripts/build-fixtures.sh
 #                                                 rebuild only the named sets
-#                                                 (lang or lang/set or external),
+#                                                 (lang or lang/set or external;
+#                                                 lang is java, kotlin, smali or deobf),
 #                                                 leaving the other outputs alone
 #   scripts/build-fixtures.sh --self-test         check the script's own oracle
 #                                                 steps (the refmodel probe, the
@@ -96,6 +111,9 @@ DEXDUMP=${DEXDUMP:-dexdump}
 JAVA=${JAVA:-java}
 JADX_LIB=${JADX_LIB:-/opt/github/jadx/jadx-cli/build/install/jadx/lib}
 MIN_API=${MIN_API:-26}
+# The deobfuscation sets run at the min-api of the plugin's samples (their
+# READMEs; docs/DEOBF.md section 13.1).
+DEOBF_MIN_API=${DEOBF_MIN_API:-21}
 EXTERNAL_REF_GZIP=${EXTERNAL_REF_GZIP:-1}
 
 log() { printf '%s\n' "$*" >&2; }
@@ -202,14 +220,14 @@ wanted() { # <lang> [<set>]  -> 0 when this set is selected by $ONLY
 # Per-set options
 
 # Reads the api file of a set, if any.
-set_api() { # <src-dir>
+set_api() { # <src-dir> [<default>]
     if [ -f "$1/api" ]; then
         local api
         api=$(tr -d '[:space:]' < "$1/api")
         [[ "$api" =~ ^[0-9]+$ ]] || die "$1/api must contain a number"
         printf '%s' "$api"
     else
-        printf '%s' "$MIN_API"
+        printf '%s' "${2:-$MIN_API}"
     fi
 }
 
@@ -248,6 +266,13 @@ sources() { # <src-dir> <extension>
 # The sources of a Java set, without its harness/ directory.
 java_sources() { # <src-dir>
     find "$1" -path "$1/harness" -prune -o -type f -name '*.java' -print | LC_ALL=C sort
+}
+
+# The sources of a deobfuscation set, without its harness/ and stub
+# directories.
+deobf_sources() { # <src-dir>
+    find "$1" \( -path "$1/harness" -o -path "$1/stubs" -o -path "$1/stubs-low" -o -path "$1/stubs-high" \) \
+        -prune -o -type f -name '*.java' -print | LC_ALL=C sort
 }
 
 # ---------------------------------------------------------------------------
@@ -289,6 +314,54 @@ build_java() { # <set>
     java_sources "$src" > "$work/sources.txt"
     [ -s "$work/sources.txt" ] || die "no .java files in $src"
     "$JAVAC" -g -parameters --release 17 -encoding UTF-8 -Xlint:none "${javac_flags[@]}" \
+        -d "$cls" @"$work/sources.txt"
+    mapfile -t classes < <(sources "$cls" class)
+    "$D8" "${D8_JVM_FLAGS[@]}" --debug --min-api "$api" --lib "$PLATFORM_LIB" "${d8_flags[@]}" \
+        --output "$work/debug" "${classes[@]}"
+    "$D8" "${D8_JVM_FLAGS[@]}" --release --min-api "$api" --lib "$PLATFORM_LIB" "${d8_flags[@]}" \
+        --output "$work/release" "${classes[@]}"
+    "$JAVA" "${JVM_FLAGS[@]}" -cp "$R8_JAR" com.android.tools.r8.R8 --release --min-api "$api" \
+        --no-minification --lib "$PLATFORM_LIB" --pg-conf "$pg" "${d8_flags[@]}" \
+        --output "$work/r8" "${classes[@]}"
+    [ -f "$work/debug/classes.dex" ] && [ -f "$work/release/classes.dex" ] \
+        && [ -f "$work/r8/classes.dex" ] || die "d8/R8 produced no classes.dex for $name"
+    for variant in debug release r8; do
+        [ ! -f "$work/$variant/classes2.dex" ] || die "$name spilled into several DEX files; shrink it"
+    done
+    cp "$work/debug/classes.dex" "$OUT/$name.dex"
+    cp "$work/release/classes.dex" "$OUT/$name.release.dex"
+    cp "$work/r8/classes.dex" "$OUT/$name.r8.dex"
+    BUILT+=("$OUT/$name.dex" "$OUT/$name.release.dex" "$OUT/$name.r8.dex")
+    record_refs "$name" "$OUT/$name.dex" 0
+    record_refs "$name.release" "$OUT/$name.release.dex" 0
+    record_refs "$name.r8" "$OUT/$name.r8.dex" 0
+}
+
+# A deobfuscation set: its stubs/ compiled first (never dexed) and put on the
+# class path of the set's javac, then dexed like a Java set.
+build_deobf() { # <set>
+    local set=$1
+    local name="deobf-$set" src="fixtures/src/deobf/$set"
+    local work="$BUILD/$name" cls="$BUILD/$name/classes" stubs="$BUILD/$name/stubs"
+    local api javac_flags d8_flags pg variant cp=()
+    api=$(set_api "$src" "$DEOBF_MIN_API")
+    mapfile -t javac_flags < <(set_flags "$src" javac.flags)
+    mapfile -t d8_flags < <(set_flags "$src" d8.flags)
+    set_jvm_flags "$src"
+    pg=$(r8_config "$src" java)
+    log "== deobf/$set (api $api)"
+    rm -rf "$work"
+    mkdir -p "$cls" "$work/debug" "$work/release" "$work/r8"
+    if [ -d "$src/stubs" ]; then
+        mkdir -p "$stubs"
+        find "$src/stubs" -type f -name '*.java' | LC_ALL=C sort > "$work/stubs.txt"
+        [ -s "$work/stubs.txt" ] || die "no .java files in $src/stubs"
+        "$JAVAC" -g -parameters --release 17 -encoding UTF-8 -Xlint:none -d "$stubs" @"$work/stubs.txt"
+        cp=(-cp "$stubs")
+    fi
+    deobf_sources "$src" > "$work/sources.txt"
+    [ -s "$work/sources.txt" ] || die "no .java files in $src"
+    "$JAVAC" -g -parameters --release 17 -encoding UTF-8 -Xlint:none "${cp[@]}" "${javac_flags[@]}" \
         -d "$cls" @"$work/sources.txt"
     mapfile -t classes < <(sources "$cls" class)
     "$D8" "${D8_JVM_FLAGS[@]}" --debug --min-api "$api" --lib "$PLATFORM_LIB" "${d8_flags[@]}" \
@@ -681,6 +754,12 @@ verify() {
         name="kotlin-$(basename "$d")"
         [ -f "$OUT/$name.dex" ] && [ -f "$OUT/$name.r8.dex" ] || { log "missing output for $d"; ok=0; }
     done
+    for d in fixtures/src/deobf/*/; do
+        [ -d "$d" ] || continue
+        name="deobf-$(basename "$d")"
+        [ -f "$OUT/$name.dex" ] && [ -f "$OUT/$name.release.dex" ] && [ -f "$OUT/$name.r8.dex" ] \
+            || { log "missing output for $d"; ok=0; }
+    done
     for d in fixtures/src/smali/*/; do
         [ -d "$d" ] || continue
         [ -f "$OUT/smali-$(basename "$d").dex" ] || { log "missing output for $d"; ok=0; }
@@ -864,6 +943,10 @@ mkdir -p "$BUILD" "$OUT" "$REF"
 for d in fixtures/src/java/*/; do
     [ -d "$d" ] || continue
     wanted java "$(basename "$d")" && build_java "$(basename "$d")"
+done
+for d in fixtures/src/deobf/*/; do
+    [ -d "$d" ] || continue
+    wanted deobf "$(basename "$d")" && build_deobf "$(basename "$d")"
 done
 for d in fixtures/src/kotlin/*/; do
     [ -d "$d" ] || continue

@@ -23,8 +23,9 @@ use dexrs_decompile::{DecompileOptions, ExportReport, REPORT_FILE};
 use dexrs_plugin::PluginOptions;
 
 use crate::commands::decompile::{
-    FrameworkChoice, read_class_list, read_method_list, with_program,
+    FrameworkChoice, read_class_list, read_method_list, start_helper, with_helper, with_program,
 };
+use crate::jdkhelper::JdkChoice;
 use crate::{Error, Result};
 
 /// Options of `dexrs export`.
@@ -52,6 +53,9 @@ pub struct ExportArgs {
     /// `--keep-stage-irs`: how many cleaned IRs the plan keeps, 0 for all
     /// (`docs/DEOBF.md` §1.3).
     pub keep_stage_irs: usize,
+    /// `--jdk` and `--no-jdk-helper`: the JDK of the JVM helper a run with `string-decrypt`
+    /// starts (`docs/DEOBF.md` §3.4).
+    pub jdk: JdkChoice,
 }
 
 impl ExportArgs {
@@ -69,6 +73,7 @@ impl ExportArgs {
             plugins: PluginOptions::new(),
             rename_short: false,
             keep_stage_irs: 0,
+            jdk: JdkChoice::Auto,
         }
     }
 }
@@ -113,9 +118,11 @@ fn run(args: &ExportArgs, program: &dexrs_model::Program<'_>) -> Result<ExportRe
         keep_stage_irs: args.keep_stage_irs,
         ..DecompileOptions::default()
     };
+    // The JVM helper, before the plan, when string-decrypt is enabled (docs/DEOBF.md §3.4).
+    let helper = start_helper(&opts.plugins, &args.jdk);
     // The hooks of the enabled plugins under their options (already checked when the
-    // command line was read; a refusal is still a usage error).
-    let hooks = crate::plugins::hooks(&opts.plugins)?;
+    // command line was read; a refusal is still a usage error), with the helper.
+    let hooks = with_helper(crate::plugins::hooks(&opts.plugins)?, helper.as_ref());
     if let Some(p) = &args.force_fallback {
         opts.force_fallback = read_method_list(program, p)?;
     }

@@ -18,7 +18,7 @@ pub use classset::{
 };
 pub use decompile::{
     DecompileArgs, DecompileSummary, FrameworkChoice, decompile, find_class, read_class_list,
-    read_method_list, with_program,
+    read_method_list, start_helper, with_helper, with_program,
 };
 pub use disasm::{DisasmOptions, DisasmSummary, disasm};
 pub use dump::{DumpOptions, DumpSummary, Section, class_descriptor, dump};

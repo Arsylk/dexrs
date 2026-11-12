@@ -331,9 +331,10 @@ func isInsnLine(line []byte) bool {
 
 // dexdumpString turns the text that dexdump prints between the quotes of a
 // string operand back into the string's MUTF-8 bytes. dexdump writes the
-// bytes \, ", tab, newline and carriage return as \\, \", \t, \n and \r, the
-// other bytes below 0x20 and 0x7f as a backslash and three octal digits, and
-// every other byte as it is.
+// bytes \, ", backspace, tab, newline, form feed and carriage return as \\, \",
+// \b, \t, \n, \f and \r, the other bytes below 0x20 and 0x7f as a backslash and
+// three octal digits, and every other byte as it is (the escapes that
+// crates/dexrs-insn/tests/dexdump_diff.rs checks against dexdump 37.0.0).
 func dexdumpString(s string) ([]byte, error) {
 	var out []byte
 	for i := 0; i < len(s); i++ {
@@ -349,10 +350,14 @@ func dexdumpString(s string) ([]byte, error) {
 		switch e := s[i]; e {
 		case '\\', '"':
 			out = append(out, e)
+		case 'b':
+			out = append(out, '\b')
 		case 't':
 			out = append(out, '\t')
 		case 'n':
 			out = append(out, '\n')
+		case 'f':
+			out = append(out, '\f')
 		case 'r':
 			out = append(out, '\r')
 		default:

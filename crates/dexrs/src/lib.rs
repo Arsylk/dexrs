@@ -18,7 +18,8 @@
 //! `decompile` and `export`. The plugin phase adds [`plugins`]: the plugin
 //! crates compiled in behind the cargo features `string-decrypt` and
 //! `smart-naming` (both default), the resolution of `--plugins` and
-//! `-P <plugin>.<option>=<value>`, and the listing of `dexrs plugins`.
+//! `-P <plugin>.<option>=<value>`, and the listing of `dexrs plugins`; and [`jdkhelper`], the
+//! client of the JVM helper that `string-decrypt` runs with (`--jdk`, `--no-jdk-helper`).
 //!
 //! # Example
 //!
@@ -51,6 +52,7 @@
 pub mod cli;
 pub mod commands;
 mod error;
+pub mod jdkhelper;
 pub mod plugins;
 
 pub use error::{Error, Fault, FaultKind, Result};

@@ -82,6 +82,7 @@ pub fn plan(program: &Program<'_>, opts: &DecompileOptions, hooks: &Hooks<'_>) -
         &aliases::AliasOptions {
             lift_budget: opts.budgets.lift,
             rename_short: opts.rename_short,
+            names: hooks.names,
         },
         &irs,
     );

@@ -10,6 +10,24 @@ authors.workspace = true
 
 [dependencies]
 dexrs-plugin = { workspace = true }
+dexrs-ast = { workspace = true }
+dexrs-ir = { workspace = true }
+dexrs-model = { workspace = true }
+
+# The tests run the plugin through the decompiler (docs/PLUGINS.md §7). The shared oracle
+# helpers of dexrs-decompile's tests are reused through a #[path] module, so their crates are
+# here too.
+[dev-dependencies]
+dexrs-decompile = { workspace = true }
+dexrs-idioms = { workspace = true }
+dexrs-container = { workspace = true }
+dexrs-classfile = { workspace = true }
+dexrs-format = { workspace = true }
+dexrs-insn = { workspace = true }
+dexrs-lift = { workspace = true }
+dexrs-testkit = { workspace = true, features = ["classset"] }
+sha2 = { workspace = true }
+rayon = { workspace = true }
 
 [lints]
 workspace = true

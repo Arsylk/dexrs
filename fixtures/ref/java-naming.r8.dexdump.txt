@@ -1,0 +1,2867 @@
+Processing 'fixtures/dex/java-naming.r8.dex'...
+Opened 'fixtures/dex/java-naming.r8.dex', DEX version '038'
+DEX file header:
+magic               : 'dex\n038\0'
+checksum            : 5326d7a0
+signature           : 4bbb...1d4f
+file_size           : 15028
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 235
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 74
+type_ids_off        : 1052 (0x00041c)
+proto_ids_size      : 47
+proto_ids_off       : 1348 (0x000544)
+field_ids_size      : 31
+field_ids_off       : 1912 (0x000778)
+method_ids_size     : 140
+method_ids_off      : 2160 (0x000870)
+class_defs_size     : 37
+class_defs_off      : 3280 (0x000cd0)
+data_size           : 10564
+data_off            : 4464 (0x001170)
+
+Class #0            -
+  Class descriptor  : 'Landroid/content/Intent;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Landroid/content/Intent;)
+      name          : 'extras'
+      type          : 'Ljava/util/Map;'
+      access        : 0x0012 (PRIVATE FINAL)
+  Direct methods    -
+    #0              : (in Landroid/content/Intent;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 11 16-bit code units
+0011d0:                                        |[0011d0] android.content.Intent.<init>:()V
+0011e0: 7010 6600 0100                         |0000: invoke-direct {v1}, Ljava/lang/Object;.<init>:()V // method@0066
+0011e6: 2200 4000                              |0003: new-instance v0, Ljava/util/HashMap; // type@0040
+0011ea: 7010 7b00 0000                         |0005: invoke-direct {v0}, Ljava/util/HashMap;.<init>:()V // method@007b
+0011f0: 5b10 0000                              |0008: iput-object v0, v1, Landroid/content/Intent;.extras:Ljava/util/Map; // field@0000
+0011f4: 0e00                                   |000a: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=11
+        0x0003 line=12
+      locals        :
+        0x0000 - 0x000b reg=1 this Landroid/content/Intent;
+
+  Virtual methods   -
+    #0              : (in Landroid/content/Intent;)
+      name          : 'getStringExtra'
+      type          : '(Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 9 16-bit code units
+0011ac:                                        |[0011ac] android.content.Intent.getStringExtra:(Ljava/lang/String;)Ljava/lang/String;
+0011bc: 5400 0000                              |0000: iget-object v0, v0, Landroid/content/Intent;.extras:Ljava/util/Map; // field@0000
+0011c0: 7220 7e00 1000                         |0002: invoke-interface {v0, v1}, Ljava/util/Map;.get:(Ljava/lang/Object;)Ljava/lang/Object; // method@007e
+0011c6: 0c00                                   |0005: move-result-object v0
+0011c8: 1f00 3900                              |0006: check-cast v0, Ljava/lang/String; // type@0039
+0011cc: 1100                                   |0008: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=20
+      locals        :
+        0x0000 - 0x0009 reg=0 this Landroid/content/Intent;
+        0x0000 - 0x0009 reg=1 (null) Ljava/lang/String;
+
+    #1              : (in Landroid/content/Intent;)
+      name          : 'hasExtra'
+      type          : '(Ljava/lang/String;)Z'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 7 16-bit code units
+00118c:                                        |[00118c] android.content.Intent.hasExtra:(Ljava/lang/String;)Z
+00119c: 5400 0000                              |0000: iget-object v0, v0, Landroid/content/Intent;.extras:Ljava/util/Map; // field@0000
+0011a0: 7220 7d00 1000                         |0002: invoke-interface {v0, v1}, Ljava/util/Map;.containsKey:(Ljava/lang/Object;)Z // method@007d
+0011a6: 0a00                                   |0005: move-result v0
+0011a8: 0f00                                   |0006: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=24
+      locals        :
+        0x0000 - 0x0007 reg=0 this Landroid/content/Intent;
+        0x0000 - 0x0007 reg=1 (null) Ljava/lang/String;
+
+    #2              : (in Landroid/content/Intent;)
+      name          : 'putExtra'
+      type          : '(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 4
+      ins           : 3
+      outs          : 3
+      insns size    : 6 16-bit code units
+001170:                                        |[001170] android.content.Intent.putExtra:(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;
+001180: 5410 0000                              |0000: iget-object v0, v1, Landroid/content/Intent;.extras:Ljava/util/Map; // field@0000
+001184: 7230 7f00 2003                         |0002: invoke-interface {v0, v2, v3}, Ljava/util/Map;.put:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object; // method@007f
+00118a: 1101                                   |0005: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=15
+      locals        :
+        0x0000 - 0x0006 reg=1 this Landroid/content/Intent;
+        0x0000 - 0x0006 reg=2 (null) Ljava/lang/String;
+        0x0000 - 0x0006 reg=3 (null) Ljava/lang/String;
+
+  source_file_idx   : 101 (SourceFile)
+
+Class #1            -
+  Class descriptor  : 'Landroid/content/SharedPreferences;'
+  Access flags      : 0x0601 (PUBLIC INTERFACE ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Landroid/content/SharedPreferences;)
+      name          : 'contains'
+      type          : '(Ljava/lang/String;)Z'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #1              : (in Landroid/content/SharedPreferences;)
+      name          : 'getString'
+      type          : '(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+  source_file_idx   : 101 (SourceFile)
+
+Class #2            -
+  Class descriptor  : 'Landroid/os/BaseBundle;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Landroid/os/BaseBundle;)
+      name          : 'values'
+      type          : 'Ljava/util/Map;'
+      access        : 0x0010 (FINAL)
+  Direct methods    -
+    #0              : (in Landroid/os/BaseBundle;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 11 16-bit code units
+00123c:                                        |[00123c] android.os.BaseBundle.<init>:()V
+00124c: 7010 6600 0100                         |0000: invoke-direct {v1}, Ljava/lang/Object;.<init>:()V // method@0066
+001252: 2200 4000                              |0003: new-instance v0, Ljava/util/HashMap; // type@0040
+001256: 7010 7b00 0000                         |0005: invoke-direct {v0}, Ljava/util/HashMap;.<init>:()V // method@007b
+00125c: 5b10 0100                              |0008: iput-object v0, v1, Landroid/os/BaseBundle;.values:Ljava/util/Map; // field@0001
+001260: 0e00                                   |000a: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=7
+        0x0003 line=8
+      locals        :
+        0x0000 - 0x000b reg=1 this Landroid/os/BaseBundle;
+
+  Virtual methods   -
+    #0              : (in Landroid/os/BaseBundle;)
+      name          : 'containsKey'
+      type          : '(Ljava/lang/String;)Z'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 7 16-bit code units
+0011f8:                                        |[0011f8] android.os.BaseBundle.containsKey:(Ljava/lang/String;)Z
+001208: 5400 0100                              |0000: iget-object v0, v0, Landroid/os/BaseBundle;.values:Ljava/util/Map; // field@0001
+00120c: 7220 7d00 1000                         |0002: invoke-interface {v0, v1}, Ljava/util/Map;.containsKey:(Ljava/lang/Object;)Z // method@007d
+001212: 0a00                                   |0005: move-result v0
+001214: 0f00                                   |0006: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=19
+      locals        :
+        0x0000 - 0x0007 reg=0 this Landroid/os/BaseBundle;
+        0x0000 - 0x0007 reg=1 (null) Ljava/lang/String;
+
+    #1              : (in Landroid/os/BaseBundle;)
+      name          : 'getString'
+      type          : '(Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 9 16-bit code units
+001218:                                        |[001218] android.os.BaseBundle.getString:(Ljava/lang/String;)Ljava/lang/String;
+001228: 5400 0100                              |0000: iget-object v0, v0, Landroid/os/BaseBundle;.values:Ljava/util/Map; // field@0001
+00122c: 7220 7e00 1000                         |0002: invoke-interface {v0, v1}, Ljava/util/Map;.get:(Ljava/lang/Object;)Ljava/lang/Object; // method@007e
+001232: 0c00                                   |0005: move-result-object v0
+001234: 1f00 3900                              |0006: check-cast v0, Ljava/lang/String; // type@0039
+001238: 1100                                   |0008: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=15
+      locals        :
+        0x0000 - 0x0009 reg=0 this Landroid/os/BaseBundle;
+        0x0000 - 0x0009 reg=1 (null) Ljava/lang/String;
+
+    #2              : (in Landroid/os/BaseBundle;)
+      name          : 'putString'
+      type          : '(Ljava/lang/String;Ljava/lang/String;)V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 3
+      insns size    : 6 16-bit code units
+001264:                                        |[001264] android.os.BaseBundle.putString:(Ljava/lang/String;Ljava/lang/String;)V
+001274: 5400 0100                              |0000: iget-object v0, v0, Landroid/os/BaseBundle;.values:Ljava/util/Map; // field@0001
+001278: 7230 7f00 1002                         |0002: invoke-interface {v0, v1, v2}, Ljava/util/Map;.put:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object; // method@007f
+00127e: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=11
+      locals        :
+        0x0000 - 0x0006 reg=0 this Landroid/os/BaseBundle;
+        0x0000 - 0x0006 reg=1 (null) Ljava/lang/String;
+        0x0000 - 0x0006 reg=2 (null) Ljava/lang/String;
+
+  source_file_idx   : 101 (SourceFile)
+
+Class #3            -
+  Class descriptor  : 'Landroid/os/Bundle;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Landroid/os/BaseBundle;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Landroid/os/Bundle;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0012b4:                                        |[0012b4] android.os.Bundle.<init>:()V
+0012c4: 7010 0600 0000                         |0000: invoke-direct {v0}, Landroid/os/BaseBundle;.<init>:()V // method@0006
+0012ca: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=4
+      locals        :
+        0x0000 - 0x0004 reg=0 this Landroid/os/Bundle;
+
+  Virtual methods   -
+    #0              : (in Landroid/os/Bundle;)
+      name          : 'getInt'
+      type          : '(Ljava/lang/String;)I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 17 16-bit code units
+001280:                                        |[001280] android.os.Bundle.getInt:(Ljava/lang/String;)I
+001290: 5400 0100                              |0000: iget-object v0, v0, Landroid/os/BaseBundle;.values:Ljava/util/Map; // field@0001
+001294: 7220 7e00 1000                         |0002: invoke-interface {v0, v1}, Ljava/util/Map;.get:(Ljava/lang/Object;)Ljava/lang/Object; // method@007e
+00129a: 0c00                                   |0005: move-result-object v0
+00129c: 1f00 3900                              |0006: check-cast v0, Ljava/lang/String; // type@0039
+0012a0: 3900 0400                              |0008: if-nez v0, 000c // +0004
+0012a4: 1200                                   |000a: const/4 v0, #int 0 // #0
+0012a6: 0f00                                   |000b: return v0
+0012a8: 6e10 6b00 0000                         |000c: invoke-virtual {v0}, Ljava/lang/String;.length:()I // method@006b
+0012ae: 0a00                                   |000f: move-result v0
+0012b0: 0f00                                   |0010: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=6
+        0x000c line=7
+      locals        :
+        0x0000 - 0x0011 reg=0 this Landroid/os/Bundle;
+        0x0000 - 0x0011 reg=1 (null) Ljava/lang/String;
+
+  source_file_idx   : 101 (SourceFile)
+
+Class #4            -
+  Class descriptor  : 'Landroid/os/PersistableBundle;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Landroid/os/BaseBundle;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Landroid/os/PersistableBundle;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001304:                                        |[001304] android.os.PersistableBundle.<init>:()V
+001314: 7010 0600 0000                         |0000: invoke-direct {v0}, Landroid/os/BaseBundle;.<init>:()V // method@0006
+00131a: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=4
+      locals        :
+        0x0000 - 0x0004 reg=0 this Landroid/os/PersistableBundle;
+
+  Virtual methods   -
+    #0              : (in Landroid/os/PersistableBundle;)
+      name          : 'getLong'
+      type          : '(Ljava/lang/String;)J'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 19 16-bit code units
+0012cc:                                        |[0012cc] android.os.PersistableBundle.getLong:(Ljava/lang/String;)J
+0012dc: 5400 0100                              |0000: iget-object v0, v0, Landroid/os/BaseBundle;.values:Ljava/util/Map; // field@0001
+0012e0: 7220 7e00 1000                         |0002: invoke-interface {v0, v1}, Ljava/util/Map;.get:(Ljava/lang/Object;)Ljava/lang/Object; // method@007e
+0012e6: 0c00                                   |0005: move-result-object v0
+0012e8: 1f00 3900                              |0006: check-cast v0, Ljava/lang/String; // type@0039
+0012ec: 3900 0500                              |0008: if-nez v0, 000d // +0005
+0012f0: 1600 0000                              |000a: const-wide/16 v0, #int 0 // #0
+0012f4: 1000                                   |000c: return-wide v0
+0012f6: 6e10 6a00 0000                         |000d: invoke-virtual {v0}, Ljava/lang/String;.hashCode:()I // method@006a
+0012fc: 0a00                                   |0010: move-result v0
+0012fe: 8100                                   |0011: int-to-long v0, v0
+001300: 1000                                   |0012: return-wide v0
+      catches       : (none)
+      positions     :
+        0x0000 line=6
+        0x000d line=7
+      locals        :
+        0x0000 - 0x0013 reg=0 this Landroid/os/PersistableBundle;
+        0x0000 - 0x0013 reg=1 (null) Ljava/lang/String;
+
+  source_file_idx   : 101 (SourceFile)
+
+Class #5            -
+  Class descriptor  : 'Lfx/java/naming/Base1;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/naming/Base1;)
+      name          : 'count'
+      type          : 'I'
+      access        : 0x0000 ()
+  Direct methods    -
+    #0              : (in Lfx/java/naming/Base1;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001334:                                        |[001334] fx.java.naming.Base1.<init>:()V
+001344: 7010 6600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0066
+00134a: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=71
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/naming/Base1;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/naming/Base1;)
+      name          : 'a'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+00131c:                                        |[00131c] fx.java.naming.Base1.a:()I
+00132c: 5200 0200                              |0000: iget v0, v0, Lfx/java/naming/Base1;.count:I // field@0002
+001330: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=75
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/java/naming/Base1;
+
+  source_file_idx   : 101 (SourceFile)
+
+Class #6            -
+  Class descriptor  : 'Lfx/java/naming/Left;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/naming/Left;)
+      name          : 'g'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0000 ()
+  Direct methods    -
+    #0              : (in Lfx/java/naming/Left;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 8 16-bit code units
+0015f0:                                        |[0015f0] fx.java.naming.Left.<init>:()V
+001600: 7010 6600 0100                         |0000: invoke-direct {v1}, Ljava/lang/Object;.<init>:()V // method@0066
+001606: 1a00 1500                              |0003: const-string v0, "L.g" // string@0015
+00160a: 5b10 0800                              |0005: iput-object v0, v1, Lfx/java/naming/Left;.g:Ljava/lang/String; // field@0008
+00160e: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=66
+        0x0003 line=67
+      locals        :
+        0x0000 - 0x0008 reg=1 this Lfx/java/naming/Left;
+
+  Virtual methods   -
+  source_file_idx   : 101 (SourceFile)
+
+Class #7            -
+  Class descriptor  : 'Lfx/java/naming/Right;'
+  Access flags      : 0x0600 (INTERFACE ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/java/naming/Right;)
+      name          : 'h'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/naming/Right;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 10 16-bit code units
+001e28:                                        |[001e28] fx.java.naming.Right.<clinit>:()V
+001e38: 2200 3900                              |0000: new-instance v0, Ljava/lang/String; // type@0039
+001e3c: 1a01 6300                              |0002: const-string v1, "R.h" // string@0063
+001e40: 7020 6900 1000                         |0004: invoke-direct {v0, v1}, Ljava/lang/String;.<init>:(Ljava/lang/String;)V // method@0069
+001e46: 6900 1000                              |0007: sput-object v0, Lfx/java/naming/Right;.h:Ljava/lang/String; // field@0010
+001e4a: 0e00                                   |0009: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=71
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 101 (SourceFile)
+
+Class #8            -
+  Class descriptor  : 'Lfx/java/naming/Both;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Lfx/java/naming/Left;'
+  Interfaces        -
+    #0              : 'Lfx/java/naming/Right;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/naming/Both;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001390:                                        |[001390] fx.java.naming.Both.<init>:()V
+0013a0: 7010 2200 0000                         |0000: invoke-direct {v0}, Lfx/java/naming/Left;.<init>:()V // method@0022
+0013a6: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=74
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/naming/Both;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/naming/Both;)
+      name          : 'both'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 25 16-bit code units
+00134c:                                        |[00134c] fx.java.naming.Both.both:()Ljava/lang/String;
+00135c: 5422 0800                              |0000: iget-object v2, v2, Lfx/java/naming/Left;.g:Ljava/lang/String; // field@0008
+001360: 6200 1000                              |0002: sget-object v0, Lfx/java/naming/Right;.h:Ljava/lang/String; // field@0010
+001364: 2201 3a00                              |0004: new-instance v1, Ljava/lang/StringBuilder; // type@003a
+001368: 7010 7000 0100                         |0006: invoke-direct {v1}, Ljava/lang/StringBuilder;.<init>:()V // method@0070
+00136e: 6e20 7400 2100                         |0009: invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+001374: 1a02 e900                              |000c: const-string v2, "|" // string@00e9
+001378: 6e20 7400 2100                         |000e: invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+00137e: 6e20 7400 0100                         |0011: invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+001384: 6e10 7600 0100                         |0014: invoke-virtual {v1}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0076
+00138a: 0c02                                   |0017: move-result-object v2
+00138c: 1102                                   |0018: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=76
+      locals        :
+        0x0000 - 0x0019 reg=2 this Lfx/java/naming/Both;
+
+  source_file_idx   : 101 (SourceFile)
+
+Class #9            -
+  Class descriptor  : 'Lfx/java/naming/Box;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/java/naming/Box;)
+      name          : 'total'
+      type          : 'I'
+      access        : 0x000a (PRIVATE STATIC)
+  Instance fields   -
+    #0              : (in Lfx/java/naming/Box;)
+      name          : 'value'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0002 (PRIVATE)
+  Direct methods    -
+    #0              : (in Lfx/java/naming/Box;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0013d8:                                        |[0013d8] fx.java.naming.Box.<init>:()V
+0013e8: 7010 6600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0066
+0013ee: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=49
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/naming/Box;
+
+    #1              : (in Lfx/java/naming/Box;)
+      name          : 'c'
+      type          : '()I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 3 16-bit code units
+0013a8:                                        |[0013a8] fx.java.naming.Box.c:()I
+0013b8: 6000 0300                              |0000: sget v0, Lfx/java/naming/Box;.total:I // field@0003
+0013bc: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=62
+      locals        :
+
+    #2              : (in Lfx/java/naming/Box;)
+      name          : 'd'
+      type          : '(I)V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+001408:                                        |[001408] fx.java.naming.Box.d:(I)V
+001418: 6700 0300                              |0000: sput v0, Lfx/java/naming/Box;.total:I // field@0003
+00141c: 0e00                                   |0002: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=66
+      locals        :
+        0x0000 - 0x0003 reg=0 (null) I
+
+  Virtual methods   -
+    #0              : (in Lfx/java/naming/Box;)
+      name          : 'a'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0013c0:                                        |[0013c0] fx.java.naming.Box.a:()Ljava/lang/String;
+0013d0: 5400 0400                              |0000: iget-object v0, v0, Lfx/java/naming/Box;.value:Ljava/lang/String; // field@0004
+0013d4: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=54
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/java/naming/Box;
+
+    #1              : (in Lfx/java/naming/Box;)
+      name          : 'b'
+      type          : '(Ljava/lang/String;)V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 0
+      insns size    : 3 16-bit code units
+0013f0:                                        |[0013f0] fx.java.naming.Box.b:(Ljava/lang/String;)V
+001400: 5b01 0400                              |0000: iput-object v1, v0, Lfx/java/naming/Box;.value:Ljava/lang/String; // field@0004
+001404: 0e00                                   |0002: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=58
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/java/naming/Box;
+        0x0000 - 0x0003 reg=1 (null) Ljava/lang/String;
+
+  source_file_idx   : 101 (SourceFile)
+
+Class #10            -
+  Class descriptor  : 'Lfx/java/naming/P4;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/naming/P4;)
+      name          : 'mode'
+      type          : 'I'
+      access        : 0x0000 ()
+  Direct methods    -
+    #0              : (in Lfx/java/naming/P4;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001de0:                                        |[001de0] fx.java.naming.P4.<init>:()V
+001df0: 7010 6600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0066
+001df6: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=134
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/naming/P4;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/naming/P4;)
+      name          : 'g'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+001dc8:                                        |[001dc8] fx.java.naming.P4.g:()I
+001dd8: 5200 0e00                              |0000: iget v0, v0, Lfx/java/naming/P4;.mode:I // field@000e
+001ddc: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=138
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/java/naming/P4;
+
+  source_file_idx   : 101 (SourceFile)
+
+Class #11            -
+  Class descriptor  : 'Lfx/java/naming/HasMode;'
+  Access flags      : 0x0600 (INTERFACE ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lfx/java/naming/HasMode;)
+      name          : 'getMode'
+      type          : '()I'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+  source_file_idx   : 101 (SourceFile)
+
+Class #12            -
+  Class descriptor  : 'Lfx/java/naming/C4;'
+  Access flags      : 0x0400 (ABSTRACT)
+  Superclass        : 'Lfx/java/naming/P4;'
+  Interfaces        -
+    #0              : 'Lfx/java/naming/HasMode;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/naming/C4;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001420:                                        |[001420] fx.java.naming.C4.<init>:()V
+001430: 7010 4000 0000                         |0000: invoke-direct {v0}, Lfx/java/naming/P4;.<init>:()V // method@0040
+001436: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=142
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/naming/C4;
+
+  Virtual methods   -
+  source_file_idx   : 101 (SourceFile)
+
+Class #13            -
+  Class descriptor  : 'Lfx/java/naming/Par3;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/naming/Par3;)
+      name          : 'level'
+      type          : 'I'
+      access        : 0x0000 ()
+  Direct methods    -
+    #0              : (in Lfx/java/naming/Par3;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001e10:                                        |[001e10] fx.java.naming.Par3.<init>:()V
+001e20: 7010 6600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0066
+001e26: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=115
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/naming/Par3;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/naming/Par3;)
+      name          : 'f'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+001df8:                                        |[001df8] fx.java.naming.Par3.f:()I
+001e08: 5200 0f00                              |0000: iget v0, v0, Lfx/java/naming/Par3;.level:I // field@000f
+001e0c: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=119
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/java/naming/Par3;
+
+  source_file_idx   : 101 (SourceFile)
+
+Class #14            -
+  Class descriptor  : 'Lfx/java/naming/Ch3;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Lfx/java/naming/Par3;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/naming/Ch3;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001450:                                        |[001450] fx.java.naming.Ch3.<init>:()V
+001460: 7010 4200 0000                         |0000: invoke-direct {v0}, Lfx/java/naming/Par3;.<init>:()V // method@0042
+001466: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=123
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/naming/Ch3;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/naming/Ch3;)
+      name          : 'getLevel'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+001438:                                        |[001438] fx.java.naming.Ch3.getLevel:()I
+001448: 1300 0900                              |0000: const/16 v0, #int 9 // #9
+00144c: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 101 (SourceFile)
+
+Class #15            -
+  Class descriptor  : 'Lfx/java/naming/Consts;'
+  Access flags      : 0x0600 (INTERFACE ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/java/naming/Consts;)
+      name          : 'e'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/naming/Consts;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 10 16-bit code units
+0014cc:                                        |[0014cc] fx.java.naming.Consts.<clinit>:()V
+0014dc: 2200 3900                              |0000: new-instance v0, Ljava/lang/String; // type@0039
+0014e0: 1a01 0e00                              |0002: const-string v1, "I.e" // string@000e
+0014e4: 7020 6900 1000                         |0004: invoke-direct {v0, v1}, Ljava/lang/String;.<init>:(Ljava/lang/String;)V // method@0069
+0014ea: 6900 0600                              |0007: sput-object v0, Lfx/java/naming/Consts;.e:Ljava/lang/String; // field@0006
+0014ee: 0e00                                   |0009: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=54
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 101 (SourceFile)
+
+Class #16            -
+  Class descriptor  : 'Lfx/java/naming/ConstUser;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lfx/java/naming/Consts;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/naming/ConstUser;)
+      name          : 'f'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0000 ()
+  Direct methods    -
+    #0              : (in Lfx/java/naming/ConstUser;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 8 16-bit code units
+0014ac:                                        |[0014ac] fx.java.naming.ConstUser.<init>:()V
+0014bc: 7010 6600 0100                         |0000: invoke-direct {v1}, Ljava/lang/Object;.<init>:()V // method@0066
+0014c2: 1a00 0c00                              |0003: const-string v0, "D.f" // string@000c
+0014c6: 5b10 0500                              |0005: iput-object v0, v1, Lfx/java/naming/ConstUser;.f:Ljava/lang/String; // field@0005
+0014ca: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=57
+        0x0003 line=58
+      locals        :
+        0x0000 - 0x0008 reg=1 this Lfx/java/naming/ConstUser;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/naming/ConstUser;)
+      name          : 'both'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 25 16-bit code units
+001468:                                        |[001468] fx.java.naming.ConstUser.both:()Ljava/lang/String;
+001478: 6200 0600                              |0000: sget-object v0, Lfx/java/naming/Consts;.e:Ljava/lang/String; // field@0006
+00147c: 5422 0500                              |0002: iget-object v2, v2, Lfx/java/naming/ConstUser;.f:Ljava/lang/String; // field@0005
+001480: 2201 3a00                              |0004: new-instance v1, Ljava/lang/StringBuilder; // type@003a
+001484: 7010 7000 0100                         |0006: invoke-direct {v1}, Ljava/lang/StringBuilder;.<init>:()V // method@0070
+00148a: 6e20 7400 0100                         |0009: invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+001490: 1a00 e900                              |000c: const-string v0, "|" // string@00e9
+001494: 6e20 7400 0100                         |000e: invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+00149a: 6e20 7400 2100                         |0011: invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+0014a0: 6e10 7600 0100                         |0014: invoke-virtual {v1}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0076
+0014a6: 0c02                                   |0017: move-result-object v2
+0014a8: 1102                                   |0018: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=61
+      locals        :
+        0x0000 - 0x0019 reg=2 this Lfx/java/naming/ConstUser;
+
+  source_file_idx   : 101 (SourceFile)
+
+Class #17            -
+  Class descriptor  : 'Lfx/java/naming/Fields;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/naming/Fields;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0015a8:                                        |[0015a8] fx.java.naming.Fields.<init>:()V
+0015b8: 7010 6600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0066
+0015be: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=19
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/naming/Fields;
+
+    #1              : (in Lfx/java/naming/Fields;)
+      name          : 'all'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 7
+      ins           : 0
+      outs          : 2
+      insns size    : 84 16-bit code units
+0014f0:                                        |[0014f0] fx.java.naming.Fields.all:()Ljava/lang/String;
+001500: 7100 4b00 0000                         |0000: invoke-static {}, Lfx/java/naming/StaticSub;.both:()Ljava/lang/String; // method@004b
+001506: 0c00                                   |0003: move-result-object v0
+001508: 7100 3c00 0000                         |0004: invoke-static {}, Lfx/java/naming/OtherReader;.read:()Ljava/lang/String; // method@003c
+00150e: 0c01                                   |0007: move-result-object v1
+001510: 2202 1300                              |0008: new-instance v2, Lfx/java/naming/ConstUser; // type@0013
+001514: 7010 1a00 0200                         |000a: invoke-direct {v2}, Lfx/java/naming/ConstUser;.<init>:()V // method@001a
+00151a: 6e10 1b00 0200                         |000d: invoke-virtual {v2}, Lfx/java/naming/ConstUser;.both:()Ljava/lang/String; // method@001b
+001520: 0c02                                   |0010: move-result-object v2
+001522: 2203 0f00                              |0011: new-instance v3, Lfx/java/naming/Both; // type@000f
+001526: 7010 1000 0300                         |0013: invoke-direct {v3}, Lfx/java/naming/Both;.<init>:()V // method@0010
+00152c: 6e10 1100 0300                         |0016: invoke-virtual {v3}, Lfx/java/naming/Both;.both:()Ljava/lang/String; // method@0011
+001532: 0c03                                   |0019: move-result-object v3
+001534: 7100 5100 0000                         |001a: invoke-static {}, Lfx/java/naming/Tee;.run:()Ljava/lang/String; // method@0051
+00153a: 0c04                                   |001d: move-result-object v4
+00153c: 2205 2200                              |001e: new-instance v5, Lfx/java/naming/ShortTypes; // type@0022
+001540: 7010 4500 0500                         |0020: invoke-direct {v5}, Lfx/java/naming/ShortTypes;.<init>:()V // method@0045
+001546: 6e10 4600 0500                         |0023: invoke-virtual {v5}, Lfx/java/naming/ShortTypes;.first:()Ljava/lang/Long; // method@0046
+00154c: 0c05                                   |0026: move-result-object v5
+00154e: 2206 3a00                              |0027: new-instance v6, Ljava/lang/StringBuilder; // type@003a
+001552: 7010 7000 0600                         |0029: invoke-direct {v6}, Ljava/lang/StringBuilder;.<init>:()V // method@0070
+001558: 6e20 7400 0600                         |002c: invoke-virtual {v6, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+00155e: 1a00 0400                              |002f: const-string v0, "/" // string@0004
+001562: 6e20 7400 0600                         |0031: invoke-virtual {v6, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+001568: 6e20 7400 1600                         |0034: invoke-virtual {v6, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+00156e: 6e20 7400 0600                         |0037: invoke-virtual {v6, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+001574: 6e20 7400 2600                         |003a: invoke-virtual {v6, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+00157a: 6e20 7400 0600                         |003d: invoke-virtual {v6, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+001580: 6e20 7400 3600                         |0040: invoke-virtual {v6, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+001586: 6e20 7400 0600                         |0043: invoke-virtual {v6, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+00158c: 6e20 7400 4600                         |0046: invoke-virtual {v6, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+001592: 6e20 7400 0600                         |0049: invoke-virtual {v6, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+001598: 6e20 7300 5600                         |004c: invoke-virtual {v6, v5}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0073
+00159e: 6e10 7600 0600                         |004f: invoke-virtual {v6}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0076
+0015a4: 0c00                                   |0052: move-result-object v0
+0015a6: 1100                                   |0053: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=22
+        0x0004 line=23
+        0x000d line=24
+        0x0016 line=25
+        0x001a line=26
+        0x0023 line=27
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 101 (SourceFile)
+
+Class #18            -
+  Class descriptor  : 'Lfx/java/naming/Sup2;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/naming/Sup2;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001f90:                                        |[001f90] fx.java.naming.Sup2.<init>:()V
+001fa0: 7010 6600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0066
+001fa6: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=100
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/naming/Sup2;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/naming/Sup2;)
+      name          : 'getSize'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 2 16-bit code units
+001f7c:                                        |[001f7c] fx.java.naming.Sup2.getSize:()I
+001f8c: 1200                                   |0000: const/4 v0, #int 0 // #0
+001f8e: 0f00                                   |0001: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 101 (SourceFile)
+
+Class #19            -
+  Class descriptor  : 'Lfx/java/naming/Kid2;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Lfx/java/naming/Sup2;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/naming/Kid2;)
+      name          : 'size'
+      type          : 'I'
+      access        : 0x0000 ()
+  Direct methods    -
+    #0              : (in Lfx/java/naming/Kid2;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0015d8:                                        |[0015d8] fx.java.naming.Kid2.<init>:()V
+0015e8: 7010 4e00 0000                         |0000: invoke-direct {v0}, Lfx/java/naming/Sup2;.<init>:()V // method@004e
+0015ee: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=106
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/naming/Kid2;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/naming/Kid2;)
+      name          : 'e'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0015c0:                                        |[0015c0] fx.java.naming.Kid2.e:()I
+0015d0: 5200 0700                              |0000: iget v0, v0, Lfx/java/naming/Kid2;.size:I // field@0007
+0015d4: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=110
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/java/naming/Kid2;
+
+  source_file_idx   : 101 (SourceFile)
+
+Class #20            -
+  Class descriptor  : 'Lfx/java/naming/Locals$Ctx;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/naming/Locals$Ctx;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001634:                                        |[001634] fx.java.naming.Locals$Ctx.<init>:()V
+001644: 7010 6600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0066
+00164a: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=24
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/naming/Locals$Ctx;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/naming/Locals$Ctx;)
+      name          : 'getSystemService'
+      type          : '(Ljava/lang/String;)Ljava/lang/Object;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 1
+      insns size    : 10 16-bit code units
+001610:                                        |[001610] fx.java.naming.Locals$Ctx.getSystemService:(Ljava/lang/String;)Ljava/lang/Object;
+001620: 6e10 6b00 0200                         |0000: invoke-virtual {v2}, Ljava/lang/String;.length:()I // method@006b
+001626: 0a01                                   |0003: move-result v1
+001628: 1240                                   |0004: const/4 v0, #int 4 // #4
+00162a: 3701 0300                              |0005: if-le v1, v0, 0008 // +0003
+00162e: 1102                                   |0007: return-object v2
+001630: 1201                                   |0008: const/4 v1, #int 0 // #0
+001632: 1101                                   |0009: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=26
+      locals        :
+        0x0000 - 0x000a reg=1 this Lfx/java/naming/Locals$Ctx;
+        0x0000 - 0x000a reg=2 (null) Ljava/lang/String;
+
+  source_file_idx   : 101 (SourceFile)
+
+Class #21            -
+  Class descriptor  : 'Lfx/java/naming/Locals;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/naming/Locals;)
+      name          : 'secretValue'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+  Direct methods    -
+    #0              : (in Lfx/java/naming/Locals;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 8 16-bit code units
+001bf8:                                        |[001bf8] fx.java.naming.Locals.<init>:()V
+001c08: 7010 6600 0100                         |0000: invoke-direct {v1}, Ljava/lang/Object;.<init>:()V // method@0066
+001c0e: 1a00 a600                              |0003: const-string v0, "hidden" // string@00a6
+001c12: 5b10 0900                              |0005: iput-object v0, v1, Lfx/java/naming/Locals;.secretValue:Ljava/lang/String; // field@0009
+001c16: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=21
+        0x0003 line=30
+      locals        :
+        0x0000 - 0x0008 reg=1 this Lfx/java/naming/Locals;
+
+    #1              : (in Lfx/java/naming/Locals;)
+      name          : 'array'
+      type          : '(Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 26 16-bit code units
+00167c:                                        |[00167c] fx.java.naming.Locals.array:(Ljava/lang/String;)Ljava/lang/String;
+00168c: 1a00 0300                              |0000: const-string v0, "," // string@0003
+001690: 6e20 6c00 0200                         |0002: invoke-virtual {v2, v0}, Ljava/lang/String;.split:(Ljava/lang/String;)[Ljava/lang/String; // method@006c
+001696: 0c02                                   |0005: move-result-object v2
+001698: 2120                                   |0006: array-length v0, v2
+00169a: 1201                                   |0007: const/4 v1, #int 0 // #0
+00169c: 4602 0201                              |0008: aget-object v2, v2, v1
+0016a0: 2201 3a00                              |000a: new-instance v1, Ljava/lang/StringBuilder; // type@003a
+0016a4: 7010 7000 0100                         |000c: invoke-direct {v1}, Ljava/lang/StringBuilder;.<init>:()V // method@0070
+0016aa: 6e20 7200 0100                         |000f: invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0072
+0016b0: 6e20 7400 2100                         |0012: invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+0016b6: 6e10 7600 0100                         |0015: invoke-virtual {v1}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0076
+0016bc: 0c02                                   |0018: move-result-object v2
+0016be: 1102                                   |0019: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=128
+        0x0006 line=129
+      locals        :
+        0x0000 - 0x001a reg=2 (null) Ljava/lang/String;
+
+    #2              : (in Lfx/java/naming/Locals;)
+      name          : 'baseBundle'
+      type          : '(Landroid/os/BaseBundle;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 28 16-bit code units
+0016c0:                                        |[0016c0] fx.java.naming.Locals.baseBundle:(Landroid/os/BaseBundle;)Ljava/lang/String;
+0016d0: 1a00 e100                              |0000: const-string v0, "user-name" // string@00e1
+0016d4: 6e20 0800 0200                         |0002: invoke-virtual {v2, v0}, Landroid/os/BaseBundle;.getString:(Ljava/lang/String;)Ljava/lang/String; // method@0008
+0016da: 0c02                                   |0005: move-result-object v2
+0016dc: 3902 0500                              |0006: if-nez v2, 000b // +0005
+0016e0: 1a02 bc00                              |0008: const-string v2, "none" // string@00bc
+0016e4: 1102                                   |000a: return-object v2
+0016e6: 6e10 6b00 0200                         |000b: invoke-virtual {v2}, Ljava/lang/String;.length:()I // method@006b
+0016ec: 0a00                                   |000e: move-result v0
+0016ee: 2201 3a00                              |000f: new-instance v1, Ljava/lang/StringBuilder; // type@003a
+0016f2: 7020 7100 2100                         |0011: invoke-direct {v1, v2}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0071
+0016f8: 6e20 7200 0100                         |0014: invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0072
+0016fe: 6e10 7600 0100                         |0017: invoke-virtual {v1}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0076
+001704: 0c02                                   |001a: move-result-object v2
+001706: 1102                                   |001b: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=78
+        0x0008 line=79
+      locals        :
+        0x0000 - 0x001c reg=2 (null) Landroid/os/BaseBundle;
+
+    #3              : (in Lfx/java/naming/Locals;)
+      name          : 'bundle'
+      type          : '(Landroid/os/Bundle;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 53 16-bit code units
+001708:                                        |[001708] fx.java.naming.Locals.bundle:(Landroid/os/Bundle;)Ljava/lang/String;
+001718: 1a00 c200                              |0000: const-string v0, "payload_ready" // string@00c2
+00171c: 6e20 0700 0200                         |0002: invoke-virtual {v2, v0}, Landroid/os/BaseBundle;.containsKey:(Ljava/lang/String;)Z // method@0007
+001722: 0a00                                   |0005: move-result v0
+001724: 1a01 7800                              |0006: const-string v1, "bot_id" // string@0078
+001728: 6e20 0800 1200                         |0008: invoke-virtual {v2, v1}, Landroid/os/BaseBundle;.getString:(Ljava/lang/String;)Ljava/lang/String; // method@0008
+00172e: 0c02                                   |000b: move-result-object v2
+001730: 3800 0700                              |000c: if-eqz v0, 0013 // +0007
+001734: 6201 1d00                              |000e: sget-object v1, Ljava/lang/System;.out:Ljava/io/PrintStream; // field@001d
+001738: 6e20 6100 0100                         |0010: invoke-virtual {v1, v0}, Ljava/io/PrintStream;.println:(Z)V // method@0061
+00173e: 3902 1100                              |0013: if-nez v2, 0024 // +0011
+001742: 2202 3a00                              |0015: new-instance v2, Ljava/lang/StringBuilder; // type@003a
+001746: 1a01 bc00                              |0017: const-string v1, "none" // string@00bc
+00174a: 7020 7100 1200                         |0019: invoke-direct {v2, v1}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0071
+001750: 6e20 7500 0200                         |001c: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(Z)Ljava/lang/StringBuilder; // method@0075
+001756: 6e10 7600 0200                         |001f: invoke-virtual {v2}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0076
+00175c: 0c02                                   |0022: move-result-object v2
+00175e: 1102                                   |0023: return-object v2
+001760: 6e10 6b00 0200                         |0024: invoke-virtual {v2}, Ljava/lang/String;.length:()I // method@006b
+001766: 0a00                                   |0027: move-result v0
+001768: 2201 3a00                              |0028: new-instance v1, Ljava/lang/StringBuilder; // type@003a
+00176c: 7020 7100 2100                         |002a: invoke-direct {v1, v2}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0071
+001772: 6e20 7200 0100                         |002d: invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0072
+001778: 6e10 7600 0100                         |0030: invoke-virtual {v1}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0076
+00177e: 0c02                                   |0033: move-result-object v2
+001780: 1102                                   |0034: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=68
+        0x0006 line=69
+        0x000e line=71
+        0x0015 line=73
+      locals        :
+        0x0000 - 0x0035 reg=2 (null) Landroid/os/Bundle;
+
+    #4              : (in Lfx/java/naming/Locals;)
+      name          : 'duplicates'
+      type          : '(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 5
+      ins           : 2
+      outs          : 2
+      insns size    : 35 16-bit code units
+001784:                                        |[001784] fx.java.naming.Locals.duplicates:(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+001794: 6e10 6d00 0300                         |0000: invoke-virtual {v3}, Ljava/lang/String;.trim:()Ljava/lang/String; // method@006d
+00179a: 0c03                                   |0003: move-result-object v3
+00179c: 6e10 6d00 0400                         |0004: invoke-virtual {v4}, Ljava/lang/String;.trim:()Ljava/lang/String; // method@006d
+0017a2: 0c04                                   |0007: move-result-object v4
+0017a4: 6e10 6b00 0300                         |0008: invoke-virtual {v3}, Ljava/lang/String;.length:()I // method@006b
+0017aa: 0a00                                   |000b: move-result v0
+0017ac: 6e10 6b00 0400                         |000c: invoke-virtual {v4}, Ljava/lang/String;.length:()I // method@006b
+0017b2: 0a01                                   |000f: move-result v1
+0017b4: 2202 3a00                              |0010: new-instance v2, Ljava/lang/StringBuilder; // type@003a
+0017b8: 7020 7100 3200                         |0012: invoke-direct {v2, v3}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0071
+0017be: 6e20 7400 4200                         |0015: invoke-virtual {v2, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+0017c4: 6e20 7200 0200                         |0018: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0072
+0017ca: 6e20 7200 1200                         |001b: invoke-virtual {v2, v1}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0072
+0017d0: 6e10 7600 0200                         |001e: invoke-virtual {v2}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0076
+0017d6: 0c03                                   |0021: move-result-object v3
+0017d8: 1103                                   |0022: return-object v3
+      catches       : (none)
+      positions     :
+        0x0000 line=157
+        0x0004 line=158
+        0x0008 line=159
+      locals        :
+        0x0000 - 0x0023 reg=3 (null) Ljava/lang/String;
+        0x0000 - 0x0023 reg=4 (null) Ljava/lang/String;
+
+    #5              : (in Lfx/java/naming/Locals;)
+      name          : 'fieldLookup'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 0
+      outs          : 2
+      insns size    : 32 16-bit code units
+0017dc:                                        |[0017dc] fx.java.naming.Locals.fieldLookup:()Ljava/lang/String;
+0017ec: 1c00 1a00                              |0000: const-class v0, Lfx/java/naming/Locals; // type@001a
+0017f0: 1a01 d000                              |0002: const-string v1, "secretValue" // string@00d0
+0017f4: 6e20 6300 1000                         |0004: invoke-virtual {v0, v1}, Ljava/lang/Class;.getDeclaredField:(Ljava/lang/String;)Ljava/lang/reflect/Field; // method@0063
+0017fa: 0c00                                   |0007: move-result-object v0
+0017fc: 6e10 7800 0000                         |0008: invoke-virtual {v0}, Ljava/lang/reflect/Field;.getName:()Ljava/lang/String; // method@0078
+001802: 0c01                                   |000b: move-result-object v1
+001804: 6e10 7700 0000                         |000c: invoke-virtual {v0}, Ljava/lang/reflect/Field;.getModifiers:()I // method@0077
+00180a: 0a00                                   |000f: move-result v0
+00180c: 2202 3a00                              |0010: new-instance v2, Ljava/lang/StringBuilder; // type@003a
+001810: 7010 7000 0200                         |0012: invoke-direct {v2}, Ljava/lang/StringBuilder;.<init>:()V // method@0070
+001816: 6e20 7400 1200                         |0015: invoke-virtual {v2, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+00181c: 6e20 7200 0200                         |0018: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0072
+001822: 6e10 7600 0200                         |001b: invoke-virtual {v2}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0076
+001828: 0c00                                   |001e: move-result-object v0
+00182a: 1100                                   |001f: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=52
+        0x0008 line=53
+      locals        :
+
+    #6              : (in Lfx/java/naming/Locals;)
+      name          : 'hierarchyClass'
+      type          : '(I)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 32 16-bit code units
+00182c:                                        |[00182c] fx.java.naming.Locals.hierarchyClass:(I)Ljava/lang/String;
+00183c: 2200 2a00                              |0000: new-instance v0, Lfx/java/naming/ab; // type@002a
+001840: 7020 5800 2000                         |0002: invoke-direct {v0, v2}, Lfx/java/naming/ab;.<init>:(I)V // method@0058
+001846: 6e10 5700 0000                         |0005: invoke-virtual {v0}, Lfx/java/naming/Worker;.work:()V // method@0057
+00184c: 6e10 5900 0000                         |0008: invoke-virtual {v0}, Lfx/java/naming/ab;.toString:()Ljava/lang/String; // method@0059
+001852: 0c02                                   |000b: move-result-object v2
+001854: 6e10 6700 0000                         |000c: invoke-virtual {v0}, Ljava/lang/Object;.hashCode:()I // method@0067
+00185a: 0a00                                   |000f: move-result v0
+00185c: 2201 3a00                              |0010: new-instance v1, Ljava/lang/StringBuilder; // type@003a
+001860: 7010 7000 0100                         |0012: invoke-direct {v1}, Ljava/lang/StringBuilder;.<init>:()V // method@0070
+001866: 6e20 7400 2100                         |0015: invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+00186c: 6e20 7200 0100                         |0018: invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0072
+001872: 6e10 7600 0100                         |001b: invoke-virtual {v1}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0076
+001878: 0c02                                   |001e: move-result-object v2
+00187a: 1102                                   |001f: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=134
+        0x0005 line=135
+        0x0008 line=136
+      locals        :
+        0x0000 - 0x0020 reg=2 (null) I
+
+    #7              : (in Lfx/java/naming/Locals;)
+      name          : 'hierarchyInterface'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 16 16-bit code units
+00164c:                                        |[00164c] fx.java.naming.Locals.hierarchyInterface:(I)I
+00165c: 2200 2b00                              |0000: new-instance v0, Lfx/java/naming/ac; // type@002b
+001660: 7020 5a00 1000                         |0002: invoke-direct {v0, v1}, Lfx/java/naming/ac;.<init>:(I)V // method@005a
+001666: 6e10 5b00 0000                         |0005: invoke-virtual {v0}, Lfx/java/naming/ac;.run:()V // method@005b
+00166c: 5201 1a00                              |0008: iget v1, v0, Lfx/java/naming/ac;.count:I // field@001a
+001670: 6e10 6700 0000                         |000a: invoke-virtual {v0}, Ljava/lang/Object;.hashCode:()I // method@0067
+001676: 0a00                                   |000d: move-result v0
+001678: b010                                   |000e: add-int/2addr v0, v1
+00167a: 0f00                                   |000f: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=141
+        0x0005 line=142
+        0x0008 line=143
+      locals        :
+        0x0000 - 0x0010 reg=1 (null) I
+
+    #8              : (in Lfx/java/naming/Locals;)
+      name          : 'intent'
+      type          : '(Landroid/content/Intent;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 53 16-bit code units
+00187c:                                        |[00187c] fx.java.naming.Locals.intent:(Landroid/content/Intent;)Ljava/lang/String;
+00188c: 1a00 7c00                              |0000: const-string v0, "c2_url" // string@007c
+001890: 6e20 0100 0200                         |0002: invoke-virtual {v2, v0}, Landroid/content/Intent;.getStringExtra:(Ljava/lang/String;)Ljava/lang/String; // method@0001
+001896: 0c00                                   |0005: move-result-object v0
+001898: 1a01 c100                              |0006: const-string v1, "payload" // string@00c1
+00189c: 6e20 0200 1200                         |0008: invoke-virtual {v2, v1}, Landroid/content/Intent;.hasExtra:(Ljava/lang/String;)Z // method@0002
+0018a2: 0a02                                   |000b: move-result v2
+0018a4: 3802 0700                              |000c: if-eqz v2, 0013 // +0007
+0018a8: 6201 1d00                              |000e: sget-object v1, Ljava/lang/System;.out:Ljava/io/PrintStream; // field@001d
+0018ac: 6e20 6100 2100                         |0010: invoke-virtual {v1, v2}, Ljava/io/PrintStream;.println:(Z)V // method@0061
+0018b2: 3900 1100                              |0013: if-nez v0, 0024 // +0011
+0018b6: 2200 3a00                              |0015: new-instance v0, Ljava/lang/StringBuilder; // type@003a
+0018ba: 1a01 bc00                              |0017: const-string v1, "none" // string@00bc
+0018be: 7020 7100 1000                         |0019: invoke-direct {v0, v1}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0071
+0018c4: 6e20 7500 2000                         |001c: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(Z)Ljava/lang/StringBuilder; // method@0075
+0018ca: 6e10 7600 0000                         |001f: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0076
+0018d0: 0c02                                   |0022: move-result-object v2
+0018d2: 1102                                   |0023: return-object v2
+0018d4: 6e10 6b00 0000                         |0024: invoke-virtual {v0}, Ljava/lang/String;.length:()I // method@006b
+0018da: 0a02                                   |0027: move-result v2
+0018dc: 2201 3a00                              |0028: new-instance v1, Ljava/lang/StringBuilder; // type@003a
+0018e0: 7020 7100 0100                         |002a: invoke-direct {v1, v0}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0071
+0018e6: 6e20 7200 2100                         |002d: invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0072
+0018ec: 6e10 7600 0100                         |0030: invoke-virtual {v1}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0076
+0018f2: 0c02                                   |0033: move-result-object v2
+0018f4: 1102                                   |0034: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=58
+        0x0006 line=59
+        0x000e line=61
+        0x0015 line=63
+      locals        :
+        0x0000 - 0x0035 reg=2 (null) Landroid/content/Intent;
+
+    #9              : (in Lfx/java/naming/Locals;)
+      name          : 'json'
+      type          : '(Lorg/json/JSONObject;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 5
+      ins           : 1
+      outs          : 2
+      insns size    : 55 16-bit code units
+0018f8:                                        |[0018f8] fx.java.naming.Locals.json:(Lorg/json/JSONObject;)Ljava/lang/String;
+001908: 1a00 8800                              |0000: const-string v0, "device_id" // string@0088
+00190c: 6e20 8900 0400                         |0002: invoke-virtual {v4, v0}, Lorg/json/JSONObject;.isNull:(Ljava/lang/String;)Z // method@0089
+001912: 0a00                                   |0005: move-result v0
+001914: 1a01 7f00                              |0006: const-string v1, "command" // string@007f
+001918: 6e20 8800 1400                         |0008: invoke-virtual {v4, v1}, Lorg/json/JSONObject;.has:(Ljava/lang/String;)Z // method@0088
+00191e: 0a01                                   |000b: move-result v1
+001920: 1a02 b100                              |000c: const-string v2, "label" // string@00b1
+001924: 6e20 8a00 2400                         |000e: invoke-virtual {v4, v2}, Lorg/json/JSONObject;.optString:(Ljava/lang/String;)Ljava/lang/String; // method@008a
+00192a: 0c04                                   |0011: move-result-object v4
+00192c: 3800 0700                              |0012: if-eqz v0, 0019 // +0007
+001930: 6202 1d00                              |0014: sget-object v2, Ljava/lang/System;.out:Ljava/io/PrintStream; // field@001d
+001934: 6e20 6100 1200                         |0016: invoke-virtual {v2, v1}, Ljava/io/PrintStream;.println:(Z)V // method@0061
+00193a: 3801 0700                              |0019: if-eqz v1, 0020 // +0007
+00193e: 6202 1d00                              |001b: sget-object v2, Ljava/lang/System;.out:Ljava/io/PrintStream; // field@001d
+001942: 6e20 6100 0200                         |001d: invoke-virtual {v2, v0}, Ljava/io/PrintStream;.println:(Z)V // method@0061
+001948: 6e10 6b00 0400                         |0020: invoke-virtual {v4}, Ljava/lang/String;.length:()I // method@006b
+00194e: 0a02                                   |0023: move-result v2
+001950: 2203 3a00                              |0024: new-instance v3, Ljava/lang/StringBuilder; // type@003a
+001954: 7020 7100 4300                         |0026: invoke-direct {v3, v4}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0071
+00195a: 6e20 7200 2300                         |0029: invoke-virtual {v3, v2}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0072
+001960: 6e20 7500 0300                         |002c: invoke-virtual {v3, v0}, Ljava/lang/StringBuilder;.append:(Z)Ljava/lang/StringBuilder; // method@0075
+001966: 6e20 7500 1300                         |002f: invoke-virtual {v3, v1}, Ljava/lang/StringBuilder;.append:(Z)Ljava/lang/StringBuilder; // method@0075
+00196c: 6e10 7600 0300                         |0032: invoke-virtual {v3}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0076
+001972: 0c04                                   |0035: move-result-object v4
+001974: 1104                                   |0036: return-object v4
+      catches       : (none)
+      positions     :
+        0x0000 line=100
+        0x0006 line=101
+        0x000c line=102
+        0x0014 line=104
+        0x001b line=107
+        0x0020 line=109
+      locals        :
+        0x0000 - 0x0037 reg=4 (null) Lorg/json/JSONObject;
+
+    #10              : (in Lfx/java/naming/Locals;)
+      name          : 'knownService'
+      type          : '(Lfx/java/naming/Locals$Ctx;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 16 16-bit code units
+001978:                                        |[001978] fx.java.naming.Locals.knownService:(Lfx/java/naming/Locals$Ctx;)Ljava/lang/String;
+001988: 1a00 8100                              |0000: const-string v0, "connectivity" // string@0081
+00198c: 6e20 2400 0100                         |0002: invoke-virtual {v1, v0}, Lfx/java/naming/Locals$Ctx;.getSystemService:(Ljava/lang/String;)Ljava/lang/Object; // method@0024
+001992: 0c01                                   |0005: move-result-object v1
+001994: 3901 0500                              |0006: if-nez v1, 000b // +0005
+001998: 1a01 bc00                              |0008: const-string v1, "none" // string@00bc
+00199c: 1101                                   |000a: return-object v1
+00199e: 6e10 6800 0100                         |000b: invoke-virtual {v1}, Ljava/lang/Object;.toString:()Ljava/lang/String; // method@0068
+0019a4: 0c01                                   |000e: move-result-object v1
+0019a6: 1101                                   |000f: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=34
+        0x0008 line=35
+      locals        :
+        0x0000 - 0x0010 reg=1 (null) Lfx/java/naming/Locals$Ctx;
+
+    #11              : (in Lfx/java/naming/Locals;)
+      name          : 'map'
+      type          : '(Ljava/util/Map;Ljava/util/HashMap;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 6
+      ins           : 2
+      outs          : 3
+      insns size    : 65 16-bit code units
+0019a8:                                        |[0019a8] fx.java.naming.Locals.map:(Ljava/util/Map;Ljava/util/HashMap;)Ljava/lang/String;
+0019b8: 1a00 7f00                              |0000: const-string v0, "command" // string@007f
+0019bc: 7220 7e00 0400                         |0002: invoke-interface {v4, v0}, Ljava/util/Map;.get:(Ljava/lang/Object;)Ljava/lang/Object; // method@007e
+0019c2: 0c00                                   |0005: move-result-object v0
+0019c4: 1a01 d900                              |0006: const-string v1, "target" // string@00d9
+0019c8: 7220 7d00 1400                         |0008: invoke-interface {v4, v1}, Ljava/util/Map;.containsKey:(Ljava/lang/Object;)Z // method@007d
+0019ce: 0a04                                   |000b: move-result v4
+0019d0: 1a01 7d00                              |000c: const-string v1, "class" // string@007d
+0019d4: 1a02 e800                              |000e: const-string v2, "x" // string@00e8
+0019d8: 6e30 7c00 1502                         |0010: invoke-virtual {v5, v1, v2}, Ljava/util/HashMap;.getOrDefault:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object; // method@007c
+0019de: 0c05                                   |0013: move-result-object v5
+0019e0: 3804 0700                              |0014: if-eqz v4, 001b // +0007
+0019e4: 6201 1d00                              |0016: sget-object v1, Ljava/lang/System;.out:Ljava/io/PrintStream; // field@001d
+0019e8: 6e20 6100 4100                         |0018: invoke-virtual {v1, v4}, Ljava/io/PrintStream;.println:(Z)V // method@0061
+0019ee: 7110 6f00 0000                         |001b: invoke-static {v0}, Ljava/lang/String;.valueOf:(Ljava/lang/Object;)Ljava/lang/String; // method@006f
+0019f4: 0c01                                   |001e: move-result-object v1
+0019f6: 7110 6f00 0000                         |001f: invoke-static {v0}, Ljava/lang/String;.valueOf:(Ljava/lang/Object;)Ljava/lang/String; // method@006f
+0019fc: 0c00                                   |0022: move-result-object v0
+0019fe: 7110 6f00 0500                         |0023: invoke-static {v5}, Ljava/lang/String;.valueOf:(Ljava/lang/Object;)Ljava/lang/String; // method@006f
+001a04: 0c02                                   |0026: move-result-object v2
+001a06: 6e10 6700 0500                         |0027: invoke-virtual {v5}, Ljava/lang/Object;.hashCode:()I // method@0067
+001a0c: 0a05                                   |002a: move-result v5
+001a0e: 2203 3a00                              |002b: new-instance v3, Ljava/lang/StringBuilder; // type@003a
+001a12: 7020 7100 1300                         |002d: invoke-direct {v3, v1}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0071
+001a18: 6e20 7400 0300                         |0030: invoke-virtual {v3, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+001a1e: 6e20 7500 4300                         |0033: invoke-virtual {v3, v4}, Ljava/lang/StringBuilder;.append:(Z)Ljava/lang/StringBuilder; // method@0075
+001a24: 6e20 7400 2300                         |0036: invoke-virtual {v3, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+001a2a: 6e20 7200 5300                         |0039: invoke-virtual {v3, v5}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0072
+001a30: 6e10 7600 0300                         |003c: invoke-virtual {v3}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0076
+001a36: 0c04                                   |003f: move-result-object v4
+001a38: 1104                                   |0040: return-object v4
+      catches       : (none)
+      positions     :
+        0x0000 line=117
+        0x0006 line=118
+        0x000c line=119
+        0x0016 line=121
+        0x001b line=123
+      locals        :
+        0x0000 - 0x0041 reg=4 (null) Ljava/util/Map;
+        0x0000 - 0x0041 reg=5 (null) Ljava/util/HashMap;
+
+    #12              : (in Lfx/java/naming/Locals;)
+      name          : 'methodLookup'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 0
+      outs          : 3
+      insns size    : 38 16-bit code units
+001a3c:                                        |[001a3c] fx.java.naming.Locals.methodLookup:()Ljava/lang/String;
+001a4c: 1c00 3900                              |0000: const-class v0, Ljava/lang/String; // type@0039
+001a50: 2410 4800 0000                         |0002: filled-new-array {v0}, [Ljava/lang/Class; // type@0048
+001a56: 0c00                                   |0005: move-result-object v0
+001a58: 1c01 3500                              |0006: const-class v1, Ljava/lang/Integer; // type@0035
+001a5c: 1a02 c000                              |0008: const-string v2, "parseInt" // string@00c0
+001a60: 6e30 6400 2100                         |000a: invoke-virtual {v1, v2, v0}, Ljava/lang/Class;.getMethod:(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method; // method@0064
+001a66: 0c00                                   |000d: move-result-object v0
+001a68: 6e10 7900 0000                         |000e: invoke-virtual {v0}, Ljava/lang/reflect/Method;.getName:()Ljava/lang/String; // method@0079
+001a6e: 0c01                                   |0011: move-result-object v1
+001a70: 6e10 7a00 0000                         |0012: invoke-virtual {v0}, Ljava/lang/reflect/Method;.getParameterCount:()I // method@007a
+001a76: 0a00                                   |0015: move-result v0
+001a78: 2202 3a00                              |0016: new-instance v2, Ljava/lang/StringBuilder; // type@003a
+001a7c: 7010 7000 0200                         |0018: invoke-direct {v2}, Ljava/lang/StringBuilder;.<init>:()V // method@0070
+001a82: 6e20 7400 1200                         |001b: invoke-virtual {v2, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+001a88: 6e20 7200 0200                         |001e: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0072
+001a8e: 6e10 7600 0200                         |0021: invoke-virtual {v2}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0076
+001a94: 0c00                                   |0024: move-result-object v0
+001a96: 1100                                   |0025: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=46
+        0x000e line=47
+      locals        :
+
+    #13              : (in Lfx/java/naming/Locals;)
+      name          : 'otherService'
+      type          : '(Lfx/java/naming/Locals$Ctx;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 16 16-bit code units
+001a98:                                        |[001a98] fx.java.naming.Locals.otherService:(Lfx/java/naming/Locals$Ctx;)Ljava/lang/String;
+001aa8: 1a00 b800                              |0000: const-string v0, "my_thing" // string@00b8
+001aac: 6e20 2400 0100                         |0002: invoke-virtual {v1, v0}, Lfx/java/naming/Locals$Ctx;.getSystemService:(Ljava/lang/String;)Ljava/lang/Object; // method@0024
+001ab2: 0c01                                   |0005: move-result-object v1
+001ab4: 3901 0500                              |0006: if-nez v1, 000b // +0005
+001ab8: 1a01 bc00                              |0008: const-string v1, "none" // string@00bc
+001abc: 1101                                   |000a: return-object v1
+001abe: 6e10 6800 0100                         |000b: invoke-virtual {v1}, Ljava/lang/Object;.toString:()Ljava/lang/String; // method@0068
+001ac4: 0c01                                   |000e: move-result-object v1
+001ac6: 1101                                   |000f: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=40
+        0x0008 line=41
+      locals        :
+        0x0000 - 0x0010 reg=1 (null) Lfx/java/naming/Locals$Ctx;
+
+    #14              : (in Lfx/java/naming/Locals;)
+      name          : 'persistableBundle'
+      type          : '(Landroid/os/PersistableBundle;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 28 16-bit code units
+001ac8:                                        |[001ac8] fx.java.naming.Locals.persistableBundle:(Landroid/os/PersistableBundle;)Ljava/lang/String;
+001ad8: 1a00 7300                              |0000: const-string v0, "android.intent.extra.TEXT" // string@0073
+001adc: 6e20 0800 0200                         |0002: invoke-virtual {v2, v0}, Landroid/os/BaseBundle;.getString:(Ljava/lang/String;)Ljava/lang/String; // method@0008
+001ae2: 0c02                                   |0005: move-result-object v2
+001ae4: 3902 0500                              |0006: if-nez v2, 000b // +0005
+001ae8: 1a02 bc00                              |0008: const-string v2, "none" // string@00bc
+001aec: 1102                                   |000a: return-object v2
+001aee: 6e10 6b00 0200                         |000b: invoke-virtual {v2}, Ljava/lang/String;.length:()I // method@006b
+001af4: 0a00                                   |000e: move-result v0
+001af6: 2201 3a00                              |000f: new-instance v1, Ljava/lang/StringBuilder; // type@003a
+001afa: 7020 7100 2100                         |0011: invoke-direct {v1, v2}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0071
+001b00: 6e20 7200 0100                         |0014: invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0072
+001b06: 6e10 7600 0100                         |0017: invoke-virtual {v1}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0076
+001b0c: 0c02                                   |001a: move-result-object v2
+001b0e: 1102                                   |001b: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=84
+        0x0008 line=85
+      locals        :
+        0x0000 - 0x001c reg=2 (null) Landroid/os/PersistableBundle;
+
+    #15              : (in Lfx/java/naming/Locals;)
+      name          : 'prefs'
+      type          : '(Landroid/content/SharedPreferences;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 3
+      insns size    : 54 16-bit code units
+001b10:                                        |[001b10] fx.java.naming.Locals.prefs:(Landroid/content/SharedPreferences;)Ljava/lang/String;
+001b20: 1a00 dd00                              |0000: const-string v0, "token" // string@00dd
+001b24: 1201                                   |0002: const/4 v1, #int 0 // #0
+001b26: 7230 0500 0201                         |0003: invoke-interface {v2, v0, v1}, Landroid/content/SharedPreferences;.getString:(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String; // method@0005
+001b2c: 0c00                                   |0006: move-result-object v0
+001b2e: 1a01 7e00                              |0007: const-string v1, "com.bad.sample.DEVICE_ID" // string@007e
+001b32: 7220 0400 1200                         |0009: invoke-interface {v2, v1}, Landroid/content/SharedPreferences;.contains:(Ljava/lang/String;)Z // method@0004
+001b38: 0a02                                   |000c: move-result v2
+001b3a: 3802 0700                              |000d: if-eqz v2, 0014 // +0007
+001b3e: 6201 1d00                              |000f: sget-object v1, Ljava/lang/System;.out:Ljava/io/PrintStream; // field@001d
+001b42: 6e20 6100 2100                         |0011: invoke-virtual {v1, v2}, Ljava/io/PrintStream;.println:(Z)V // method@0061
+001b48: 3900 1100                              |0014: if-nez v0, 0025 // +0011
+001b4c: 2200 3a00                              |0016: new-instance v0, Ljava/lang/StringBuilder; // type@003a
+001b50: 1a01 bc00                              |0018: const-string v1, "none" // string@00bc
+001b54: 7020 7100 1000                         |001a: invoke-direct {v0, v1}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0071
+001b5a: 6e20 7500 2000                         |001d: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(Z)Ljava/lang/StringBuilder; // method@0075
+001b60: 6e10 7600 0000                         |0020: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0076
+001b66: 0c02                                   |0023: move-result-object v2
+001b68: 1102                                   |0024: return-object v2
+001b6a: 6e10 6b00 0000                         |0025: invoke-virtual {v0}, Ljava/lang/String;.length:()I // method@006b
+001b70: 0a02                                   |0028: move-result v2
+001b72: 2201 3a00                              |0029: new-instance v1, Ljava/lang/StringBuilder; // type@003a
+001b76: 7020 7100 0100                         |002b: invoke-direct {v1, v0}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0071
+001b7c: 6e20 7200 2100                         |002e: invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0072
+001b82: 6e10 7600 0100                         |0031: invoke-virtual {v1}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0076
+001b88: 0c02                                   |0034: move-result-object v2
+001b8a: 1102                                   |0035: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=90
+        0x0007 line=91
+        0x000f line=93
+        0x0016 line=95
+      locals        :
+        0x0000 - 0x0036 reg=2 (null) Landroid/content/SharedPreferences;
+
+    #16              : (in Lfx/java/naming/Locals;)
+      name          : 'restricted'
+      type          : '(I)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 3
+      insns size    : 46 16-bit code units
+001b8c:                                        |[001b8c] fx.java.naming.Locals.restricted:(I)Ljava/lang/String;
+001b9c: 2200 4400                              |0000: new-instance v0, Ljava/util/concurrent/atomic/AtomicInteger; // type@0044
+001ba0: 7020 8300 3000                         |0002: invoke-direct {v0, v3}, Ljava/util/concurrent/atomic/AtomicInteger;.<init>:(I)V // method@0083
+001ba6: 2203 4300                              |0005: new-instance v3, Ljava/util/Properties; // type@0043
+001baa: 7010 8000 0300                         |0007: invoke-direct {v3}, Ljava/util/Properties;.<init>:()V // method@0080
+001bb0: 6e10 8600 0000                         |000a: invoke-virtual {v0}, Ljava/util/concurrent/atomic/AtomicInteger;.toString:()Ljava/lang/String; // method@0086
+001bb6: 0c01                                   |000d: move-result-object v1
+001bb8: 1a02 b900                              |000e: const-string v2, "n" // string@00b9
+001bbc: 6e30 8200 2301                         |0010: invoke-virtual {v3, v2, v1}, Ljava/util/Properties;.setProperty:(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object; // method@0082
+001bc2: 6e10 8500 0000                         |0013: invoke-virtual {v0}, Ljava/util/concurrent/atomic/AtomicInteger;.incrementAndGet:()I // method@0085
+001bc8: 6e20 8100 2300                         |0016: invoke-virtual {v3, v2}, Ljava/util/Properties;.getProperty:(Ljava/lang/String;)Ljava/lang/String; // method@0081
+001bce: 0c03                                   |0019: move-result-object v3
+001bd0: 6e10 8400 0000                         |001a: invoke-virtual {v0}, Ljava/util/concurrent/atomic/AtomicInteger;.get:()I // method@0084
+001bd6: 0a00                                   |001d: move-result v0
+001bd8: 2201 3a00                              |001e: new-instance v1, Ljava/lang/StringBuilder; // type@003a
+001bdc: 7010 7000 0100                         |0020: invoke-direct {v1}, Ljava/lang/StringBuilder;.<init>:()V // method@0070
+001be2: 6e20 7400 3100                         |0023: invoke-virtual {v1, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+001be8: 6e20 7200 0100                         |0026: invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0072
+001bee: 6e10 7600 0100                         |0029: invoke-virtual {v1}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0076
+001bf4: 0c03                                   |002c: move-result-object v3
+001bf6: 1103                                   |002d: return-object v3
+      catches       : (none)
+      positions     :
+        0x0000 line=148
+        0x0005 line=149
+        0x000a line=150
+        0x0013 line=151
+        0x0016 line=152
+      locals        :
+        0x0000 - 0x002e reg=3 (null) I
+
+  Virtual methods   -
+  source_file_idx   : 101 (SourceFile)
+
+Class #22            -
+  Class descriptor  : 'Lfx/java/naming/Members$q;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/util/Comparator;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/naming/Members$q;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001c60:                                        |[001c60] fx.java.naming.Members$q.<init>:()V
+001c70: 7010 6600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0066
+001c76: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=30
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/naming/Members$q;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/naming/Members$q;)
+      name          : 'compare'
+      type          : '(Ljava/lang/Object;Ljava/lang/Object;)I'
+      access        : 0x1041 (PUBLIC BRIDGE SYNTHETIC)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 3
+      insns size    : 9 16-bit code units
+001c18:                                        |[001c18] fx.java.naming.Members$q.compare:(Ljava/lang/Object;Ljava/lang/Object;)I
+001c28: 1f01 3900                              |0000: check-cast v1, Ljava/lang/String; // type@0039
+001c2c: 1f02 3900                              |0002: check-cast v2, Ljava/lang/String; // type@0039
+001c30: 6e30 3800 1002                         |0004: invoke-virtual {v0, v1, v2}, Lfx/java/naming/Members$q;.compare:(Ljava/lang/String;Ljava/lang/String;)I // method@0038
+001c36: 0a00                                   |0007: move-result v0
+001c38: 0f00                                   |0008: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=30
+      locals        :
+        0x0000 - 0x0009 reg=0 this Lfx/java/naming/Members$q;
+        0x0000 - 0x0009 reg=1 (null) Ljava/lang/Object;
+        0x0000 - 0x0009 reg=2 (null) Ljava/lang/Object;
+
+    #1              : (in Lfx/java/naming/Members$q;)
+      name          : 'compare'
+      type          : '(Ljava/lang/String;Ljava/lang/String;)I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 1
+      insns size    : 10 16-bit code units
+001c3c:                                        |[001c3c] fx.java.naming.Members$q.compare:(Ljava/lang/String;Ljava/lang/String;)I
+001c4c: 6e10 6b00 0100                         |0000: invoke-virtual {v1}, Ljava/lang/String;.length:()I // method@006b
+001c52: 0a00                                   |0003: move-result v0
+001c54: 6e10 6b00 0200                         |0004: invoke-virtual {v2}, Ljava/lang/String;.length:()I // method@006b
+001c5a: 0a01                                   |0007: move-result v1
+001c5c: b110                                   |0008: sub-int/2addr v0, v1
+001c5e: 0f00                                   |0009: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=33
+      locals        :
+        0x0000 - 0x000a reg=0 this Lfx/java/naming/Members$q;
+        0x0000 - 0x000a reg=1 (null) Ljava/lang/String;
+        0x0000 - 0x000a reg=2 (null) Ljava/lang/String;
+
+  source_file_idx   : 101 (SourceFile)
+
+Class #23            -
+  Class descriptor  : 'Lfx/java/naming/Members;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/naming/Members;)
+      name          : 's'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0000 ()
+    #1              : (in Lfx/java/naming/Members;)
+      name          : 't'
+      type          : 'Lfx/java/naming/ac;'
+      access        : 0x0000 ()
+    #2              : (in Lfx/java/naming/Members;)
+      name          : 'th'
+      type          : 'Ljava/lang/Thread;'
+      access        : 0x0000 ()
+  Direct methods    -
+    #0              : (in Lfx/java/naming/Members;)
+      name          : '<init>'
+      type          : '(I)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 4
+      ins           : 2
+      outs          : 2
+      insns size    : 30 16-bit code units
+001cbc:                                        |[001cbc] fx.java.naming.Members.<init>:(I)V
+001ccc: 7010 6600 0200                         |0000: invoke-direct {v2}, Ljava/lang/Object;.<init>:()V // method@0066
+001cd2: 2200 2b00                              |0003: new-instance v0, Lfx/java/naming/ac; // type@002b
+001cd6: 7020 5a00 3000                         |0005: invoke-direct {v0, v3}, Lfx/java/naming/ac;.<init>:(I)V // method@005a
+001cdc: 5b20 0b00                              |0008: iput-object v0, v2, Lfx/java/naming/Members;.t:Lfx/java/naming/ac; // field@000b
+001ce0: 2200 3a00                              |000a: new-instance v0, Ljava/lang/StringBuilder; // type@003a
+001ce4: 1a01 b400                              |000c: const-string v1, "m" // string@00b4
+001ce8: 7020 7100 1000                         |000e: invoke-direct {v0, v1}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0071
+001cee: 6e20 7200 3000                         |0011: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0072
+001cf4: 6e10 7600 0000                         |0014: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0076
+001cfa: 0c03                                   |0017: move-result-object v3
+001cfc: 5b23 0a00                              |0018: iput-object v3, v2, Lfx/java/naming/Members;.s:Ljava/lang/String; // field@000a
+001d00: 1203                                   |001a: const/4 v3, #int 0 // #0
+001d02: 5b23 0c00                              |001b: iput-object v3, v2, Lfx/java/naming/Members;.th:Ljava/lang/Thread; // field@000c
+001d06: 0e00                                   |001d: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=18
+        0x0003 line=19
+        0x000a line=20
+        0x001b line=21
+      locals        :
+        0x0000 - 0x001e reg=2 this Lfx/java/naming/Members;
+        0x0000 - 0x001e reg=3 (null) I
+
+  Virtual methods   -
+    #0              : (in Lfx/java/naming/Members;)
+      name          : 'use'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 1
+      insns size    : 25 16-bit code units
+001c78:                                        |[001c78] fx.java.naming.Members.use:()I
+001c88: 5420 0b00                              |0000: iget-object v0, v2, Lfx/java/naming/Members;.t:Lfx/java/naming/ac; // field@000b
+001c8c: 6e10 5b00 0000                         |0002: invoke-virtual {v0}, Lfx/java/naming/ac;.run:()V // method@005b
+001c92: 5420 0b00                              |0005: iget-object v0, v2, Lfx/java/naming/Members;.t:Lfx/java/naming/ac; // field@000b
+001c96: 5200 1a00                              |0007: iget v0, v0, Lfx/java/naming/ac;.count:I // field@001a
+001c9a: 5421 0a00                              |0009: iget-object v1, v2, Lfx/java/naming/Members;.s:Ljava/lang/String; // field@000a
+001c9e: 6e10 6b00 0100                         |000b: invoke-virtual {v1}, Ljava/lang/String;.length:()I // method@006b
+001ca4: 0a01                                   |000e: move-result v1
+001ca6: b001                                   |000f: add-int/2addr v1, v0
+001ca8: 5422 0c00                              |0010: iget-object v2, v2, Lfx/java/naming/Members;.th:Ljava/lang/Thread; // field@000c
+001cac: 3902 0400                              |0012: if-nez v2, 0016 // +0004
+001cb0: 1202                                   |0014: const/4 v2, #int 0 // #0
+001cb2: 2802                                   |0015: goto 0017 // +0002
+001cb4: 1212                                   |0016: const/4 v2, #int 1 // #1
+001cb6: b021                                   |0017: add-int/2addr v1, v2
+001cb8: 0f01                                   |0018: return v1
+      catches       : (none)
+      positions     :
+        0x0000 line=25
+        0x0005 line=26
+      locals        :
+        0x0000 - 0x0019 reg=2 this Lfx/java/naming/Members;
+
+  source_file_idx   : 101 (SourceFile)
+
+Class #24            -
+  Class descriptor  : 'Lfx/java/naming/OtherReader;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/naming/OtherReader;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001d4c:                                        |[001d4c] fx.java.naming.OtherReader.<init>:()V
+001d5c: 7010 6600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0066
+001d62: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=46
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/naming/OtherReader;
+
+    #1              : (in Lfx/java/naming/OtherReader;)
+      name          : 'read'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 0
+      outs          : 2
+      insns size    : 25 16-bit code units
+001d08:                                        |[001d08] fx.java.naming.OtherReader.read:()Ljava/lang/String;
+001d18: 6200 1400                              |0000: sget-object v0, Lfx/java/naming/StaticBase;.c:Ljava/lang/String; // field@0014
+001d1c: 6201 1500                              |0002: sget-object v1, Lfx/java/naming/StaticSub;.d:Ljava/lang/String; // field@0015
+001d20: 2202 3a00                              |0004: new-instance v2, Ljava/lang/StringBuilder; // type@003a
+001d24: 7010 7000 0200                         |0006: invoke-direct {v2}, Ljava/lang/StringBuilder;.<init>:()V // method@0070
+001d2a: 6e20 7400 0200                         |0009: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+001d30: 1a00 e900                              |000c: const-string v0, "|" // string@00e9
+001d34: 6e20 7400 0200                         |000e: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+001d3a: 6e20 7400 1200                         |0011: invoke-virtual {v2, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+001d40: 6e10 7600 0200                         |0014: invoke-virtual {v2}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0076
+001d46: 0c00                                   |0017: move-result-object v0
+001d48: 1100                                   |0018: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=48
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 101 (SourceFile)
+
+Class #25            -
+  Class descriptor  : 'Lfx/java/naming/Ov;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/naming/Ov;)
+      name          : 'name'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0000 ()
+  Direct methods    -
+    #0              : (in Lfx/java/naming/Ov;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001d64:                                        |[001d64] fx.java.naming.Ov.<init>:()V
+001d74: 7010 6600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0066
+001d7a: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=87
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/naming/Ov;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/naming/Ov;)
+      name          : 'b'
+      type          : '(Ljava/lang/String;)V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 0
+      insns size    : 3 16-bit code units
+001d7c:                                        |[001d7c] fx.java.naming.Ov.b:(Ljava/lang/String;)V
+001d8c: 5b01 0d00                              |0000: iput-object v1, v0, Lfx/java/naming/Ov;.name:Ljava/lang/String; // field@000d
+001d90: 0e00                                   |0002: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=91
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/java/naming/Ov;
+        0x0000 - 0x0003 reg=1 (null) Ljava/lang/String;
+
+    #1              : (in Lfx/java/naming/Ov;)
+      name          : 'setName'
+      type          : '(I)V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 4
+      ins           : 2
+      outs          : 2
+      insns size    : 17 16-bit code units
+001d94:                                        |[001d94] fx.java.naming.Ov.setName:(I)V
+001da4: 2200 3a00                              |0000: new-instance v0, Ljava/lang/StringBuilder; // type@003a
+001da8: 1a01 0100                              |0002: const-string v1, "#" // string@0001
+001dac: 7020 7100 1000                         |0004: invoke-direct {v0, v1}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0071
+001db2: 6e20 7200 3000                         |0007: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0072
+001db8: 6e10 7600 0000                         |000a: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0076
+001dbe: 0c03                                   |000d: move-result-object v3
+001dc0: 5b23 0d00                              |000e: iput-object v3, v2, Lfx/java/naming/Ov;.name:Ljava/lang/String; // field@000d
+001dc4: 0e00                                   |0010: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=95
+      locals        :
+        0x0000 - 0x0011 reg=2 this Lfx/java/naming/Ov;
+        0x0000 - 0x0011 reg=3 (null) I
+
+  source_file_idx   : 101 (SourceFile)
+
+Class #26            -
+  Class descriptor  : 'Lfx/java/naming/ShortTypes;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/naming/ShortTypes;)
+      name          : 'g'
+      type          : 'Ljava/lang/Long;'
+      access        : 0x0000 ()
+    #1              : (in Lfx/java/naming/ShortTypes;)
+      name          : 'i'
+      type          : 'Ljava/util/Iterator;'
+      access        : 0x0000 ()
+    #2              : (in Lfx/java/naming/ShortTypes;)
+      name          : 'j'
+      type          : 'Ljava/lang/Byte;'
+      access        : 0x0000 ()
+  Direct methods    -
+    #0              : (in Lfx/java/naming/ShortTypes;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 19 16-bit code units
+001e9c:                                        |[001e9c] fx.java.naming.ShortTypes.<init>:()V
+001eac: 7010 6600 0200                         |0000: invoke-direct {v2}, Ljava/lang/Object;.<init>:()V // method@0066
+001eb2: 1600 0100                              |0003: const-wide/16 v0, #int 1 // #1
+001eb6: 7120 6500 1000                         |0005: invoke-static {v0, v1}, Ljava/lang/Long;.valueOf:(J)Ljava/lang/Long; // method@0065
+001ebc: 0c00                                   |0008: move-result-object v0
+001ebe: 5b20 1100                              |0009: iput-object v0, v2, Lfx/java/naming/ShortTypes;.g:Ljava/lang/Long; // field@0011
+001ec2: 1220                                   |000b: const/4 v0, #int 2 // #2
+001ec4: 7110 6200 0000                         |000c: invoke-static {v0}, Ljava/lang/Byte;.valueOf:(B)Ljava/lang/Byte; // method@0062
+001eca: 0c00                                   |000f: move-result-object v0
+001ecc: 5b20 1300                              |0010: iput-object v0, v2, Lfx/java/naming/ShortTypes;.j:Ljava/lang/Byte; // field@0013
+001ed0: 0e00                                   |0012: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=108
+        0x0005 line=109
+        0x000c line=110
+      locals        :
+        0x0000 - 0x0013 reg=2 this Lfx/java/naming/ShortTypes;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/naming/ShortTypes;)
+      name          : 'first'
+      type          : '()Ljava/lang/Long;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+001e84:                                        |[001e84] fx.java.naming.ShortTypes.first:()Ljava/lang/Long;
+001e94: 5400 1100                              |0000: iget-object v0, v0, Lfx/java/naming/ShortTypes;.g:Ljava/lang/Long; // field@0011
+001e98: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=114
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/java/naming/ShortTypes;
+
+    #1              : (in Lfx/java/naming/ShortTypes;)
+      name          : 'none'
+      type          : '()Z'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 8 16-bit code units
+001e4c:                                        |[001e4c] fx.java.naming.ShortTypes.none:()Z
+001e5c: 5400 1200                              |0000: iget-object v0, v0, Lfx/java/naming/ShortTypes;.i:Ljava/util/Iterator; // field@0012
+001e60: 3900 0400                              |0002: if-nez v0, 0006 // +0004
+001e64: 1210                                   |0004: const/4 v0, #int 1 // #1
+001e66: 0f00                                   |0005: return v0
+001e68: 1200                                   |0006: const/4 v0, #int 0 // #0
+001e6a: 0f00                                   |0007: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=122
+      locals        :
+        0x0000 - 0x0008 reg=0 this Lfx/java/naming/ShortTypes;
+
+    #2              : (in Lfx/java/naming/ShortTypes;)
+      name          : 'second'
+      type          : '()Ljava/lang/Byte;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+001e6c:                                        |[001e6c] fx.java.naming.ShortTypes.second:()Ljava/lang/Byte;
+001e7c: 5400 1300                              |0000: iget-object v0, v0, Lfx/java/naming/ShortTypes;.j:Ljava/lang/Byte; // field@0013
+001e80: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=118
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/java/naming/ShortTypes;
+
+  source_file_idx   : 101 (SourceFile)
+
+Class #27            -
+  Class descriptor  : 'Lfx/java/naming/StaticBase;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/java/naming/StaticBase;)
+      name          : 'c'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0008 (STATIC)
+      value         : "S.c"
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/naming/StaticBase;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001ed4:                                        |[001ed4] fx.java.naming.StaticBase.<init>:()V
+001ee4: 7010 6600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0066
+001eea: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=32
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/naming/StaticBase;
+
+  Virtual methods   -
+  source_file_idx   : 101 (SourceFile)
+
+Class #28            -
+  Class descriptor  : 'Lfx/java/naming/StaticSub;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Lfx/java/naming/StaticBase;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/java/naming/StaticSub;)
+      name          : 'd'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0008 (STATIC)
+      value         : "C.d"
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/naming/StaticSub;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001f30:                                        |[001f30] fx.java.naming.StaticSub.<init>:()V
+001f40: 7010 4900 0000                         |0000: invoke-direct {v0}, Lfx/java/naming/StaticBase;.<init>:()V // method@0049
+001f46: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=37
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/naming/StaticSub;
+
+    #1              : (in Lfx/java/naming/StaticSub;)
+      name          : 'both'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 0
+      outs          : 2
+      insns size    : 25 16-bit code units
+001eec:                                        |[001eec] fx.java.naming.StaticSub.both:()Ljava/lang/String;
+001efc: 6200 1400                              |0000: sget-object v0, Lfx/java/naming/StaticBase;.c:Ljava/lang/String; // field@0014
+001f00: 6201 1500                              |0002: sget-object v1, Lfx/java/naming/StaticSub;.d:Ljava/lang/String; // field@0015
+001f04: 2202 3a00                              |0004: new-instance v2, Ljava/lang/StringBuilder; // type@003a
+001f08: 7010 7000 0200                         |0006: invoke-direct {v2}, Ljava/lang/StringBuilder;.<init>:()V // method@0070
+001f0e: 6e20 7400 0200                         |0009: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+001f14: 1a00 e900                              |000c: const-string v0, "|" // string@00e9
+001f18: 6e20 7400 0200                         |000e: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+001f1e: 6e20 7400 1200                         |0011: invoke-virtual {v2, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+001f24: 6e10 7600 0200                         |0014: invoke-virtual {v2}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0076
+001f2a: 0c00                                   |0017: move-result-object v0
+001f2c: 1100                                   |0018: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=41
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 101 (SourceFile)
+
+Class #29            -
+  Class descriptor  : 'Lfx/java/naming/Sub1;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Lfx/java/naming/Base1;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/java/naming/Sub1;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001f64:                                        |[001f64] fx.java.naming.Sub1.<init>:()V
+001f74: 7010 0e00 0000                         |0000: invoke-direct {v0}, Lfx/java/naming/Base1;.<init>:()V // method@000e
+001f7a: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=79
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/naming/Sub1;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/naming/Sub1;)
+      name          : 'a'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 5 16-bit code units
+001f48:                                        |[001f48] fx.java.naming.Sub1.a:()I
+001f58: 5200 0200                              |0000: iget v0, v0, Lfx/java/naming/Base1;.count:I // field@0002
+001f5c: d800 0001                              |0002: add-int/lit8 v0, v0, #int 1 // #01
+001f60: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=82
+      locals        :
+        0x0000 - 0x0005 reg=0 this Lfx/java/naming/Sub1;
+
+  source_file_idx   : 101 (SourceFile)
+
+Class #30            -
+  Class descriptor  : 'Lfx/java/naming/Tee;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Ljava/io/FilterOutputStream;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/naming/Tee;)
+      name          : 'a'
+      type          : 'Ljava/io/OutputStream;'
+      access        : 0x0000 ()
+  Direct methods    -
+    #0              : (in Lfx/java/naming/Tee;)
+      name          : '<init>'
+      type          : '(Ljava/io/OutputStream;Ljava/io/OutputStream;)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 2
+      insns size    : 6 16-bit code units
+002014:                                        |[002014] fx.java.naming.Tee.<init>:(Ljava/io/OutputStream;Ljava/io/OutputStream;)V
+002024: 7020 5f00 1000                         |0000: invoke-direct {v0, v1}, Ljava/io/FilterOutputStream;.<init>:(Ljava/io/OutputStream;)V // method@005f
+00202a: 5b02 1600                              |0003: iput-object v2, v0, Lfx/java/naming/Tee;.a:Ljava/io/OutputStream; // field@0016
+00202e: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=85
+        0x0003 line=86
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lfx/java/naming/Tee;
+        0x0000 - 0x0006 reg=1 (null) Ljava/io/OutputStream;
+        0x0000 - 0x0006 reg=2 (null) Ljava/io/OutputStream;
+
+    #1              : (in Lfx/java/naming/Tee;)
+      name          : 'run'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 0
+      outs          : 3
+      insns size    : 46 16-bit code units
+001fa8:                                        |[001fa8] fx.java.naming.Tee.run:()Ljava/lang/String;
+001fb8: 2200 2d00                              |0000: new-instance v0, Ljava/io/ByteArrayOutputStream; // type@002d
+001fbc: 7010 5e00 0000                         |0002: invoke-direct {v0}, Ljava/io/ByteArrayOutputStream;.<init>:()V // method@005e
+001fc2: 2201 2d00                              |0005: new-instance v1, Ljava/io/ByteArrayOutputStream; // type@002d
+001fc6: 7010 5e00 0100                         |0007: invoke-direct {v1}, Ljava/io/ByteArrayOutputStream;.<init>:()V // method@005e
+001fcc: 2202 2700                              |000a: new-instance v2, Lfx/java/naming/Tee; // type@0027
+001fd0: 7030 5000 0201                         |000c: invoke-direct {v2, v0, v1}, Lfx/java/naming/Tee;.<init>:(Ljava/io/OutputStream;Ljava/io/OutputStream;)V // method@0050
+001fd6: 1303 3100                              |000f: const/16 v3, #int 49 // #31
+001fda: 6e20 5200 3200                         |0011: invoke-virtual {v2, v3}, Lfx/java/naming/Tee;.write:(I)V // method@0052
+001fe0: 7110 6f00 0000                         |0014: invoke-static {v0}, Ljava/lang/String;.valueOf:(Ljava/lang/Object;)Ljava/lang/String; // method@006f
+001fe6: 0c00                                   |0017: move-result-object v0
+001fe8: 7110 6f00 0100                         |0018: invoke-static {v1}, Ljava/lang/String;.valueOf:(Ljava/lang/Object;)Ljava/lang/String; // method@006f
+001fee: 0c01                                   |001b: move-result-object v1
+001ff0: 2202 3a00                              |001c: new-instance v2, Ljava/lang/StringBuilder; // type@003a
+001ff4: 7020 7100 0200                         |001e: invoke-direct {v2, v0}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0071
+001ffa: 1a00 e900                              |0021: const-string v0, "|" // string@00e9
+001ffe: 6e20 7400 0200                         |0023: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+002004: 6e20 7400 1200                         |0026: invoke-virtual {v2, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0074
+00200a: 6e10 7600 0200                         |0029: invoke-virtual {v2}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0076
+002010: 0c00                                   |002c: move-result-object v0
+002012: 1100                                   |002d: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=96
+        0x0005 line=97
+        0x000a line=98
+        0x0011 line=99
+        0x0014 line=100
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/java/naming/Tee;)
+      name          : 'write'
+      type          : '(I)V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 2
+      insns size    : 13 16-bit code units
+002030:                                        |[002030] fx.java.naming.Tee.write:(I)V
+002040: 5410 1c00                              |0000: iget-object v0, v1, Ljava/io/FilterOutputStream;.out:Ljava/io/OutputStream; // field@001c
+002044: 6e20 6000 2000                         |0002: invoke-virtual {v0, v2}, Ljava/io/OutputStream;.write:(I)V // method@0060
+00204a: 5411 1600                              |0005: iget-object v1, v1, Lfx/java/naming/Tee;.a:Ljava/io/OutputStream; // field@0016
+00204e: d802 0201                              |0007: add-int/lit8 v2, v2, #int 1 // #01
+002052: 6e20 6000 2100                         |0009: invoke-virtual {v1, v2}, Ljava/io/OutputStream;.write:(I)V // method@0060
+002058: 0e00                                   |000c: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=91
+        0x0005 line=92
+      locals        :
+        0x0000 - 0x000d reg=1 this Lfx/java/naming/Tee;
+        0x0000 - 0x000d reg=2 (null) I
+
+  source_file_idx   : 101 (SourceFile)
+
+Class #31            -
+  Class descriptor  : 'Lfx/java/naming/Va;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/naming/Va;)
+      name          : 'tag'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0000 ()
+  Direct methods    -
+    #0              : (in Lfx/java/naming/Va;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+00205c:                                        |[00205c] fx.java.naming.Va.<init>:()V
+00206c: 7010 6600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0066
+002072: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=146
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/naming/Va;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/naming/Va;)
+      name          : 'h'
+      type          : '(Ljava/lang/String;)V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 0
+      insns size    : 3 16-bit code units
+002074:                                        |[002074] fx.java.naming.Va.h:(Ljava/lang/String;)V
+002084: 5b01 1700                              |0000: iput-object v1, v0, Lfx/java/naming/Va;.tag:Ljava/lang/String; // field@0017
+002088: 0e00                                   |0002: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=150
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/java/naming/Va;
+        0x0000 - 0x0003 reg=1 (null) Ljava/lang/String;
+
+    #1              : (in Lfx/java/naming/Va;)
+      name          : 'setTag'
+      type          : '([Ljava/lang/String;)V'
+      access        : 0x0081 (PUBLIC VARARGS)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 8 16-bit code units
+00208c:                                        |[00208c] fx.java.naming.Va.setTag:([Ljava/lang/String;)V
+00209c: 2111                                   |0000: array-length v1, v1
+00209e: 7110 6e00 0100                         |0001: invoke-static {v1}, Ljava/lang/String;.valueOf:(I)Ljava/lang/String; // method@006e
+0020a4: 0c01                                   |0004: move-result-object v1
+0020a6: 5b01 1700                              |0005: iput-object v1, v0, Lfx/java/naming/Va;.tag:Ljava/lang/String; // field@0017
+0020aa: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=154
+      locals        :
+        0x0000 - 0x0008 reg=0 this Lfx/java/naming/Va;
+        0x0000 - 0x0008 reg=1 (null) [Ljava/lang/String;
+
+  source_file_idx   : 101 (SourceFile)
+
+Class #32            -
+  Class descriptor  : 'Lfx/java/naming/Worker;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/naming/Worker;)
+      name          : 'done'
+      type          : 'I'
+      access        : 0x0000 ()
+  Direct methods    -
+    #0              : (in Lfx/java/naming/Worker;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0020ac:                                        |[0020ac] fx.java.naming.Worker.<init>:()V
+0020bc: 7010 6600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0066
+0020c2: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=164
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/naming/Worker;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/naming/Worker;)
+      name          : 'work'
+      type          : '()V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 7 16-bit code units
+0020c4:                                        |[0020c4] fx.java.naming.Worker.work:()V
+0020d4: 5210 1800                              |0000: iget v0, v1, Lfx/java/naming/Worker;.done:I // field@0018
+0020d8: d800 0001                              |0002: add-int/lit8 v0, v0, #int 1 // #01
+0020dc: 5910 1800                              |0004: iput v0, v1, Lfx/java/naming/Worker;.done:I // field@0018
+0020e0: 0e00                                   |0006: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=168
+      locals        :
+        0x0000 - 0x0007 reg=1 this Lfx/java/naming/Worker;
+
+  source_file_idx   : 101 (SourceFile)
+
+Class #33            -
+  Class descriptor  : 'Lfx/java/naming/ab;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Lfx/java/naming/Worker;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/naming/ab;)
+      name          : 'size'
+      type          : 'I'
+      access        : 0x0010 (FINAL)
+  Direct methods    -
+    #0              : (in Lfx/java/naming/ab;)
+      name          : '<init>'
+      type          : '(I)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+002120:                                        |[002120] fx.java.naming.ab.<init>:(I)V
+002130: 7010 5600 0000                         |0000: invoke-direct {v0}, Lfx/java/naming/Worker;.<init>:()V // method@0056
+002136: 5901 1900                              |0003: iput v1, v0, Lfx/java/naming/ab;.size:I // field@0019
+00213a: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=176
+        0x0003 line=177
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lfx/java/naming/ab;
+        0x0000 - 0x0006 reg=1 (null) I
+
+  Virtual methods   -
+    #0              : (in Lfx/java/naming/ab;)
+      name          : 'toString'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 2
+      insns size    : 22 16-bit code units
+0020e4:                                        |[0020e4] fx.java.naming.ab.toString:()Ljava/lang/String;
+0020f4: 5230 1900                              |0000: iget v0, v3, Lfx/java/naming/ab;.size:I // field@0019
+0020f8: 5233 1800                              |0002: iget v3, v3, Lfx/java/naming/Worker;.done:I // field@0018
+0020fc: 2201 3a00                              |0004: new-instance v1, Ljava/lang/StringBuilder; // type@003a
+002100: 1a02 7000                              |0006: const-string v2, "ab" // string@0070
+002104: 7020 7100 2100                         |0008: invoke-direct {v1, v2}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0071
+00210a: 6e20 7200 0100                         |000b: invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0072
+002110: 6e20 7200 3100                         |000e: invoke-virtual {v1, v3}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0072
+002116: 6e10 7600 0100                         |0011: invoke-virtual {v1}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0076
+00211c: 0c03                                   |0014: move-result-object v3
+00211e: 1103                                   |0015: return-object v3
+      catches       : (none)
+      positions     :
+        0x0000 line=182
+      locals        :
+        0x0000 - 0x0016 reg=3 this Lfx/java/naming/ab;
+
+  source_file_idx   : 101 (SourceFile)
+
+Class #34            -
+  Class descriptor  : 'Lfx/java/naming/ac;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/Runnable;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/naming/ac;)
+      name          : 'count'
+      type          : 'I'
+      access        : 0x0000 ()
+  Direct methods    -
+    #0              : (in Lfx/java/naming/ac;)
+      name          : '<init>'
+      type          : '(I)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+00213c:                                        |[00213c] fx.java.naming.ac.<init>:(I)V
+00214c: 7010 6600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0066
+002152: 5901 1a00                              |0003: iput v1, v0, Lfx/java/naming/ac;.count:I // field@001a
+002156: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=190
+        0x0003 line=191
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lfx/java/naming/ac;
+        0x0000 - 0x0006 reg=1 (null) I
+
+  Virtual methods   -
+    #0              : (in Lfx/java/naming/ac;)
+      name          : 'run'
+      type          : '()V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 7 16-bit code units
+002158:                                        |[002158] fx.java.naming.ac.run:()V
+002168: 5210 1a00                              |0000: iget v0, v1, Lfx/java/naming/ac;.count:I // field@001a
+00216c: d800 0001                              |0002: add-int/lit8 v0, v0, #int 1 // #01
+002170: 5910 1a00                              |0004: iput v0, v1, Lfx/java/naming/ac;.count:I // field@001a
+002174: 0e00                                   |0006: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=196
+      locals        :
+        0x0000 - 0x0007 reg=1 this Lfx/java/naming/ac;
+
+  source_file_idx   : 101 (SourceFile)
+
+Class #35            -
+  Class descriptor  : 'Lfx/java/naming/ae;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/Runnable;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/java/naming/ae;)
+      name          : 'runs'
+      type          : 'I'
+      access        : 0x0000 ()
+  Direct methods    -
+    #0              : (in Lfx/java/naming/ae;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+002178:                                        |[002178] fx.java.naming.ae.<init>:()V
+002188: 7010 6600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0066
+00218e: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=39
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/java/naming/ae;
+
+  Virtual methods   -
+    #0              : (in Lfx/java/naming/ae;)
+      name          : 'run'
+      type          : '()V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 7 16-bit code units
+002190:                                        |[002190] fx.java.naming.ae.run:()V
+0021a0: 5210 1b00                              |0000: iget v0, v1, Lfx/java/naming/ae;.runs:I // field@001b
+0021a4: d800 0001                              |0002: add-int/lit8 v0, v0, #int 1 // #01
+0021a8: 5910 1b00                              |0004: iput v0, v1, Lfx/java/naming/ae;.runs:I // field@001b
+0021ac: 0e00                                   |0006: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=44
+      locals        :
+        0x0000 - 0x0007 reg=1 this Lfx/java/naming/ae;
+
+  source_file_idx   : 101 (SourceFile)
+
+Class #36            -
+  Class descriptor  : 'Lorg/json/JSONObject;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lorg/json/JSONObject;)
+      name          : 'map'
+      type          : 'Ljava/util/Map;'
+      access        : 0x0012 (PRIVATE FINAL)
+  Direct methods    -
+    #0              : (in Lorg/json/JSONObject;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 11 16-bit code units
+002244:                                        |[002244] org.json.JSONObject.<init>:()V
+002254: 7010 6600 0100                         |0000: invoke-direct {v1}, Ljava/lang/Object;.<init>:()V // method@0066
+00225a: 2200 4000                              |0003: new-instance v0, Ljava/util/HashMap; // type@0040
+00225e: 7010 7b00 0000                         |0005: invoke-direct {v0}, Ljava/util/HashMap;.<init>:()V // method@007b
+002264: 5b10 1e00                              |0008: iput-object v0, v1, Lorg/json/JSONObject;.map:Ljava/util/Map; // field@001e
+002268: 0e00                                   |000a: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=7
+        0x0003 line=8
+      locals        :
+        0x0000 - 0x000b reg=1 this Lorg/json/JSONObject;
+
+  Virtual methods   -
+    #0              : (in Lorg/json/JSONObject;)
+      name          : 'has'
+      type          : '(Ljava/lang/String;)Z'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 7 16-bit code units
+0021b0:                                        |[0021b0] org.json.JSONObject.has:(Ljava/lang/String;)Z
+0021c0: 5400 1e00                              |0000: iget-object v0, v0, Lorg/json/JSONObject;.map:Ljava/util/Map; // field@001e
+0021c4: 7220 7d00 1000                         |0002: invoke-interface {v0, v1}, Ljava/util/Map;.containsKey:(Ljava/lang/Object;)Z // method@007d
+0021ca: 0a00                                   |0005: move-result v0
+0021cc: 0f00                                   |0006: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=16
+      locals        :
+        0x0000 - 0x0007 reg=0 this Lorg/json/JSONObject;
+        0x0000 - 0x0007 reg=1 (null) Ljava/lang/String;
+
+    #1              : (in Lorg/json/JSONObject;)
+      name          : 'isNull'
+      type          : '(Ljava/lang/String;)Z'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 12 16-bit code units
+0021d0:                                        |[0021d0] org.json.JSONObject.isNull:(Ljava/lang/String;)Z
+0021e0: 5400 1e00                              |0000: iget-object v0, v0, Lorg/json/JSONObject;.map:Ljava/util/Map; // field@001e
+0021e4: 7220 7e00 1000                         |0002: invoke-interface {v0, v1}, Ljava/util/Map;.get:(Ljava/lang/Object;)Ljava/lang/Object; // method@007e
+0021ea: 0c00                                   |0005: move-result-object v0
+0021ec: 3900 0400                              |0006: if-nez v0, 000a // +0004
+0021f0: 1210                                   |0008: const/4 v0, #int 1 // #1
+0021f2: 0f00                                   |0009: return v0
+0021f4: 1200                                   |000a: const/4 v0, #int 0 // #0
+0021f6: 0f00                                   |000b: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=20
+      locals        :
+        0x0000 - 0x000c reg=0 this Lorg/json/JSONObject;
+        0x0000 - 0x000c reg=1 (null) Ljava/lang/String;
+
+    #2              : (in Lorg/json/JSONObject;)
+      name          : 'optString'
+      type          : '(Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 16 16-bit code units
+0021f8:                                        |[0021f8] org.json.JSONObject.optString:(Ljava/lang/String;)Ljava/lang/String;
+002208: 5400 1e00                              |0000: iget-object v0, v0, Lorg/json/JSONObject;.map:Ljava/util/Map; // field@001e
+00220c: 7220 7e00 1000                         |0002: invoke-interface {v0, v1}, Ljava/util/Map;.get:(Ljava/lang/Object;)Ljava/lang/Object; // method@007e
+002212: 0c00                                   |0005: move-result-object v0
+002214: 3900 0500                              |0006: if-nez v0, 000b // +0005
+002218: 1a00 0000                              |0008: const-string v0, "" // string@0000
+00221c: 1100                                   |000a: return-object v0
+00221e: 6e10 6800 0000                         |000b: invoke-virtual {v0}, Ljava/lang/Object;.toString:()Ljava/lang/String; // method@0068
+002224: 0c00                                   |000e: move-result-object v0
+002226: 1100                                   |000f: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=24
+        0x0008 line=25
+      locals        :
+        0x0000 - 0x0010 reg=0 this Lorg/json/JSONObject;
+        0x0000 - 0x0010 reg=1 (null) Ljava/lang/String;
+
+    #3              : (in Lorg/json/JSONObject;)
+      name          : 'put'
+      type          : '(Ljava/lang/String;Ljava/lang/Object;)Lorg/json/JSONObject;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 4
+      ins           : 3
+      outs          : 3
+      insns size    : 6 16-bit code units
+002228:                                        |[002228] org.json.JSONObject.put:(Ljava/lang/String;Ljava/lang/Object;)Lorg/json/JSONObject;
+002238: 5410 1e00                              |0000: iget-object v0, v1, Lorg/json/JSONObject;.map:Ljava/util/Map; // field@001e
+00223c: 7230 7f00 2003                         |0002: invoke-interface {v0, v2, v3}, Ljava/util/Map;.put:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object; // method@007f
+002242: 1101                                   |0005: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=11
+      locals        :
+        0x0000 - 0x0006 reg=1 this Lorg/json/JSONObject;
+        0x0000 - 0x0006 reg=2 (null) Ljava/lang/String;
+        0x0000 - 0x0006 reg=3 (null) Ljava/lang/Object;
+
+  source_file_idx   : 101 (SourceFile)
+

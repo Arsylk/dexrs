@@ -14,6 +14,7 @@ use crate::commands::disasm::DisasmOptions;
 use crate::commands::dump::{DumpOptions, Section};
 use crate::commands::export::ExportArgs;
 use crate::commands::info::InfoOptions;
+use crate::jdkhelper::JdkChoice;
 use crate::{Error, Result};
 
 /// The top-level usage text.
@@ -164,6 +165,11 @@ options:
                        shorter than 3 or longer than 64 characters
   --keep-stage-irs <N> keep at most N cleaned IRs of the deobfuscation stage
                        in the plan (0, the default, keeps all)
+  --jdk <path>         the JDK 17 or newer that runs string-decrypt's JVM
+                       helper: its home directory or its java (default:
+                       $JAVACHECK_JAVA_HOME/bin/java when that is set, else the
+                       java on PATH; with the javac beside it)
+  --no-jdk-helper      run string-decrypt without the JVM helper
   -h, --help           this text";
 
 /// The usage text of `export`.
@@ -198,6 +204,11 @@ options:
                            are shorter than 3 or longer than 64 characters
   --keep-stage-irs <N>     keep at most N cleaned IRs of the deobfuscation
                            stage in the plan (0, the default, keeps all)
+  --jdk <path>             the JDK 17 or newer that runs string-decrypt's JVM
+                           helper: its home directory or its java (default:
+                           $JAVACHECK_JAVA_HOME/bin/java when that is set,
+                           else the java on PATH; with the javac beside it)
+  --no-jdk-helper          run string-decrypt without the JVM helper
   -h, --help               this text";
 
 /// The usage text of `plugins`.
@@ -453,6 +464,7 @@ fn parse_decompile(args: &[String]) -> Result<Command> {
     options.plugins = plugins.resolve()?;
     options.rename_short = plugins.rename_short;
     options.keep_stage_irs = plugins.keep_stage_irs;
+    options.jdk = plugins.jdk();
     Ok(Command::Decompile(options))
 }
 
@@ -468,6 +480,8 @@ struct PluginFlags {
     rename_short: bool,
     /// `--keep-stage-irs`.
     keep_stage_irs: usize,
+    /// `--jdk` or `--no-jdk-helper`, `None` before either.
+    jdk: Option<JdkChoice>,
 }
 
 impl PluginFlags {
@@ -508,9 +522,30 @@ impl PluginFlags {
                     ))
                 })?;
             }
+            "--jdk" | "--no-jdk-helper" => {
+                let choice = if name == "--jdk" {
+                    let v = take_value(name, inline, rest)?;
+                    if v.is_empty() {
+                        return Err(usage("--jdk needs the path of a JDK"));
+                    }
+                    JdkChoice::Jdk(PathBuf::from(v))
+                } else {
+                    no_value(name, inline)?;
+                    JdkChoice::Off
+                };
+                if self.jdk.is_some() {
+                    return Err(usage("give one of --jdk and --no-jdk-helper, once"));
+                }
+                self.jdk = Some(choice);
+            }
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    /// The JDK choice the flags give: [`JdkChoice::Auto`] without either flag.
+    fn jdk(&self) -> JdkChoice {
+        self.jdk.clone().unwrap_or_default()
     }
 
     /// The plugin options the flags give.
@@ -592,6 +627,7 @@ fn parse_export(args: &[String]) -> Result<Command> {
     options.plugins = plugins.resolve()?;
     options.rename_short = plugins.rename_short;
     options.keep_stage_irs = plugins.keep_stage_irs;
+    options.jdk = plugins.jdk();
     Ok(Command::Export(options))
 }
 
@@ -916,6 +952,58 @@ mod tests {
                 parse_err(&with(&["--keep-stage-irs", "-1"])),
                 "--keep-stage-irs needs a number (0 keeps every IR), not `-1`"
             );
+            assert_eq!(parse_err(&with(&["--jdk"])), "option `--jdk` needs a value");
+            assert_eq!(
+                parse_err(&with(&["--jdk="])),
+                "--jdk needs the path of a JDK"
+            );
+            assert_eq!(
+                parse_err(&with(&["--no-jdk-helper=1"])),
+                "option `--no-jdk-helper` takes no value"
+            );
+            for twice in [
+                &["--jdk", "/a", "--jdk", "/b"][..],
+                &["--jdk", "/a", "--no-jdk-helper"],
+                &["--no-jdk-helper", "--no-jdk-helper"],
+            ] {
+                assert_eq!(
+                    parse_err(&with(twice)),
+                    "give one of --jdk and --no-jdk-helper, once"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn jdk_flags_of_decompile_and_export() {
+        let Command::Decompile(d) = parse_ok(&["decompile", "a.dex"]) else {
+            panic!("decompile")
+        };
+        assert_eq!(d.jdk, JdkChoice::Auto);
+        let Command::Decompile(d) = parse_ok(&["decompile", "--jdk", "/opt/jdk-21", "a.dex"])
+        else {
+            panic!("decompile")
+        };
+        assert_eq!(d.jdk, JdkChoice::Jdk(PathBuf::from("/opt/jdk-21")));
+        let Command::Export(e) = parse_ok(&[
+            "export",
+            "a.dex",
+            "-o",
+            "out",
+            "--jdk=/usr/bin/java",
+            "--plugins",
+            "string-decrypt",
+        ]) else {
+            panic!("export")
+        };
+        assert_eq!(e.jdk, JdkChoice::Jdk(PathBuf::from("/usr/bin/java")));
+        let Command::Export(e) = parse_ok(&["export", "a.dex", "-o", "out", "--no-jdk-helper"])
+        else {
+            panic!("export")
+        };
+        assert_eq!(e.jdk, JdkChoice::Off);
+        for usage in [DECOMPILE_USAGE, EXPORT_USAGE] {
+            assert!(usage.contains("--jdk <path>") && usage.contains("--no-jdk-helper"));
         }
     }
 

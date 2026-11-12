@@ -1,0 +1,673 @@
+//! The evaluator (`docs/DEOBF.md` §5): it interprets IR bodies over constant inputs, for one
+//! method's `clean` and for the facts' `<clinit>` simulation, init-purity runs and singleton
+//! construction.
+//!
+//! An [`Evaluator`] lives for one `clean` call (or one facts run). It holds the heap of the
+//! current evaluation, the memo of root calls (§1.5) and the bodies it lifted. Its entry
+//! points:
+//!
+//! - [`Evaluator::call`] evaluates one call of a program method or a JDK member over
+//!   arguments in the value form (constants, opaque `unknown`s, local arrays §5.5 knows) and
+//!   returns a [`CallOutcome`]: the result in the value form or the refusal, the [`Effects`]
+//!   of the evaluated path (§7.1 (b)), and the fuel it charged. It is memoised for the life
+//!   of the evaluator; a hit charges what the miss charged.
+//! - [`Evaluator::begin`], [`Evaluator::step`] and [`Evaluator::invoke`] run single
+//!   instructions of the caller's IR over a [`Frame`] of evaluator values (one evaluation),
+//!   for clean's folds of non-call instructions and for builder replay (§5.4).
+//! - [`Evaluator::run_prefix`] (module `prefix`) runs a straight-line prefix (§4.5) over a
+//!   frame, leniently: what it cannot evaluate becomes unknown instead of refusing.
+//!
+//! Fuel: one unit per IR instruction and terminator executed, per JDK call §3.3's charge,
+//! one plus the element count per array allocation, the recorded lift cost of every callee
+//! body (on every use, so that the body cache changes no fuel count), one unit per class a
+//! hierarchy walk visits (virtual dispatch on a scratch object, the initialisation and
+//! superclass checks of `new-instance`; cached walks charge again on every use), and for a
+//! root call one unit per array element and string code unit of its arguments and of its
+//! returned value.
+
+pub mod arith;
+mod dispatch;
+mod interp;
+
+use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
+
+use dexrs_ir::{Fuel, InstId, MethodIr, ValueId};
+use dexrs_model::{FieldId, InvokeKind, MethodId, Program, TypeId};
+use dexrs_plugin::WireValue;
+
+use crate::facts::EvalFacts;
+use crate::options::DeobfOptions;
+use crate::refusal::{EvalResult, Reason, Refusal, refuse};
+use crate::value::{EvalValue, Exported, Heap, Obj, OpaqueId, Origin};
+
+/// The most nested calls an evaluation makes (`MAX_DEPTH`, `PureFold.java:53`).
+pub const MAX_DEPTH: usize = 16;
+
+/// What the evaluator reads: the program, the facts, the options and a lifter of other
+/// methods (`StageCx::lift`, which charges the fuel it is given with the lift's cost).
+#[derive(Clone, Copy)]
+pub struct EvalCx<'a, 'p> {
+    /// The program.
+    pub program: &'a Program<'p>,
+    /// The whole-program facts (§4); [`EvalFacts::default`] knows nothing.
+    pub facts: &'a EvalFacts,
+    /// The plugin's options.
+    pub opts: &'a DeobfOptions,
+    /// Lifts another method under the plan's lift budget, charging `fuel` with its cost.
+    pub lift: &'a (dyn Fn(MethodId, &mut Fuel) -> Option<MethodIr> + Sync),
+}
+
+impl std::fmt::Debug for EvalCx<'_, '_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EvalCx")
+            .field("opts", self.opts)
+            .finish_non_exhaustive()
+    }
+}
+
+/// One argument of a root call (§5.1, §5.5): a value in the value form, an opaque
+/// `unknown` (with its static type), a local array whose contents §5.5 knows, or the same
+/// object as an earlier argument.
+///
+/// Every argument is imported as its own heap value, and the value form cannot say that two
+/// values share an array. So a caller array passed in two positions (`f(a, a)`) must be
+/// passed once and then as [`CallArg::same_as`] that position, which makes the callee see
+/// one array (a write through one parameter shows through the other, and `a == b` holds).
+/// An array nested in two argument values, or nested in one and passed as another, cannot be
+/// expressed: the caller must not evaluate such a call.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CallArg {
+    /// The value; [`WireValue::Unknown`] for an opaque argument. Ignored when
+    /// [`same_as`](Self::same_as) is set.
+    pub value: WireValue,
+    /// For an array of the caller's IR: whether a callee may write the copy in place (the
+    /// caller does not use the array after the call except through the call's result,
+    /// §5.5). Ignored for other values.
+    pub writable: bool,
+    /// The earlier argument (by position, the receiver first) whose object this argument is.
+    /// Writes through it are recorded under that argument's position
+    /// ([`Effects::written_args`]), and a result holding it has that argument's
+    /// [`Provenance::Arg`].
+    pub same_as: Option<u16>,
+}
+
+impl CallArg {
+    /// A constant or opaque argument.
+    #[must_use]
+    pub fn new(value: WireValue) -> Self {
+        Self {
+            value,
+            writable: false,
+            same_as: None,
+        }
+    }
+
+    /// The same object as argument `slot`, an earlier one (a caller value passed twice).
+    #[must_use]
+    pub fn same_as(slot: u16) -> Self {
+        Self {
+            value: WireValue::Null("Ljava/lang/Object;".into()),
+            writable: false,
+            same_as: Some(slot),
+        }
+    }
+
+    /// An opaque argument of static type `ty` (a descriptor).
+    #[must_use]
+    pub fn opaque(ty: &str) -> Self {
+        Self::new(WireValue::Unknown {
+            ty: ty.into(),
+            receiver: false,
+        })
+    }
+
+    /// A local array of the caller's IR, writable or not.
+    #[must_use]
+    pub fn array(value: WireValue, writable: bool) -> Self {
+        Self {
+            value,
+            writable,
+            same_as: None,
+        }
+    }
+}
+
+/// A call the stage evaluates: the method named at the call site, the invoke kind and the
+/// arguments (the receiver first for an instance call).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RootCall {
+    /// The method whose IR holds the call (whose class's initialisation is guaranteed).
+    pub site: MethodId,
+    /// The invoke kind.
+    pub kind: InvokeKind,
+    /// The method the call names.
+    pub method: MethodId,
+    /// The arguments.
+    pub args: Vec<CallArg>,
+}
+
+/// What the evaluated path did besides computing its value (§7.1 (b), §5.1, §5.5).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Effects {
+    /// The path made a store the cleaned IR keeps: a junk or parity static it skipped
+    /// (§4.8, §7.2).
+    pub stores: bool,
+    /// The root arguments (by position) whose array a callee wrote in place (§5.5).
+    pub written_args: BTreeSet<u16>,
+    /// The classes whose initialisation the path starts: the declaring class of each
+    /// `sget`, `sput` and `invoke-static` it executed, each instantiated class, the root
+    /// call's own class for a static call (§7.1 (c)); framework classes included.
+    pub inits: BTreeSet<TypeId>,
+    /// The highest API level of the framework members and classes the path named (§3.1).
+    pub max_api: u16,
+    /// The path named a framework member or class the API-level table does not list.
+    pub api_unknown: bool,
+    /// The root arguments (by position) whose opaque value the path used as a receiver
+    /// (§5.1): the original throws `NullPointerException` there when it is `null`.
+    pub receivers: BTreeSet<u16>,
+}
+
+impl Effects {
+    /// Whether the path has no effect §7.1 (b) counts beyond class initialisation and API
+    /// levels, which the caller judges at its site.
+    #[must_use]
+    pub fn is_pure(&self) -> bool {
+        !self.stores && self.written_args.is_empty()
+    }
+}
+
+/// Where an array result comes from (§6.3: a folded array must be fresh).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Provenance {
+    /// The result is no array.
+    NotArray,
+    /// The evaluation allocated the array and every nested array.
+    Fresh,
+    /// The array is the copy of root argument `0` (by position), or holds one.
+    Arg(u16),
+    /// The array is, or holds, one the program holds (a static table, a frozen field).
+    Foreign,
+}
+
+/// What a call returned.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Returned {
+    /// A `void` method completed normally.
+    Void,
+    /// A value representable in the value form, typed by the method's return type.
+    Value {
+        /// The value.
+        value: WireValue,
+        /// Where an array value comes from.
+        provenance: Provenance,
+    },
+    /// The method completed normally with a value the value form cannot carry (a scratch
+    /// object, a builder, an opaque value).
+    Unrepresentable,
+}
+
+/// The outcome of one root call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallOutcome {
+    /// What the call returned, or why it was refused.
+    pub result: Result<Returned, Refusal>,
+    /// What the evaluated path did (meaningful for a completed call).
+    pub effects: Effects,
+    /// The fuel the evaluation charged.
+    pub fuel: u64,
+}
+
+/// The values of one method's IR during an evaluation: an evaluator value per SSA value, or
+/// nothing when it is not known.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Frame {
+    pub(crate) values: Vec<Option<EvalValue>>,
+}
+
+impl Frame {
+    /// An empty frame for `ir`.
+    #[must_use]
+    pub fn new(ir: &MethodIr) -> Self {
+        Self {
+            values: vec![None; ir.values.len()],
+        }
+    }
+
+    /// The value of `v`, if known.
+    #[must_use]
+    pub fn get(&self, v: ValueId) -> Option<&EvalValue> {
+        self.values.get(v.index()).and_then(Option::as_ref)
+    }
+
+    /// Sets the value of `v` (no effect for a value outside the frame).
+    pub fn set(&mut self, v: ValueId, value: EvalValue) {
+        if let Some(slot) = self.values.get_mut(v.index()) {
+            *slot = Some(value);
+        }
+    }
+
+    /// Forgets the value of `v`.
+    pub fn forget(&mut self, v: ValueId) {
+        if let Some(slot) = self.values.get_mut(v.index()) {
+            *slot = None;
+        }
+    }
+}
+
+/// An opaque value of the current evaluation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OpaqueInfo {
+    /// Its static type's descriptor.
+    pub ty: Rc<str>,
+    /// The root argument it stands for, if any.
+    pub slot: Option<u16>,
+}
+
+/// A lifted callee body (`None` when it does not lift) and the fuel its lift charged.
+type Body = (Option<Rc<MethodIr>>, u64);
+
+/// The most array elements and string code units the memo of one evaluator retains, keys
+/// and results together. Past it, outcomes are no longer memoised, which changes no result
+/// and no fuel count (a hit charges what the miss charged).
+pub const MEMO_LIMIT: usize = crate::value::HEAP_LIMIT;
+
+/// The evaluator of one `clean` call.
+///
+/// The evaluator (`docs/DEOBF.md` §5): it interprets IR bodies over constant inputs, for one
+/// method's `clean` and for the facts' `<clinit>` simulation, init-purity runs and singleton
+/// construction.
+///
+/// An [`Evaluator`] lives for one `clean` call (or one facts run). It holds the heap of the
+/// current evaluation, the memo of root calls (§1.5) and the bodies it lifted. Its entry
+/// points:
+///
+/// - [`Evaluator::call`] evaluates one call of a program method or a JDK member over
+///   arguments in the value form (constants, opaque `unknown`s, local arrays §5.5 knows) and
+///   returns a [`CallOutcome`]: the result in the value form or the refusal, the [`Effects`]
+///   of the evaluated path (§7.1 (b)), and the fuel it charged. It is memoised for the life
+///   of the evaluator; a hit charges what the miss charged.
+/// - [`Evaluator::begin`], [`Evaluator::step`] and [`Evaluator::invoke`] run single
+///   instructions of the caller's IR over a [`Frame`] of evaluator values (one evaluation),
+///   for clean's folds of non-call instructions and for builder replay (§5.4).
+/// - [`Evaluator::run_prefix`] (module `prefix`) runs a straight-line prefix (§4.5) over a
+///   frame, leniently: what it cannot evaluate becomes unknown instead of refusing.
+///
+/// Fuel: one unit per IR instruction and terminator executed, per JDK call §3.3's charge,
+/// one plus the element count per array allocation, the recorded lift cost of every callee
+/// body (on every use, so that the body cache changes no fuel count), one unit per class a
+/// hierarchy walk visits (virtual dispatch on a scratch object, the initialisation and
+/// superclass checks of `new-instance`; cached walks charge again on every use), and for a
+/// root call one unit per array element and string code unit of its arguments and of its
+/// returned value.
+pub struct Evaluator<'a, 'p> {
+    pub(crate) cx: EvalCx<'a, 'p>,
+    pub(crate) heap: Heap,
+    pub(crate) opaques: Vec<OpaqueInfo>,
+    pub(crate) effects: Effects,
+    pub(crate) fuel: Fuel,
+    pub(crate) statics: HashMap<FieldId, EvalValue>,
+    pub(crate) sim: Option<prefix_state::SimState>,
+    pub(crate) stack: Vec<MethodId>,
+    bodies: HashMap<MethodId, Body>,
+    memo: HashMap<RootCall, CallOutcome>,
+    /// The array elements and string code units the memo retains.
+    memo_units: usize,
+    pub(crate) names: HashMap<MethodId, Rc<dispatch::MethodNames>>,
+    /// Virtual dispatch on scratch objects, by (receiver class, method, kind, calling
+    /// class): the selection and the fuel the walk charged.
+    pub(crate) selections: HashMap<dispatch::SelectKey, dispatch::Selection>,
+    /// The descriptors of the classes instantiated so far, shared by their objects.
+    pub(crate) class_names: HashMap<TypeId, Rc<str>>,
+}
+
+impl std::fmt::Debug for Evaluator<'_, '_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Evaluator")
+            .field("heap", &self.heap.len())
+            .field("memo", &self.memo.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The static store overlay of a `<clinit>` simulation (§4.5).
+pub(crate) mod prefix_state {
+    use std::collections::HashMap;
+
+    use dexrs_model::{FieldId, TypeId};
+
+    use crate::value::EvalValue;
+
+    /// The classes whose statics a simulation reads and writes itself.
+    #[derive(Clone, Debug, Default)]
+    pub struct SimState {
+        /// The classes being initialised.
+        pub classes: Vec<TypeId>,
+        /// The static values stored so far, by resolved field.
+        pub statics: HashMap<FieldId, EvalValue>,
+        /// The stores in order.
+        pub stores: Vec<(FieldId, EvalValue)>,
+    }
+}
+
+impl<'a, 'p> Evaluator<'a, 'p> {
+    /// An evaluator over `cx` with an empty memo.
+    #[must_use]
+    pub fn new(cx: EvalCx<'a, 'p>) -> Self {
+        Self {
+            cx,
+            heap: Heap::new(),
+            opaques: Vec::new(),
+            effects: Effects::default(),
+            fuel: Fuel::new(0),
+            statics: HashMap::new(),
+            sim: None,
+            stack: Vec::new(),
+            bodies: HashMap::new(),
+            memo: HashMap::new(),
+            memo_units: 0,
+            names: HashMap::new(),
+            selections: HashMap::new(),
+            class_names: HashMap::new(),
+        }
+    }
+
+    /// What the evaluator reads.
+    #[must_use]
+    pub fn cx(&self) -> &EvalCx<'a, 'p> {
+        &self.cx
+    }
+
+    /// The current evaluation's heap.
+    #[must_use]
+    pub fn heap(&self) -> &Heap {
+        &self.heap
+    }
+
+    /// The effects the current evaluation recorded so far.
+    #[must_use]
+    pub fn effects(&self) -> &Effects {
+        &self.effects
+    }
+
+    /// Starts a new evaluation: an empty heap, no opaque values, no effects.
+    pub fn begin(&mut self) {
+        self.heap.clear();
+        self.opaques.clear();
+        self.effects = Effects::default();
+        self.statics.clear();
+        self.sim = None;
+        self.stack.clear();
+    }
+
+    /// A new opaque value of static type `ty` (a descriptor), standing for root argument
+    /// `slot` when it is one (§5.1).
+    pub fn opaque(&mut self, ty: &str, slot: Option<u16>) -> EvalValue {
+        let id = OpaqueId(self.opaques.len() as u32);
+        self.opaques.push(OpaqueInfo {
+            ty: Rc::from(ty),
+            slot,
+        });
+        EvalValue::Opaque(id)
+    }
+
+    /// The static type of an opaque value.
+    #[must_use]
+    pub fn opaque_type(&self, v: &EvalValue) -> Option<&str> {
+        match v {
+            EvalValue::Opaque(id) => self.opaques.get(id.0 as usize).map(|o| &*o.ty),
+            _ => None,
+        }
+    }
+
+    /// Builds a heap value of the current evaluation from `w`, its arrays with `origin`;
+    /// an `unknown` becomes an opaque value.
+    ///
+    /// # Errors
+    ///
+    /// As [`Heap::import_with`].
+    pub fn import(&mut self, w: &WireValue, origin: Origin) -> EvalResult<EvalValue> {
+        if let WireValue::Unknown { ty, .. } = w {
+            let slot = match origin {
+                Origin::Arg { slot, .. } => Some(slot),
+                _ => None,
+            };
+            return Ok(self.opaque(ty, slot));
+        }
+        self.heap.import_with(w, origin)
+    }
+
+    /// The value form of `v` typed by `desc` (§6.3), `None` when it is not representable.
+    #[must_use]
+    pub fn export(&self, v: &EvalValue, desc: &str) -> Option<WireValue> {
+        self.heap.export(v, desc)
+    }
+
+    /// Where the array `v` refers to comes from: the first array that is not fresh, the
+    /// value's own first, in a walk that visits every array reachable from it once.
+    #[must_use]
+    pub fn provenance(&self, v: &EvalValue) -> Provenance {
+        let EvalValue::Ref(id) = v else {
+            return Provenance::NotArray;
+        };
+        if !matches!(self.heap.get(*id), Some(Obj::Array(_))) {
+            return Provenance::NotArray;
+        }
+        let mut seen = BTreeSet::new();
+        let mut work = vec![*id];
+        while let Some(id) = work.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let Some(Obj::Array(a)) = self.heap.get(id) else {
+                continue;
+            };
+            match a.origin {
+                Origin::Fresh => {}
+                Origin::Arg { slot, .. } => return Provenance::Arg(slot),
+                Origin::Static(_) | Origin::Foreign => return Provenance::Foreign,
+            }
+            if let crate::value::ArrData::L(items) = &a.data {
+                // In reverse, so that the first element is visited first.
+                work.extend(items.iter().rev().filter_map(|item| match item {
+                    EvalValue::Ref(i) => Some(*i),
+                    _ => None,
+                }));
+            }
+        }
+        Provenance::Fresh
+    }
+
+    /// Evaluates one root call (§5.3), memoised for the life of the evaluator: a hit returns
+    /// the recorded outcome and charges the fuel the miss charged.
+    ///
+    /// The call charges, besides its evaluation, one unit per array element and string
+    /// code unit of its arguments (importing them) and of its returned value (exporting
+    /// it), as §3.3 charges a JDK call's arguments and result.
+    pub fn call(&mut self, call: &RootCall, fuel: &mut Fuel) -> CallOutcome {
+        if let Some(hit) = self.memo.get(call) {
+            let out = hit.clone();
+            if fuel.consume(out.fuel).is_err() {
+                return CallOutcome {
+                    result: Err(Refusal::budget()),
+                    effects: Effects::default(),
+                    fuel: out.fuel,
+                };
+            }
+            return out;
+        }
+        let start = fuel.remaining();
+        self.begin();
+        self.fuel = *fuel;
+        let result = self.root(call);
+        let written = self.heap.take_written();
+        self.effects.written_args.extend(written);
+        *fuel = self.fuel;
+        let out = CallOutcome {
+            result,
+            effects: std::mem::take(&mut self.effects),
+            fuel: start - fuel.remaining(),
+        };
+        // A refusal for lack of fuel depends on the budget left, not on the call: never
+        // memoised. Past the memo's bound nothing more is retained.
+        if !matches!(&out.result, Err(r) if r.reason == Reason::Budget) {
+            let units = call
+                .args
+                .iter()
+                .map(|a| crate::value::wire_units(&a.value))
+                .fold(0usize, usize::saturating_add)
+                .saturating_add(match &out.result {
+                    Ok(Returned::Value { value, .. }) => crate::value::wire_units(value),
+                    _ => 0,
+                });
+            if let Some(total) = self
+                .memo_units
+                .checked_add(units)
+                .filter(|&t| t <= MEMO_LIMIT)
+            {
+                self.memo_units = total;
+                self.memo.insert(call.clone(), out.clone());
+            }
+        }
+        out
+    }
+
+    /// The body of [`call`](Self::call) after the memo.
+    fn root(&mut self, call: &RootCall) -> Result<Returned, Refusal> {
+        let mut args: Vec<EvalValue> = Vec::with_capacity(call.args.len());
+        for (i, a) in call.args.iter().enumerate() {
+            let slot = u16::try_from(i).map_err(|_| Refusal::new(Reason::Unmodelled, "arity"))?;
+            if let Some(k) = a.same_as {
+                let same = args
+                    .get(usize::from(k))
+                    .filter(|_| k < slot)
+                    .cloned()
+                    .ok_or(Refusal::new(Reason::Unmodelled, "same_as a later argument"))?;
+                args.push(same);
+                continue;
+            }
+            // Importing builds the argument's elements: charged as a JDK call's are (§3.3).
+            self.charge(crate::value::wire_units(&a.value) as u64)?;
+            let origin = Origin::Arg {
+                slot,
+                writable: a.writable,
+            };
+            args.push(self.import(&a.value, origin)?);
+        }
+        let names = self.names(call.method)?;
+        if call.kind == InvokeKind::Static {
+            if let Some(class) = self.declaring_class(call.method, call.kind) {
+                self.effects.inits.insert(class);
+            }
+        }
+        self.stack.push(call.site);
+        let out = self.invoke_inner(call.kind, call.method, &args);
+        self.stack.pop();
+        let out = out?;
+        let Some(v) = out else {
+            return Ok(Returned::Void);
+        };
+        let ret = names.ret.clone();
+        // Exporting is bounded by the fuel left, and charged per element produced.
+        let limit = usize::try_from(self.fuel.remaining()).unwrap_or(usize::MAX);
+        Ok(match self.heap.export_bounded(&v, &ret, limit) {
+            Exported::Value(value, units) => {
+                self.charge(units as u64)?;
+                Returned::Value {
+                    value,
+                    provenance: self.provenance(&v),
+                }
+            }
+            Exported::OverLimit if limit < crate::value::EXPORT_LIMIT => {
+                return Err(Refusal::budget());
+            }
+            // Past the export bound the value form cannot carry it either.
+            Exported::Unrepresentable | Exported::OverLimit => Returned::Unrepresentable,
+        })
+    }
+
+    /// Calls `method` with `kind` over evaluator values of the current evaluation (the
+    /// receiver first for an instance call), from a site in method `site`.
+    ///
+    /// # Errors
+    ///
+    /// The refusal that stopped the evaluation.
+    pub fn invoke(
+        &mut self,
+        site: MethodId,
+        kind: InvokeKind,
+        method: MethodId,
+        args: &[EvalValue],
+        fuel: &mut Fuel,
+    ) -> EvalResult<Option<EvalValue>> {
+        self.fuel = *fuel;
+        self.stack.push(site);
+        let out = self.invoke_inner(kind, method, args);
+        self.stack.pop();
+        *fuel = self.fuel;
+        out
+    }
+
+    /// Runs instruction `inst` of `ir`, the IR of the method being cleaned, over `frame`:
+    /// the instruction's value (if it defines one) is set in the frame. Calls go through
+    /// [`invoke`](Self::invoke)'s rules; facts reads use `ir.method` as the site.
+    ///
+    /// # Errors
+    ///
+    /// The refusal that stopped the instruction; the frame is unchanged then.
+    pub fn step(
+        &mut self,
+        ir: &MethodIr,
+        frame: &mut Frame,
+        inst: InstId,
+        fuel: &mut Fuel,
+    ) -> EvalResult<()> {
+        let Some(i) = ir.inst(inst).copied() else {
+            return refuse(Reason::Unmodelled, "instruction");
+        };
+        self.fuel = *fuel;
+        self.stack.push(ir.method);
+        let out = self.exec(ir.method, ir, &i, &mut frame.values);
+        self.stack.pop();
+        *fuel = self.fuel;
+        out
+    }
+
+    /// Charges `units` of fuel.
+    pub(crate) fn charge(&mut self, units: u64) -> EvalResult<()> {
+        self.fuel.consume(units).map_err(Refusal::from)
+    }
+
+    /// The lifted body of `m`, charging its lift cost on every use (a failed lift's too),
+    /// so that the body cache changes no fuel count.
+    pub(crate) fn body(&mut self, m: MethodId) -> EvalResult<Rc<MethodIr>> {
+        if let Some((ir, cost)) = self.bodies.get(&m).cloned() {
+            self.charge(cost)?;
+            return ir.ok_or(Refusal::new(Reason::Lift, "callee does not lift"));
+        }
+        let before = self.fuel.remaining();
+        let lifted = (self.cx.lift)(m, &mut self.fuel);
+        if self.fuel.is_exhausted() && lifted.is_none() {
+            return Err(Refusal::budget());
+        }
+        let cost = before - self.fuel.remaining();
+        let ir = lifted.map(Rc::new);
+        self.bodies.insert(m, (ir.clone(), cost));
+        ir.ok_or(Refusal::new(Reason::Lift, "callee does not lift"))
+    }
+
+    /// Records that the path named framework class or member with API level `api`
+    /// (`None`: not in the table).
+    pub(crate) fn note_api(&mut self, api: Option<u16>) {
+        match api {
+            Some(a) => self.effects.max_api = self.effects.max_api.max(a),
+            None => self.effects.api_unknown = true,
+        }
+    }
+
+    /// The type descriptor of `ty`, borrowed from the program (not from the evaluator).
+    pub(crate) fn desc(&self, ty: TypeId) -> &'a str {
+        let program: &'a Program<'p> = self.cx.program;
+        program.symbols().type_desc(ty)
+    }
+}

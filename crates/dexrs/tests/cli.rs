@@ -15,6 +15,7 @@
 
 use std::ffi::OsStr;
 use std::io::Read;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use dexrs_testkit::{fixtures_dir, malformed_fixtures};
@@ -33,8 +34,14 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    // A run with string-decrypt builds the JVM helper into the user's cache; the tests' build
+    // goes under the target directory instead (docs/DEOBF.md §3.4).
     let output = Command::new(env!("CARGO_BIN_EXE_dexrs"))
         .args(args)
+        .env(
+            "XDG_CACHE_HOME",
+            Path::new(env!("CARGO_TARGET_TMPDIR")).join("xdg-cache"),
+        )
         .output()
         .unwrap();
     Outcome {

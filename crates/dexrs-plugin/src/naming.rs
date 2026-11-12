@@ -42,6 +42,13 @@ pub trait NameProvider: Send + Sync {
 
     /// The accessor method `m` is, judged from `ir` (its `ir_of`), `None` when it is none.
     fn accessor(&self, program: &Program<'_>, m: MethodId, ir: &MethodIr) -> Option<Accessor>;
+
+    /// Whether [`accessor`](Self::accessor) can answer anything but `None`. The plan reads
+    /// the IR of the methods it would ask about only when it can, so a provider that never
+    /// recognises accessors costs no lift. The default is `true`.
+    fn infers_accessors(&self) -> bool {
+        true
+    }
 }
 
 /// Proposes base names for locals and parameters. Finish asks it immediately before every

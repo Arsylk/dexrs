@@ -1,0 +1,1048 @@
+//! The operations (`docs/DEOBF.md` §5.2): each IR operation evaluates as its JVM
+//! counterpart under §3.2. An operation that would throw on the original refuses; `throw`
+//! refuses; the evaluator never takes a catch edge.
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use dexrs_ir::{
+    ArrayData, BlockId, Cond, ConstValue, EdgeKind, ElemKind, Inst, InvokeTarget, MethodIr, Op,
+    Terminator,
+};
+use dexrs_model::{ExternalKind, FieldId, Resolution, TypeId};
+
+use super::Evaluator;
+use crate::facts::StaticKind;
+use crate::jdk;
+use crate::refusal::{EvalResult, Reason, Refusal, refuse};
+use crate::value::{ArrData, BoxKind, EvalValue, Obj, Origin, ScratchObj, is_reference};
+
+/// The value of `v` in a frame.
+fn read(frame: &[Option<EvalValue>], v: dexrs_ir::ValueId) -> EvalResult<EvalValue> {
+    frame
+        .get(v.index())
+        .and_then(Option::clone)
+        .ok_or(Refusal::new(Reason::Unmodelled, "unknown operand"))
+}
+
+/// Sets `v` in a frame.
+fn write(frame: &mut [Option<EvalValue>], v: dexrs_ir::ValueId, value: EvalValue) {
+    if let Some(slot) = frame.get_mut(v.index()) {
+        *slot = Some(value);
+    }
+}
+
+/// The default value of a field or element of type `desc`.
+fn default_of(desc: &str) -> EvalValue {
+    match desc.as_bytes().first() {
+        Some(b'J' | b'D') => EvalValue::I64(0),
+        Some(b'L' | b'[') => EvalValue::Null,
+        _ => EvalValue::I32(0),
+    }
+}
+
+impl<'a> Evaluator<'a, '_> {
+    /// Interprets `ir` with `args` bound to its parameters, from its entry to a return.
+    pub(crate) fn run_body(
+        &mut self,
+        ir: &MethodIr,
+        args: &[EvalValue],
+    ) -> EvalResult<Option<EvalValue>> {
+        if ir.params.len() != args.len() {
+            return refuse(Reason::Unmodelled, "parameter count");
+        }
+        let mut frame: Vec<Option<EvalValue>> = vec![None; ir.values.len()];
+        for (p, a) in ir.params.iter().zip(args) {
+            write(&mut frame, *p, a.clone());
+        }
+        let ret_desc = self.names(ir.method)?.ret.clone();
+        let mut block = ir.entry;
+        let mut from: Option<(BlockId, EdgeKind)> = None;
+        loop {
+            let b = ir
+                .block(block)
+                .ok_or(Refusal::new(Reason::Unmodelled, "block"))?;
+            if let Some((pred, edge)) = from {
+                self.enter_phis(ir, block, pred, edge, &mut frame)?;
+            }
+            for &i in &b.insts {
+                let inst = ir
+                    .inst(i)
+                    .copied()
+                    .ok_or(Refusal::new(Reason::Unmodelled, "instruction"))?;
+                if inst.op.is_phi() {
+                    continue;
+                }
+                self.exec(ir.method, ir, &inst, &mut frame)?;
+            }
+            self.charge(1)?;
+            let (next, edge) = match b.term {
+                Terminator::Goto(t) => (
+                    t,
+                    if b.term_at.is_some() {
+                        EdgeKind::Jump
+                    } else {
+                        EdgeKind::Fallthrough
+                    },
+                ),
+                Terminator::If {
+                    cond,
+                    lhs,
+                    rhs,
+                    then_,
+                    else_,
+                } => {
+                    let taken = self.condition(
+                        cond,
+                        &read(&frame, lhs)?,
+                        rhs.map(|r| read(&frame, r)).transpose()?.as_ref(),
+                    )?;
+                    if taken {
+                        (then_, EdgeKind::IfTrue)
+                    } else {
+                        (else_, EdgeKind::IfFalse)
+                    }
+                }
+                Terminator::Switch {
+                    key,
+                    table,
+                    default,
+                } => {
+                    let k = match read(&frame, key)? {
+                        EvalValue::I32(k) => k,
+                        EvalValue::Opaque(_) => return refuse(Reason::Opaque, "switch on opaque"),
+                        _ => return refuse(Reason::Unmodelled, "switch key"),
+                    };
+                    let t = ir
+                        .switch_table(table)
+                        .ok_or(Refusal::new(Reason::Unmodelled, "switch table"))?;
+                    match t.cases.iter().find(|c| c.key == k) {
+                        Some(c) => (c.target, EdgeKind::Switch(k)),
+                        None => (default, EdgeKind::SwitchDefault),
+                    }
+                }
+                Terminator::Return(v) => {
+                    let Some(v) = v else { return Ok(None) };
+                    let mut value = read(&frame, v)?;
+                    if matches!(value, EvalValue::Par(_)) {
+                        return refuse(Reason::Opaque, "parity value returned");
+                    }
+                    if is_reference(&ret_desc) && value.is_null() {
+                        value = EvalValue::Null;
+                    }
+                    return Ok(Some(value));
+                }
+                Terminator::Throw(_) => return refuse(Reason::Throws, "throw"),
+                Terminator::Unreachable => return refuse(Reason::Unmodelled, "unreachable"),
+            };
+            from = Some((block, edge));
+            block = next;
+        }
+    }
+
+    /// Assigns the phis of `block` entered from `pred` through `edge`, all at once.
+    pub(crate) fn enter_phis(
+        &mut self,
+        ir: &MethodIr,
+        block: BlockId,
+        pred: BlockId,
+        edge: EdgeKind,
+        frame: &mut [Option<EvalValue>],
+    ) -> EvalResult<()> {
+        let b = ir
+            .block(block)
+            .ok_or(Refusal::new(Reason::Unmodelled, "block"))?;
+        let Some(j) = b
+            .preds
+            .iter()
+            .position(|p| p.block == pred && p.edge == edge)
+        else {
+            return refuse(Reason::Unmodelled, "edge");
+        };
+        let mut assigned = Vec::new();
+        for &i in &b.insts {
+            let Some(inst) = ir.inst(i) else { continue };
+            let Op::Phi { dst, args } = inst.op else {
+                break;
+            };
+            self.charge(1)?;
+            let src = ir
+                .operands_of(args)
+                .get(j)
+                .copied()
+                .ok_or(Refusal::new(Reason::Unmodelled, "phi operand"))?;
+            assigned.push((dst, read(frame, src)));
+        }
+        for (dst, v) in assigned {
+            match v {
+                Ok(v) => write(frame, dst, v),
+                Err(_) => {
+                    if let Some(slot) = frame.get_mut(dst.index()) {
+                        *slot = None;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `if-<cond>` holds for `lhs` and `rhs` (`None`: compare with zero or `null`).
+    pub(crate) fn condition(
+        &mut self,
+        cond: Cond,
+        lhs: &EvalValue,
+        rhs: Option<&EvalValue>,
+    ) -> EvalResult<bool> {
+        let as_int = |v: &EvalValue| -> EvalResult<Option<i32>> {
+            match v {
+                EvalValue::I32(x) => Ok(Some(*x)),
+                EvalValue::Null => Ok(Some(0)),
+                EvalValue::Ref(_) | EvalValue::Class(_) => Ok(None),
+                EvalValue::Opaque(_) => refuse(Reason::Opaque, "branch on opaque"),
+                EvalValue::Par(_) => refuse(Reason::Opaque, "branch on parity value"),
+                EvalValue::I64(_) => refuse(Reason::Unmodelled, "branch on a wide value"),
+            }
+        };
+        let cmp = |a: i32, b: i32| match cond {
+            Cond::Eq => a == b,
+            Cond::Ne => a != b,
+            Cond::Lt => a < b,
+            Cond::Ge => a >= b,
+            Cond::Gt => a > b,
+            Cond::Le => a <= b,
+        };
+        let l = as_int(lhs)?;
+        match rhs {
+            None => match l {
+                Some(a) => Ok(cmp(a, 0)),
+                // A non-null reference against zero: only `eq` and `ne` are emitted.
+                None => match cond {
+                    Cond::Eq => Ok(false),
+                    Cond::Ne => Ok(true),
+                    _ => refuse(Reason::Unmodelled, "ordered compare of a reference"),
+                },
+            },
+            Some(r) => {
+                let rr = as_int(r)?;
+                if let (Some(a), Some(b)) = (l, rr) {
+                    return Ok(cmp(a, b));
+                }
+                let same = self.same_object(lhs, r)?;
+                match cond {
+                    Cond::Eq => Ok(same),
+                    Cond::Ne => Ok(!same),
+                    _ => refuse(Reason::Unmodelled, "ordered compare of references"),
+                }
+            }
+        }
+    }
+
+    /// Reference identity of two values, at least one of which is a non-null reference.
+    fn same_object(&self, a: &EvalValue, b: &EvalValue) -> EvalResult<bool> {
+        if a.is_null() || b.is_null() {
+            return Ok(a.is_null() && b.is_null());
+        }
+        match (a, b) {
+            (EvalValue::Ref(x), EvalValue::Ref(y)) if x == y => Ok(true),
+            (EvalValue::Ref(x), EvalValue::Ref(y)) => {
+                // Strings and boxes may be one object in the original (interning, caches).
+                let shared = |id| {
+                    matches!(
+                        self.heap.get(id),
+                        Some(
+                            Obj::Str(_)
+                                | Obj::Boxed(..)
+                                | Obj::Charset(_)
+                                | Obj::Locale(_)
+                                | Obj::B64Encoder { .. }
+                                | Obj::B64Decoder(_)
+                        )
+                    )
+                };
+                if shared(*x) && shared(*y) {
+                    return refuse(Reason::Identity, "reference comparison");
+                }
+                Ok(false)
+            }
+            (EvalValue::Class(x), EvalValue::Class(y)) => Ok(x == y),
+            (EvalValue::Class(_), EvalValue::Ref(_)) | (EvalValue::Ref(_), EvalValue::Class(_)) => {
+                Ok(false)
+            }
+            _ => refuse(Reason::Unmodelled, "reference comparison"),
+        }
+    }
+
+    /// Runs one non-phi instruction of `ir` (a body of method `site`) over `frame`.
+    pub(crate) fn exec(
+        &mut self,
+        site: dexrs_model::MethodId,
+        ir: &MethodIr,
+        inst: &Inst,
+        frame: &mut [Option<EvalValue>],
+    ) -> EvalResult<()> {
+        self.charge(1)?;
+        match inst.op {
+            Op::Phi { .. } => Ok(()),
+            Op::Exception { .. } => refuse(Reason::Unmodelled, "handler entry"),
+            Op::Const { dst, value } => {
+                let v = self.constant(ir, dst, value)?;
+                write(frame, dst, v);
+                Ok(())
+            }
+            Op::Unary { dst, op, src } => {
+                let v = super::arith::unary(op, &read(frame, src)?)?;
+                write(frame, dst, v);
+                Ok(())
+            }
+            Op::Binary {
+                dst,
+                op,
+                kind,
+                lhs,
+                rhs,
+            } => {
+                let v = super::arith::binary(op, kind, &read(frame, lhs)?, &read(frame, rhs)?)?;
+                write(frame, dst, v);
+                Ok(())
+            }
+            Op::Compare { dst, op, lhs, rhs } => {
+                let v = super::arith::compare(op, &read(frame, lhs)?, &read(frame, rhs)?)?;
+                write(frame, dst, EvalValue::I32(v));
+                Ok(())
+            }
+            Op::InstanceOf { dst, obj, ty } => {
+                let v = read(frame, obj)?;
+                let r = if v.is_null() {
+                    false
+                } else {
+                    let t = self.desc(ty);
+                    self.instance_of(&v, t)?
+                };
+                write(frame, dst, EvalValue::boolean(r));
+                Ok(())
+            }
+            Op::CheckCast { dst, obj, ty } => {
+                let v = read(frame, obj)?;
+                if !v.is_null() {
+                    let t = self.desc(ty);
+                    if !self.instance_of(&v, t)? {
+                        return refuse(Reason::Throws, "ClassCastException");
+                    }
+                }
+                write(frame, dst, if v.is_null() { EvalValue::Null } else { v });
+                Ok(())
+            }
+            Op::ArrayLength { dst, array } => {
+                let a = read(frame, array)?;
+                let n = match self.heap.array_of(&a)? {
+                    Some(arr) => arr.data.len(),
+                    None => return refuse(Reason::Throws, "array-length of null"),
+                };
+                write(frame, dst, EvalValue::I32(n as i32));
+                Ok(())
+            }
+            Op::NewInstance { dst, ty } => {
+                let v = self.new_instance(ty)?;
+                write(frame, dst, v);
+                Ok(())
+            }
+            Op::NewArray { dst, ty, len } => {
+                let n = match read(frame, len)? {
+                    EvalValue::I32(n) => n,
+                    EvalValue::Opaque(_) => return refuse(Reason::Opaque, "opaque length"),
+                    _ => return refuse(Reason::Unmodelled, "length"),
+                };
+                if n < 0 {
+                    return refuse(Reason::Throws, "negative array size");
+                }
+                let n = n as usize;
+                if n > jdk::MAX_SIZE_ARG || n > self.cx.opts.max_table_size as usize {
+                    return refuse(Reason::Size, "new-array");
+                }
+                self.charge(n as u64)?;
+                let desc = self.desc(ty);
+                self.note_type_api(desc);
+                let data = ArrData::zeroed(desc, n)
+                    .ok_or(Refusal::new(Reason::Unmodelled, "array type"))?;
+                let v = self.heap.array(desc, data)?;
+                write(frame, dst, v);
+                Ok(())
+            }
+            Op::FilledNewArray { dst, ty, elems } => {
+                let desc = self.desc(ty);
+                let elems: Vec<EvalValue> = ir
+                    .operands_of(elems)
+                    .iter()
+                    .map(|&e| read(frame, e))
+                    .collect::<EvalResult<_>>()?;
+                self.charge(elems.len() as u64)?;
+                let mut data = ArrData::zeroed(desc, elems.len())
+                    .ok_or(Refusal::new(Reason::Unmodelled, "array type"))?;
+                let component = desc.get(1..).unwrap_or("");
+                for (i, e) in elems.into_iter().enumerate() {
+                    if matches!(e, EvalValue::Par(_)) {
+                        return refuse(Reason::Opaque, "parity value stored");
+                    }
+                    if is_reference(component) && !e.is_null() && !self.fits(&e, component)? {
+                        return refuse(Reason::Throws, "ArrayStoreException");
+                    }
+                    if !data.set(i, e) {
+                        return refuse(Reason::Unmodelled, "filled-new-array element");
+                    }
+                }
+                self.note_type_api(desc);
+                let v = self.heap.array(desc, data)?;
+                if let Some(dst) = dst {
+                    write(frame, dst, v);
+                }
+                Ok(())
+            }
+            Op::FillArrayData { array, data } => {
+                let target = read(frame, array)?;
+                let payload = ir
+                    .array_data_at(data)
+                    .cloned()
+                    .ok_or(Refusal::new(Reason::Unmodelled, "array data"))?;
+                self.fill_array_data(&target, &payload)
+            }
+            Op::ArrayGet {
+                dst,
+                kind,
+                array,
+                index,
+            } => {
+                let a = read(frame, array)?;
+                let i = Self::index(&read(frame, index)?)?;
+                let arr = self
+                    .heap
+                    .array_of(&a)?
+                    .ok_or(Refusal::new(Reason::Throws, "aget on null"))?;
+                if !kind_matches(kind, &arr.data) {
+                    return refuse(Reason::Unmodelled, "aget kind");
+                }
+                let v = arr.data.get(i).ok_or(Refusal::new(
+                    Reason::Throws,
+                    "ArrayIndexOutOfBoundsException",
+                ))?;
+                write(frame, dst, v);
+                Ok(())
+            }
+            Op::ArrayPut {
+                kind,
+                array,
+                index,
+                value,
+            } => {
+                let a = read(frame, array)?;
+                let i = Self::index(&read(frame, index)?)?;
+                let v = read(frame, value)?;
+                if matches!(v, EvalValue::Par(_)) {
+                    return refuse(Reason::Opaque, "parity value stored");
+                }
+                self.array_put(&a, kind, i, v)
+            }
+            Op::InstanceGet {
+                dst, obj, field, ..
+            } => {
+                let o = read(frame, obj)?;
+                let (key, ty) = self.instance_field(field)?;
+                let v = self.instance_get(&o, key, ty)?;
+                write(frame, dst, v);
+                Ok(())
+            }
+            Op::InstancePut {
+                obj, field, value, ..
+            } => {
+                let o = read(frame, obj)?;
+                let v = read(frame, value)?;
+                if matches!(v, EvalValue::Par(_)) {
+                    return refuse(Reason::Opaque, "parity value stored");
+                }
+                let (key, ty) = self.instance_field(field)?;
+                self.instance_put(&o, key, ty, v)
+            }
+            Op::StaticGet { dst, field, .. } => {
+                let v = self.static_get(site, field)?;
+                write(frame, dst, v);
+                Ok(())
+            }
+            Op::StaticPut { field, value, .. } => {
+                let v = read(frame, value)?;
+                self.static_put(field, v)
+            }
+            Op::Invoke {
+                dst,
+                kind,
+                target,
+                args,
+            } => {
+                let InvokeTarget::Method(m) = target else {
+                    return refuse(Reason::Unmodelled, "call target");
+                };
+                let argv: Vec<EvalValue> = ir
+                    .operands_of(args)
+                    .iter()
+                    .map(|&a| read(frame, a))
+                    .collect::<EvalResult<_>>()?;
+                let out = self.invoke_inner(kind, m, &argv)?;
+                if let (Some(dst), Some(v)) = (dst, out) {
+                    write(frame, dst, v);
+                }
+                Ok(())
+            }
+            Op::MonitorEnter { obj } | Op::MonitorExit { obj } => {
+                let o = read(frame, obj)?;
+                match &o {
+                    EvalValue::Ref(id) if matches!(self.heap.get(*id), Some(Obj::Scratch(_))) => {
+                        Ok(())
+                    }
+                    o if o.is_null() => refuse(Reason::Throws, "monitor on null"),
+                    _ => refuse(
+                        Reason::Unmodelled,
+                        "monitor on an object the evaluation does not own",
+                    ),
+                }
+            }
+        }
+    }
+
+    /// The value of a constant.
+    fn constant(
+        &mut self,
+        ir: &MethodIr,
+        dst: dexrs_ir::ValueId,
+        value: ConstValue,
+    ) -> EvalResult<EvalValue> {
+        Ok(match value {
+            ConstValue::I32(v) => EvalValue::I32(v),
+            ConstValue::I64(v) => EvalValue::I64(v),
+            ConstValue::String(_) | ConstValue::Text(_) => {
+                let units = ir
+                    .const_string(self.cx.program.symbols(), dst)
+                    .ok_or(Refusal::new(Reason::Unmodelled, "string constant"))?
+                    .into_owned();
+                self.heap.string(units)?
+            }
+            ConstValue::Class(ty) => {
+                let d = self.desc(ty);
+                self.note_type_api(d);
+                EvalValue::Class(Rc::from(d))
+            }
+            ConstValue::MethodHandle(_) | ConstValue::MethodType(_) => {
+                return refuse(Reason::Unmodelled, "method handle or type constant");
+            }
+        })
+    }
+
+    /// An array index.
+    fn index(v: &EvalValue) -> EvalResult<usize> {
+        match v {
+            EvalValue::I32(i) if *i >= 0 => Ok(*i as usize),
+            EvalValue::I32(_) => refuse(Reason::Throws, "negative index"),
+            EvalValue::Opaque(_) => refuse(Reason::Opaque, "opaque index"),
+            _ => refuse(Reason::Unmodelled, "index"),
+        }
+    }
+
+    /// `aput` of `v` at `i` into array `a`.
+    pub(crate) fn array_put(
+        &mut self,
+        a: &EvalValue,
+        kind: ElemKind,
+        i: usize,
+        v: EvalValue,
+    ) -> EvalResult<()> {
+        let (len, ty, origin, data_ok) = match self.heap.array_of(a)? {
+            Some(arr) => (
+                arr.data.len(),
+                Rc::clone(&arr.ty),
+                arr.origin,
+                kind_matches(kind, &arr.data),
+            ),
+            None => return refuse(Reason::Throws, "aput on null"),
+        };
+        if !data_ok {
+            return refuse(Reason::Unmodelled, "aput kind");
+        }
+        if i >= len {
+            return refuse(Reason::Throws, "ArrayIndexOutOfBoundsException");
+        }
+        if kind == ElemKind::Object && !v.is_null() {
+            let component = ty.get(1..).unwrap_or("");
+            if !self.fits(&v, component)? {
+                return refuse(Reason::Throws, "ArrayStoreException");
+            }
+        }
+        if let Origin::Arg {
+            slot,
+            writable: true,
+        } = origin
+        {
+            self.effects.written_args.insert(slot);
+        }
+        let arr = self.heap.array_mut(a)?;
+        if !arr.data.set(i, v) {
+            return refuse(Reason::Unmodelled, "aput value");
+        }
+        Ok(())
+    }
+
+    /// `fill-array-data` of `payload` into array `a`.
+    fn fill_array_data(&mut self, a: &EvalValue, payload: &ArrayData) -> EvalResult<()> {
+        let (len, origin, width) = match self.heap.array_of(a)? {
+            Some(arr) => {
+                let width = match &arr.data {
+                    ArrData::Z(_) | ArrData::B(_) => 1,
+                    ArrData::C(_) | ArrData::S(_) => 2,
+                    ArrData::I(_) | ArrData::F(_) => 4,
+                    ArrData::J(_) | ArrData::D(_) => 8,
+                    ArrData::L(_) => {
+                        return refuse(Reason::Unmodelled, "fill-array-data of references");
+                    }
+                };
+                (arr.data.len(), arr.origin, width)
+            }
+            None => return refuse(Reason::Throws, "fill-array-data on null"),
+        };
+        if usize::from(payload.element_width) != width {
+            return refuse(Reason::Unmodelled, "fill-array-data width");
+        }
+        let n = payload.len();
+        if n > len {
+            return refuse(Reason::Throws, "ArrayIndexOutOfBoundsException");
+        }
+        self.charge(n as u64)?;
+        if let Origin::Arg {
+            slot,
+            writable: true,
+        } = origin
+        {
+            self.effects.written_args.insert(slot);
+        }
+        let arr = self.heap.array_mut(a)?;
+        for i in 0..n {
+            let raw = payload
+                .value(i)
+                .ok_or(Refusal::new(Reason::Unmodelled, "payload"))?;
+            let v = if width == 8 {
+                EvalValue::I64(raw as i64)
+            } else {
+                EvalValue::I32(raw as u32 as i32)
+            };
+            let v = match (&arr.data, width) {
+                (ArrData::B(_) | ArrData::Z(_), _) => EvalValue::I32(i32::from(raw as u8 as i8)),
+                (ArrData::S(_), _) => EvalValue::I32(i32::from(raw as u16 as i16)),
+                (ArrData::C(_), _) => EvalValue::I32(i32::from(raw as u16)),
+                _ => v,
+            };
+            arr.data.set(i, v);
+        }
+        Ok(())
+    }
+
+    /// The canonical field of an instance field reference (its resolved definition) and
+    /// its type's descriptor.
+    fn instance_field(&self, f: FieldId) -> EvalResult<(FieldId, &'a str)> {
+        let p: &'a dexrs_model::Program<'_> = self.cx.program;
+        let s = p.symbols();
+        let ty = s
+            .get_field(f)
+            .map(|fs| s.type_desc(fs.ty))
+            .ok_or(Refusal::new(Reason::Unmodelled, "field id"))?;
+        match p.resolve_field_def(f) {
+            Some((class, idx)) => {
+                let cd = p
+                    .get_class_by_id(class)
+                    .ok_or(Refusal::new(Reason::Unmodelled, "class"))?;
+                let fd = cd
+                    .fields
+                    .get(idx)
+                    .ok_or(Refusal::new(Reason::Unmodelled, "field"))?;
+                if fd.is_static {
+                    return refuse(Reason::Throws, "IncompatibleClassChangeError");
+                }
+                Ok((fd.id, ty))
+            }
+            None => refuse(Reason::Unmodelled, "instance field outside the program"),
+        }
+    }
+
+    fn instance_get(&mut self, o: &EvalValue, key: FieldId, ty: &str) -> EvalResult<EvalValue> {
+        match o {
+            o if o.is_null() => refuse(Reason::Throws, "iget on null"),
+            EvalValue::Ref(id) => match self.heap.get(*id) {
+                Some(Obj::Scratch(s)) => Ok(s
+                    .fields
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or_else(|| default_of(ty))),
+                _ => refuse(
+                    Reason::Unmodelled,
+                    "iget on an object the evaluation does not own",
+                ),
+            },
+            EvalValue::Opaque(_) => refuse(Reason::Opaque, "iget on opaque"),
+            _ => refuse(Reason::Unmodelled, "iget"),
+        }
+    }
+
+    fn instance_put(
+        &mut self,
+        o: &EvalValue,
+        key: FieldId,
+        ty: &str,
+        v: EvalValue,
+    ) -> EvalResult<()> {
+        let v = if is_reference(ty) && v.is_null() {
+            EvalValue::Null
+        } else {
+            v
+        };
+        match o {
+            o if o.is_null() => refuse(Reason::Throws, "iput on null"),
+            EvalValue::Ref(id) => match self.heap.get_mut(*id) {
+                Some(Obj::Scratch(s)) => {
+                    s.fields.insert(key, v);
+                    Ok(())
+                }
+                _ => refuse(
+                    Reason::Store,
+                    "iput into an object the evaluation does not own",
+                ),
+            },
+            EvalValue::Opaque(_) => refuse(Reason::Opaque, "iput on opaque"),
+            _ => refuse(Reason::Unmodelled, "iput"),
+        }
+    }
+
+    /// `sget` of `field` at a site in method `site` (§5.2).
+    fn static_get(&mut self, site: dexrs_model::MethodId, field: FieldId) -> EvalResult<EvalValue> {
+        let p: &'a dexrs_model::Program<'_> = self.cx.program;
+        let s = p.symbols();
+        let fs = *s
+            .get_field(field)
+            .ok_or(Refusal::new(Reason::Unmodelled, "field id"))?;
+        let ty = s.type_desc(fs.ty);
+        match p.resolve_field(field) {
+            Resolution::Defined { class, def }
+            | Resolution::DefinedInSuper {
+                found: class, def, ..
+            } => {
+                let cd = p
+                    .get_class_by_id(class)
+                    .ok_or(Refusal::new(Reason::Unmodelled, "class"))?;
+                let fd = *cd
+                    .fields
+                    .get(def)
+                    .ok_or(Refusal::new(Reason::Unmodelled, "field"))?;
+                if !fd.is_static {
+                    return refuse(Reason::Throws, "IncompatibleClassChangeError");
+                }
+                let decl = cd.ty;
+                self.effects.inits.insert(decl);
+                if let Some(sim) = &self.sim {
+                    if sim.classes.contains(&decl) {
+                        return sim
+                            .statics
+                            .get(&fd.id)
+                            .cloned()
+                            .ok_or(Refusal::new(Reason::Unmodelled, "static not stored yet"));
+                    }
+                }
+                match self.cx.facts.static_kind(fd.id) {
+                    Some(StaticKind::Junk) => return Ok(self.opaque(ty, None)),
+                    Some(StaticKind::Parity(odd)) => return Ok(EvalValue::Par(Some(odd))),
+                    None => {}
+                }
+                if let Some(v) = self.statics.get(&fd.id) {
+                    return Ok(v.clone());
+                }
+                let Some(w) = self.cx.facts.static_value(fd.id, site) else {
+                    return if self.cx.facts.static_fact(fd.id).is_some() {
+                        refuse(
+                            Reason::ClinitOrder,
+                            "static read during its class's initialisation",
+                        )
+                    } else {
+                        refuse(Reason::Mutable, "static without a recorded value")
+                    };
+                };
+                let w = w.clone();
+                let v = self.heap.import_with(&w, Origin::Static(fd.id))?;
+                self.statics.insert(fd.id, v.clone());
+                Ok(v)
+            }
+            Resolution::External {
+                kind: ExternalKind::Framework,
+            } => {
+                let (decl, _) = p
+                    .resolve_field_decl(field)
+                    .ok_or(Refusal::new(Reason::Unmodelled, "framework field"))?;
+                let class = s.type_desc(decl);
+                let name = s.get_string(fs.name).unwrap_or("");
+                self.effects.inits.insert(decl);
+                let Some(row) = jdk::lookup(class, name, ty) else {
+                    self.note_api(None);
+                    return Ok(self.opaque(ty, None));
+                };
+                self.note_api(Some(row.api));
+                match row.imp {
+                    Some(imp) => {
+                        imp(self, row, &[])?.ok_or(Refusal::new(Reason::Unmodelled, "static field"))
+                    }
+                    None => Ok(self.opaque(ty, None)),
+                }
+            }
+            Resolution::External { .. } => refuse(Reason::Unmodelled, "external field"),
+            Resolution::Unresolved => refuse(Reason::Throws, "unresolved field"),
+        }
+    }
+
+    /// `sput` of `v` into `field` (§5.2): only a simulation's own statics, and the skipped
+    /// stores of junk and parity statics.
+    fn static_put(&mut self, field: FieldId, v: EvalValue) -> EvalResult<()> {
+        let p = self.cx.program;
+        let Some((class, def)) = p.resolve_field_def(field) else {
+            return refuse(Reason::Store, "store into a framework static");
+        };
+        let cd = p
+            .get_class_by_id(class)
+            .ok_or(Refusal::new(Reason::Unmodelled, "class"))?;
+        let fd = *cd
+            .fields
+            .get(def)
+            .ok_or(Refusal::new(Reason::Unmodelled, "field"))?;
+        let decl = cd.ty;
+        self.effects.inits.insert(decl);
+        if let Some(sim) = &mut self.sim {
+            if sim.classes.contains(&decl) {
+                if matches!(v, EvalValue::Par(_)) {
+                    return refuse(Reason::Opaque, "parity value stored");
+                }
+                sim.statics.insert(fd.id, v.clone());
+                sim.stores.push((fd.id, v));
+                return Ok(());
+            }
+        }
+        if self.cx.facts.static_kind(fd.id).is_some() {
+            self.effects.stores = true;
+            return Ok(());
+        }
+        refuse(Reason::Store, "static store")
+    }
+
+    /// `new-instance` of `ty` (§5.2): a scratch object of a program class whose
+    /// initialisation is guaranteed or init-pure and whose superclasses up to `Object` are
+    /// program classes; an uninitialised modelled framework object.
+    fn new_instance(&mut self, ty: TypeId) -> EvalResult<EvalValue> {
+        let desc = self.desc(ty);
+        self.effects.inits.insert(ty);
+        if self.is_program_class(ty) {
+            let p = self.cx.program;
+            let mut chain = p.superclass_chain(ty);
+            let mut walked: u64 = 0;
+            for c in chain.by_ref().take(4096) {
+                walked += 1;
+                if self.is_program_class(c) {
+                    continue;
+                }
+                if self.desc(c) != "Ljava/lang/Object;" {
+                    return refuse(
+                        Reason::Unmodelled,
+                        "scratch object with a framework superclass",
+                    );
+                }
+            }
+            // The walk is work: one unit per class (§1.5).
+            self.charge(walked)?;
+            if chain.end() != Some(dexrs_model::ChainEnd::Root) {
+                return refuse(Reason::Unmodelled, "superclass chain");
+            }
+            if p.class(ty)
+                .is_some_and(|c| c.is_abstract() || c.is_interface())
+            {
+                return refuse(Reason::Throws, "InstantiationError");
+            }
+            if !self.init_guaranteed(ty)? && !self.cx.facts.init_pure(ty) {
+                return refuse(
+                    Reason::ClinitOrder,
+                    "class initialisation not guaranteed or init-pure",
+                );
+            }
+            let class = self.class_name(ty);
+            let id = self.heap.alloc(Obj::Scratch(ScratchObj {
+                class,
+                fields: BTreeMap::new(),
+            }))?;
+            return Ok(EvalValue::Ref(id));
+        }
+        match desc {
+            "Ljava/lang/String;"
+            | "Ljava/lang/StringBuilder;"
+            | "Ljava/lang/StringBuffer;"
+            | "Ljava/util/Random;"
+            | "Ljava/lang/Object;" => {
+                self.note_type_api(desc);
+                let class = self.class_name(ty);
+                let id = self.heap.alloc(Obj::Uninit(class))?;
+                Ok(EvalValue::Ref(id))
+            }
+            _ => refuse(Reason::Unmodelled, "new-instance of a framework class"),
+        }
+    }
+
+    /// Records the API level of the framework class named by `desc` (arrays by their
+    /// element class; program classes and primitives name none).
+    fn note_type_api(&mut self, desc: &str) {
+        let elem = desc.trim_start_matches('[');
+        if !elem.starts_with('L') {
+            return;
+        }
+        let s = self.cx.program.symbols();
+        if let Some(t) = s.lookup_type(elem) {
+            if self.is_program_class(t) {
+                return;
+            }
+        }
+        let api = jdk::class_api(elem);
+        self.note_api(api);
+    }
+
+    /// Whether non-null `v` may be stored where type `t` (a descriptor) is expected.
+    fn fits(&self, v: &EvalValue, t: &str) -> EvalResult<bool> {
+        self.instance_of(v, t)
+    }
+
+    /// Whether non-null `v` is an instance of type `t` (a descriptor).
+    pub(crate) fn instance_of(&self, v: &EvalValue, t: &str) -> EvalResult<bool> {
+        if t == "Ljava/lang/Object;" {
+            return match v {
+                EvalValue::Opaque(_) => refuse(Reason::Opaque, "cast of opaque"),
+                EvalValue::Par(_) | EvalValue::I32(_) | EvalValue::I64(_) => {
+                    refuse(Reason::Unmodelled, "cast of a primitive")
+                }
+                _ => Ok(true),
+            };
+        }
+        match v {
+            EvalValue::Opaque(_) => refuse(Reason::Opaque, "cast of opaque"),
+            EvalValue::Class(_) => self.jdk_instance_of("Ljava/lang/Class;", t),
+            EvalValue::Ref(id) => {
+                let obj = self
+                    .heap
+                    .get(*id)
+                    .ok_or(Refusal::new(Reason::Unmodelled, "dangling"))?;
+                match obj {
+                    Obj::Scratch(s) => self.subtype(&s.class, t),
+                    Obj::Array(a) => self.array_subtype(&a.ty, t),
+                    Obj::Uninit(_) => refuse(Reason::Unmodelled, "cast of an uninitialised object"),
+                    other => {
+                        let class = other.class();
+                        self.jdk_instance_of(&class, t)
+                    }
+                }
+            }
+            _ => refuse(Reason::Unmodelled, "cast of a primitive"),
+        }
+    }
+
+    /// Whether an instance of the modelled JDK class `class` is an instance of `t`: its own
+    /// class and its JDK supertypes are; a program type, a box, an array type and the final
+    /// classes the evaluator models are not (a modelled JDK class extends no program class
+    /// and implements no program interface); any other framework type refuses.
+    fn jdk_instance_of(&self, class: &str, t: &str) -> EvalResult<bool> {
+        if class == t || jdk::is_jdk_supertype(class, t) {
+            return Ok(true);
+        }
+        let program_type = self
+            .cx
+            .program
+            .symbols()
+            .lookup_type(t)
+            .is_some_and(|ty| self.is_program_class(ty));
+        if program_type || BoxKind::of_class(t).is_some() || t.starts_with('[') {
+            return Ok(false);
+        }
+        let known = [
+            "Ljava/lang/String;",
+            "Ljava/lang/StringBuilder;",
+            "Ljava/lang/StringBuffer;",
+            "Ljava/lang/Class;",
+        ];
+        if known.contains(&t) {
+            return Ok(false);
+        }
+        refuse(Reason::Unmodelled, "cast to a framework type")
+    }
+
+    /// The descriptor of class `ty` as a shared name, one allocation per class and evaluator.
+    fn class_name(&mut self, ty: TypeId) -> Rc<str> {
+        let desc = self.desc(ty);
+        Rc::clone(self.class_names.entry(ty).or_insert_with(|| Rc::from(desc)))
+    }
+
+    /// Whether program class `sub` is a subtype of `sup` (descriptors), by the program's
+    /// hierarchy.
+    fn subtype(&self, sub: &str, sup: &str) -> EvalResult<bool> {
+        if sub == sup {
+            return Ok(true);
+        }
+        if sup.starts_with('[') {
+            return Ok(false);
+        }
+        let s = self.cx.program.symbols();
+        let (Some(a), Some(b)) = (s.lookup_type(sub), s.lookup_type(sup)) else {
+            // A type the program never names cannot be a supertype it declares.
+            return if s.lookup_type(sub).is_some() && !sup.starts_with('L') {
+                Ok(false)
+            } else {
+                refuse(Reason::Unmodelled, "subtype query")
+            };
+        };
+        match self.cx.program.is_subtype(a, b) {
+            dexrs_model::Subtype::Yes => Ok(true),
+            dexrs_model::Subtype::No => Ok(false),
+            dexrs_model::Subtype::Unknown => refuse(Reason::Unmodelled, "subtype unknown"),
+        }
+    }
+
+    /// Whether array type `have` is a subtype of `want`.
+    fn array_subtype(&self, have: &str, want: &str) -> EvalResult<bool> {
+        if have == want || matches!(want, "Ljava/lang/Cloneable;" | "Ljava/io/Serializable;") {
+            return Ok(true);
+        }
+        let (Some(h), Some(w)) = (have.strip_prefix('['), want.strip_prefix('[')) else {
+            return Ok(false);
+        };
+        if !is_reference(h) || !is_reference(w) {
+            return Ok(h == w);
+        }
+        if w == "Ljava/lang/Object;" {
+            return Ok(true);
+        }
+        if h.starts_with('[') {
+            return self.array_subtype(h, w);
+        }
+        if w.starts_with('[') {
+            return Ok(false);
+        }
+        if h == "Ljava/lang/String;" {
+            return Ok(jdk::is_jdk_supertype(h, w));
+        }
+        self.subtype(h, w)
+    }
+}
+
+/// Whether an `aget`/`aput` of `kind` reads an array holding `data`.
+fn kind_matches(kind: ElemKind, data: &ArrData) -> bool {
+    matches!(
+        (kind, data),
+        (ElemKind::Int, ArrData::I(_) | ArrData::F(_))
+            | (ElemKind::Wide, ArrData::J(_) | ArrData::D(_))
+            | (ElemKind::Object, ArrData::L(_))
+            | (ElemKind::Boolean, ArrData::Z(_))
+            | (ElemKind::Byte, ArrData::B(_))
+            | (ElemKind::Char, ArrData::C(_))
+            | (ElemKind::Short, ArrData::S(_))
+    )
+}

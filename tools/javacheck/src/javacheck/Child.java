@@ -132,6 +132,9 @@ public final class Child {
             case "subject":
                 subject(req);
                 break;
+            case "probe":
+                probeRecord(req);
+                break;
             default:
                 throw new IllegalArgumentException("unknown op " + op);
         }
@@ -188,10 +191,16 @@ public final class Child {
     private static void set(Map<String, Object> req) throws IOException {
         originals = paths(req, "original");
         drivers = paths(req, "drivers");
+        // The stubs follow everything else in every loader: O1, O2, R, the probes' fresh loaders
+        // and the reflection-only one. They are never enumerated, so they are never subjects.
+        List<Path> stubs = paths(req, "stubs");
         List<Path> o = new ArrayList<>(originals);
         o.addAll(drivers);
+        o.addAll(stubs);
         oUrls = urls(o);
-        rUrls = urls(paths(req, "r"));
+        List<Path> r = paths(req, "r");
+        r.addAll(stubs);
+        rUrls = urls(r);
         deadlineMs = Json.optInteger(req, "deadline_ms", 2000);
         meta = new URLClassLoader(oUrls, ClassLoader.getPlatformClassLoader());
         PROBES.clear();
@@ -488,6 +497,32 @@ public final class Child {
             l.close();
         } catch (IOException e) {
             // Nothing to do: the loader is dropped either way.
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // The probe command (docs/DEOBF.md section 13.2)
+
+    /**
+     * Answers one fold record of the {@code probe} command over fresh loaders on the original
+     * classes and the stubs, ending the process right after a timeout or a VirtualMachineError
+     * as a subject's tuple does.
+     */
+    private static void probeRecord(Map<String, Object> req) {
+        Map<String, Object> answer;
+        try {
+            answer = Probe.answer(req, oUrls, deadlineMs);
+        } catch (RuntimeException e) {
+            answer = new LinkedHashMap<>();
+            answer.put("status", "failed");
+            answer.put("reason", "the request cannot be read: " + e.getMessage());
+        }
+        emit(answer);
+        if (answer.containsKey("timeout")) {
+            halt(3);
+        }
+        if (answer.containsKey("vm_error")) {
+            halt(5);
         }
     }
 

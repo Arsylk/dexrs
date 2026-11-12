@@ -1,0 +1,19 @@
+dex smali-naming.dex
+class 0 Lfx/smali/naming/Names;
+method 1 Lfx/smali/naming/Names;-><init>()V 744 1 1 1 4 0
+0 70 3 1 0 4
+3 0e 1
+method 2 Lfx/smali/naming/Names;->count(I)I 768 3 1 2 13 0
+0 22 2 0 5
+2 70 3 2 0 2 6
+5 6e 3 1 0 8
+8 6e 3 1 0 7
+11 0a 1 1
+12 0f 1 1
+method 3 Lfx/smali/naming/Names;->read(Landroid/content/Intent;)Ljava/lang/String; 812 3 1 2 11 0
+0 1a 2 0 22
+2 6e 3 2 2 0 0
+5 0c 1 0
+6 6e 3 2 0 0 5
+9 0c 1 1
+10 11 1 1

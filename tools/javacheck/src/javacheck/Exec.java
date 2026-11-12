@@ -46,6 +46,65 @@ final class Exec {
             "-XX:-ShowCodeDetailsInExceptionMessages", "-Xmx2048m", "-Xss4m");
     static final String[] SIDES = {"O1", "O2", "R"};
 
+    /**
+     * The options {@code jvm_options} may give the child (docs/TESTING.md "Plugin phase oracles"):
+     * system properties, {@code -D<property>[=<value>]}, each one argument, appended after the
+     * fixed flags; the deobfuscation oracles pass the encoding and the locale this way. No VM
+     * option ({@code -X}, {@code -XX:}): those can end the VM before it runs the child
+     * ({@code -Xinternalversion}, {@code -XX:VMOptionsFile=}), put classes ahead of every loader
+     * ({@code -Xbootclasspath/a:}) or override a fixed flag, since the last setting wins
+     * ({@code -XX:hashCode=0}). Nor a property of the platform's own namespaces ({@code java.},
+     * {@code jdk.}, {@code sun.} but {@code sun.jnu.encoding}), which the launcher and the VM read
+     * at startup to choose the class path, the system class loader, the modules or the security
+     * manager, and several of which end the VM.
+     */
+    static List<String> jvmOptions(Map<String, Object> in) {
+        List<String> out = Json.strings(in, "jvm_options");
+        for (String o : out) {
+            String why = jvmOptionRefusal(o);
+            if (why != null) {
+                throw new Json.ShapeException("jvm_options: " + Json.write(o) + " " + why);
+            }
+        }
+        return out;
+    }
+
+    /** Why {@code o} is not a {@code jvm_options} entry, or null when it is one. */
+    static String jvmOptionRefusal(String o) {
+        if (!o.startsWith("-D")) {
+            return "is not a -D<property>[=<value>] option (no VM options)";
+        }
+        int eq = o.indexOf('=');
+        String name = o.substring(2, eq < 0 ? o.length() : eq);
+        if (name.isEmpty()) {
+            return "names no property";
+        }
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (!(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_'
+                    || c == '-')) {
+                return "names a property outside [A-Za-z0-9._-]";
+            }
+        }
+        if (o.indexOf('\0') >= 0) {
+            return "holds a NUL";
+        }
+        boolean platform = name.startsWith("java.") || name.startsWith("jdk.")
+                || (name.startsWith("sun.") && !name.equals("sun.jnu.encoding"));
+        if (platform) {
+            return "sets a property of the platform's own (java., jdk., sun.), which the launcher and the VM"
+                    + " read at startup";
+        }
+        return null;
+    }
+
+    /** {@code fixed} followed by {@code options}: the flags a child runs with. */
+    static List<String> flags(List<String> fixed, List<String> options) {
+        List<String> out = new ArrayList<>(fixed);
+        out.addAll(options);
+        return out;
+    }
+
     // ---------------------------------------------------------------------------------------
     // Input
 
@@ -55,8 +114,16 @@ final class Exec {
         List<String> original;
         List<String> recompiled;
         List<String> drivers;
+        /** The run's stubs, then the set's own: appended to every loader of the child. */
+        List<String> stubs;
         Set<String> removedUnits;
         Set<String> tainted = new TreeSet<>();
+        /**
+         * Subjects whose results depend on a source the caller knows to vary (the deobfuscation
+         * sets' clock stub, docs/DEOBF.md section 13.1): every component of theirs counts as
+         * nondeterministic, whatever the two original runs happened to give.
+         */
+        Set<String> nondeterministic = new TreeSet<>();
         Map<String, Map<String, Object>> methods = new HashMap<>();
     }
 
@@ -80,6 +147,8 @@ final class Exec {
         int differenceLimit;
         long budgetMs;
         String java;
+        /** Options of the child JVM after the fixed flags (and of the child that re-runs). */
+        List<String> jvmOptions;
         List<SetSpec> sets = new ArrayList<>();
 
         static Config of(Map<String, Object> in) {
@@ -92,6 +161,8 @@ final class Exec {
             c.differenceLimit = (int) Json.optInteger(in, "difference_limit", 32);
             c.budgetMs = Json.optInteger(in, "budget_ms", 0);
             c.java = Json.optString(in, "java", Paths.get(System.getProperty("java.home"), "bin", "java").toString());
+            c.jvmOptions = jvmOptions(in);
+            List<String> runStubs = Json.strings(in, "stubs");
             if (c.deadlineMs <= 0 || maxTuples <= 0 || maxTuples > Integer.MAX_VALUE || c.differenceLimit < 0
                     || c.budgetMs < 0) {
                 throw new Json.ShapeException("deadline_ms and max_tuples must be positive (max_tuples below 2^31), "
@@ -109,6 +180,8 @@ final class Exec {
                 spec.original = Json.strings(s, "original");
                 spec.recompiled = Json.strings(s, "recompiled");
                 spec.drivers = Json.strings(s, "drivers");
+                spec.stubs = new ArrayList<>(runStubs);
+                spec.stubs.addAll(Json.strings(s, "stubs"));
                 spec.removedUnits = new TreeSet<>(Json.strings(s, "removed_units"));
                 if (spec.original.isEmpty()) {
                     throw new Json.ShapeException("set " + spec.name + " has no original classes");
@@ -120,6 +193,16 @@ final class Exec {
                         spec.tainted.add(key(Json.string(Json.required(m, "class", "a tainted entry"), "class"),
                                 Json.string(Json.required(m, "name", "a tainted entry"), "name"),
                                 Json.string(Json.required(m, "descriptor", "a tainted entry"), "descriptor")));
+                    }
+                }
+                Object nondet = s.get("nondeterministic");
+                if (nondet != null) {
+                    for (Object t : Json.array(nondet, "nondeterministic")) {
+                        Map<String, Object> m = Json.object(t, "a nondeterministic entry");
+                        spec.nondeterministic.add(key(
+                                Json.string(Json.required(m, "class", "a nondeterministic entry"), "class"),
+                                Json.string(Json.required(m, "name", "a nondeterministic entry"), "name"),
+                                Json.string(Json.required(m, "descriptor", "a nondeterministic entry"), "descriptor")));
                     }
                 }
                 Object methods = s.get("methods");
@@ -336,6 +419,8 @@ final class Exec {
         boolean cutByBudget;
         /** For class initialisation: whether the DEX has a {@code <clinit>} (a methods entry). */
         Boolean clinit;
+        /** Declared nondeterministic by the input: never compared. */
+        boolean declaredNondeterministic;
 
         Subject(Map<String, Object> m) {
             cls = (String) m.get("class");
@@ -377,7 +462,8 @@ final class Exec {
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("java", Main.version());
             out.put("variant", cfg.variant);
-            out.put("child_flags", new ArrayList<Object>(CHILD_FLAGS));
+            out.put("child_flags", new ArrayList<Object>(flags(CHILD_FLAGS, cfg.jvmOptions)));
+            out.put("jvm_options", new ArrayList<Object>(cfg.jvmOptions));
             out.put("deadline_ms", cfg.deadlineMs);
             out.put("max_tuples", (long) cfg.maxTuples);
             out.put("tuple_budget", (long) cfg.tupleBudget);
@@ -486,7 +572,7 @@ final class Exec {
                 return child;
             }
             starts++;
-            ChildProc c = new ChildProc(cfg.java, CHILD_FLAGS);
+            ChildProc c = new ChildProc(cfg.java, flags(CHILD_FLAGS, cfg.jvmOptions));
             c.send(configMessage());
             awaitOk(c, lineTimeout(cfg.deadlineMs));
             child = c;
@@ -544,6 +630,7 @@ final class Exec {
             setConfig.put("original", new ArrayList<Object>(s.original));
             setConfig.put("drivers", new ArrayList<Object>(s.drivers));
             setConfig.put("r", r0);
+            setConfig.put("stubs", new ArrayList<Object>(s.stubs));
             setConfig.put("deadline_ms", cfg.deadlineMs);
             reconfigure();
             Map<String, Object> en;
@@ -785,6 +872,7 @@ final class Exec {
         private void runSubject(SetSpec s, Subject sub, boolean excluded, List<Object> differences) {
             Map<String, Object> consts = s.methods.get(sub.key());
             boolean tainted = s.tainted.contains(sub.key());
+            sub.declaredNondeterministic = s.nondeterministic.contains(sub.key());
             Map<Integer, TupleResult> pending = new HashMap<>();
             int from = 0;
             int segStart = 0;
@@ -977,7 +1065,7 @@ final class Exec {
             TupleResult tr = new TupleResult();
             try {
                 starts++;
-                big = new ChildProc(cfg.java, RERUN_FLAGS);
+                big = new ChildProc(cfg.java, flags(RERUN_FLAGS, cfg.jvmOptions));
                 Map<String, Object> conf = configMessage();
                 conf.put("deadline_ms", deadline);
                 big.send(conf);
@@ -1091,6 +1179,10 @@ final class Exec {
             }
             if (tainted) {
                 sub.counts.fallbackTainted++;
+                return false;
+            }
+            if (sub.declaredNondeterministic) {
+                sub.counts.nondeterministic++;
                 return false;
             }
             Set<String> keys = new LinkedHashSet<>(o1.obs.keySet());

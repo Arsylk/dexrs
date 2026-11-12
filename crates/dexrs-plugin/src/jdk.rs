@@ -156,6 +156,49 @@ impl JdkRequest {
     pub fn parse(text: &str) -> Result<Self> {
         Self::from_json(&JsonValue::parse_compact(text)?)
     }
+
+    /// The fuel this call charges with `reply` as its answer (`docs/DEOBF.md` §3.3): one unit,
+    /// plus one per element of every array and per code unit of every string in the receiver,
+    /// the arguments (an object's build arguments included) and the reply's value. It depends
+    /// on the request and the reply only, so a reply served from the per-run cache charges what
+    /// the request charged when the helper answered it (§1.5). Saturates at `u64::MAX`.
+    #[must_use]
+    pub fn fuel(&self, reply: &JdkReply) -> u64 {
+        let mut n = 1u64;
+        for v in self.receiver.iter().chain(&self.args) {
+            n = n.saturating_add(elements(v));
+        }
+        if let JdkReply::Value(v) = reply {
+            n = n.saturating_add(elements(v));
+        }
+        n
+    }
+}
+
+/// The elements of `v` that [`JdkRequest::fuel`] counts: a string's code units, an array's
+/// elements and, inside a reference array or an object's recipe, those of every nested value.
+/// Iterative, so that a deep value costs no stack.
+fn elements(v: &WireValue) -> u64 {
+    let mut n = 0u64;
+    let mut stack = vec![v];
+    while let Some(v) = stack.pop() {
+        match v {
+            WireValue::String(units) => n = n.saturating_add(units.len() as u64),
+            WireValue::Array(a) => {
+                n = n.saturating_add(a.len() as u64);
+                if let crate::value::WireArray::Ref { items, .. } = a {
+                    stack.extend(items.iter());
+                }
+            }
+            WireValue::Object { build, .. } => {
+                for step in build {
+                    stack.extend(step.args.iter());
+                }
+            }
+            _ => {}
+        }
+    }
+    n
 }
 
 /// The helper's answer to one request.
@@ -430,5 +473,50 @@ mod tests {
         let f = JdkFailure::new("the helper closed its pipe");
         assert_eq!(f.to_string(), "the helper closed its pipe");
         assert_eq!(f.message(), "the helper closed its pipe");
+    }
+
+    #[test]
+    fn a_call_charges_its_elements_and_its_result() {
+        let key = WireValue::Object {
+            ty: "Ljavax/crypto/spec/SecretKeySpec;".into(),
+            build: vec![BuildStep {
+                member: MemberRef::new(
+                    "Ljavax/crypto/spec/SecretKeySpec;",
+                    "<init>",
+                    "([BLjava/lang/String;)V",
+                ),
+                args: vec![
+                    WireValue::Array(WireArray::Byte(vec![0; 16])),
+                    WireValue::string("AES"),
+                ],
+            }],
+        };
+        let req = JdkRequest {
+            member: MemberRef::new("Ljavax/crypto/Cipher;", "doFinal", "([B)[B"),
+            receiver: Some(WireValue::Object {
+                ty: "Ljavax/crypto/Cipher;".into(),
+                build: vec![BuildStep {
+                    member: MemberRef::new(
+                        "Ljavax/crypto/Cipher;",
+                        "init",
+                        "(ILjava/security/Key;)V",
+                    ),
+                    args: vec![WireValue::Int(2), key],
+                }],
+            }),
+            args: vec![WireValue::Array(WireArray::Byte(vec![1; 32]))],
+        };
+        // 1 + the key's 16 bytes and 3 units of "AES" + the 32 input bytes.
+        assert_eq!(req.fuel(&JdkReply::Void), 1 + 16 + 3 + 32);
+        let reply = JdkReply::Value(WireValue::Array(WireArray::Ref {
+            ty: "[Ljava/lang/String;".into(),
+            items: vec![WireValue::string("ab"), WireValue::string("c")],
+        }));
+        // The reply's two elements and their three code units.
+        assert_eq!(req.fuel(&reply), 1 + 16 + 3 + 32 + 2 + 3);
+        assert_eq!(
+            req.fuel(&JdkReply::Refused { reason: "x".into() }),
+            req.fuel(&JdkReply::Void)
+        );
     }
 }

@@ -41,15 +41,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use dexrs_ast::{
-    ClassNesting, ExprKind, HiddenReason, HideKind, JavaOutput, MemberAst, MemberKey, MethodKind,
-    PrintContext, Stmt, Tier, UnitAst, print_java, verify, verify_method,
+    ClassNesting, ExprKind, HiddenReason, HideKind, JavaOutput, LocalDecl, LocalRole, MemberAst,
+    MemberKey, MethodKind, NameHint, PrintContext, RESTRICTED_IDENTIFIERS, Stmt, Tier, UnitAst,
+    is_java_identifier, print_java, verify, verify_method,
 };
 use dexrs_idioms::{
     COMMON_ORDER, FixpointReport, IdiomTarget, Pass, Scope, UnitFacts, UnitIndex, check_expr,
     check_synth, check_types_with_fuel, common_passes, hide, printed_classes, printed_refs,
     printed_refs_without, run_fixpoint, run_legalise, target_passes, walk,
 };
-use dexrs_ir::{Fuel, InvokeTarget};
+use dexrs_ir::{Fuel, InvokeTarget, MethodIr};
 use dexrs_model::{AccessFlags, ClassId, Enclosing, FieldId, MethodId};
 use dexrs_plugin::{Hooks, PassScope};
 
@@ -298,6 +299,7 @@ pub(crate) fn run(
         }
         if last {
             // Whatever still fails stays as it is: every method that could drop did.
+            propose_locals(cx, &mut ast);
             let output = print(cx, &ast);
             account(states, &ast, round_start.elapsed(), &own);
             return Finished {
@@ -310,6 +312,7 @@ pub(crate) fn run(
         }
         let mut printed: Option<JavaOutput> = None;
         if failures.is_empty() {
+            propose_locals(cx, &mut ast);
             let output = print(cx, &ast);
             let deep: Vec<MethodId> = output
                 .too_deep
@@ -356,7 +359,12 @@ pub(crate) fn run(
         if dropped.is_empty() {
             // Nothing could drop further: another round would assemble the same unit, so it
             // prints as it is.
-            let output = printed.unwrap_or_else(|| print(cx, &ast));
+            let output = if let Some(output) = printed {
+                output
+            } else {
+                propose_locals(cx, &mut ast);
+                print(cx, &ast)
+            };
             account(states, &ast, round_start.elapsed(), &own);
             return Finished {
                 ast,
@@ -853,6 +861,89 @@ fn unit_size(ast: &UnitAst) -> u64 {
         }
     }
     n
+}
+
+/// Asks the run's local name provider (`docs/PLUGINS.md` §4.3), immediately before a print,
+/// about every local and parameter of the unit's methods (lambda bodies inlined into them
+/// included) other than a capture, whose hint is neither a program name the printer takes
+/// (a Java identifier that is no restricted identifier) nor already a proposal, with the
+/// plan's alias table as the view and the `ir_of` of the method whose IR defines the
+/// local's values: its `origin` when set, else the method printed. A local of a field
+/// initialiser or an enum constant's arguments is asked about only when its `origin` is
+/// set, since nothing else says which IR its values index, and the locals of a synthesised
+/// method never (it has no IR). A proposal becomes the local's hint; asking again gives the
+/// same answer, and a local already holding one is not asked again.
+fn propose_locals(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
+    let Some(provider) = cx.hooks.locals else {
+        return;
+    };
+    let names = crate::plan::aliases::TableNames::new(cx.plan.aliases(), cx.program.symbols());
+    let mut others: BTreeMap<MethodId, Option<MethodIr>> = BTreeMap::new();
+    let mut ask = |own: Option<MethodId>, decl: &mut LocalDecl| {
+        if matches!(decl.role, LocalRole::Captured(_)) {
+            return;
+        }
+        match &decl.name_hint {
+            Some(NameHint::Proposed(_)) => return,
+            Some(NameHint::Dex(h)) => {
+                let taken =
+                    cx.program.symbols().get_string(*h).is_some_and(|n| {
+                        is_java_identifier(n) && !RESTRICTED_IDENTIFIERS.contains(&n)
+                    });
+                if taken {
+                    return;
+                }
+            }
+            None => {}
+        }
+        let Some(m) = decl.origin.or(own) else {
+            return;
+        };
+        let ir = if let Some(ir) = cx.facts_ir(m) {
+            ir
+        } else {
+            let lifted = others.entry(m).or_insert_with(|| {
+                cx.irs
+                    .ir(cx.program, m, &mut Fuel::new(cx.opts.budgets.lift))
+                    .map(std::borrow::Cow::into_owned)
+            });
+            let Some(ir) = lifted.as_ref() else {
+                return;
+            };
+            ir
+        };
+        if let Some(p) = provider.propose(cx.program, &names, ir, decl) {
+            decl.name_hint = Some(NameHint::Proposed(p));
+        }
+    };
+    for class in &mut ast.classes {
+        for member in &mut class.members {
+            match member {
+                MemberAst::Method(m) => {
+                    let id = m.id;
+                    for decl in &mut m.body.locals {
+                        ask(Some(id), decl);
+                    }
+                }
+                MemberAst::Field(f) => {
+                    for decl in &mut f.locals {
+                        ask(None, decl);
+                    }
+                }
+                MemberAst::Class(_) | MemberAst::Synth(_) => {}
+            }
+        }
+        for c in &mut class.enum_constants {
+            for decl in &mut c.locals {
+                ask(None, decl);
+            }
+        }
+        for (_, c) in &mut class.named_enum_constants {
+            for decl in &mut c.locals {
+                ask(None, decl);
+            }
+        }
+    }
 }
 
 /// Prints the unit, with the plan's name environment completed for it
