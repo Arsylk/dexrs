@@ -677,6 +677,7 @@ assumptions that no source can confirm are §4.1's, not this table's.
 | P15 | On every release from `min-sdk` on, each `java.lang.Math` transcendental method returns `StrictMath`'s result or one of its two neighbours | libcore's `Math.java` and its natives (bionic's `libm`), and the intrinsics ART's compilers emit for them, at each tag | §3.4 `Math` transcendentals | `java.lang.Math` transcendental calls are refused; `StrictMath` calls still fold | 4a |
 | P16 | ART's and Dalvik's verifiers soft-fail an instruction that names a framework class, method or field missing on the device: it throws its linkage error when executed, and the rest of the class loads and runs | `art/runtime/verifier/method_verifier.cc` and Dalvik's `vm/analysis/CodeVerify.cpp` at each tag | §7.1 (the kept lookup guards the direct call), §8.2 | §8.2 de-indirects to a framework target only when the target and its class are in §3.1's API-level table at or below `min-sdk` | 4b |
 | P17 | ART's and Dalvik's `Method.invoke` and `Constructor.newInstance` accept an argument exactly when the JDK's unboxing-and-widening rule does, and wrap every throwable of the target in `InvocationTargetException` | `art/runtime/reflection.cc` (`InvokeMethod`, `UnboxPrimitiveForArgument`) and Dalvik's `java_lang_reflect_Method.cpp` at each tag | §8.1 (3), (4); §8.2 (4), (6) | a primitive parameter accepts only its own wrapper type; §8.2 (6) uses only its first case | 4b |
+| P18 | `sun.misc.Unsafe` has no member that yields a static field's offset or base, and its `objectFieldOffset` throws for a static field; `Atomic{Integer,Long,Reference}FieldUpdater.newUpdater` accepts only a `volatile` instance field of its kind; a `VarHandle` of a `final` field supports no write access mode. (Read 2026-11-12 for `objectFieldOffset`: libcore `libart` and `libdvm` at android-4.4_r1, `ojluni` at android-10.0.0_r1 and android-16.0.0_r1; `jdk.internal.misc.Unsafe` at android-16 has `@hide` `staticFieldOffset` and `staticFieldBase`.) | libcore `sun/misc/Unsafe.java` (`libart`, `libdvm`, `ojluni`), `java/util/concurrent/atomic/*FieldUpdater.java` and `java/lang/invoke/VarHandle.java` at each tag | §4.3 narrowed `Unsafe`, updater and `VarHandle` writes | such a write is an untrusted write of every field of the classes its object operand may denote, static ones included | 4b |
 
 **Status (2026-11-12).** Stage 3 read the AOSP tags android-1.6_r1 to android-9.0.0_r1 and
 API 37's SDK sources, recorded with the files in `dexrs-deobf`'s `platform::ROWS` and
@@ -703,7 +704,7 @@ On their fallbacks: P4 (only the six canonical charset names fold), P10 (algorit
 names are refused) and P15 (`java.lang.Math` transcendentals are refused; `StrictMath` folds,
 Android's `external/fdlibm` being the same source at every tag read, and API 23's Java
 translations differing only for `atan2` of a NaN, refused when the range holds API 23). P11,
-P12, P16 and P17 are stage 4b's.
+P12, P16, P17 and P18 are stage 4b's (plugin run P4).
 
 ## 4. Whole-program facts
 
@@ -726,7 +727,8 @@ may write any field by reflection, so what Java access lets it reach does not bo
 writes. The report lists the unscanned methods and counts the fields and classes
 they disabled, so the cost of one unscanned method is visible.
 
-The stage rests on four assumptions that no scan can check. The report header states them:
+The stage rests on four assumptions that no scan can check, and on a fifth unless the option
+`trust-statics` is off. The report header states those that hold for the run:
 
 - Native code and JNI write no field the facts treat as immutable, and create no instance of a
   program class without running one of its constructors (`AllocObject`), which §4.7 relies on.
@@ -750,6 +752,26 @@ The stage rests on four assumptions that no scan can check. The report header st
   class, with the scratch objects (§5.2), singletons (§10.6) and removals that init-purity
   allows. Folds that replace uses and keep the instruction (§6.2) do not otherwise depend on it.
   The report counts the removals and init-purity decisions that rest on it (§12.3).
+- With `trust-statics` (on by default): the program does not tamper with its own statics
+  through code the facts cannot resolve. Precisely, three rules that the strict facts apply
+  are not applied: (a) a reflective, method-handle, `VarHandle`, `Unsafe` or field-updater write
+  whose target field does not resolve (§4.3, after its sound narrowings) writes no static field
+  of the program; (b) a reflective lookup whose field does not resolve obtains no static array of
+  the program (§4.4); (c) a framework call that §4.2's first bullet treats as a possible callback,
+  when it runs during a class's initialisation, calls back into no program code that reads that
+  class's statics, so its callback edges are not followed when computing `during(D)` (§4.2);
+  they still decide init-purity and §7.1.
+  Each rule is the jadx plugin's own, which ignored reflection and initialisation order; the
+  design measured why it is needed (`.orchestration/plugins/research-P4-trust.md`): with the
+  strict rules, one gson `Field.set` on a field of an unknown class, one protobuf `Unsafe`
+  write or one `Cipher.init` in a `<clinit>` disables every table, pool and scalar of the
+  program, which held for 1,694 of 1,809 packer samples and for both applications of the apk
+  test, while no sample read violated the assumption. A program violates it only on purpose:
+  rewriting or leaking its own static tables through reflection whose names it computes at run
+  time, or reading a half-initialised table from a framework callback during initialisation.
+  Then folds that rest on it are wrong; `trust-statics=false` gives the strict rules. Instance
+  fields (§4.7) are outside it. The report counts the static values recorded and the reads
+  admitted only because of it (§12.3).
 
 ### 4.2 Class initialisation
 
@@ -807,7 +829,10 @@ all of those `<clinit>`s. The graph and the sets are computed once, in `ClassId`
 is computed only for a class with a recorded static (§4.6 rule 2 is its only reader) and holds
 at most 4,096 methods; past that, when the search reaches an unscanned or native method or an
 edge to every class, and for every other class, D's initialisation counts as possibly running
-every method.
+every method. With `trust-statics` (§4.1, rule (c)) the search does not follow the first
+bullet's callback edges (`Edge::Callback` and the maybe-callback edges of open modelled types);
+the reflective-invocation and reflective-field-access edges of the other two bullets are
+followed as before. Init-purity, below, never uses `during(D)` and keeps every edge.
 
 A class's initialisation is *init-pure* when the evaluator runs each `<clinit>` it starts, in
 the order of JLS §12.4.2 step 7 (a missing one counts as pure), to normal completion with no
@@ -844,9 +869,40 @@ from `Program::field_writes` and confirmed on the lifted IR.
   (`java_lang_reflect_Field.cc`, `VerifyFieldAccess`; refusal only, confirmed for ART, §3.6,
   P13), so a final field can be written after `setAccessible(true)`. The report counts the
   fields each unresolvable write poisoned, as it does for unscanned methods (§4.1).
-- A call to an `Unsafe` `put*` method, a `VarHandle` or an `Atomic*FieldUpdater` whose target
-  field does not resolve is an untrusted write of every field of the program, static or
-  instance.
+- A `Field` whose lookup (§8.1) resolves the class but not the member is narrowed by its name:
+  `getField` or `getDeclaredField` with a `const-string` name denotes only the fields of that
+  name of the classes its `Class` value may denote, and a `Field` read from a static field
+  whose every store is a trusted write of such a lookup denotes what that lookup denotes (the
+  same tracking applies to `MethodHandle`, `VarHandle`, `Atomic*FieldUpdater` and `long`
+  offset statics). `getFields` and `getDeclaredFields` denote every field of the classes. A
+  denoted field of a framework class is no field of the program.
+- An `Unsafe` write (`sun.misc.Unsafe` `put*`, `putOrdered*`, `putVolatile*`,
+  `compareAndSwap*`, `getAndSet*`, `getAndAdd*`) whose offset is `objectFieldOffset(f)` for a
+  `Field` f that resolves, directly or through such a static, is an untrusted write of f. One
+  whose offset does not resolve is an untrusted write of every *instance* field of the method's
+  value kind (`int`, `long`, a reference for the `Object` members, and so on) declared by a
+  class its object operand may be an instance of (the operand's static type T, T's
+  superclasses and T's subclasses; every class when T is `Object` or an interface). It writes
+  no static field: Android's `sun.misc.Unsafe` gives no offset of a static field and
+  `objectFieldOffset` throws for one (§3.6, P18), and `Unsafe` defines no result for an offset
+  not obtained from `objectFieldOffset` or `arrayBaseOffset` of the object's own class, which
+  the stage does not preserve. If the program names `staticFieldOffset` or `staticFieldBase`
+  (an invoke of either on any `Unsafe` class, a method handle to one, or a `const-string`
+  equal to either name), the rule also covers every static field. Writes into array contents
+  are §4.4's.
+- An `Atomic*FieldUpdater` write (`set`, `lazySet`, `compareAndSet`, `weakCompareAndSet`,
+  `getAndSet`, `getAndAdd`, `addAndGet`, `getAndIncrement` and the other updating members)
+  through an updater whose `newUpdater` resolves (`const-class` and `const-string` arguments,
+  directly or through a static) is an untrusted write of that field; otherwise of every
+  `volatile` instance field of the updater's kind (`int`, `long`, a reference) declared by the
+  classes its `Class` argument may denote, narrowed by a `const-string` name. `newUpdater`
+  accepts no static and no non-`volatile` field (§3.6, P18).
+- A `VarHandle` write access mode through a handle whose lookup resolves is an untrusted write
+  of its field; otherwise, for a handle from `findVarHandle`, of every non-`final` instance
+  field, and for one from `findStaticVarHandle`, of every non-`final` static field, of the
+  denoted classes, narrowed by a `const-string` name; a handle of unknown origin, of every
+  non-`final` field of the program (§3.6, P18). Array-element and byte-view handles write
+  array contents (§4.4).
 - `MethodHandles.Lookup.findSetter`, `findStaticSetter`, `findVarHandle`, `findStaticVarHandle`,
   `unreflectSetter` and `unreflectVarHandle` are untrusted writes of every field of every class
   their `Class` argument, or their unreflected `Field`, may denote, recorded at the lookup site
@@ -855,13 +911,13 @@ from `Program::field_writes` and confirmed on the lifted IR.
   reflective lookups of those classes (§4.4). A `find*` whose name is not a `const-string`
   takes a computed name (§4.7).
 
-Until stage 4b resolves reflective lookups (§8.1), no `Unsafe`, `VarHandle` or
-`Atomic*FieldUpdater` target resolves, so a single such write poisons every field, as does an
-unresolvable `Field.set*` whose `Class` value is unknown. Real applications have some:
-libraries write through `Unsafe`, `VarHandle` and `Atomic*FieldUpdater` (kryo,
-`androidx.concurrent`, kotlinx), and both applications of the apk test have unresolved writes
-at stage 3. Their facts therefore record no static value and no instance string, and table,
-scalar and pool folds do not appear on real applications before stage 4b; init-purity does not
+At stage 3, before §8.1's resolution and the narrowings above, a single `Unsafe`, `VarHandle`
+or `Atomic*FieldUpdater` write, or an unresolvable `Field.set*` whose `Class` value is unknown,
+poisoned every field, and both applications of the apk test recorded no static value. The
+narrowings keep library `Unsafe` and updater writes (protobuf-lite, kryo, kotlinx, guava,
+`androidx.concurrent`) off static fields soundly; a `Field.set*` on a field of a class the facts
+cannot name (gson's reflective adapters, `getDeclaredFields()` of a computed class) still denotes
+every static field, which only `trust-statics` (§4.1, rule (a)) sets aside. Init-purity does not
 depend on these writes.
 
 ### 4.4 Static arrays
@@ -878,7 +934,9 @@ traced through phis and check-casts. Any other use makes the field mutable: `apu
 store into a field or array, an argument of any other call (program methods included, which the
 plugin's `fill(KEY)` case shows can write it from `<clinit>` itself), `filled-new-array`,
 `throw`, `monitor-enter`, a reference comparison. So does any access by method handle or by a
-resolvable or unresolvable reflective lookup of the field (§4.3).
+resolvable or unresolvable reflective lookup of the field (§4.3), an unresolvable one narrowed
+by class and `const-string` name as §4.3 narrows writes; with `trust-statics` (§4.1, rule (b))
+a lookup whose field does not resolve makes no static array mutable.
 
 The rule applies to the array, not to one field. When several fields hold the same array (the
 simulation records which do, §4.5), a use that makes one of them mutable makes all of them
@@ -979,8 +1037,17 @@ hold:
    scanned the whole `<clinit>` in offset order, `Eval.buildStaticStringFields:1540`, so
    `if (c) S = "a";` recorded `"a"`).
 
-Inside `D.<clinit>`, only values that its own SSA def-use chains prove fold, as in any other
-method.
+Inside `D.<clinit>`, values that its own SSA def-use chains prove fold, as in any other
+method, and so does a read of one of D's own statics (`sget`, and an `aget` of an array it
+holds) at an instruction of the straight-line prefix that the simulation of §4.5 evaluated
+exactly: it folds to the value the simulation held at that instruction, provided the field has
+no untrusted write (§4.3, or §4.1's fifth assumption) and the read lies before the first point
+from which §4.5's stale-region rule drops simulated values. This is how `com.mistral.jon`'s
+classes read their own key table while their `<clinit>` builds their other statics
+(`static { a = new long[132]; ...; b = z.bdh.a(new byte[]{(byte) (a[3] ^ 0x..), ..}); }`):
+measured, 2,208 of the 2,224 `^` operators left in its package with the three rules of §4.1
+relaxed are such reads. The facts record these values per instruction for the stage
+(`EvalFacts`, the `clinit_reads` of stage 4b).
 
 ### 4.7 Instance `String` fields
 
@@ -1217,6 +1284,18 @@ only where a use of it stays in the cleaned IR. A phi is constant only when ever
 the same constant (an argument over a back edge counting as unknown); it is not folded at the
 start of a block with catch edges, whose entry state those edges carry, nor in a block that
 holds no code (`unrepresentable`), and what is computed from it still folds.
+
+A *plain* value is never a replacement: an `sget` of a static, an `iget` of an instance
+`String` field (§4.7), a constant, or a phi or move whose inputs are all plain. Its uses keep
+the field read or the constant as written (`this.a.c(vf1.a.Z1)` stays; `R` fields, `TAG`
+fields and opaque blobs keep their names). A plain value is still known to the evaluator, and
+every value computed from it by an evaluated operation (arithmetic, a conversion, an `aget` of
+a table, a call, a builder, a condition) folds as above: `((int) a[1]) ^ 0x358049D7` and
+`dec(KEY, 3)` fold, `KEY` alone does not. This deliberately differs from the plugin, which
+replaced bare `SGET`s; the design measured that on applications without encrypted tables
+nearly every fold a static value enables is such a bare read (`.orchestration/plugins/
+research-P4-trust.md`), which makes the output worse. A plain read that the folds leave
+without uses is removed or kept by §7 like any other instruction.
 
 ### 6.3 Representable values
 
@@ -1626,6 +1705,7 @@ Options are `-P string-decrypt.<name>=<value>` (`docs/PLUGINS.md` §5); the plug
 | `appended-key-cipher` | `false` | §11.2 (new; replaces `decrypt-strings`, which was on) |
 | `decryptor-class`, `decryptor-desc`, `cipher`, `key-tail-len` | `""`, `([B)Ljava/lang/String;`, `AES/ECB/PKCS5Padding`, `16` | §11.2 only |
 | `script-pipelines` | `true` | `docs/PLUGINS.md` §4.4 |
+| `trust-statics` | `true` | §4.1's fifth assumption (new); `false` gives the strict rules of §4.2, §4.3 and §4.4 |
 
 The plugin's `enabled` is `--plugins`. `decrypt-strings` is not an option: decryption is
 evaluation, governed by `fold-helper-calls`, and the shape-based path is §11.2. The JVM helper
@@ -1671,7 +1751,9 @@ When the stage runs, `report.json` gains the stage's section: the `StageReport` 
 §4.1, with the number of removals and of init-purity decisions that rest on the
 framework-initialisation assumption (a reachable removal counts once per framework class whose
 initialisation it may skip, unless an access to that class that stays in the cleaned IR
-dominates it); per category (constant, helper call, JDK call, reflective
+dominates it), and, with `trust-statics`, the static values recorded and the static reads
+§4.6 admitted only because of it (each counted under the rule, (a), (b) or (c), that the strict
+facts would have applied); per category (constant, helper call, JDK call, reflective
 chain, out-param, builder, branch, de-indirection, inlined wrapper, assumption, pipeline) the
 fold count; refusals by reason (`budget`, `verify`, `unrepresentable`, `helper-refused`,
 `helper-absent`, `locale`, `identity`, `decoy`, `clinit-order`, `mutable`, `api-level`, ...); the
@@ -1718,6 +1800,23 @@ folded tests nothing in that variant and is marked so; the test checks that the 
 their call sites survive in the other variants.
 
 `ali-crackme-1.apk` has no sources and is checked by properties (§13.4).
+
+Stage 4b (plugin run P4) adds a set `trust` whose sources exercise §4.1's fifth assumption
+from both sides: tables blocked only by the strict rules (a gson-style `Field.set` on
+`getDeclaredFields()` of a computed class; a protobuf-style `Unsafe.putObject` with an offset
+read from data; an `AtomicReferenceFieldUpdater` held in a static; a decryptor that calls
+`Cipher.init` from every class's `<clinit>`), each of which folds with `trust-statics` and is
+refused with `trust-statics=false`, and one deliberate violation (`Tamper`: a class whose
+`<clinit>` fills a decoy key table that a computed-name `Field.set` later replaces), whose
+folds are wrong by design with the option on and refused with it off. Execution equivalence
+runs the set with the option off, and with it on for every class but `Tamper`.
+
+Real obfuscated applications that no fixture reproduces are read from outside the repository
+by env-gated tests (`DEXRS_DEOBF_SAMPLES`, `docs/TESTING.md`): `com.mistral.jon`'s
+`classes.dex` (the plugin's `comparison/` benchmark: per-class non-`final` `long[]` XOR key
+tables and an AES decryptor called from every `<clinit>`), `CrackMe_OLLVM.apk` (StringFog-style
+decryptor over 13 `static final` key arrays, reflective names encrypted, gson bundled),
+`AliCrackme_1.apk` (§13.4) and the Gemalto SDK DEX of `jadx/samples` (`heavy-obfuscate6.dex`).
 `MutableStringBuilderFoldTest` reads `../../samples/classes.dex`, outside the plugin; it is out of
 scope unless copied into the fixtures.
 

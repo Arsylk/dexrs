@@ -236,6 +236,20 @@ separate new modules, and may run in parallel after it.
      test; the crackme's properties (with a JDK), the assumption-mode checks of `docs/DEOBF.md` §13.4,
      the pipeline tests of `docs/PLUGINS.md` §7; every row of `docs/DEOBF.md` §3.6 assigned to stage 4b
      confirmed or its rule on the row's fallback.
+   - 4b is built in two plugin runs (decided 2026-11-12, after the measurements of
+     `.orchestration/plugins/research-P4-trust.md`). **P4**, what makes real applications fold:
+     reflection (§8.1 resolution and evaluation, §8.2 de-indirection, the reflective-scaffolding
+     sweep of §7.3), the narrowings of §4.3 and §4.4 and the `trust-statics` assumption of §4.1,
+     the plain-value rule of §6.2, the evaluator's helper calls (§3.4), rows P11, P12, P16, P17
+     and P18 of §3.6, the `trust` fixture set and the env-gated sample tests of §13.1, and the
+     crackme's properties (§13.4). Its acceptance adds, with the JVM helper: `com.mistral.jon`'s
+     package `com/mistral/jon` keeps at most 1,000 `^` operators (57,994 without the plugin; the
+     plugin leaves 5) and folds every call of its decryptor `z.bdh.a([B)` whose argument is
+     constant, apart from calls listed with their refusal reasons; `CrackMe_OLLVM.apk` folds
+     every call of `d.d.a.b.a(String)` with a constant argument apart from calls so listed; and
+     on hink and mobywatel no plain value is replaced (§6.2). **P5**: §4.8, §9, §10.1, §10.2,
+     §10.3, §10.6, the assumption modes of §11, the pipeline hook and its tests, and the
+     stubs-low/stubs-high oracle of §13.4; with P5 the whole of 4b's acceptance above holds.
 - Real applications (apk), at the end of stage 2 with `smart-naming` and `--rename-short`, and at the end
   of stages 3 and 4b with `string-decrypt`: no panic; the methods at tier 1 or 2 with the plugin number at
   least those without it, less 0.5% of the methods with code; every method that drops is listed with its
