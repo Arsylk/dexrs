@@ -575,6 +575,44 @@ fields its printed name hides. With the derived names of §2
 (`m<id>`, `f<id>`) the two lookups agree; with proposed names (§2, "Proposed
 names and short names") only the printed one is right.
 
+### 8.1 Tidy passes
+
+The idioms recover constructs javac generated; the tidy passes make the
+recovered code read like source without changing what it does. They are part
+of the decompiler, not a plugin: on by default, off only with
+`DecompileOptions::tidy = false` (CLI `--no-tidy`), which exists to compare
+outputs and isolate a bug. Each is a rewrite with an exactness condition, like
+an idiom: the rewritten code has the same evaluation order, the same
+exceptions at the same points, the same values for every type including NaN,
+`-0.0`, `null` and overflow, and resolves to the same members; a pass that
+cannot prove its condition leaves the code alone. They run in the idiom
+fixpoint after the passes of §8 in each round (a loop condition a tidy pass
+exposes is then seen by the `for` loops row), each rewrite strictly reduces a
+measure (labels, jumps, negations, nodes), and legalise runs after them. The
+measurements behind the list (labeled blocks and the rest, counted over
+hink, mobywatel and the obfuscated samples on 2026-11-12) are in
+`docs/notes/readability-2026-11-12.md`.
+
+| pass | rewrites | exact when |
+|---|---|---|
+| labeled blocks | `L: { .. break L; .. }`, the shape javac's and d8's tail merging leaves (hink 2,921 blocks, mobywatel 18,538): (a) a `break L` that ends the then-branch of an `if` at the top level of the block moves the statements after that `if` into its `else`; (b) `if (A) { if (B) { X } }` with no `else` and nothing between becomes `if (A && B) { X }`; (c) a block whose remaining breaks are nested gets its tail (the statements after the last nested construct) copied to every point from which control falls through to it (the `else` branches, created where missing, and the ends of the branches that complete normally on the paths that do not break), after which every `break L` is the end of its branch and is removed, when the tail is at most two statements with no loop, `try`, `switch`, label or local class; (d) a labeled `break` or `continue` whose target is the innermost loop or switch at that point loses its label; a label no jump names is dropped | (a) and (b) always (each path runs the same statements in the same order); (c) each path still runs the tail exactly once, and a local the tail declares is scoped to the block anyway; never for a tail inside a `try` whose handlers or `finally` a copy would change |
+| guard clauses | `if (c) { A } else { B }` where `B` cannot complete normally (ends in `return`, `throw`, `break`, `continue`) and `A` is longer becomes `if (!c) { B } A`; `if (c) { ..; return x; } else { B }` becomes `if (c) { ..; return x; } B` | the branch that cannot complete normally is the only way past the `if`, so the following statements run under the same condition; no local of `A` is declared in a way that collides after the move (names re-checked) |
+| loop conditions | `while (true) { if (c) break; S }` becomes `while (!c) { S }`; `while (true) { S; if (c) break; }` becomes `do { S } while (!c);` | the `if` has no `else` and its `break` targets this loop; for the `do` form, no `continue` targets the loop (a `continue` would test the condition in a `do`, not in a `while (true)`) |
+| boolean values | `c ? true : false` becomes `c`, `c ? false : true` becomes `!c`; `if (c) { return true; } return false;` (and with `else`) becomes `return c;`; `if (c) { x = true; } else { x = false; }` becomes `x = c;`; `x == true` becomes `x`, `x == false` and `x != true` become `!x`; `!!x` becomes `x` | `c` and `x` have the primitive type `boolean` (a `Boolean` operand unboxes, which may throw: left alone) |
+| negations | `!(a == b)` becomes `a != b` and `!(a != b)` becomes `a == b` for every type; `!(a < b)` becomes `a >= b` (and the other three) only for integral and `char` operands; `if (!c) { A } else { B }` becomes `if (c) { B } else { A }` when that removes a negation | floating-point `<`, `<=`, `>`, `>=` are not negations of each other (NaN), so they keep `!( )`; `==` and `!=` are exact negations for every type |
+| arithmetic signs | `x + -k` becomes `x - k`, `x - -k` becomes `x + k`, for a literal `k` | exact for `int` and `long` in two's complement (`k` the minimum value included) and for `float` and `double`, where `a - b` is defined as `a + (-b)` |
+| redundant copies | an assignment `x = y;` that stores the value `x` already holds (the same SSA value, with no write to `x` in between, including on exceptional edges), the shape try regions leave (`fileOutputStream = fileOutputStream2;` repeated) | the store changes nothing a handler, a `finally` or a later read can observe |
+| trailing return | a `return;` that is the last statement of a `void` method, constructor, initialiser or lambda body | it adds nothing at the end of the body |
+| boxing (widened) | the §8 boxing row applied everywhere Java inserts the conversion: `x.intValue()` and the like disappear in an assignment, a return, an argument, an array index, an operand of arithmetic, a comparison, a condition and a `switch`; `Integer.valueOf(x)` and the like in an assignment, a return and an argument | Java inserts exactly that conversion at that position (JLS §5); the same member is chosen after the change (overload resolution re-checked: `list.remove(i.intValue())` keeps its call, since `list.remove(i)` calls `remove(Object)`); `==` and `!=` keep at least one primitive operand (two boxed operands compare references); string concatenation keeps `.xxxValue()` (it would print `null` instead of throwing); a `.xxxValue()` whose value is unused is kept (it is a null check) |
+| hex literals | a `byte` value in hex (`(byte) 0xF4`, and `0x7F` without a cast; every element of a `byte[]` initialiser), and an `int` or `long` operand of `&`, `|`, `^` and `~`, the left operand of `<<`, `>>` and `>>>` (a shift distance stays decimal), and the right operand of their compound assignments, in hex unless it lies in `-9 .. 9` (`x & 0xFF`, `y ^ 0x358049D7`, negative values in the operand type's two's complement, `0xFFFFFF00`) | printing only: the same constant of the same type |
+| array initialisers (widened) | `f = new T[n]; f[0] = c0; ..; f[n-1] = cn;` with the array stored (into a static, a field or a local) before its elements are filled, the order obfuscators and d8 leave (hink and `com.mistral.jon` print hundreds of element stores in one `static {}`), becomes `f = new T[]{c0, .., cn};` (or the field initialiser of §8) | no instruction between the store and the last element store can read the array or let another thread see it: straight-line code with constant indices in bounds and no call, no other field access to it, and, for a static, inside its own class's initialisation (the class initialisation lock keeps other threads out) |
+| `this` qualifiers | a method call on `this` prints unqualified, as a field access on `this` prints `this.f`, everywhere in a unit: `this.m()` only where a method of that name in a lexically enclosing class or a local or anonymous class would otherwise be chosen (JLS §15.12.1) | the call resolves to the same method |
+
+Each pass has positive tests and a negative test for every case its condition
+excludes (two `Integer` operands of `==`, `!(a < b)` over `double`, an
+overloaded `remove`, a `do` with a `continue`, a tail inside a `try`), and the
+oracles of §13 hold with it on as with it off.
+
 ## 9. Skeleton: class assembly
 
 `dexrs-decompile` builds the `UnitAst` from the plan, the declarations view

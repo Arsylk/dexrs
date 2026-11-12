@@ -762,7 +762,7 @@ The stage rests on four assumptions that no scan can check, and on a fifth unles
   class's statics, so its callback edges are not followed when computing `during(D)` (§4.2);
   they still decide init-purity and §7.1.
   Each rule is the jadx plugin's own, which ignored reflection and initialisation order; the
-  design measured why it is needed (`.orchestration/plugins/research-P4-trust.md`): with the
+  design measured why it is needed (`docs/notes/trust-statics-2026-11-12.md`): with the
   strict rules, one gson `Field.set` on a field of an unknown class, one protobuf `Unsafe`
   write or one `Cipher.init` in a `<clinit>` disables every table, pool and scalar of the
   program, which held for 1,694 of 1,809 packer samples and for both applications of the apk
@@ -1042,7 +1042,11 @@ method, and so does a read of one of D's own statics (`sget`, and an `aget` of a
 holds) at an instruction of the straight-line prefix that the simulation of §4.5 evaluated
 exactly: it folds to the value the simulation held at that instruction, provided the field has
 no untrusted write (§4.3, or §4.1's fifth assumption) and the read lies before the first point
-from which §4.5's stale-region rule drops simulated values. This is how `com.mistral.jon`'s
+from which §4.5's stale-region rule drops simulated values. A call of a program method that the
+simulation did not evaluate (a decryptor needing the JVM helper, which the facts never call) does
+not end that exact region for D's statics when the facts prove it cannot write them: it is not
+a trusted writer, the fields have no untrusted write, and no array D's statics hold reaches it
+(§4.4); the reads after it fold as the reads before it. This is how `com.mistral.jon`'s
 classes read their own key table while their `<clinit>` builds their other statics
 (`static { a = new long[132]; ...; b = z.bdh.a(new byte[]{(byte) (a[3] ^ 0x..), ..}); }`):
 measured, 2,208 of the 2,224 `^` operators left in its package with the three rules of §4.1
@@ -1293,8 +1297,8 @@ every value computed from it by an evaluated operation (arithmetic, a conversion
 a table, a call, a builder, a condition) folds as above: `((int) a[1]) ^ 0x358049D7` and
 `dec(KEY, 3)` fold, `KEY` alone does not. This deliberately differs from the plugin, which
 replaced bare `SGET`s; the design measured that on applications without encrypted tables
-nearly every fold a static value enables is such a bare read (`.orchestration/plugins/
-research-P4-trust.md`), which makes the output worse. A plain read that the folds leave
+nearly every fold a static value enables is such a bare read (`docs/notes/
+trust-statics-2026-11-12.md`), which makes the output worse. A plain read that the folds leave
 without uses is removed or kept by §7 like any other instruction.
 
 ### 6.3 Representable values

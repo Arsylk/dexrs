@@ -237,7 +237,7 @@ separate new modules, and may run in parallel after it.
      the pipeline tests of `docs/PLUGINS.md` §7; every row of `docs/DEOBF.md` §3.6 assigned to stage 4b
      confirmed or its rule on the row's fallback.
    - 4b is built in two plugin runs (decided 2026-11-12, after the measurements of
-     `.orchestration/plugins/research-P4-trust.md`). **P4**, what makes real applications fold:
+     `docs/notes/trust-statics-2026-11-12.md`). **P4**, what makes real applications fold:
      reflection (§8.1 resolution and evaluation, §8.2 de-indirection, the reflective-scaffolding
      sweep of §7.3), the narrowings of §4.3 and §4.4 and the `trust-statics` assumption of §4.1,
      the plain-value rule of §6.2, the evaluator's helper calls (§3.4), rows P11, P12, P16, P17
@@ -255,3 +255,26 @@ separate new modules, and may run in parallel after it.
   least those without it, less 0.5% of the methods with code; every method that drops is listed with its
   reason; export time with and without the plugin is reported; with `string-decrypt`, the stage
   section's `during(D)` enlargements and its `clinit-order` refusals are reported.
+
+### Readability: the tidy passes (decided 2026-11-12)
+
+The Java output is correct but keeps the shapes javac, d8 and R8 compiled (labeled blocks from tail
+merging, `? true : false`, `!(a < b)`, decimal bit masks, `.intValue()` calls, `(byte) -12`). The
+tidy passes of `docs/DECOMPILE.md` §8.1 rewrite them into source-like code under exactness
+conditions. They are core decompiler functionality, not a plugin, and change the Phase 3 output
+deliberately: on by default, `--no-tidy` (`DecompileOptions::tidy`) gives the previous output. They
+are built in plugin run P4, in the Phase 3 crates, beside 4b's first half. Acceptance:
+
+- every pass with the positive and negative tests §8.1 names; the Phase 3 oracles (§13.2
+  recompilation, §13.3 execution, §13.4 declarations, §13.7 determinism) at least as high with
+  tidy on as with it off on every fixture variant; hink's javac files with errors not higher than
+  with tidy off; `--no-tidy` output byte-identical to the run's base commit apart from the files
+  the run's backlog fixes account for;
+- measured with `.orchestration/plugins/tidy-survey` on hink, mobywatel and the samples
+  (`docs/notes/readability-2026-11-12.md`), tidy on against off: labeled blocks down by at least
+  60%, `? true : false` / `? false : true` and `if (c) return true; return false;` down by at
+  least 90%, `+ -k` and `- -k` gone, every decimal literal of six or more digits that is a bitwise
+  operand gone, every byte literal in hex, `this.` on method calls only where §8.1 needs it, and
+  each remaining `.intValue()`-style call and labeled block classified by the condition that kept
+  it;
+- the goldens updated, every changed golden traced to a pass.
