@@ -1,0 +1,8 @@
+static Lop/Guarded;->KEY:J = Long(25214903917) (class Lop/Guarded;)
+static Lop/Guarded;->POOL:[C = Array(Char([18352, 12976, 44436, 6396, 37851, 3694, 58862, 37107, 4049, 47793, 12702, 44131, 23366, 58952, 37723, 3189, 47375, 12854, 45004, 22757, 54723, 20134, 64422, 29983, 61023, 39692, 5164, 33229, 15081])) (class Lop/Guarded;)
+class Lop/Guarded; init_pure=true everything=false clinit=Lop/Guarded;-><clinit>()V during=[Lop/Guarded;-><clinit>()V, Lop/Guarded;-><init>()V, Lop/Guarded;->init$0()V, Lop/Leaky;-><clinit>()V, Lop/Leaky;-><init>()V, Lop/Sbox;-><clinit>()V, Lop/Sbox;-><init>([IZ)V, Lop/Sbox;->mix([I)V]
+class Lop/Leaky; init_pure=true everything=true clinit=Lop/Leaky;-><clinit>()V during=[]
+class Lop/Sbox; init_pure=true everything=true clinit=Lop/Sbox;-><clinit>()V during=[]
+disabled fields=0 classes=0
+enlargement Lop/Guarded; by Lop/Guarded;->init$0()V @37 framework-callback added=6
+framework-init 1 exhausted false

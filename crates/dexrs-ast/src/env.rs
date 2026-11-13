@@ -29,6 +29,11 @@
 //! The walk starts at the class, visits each type once (hierarchies may be cyclic in the
 //! input) and stops after [`MAX_SUPERTYPE_WALK`] types.
 //!
+//! Optional, and only for what it knows for certain, the plan records the method names that
+//! are members of a printed class, declared or inherited by Java's rules
+//! ([`NameEnv::add_method_member`]); no walk reads them, and the printer uses them only for
+//! the `this` qualifiers of the tidy switch.
+//!
 //! One fact is not a name: which types are interfaces ([`NameEnv::add_interface`]). Where
 //! no name reaches the class of a static member, the printer qualifies it through a cast,
 //! `((X) null).m()`, which JLS §15.12.3 forbids for a static method of an interface. The
@@ -51,6 +56,8 @@ pub struct NameEnv {
     packages: BTreeMap<Box<str>, BTreeSet<Box<str>>>,
     member_types: BTreeMap<TypeId, BTreeSet<Box<str>>>,
     fields: BTreeMap<TypeId, BTreeSet<Box<str>>>,
+    methods: BTreeMap<TypeId, BTreeSet<Box<str>>>,
+    method_members: BTreeMap<TypeId, BTreeSet<Box<str>>>,
     supertypes: BTreeMap<TypeId, Vec<TypeId>>,
     interfaces: BTreeSet<TypeId>,
 }
@@ -63,6 +70,8 @@ impl NameEnv {
             packages: BTreeMap::new(),
             member_types: BTreeMap::new(),
             fields: BTreeMap::new(),
+            methods: BTreeMap::new(),
+            method_members: BTreeMap::new(),
             supertypes: BTreeMap::new(),
             interfaces: BTreeSet::new(),
         }
@@ -138,6 +147,54 @@ impl NameEnv {
     /// inherited names per class, inherited by it.
     pub fn add_field_name(&mut self, class: TypeId, name: &str) {
         self.fields.entry(class).or_default().insert(name.into());
+    }
+
+    /// Records a method named `name` (its printed name) declared in `class`, or, for a plan
+    /// that records inherited names per class, inherited by it. Optional: the printer reads
+    /// it for the `this` qualifiers of the tidy switch ([`PrintOptions::tidy`]), where a
+    /// method of an enclosing class with the name of a method called on `this` keeps the
+    /// call qualified; it finds the methods of the unit's own classes without it.
+    ///
+    /// [`PrintOptions::tidy`]: crate::PrintOptions::tidy
+    pub fn add_method_name(&mut self, class: TypeId, name: &str) {
+        self.methods.entry(class).or_default().insert(name.into());
+    }
+
+    /// Whether a method named `name` was recorded as declared in or inherited by `class`:
+    /// for `class` or for a type of its supertype walk ([`NameEnv::add_method_name`]).
+    #[must_use]
+    pub fn has_method(&self, class: TypeId, name: &str) -> bool {
+        if self.methods.is_empty() {
+            return false;
+        }
+        self.any_in_walk(class, |t| {
+            self.methods.get(&t).is_some_and(|s| s.contains(name))
+        })
+    }
+
+    /// Records that a method named `name` (its printed name) is a member of `class`
+    /// (JLS §8.2, §8.4.8): declared by it, or inherited from a supertype by Java's rules, so
+    /// that the recompiled `class` has it. Optional, and only for what the plan knows for
+    /// certain: under the tidy switch ([`PrintOptions::tidy`]) the printer then writes a call
+    /// on `this` of a method of that name in `class` as `m()`, since `m()` and `this.m()`
+    /// both search `class` when it has a member `m` (JLS §15.12.1), whatever the enclosing
+    /// classes declare. Unlike [`NameEnv::add_method_name`], no supertype walk reads it.
+    ///
+    /// [`PrintOptions::tidy`]: crate::PrintOptions::tidy
+    pub fn add_method_member(&mut self, class: TypeId, name: &str) {
+        self.method_members
+            .entry(class)
+            .or_default()
+            .insert(name.into());
+    }
+
+    /// Whether a method named `name` was recorded as a member of `class` itself
+    /// ([`NameEnv::add_method_member`]); a supertype's record does not count.
+    #[must_use]
+    pub fn is_method_member(&self, class: TypeId, name: &str) -> bool {
+        self.method_members
+            .get(&class)
+            .is_some_and(|s| s.contains(name))
     }
 
     /// Whether `package` has a top-level type named `simple`.

@@ -209,7 +209,8 @@ fn unresolved_reflection_enlarges_during() {
 #[test]
 fn framework_callbacks_enlarge_during() {
     with_smali(|p| {
-        let f = facts(p);
+        // The strict rules (trust-statics=false): the callback edge is followed.
+        let f = facts_with(p, &["string-decrypt.trust-statics=false"], 2);
         let cb = ty(p, "Lf/Cb;");
         let go = method(p, "Lf/Cb;", "go", "()V");
         assert!(f.enlargements().iter().any(|e| e.class == cb
@@ -220,25 +221,49 @@ fn framework_callbacks_enlarge_during() {
         // <clinit>: every method may run during Cb's initialisation.
         assert!(f.class(cb).is_some_and(|c| c.during_everything));
         let v = field(p, "Lf/Cb;", "V", "I");
+        let read = method(p, "Lf/Pool;", "read", "()I");
+        assert!(f.static_value(v, read).is_none());
+        // With trust-statics (rule (c), the default), during(Cb) does not follow the
+        // callback: no enlargement, Pool.read is outside during(Cb), and the read rests on
+        // rule (c); Cb.go itself still runs during the initialisation.
+        let t = facts(p);
         assert!(
-            f.static_value(v, method(p, "Lf/Pool;", "read", "()I"))
+            !t.enlargements()
+                .iter()
+                .any(|e| e.class == cb && e.cause == EnlargeCause::FrameworkCallback)
+        );
+        assert!(t.class(cb).is_some_and(|c| !c.during_everything));
+        assert_eq!(t.static_value(v, read), Some(&WireValue::Int(2)));
+        assert_eq!(
+            t.read_trust(v, read),
+            Some(dexrs_deobf::TrustRule::Callbacks)
+        );
+        assert!(
+            t.static_value(v, method(p, "Lf/Cb;", "go", "()V"))
                 .is_none()
         );
     });
 }
 
 #[test]
-fn an_unresolvable_field_set_poisons_the_class_it_may_denote() {
+fn a_resolved_field_set_poisons_only_its_field() {
+    // Run P4 (§4.3, §8.1): Poke's Field.setInt on the field looked up as
+    // Victim.class.getDeclaredField("F") resolves to Victim.F, an untrusted write of that
+    // field alone, with the strict rules and with trust-statics alike. (Stage 3 counted it
+    // as an unresolvable write of both of Victim's fields; the unresolvable shapes are in
+    // tests/reflect.rs.)
     with_smali(|p| {
-        let f = facts(p);
-        assert_eq!(value(&f, p, "Lf/Victim;", "F", "I"), None);
-        assert_eq!(value(&f, p, "Lf/Victim;", "G", "Ljava/lang/String;"), None);
-        let poke = method(p, "Lf/Poke;", "poke", "()V");
-        let w = f.unresolved_writes();
-        assert_eq!(w.len(), 1);
-        assert_eq!((w[0].method, w[0].fields), (poke, 2));
-        // Other classes keep their facts.
-        assert!(value(&f, p, "Lf/Pool;", "T", "[I").is_some());
+        for opts in [&[][..], &["string-decrypt.trust-statics=false"][..]] {
+            let f = facts_with(p, opts, 2);
+            assert_eq!(value(&f, p, "Lf/Victim;", "F", "I"), None, "{opts:?}");
+            assert!(
+                value(&f, p, "Lf/Victim;", "G", "Ljava/lang/String;").is_some(),
+                "{opts:?}"
+            );
+            assert!(f.unresolved_writes().is_empty(), "{opts:?}");
+            // Other classes keep their facts.
+            assert!(value(&f, p, "Lf/Pool;", "T", "[I").is_some());
+        }
     });
 }
 

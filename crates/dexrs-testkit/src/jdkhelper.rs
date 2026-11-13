@@ -56,6 +56,40 @@ impl JdkHelperBuild {
         &self.hello
     }
 
+    /// A running helper behind the `dexrs` binary's own client (`docs/DEOBF.md` §3.4: the
+    /// frames, the handshake, the restarts and the per-run reply cache), whose call frames
+    /// carry the API range `min..=max`: the `JdkOracle` a test hands the evaluator. Only with
+    /// the `classset` feature, which links the `dexrs` crate. `Err` says why the helper did
+    /// not start.
+    #[cfg(feature = "classset")]
+    pub fn client(&self, min: u32, max: u32) -> Result<dexrs::jdkhelper::JdkHelper, String> {
+        let launch = dexrs::jdkhelper::HelperLaunch {
+            program: self.jdk.java.clone(),
+            // The JVM options of the binary's `launch_for`.
+            args: [
+                "-Xmx2g",
+                "-Xss8m",
+                "-XX:+UseSerialGC",
+                "-XX:-UsePerfData",
+                "-XX:+ExitOnOutOfMemoryError",
+                "-XX:+DisplayVMOutputToStderr",
+                "-Xlog:disable",
+                "-Xlog:all=warning:stderr",
+                "-Dfile.encoding=UTF-8",
+                "-cp",
+            ]
+            .iter()
+            .map(OsString::from)
+            .chain([self.classes.clone().into_os_string()])
+            .chain(["jdkhelper.Main", "serve"].iter().map(OsString::from))
+            .collect(),
+            env: Vec::new(),
+        };
+        let api = dexrs::jdkhelper::ApiRange { min, max };
+        dexrs::jdkhelper::JdkHelper::start(dexrs::jdkhelper::HelperOptions::new(launch, api))
+            .map_err(|e| e.to_string())
+    }
+
     /// Runs `jdkhelper <command>` with no input and returns its exit status, standard output
     /// and standard error; kills it and returns `Err` after `timeout`, so that a test fails
     /// instead of hanging.

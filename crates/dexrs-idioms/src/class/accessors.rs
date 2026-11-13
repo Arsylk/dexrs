@@ -11,13 +11,25 @@
 //! all is dropped only when it is pure. An `invoke-super` through the accessor's parameter
 //! becomes `super.m(..)` in the accessor's own class and `Outer.super.m(..)` where the
 //! argument is `Outer.this`; anywhere else the call is left alone.
+//!
+//! **Cleaned accessors.** An IR stage (`docs/DEOBF.md` §6.2, §7.1) may fold the value an
+//! accessor forwards and remove its call, or keep the call for its effect before the folded
+//! value: `return true;`, `{}`, `h.m(x); return false;`. Such a body of a static synthetic
+//! method the stage cleaned (at most one call statement, then nothing, `return;` or a
+//! return of a value that reads no variable) is an accessor whose calls cannot be folded
+//! (its value no longer says what it forwarded), hidden on the same conditions once no
+//! printed body calls it: the stage folded those calls too, removing them or keeping them
+//! for their effect. A method a method handle names is none (printed code does not count a
+//! call site's handle, and the lambdas pass, which runs later, inlines javac's `lambda$…`
+//! implementation of an `invoke-custom` site, cleaned or not). Without a stage nothing is
+//! cleaned and nothing changes.
 
 #![allow(
     clippy::many_single_char_names,
     reason = "short names for the class, method, field and expression of a pattern"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dexrs_ast::{Expr, ExprKind, HiddenReason, HideKind, LocalId, MemberKey, Stmt, UnitAst};
 use dexrs_ir::{Fuel, InvokeKind, InvokeTarget};
@@ -58,12 +70,12 @@ impl ClassPass for Accessors {
         fuel: &mut Fuel,
         log: &mut Log,
     ) -> bool {
-        let accessors = find(unit, facts, log);
-        if accessors.is_empty() {
+        let (accessors, cleaned) = find(unit, facts, log);
+        if accessors.is_empty() && cleaned.is_empty() {
             return false;
         }
         if fuel
-            .consume(u64::try_from(accessors.len()).unwrap_or(u64::MAX))
+            .consume(u64::try_from(accessors.len() + cleaned.len()).unwrap_or(u64::MAX))
             .is_err()
         {
             return false;
@@ -127,7 +139,7 @@ impl ClassPass for Accessors {
         if refs.truncated {
             return changed;
         }
-        for m in accessors.keys() {
+        for m in accessors.keys().chain(&cleaned) {
             let key = MemberKey::Method(*m);
             if hide::hidden_reason(unit, key).is_some() {
                 continue;
@@ -150,9 +162,15 @@ impl ClassPass for Accessors {
 }
 
 /// The accessors of `unit`: static synthetic methods at tier 1 or 2 whose body is one
-/// field access or call, reaching a member that prints in this unit.
-fn find(unit: &UnitAst, facts: &UnitFacts<'_>, log: &mut Log) -> BTreeMap<MethodId, Accessor> {
+/// field access or call, reaching a member that prints in this unit; and the cleaned
+/// accessors (the module's **Cleaned accessors**), which are only hidden.
+fn find(
+    unit: &UnitAst,
+    facts: &UnitFacts<'_>,
+    log: &mut Log,
+) -> (BTreeMap<MethodId, Accessor>, BTreeSet<MethodId>) {
     let mut out = BTreeMap::new();
+    let mut cleaned = BTreeSet::new();
     for c in &unit.classes {
         for m in c.methods() {
             if !m.access.is_static()
@@ -167,11 +185,69 @@ fn find(unit: &UnitAst, facts: &UnitFacts<'_>, log: &mut Log) -> BTreeMap<Method
                 Ok(a) => {
                     out.insert(m.id, a);
                 }
+                Err(_) if is_cleaned_accessor(m, facts) => {
+                    cleaned.insert(m.id);
+                }
                 Err(why) => log.skipped(Accessors::NAME, MemberKey::Method(m.id), why),
             }
         }
     }
-    out
+    (out, cleaned)
+}
+
+/// Whether `m`, a static synthetic method, is an accessor an IR stage cleaned: the stage
+/// cleaned it, no method handle names it (a call site's implementation method, which no
+/// printed code counts as called), and its body is at most one call statement (a forwarded
+/// call kept for its effect) followed by nothing, `return;`, or the return of a value that
+/// reads no variable and holds no lambda or raw node (the folded value).
+fn is_cleaned_accessor(m: &dexrs_ast::MethodAst, facts: &UnitFacts<'_>) -> bool {
+    if !facts.plan.stage().is_some_and(|s| s.cleaned(m.id))
+        || !facts.program.handle_refs_to_method(m.id).is_empty()
+    {
+        return false;
+    }
+    let stmts: Vec<&Stmt> = m
+        .body
+        .stmts
+        .iter()
+        .filter(|s| !matches!(s, Stmt::Comment(_)))
+        .collect();
+    let (effects, value) = match stmts.as_slice() {
+        [rest @ .., Stmt::Return(v)] => (rest, v.as_ref()),
+        all => (all, None),
+    };
+    let call = |e: &Expr| matches!(walk::strip_casts(e).kind, ExprKind::Call { .. });
+    let effects_ok = match effects {
+        [] => true,
+        [Stmt::Expr(e)] => call(e) && !holds_raw(e),
+        _ => false,
+    };
+    effects_ok && value.is_none_or(reads_nothing)
+}
+
+/// Whether `e` holds a raw node.
+fn holds_raw(e: &Expr) -> bool {
+    let mut raw = false;
+    let w = walk::for_each_expr_in(e, &mut |x| raw |= x.kind.raw_name().is_some());
+    raw || w.truncated
+}
+
+/// Whether `e` reads no variable and holds no lambda or raw node: a literal, an array of
+/// literals, a static field, and operations over those.
+fn reads_nothing(e: &Expr) -> bool {
+    let mut ok = true;
+    let w = walk::for_each_expr_in(e, &mut |x| {
+        ok &= !matches!(
+            x.kind,
+            ExprKind::Local(_)
+                | ExprKind::This
+                | ExprKind::OuterThis(_)
+                | ExprKind::Lambda { .. }
+                | ExprKind::Call { .. }
+                | ExprKind::New { .. }
+        ) && x.kind.raw_name().is_none();
+    });
+    ok && !w.truncated
 }
 
 /// The accessor `m` of class `class` is, or why it is none.

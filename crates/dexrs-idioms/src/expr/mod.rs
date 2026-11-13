@@ -82,6 +82,8 @@ mod for_loop;
 mod generic_cast;
 mod legalise;
 mod string_switch;
+
+pub(crate) use legalise::rewrites_synth;
 mod twr;
 
 /// The string concat pass.

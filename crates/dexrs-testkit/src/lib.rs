@@ -44,9 +44,9 @@ pub use deobf::{
     DeobfExecOptions, DeobfExecSet, DeobfLocale, DeobfManifestRow, DeobfPattern, DeobfProbeInput,
     DeobfProbeRecord, DeobfProbeReport, DeobfProbeResult, DeobfProbeStatus, DeobfProbeTotals,
     DeobfRowKind, DeobfRowMode, DeobfRowText, DeobfSet, DeobfSkipped, DeobfStubs, DeobfVariant,
-    deobf_exec, deobf_exec_input, deobf_manifest, deobf_manifest_path, deobf_method_source,
-    deobf_probe, deobf_probe_records, deobf_probe_skip, deobf_sets, deobf_strip_comments,
-    parse_deobf_manifest,
+    DeobfViolation, deobf_exec, deobf_exec_input, deobf_manifest, deobf_manifest_path,
+    deobf_method_source, deobf_probe, deobf_probe_records, deobf_probe_skip, deobf_sets,
+    deobf_strip_comments, parse_deobf_manifest,
 };
 pub use javacheck::{
     Javacheck, Jdk, MIN_JDK_FEATURE, ScratchDir, compile_java_fixture, copy_tree,

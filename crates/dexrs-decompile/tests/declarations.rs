@@ -34,7 +34,6 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use dexrs_classfile::{CfAnnotation, CfElementValue, ClassFile, CpValue, JvmAccess};
-    use dexrs_decompile::DecompileOptions;
 
     use super::common::{self, oracle};
 
@@ -347,7 +346,7 @@ mod tests {
                     common::with_fixture(
                         &variant.dex(&o.set),
                         common::class_set(),
-                        &DecompileOptions::default(),
+                        &oracle::options(),
                         |program, _| {
                             let permitted = program
                                 .classes()

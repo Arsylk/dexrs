@@ -766,7 +766,18 @@ impl<'a> Printer<'a> {
 
     /// Writes a literal, naming `java.lang` classes as the unit allows.
     pub(super) fn literal(&mut self, l: &Literal) {
-        match l.form() {
+        self.literal_in(l, crate::literal::LitCtx::Plain);
+    }
+
+    /// Writes a literal printed in context `ctx`: its tidy form there when the tidy switch
+    /// is on ([`PrintOptions::tidy`](crate::PrintOptions::tidy)), else its plain form.
+    pub(super) fn literal_in(&mut self, l: &Literal, ctx: crate::literal::LitCtx) {
+        let form = if self.tidy {
+            l.tidy_form(ctx)
+        } else {
+            l.form()
+        };
+        match form {
             crate::literal::LitForm::Text(t) => self.out.w(&t),
             crate::literal::LitForm::Cast(p, t) => {
                 self.out.w("(");

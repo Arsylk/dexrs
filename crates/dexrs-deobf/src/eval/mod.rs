@@ -27,12 +27,18 @@
 
 pub mod arith;
 mod dispatch;
+mod helper;
 mod interp;
+mod reflective;
+#[cfg(test)]
+mod reflective_jvm;
+
+pub use helper::{HELPER_CONSTRUCTED, P15_CONFIRMED};
 
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
-use dexrs_ir::{Fuel, InstId, MethodIr, ValueId};
+use dexrs_ir::{BlockId, Catch, Fuel, InstId, MethodIr, ValueId};
 use dexrs_model::{FieldId, InvokeKind, MethodId, Program, TypeId};
 use dexrs_plugin::WireValue;
 
@@ -267,6 +273,64 @@ pub(crate) struct OpaqueInfo {
 /// A lifted callee body (`None` when it does not lift) and the fuel its lift charged.
 type Body = (Option<Rc<MethodIr>>, u64);
 
+/// What an instruction naming a framework class or member throws on a release older than
+/// the member (§3.1), for the handlers that could catch it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Missing {
+    /// An instruction naming it (invoke, field access, `new-instance`, `const-class`,
+    /// `new-array`) throws a `LinkageError`: `NoClassDefFoundError`, `NoSuchMethodError` or
+    /// `NoSuchFieldError`.
+    Linkage,
+    /// A reflective lookup of it (`Class.forName`, `getMethod`, `getField`, ...) throws
+    /// `ClassNotFoundException`, `NoSuchMethodException` or `NoSuchFieldException`.
+    Lookup,
+    /// Nothing more: it is reached through a handle a lookup already returned, which the
+    /// older release could not have returned.
+    Nothing,
+}
+
+impl Missing {
+    /// The classes of the handlers that catch what it throws (with a catch-all and a type
+    /// the program does not resolve, which might be one of them).
+    fn catchers(self) -> &'static [&'static str] {
+        match self {
+            Self::Linkage => &[
+                "Ljava/lang/Throwable;",
+                "Ljava/lang/Error;",
+                "Ljava/lang/LinkageError;",
+                "Ljava/lang/IncompatibleClassChangeError;",
+                "Ljava/lang/NoClassDefFoundError;",
+                "Ljava/lang/NoSuchMethodError;",
+                "Ljava/lang/NoSuchFieldError;",
+            ],
+            Self::Lookup => &[
+                "Ljava/lang/Throwable;",
+                "Ljava/lang/Exception;",
+                "Ljava/lang/ReflectiveOperationException;",
+                "Ljava/lang/ClassNotFoundException;",
+                "Ljava/lang/NoSuchMethodException;",
+                "Ljava/lang/NoSuchFieldException;",
+            ],
+            Self::Nothing => &[],
+        }
+    }
+}
+
+/// The handlers of one frame above the root site whose code the evaluation runs: the block
+/// an interpreted body is in, or the handlers of the block a straight-line prefix is in.
+#[derive(Clone, Debug)]
+pub(crate) enum GuardFrame {
+    /// An interpreted body and its current block.
+    Body {
+        /// The body.
+        ir: Rc<MethodIr>,
+        /// The block it runs.
+        block: BlockId,
+    },
+    /// The handlers of a prefix's current block.
+    Handlers(Vec<Catch>),
+}
+
 /// The most array elements and string code units the memo of one evaluator retains, keys
 /// and results together. Past it, outcomes are no longer memoised, which changes no result
 /// and no fuel count (a hit charges what the miss charged).
@@ -319,6 +383,14 @@ pub struct Evaluator<'a, 'p> {
     pub(crate) selections: HashMap<dispatch::SelectKey, dispatch::Selection>,
     /// The descriptors of the classes instantiated so far, shared by their objects.
     pub(crate) class_names: HashMap<TypeId, Rc<str>>,
+    /// The JVM helper and what its calls left (§3.4).
+    pub(crate) helper: helper::HelperState<'a>,
+    /// The frames above the root site, innermost last, whose handlers decide whether a
+    /// framework member above `min-sdk` may be evaluated (§3.1, [`Evaluator::note_api`]).
+    pub(crate) guards: Vec<GuardFrame>,
+    /// The reflective calls (`Method.invoke`, `Constructor.newInstance`, ...) under way,
+    /// which count with [`stack`](Self::stack) against [`MAX_DEPTH`].
+    pub(crate) reflect_depth: usize,
 }
 
 impl std::fmt::Debug for Evaluator<'_, '_> {
@@ -369,6 +441,12 @@ impl<'a, 'p> Evaluator<'a, 'p> {
             names: HashMap::new(),
             selections: HashMap::new(),
             class_names: HashMap::new(),
+            helper: helper::HelperState {
+                p15: P15_CONFIRMED,
+                ..helper::HelperState::default()
+            },
+            guards: Vec::new(),
+            reflect_depth: 0,
         }
     }
 
@@ -398,6 +476,15 @@ impl<'a, 'p> Evaluator<'a, 'p> {
         self.statics.clear();
         self.sim = None;
         self.stack.clear();
+        self.guards.clear();
+        self.reflect_depth = 0;
+        self.helper.transcendentals = 0;
+    }
+
+    /// Forgets the memo of root calls (its outcomes depend on the helper, §3.4).
+    pub(crate) fn clear_memo(&mut self) {
+        self.memo.clear();
+        self.memo_units = 0;
     }
 
     /// A new opaque value of static type `ty` (a descriptor), standing for root argument
@@ -497,20 +584,19 @@ impl<'a, 'p> Evaluator<'a, 'p> {
             return out;
         }
         let start = fuel.remaining();
-        self.begin();
         self.fuel = *fuel;
-        let result = self.root(call);
-        let written = self.heap.take_written();
-        self.effects.written_args.extend(written);
+        let (result, effects) = self.root_runs(call);
         *fuel = self.fuel;
         let out = CallOutcome {
             result,
-            effects: std::mem::take(&mut self.effects),
+            effects,
             fuel: start - fuel.remaining(),
         };
-        // A refusal for lack of fuel depends on the budget left, not on the call: never
-        // memoised. Past the memo's bound nothing more is retained.
-        if !matches!(&out.result, Err(r) if r.reason == Reason::Budget) {
+        // A refusal for lack of fuel depends on the budget left, not on the call, and a
+        // helper failure is not an answer: neither is memoised. Past the memo's bound
+        // nothing more is retained.
+        if !matches!(&out.result, Err(r) if matches!(r.reason, Reason::Budget | Reason::HelperFailure))
+        {
             let units = call
                 .args
                 .iter()
@@ -530,6 +616,53 @@ impl<'a, 'p> Evaluator<'a, 'p> {
             }
         }
         out
+    }
+
+    /// One evaluation of `call` from a new start, with its effects.
+    fn root_run(
+        &mut self,
+        call: &RootCall,
+        ulp: helper::Ulp,
+    ) -> (Result<Returned, Refusal>, Effects) {
+        self.begin();
+        self.helper.ulp = ulp;
+        self.helper.in_root = true;
+        let result = self.root(call);
+        self.helper.in_root = false;
+        let written = self.heap.take_written();
+        self.effects.written_args.extend(written);
+        (result, std::mem::take(&mut self.effects))
+    }
+
+    /// The evaluations of `call`: one, or, when it used a `java.lang.Math` transcendental
+    /// result (§3.4, with §3.6 P15 confirmed), three, with `StrictMath`'s value, its
+    /// `nextDown` and its `nextUp`, which must agree in result and effects. More than one
+    /// such result in an evaluation is refused (the neighbours of several could combine).
+    fn root_runs(&mut self, call: &RootCall) -> (Result<Returned, Refusal>, Effects) {
+        let (result, effects) = self.root_run(call, helper::Ulp::Exact);
+        let used = self.helper.transcendentals;
+        if used == 0 || result.is_err() {
+            return (result, effects);
+        }
+        let differs = || {
+            Err(Refusal::new(
+                Reason::Platform,
+                "java.lang.Math transcendental: a neighbour of StrictMath's value changes the result",
+            ))
+        };
+        if used > 1 {
+            return (differs(), effects);
+        }
+        for ulp in [helper::Ulp::Down, helper::Ulp::Up] {
+            let (r, e) = self.root_run(call, ulp);
+            if matches!(&r, Err(x) if matches!(x.reason, Reason::Budget | Reason::HelperFailure)) {
+                return (r, e);
+            }
+            if r != result || e != effects {
+                return (differs(), effects);
+            }
+        }
+        (result, effects)
     }
 
     /// The body of [`call`](Self::call) after the memo.
@@ -657,12 +790,72 @@ impl<'a, 'p> Evaluator<'a, 'p> {
     }
 
     /// Records that the path named framework class or member with API level `api`
-    /// (`None`: not in the table).
-    pub(crate) fn note_api(&mut self, api: Option<u16>) {
+    /// (`None`: not in the table), whose absence on an older release throws `missing`.
+    ///
+    /// A fold keeps the instruction naming it (§6.2), which throws as the original does
+    /// when the error leaves the root call. In a frame above the root site the error may
+    /// instead be caught and the callee return something else: so a member above `min-sdk`
+    /// (or of an unknown level) refuses when a frame above the root site is in a try range
+    /// with a handler that could catch what it throws there (a catch-all, a type the program
+    /// does not resolve, or one of [`Missing`]'s classes). Each handler inspected costs one
+    /// unit of fuel.
+    ///
+    /// # Errors
+    ///
+    /// [`Reason::Platform`] in that case; [`Reason::Budget`].
+    pub(crate) fn note_api(&mut self, api: Option<u16>, missing: Missing) -> EvalResult<()> {
         match api {
             Some(a) => self.effects.max_api = self.effects.max_api.max(a),
             None => self.effects.api_unknown = true,
         }
+        if missing == Missing::Nothing || self.guards.is_empty() {
+            return Ok(());
+        }
+        // API 1's members are on every release.
+        let floor = self.cx.opts.min_sdk.max(1);
+        if api.is_some_and(|a| u32::from(a) <= floor) {
+            return Ok(());
+        }
+        if self.caught(missing)? {
+            return refuse(
+                Reason::Platform,
+                "framework member above min-sdk under a handler that catches its absence",
+            );
+        }
+        Ok(())
+    }
+
+    /// Whether a frame above the root site is in a try range with a handler that could catch
+    /// what `missing` throws, charging one unit per handler inspected.
+    fn caught(&mut self, missing: Missing) -> EvalResult<bool> {
+        let mut inspected: u64 = 0;
+        let mut caught = false;
+        'frames: for g in &self.guards {
+            let catches: &[Catch] = match g {
+                GuardFrame::Body { ir, block } => ir.block(*block).map_or(&[], |b| &b.catches),
+                GuardFrame::Handlers(c) => c,
+            };
+            for c in catches {
+                inspected += 1;
+                if self.may_catch(c.ty, missing) {
+                    caught = true;
+                    break 'frames;
+                }
+            }
+        }
+        self.charge(inspected)?;
+        Ok(caught)
+    }
+
+    /// Whether a handler of type `ty` (`None`: a catch-all) could catch what `missing`
+    /// throws: one of its classes, or a type the program does not resolve; a program class
+    /// or another framework class is no supertype of them.
+    fn may_catch(&self, ty: Option<TypeId>, missing: Missing) -> bool {
+        let Some(ty) = ty else { return true };
+        if missing.catchers().contains(&self.desc(ty)) {
+            return true;
+        }
+        !self.is_program_class(ty) && self.cx.program.class_decl(ty).is_none()
     }
 
     /// The type descriptor of `ty`, borrowed from the program (not from the evaluator).

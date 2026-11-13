@@ -144,8 +144,9 @@ pub(crate) fn objects_member(host: &mut dyn Host, m: &JdkMember, args: &[EvalVal
 
 /// `Object.getClass()`, `toString()`, `hashCode()` and `equals(Object)` on a receiver whose
 /// run-time class has no row of its own for the member (a scratch object's own overrides are
-/// the evaluator's): `getClass` gives the run-time class; `equals` is identity; `toString`
-/// and `hashCode` are `Object`'s, identity-based, and refuse (§3.3).
+/// the evaluator's): `getClass` gives the run-time class when every release has that one
+/// ([`Obj::class_is_exact`]); `equals` is identity; `toString` and `hashCode` are `Object`'s,
+/// identity-based, and refuse (§3.3).
 pub(crate) fn object_member(host: &mut dyn Host, m: &JdkMember, args: &[EvalValue]) -> R {
     let recv = arg(args, 0)?.clone();
     if !non_null(&recv)? {
@@ -159,9 +160,17 @@ pub(crate) fn object_member(host: &mut dyn Host, m: &JdkMember, args: &[EvalValu
             refuse(Reason::Identity, "Object.toString or hashCode")
         }
         "<init>" => Ok(None),
-        "getClass" => match host.heap().runtime_desc(&recv) {
-            Some(c) => Ok(Some(EvalValue::Class(c))),
-            None => refuse(Reason::Unmodelled, "getClass"),
+        // Only a class every release gives: an abstract class (`MessageDigest`, `Charset`,
+        // `ByteBuffer`, `CharBuffer`) is never the run-time class there.
+        "getClass" => match &recv {
+            EvalValue::Ref(id) if !host.heap().get(*id).is_some_and(Obj::class_is_exact) => refuse(
+                Reason::Unmodelled,
+                "getClass of an object whose run-time class is an implementation subclass",
+            ),
+            _ => match host.heap().runtime_desc(&recv) {
+                Some(c) => Ok(Some(EvalValue::Class(c))),
+                None => refuse(Reason::Unmodelled, "getClass"),
+            },
         },
         // A scratch object without its own `equals` (reached through `super`, or with no
         // override): identity. Any other receiver by its class's rule (a `Locale` by

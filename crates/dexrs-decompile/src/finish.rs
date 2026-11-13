@@ -94,6 +94,10 @@ struct Failure {
     /// What a `verify` or `types` check found, for the report.
     detail: Option<String>,
     to_bytecode: bool,
+    /// The method is a constructor whose body does not start with its constructor call
+    /// (`dexrs_ast::BodyErrorKind::MissingCtorCall`): statements the constructor-prologue
+    /// row, a class pass, may move once the body is rebuilt.
+    missing_ctor_call: bool,
 }
 
 impl Failure {
@@ -104,6 +108,7 @@ impl Failure {
             reason: reason.into(),
             detail: None,
             to_bytecode,
+            missing_ctor_call: false,
         }
     }
 }
@@ -138,7 +143,10 @@ struct PassSets {
 }
 
 impl PassSets {
-    fn new(hooks: &Hooks<'_>) -> Self {
+    /// The pass sets of a run with `hooks` and, when `tidy` is set, the tidy passes of
+    /// `docs/DECOMPILE.md` §8.1 after every other pass of a round, in the whole-unit list and
+    /// in the incremental one (each of them rewrites bodies only).
+    fn new(hooks: &Hooks<'_>, tidy: bool) -> Self {
         let mut class: BTreeSet<&'static str> = dexrs_idioms::class::passes()
             .iter()
             .map(|p| p.name())
@@ -171,6 +179,10 @@ impl PassSets {
         unknown.sort_by(|a, b| a.name().cmp(b.name()));
         whole.extend(unknown);
         whole.extend(target_passes(IdiomTarget::Java));
+        let tidy =
+            dexrs_idioms::tidy::passes_for(&dexrs_idioms::tidy::IdiomOptions::with_tidy(tidy));
+        whole.extend(tidy.iter().copied());
+        bodies.extend(tidy);
         Self {
             whole,
             bodies,
@@ -193,11 +205,14 @@ pub(crate) fn run(
     states: &mut [MethodState],
     budgets_hit: &mut BTreeSet<&'static str>,
 ) -> Finished {
-    let sets = PassSets::new(cx.hooks);
+    let sets = PassSets::new(cx.hooks, cx.opts.tidy);
     let mut rounds = FinishRounds::default();
     let mut base: Option<Base> = None;
     // The methods the last round dropped, and whether a budget dropped them.
     let mut dropped: BTreeSet<MethodId> = BTreeSet::new();
+    // The constructors among them that dropped for a missing constructor call to a tier
+    // that still has a body (tier 2).
+    let mut missing_call: BTreeSet<MethodId> = BTreeSet::new();
     let mut budget_drop = false;
     let mut round = 0;
     loop {
@@ -235,7 +250,7 @@ pub(crate) fn run(
         let incremental = !budget_drop
             && base
                 .as_ref()
-                .is_some_and(|b| rebuildable(states, b, &dropped, &sets));
+                .is_some_and(|b| rebuildable(states, b, &dropped, &missing_call, &sets));
         let (mut ast, report) = if let (true, Some(b)) = (incremental, base.as_mut()) {
             rounds.incremental = rounds.incremental.saturating_add(1);
             let start = Instant::now();
@@ -340,6 +355,7 @@ pub(crate) fn run(
             printed = Some(output);
         }
         dropped.clear();
+        missing_call.clear();
         budget_drop = false;
         let mut done: BTreeSet<MethodId> = BTreeSet::new();
         for f in failures {
@@ -350,8 +366,12 @@ pub(crate) fn run(
             let to_bytecode = f.to_bytecode || strict;
             let start = Instant::now();
             let budget = f.reason == "budget";
+            let missing = f.missing_ctor_call;
             if drop_tier(cx, states, f.method, f.reason, f.detail, to_bytecode) {
                 dropped.insert(f.method);
+                if missing && state(states, f.method).is_some_and(|s| s.tier <= Tier::Statement) {
+                    missing_call.insert(f.method);
+                }
                 budget_drop |= budget;
             }
             *own.entry(f.method).or_default() += start.elapsed();
@@ -439,10 +459,20 @@ fn idiom_budget(cx: &Cx<'_, '_>, ast: &UnitAst) -> u64 {
 /// nothing, so it needs no such rewrite; only a class the old body placed (an anonymous
 /// class at its creation site, a local class), whose code reads that body's variables,
 /// would be left without its place.
+///
+/// A constructor in `missing_call` (it dropped to the statement tier because its body does
+/// not start with its constructor call) is never rebuilt alone: only the
+/// constructor-prologue row, a class pass the incremental rebuild does not run, gives such a
+/// body its call, and the rebuilt body has a new shape the row may accept where it declined
+/// the old one (a `this(..)` whose arguments the statement tier computes in groups it can
+/// move into helpers). Left to the incremental rebuild it would drop on to the listing tier
+/// whenever no class pass had happened to change another initialiser of its class. A stub
+/// (tier 3 or 4) needs no class pass and is rebuilt alone as before.
 fn rebuildable(
     states: &[MethodState],
     base: &Base,
     dropped: &BTreeSet<MethodId>,
+    missing_call: &BTreeSet<MethodId>,
     sets: &PassSets,
 ) -> bool {
     if dropped.is_empty() {
@@ -494,7 +524,7 @@ fn rebuildable(
             // from all of a class's: one is rebuilt alone only when they left every one of
             // its class's alone.
             MethodKind::Constructor | MethodKind::StaticInit => {
-                !initialisers_changed.contains(&st.class)
+                !initialisers_changed.contains(&st.class) && !missing_call.contains(m)
             }
         }
     })
@@ -1731,6 +1761,7 @@ fn verify_failure(c: &dexrs_ast::ClassAst, m: &dexrs_ast::MethodAst) -> Option<F
     let e = verify_method(c, m).err()?;
     Some(Failure {
         detail: Some(e.to_string()),
+        missing_ctor_call: e.kind == dexrs_ast::BodyErrorKind::MissingCtorCall,
         ..Failure::new(m.id, e.fallback_reason(), false)
     })
 }

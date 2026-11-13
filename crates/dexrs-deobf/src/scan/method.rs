@@ -14,7 +14,12 @@ use super::ir::{
     Callee, ClassName, Denote, Descs, Stale, Use, Uses, const_class_name, denote_class,
     denote_member, invoke_names, is_const_int, is_const_string, this_values, value_type,
 };
-use super::{Edge, MethodScan, Poison};
+use super::refl::{
+    FieldSearch, Filter, Resolver, Statics, Target, Width, is_unsafe, is_updater,
+    names_static_offset, unsafe_width, updater_unknown, updater_width,
+};
+use super::{Edge, Lookup, MethodScan, Write};
+use crate::facts::WriteKind;
 use crate::local::read_only_consumer;
 
 /// What the scan knows of a method's role in its class's initialisation (§4.3, §4.5,
@@ -269,6 +274,28 @@ fn writes_not_retains(s: &Symbols, c: &Callee<'_>, k: usize) -> bool {
     }
 }
 
+/// The fields a `VarHandle` write access mode may write: those that are not `final` (a
+/// `VarHandle` of a `final` field supports no write mode, §3.6 P18), or every field where P18
+/// does not hold (`p18`).
+fn var_handle_filter(p18: bool) -> Filter {
+    Filter {
+        width: Width::Any,
+        volatile_only: false,
+        non_final: p18,
+    }
+}
+
+/// The fields an `Atomic*FieldUpdater` write may write: `volatile` fields of its kind
+/// (`newUpdater` accepts no other, §3.6 P18), or every field of the kind where P18 does not
+/// hold (`p18`).
+fn updater_filter(class: &str, p18: bool) -> Filter {
+    Filter {
+        width: updater_width(class),
+        volatile_only: p18,
+        non_final: false,
+    }
+}
+
 /// The scan of one method's IR.
 pub(crate) struct MethodScanner<'a, 'p> {
     program: &'a Program<'p>,
@@ -280,17 +307,21 @@ pub(crate) struct MethodScanner<'a, 'p> {
     uses: Uses,
     this: BTreeSet<ValueId>,
     is_ctor: bool,
+    /// Whether §3.6 P18 holds from the run's `min-sdk` on.
+    p18: bool,
 }
 
 impl<'a, 'p> MethodScanner<'a, 'p> {
     /// A scanner of `ir`, a method of `class`, in its initialisation role `role`, with the
-    /// class scan's descriptor cache `descs`.
+    /// class scan's descriptor cache `descs`; `p18` says whether §3.6 P18 holds from the run's
+    /// `min-sdk` on.
     pub(crate) fn new(
         program: &'a Program<'p>,
         ir: &'a MethodIr,
         class: &'a ClassDef,
         role: InitRole<'a>,
         descs: &'a Descs,
+        p18: bool,
     ) -> Self {
         let s = program.symbols();
         let name = s
@@ -311,6 +342,7 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
                 BTreeSet::new()
             },
             is_ctor,
+            p18,
         }
     }
 
@@ -390,7 +422,12 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
         match inst.op {
             Op::Const { value, .. } => match value {
                 ConstValue::Class(t) => sc.const_classes.push(t),
-                ConstValue::String(id) => sc.const_strings.push(id),
+                ConstValue::String(id) => {
+                    sc.const_strings.push(id);
+                    if s.get_string(id).is_some_and(names_static_offset) {
+                        sc.static_offsets = true;
+                    }
+                }
                 ConstValue::MethodHandle(h) => self.handle(h, sc),
                 _ => {}
             },
@@ -453,7 +490,7 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
             }
             Op::Invoke {
                 kind, target, args, ..
-            } => self.invoke(kind, target, self.ir.operands_of(args), at, sc),
+            } => self.invoke(kind, target, self.ir.operands_of(args), at, sc, fuel)?,
             _ => {}
         }
         Some(())
@@ -473,6 +510,11 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
     fn handle(&self, h: dexrs_model::MethodHandleId, sc: &mut MethodScan) {
         match self.program.method_handle(h).map(|m| m.target) {
             Ok(HandleTarget::Method(m)) => {
+                if invoke_names(self.program, InvokeTarget::Method(m))
+                    .is_some_and(|c| is_unsafe(c.class) && names_static_offset(c.name))
+                {
+                    sc.static_offsets = true;
+                }
                 sc.direct.push(m);
                 sc.calls.push((m, InvokeKind::Virtual));
                 sc.calls.push((m, InvokeKind::Direct));
@@ -485,7 +527,7 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
         }
     }
 
-    /// Records an invoke.
+    /// Records an invoke. `None` when the fuel runs out.
     fn invoke(
         &self,
         kind: InvokeKind,
@@ -493,7 +535,8 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
         args: &[ValueId],
         at: dexrs_model::CodeUnit,
         sc: &mut MethodScan,
-    ) {
+        fuel: &mut Fuel,
+    ) -> Option<()> {
         let p = self.program;
         match target {
             InvokeTarget::Method(m) => {
@@ -514,18 +557,18 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
                                     sc.static_calls.push(id);
                                 }
                             }
-                            None => self.framework_call(kind, target, args, at, sc),
+                            None => self.framework_call(kind, target, args, at, sc, fuel)?,
                         }
                     }
                     Resolution::External { .. } => {
-                        self.framework_call(kind, target, args, at, sc);
+                        self.framework_call(kind, target, args, at, sc, fuel)?;
                     }
                     Resolution::Unresolved => {}
                 }
             }
             InvokeTarget::Polymorphic { method, .. } => {
                 let Some(c) = invoke_names(p, InvokeTarget::Method(method)) else {
-                    return;
+                    return Some(());
                 };
                 match c.class {
                     "Ljava/lang/invoke/MethodHandle;" => {
@@ -534,7 +577,7 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
                         }
                     }
                     "Ljava/lang/invoke/VarHandle;" if var_handle_writes(c.name) => {
-                        sc.poison.push((at, Poison::Everything));
+                        self.var_handle_write(args.first().copied(), at, sc, fuel)?;
                     }
                     _ => {}
                 }
@@ -555,6 +598,34 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
             }
             InvokeTarget::Extern(_) => {}
         }
+        Some(())
+    }
+
+    /// A `VarHandle` write access mode on handle `h` (§4.3): of its resolved field, or of the
+    /// non-`final` fields its lookup may denote (P18), every non-`final` field for a handle
+    /// of unknown origin. `None` when the fuel runs out.
+    fn var_handle_write(
+        &self,
+        h: Option<ValueId>,
+        at: dexrs_model::CodeUnit,
+        sc: &mut MethodScan,
+        fuel: &mut Fuel,
+    ) -> Option<()> {
+        let r = Resolver::new(self.program, self.ir, self.p18);
+        let target = match h {
+            Some(h) => r.var_handle(h, fuel)?,
+            None => Target::ALL,
+        };
+        sc.poison.push((
+            at,
+            Write {
+                kind: WriteKind::VarHandle,
+                target,
+                fallback: Target::ALL,
+                filter: var_handle_filter(self.p18),
+            },
+        ));
+        Some(())
     }
 
     /// A `MethodHandle.invoke*` on handle value `h`: resolved when the handle is a
@@ -576,7 +647,13 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
 
     /// Records a call to a framework (or other non-program) member. Allocates nothing but
     /// the entries it records (and, once per prototype of the class scan, the descriptor of
-    /// a modelled constructor).
+    /// a modelled constructor). `None` when the fuel runs out (a reflective lookup the scan
+    /// resolves through §8.1 charges it).
+    #[allow(
+        clippy::too_many_lines,
+        clippy::many_single_char_names,
+        reason = "one arm per reflective family, kept together, in the scan's short names"
+    )]
     fn framework_call(
         &self,
         kind: InvokeKind,
@@ -584,29 +661,31 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
         args: &[ValueId],
         at: dexrs_model::CodeUnit,
         sc: &mut MethodScan,
-    ) {
+        fuel: &mut Fuel,
+    ) -> Option<()> {
         let p = self.program;
         let s = p.symbols();
         let ir = self.ir;
         let Some(callee) = invoke_names(p, target) else {
             sc.edges.push((at, Edge::Callback));
-            return;
+            return Some(());
         };
         let (class, name) = (callee.class, callee.name);
         let arg = |k: usize| args.get(k).copied();
         // Instance members take the receiver first.
         let first = usize::from(kind != InvokeKind::Static);
+        let r = Resolver::new(p, ir, self.p18);
         match (class, name) {
             ("Ljava/lang/reflect/Method;", "invoke")
             | ("Ljava/lang/reflect/Constructor;", "newInstance") => {
                 let d = arg(0).map_or(Denote::All, |v| denote_member(p, ir, v));
                 sc.edges.push((at, Edge::Reflect(d)));
-                return;
+                return Some(());
             }
             ("Ljava/lang/Class;", "newInstance") => {
                 let d = arg(0).map_or(Denote::All, |v| denote_class(p, ir, v));
                 sc.edges.push((at, Edge::Reflect(d)));
-                return;
+                return Some(());
             }
             (
                 "Ljava/lang/invoke/MethodHandle;",
@@ -615,7 +694,7 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
                 if let Some(h) = arg(0) {
                     self.invoke_handle(h, at, sc);
                 }
-                return;
+                return Some(());
             }
             ("Ljava/lang/Class;", "forName") => {
                 let init = if callee.is(s, &[STRING], CLASS) {
@@ -646,15 +725,29 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
                 if !arg(first).is_some_and(|v| is_const_string(p, ir, v)) {
                     sc.computed_names = true;
                 }
-                return;
+                return Some(());
             }
             ("Ljava/lang/reflect/Field;", n) if field_value_access(n) => {
                 // The access initialises the declaring class of a static field (§4.2).
                 let d = arg(0).map_or(Denote::All, |v| denote_member(p, ir, v));
                 sc.edges.push((at, Edge::Init(d)));
                 if n.starts_with("set") {
-                    sc.poison.push((at, Poison::Fields(d)));
-                    return;
+                    // §4.3: a resolved Field.set* writes its field; an unresolved one the
+                    // fields its lookup may denote, narrowed by class and name.
+                    let target = match arg(0) {
+                        Some(f) => r.field(f, fuel)?,
+                        None => Target::ALL,
+                    };
+                    sc.poison.push((
+                        at,
+                        Write {
+                            kind: WriteKind::FieldSet,
+                            target,
+                            fallback: Target::ALL,
+                            filter: Filter::ANY,
+                        },
+                    ));
+                    return Some(());
                 }
                 // A getter: the generic rule below, for the object it reads.
             }
@@ -662,77 +755,153 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
                 "Ljava/lang/Class;",
                 "getField" | "getDeclaredField" | "getFields" | "getDeclaredFields",
             ) => {
-                sc.lookups
-                    .push(arg(0).map_or(Denote::All, |v| denote_class(p, ir, v)));
+                let target = match name {
+                    "getField" | "getDeclaredField" => {
+                        let search = if name == "getField" {
+                            FieldSearch::Public
+                        } else {
+                            FieldSearch::Declared
+                        };
+                        r.named(arg(0), arg(1), search, Statics::Yes, true, fuel)?
+                    }
+                    _ => {
+                        let classes = arg(0).map_or(Denote::All, |v| denote_class(p, ir, v));
+                        let inherited = name == "getFields";
+                        Target::Set {
+                            classes: match classes {
+                                Denote::Sub(_) if inherited => Denote::All,
+                                c => c,
+                            },
+                            inherited,
+                            name: None,
+                            statics: Statics::Yes,
+                            instances: true,
+                        }
+                    }
+                };
+                sc.lookups.push(Lookup {
+                    target,
+                    fallback: Target::ALL,
+                });
                 if matches!(name, "getField" | "getDeclaredField")
                     && !arg(1).is_some_and(|v| is_const_string(p, ir, v))
                 {
                     sc.computed_names = true;
                 }
-                return;
+                return Some(());
             }
             ("Ljava/lang/Class;", "getMethod" | "getDeclaredMethod") => {
                 if !arg(1).is_some_and(|v| is_const_string(p, ir, v)) {
                     sc.computed_names = true;
                 }
-                return;
+                return Some(());
             }
-            ("Lsun/misc/Unsafe;" | "Ljdk/internal/misc/Unsafe;", n) => {
+            (c, n) if is_unsafe(c) => {
+                if names_static_offset(n) {
+                    sc.static_offsets = true;
+                }
                 if unsafe_writes(n) {
-                    sc.poison.push((at, Poison::Everything));
+                    self.unsafe_write(&callee, kind, args, at, sc, fuel)?;
                 }
                 if n == "allocateInstance" {
                     // It initialises the class it instantiates.
                     let d = arg(first).map_or(Denote::All, |v| denote_class(p, ir, v));
                     sc.edges.push((at, Edge::Init(d)));
                 }
-                return;
+                return Some(());
             }
-            (
-                "Ljava/util/concurrent/atomic/AtomicIntegerFieldUpdater;"
-                | "Ljava/util/concurrent/atomic/AtomicLongFieldUpdater;"
-                | "Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater;",
-                n,
-            ) => {
+            (c, n) if is_updater(c) => {
                 if n == "newUpdater" {
                     let names = if class.contains("Reference") { 2 } else { 1 };
                     if !arg(names).is_some_and(|v| is_const_string(p, ir, v)) {
                         sc.computed_names = true;
                     }
-                } else if !matches!(n, "get" | "getClass" | "toString" | "hashCode" | "equals") {
-                    sc.poison.push((at, Poison::Everything));
+                } else if kind != InvokeKind::Static
+                    && !matches!(n, "get" | "getClass" | "toString" | "hashCode" | "equals")
+                {
+                    // §4.3: the updater's field, or the volatile instance fields of its
+                    // kind its newUpdater may denote (P18).
+                    let target = match arg(0) {
+                        Some(u) => r.updater(u, fuel)?,
+                        None => updater_unknown(self.p18),
+                    };
+                    sc.poison.push((
+                        at,
+                        Write {
+                            kind: WriteKind::Updater,
+                            target,
+                            fallback: updater_unknown(self.p18),
+                            filter: updater_filter(class, self.p18),
+                        },
+                    ));
                 }
-                return;
+                return Some(());
             }
             ("Ljava/lang/invoke/VarHandle;", n) => {
                 if var_handle_writes(n) {
-                    sc.poison.push((at, Poison::Everything));
+                    self.var_handle_write(arg(0), at, sc, fuel)?;
                 }
-                return;
+                return Some(());
             }
             ("Ljava/lang/invoke/MethodHandles$Lookup;", n) => {
-                // A handle that writes a field is an untrusted write of every field of the
-                // classes the lookup may denote (§4.3); one that reads it is a reflective
-                // lookup (§4.4). Handles are not resolved here (stage 4b's §8.1).
-                let on_class = || arg(1).map_or(Denote::All, |v| denote_class(p, ir, v));
-                let on_member = || arg(1).map_or(Denote::All, |v| denote_member(p, ir, v));
+                // A handle that writes a field is an untrusted write, recorded at the lookup
+                // site, of the field it resolves to or of the fields of the classes it may
+                // denote with its constant name (§4.3); one that reads it is a reflective
+                // lookup (§4.4). The lookup searches the class, then its superclasses
+                // (`findFieldOfType`).
+                let on = |statics: Statics, instances: bool, fuel: &mut Fuel| {
+                    r.named(
+                        arg(first),
+                        arg(first + 1),
+                        FieldSearch::Superclasses,
+                        statics,
+                        instances,
+                        fuel,
+                    )
+                };
+                let member = |fuel: &mut Fuel| match arg(first) {
+                    Some(f) => r.field(f, fuel),
+                    None => Some(Target::ALL),
+                };
+                let write = |target: Target, filter: Filter, sc: &mut MethodScan| {
+                    sc.poison.push((
+                        at,
+                        Write {
+                            kind: WriteKind::MethodHandle,
+                            target,
+                            fallback: Target::ALL,
+                            filter,
+                        },
+                    ));
+                };
+                let lookup = |target: Target, sc: &mut MethodScan| {
+                    sc.lookups.push(Lookup {
+                        target,
+                        fallback: Target::ALL,
+                    });
+                };
                 match n {
-                    "findSetter" | "findStaticSetter" => {
-                        sc.poison.push((at, Poison::Fields(on_class())));
+                    "findSetter" => write(on(Statics::No, true, fuel)?, Filter::ANY, sc),
+                    "findStaticSetter" => write(on(Statics::Yes, false, fuel)?, Filter::ANY, sc),
+                    "findVarHandle" => {
+                        let t = on(Statics::No, true, fuel)?;
+                        write(t.clone(), var_handle_filter(self.p18), sc);
+                        lookup(t, sc);
                     }
-                    "findVarHandle" | "findStaticVarHandle" => {
-                        let d = on_class();
-                        sc.poison.push((at, Poison::Fields(d)));
-                        sc.lookups.push(d);
+                    "findStaticVarHandle" => {
+                        let t = on(Statics::Yes, false, fuel)?;
+                        write(t.clone(), var_handle_filter(self.p18), sc);
+                        lookup(t, sc);
                     }
-                    "findGetter" | "findStaticGetter" => sc.lookups.push(on_class()),
-                    "unreflectSetter" => sc.poison.push((at, Poison::Fields(on_member()))),
+                    "findGetter" => lookup(on(Statics::No, true, fuel)?, sc),
+                    "findStaticGetter" => lookup(on(Statics::Yes, false, fuel)?, sc),
+                    "unreflectSetter" => write(member(fuel)?, Filter::ANY, sc),
                     "unreflectVarHandle" => {
-                        let d = on_member();
-                        sc.poison.push((at, Poison::Fields(d)));
-                        sc.lookups.push(d);
+                        let t = member(fuel)?;
+                        write(t.clone(), var_handle_filter(self.p18), sc);
+                        lookup(t, sc);
                     }
-                    "unreflectGetter" => sc.lookups.push(on_member()),
+                    "unreflectGetter" => lookup(member(fuel)?, sc),
                     _ => {}
                 }
                 if matches!(
@@ -746,7 +915,7 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
                         | "findStaticSetter"
                         | "findVarHandle"
                         | "findStaticVarHandle"
-                ) && !arg(2).is_some_and(|v| is_const_string(p, ir, v))
+                ) && !arg(first + 1).is_some_and(|v| is_const_string(p, ir, v))
                 {
                     sc.computed_names = true;
                 }
@@ -760,7 +929,7 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
             sc.loader = true;
         }
         if no_callback(s, &callee, self.descs) {
-            return;
+            return Some(());
         }
         // The references the member receives: the receiver, then the reference parameters.
         let receiver = (kind != InvokeKind::Static)
@@ -802,6 +971,79 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
             sc.edges
                 .push((at, Edge::MaybeCallback(open.into_boxed_slice())));
         }
+        Some(())
+    }
+
+    /// An `Unsafe` member that writes memory (§4.3): the field of its offset when the offset
+    /// resolves (`objectFieldOffset(f)`, directly or through a holder), otherwise every
+    /// instance field of its value kind declared by a class its object operand may be an
+    /// instance of, and every static field of that kind when the program names
+    /// `staticFieldOffset` or `staticFieldBase` (P18). A raw-address member (whose first
+    /// parameter is a `long`) writes no field. `None` when the fuel runs out.
+    fn unsafe_write(
+        &self,
+        callee: &super::ir::Callee<'_>,
+        kind: InvokeKind,
+        args: &[ValueId],
+        at: dexrs_model::CodeUnit,
+        sc: &mut MethodScan,
+        fuel: &mut Fuel,
+    ) -> Option<()> {
+        let s = self.program.symbols();
+        let first = usize::from(kind != InvokeKind::Static);
+        let param = |k: usize| callee.params.get(k).map_or("", |&t| s.type_desc(t));
+        let r = Resolver::new(self.program, self.ir, self.p18);
+        // copyMemory(Object src, long, Object dest, long, long) writes its destination.
+        let (obj_at, off_at) = if callee.name.starts_with("copyMemory") && callee.params.len() == 5
+        {
+            (2, 3)
+        } else {
+            (0, 1)
+        };
+        if !param(obj_at).starts_with('L') || param(off_at) != "J" {
+            // A raw address: native memory, no field.
+            return Some(());
+        }
+        let width = if callee.name.starts_with("copyMemory") || callee.name.starts_with("setMemory")
+        {
+            Width::Any
+        } else {
+            unsafe_width(callee.name)
+        };
+        let obj = args.get(first + obj_at).copied();
+        let (classes, inherited) = r.instance_classes(obj);
+        // P18: Android's Unsafe yields no static offset, so an unresolved write reaches
+        // statics only when the program names staticFieldOffset or staticFieldBase; until
+        // P18 is confirmed, its fallback: static fields too.
+        let fallback = Target::Set {
+            classes,
+            inherited,
+            name: None,
+            statics: if self.p18 {
+                Statics::IfOffsets
+            } else {
+                Statics::Yes
+            },
+            instances: true,
+        };
+        let target = match args.get(first + off_at) {
+            Some(&o) => r.offset(o, fallback.clone(), fuel)?,
+            None => fallback.clone(),
+        };
+        sc.poison.push((
+            at,
+            Write {
+                kind: WriteKind::Unsafe,
+                target,
+                fallback,
+                filter: Filter {
+                    width,
+                    volatile_only: false,
+                    non_final: false,
+                },
+            },
+        ));
+        Some(())
     }
 
     /// Whether every use of `root`, traced through phis and casts, is one §4.4 allows for a

@@ -1,0 +1,6 @@
+class Lcom/github/megatronking/stringfog/IStringFog; init_pure=true everything=true clinit= during=[]
+class Lcom/github/megatronking/stringfog/xor/StringFogImpl; init_pure=true everything=true clinit= during=[]
+class Lcom/yausername/youtubedl_android/StringFog; init_pure=true everything=true clinit=Lcom/yausername/youtubedl_android/StringFog;-><clinit>()V during=[]
+class Lsf/fixture/Use; init_pure=true everything=true clinit= during=[]
+disabled fields=0 classes=0
+framework-init 0 exhausted false

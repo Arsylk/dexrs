@@ -56,6 +56,9 @@ pub struct ExportArgs {
     /// `--jdk` and `--no-jdk-helper`: the JDK of the JVM helper a run with `string-decrypt`
     /// starts (`docs/DEOBF.md` §3.4).
     pub jdk: JdkChoice,
+    /// The readability (tidy) passes of `docs/DECOMPILE.md` §8.1: on by default, off with
+    /// `--no-tidy` ([`DecompileOptions::tidy`]).
+    pub tidy: bool,
 }
 
 impl ExportArgs {
@@ -74,6 +77,7 @@ impl ExportArgs {
             rename_short: false,
             keep_stage_irs: 0,
             jdk: JdkChoice::Auto,
+            tidy: true,
         }
     }
 }
@@ -116,6 +120,7 @@ fn run(args: &ExportArgs, program: &dexrs_model::Program<'_>) -> Result<ExportRe
         plugins: args.plugins.clone(),
         rename_short: args.rename_short,
         keep_stage_irs: args.keep_stage_irs,
+        tidy: args.tidy,
         ..DecompileOptions::default()
     };
     // The JVM helper, before the plan, when string-decrypt is enabled (docs/DEOBF.md §3.4).

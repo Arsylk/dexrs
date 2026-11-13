@@ -85,6 +85,7 @@ neutrality
 if [ "$APK" = 1 ]; then
     : "${DEXRS_APKS:=/opt/github/jadx/com.hddoc.hink.apk:/home/arsylk/pl.nask.mobywatel.apk}"
     export DEXRS_APKS
+    export DEXRS_DEOBF_SAMPLES="${DEXRS_DEOBF_SAMPLES:-/opt/github/dex-rs-samples}"
     echo "== apk tests ($DEXRS_APKS)"
     cargo test --workspace --release -- --ignored apk
 fi

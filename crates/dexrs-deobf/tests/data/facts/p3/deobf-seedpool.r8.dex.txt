@@ -1,0 +1,6 @@
+static Lpool/Fog;->CHUNK:I = Int(64) (class Lpool/Fog;)
+static Lpool/Fog;->POOL:[Ljava/lang/String; = Array(Ref { ty: "[Ljava/lang/String;", items: [String([34571, 2999, 10601, 61928, 4461, 2976, 10612, 61864, 4451, 2985, 10536, 61879, 4451, 2984, 10611, 35, 65527, 65432, 65424, 65427, 65435, 65433, 65430, 65420, 65431, 35, 10354, 65469, 65418, 18570, 3048, 10080, 30634, 5954, 35274, 10058, 30659, 5953, 35281, 10068, 30678, 5965, 35277, 10064, 35, 65529, 65417, 65437, 65424, 65415, 65479, 65481, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35])] }) (class Lpool/Fog;)
+class Lpool/Fog; init_pure=true everything=false clinit=Lpool/Fog;-><clinit>()V during=[Lpool/Fog;-><clinit>()V]
+class Lpool/Use; init_pure=true everything=true clinit= during=[]
+disabled fields=0 classes=0
+framework-init 0 exhausted false

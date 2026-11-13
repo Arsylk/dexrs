@@ -12,7 +12,7 @@
 //! [`DecompileOptions::keep_stage_irs`] (0 for all), the cleaned IR; a consumer of a cleaned
 //! method whose IR was not kept runs the stage again with the run's hooks, on the lift and
 //! stage budgets the plan ran it on (whatever budgets the consumer's options hold), which
-//! gives the same IR (debug builds compare a digest of its canonical print). A JVM helper
+//! gives the same IR (debug builds compare the SHA-256 of its canonical print). A JVM helper
 //! failure (`Fatal`) stops the stage after the chunk of methods that met it.
 //!
 //! The plan also records the run's hooks in plain types ([`HooksRecord`]): the enabled
@@ -160,10 +160,10 @@ struct Entry {
     record: MethodDeobf,
     /// The comment lines `IrStage::notes` rendered for a cleaned method.
     notes: Box<[Box<str>]>,
-    /// In debug builds, a digest of the cleaned IR's canonical print (`ir::print`), which a
-    /// recomputation must reproduce.
+    /// In debug builds, the SHA-256 of the cleaned IR's canonical print (`ir::print`,
+    /// `docs/DEOBF.md` §1.3), which a recomputation must reproduce.
     #[cfg(debug_assertions)]
-    digest: Option<u64>,
+    digest: Option<[u8; 32]>,
 }
 
 /// The IR stage's results in the plan.
@@ -182,8 +182,8 @@ struct Results {
     /// The strings the cleaned IRs load as `Text` constants (loaded strings of
     /// `docs/PLUGINS.md` §6.2), as UTF-16 code units.
     texts: BTreeSet<Box<[u16]>>,
-    /// In debug builds, every cleaned IR that failed `verify_with`, with what it found.
-    #[cfg(debug_assertions)]
+    /// Every cleaned IR that failed `verify_with`, with what it found (`docs/DEOBF.md`
+    /// §1.1), in method order.
     verify_failures: Vec<(MethodId, String)>,
 }
 
@@ -300,17 +300,14 @@ impl StageRun {
         self.results.as_ref().is_some_and(|r| !r.texts.is_empty())
     }
 
-    /// In debug builds, every cleaned IR that failed `verify_with`, with its method and what
-    /// the check found, in method order; empty in release builds, which count these only as
-    /// the outcome `verify`.
+    /// Every cleaned IR that failed `verify_with` (`docs/DEOBF.md` §1.1, §1.3), with its
+    /// method and what the check found, in method order, in debug and release builds alike;
+    /// each such method keeps its lifted IR with the outcome `verify`.
     pub fn verify_failures(&self) -> impl Iterator<Item = (MethodId, &str)> {
-        #[cfg(debug_assertions)]
         let list: &[(MethodId, String)] = self
             .results
             .as_ref()
             .map_or(&[], |r| r.verify_failures.as_slice());
-        #[cfg(not(debug_assertions))]
-        let list: &[(MethodId, String)] = &[];
         list.iter().map(|(m, s)| (*m, s.as_str()))
     }
 
@@ -412,7 +409,6 @@ impl StageRun {
             kept: BTreeMap::new(),
             report: StageReport::new(),
             texts: BTreeSet::new(),
-            #[cfg(debug_assertions)]
             verify_failures: Vec::new(),
         };
         let mut added = DeclRefs::new();
@@ -435,12 +431,9 @@ impl StageRun {
                         let _ = fatal.set(f.to_string().into());
                     }
                     Cleaned::Other(outcome, record, verify) => {
-                        #[cfg(debug_assertions)]
                         if let Some(v) = verify {
                             results.verify_failures.push((m, v));
                         }
-                        #[cfg(not(debug_assertions))]
-                        drop(verify);
                         results.methods.insert(
                             m,
                             Entry {
@@ -712,14 +705,17 @@ fn texts_of(ir: &MethodIr) -> Vec<Box<[u16]>> {
     out
 }
 
-/// A digest of the canonical print of `ir` (debug builds).
+/// The SHA-256 of the canonical print of `ir` (`docs/DEOBF.md` §1.3; debug builds).
 #[cfg(debug_assertions)]
-fn digest(program: &Program<'_>, ir: &MethodIr) -> u64 {
-    use std::hash::{Hash, Hasher};
-    // Compared within one process only, so the hasher's unspecified algorithm is enough.
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    dexrs_ir::print(ir, program.symbols()).hash(&mut h);
-    h.finish()
+fn digest(program: &Program<'_>, ir: &MethodIr) -> [u8; 32] {
+    print_digest(&dexrs_ir::print(ir, program.symbols()))
+}
+
+/// The SHA-256 of the UTF-8 bytes of `print`, a canonical IR print.
+#[cfg(any(debug_assertions, test))]
+fn print_digest(print: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(print.as_bytes()).into()
 }
 
 /// Every method of `program` with code, once, in id order.
@@ -954,6 +950,27 @@ impl<'a> StageIrs<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The digest a rerun's cleaned IR is compared with is the SHA-256 of the canonical
+    /// print (`docs/DEOBF.md` §1.3): the FIPS 180-2 test vectors.
+    #[test]
+    fn the_digest_of_a_print_is_its_sha256() {
+        let hex = |d: [u8; 32]| {
+            d.iter().fold(String::new(), |mut s, b| {
+                use std::fmt::Write as _;
+                let _ = write!(s, "{b:02x}");
+                s
+            })
+        };
+        assert_eq!(
+            hex(print_digest("")),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            hex(print_digest("abc")),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
 
     #[test]
     fn the_record_of_no_hooks_is_none() {

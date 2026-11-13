@@ -21,18 +21,66 @@ import java.util.Locale;
  * counter travel in a parameter spec the helper does not build); the {@code CTS} mode (SunJCE
  * implements one ciphertext-stealing variant and the documentation does not name Android's);
  * {@code AESCMAC}, the {@code DES} MACs and the PBE MACs (not in SunJCE, or keys the helper does
- * not build). An algorithm-only name ({@code "AES"}) is refused: that {@code AES}, {@code DES}
- * and {@code DESede} alone mean {@code /ECB/PKCS5Padding} on every Android release is not
- * confirmed (§3.6 P10, its fallback). Only {@code DECRYPT_MODE} and {@code UNWRAP_MODE} are
+ * not build). Only {@code DECRYPT_MODE} and {@code UNWRAP_MODE} are
  * accepted; the key must be a {@code SecretKeySpec} of the cipher's algorithm and of a size
  * SunJCE accepts; a GCM nonce must be 12 bytes. Where SunJCE rejects what Android accepts,
  * the call throws and is not folded; nothing SunJCE accepts inside these rules is rejected or
  * computed otherwise by Android's providers, since the algorithms, modes and paddings are
  * standard ones (FIPS 197, FIPS 46-3, SP 800-38A and 38D, PKCS #5, ISO 10126 unpadding, RFC
  * 2104).
+ *
+ * <p><b>Algorithm-only names (§3.6 P10).</b> {@code AES}, {@code DES} and {@code DESede} alone
+ * (any case) fold as {@code /ECB/PKCS5Padding}, SunJCE's meaning of the same names, when the
+ * request's range starts at API {@value #ALGORITHM_ONLY_FLOOR_API} or later; every other
+ * algorithm-only name is refused, and so are these below that level, which no tag read covers.
+ * Read 2026-11-13 at {@link Whitelist#TAGS}, from android.googlesource.com:
+ * <ul>
+ * <li>libcore {@code luni/src/main/java/java/security/security.properties}: the providers, in
+ * order, are Conscrypt's {@code OpenSSLProvider} (in {@code org.apache.harmony.xnet.provider.jsse}
+ * to 4.3, {@code com.android.org.conscrypt} from 4.4), {@code DRLCertFactory} (to 4.4) or
+ * {@code CertPathProvider} (from 7.0), Bouncy Castle, Harmony's {@code CryptoProvider} (to 6.0)
+ * and the JSSE provider. Only Conscrypt and Bouncy Castle register ciphers ({@code CryptoProvider}
+ * registers none).</li>
+ * <li>libcore {@code luni/src/main/java/javax/crypto/Cipher.java} (4.0.1 to 6.0:
+ * {@code getCipher}, then {@code tryCombinations} and {@code tryTransformWithProvider} from 5.0)
+ * and {@code ojluni/src/main/java/javax/crypto/Cipher.java} (7.0 to 17.0:
+ * {@code createCipher}, {@code tryCombinations}, {@code tryTransformWithProvider}): a name
+ * without {@code /} is looked up as {@code Cipher.<name>} alone, and {@code engineSetMode} and
+ * {@code engineSetPadding} run only for a part the transformation names, so the provider's
+ * default applies. {@code Providers.checkBouncyCastleDeprecation} (from 9.0) acts only on a
+ * request naming the system Bouncy Castle provider, never on {@code getInstance(String)}.</li>
+ * <li>Conscrypt's {@code OpenSSLProvider.java} (libcore {@code luni/.../xnet/provider/jsse} to
+ * 4.3, libcore {@code crypto/src/main/java/org/conscrypt} at 4.4, {@code external/conscrypt}
+ * {@code src/main/java/org/conscrypt} at 5.0 to 7.1 and {@code common/src/main/java/org/conscrypt}
+ * from 8.0): no {@code Cipher.AES}, {@code Cipher.DES} or {@code Cipher.DESEDE} service and no
+ * alias of those names at any tag; its ciphers all name a mode and a padding.</li>
+ * <li>Bouncy Castle ({@code external/bouncycastle}): {@code Cipher.AES}, {@code Cipher.DES} and
+ * {@code Cipher.DESEDE} at every tag map to an {@code ECB} class over the bare engine
+ * ({@code AESFastEngine}, {@code DESEngine}, {@code DESedeEngine};
+ * {@code src/main/java/org/bouncycastle/jce/provider/{BouncyCastleProvider,JCEBlockCipher}.java}
+ * and {@code symmetric/{AES,DESede}.java} at 4.0.1 and 4.1.1,
+ * {@code bcprov/src/main/java/org/bouncycastle/jcajce/provider/symmetric/{AES,DES,DESede}.java}
+ * from 4.2); {@code JCEBlockCipher(BlockCipher)} and {@code BaseBlockCipher(BlockCipher)} or
+ * {@code (BlockCipherProvider)} ({@code .../symmetric/util/BaseBlockCipher.java}) wrap it in
+ * {@code BufferedGenericBlockCipher(BlockCipher)}, which builds
+ * {@code new PaddedBufferedBlockCipher(cipher)}, and that constructor is
+ * {@code this(cipher, new PKCS7Padding())} ({@code crypto/paddings/PaddedBufferedBlockCipher.java});
+ * no IV ({@code ivLength} 0). PKCS #7 padding of an 8- or 16-byte block is PKCS #5 padding.
+ * From 8.1 {@code Cipher.AES} carries {@code SupportedKeyClasses javax.crypto.SecretKey}, which a
+ * {@code SecretKeySpec} is.</li>
+ * <li>frameworks/base {@code keystore/java/android/security/keystore/AndroidKeyStoreBCWorkaroundProvider.java}
+ * (6.0 to 11.0) and {@code keystore2/} (from 12.0), installed above Bouncy Castle by
+ * {@code AndroidKeyStoreProvider.install}: no algorithm-only cipher name.</li>
+ * </ul>
  */
 final class Crypto {
     private Crypto() {}
+
+    /** The first API level of the tags that confirm §3.6 P10 (android-4.0.1_r1). */
+    static final int ALGORITHM_ONLY_FLOOR_API = 14;
+
+    /** The names whose algorithm-only form means {@code /ECB/PKCS5Padding} (§3.6 P10), upper case. */
+    private static final List<String> ALGORITHM_ONLY = List.of("AES", "DES", "DESEDE");
 
     /** One row of an Android table: names, then the API ranges ("1+", "1-8,22+"). */
     private static final class Entry {
@@ -132,8 +180,15 @@ final class Crypto {
     static Transformation cipher(String t, Exec.Api api) throws Wire.Refusal {
         String[] parts = t.split("/", -1);
         if (parts.length == 1) {
-            throw new Wire.Refusal("the algorithm-only transformation `" + t
-                    + "` is not confirmed to mean the same on Android (§3.6 P10)");
+            if (!ALGORITHM_ONLY.contains(t.toUpperCase(Locale.ROOT))) {
+                throw new Wire.Refusal("the algorithm-only transformation `" + t
+                        + "` is not one §3.6 P10 confirms (AES, DES, DESede)");
+            }
+            if (api.min < ALGORITHM_ONLY_FLOOR_API) {
+                throw new Wire.Refusal("the algorithm-only transformation `" + t + "` means /ECB/PKCS5Padding "
+                        + "from API " + ALGORITHM_ONLY_FLOOR_API + " (§3.6 P10), not at API " + api.min);
+            }
+            parts = new String[] {t, "ECB", "PKCS5Padding"};
         }
         if (parts.length != 3) {
             throw new Wire.Refusal("`" + t + "` is not algorithm/mode/padding");

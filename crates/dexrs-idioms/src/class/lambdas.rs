@@ -55,6 +55,20 @@
 //! functional interface), it is cast to the interface, which must then not be generic; a
 //! serializable or marker lambda is always cast to the intersection.
 //!
+//! **Cleaned lambda classes.** An IR stage (`docs/DEOBF.md` §6.2, §7.1) may fold or remove
+//! the one call of a d8 lambda class's method when the implementation does nothing or
+//! returns a constant: `execute(Runnable r) {}`, `a(int i) { return false; }`. A class of the
+//! shape above whose method the stage cleaned to nothing, `return;`, or the return of a value
+//! that reads no variable (no field, no `this`, no call) becomes the lambda with that body,
+//! `r -> {}`, `(i) -> false`, under the same conditions on the class and its creation; its
+//! implementation method, the one synthetic method of the unit that the method's original
+//! code called (the program's references say so: the cleaned body no longer does) and
+//! nothing else names, is hidden with it. The lambda reads none of the captured values, so
+//! the creation's arguments are dropped: each must be pure (a variable, a literal, `this`,
+//! or operations over those that run no code and cannot throw), else the site is left alone
+//! (`new L(tick())` keeps its call, `new L(x.f)` its read, which throws when `x` is null).
+//! Without a stage nothing is cleaned and nothing changes.
+//!
 //! **Hiding.** The implementation method (absorbed by the method that now holds the
 //! lambda), the lambda class, and the forwarders once nothing printed calls them and every
 //! reference lies in the unit; the `LambdaMethod` annotation class once it is in the unit,
@@ -110,6 +124,13 @@ enum Target {
         qualifier: Qual,
         method: MethodId,
         kind: InvokeKind,
+    },
+    /// The lambda class's own method `sam`, whose body an IR stage cleaned to a value that
+    /// reads nothing, inlined (the module's **Cleaned lambda classes**); `imp` is the
+    /// implementation method its original code called, hidden with the class.
+    Body {
+        sam: MethodId,
+        imp: Option<MethodId>,
     },
 }
 
@@ -265,10 +286,11 @@ impl ClassPass for Lambdas {
                     all
                 }))
             {
-                if let Target::Inline { imp, .. } = s.target {
-                    if let Some(m) = w.method(imp).and_then(|p| util::method_at(unit, p)) {
-                        out.insert(imp, m.clone());
-                    }
+                let (Target::Inline { imp, .. } | Target::Body { sam: imp, .. }) = s.target else {
+                    continue;
+                };
+                if let Some(m) = w.method(imp).and_then(|p| util::method_at(unit, p)) {
+                    out.insert(imp, m.clone());
                 }
             }
             out
@@ -628,6 +650,59 @@ fn sole_caller(
     }
 }
 
+/// Whether `stmts`, a lambda class's method body an IR stage cleaned, is nothing,
+/// `return;`, or the return of a value that reads no variable, field or `this` and makes no
+/// call or creation (the folded value of the call the stage removed).
+fn is_constant_body(stmts: &[&Stmt]) -> bool {
+    match stmts {
+        [] | [Stmt::Return(None)] => true,
+        [Stmt::Return(Some(v))] => {
+            let mut ok = true;
+            let w = walk::for_each_expr_in(v, &mut |x| {
+                ok &= !matches!(
+                    x.kind,
+                    ExprKind::Local(_)
+                        | ExprKind::This
+                        | ExprKind::OuterThis(_)
+                        | ExprKind::Field { obj: Some(_), .. }
+                        | ExprKind::Lambda { .. }
+                        | ExprKind::Call { .. }
+                        | ExprKind::New { .. }
+                ) && x.kind.raw_name().is_none();
+            });
+            ok && !w.truncated
+        }
+        _ => false,
+    }
+}
+
+/// The implementation method a cleaned lambda class's method `sam` called in its original
+/// code: the one synthetic method of the unit (other than `sam`) that the program's
+/// references show `sam` calling, which nothing but `sam` calls or names through a method
+/// handle. `None` when there is no such method, or more than one.
+fn cleaned_impl(unit: &UnitAst, facts: &UnitFacts<'_>, sam: MethodId) -> Option<MethodId> {
+    let mut found = None;
+    for c in &unit.classes {
+        for m in c.methods() {
+            if m.id == sam
+                || !m.access.is_synthetic()
+                || m.hidden.is_some()
+                || !facts
+                    .program
+                    .xrefs_to_method(m.id)
+                    .iter()
+                    .any(|s| s.method == sam)
+            {
+                continue;
+            }
+            if sole_caller(facts, m.id, None, &[sam]).is_err() || found.replace(m.id).is_some() {
+                return None;
+            }
+        }
+    }
+    found
+}
+
 /// An operand of the call a lambda class's method makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Operand {
@@ -739,78 +814,93 @@ fn class_spec(
         .iter()
         .filter(|s| !matches!(s, Stmt::Comment(_)))
         .collect();
-    let kind = match stmts.as_slice() {
-        [Stmt::Return(Some(e)) | Stmt::Expr(e)] | [Stmt::Expr(e), Stmt::Return(None)] => {
-            // d8's `LambdaMethod` annotation, when present, names the target.
-            let named = lambda_method(c, facts);
-            let named_target = match &named {
-                Some(Named::Target(n)) => Some(n),
-                _ => None,
-            };
-            let (target, forwarders, called) =
-                body_target(unit, facts, w, sam, e, &field_param, named_target)?;
-            match named {
-                None => {}
-                Some(Named::Target(named)) if named.is(facts, called) => {}
-                Some(_) => return Err("LambdaMethod names another target"),
-            }
-            ClassKind::Single(spec((target, forwarders)))
+    let cleaned = facts.plan.stage().is_some_and(|s| s.cleaned(sam.id));
+    let kind = if cleaned && is_constant_body(&stmts) {
+        // The stage folded the call (module docs, **Cleaned lambda classes**).
+        let imp = cleaned_impl(unit, facts, sam.id);
+        match (lambda_method(c, facts), imp) {
+            (None, _) => {}
+            (Some(Named::Target(named)), Some(imp)) if named.is(facts, imp) => {}
+            (Some(_), _) => return Err("LambdaMethod names another target"),
         }
-        [Stmt::Switch { subject, cases }]
-        | [Stmt::Switch { subject, cases }, Stmt::Return(None)] => {
-            if lambda_method(c, facts).is_some() {
-                return Err("LambdaMethod on a lambda group");
-            }
-            let id = util::this_field(strip_repairs(subject)).ok_or("switch on no field")?;
-            let id_param = *field_param
-                .get(&id)
-                .ok_or("switch on no constructor parameter")?;
-            let id_prim = match c.field(id).map(|f| &f.ty) {
-                Some(JType::Prim(p @ (Prim::Byte | Prim::Short | Prim::Char | Prim::Int))) => *p,
-                _ => return Err("class id is no int"),
-            };
-            // The class id is no capture: an operand reading it is refused.
-            let mut caps = field_param.clone();
-            caps.remove(&id);
-            let void = sam.ret.is_void();
-            let last = cases.len().saturating_sub(1);
-            let mut out: Vec<(Vec<i64>, Spec)> = Vec::new();
-            let mut default: Option<usize> = None;
-            for (i, case) in cases.iter().enumerate() {
-                let body: Vec<&Stmt> = case
-                    .body
-                    .iter()
-                    .filter(|s| !matches!(s, Stmt::Comment(_)))
-                    .collect();
-                // Each case ends the method: no case falls through into the next.
-                let e = match body.as_slice() {
-                    [Stmt::Return(Some(e))] if !void => e,
-                    [Stmt::Expr(e), Stmt::Return(None) | Stmt::Break(None)] if void => e,
-                    [Stmt::Expr(e)] if void && i == last => e,
-                    _ => return Err("a case of the group is not one call"),
+        ClassKind::Single(spec((Target::Body { sam: sam.id, imp }, Vec::new())))
+    } else {
+        match stmts.as_slice() {
+            [Stmt::Return(Some(e)) | Stmt::Expr(e)] | [Stmt::Expr(e), Stmt::Return(None)] => {
+                // d8's `LambdaMethod` annotation, when present, names the target.
+                let named = lambda_method(c, facts);
+                let named_target = match &named {
+                    Some(Named::Target(n)) => Some(n),
+                    _ => None,
                 };
-                let mut labels = Vec::new();
-                for l in &case.labels {
-                    let CaseLabel::Lit(lit) = l else {
-                        return Err("a case label is no constant");
+                let (target, forwarders, called) =
+                    body_target(unit, facts, w, sam, e, &field_param, named_target)?;
+                match named {
+                    None => {}
+                    Some(Named::Target(named)) if named.is(facts, called) => {}
+                    Some(_) => return Err("LambdaMethod names another target"),
+                }
+                ClassKind::Single(spec((target, forwarders)))
+            }
+            [Stmt::Switch { subject, cases }]
+            | [Stmt::Switch { subject, cases }, Stmt::Return(None)] => {
+                if lambda_method(c, facts).is_some() {
+                    return Err("LambdaMethod on a lambda group");
+                }
+                let id = util::this_field(strip_repairs(subject)).ok_or("switch on no field")?;
+                let id_param = *field_param
+                    .get(&id)
+                    .ok_or("switch on no constructor parameter")?;
+                let id_prim = match c.field(id).map(|f| &f.ty) {
+                    Some(JType::Prim(p @ (Prim::Byte | Prim::Short | Prim::Char | Prim::Int))) => {
+                        *p
+                    }
+                    _ => return Err("class id is no int"),
+                };
+                // The class id is no capture: an operand reading it is refused.
+                let mut caps = field_param.clone();
+                caps.remove(&id);
+                let void = sam.ret.is_void();
+                let last = cases.len().saturating_sub(1);
+                let mut out: Vec<(Vec<i64>, Spec)> = Vec::new();
+                let mut default: Option<usize> = None;
+                for (i, case) in cases.iter().enumerate() {
+                    let body: Vec<&Stmt> = case
+                        .body
+                        .iter()
+                        .filter(|s| !matches!(s, Stmt::Comment(_)))
+                        .collect();
+                    // Each case ends the method: no case falls through into the next.
+                    let e = match body.as_slice() {
+                        [Stmt::Return(Some(e))] if !void => e,
+                        [Stmt::Expr(e), Stmt::Return(None) | Stmt::Break(None)] if void => e,
+                        [Stmt::Expr(e)] if void && i == last => e,
+                        _ => return Err("a case of the group is not one call"),
                     };
-                    labels.push(int_literal(lit).ok_or("a case label is no constant")?);
+                    let mut labels = Vec::new();
+                    for l in &case.labels {
+                        let CaseLabel::Lit(lit) = l else {
+                            return Err("a case label is no constant");
+                        };
+                        labels.push(int_literal(lit).ok_or("a case label is no constant")?);
+                    }
+                    let s = spec(
+                        body_target(unit, facts, w, sam, e, &caps, None).map(|(t, f, _)| (t, f))?,
+                    );
+                    if case.is_default {
+                        default = Some(i);
+                    }
+                    out.push((labels, s));
                 }
-                let s =
-                    spec(body_target(unit, facts, w, sam, e, &caps, None).map(|(t, f, _)| (t, f))?);
-                if case.is_default {
-                    default = Some(i);
+                ClassKind::Group {
+                    id_param,
+                    id_prim,
+                    cases: out,
+                    default,
                 }
-                out.push((labels, s));
             }
-            ClassKind::Group {
-                id_param,
-                id_prim,
-                cases: out,
-                default,
-            }
+            _ => return Err("method body is not one expression"),
         }
-        _ => return Err("method body is not one expression"),
     };
     if !facts.all_refs_in_unit(RefKey::Class(c.ty)) {
         return Err("named by another unit");
@@ -1589,7 +1679,7 @@ impl Cx<'_, '_> {
             }
         };
         let mut what = match spec.target {
-            Target::Inline { .. } => "lambda",
+            Target::Inline { .. } | Target::Body { .. } => "lambda",
             Target::Ref { .. } => "method reference",
         };
         let new = match &spec.target {
@@ -1673,6 +1763,39 @@ impl Cx<'_, '_> {
                     self.done.remap.push((cid, map));
                 }
                 self.done.inlined.push((*imp, self.owner));
+                Expr::synth(
+                    ExprKind::Lambda {
+                        params,
+                        typed_params: false,
+                        body,
+                    },
+                    iface_ty.clone(),
+                )
+            }
+            Target::Body { sam, imp } => {
+                // The cleaned body reads no capture: the creation's arguments are dropped,
+                // which only a pure value allows.
+                if !args
+                    .iter()
+                    .all(|a| util::is_pure_value(self.facts.plan.known(), a))
+                {
+                    self.log.skipped(
+                        Lambdas::NAME,
+                        subject,
+                        "a captured value the cleaned lambda drops has effects",
+                    );
+                    return None;
+                }
+                let m = self.impls.get(sam)?;
+                let (params, body, remap, labels) = import(m, &[], locals, self.next_label)?;
+                self.next_label = self.next_label.saturating_add(labels);
+                for (cid, map) in remap {
+                    self.done.remap.push((cid, map));
+                }
+                if let Some(imp) = imp {
+                    self.done.inlined.push((*imp, self.owner));
+                }
+                what = "lambda (a cleaned lambda class)";
                 Expr::synth(
                     ExprKind::Lambda {
                         params,

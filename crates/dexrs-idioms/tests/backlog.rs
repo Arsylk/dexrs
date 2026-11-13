@@ -377,9 +377,13 @@ fn a_constructor_r8_proved_uncalled_calls_super_with_cast_defaults() {
             thn2.contains("super((Integer) null);") || thn2.contains("super((String) null);"),
             "{thn2}"
         );
-        // Primitive parameters take their typed zeros.
+        // Primitive parameters take their typed zeros (a `byte` in hex with the tidy
+        // printing of docs/DECOMPILE.md §8.1, which the export has on).
         let thn3 = member_text(e.unit("bl/Thn3.java"), "private Thn3(String ");
-        assert!(thn3.contains("super((byte) 0, 0L);"), "{thn3}");
+        assert!(
+            thn3.contains("super((byte) 0, 0L);") || thn3.contains("super((byte) 0x00, 0L);"),
+            "{thn3}"
+        );
         // NioT(int), first in declaration order, declares IOException, which the
         // constructor may not: NioT(String), cast (two constructors of one arity).
         let io = member_text(e.unit("bl/ThnIo.java"), "private ThnIo(long ");
@@ -1876,4 +1880,150 @@ fn a_method_without_a_super_helper_is_refused_once_per_class() {
     let later = |m: usize, clash: bool| spent[&(m, 300, clash)] - spent[&(m, 1, clash)];
     assert_eq!(later(2000, true), later(1, true), "{spent:?}");
     assert!(later(1, true) < later(1, false) + 299 * 16, "{spent:?}");
+}
+
+/// A method of `class` of name `name` and descriptor `desc` with the access `access`
+/// (smali keywords) that returns.
+fn smali_void(access: &str, name: &str, desc: &str) -> String {
+    format!(".method {access} {name}{desc}\n    .registers 2\n    return-void\n.end method\n\n")
+}
+
+/// A member class `th/Outer$<simple>` of `th/Outer` extending `sup` (implementing `iface`
+/// when given) whose `go()` makes each of `calls` (`invoke-virtual` or `invoke-interface`
+/// on `this` of a method reference `Lcls;->m()V`, as R8's member rebinding leaves them).
+fn smali_member(simple: &str, sup: &str, iface: Option<&str>, calls: &[(&str, &str)]) -> String {
+    let mut go = String::new();
+    for (op, method) in calls {
+        let _ = writeln!(go, "    {op} {{p0}}, {method}");
+    }
+    let implements = iface.map_or_else(String::new, |i| format!(".implements {i}\n"));
+    format!(
+        ".class public Lth/Outer${simple};\n.super {sup}\n{implements}\n\
+         .annotation system Ldalvik/annotation/EnclosingClass;\n    value = Lth/Outer;\n.end annotation\n\n\
+         .annotation system Ldalvik/annotation/InnerClass;\n    accessFlags = 0x9\n    name = \"{simple}\"\n.end annotation\n\n\
+         .method public constructor <init>()V\n    .registers 1\n    invoke-direct {{p0}}, {sup}-><init>()V\n    return-void\n.end method\n\n\
+         .method public go()V\n    .registers 1\n{go}    return-void\n.end method\n"
+    )
+}
+
+#[test]
+fn this_qualifiers_follow_the_members_of_the_class_this_denotes() {
+    // `th.Outer` declares `shared()`, `pkg()`, `dflt()`, `far()` and `own()`; each of its
+    // static member classes calls a method of that name on `this` through a reference to
+    // the declaring supertype. `docs/DECOMPILE.md` §8.1: `m()` alone searches the innermost
+    // class with a member `m` (JLS §15.12.1), so the call prints unqualified where the
+    // member class has one (declared, or inherited by JLS §8.4.8) and keeps `this.` where
+    // only `Outer` would be found.
+    let base = smali_class(
+        "Lth/Base;",
+        "Ljava/lang/Object;",
+        &[
+            smali_void("public", "shared", "()V"),
+            smali_void("", "pkg", "()V"),
+        ]
+        .concat(),
+    );
+    let far = smali_class(
+        "Lother/Far;",
+        "Ljava/lang/Object;",
+        &smali_void("", "far", "()V"),
+    );
+    let iface = ".class public interface abstract Lth/Iface;\n.super Ljava/lang/Object;\n\n"
+        .to_owned()
+        + &smali_void("public", "dflt", "()V");
+    let outer_methods = [
+        smali_void("public", "shared", "()V"),
+        smali_void("public", "pkg", "()V"),
+        smali_void("public", "dflt", "()V"),
+        smali_void("public", "far", "()V"),
+        smali_void("public", "own", "()V"),
+    ]
+    .concat();
+    let outer = smali_class("Lth/Outer;", "Ljava/lang/Object;", &outer_methods).replace(
+        ".super Ljava/lang/Object;\n",
+        ".super Ljava/lang/Object;\n\n.annotation system Ldalvik/annotation/MemberClasses;\n    value = {\n        \
+         Lth/Outer$A;,\n        Lth/Outer$B;,\n        Lth/Outer$C;,\n        Lth/Outer$D;\n    }\n.end annotation\n",
+    );
+    // A: inherited `shared()` (public) and `pkg()` (package access, same package): members.
+    let member_a = smali_member(
+        "A",
+        "Lth/Base;",
+        None,
+        &[
+            ("invoke-virtual", "Lth/Base;->shared()V"),
+            ("invoke-virtual", "Lth/Base;->pkg()V"),
+        ],
+    );
+    // B: a default method of its interface: a member.
+    let member_b = smali_member(
+        "B",
+        "Ljava/lang/Object;",
+        Some("Lth/Iface;"),
+        &[("invoke-interface", "Lth/Iface;->dflt()V")],
+    );
+    // C: `far()` has package access in another package: not inherited, so `far()` alone
+    // would find `Outer.far()`; the qualifier stays.
+    let member_c = smali_member(
+        "C",
+        "Lother/Far;",
+        None,
+        &[("invoke-virtual", "Lother/Far;->far()V")],
+    );
+    // D: declares `own(int)` itself, and calls `own()` of its superclass.
+    let member_d = smali_member(
+        "D",
+        "Lth/Own;",
+        None,
+        &[("invoke-virtual", "Lth/Own;->own()V")],
+    )
+    .replace(
+        ".method public go()V",
+        &(smali_void("public", "own", "(I)V") + ".method public go()V"),
+    );
+    let own = smali_class(
+        "Lth/Own;",
+        "Ljava/lang/Object;",
+        &smali_void("public", "own", "()V"),
+    );
+    let files = [
+        ("th/Base.smali".to_owned(), base),
+        ("other/Far.smali".to_owned(), far),
+        ("th/Iface.smali".to_owned(), iface),
+        ("th/Own.smali".to_owned(), own),
+        ("th/Outer.smali".to_owned(), outer),
+        ("th/Outer$A.smali".to_owned(), member_a),
+        ("th/Outer$B.smali".to_owned(), member_b),
+        ("th/Outer$C.smali".to_owned(), member_c),
+        ("th/Outer$D.smali".to_owned(), member_d),
+    ];
+    let Some((_src, _out, dex)) = assemble_generated("this-qualifiers", &files) else {
+        return;
+    };
+    let set = framework();
+    with_program(&dex, &set, |p| {
+        let e = export(p);
+        let text = e.unit("th/Outer.java");
+        let go = |class: &str| {
+            let at = text
+                .find(&format!("class {class} "))
+                .unwrap_or_else(|| panic!("no class {class}:\n{text}"));
+            let rest = &text[at..];
+            let start = rest.find("void go()").unwrap();
+            let end = rest[start..].find("\n        }").unwrap();
+            rest[start..=start + end].to_owned()
+        };
+        let in_a = go("A");
+        assert!(in_a.contains("            shared();\n"), "{in_a}");
+        assert!(in_a.contains("            pkg();\n"), "{in_a}");
+        let in_b = go("B");
+        assert!(in_b.contains("            dflt();\n"), "{in_b}");
+        let in_c = go("C");
+        assert!(in_c.contains("this.far();"), "{in_c}");
+        let in_d = go("D");
+        assert!(in_d.contains("            own();\n"), "{in_d}");
+        assert!(
+            !text.contains("this.shared()") && !text.contains("this.own()"),
+            "{text}"
+        );
+    });
 }

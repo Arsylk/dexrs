@@ -1,6 +1,6 @@
-//! The platform facts of `docs/DEOBF.md` §3.6 that stage 3 relies on, as confirmed against
-//! the sources each row names, with the API level from which each holds; below that level,
-//! and for a row not confirmed, the rule takes the row's fallback.
+//! The platform facts of `docs/DEOBF.md` §3.6 that stage 3 and stage 4b (plugin run P4) rely
+//! on, as confirmed against the sources each row names, with the API level from which each
+//! holds; below that level, and for a row not confirmed, the rule takes the row's fallback.
 //!
 //! [`ROWS`] records each row: the files read with their AOSP tags and the finding. Tags are
 //! AOSP release tags of `platform/libcore`, `platform/dalvik`, `platform/art` and
@@ -114,7 +114,27 @@ pub fn charset_alias(_upper: &str, _min_sdk: u32) -> Option<crate::value::Charse
     None
 }
 
-/// The §3.6 rows assigned to stage 3.
+/// Whether §3.6 P18 was confirmed (from [`P18_FROM`] on): `sun.misc.Unsafe` yields no static
+/// field's offset or base and its `objectFieldOffset` throws for a static field;
+/// `Atomic*FieldUpdater.newUpdater` accepts only a `volatile` instance field of its kind; a
+/// `VarHandle` of a `final` field supports no write access mode. Where it does not hold
+/// ([`p18_holds`]), the facts take its fallback: such a write may write every field of the
+/// classes its object operand may denote, static and `final` ones included (§4.3).
+pub const P18_CONFIRMED: bool = true;
+
+/// The lowest API level from which P18 is confirmed (the `ROWS` entry says what was read).
+pub const P18_FROM: u32 = 4;
+
+/// Whether P18 holds on every release from `min_sdk` on.
+#[must_use]
+pub const fn p18_holds(min_sdk: u32) -> bool {
+    P18_CONFIRMED && min_sdk >= P18_FROM
+}
+
+/// The §3.6 rows stage 3 (P1 to P7, P9, P13, P14) and stage 4b's plugin run P4 (P11, P12,
+/// P16, P17, P18) confirmed or left on their fallbacks. A row holds from `min-sdk`
+/// [`from_api`](PlatformRow::from_api) on when it is `confirmed`; the evaluator and the stage
+/// look rows up by id.
 pub static ROWS: &[PlatformRow] = &[
     PlatformRow {
         id: "P1",
@@ -230,4 +250,88 @@ pub static ROWS: &[PlatformRow] = &[
         ],
         note: "Refusal only. Harmony formats floats and doubles with its own RealToString, ojluni with FloatingDecimal (JDK 8, not JDK 19's Ryu-like algorithm), and libcore's BigInteger (4.4) wraps a native BigInt (OpenSSL's BIGNUM) with its own hashCode: Float/Double.toString, everything defined through them, and BigInteger/BigDecimal.hashCode are not folded.",
     },
+    PlatformRow {
+        id: "P11",
+        stage: "4b",
+        confirmed: true,
+        from_api: 9,
+        sources: &[
+            "dalvik vm/oo/AccessCheck.c @ android-1.6_r1, android-2.3.7_r1; vm/oo/AccessCheck.cpp @ android-4.0.1_r1, android-4.4_r1 (checkAccess)",
+            "dalvik vm/interp/Stack.c @ android-1.6_r1 (callPrep: dvmCheckMethodAccess unless noAccessCheck); vm/native/java_lang_reflect_Method.c @ android-1.6_r1, .cpp @ android-4.4_r1",
+            "art runtime/reflection.cc @ android-5.0.0_r1, android-9.0.0_r1, android-16.0.0_r1 (VerifyAccess, InvokeMethod)",
+            "dalvik libcore/luni-kernel/src/main/java/java/lang/reflect/AccessibleObject.java and java/lang/System.java @ android-1.6_r1, android-2.2_r1 (setAccessible consults an installed SecurityManager; System.setSecurityManager installs one)",
+            "libcore luni/src/main/java/java/lang/System.java @ android-2.3_r1, android-2.3.7_r1, android-4.0.1_r1, android-4.4_r1 (setSecurityManager throws for a non-null manager)",
+            "libcore libdvm/src/main/java/java/lang/reflect/AccessibleObject.java @ android-4.4_r1; libart/... @ android-5.0.0_r1 (refuses only Class's constructor); ojluni/... @ android-16.0.0_r1 (setAccessible0)",
+        ],
+        note: "Dalvik's checkAccess and ART's VerifyAccess grant public members always, a private member only to its declaring class (no nest access), a protected one to a subclass (ART: unless the receiver is not an instance of the caller and the packages differ) or the same package, a package-private one to the same package (class loader and name): every access §8.2 (2) grants. setAccessible(true) on a program member succeeds at every tag read from API 9; below it an app could install a SecurityManager that refuses it, so the row holds from API 9.",
+    },
+    PlatformRow {
+        id: "P12",
+        stage: "4b",
+        confirmed: true,
+        from_api: 4,
+        sources: &[
+            "dalvik vm/native/java_lang_reflect_Method.c @ android-1.6_r1, .cpp @ android-4.4_r1 (invokeNative: dvmVerifyObjectInClass before dvmInvokeMethod)",
+            "art runtime/reflection.cc @ android-5.0.0_r1, android-16.0.0_r1 (InvokeMethod: VerifyObjectIsClass throws NullPointerException \"null receiver\" before the arguments, the access check and the call)",
+        ],
+        note: "A null receiver of an instance method throws an unwrapped NullPointerException before the target runs, at every tag read. Finding for §8.2 (3): ART (from API 21) initialises the declaring class before the receiver check (EnsureInitialized in InvokeMethod), and Dalvik does so for an interface's method; a direct call on a null receiver initialises nothing. A de-indirected call with a receiver that may be null therefore skips that initialisation unless the class's initialisation is already guaranteed at the site or init-pure.",
+    },
+    PlatformRow {
+        id: "P16",
+        stage: "4b",
+        confirmed: true,
+        from_api: 19,
+        sources: &[
+            "dalvik vm/analysis/CodeVerify.c @ android-1.6_r1 (no replaceFailingInstruction: an unresolved member fails the class), android-2.2_r1, android-2.3.7_r1; CodeVerify.cpp @ android-4.0.1_r1, android-4.4_r1 (VERIFY_ERROR_NO_METHOD / NO_FIELD replaced by throw-verification-error)",
+            "dalvik vm/analysis/Optimize.cpp @ android-4.4_r1 (dvmOptResolveClass: VERIFY_ERROR_NO_CLASS)",
+            "art runtime/verifier/method_verifier.cc @ android-5.0.0_r1, android-9.0.0_r1, android-16.0.0_r1 (VERIFY_ERROR_NO_CLASS, NO_METHOD, NO_FIELD are soft failures that throw when executed)",
+        ],
+        note: "From API 8 Dalvik replaces an instruction naming a missing method or field with one that throws when executed and the class still loads; the missing-class case was read at android-4.4_r1 only (Optimize.cpp), and ART soft-fails all three at every tag read. The row holds from API 19; below it §8.2 de-indirects to a framework target only when the target and its class are in §3.1's API-level table at or below min-sdk.",
+    },
+    PlatformRow {
+        id: "P17",
+        stage: "4b",
+        confirmed: true,
+        from_api: 4,
+        sources: &[
+            "dalvik vm/reflect/Reflect.c @ android-1.6_r1 (dvmConvertArgument, dvmConvertPrimitiveValue's widening table)",
+            "dalvik vm/interp/Stack.c @ android-1.6_r1, android-2.3.7_r1; Stack.cpp @ android-4.4_r1 (dvmInvokeMethod wraps a pending exception in InvocationTargetException)",
+            "art runtime/reflection.cc @ android-5.0.0_r1, android-16.0.0_r1 (UnboxPrimitiveForArgument; InvokeMethod wraps every exception of the target) and runtime/reflection-inl.h @ android-5.0.0_r1, android-16.0.0_r1 (ConvertPrimitiveValueNoThrow)",
+        ],
+        note: "Both runtimes unbox a wrapper and widen it exactly by JLS §5.1.2 (byte to short, int, long, float, double; char and short to int and up; int to long, float, double; long to float, double; float to double), refuse every other conversion and a null for a primitive parameter (IllegalArgumentException), and wrap every throwable of the target in InvocationTargetException, at every tag read.",
+    },
+    PlatformRow {
+        id: "P18",
+        stage: "4b",
+        confirmed: true,
+        from_api: 4,
+        sources: &[
+            "dalvik libcore/suncompat/src/main/java/sun/misc/Unsafe.java @ android-1.6_r1, android-2.2_r1",
+            "libcore luni/src/main/java/sun/misc/Unsafe.java @ android-2.3.7_r1, android-4.0.1_r1; libdvm/ and libart/src/main/java/sun/misc/Unsafe.java @ android-4.4_r1; libart/... @ android-5.0.0_r1, android-6.0.1_r1; ojluni/src/main/java/sun/misc/Unsafe.java @ android-7.0.0_r1, android-9.0.0_r1, android-10.0.0_r1, android-14.0.0_r1, android-16.0.0_r1",
+            "libcore ojluni/src/main/java/jdk/internal/misc/Unsafe.java @ android-14.0.0_r1, android-16.0.0_r1 (@hide staticFieldOffset, staticFieldBase)",
+            "dalvik libcore/concurrent/src/main/java/java/util/concurrent/atomic/Atomic{Integer,Long,Reference}FieldUpdater.java @ android-1.6_r1, android-2.2_r1; libcore luni/... @ android-2.3.7_r1, android-4.0.1_r1, android-4.4_r1, android-5.0.0_r1; ojluni/... @ android-10.0.0_r1, android-12.0.0_r1",
+            "libcore ojluni/src/main/java/java/lang/invoke/VarHandle.java @ android-9.0.0_r1, android-10.0.0_r1, android-12.0.0_r1, android-14.0.0_r1, android-16.0.0_r1 (alignedAccessModesBitMask); art runtime/mirror/var_handle.cc @ the same tags (access-mode mask enforced); no VarHandle at android-8.0.0_r1",
+        ],
+        note: "sun.misc.Unsafe has no staticFieldOffset or staticFieldBase at any tag read, and its objectFieldOffset throws IllegalArgumentException for a static field; jdk.internal.misc.Unsafe (hidden) has both, which the naming rule of §4.3 covers. The updaters' constructors require a volatile field of their kind and take its offset through objectFieldOffset. A VarHandle of a final field keeps only the read access modes (API 28 on; the class is absent below, where such a call cannot write).",
+    },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_p18_constants_are_the_rows() {
+        let row = ROWS.iter().find(|r| r.id == "P18").unwrap();
+        assert_eq!(
+            (row.confirmed, u32::from(row.from_api)),
+            (P18_CONFIRMED, P18_FROM)
+        );
+        assert!(!p18_holds(3) && p18_holds(4) && p18_holds(21));
+        for id in ["P11", "P12", "P16", "P17", "P18"] {
+            let r = ROWS.iter().find(|r| r.id == id).unwrap();
+            assert_eq!(r.stage, "4b", "{id}");
+            assert!(!r.sources.is_empty() && !r.note.is_empty(), "{id}");
+        }
+    }
+}

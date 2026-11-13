@@ -31,7 +31,11 @@
 //! of the constants in order goes into a static field of type `E[]`, whatever its name
 //! (javac's `$VALUES`): directly, from a static method of the class returning it (javac's
 //! `$values()`, which only `<clinit>` calls, also through a local, `E[] a = $values(); F =
-//! a;`), or through R8's local (`E[] a = new E[n]; a[0] = A; ..; F = a;`). After it, kotlinc
+//! a;`), or through R8's local (`E[] a = new E[n]; a[0] = A; ..; F = a;`). When an IR stage
+//! cleaned `<clinit>` (`docs/DEOBF.md` §6.2, §7.1), folding the call of `$values()` into the
+//! array it returns and removing it, the array is stored directly, and the static method
+//! of the class without parameters that returns that array, which only `<clinit>`'s
+//! original code called and no printed code calls, is still its method. After it, kotlinc
 //! (1.9 and later) stores `$ENTRIES = EnumEntriesKt.enumEntries(a)` (R8: `e = wq.b.a(d)`):
 //! a statement `G = s(a);` storing into a static synthetic field of the class the result of
 //! a static call whose one argument is the array (its local or its field) stays in the
@@ -469,6 +473,9 @@ fn plan(
     let found = array_store(unit, facts, w, c, rest, &order, &shared)?;
     let values_field = found.field;
     let mut support: Vec<MethodId> = found.source.into_iter().collect();
+    if found.source.is_none() && facts.plan.stage().is_some_and(|s| s.cleaned(clinit.id)) {
+        support.extend(cleaned_values_method(facts, c, clinit.id, &order, uses));
+    }
     i += found.used;
     // kotlinc's `$ENTRIES = EnumEntriesKt.enumEntries($VALUES);` after the array store reads
     // the array (its local or its field) as the argument of a call kept in the static block,
@@ -978,6 +985,43 @@ fn values_method(
         return Err("the constants' array is not the constants in order");
     }
     Ok(Some(*m))
+}
+
+/// The array's method of enum `c` when an IR stage cleaned its `<clinit>` (`clinit`) and
+/// folded the call into the array it returns (module docs): the one static method of the
+/// class without parameters whose body returns the array of the constants `order`, which
+/// the original code of `<clinit>` alone calls (the program's references) and no printed
+/// code calls.
+fn cleaned_values_method(
+    facts: &UnitFacts<'_>,
+    c: &dexrs_ast::ClassAst,
+    clinit: MethodId,
+    order: &[FieldId],
+    uses: &SupportUses,
+) -> Option<MethodId> {
+    let mut found = None;
+    for m in c.methods() {
+        if !m.access.is_static() || !m.params.is_empty() || m.hidden.is_some() {
+            continue;
+        }
+        let [Stmt::Return(Some(e))] = m.body.stmts.as_slice() else {
+            continue;
+        };
+        if !is_constant_array(e, order, &BTreeMap::new()) {
+            continue;
+        }
+        let p = facts.program;
+        let sites = p.xrefs_to_method(m.id);
+        if sites.is_empty()
+            || sites.iter().any(|x| x.method != clinit)
+            || !p.handle_refs_to_method(m.id).is_empty()
+            || uses.calls.contains_key(&m.id)
+            || found.replace(m.id).is_some()
+        {
+            return None;
+        }
+    }
+    found
 }
 
 /// The refusal when the callee of a `$ENTRIES` store may do more with the array than keep

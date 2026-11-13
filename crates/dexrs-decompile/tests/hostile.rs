@@ -911,6 +911,89 @@ mod tests {
         out
     }
 
+    /// The name of the `k`-th interface of [`signed_interface_calls`]: three letters, an
+    /// upper-case one first (no Java keyword), in the default package.
+    fn short_name(k: usize) -> String {
+        let letter = |i: usize, base: u8| char::from(base + u8::try_from(i % 26).unwrap());
+        format!(
+            "{}{}{}",
+            letter(k / 676, b'A'),
+            letter(k / 26, b'a'),
+            letter(k, b'a')
+        )
+    }
+
+    /// The class `Signature` of a generic class or interface `<T>` extending `Object`, as
+    /// smali writes it, followed by `parts`.
+    fn generic_signature(parts: impl IntoIterator<Item = String>) -> String {
+        let mut out = String::from(
+            "\n.annotation system Ldalvik/annotation/Signature;\n    value = {\n        \
+             \"<T:Ljava/lang/Object;>Ljava/lang/Object;\"",
+        );
+        for p in parts {
+            let _ = write!(out, ",\n        \"{p}\"");
+        }
+        out.push_str("\n    }\n.end annotation\n");
+        out
+    }
+
+    /// [`interface_calls`] with a generic `is/Sub<T>`: its `n` interfaces are named with
+    /// three letters in the default package ([`short_name`]), so that a class `Signature`
+    /// listing all of them fits the 64 KiB a declaration copies (12,000 interfaces make
+    /// 60,040 bytes, 6,000 generic ones given `T` 60,040 too), and `same` and `each` make
+    /// `calls` `invoke-super` calls each (`each` cycling through the interfaces). With
+    /// `generic`, every interface is generic in one variable and `Sub<T>` implements it as
+    /// `I<T>`.
+    fn signed_interface_calls(n: usize, calls: usize, generic: bool) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = (0..n)
+            .map(|k| {
+                let i = short_name(k);
+                let signature = if generic {
+                    generic_signature([])
+                } else {
+                    String::new()
+                };
+                class(
+                    &i,
+                    &format!(
+                        ".class public interface abstract L{i};\n.super Ljava/lang/Object;\n\
+                         {signature}\n\
+                         .method public m{k}()V\n    .registers 1\n    return-void\n.end method\n"
+                    ),
+                )
+            })
+            .collect();
+        let mut sub = String::from(".class public Lis/Sub;\n.super Ljava/lang/Object;\n");
+        for k in 0..n {
+            let _ = writeln!(sub, ".implements L{};", short_name(k));
+        }
+        let args = if generic { "<TT;>" } else { "" };
+        sub.push_str(&generic_signature(
+            (0..n).map(|k| format!("L{}{args};", short_name(k))),
+        ));
+        let last = n - 1;
+        let _ = write!(
+            sub,
+            "\n.method public static same(Lis/Sub;)V\n    .registers 1\n"
+        );
+        for _ in 0..calls {
+            let _ = writeln!(
+                sub,
+                "    invoke-super {{p0}}, L{};->m{last}()V",
+                short_name(last)
+            );
+        }
+        sub.push_str("    return-void\n.end method\n\n");
+        sub.push_str(".method public static each(Lis/Sub;)V\n    .registers 1\n");
+        for c in 0..calls {
+            let k = c % n;
+            let _ = writeln!(sub, "    invoke-super {{p0}}, L{};->m{k}()V", short_name(k));
+        }
+        sub.push_str("    return-void\n.end method\n");
+        out.push(class("is/Sub", &sub));
+        out
+    }
+
     #[test]
     fn super_calls_on_a_class_with_many_interfaces_are_typed_in_linear_time() {
         // Every `invoke-super` receiver use asks whether `Sub` is a subtype of the interface
@@ -956,6 +1039,132 @@ mod tests {
             assert!(!table.budget_exhausted(), "{name}");
             assert!(t < Duration::from_secs(20), "{name}: infer took {t:?}");
         }
+    }
+
+    #[test]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "a release timing test (70 s in a debug build); dexrs-types bounds the walks in both"
+    )]
+    fn super_calls_on_a_class_with_many_interfaces_decompile_in_linear_time() {
+        // The whole unit of `is/Sub` (`same` and `each`), legalise and the type check
+        // included: every `invoke-super` call asks how `Sub` sees the interface it names
+        // (legalise's `params_of`, `UnitSignatures::as_super`), and each such walk expanded
+        // all 20,000 interfaces of `Sub` until the work bound stopped it, which took 9.9 s in
+        // a release build. The first step of a walk from `Sub` is summarised once per unit
+        // now.
+        let count = 20_000;
+        let opts = DecompileOptions::default();
+        with_generated_opts(
+            "many-interfaces-unit",
+            &interface_calls(count),
+            false,
+            &opts,
+            |program, plan, _| {
+                let sub = common::class_named(program, "is/Sub");
+                let start = Instant::now();
+                let out = decompile_unit(
+                    program,
+                    plan,
+                    plan.unit_of(sub).unwrap(),
+                    &opts,
+                    &dexrs_decompile::Hooks::none(),
+                )
+                .unwrap();
+                let t = start.elapsed();
+                println!("is/Sub: decompiled in {:.2} s", t.as_secs_f64());
+                // `invoke-super` through a parameter has no Java form in a static method:
+                // both print at the listing tier, after the idioms and the checks ran.
+                for name in ["same", "each"] {
+                    let m = program
+                        .symbols()
+                        .lookup_method_desc(&format!("Lis/Sub;->{name}(Lis/Sub;)V"))
+                        .unwrap();
+                    let r = out.methods.iter().find(|x| x.method == m).unwrap();
+                    assert_eq!(r.tier, dexrs_ast::Tier::Listing, "{r:?}");
+                }
+                // 1.5 s to 3.8 s in a release build on a loaded machine (54 s before);
+                // dexrs-types' `walks_from_a_class_with_twenty_thousand_interfaces_take_
+                // linear_time` bounds the walks themselves, in debug builds too.
+                let bound = if cfg!(debug_assertions) { 600 } else { 20 };
+                assert!(t < Duration::from_secs(bound), "is/Sub took {t:?}");
+            },
+        );
+    }
+
+    #[test]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "a release timing test; dexrs-types bounds the walks in debug builds too"
+    )]
+    fn super_calls_on_a_generic_class_with_a_long_signature_decompile_in_linear_time() {
+        // `super_calls_on_a_class_with_many_interfaces_decompile_in_linear_time` with a
+        // class `Signature` of 60,040 bytes on `Sub<T>`: legalise asked the class's
+        // declaration, which decodes and joins the signature's parts, whether `Sub`
+        // implements the interface of each `invoke-super` directly (19 s for 20,000 calls
+        // per method in a release build; 52 s for these 40,000), and, the interfaces being
+        // generic, every walk from `Sub<T>` (its own variables, as `this` sees it) to the
+        // interface substituted `T` into all of them again. The definition's interface list
+        // answers the first, and the walk's first step from `Sub<T>` is summarised once per
+        // unit like a raw start's.
+        let calls = 40_000;
+        // `<T:Ljava/lang/Object;>Ljava/lang/Object;`, then `LAaa;` or `LAaa<TT;>;` per
+        // interface.
+        for (count, generic, part) in [(12_000, false, 5), (6_000, true, 10)] {
+            let signature = 40 + part * count;
+            assert!(signature <= 0xFFFF);
+            signed_unit(count, calls, generic, signature);
+        }
+    }
+
+    /// Decompiles the unit of the generic `is/Sub` of [`signed_interface_calls`] with
+    /// `count` interfaces, `calls` calls per method and a class `Signature` of `signature`
+    /// bytes, under the time bound of
+    /// [`super_calls_on_a_generic_class_with_a_long_signature_decompile_in_linear_time`].
+    fn signed_unit(count: usize, calls: usize, generic: bool, signature: usize) {
+        let opts = DecompileOptions::default();
+        with_generated_opts(
+            &format!("many-interfaces-signed-{count}"),
+            &signed_interface_calls(count, calls, generic),
+            false,
+            &opts,
+            |program, plan, _| {
+                let sub = common::class_named(program, "is/Sub");
+                let ty = program.symbols().lookup_type("Lis/Sub;").unwrap();
+                let decl = program.class_decl(ty).unwrap();
+                assert_eq!(
+                    decl.signature.as_deref().map(str::len),
+                    Some(signature),
+                    "is/Sub's declaration carries the whole signature"
+                );
+                let start = Instant::now();
+                let out = decompile_unit(
+                    program,
+                    plan,
+                    plan.unit_of(sub).unwrap(),
+                    &opts,
+                    &dexrs_decompile::Hooks::none(),
+                )
+                .unwrap();
+                let t = start.elapsed();
+                println!(
+                    "is/Sub<T> ({count} interfaces{}, {calls} calls per method): decompiled \
+                     in {:.2} s",
+                    if generic { ", generic" } else { "" },
+                    t.as_secs_f64()
+                );
+                for name in ["same", "each"] {
+                    let m = program
+                        .symbols()
+                        .lookup_method_desc(&format!("Lis/Sub;->{name}(Lis/Sub;)V"))
+                        .unwrap();
+                    let r = out.methods.iter().find(|x| x.method == m).unwrap();
+                    println!("{name}: {:?} {:?}", r.tier, r.reasons);
+                }
+                let bound = if cfg!(debug_assertions) { 600 } else { 20 };
+                assert!(t < Duration::from_secs(bound), "is/Sub<T> took {t:?}");
+            },
+        );
     }
 
     /// `c/R` with only `protected R(String) throws IOException`; a chain of `levels` abstract

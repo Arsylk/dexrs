@@ -22,6 +22,11 @@
 //! `target-shared/oracle/<key>` (see [`cache_root`]), so the oracle binaries of one
 //! `cargo test` run the protocol once per set and variant; `DEXRS_ORACLE_FRESH` set
 //! recomputes them in the test's scratch directory.
+//!
+//! Every export and plan of the oracles starts from [`options`]: the default options, with
+//! the tidy passes of `docs/DECOMPILE.md` §8.1 off when `DEXRS_ORACLE_TIDY=0` (see [`tidy`]),
+//! so that the oracles compare tidy on and off over the same inputs. The setting is part of
+//! the cache key.
 
 #![allow(
     clippy::print_stdout,
@@ -571,7 +576,7 @@ pub fn recompile(
                 qualify_all: qualify.clone(),
                 ..dexrs_ast::PrintOptions::default()
             },
-            ..DecompileOptions::default()
+            ..options()
         };
         src = scratch.join(format!("round{rounds}"));
         let _ = std::fs::remove_dir_all(&src);
@@ -908,6 +913,28 @@ pub fn inputs(test: &str) -> Option<Inputs> {
     })
 }
 
+/// Whether the oracles decompile with the tidy passes of `docs/DECOMPILE.md` §8.1 and the
+/// tidy printing (`DecompileOptions::tidy`): `DEXRS_ORACLE_TIDY=0` turns them off, so that
+/// a run with them and one without compare the oracles over the same inputs; unset or any
+/// other value keeps the default, on.
+pub fn tidy() -> bool {
+    tidy_from(std::env::var("DEXRS_ORACLE_TIDY").ok().as_deref())
+}
+
+/// [`tidy`] for the value `v` of `DEXRS_ORACLE_TIDY`.
+fn tidy_from(v: Option<&str>) -> bool {
+    v.map(str::trim) != Some("0")
+}
+
+/// The options every export and plan of the oracles starts from: the defaults, with
+/// [`tidy`].
+pub fn options() -> DecompileOptions {
+    DecompileOptions {
+        tidy: tidy(),
+        ..DecompileOptions::default()
+    }
+}
+
 /// How many sets run the protocol at once (`DEXRS_ORACLE_JOBS`, default 4): each holds a
 /// program, an export and a javac JVM.
 pub fn jobs() -> usize {
@@ -943,7 +970,8 @@ pub fn parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Ve
 
 /// The protocol's results are kept under `target-shared/oracle/<key>`, the key a SHA-256
 /// of everything they depend on: every source and manifest of the workspace's crates, the
-/// javacheck sources, the Java fixtures and their DEX files, the class set and the JDK.
+/// javacheck sources, the Java fixtures and their DEX files, the class set, the JDK and
+/// whether the tidy passes run ([`tidy`]).
 /// The oracle binaries of one `cargo test` share one protocol run per set and variant;
 /// any change to the decompiler makes a new key. `DEXRS_ORACLE_FRESH` set recomputes
 /// into the test's scratch directory instead.
@@ -993,6 +1021,11 @@ fn cache_root(inputs: &Inputs) -> Option<PathBuf> {
     h.update(inputs.class_set.to_string_lossy().as_bytes());
     h.update(inputs.android_jar.to_string_lossy().as_bytes());
     h.update(inputs.jc.jdk().version.as_bytes());
+    h.update(if tidy() {
+        &b"\ntidy on\n"[..]
+    } else {
+        &b"\ntidy off\n"[..]
+    });
     let mut key = String::new();
     for b in h.finalize().iter().take(12) {
         use std::fmt::Write as _;
@@ -1016,8 +1049,17 @@ fn cache_root(inputs: &Inputs) -> Option<PathBuf> {
     Some(base.join(key))
 }
 
-/// Moves a finished directory into its cache place. When another process got there
-/// first, its copy (identical, the protocol being deterministic) wins and `tmp` goes.
+/// A working directory beside `place` for one computation of it: unique to the process and
+/// the call, since tests of one binary run in threads of one process and may compute the
+/// same place at the same time (a name by process id alone let one remove the other's).
+fn tmp_beside(dir: &Path, name: &str) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    dir.join(format!("{name}.tmp{}-{n}", std::process::id()))
+}
+
+/// Moves a finished directory into its cache place. When another process or thread got
+/// there first, its copy (identical, the protocol being deterministic) wins and `tmp` goes.
 fn publish(tmp: &Path, place: &Path) -> PathBuf {
     std::fs::create_dir_all(place.parent().unwrap()).unwrap();
     if std::fs::rename(tmp, place).is_err() {
@@ -1049,9 +1091,7 @@ fn originals_of(inputs: &Inputs, cache: Option<&Path>, scratch: &Path, set: &str
     if place.join(".done").exists() {
         return place;
     }
-    let tmp = c
-        .join("orig")
-        .join(format!("{set}.tmp{}", std::process::id()));
+    let tmp = tmp_beside(&c.join("orig"), set);
     let _ = std::fs::remove_dir_all(&tmp);
     compile(&tmp);
     std::fs::write(tmp.join(".done"), b"").unwrap();
@@ -1072,7 +1112,7 @@ fn outcome_of(
         super::with_fixture(
             &variant.dex(set),
             super::class_set(),
-            &DecompileOptions::default(),
+            &options(),
             |program, plan| {
                 recompile(
                     inputs.jc,
@@ -1098,9 +1138,7 @@ fn outcome_of(
     {
         return o;
     }
-    let tmp = c
-        .join(variant.name)
-        .join(format!("{set}.tmp{}", std::process::id()));
+    let tmp = tmp_beside(&c.join(variant.name), set);
     let _ = std::fs::remove_dir_all(&tmp);
     let o = compute(&tmp);
     std::fs::write(tmp.join("outcome.json"), o.to_json().to_pretty()).unwrap();
@@ -1124,14 +1162,15 @@ pub fn run_all(
     let jdk = inputs.jc.jdk();
     let cache = cache_root(inputs);
     println!(
-        "javacheck on {} ({}); protocol results in {}; {} sets at a time",
+        "javacheck on {} ({}); protocol results in {}; {} sets at a time; tidy {}",
         jdk.version,
         jdk.java.display(),
         cache.as_ref().map_or_else(
             || "the scratch directory".to_owned(),
             |c| c.display().to_string()
         ),
-        jobs()
+        jobs(),
+        if tidy() { "on" } else { "off" }
     );
     let originals: BTreeMap<String, PathBuf> = sets
         .iter()
@@ -1185,6 +1224,16 @@ pub fn pct(n: usize, d: usize) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_zero_turns_the_tidy_passes_off() {
+        assert!(tidy_from(None));
+        assert!(!tidy_from(Some("0")));
+        assert!(!tidy_from(Some(" 0\n")));
+        for on in ["1", "", "off", "false", "00"] {
+            assert!(tidy_from(Some(on)), "{on:?}");
+        }
+    }
 
     #[test]
     fn bodies_start_after_the_parameters() {

@@ -170,6 +170,9 @@ options:
                        $JAVACHECK_JAVA_HOME/bin/java when that is set, else the
                        java on PATH; with the javac beside it)
   --no-jdk-helper      run string-decrypt without the JVM helper
+  --no-tidy            leave out the readability passes (labeled blocks,
+                       boolean values, negations, constant locals, ...): the
+                       code as compiled, without them
   -h, --help           this text";
 
 /// The usage text of `export`.
@@ -209,6 +212,9 @@ options:
                            $JAVACHECK_JAVA_HOME/bin/java when that is set,
                            else the java on PATH; with the javac beside it)
   --no-jdk-helper          run string-decrypt without the JVM helper
+  --no-tidy                leave out the readability passes (labeled blocks,
+                           boolean values, negations, constant locals, ...):
+                           the code as compiled, without them
   -h, --help               this text";
 
 /// The usage text of `plugins`.
@@ -465,6 +471,7 @@ fn parse_decompile(args: &[String]) -> Result<Command> {
     options.rename_short = plugins.rename_short;
     options.keep_stage_irs = plugins.keep_stage_irs;
     options.jdk = plugins.jdk();
+    options.tidy = !plugins.no_tidy;
     Ok(Command::Decompile(options))
 }
 
@@ -482,6 +489,8 @@ struct PluginFlags {
     keep_stage_irs: usize,
     /// `--jdk` or `--no-jdk-helper`, `None` before either.
     jdk: Option<JdkChoice>,
+    /// `--no-tidy` (not a plugin flag, but shared by the same two commands).
+    no_tidy: bool,
 }
 
 impl PluginFlags {
@@ -513,6 +522,10 @@ impl PluginFlags {
             "--rename-short" => {
                 no_value(name, inline)?;
                 self.rename_short = true;
+            }
+            "--no-tidy" => {
+                no_value(name, inline)?;
+                self.no_tidy = true;
             }
             "--keep-stage-irs" => {
                 let v = take_value(name, inline, rest)?;
@@ -628,6 +641,7 @@ fn parse_export(args: &[String]) -> Result<Command> {
     options.rename_short = plugins.rename_short;
     options.keep_stage_irs = plugins.keep_stage_irs;
     options.jdk = plugins.jdk();
+    options.tidy = !plugins.no_tidy;
     Ok(Command::Export(options))
 }
 
@@ -972,6 +986,54 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn no_tidy_flag_of_decompile_and_export() {
+        // Tidy is on by default (docs/DECOMPILE.md §8.1); --no-tidy turns it off, in any
+        // position, with or without plugins.
+        let Command::Decompile(d) = parse_ok(&["decompile", "a.dex"]) else {
+            panic!("decompile")
+        };
+        assert!(d.tidy);
+        let Command::Decompile(d) = parse_ok(&["decompile", "--no-tidy", "a.dex"]) else {
+            panic!("decompile")
+        };
+        assert!(!d.tidy);
+        assert_eq!(
+            d,
+            DecompileArgs {
+                tidy: false,
+                ..DecompileArgs::new("a.dex")
+            }
+        );
+        let Command::Export(e) = parse_ok(&[
+            "export",
+            "a.dex",
+            "-o",
+            "out",
+            "--plugins",
+            "string-decrypt",
+            "--no-tidy",
+        ]) else {
+            panic!("export")
+        };
+        assert!(!e.tidy);
+        let Command::Export(e) = parse_ok(&["export", "a.dex", "-o", "out"]) else {
+            panic!("export")
+        };
+        assert!(e.tidy);
+        for command in [
+            &["decompile", "a.dex"][..],
+            &["export", "a.dex", "-o", "out"],
+        ] {
+            let mut args = command.to_vec();
+            args.push("--no-tidy=1");
+            assert_eq!(parse_err(&args), "option `--no-tidy` takes no value");
+        }
+        assert!(DECOMPILE_USAGE.contains("--no-tidy"));
+        assert!(EXPORT_USAGE.contains("--no-tidy"));
+        assert!(!DISASM_USAGE.contains("--no-tidy"));
     }
 
     #[test]

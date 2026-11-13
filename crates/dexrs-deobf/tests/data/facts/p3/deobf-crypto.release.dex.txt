@@ -1,0 +1,4 @@
+class Lcrypto/fixture/Dec; init_pure=true everything=true clinit= during=[]
+class Lcrypto/fixture/Use; init_pure=true everything=true clinit= during=[]
+disabled fields=0 classes=0
+framework-init 0 exhausted false

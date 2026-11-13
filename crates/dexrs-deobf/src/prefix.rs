@@ -175,6 +175,55 @@ impl Evaluator<'_, '_> {
         self.sim = Some(sim);
     }
 
+    /// Starts a new simulation of the initialisation of `classes` as
+    /// [`begin_simulation`](Self::begin_simulation) does, its statics seeded with values in
+    /// the value form (`seeds`), heap values included: each seed is imported into the new
+    /// evaluation's heap, a string as a string object, an array (nested ones included) as a
+    /// read-only table ([`Origin::Static`](crate::Origin::Static) of its field: a store into
+    /// it is refused, as for a table the facts reconstructed), a box as a box, any other
+    /// object with at least one recipe step as a JDK object of the helper by its recipe
+    /// ([`Obj::Recipe`](crate::Obj::Recipe)), an `unknown` as an opaque value of its type. A
+    /// later seed of the same field replaces an earlier one.
+    ///
+    /// Importing is charged to `fuel` as a root call's arguments are: one unit per array
+    /// element and string code unit of each seed.
+    ///
+    /// # Errors
+    ///
+    /// [`Reason::Budget`] when `fuel` runs out and [`Reason::Size`] past the heap's bound
+    /// ([`HEAP_LIMIT`](crate::value::HEAP_LIMIT)); [`Reason::Unrepresentable`] for an object
+    /// value without recipe steps that is no box, or an `unknown` inside an array;
+    /// [`Reason::Depth`] for a value nested deeper than the value form allows. The
+    /// simulation is then begun with the seeds before the refused one; the caller should not
+    /// run it.
+    pub fn begin_seeded_simulation(
+        &mut self,
+        classes: &[TypeId],
+        seeds: &[(FieldId, dexrs_plugin::WireValue)],
+        fuel: &mut Fuel,
+    ) -> crate::refusal::EvalResult<()> {
+        self.begin_simulation(classes, &[]);
+        self.fuel = *fuel;
+        let out = self.import_seeds(seeds);
+        *fuel = self.fuel;
+        out
+    }
+
+    /// The imports of [`begin_seeded_simulation`](Self::begin_seeded_simulation).
+    fn import_seeds(
+        &mut self,
+        seeds: &[(FieldId, dexrs_plugin::WireValue)],
+    ) -> crate::refusal::EvalResult<()> {
+        for (f, w) in seeds {
+            self.charge(crate::value::wire_units(w) as u64)?;
+            let v = self.import(w, crate::value::Origin::Static(*f))?;
+            if let Some(sim) = self.sim.as_mut() {
+                sim.statics.insert(*f, v);
+            }
+        }
+        Ok(())
+    }
+
     /// The static stores the current simulation made, in order (later stores of a field
     /// supersede earlier ones).
     #[must_use]
@@ -214,7 +263,26 @@ impl Evaluator<'_, '_> {
         self.prefix_at(ir, frame, fuel, 0)
     }
 
+    /// [`run_prefix`](Self::run_prefix) at nesting `depth`, as a frame above the root site:
+    /// the handlers of the block it runs guard the framework members it names (§3.1,
+    /// `Evaluator::note_api`), so that an exact evaluation never admits a member above
+    /// `min-sdk` whose absence a handler there would catch.
     fn prefix_at(
+        &mut self,
+        ir: &MethodIr,
+        frame: &mut Frame,
+        fuel: &mut Fuel,
+        depth: usize,
+    ) -> PrefixRun {
+        self.guards
+            .push(crate::eval::GuardFrame::Handlers(Vec::new()));
+        let run = self.prefix_frame(ir, frame, fuel, depth);
+        self.guards.pop();
+        run
+    }
+
+    /// The body of [`prefix_at`](Self::prefix_at) within its guard frame.
+    fn prefix_frame(
         &mut self,
         ir: &MethodIr,
         frame: &mut Frame,
@@ -248,6 +316,11 @@ impl Evaluator<'_, '_> {
                 return run;
             };
             run.blocks.push(block);
+            // Each block is visited once; copying its handlers is within the graph's charge.
+            if let Some(crate::eval::GuardFrame::Handlers(h)) = self.guards.last_mut() {
+                h.clear();
+                h.extend_from_slice(&b.catches);
+            }
             if let Some((pred, edge)) = from {
                 self.fuel = *fuel;
                 let _ = self.enter_phis(ir, block, pred, edge, &mut frame.values);

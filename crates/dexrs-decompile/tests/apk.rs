@@ -61,9 +61,11 @@ mod tests {
             let entries = common::entries(&artifact);
             let program = common::program(&entries, Some(common::embedded()));
             let load = t.elapsed();
+            // DEXRS_ORACLE_TIDY=0 runs it without the tidy passes (docs/DECOMPILE.md §8.1),
+            // so that hink's javac errors are compared with tidy on and off.
             let opts = DecompileOptions {
                 threads: 16,
-                ..DecompileOptions::default()
+                ..oracle::options()
             };
             let t = Instant::now();
             let pool = rayon::ThreadPoolBuilder::new()

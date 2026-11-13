@@ -25,6 +25,7 @@
 //! [`UnitSignatures::ignored`].
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::sync::OnceLock;
 
 use dexrs_ir::{ConstValue, ExternMethod, Fuel, InvokeTarget, LocalRange, MethodIr, Op};
 use dexrs_model::{
@@ -45,6 +46,10 @@ const MAX_SCOPE_DEPTH: u32 = 16;
 const MAX_CLASSES: usize = 4096;
 /// How many supertypes one walk up a hierarchy visits at most.
 const MAX_SUPER_WALK: usize = 256;
+/// A class with more direct supertypes than this starts a walk up its hierarchy
+/// ([`UnitSignatures::as_super_in`]) from its [`StartWalk`]: the expansion of its own
+/// supertypes summarised once per set, instead of being rebuilt by every walk.
+const LAZY_START: usize = 64;
 /// How many nodes one substitution may visit and build.
 pub(crate) const SUBST_WORK: u64 = 4 * MAX_TYPE_NODES as u64;
 /// How many nodes one walk up a hierarchy ([`UnitSignatures::as_super`]) may visit and
@@ -218,6 +223,109 @@ pub struct UnitSignatures {
     object: Option<TypeId>,
     /// Whether the builder ran out of work units.
     exhausted: bool,
+    /// The start of a walk up the hierarchy of each class with more than [`LAZY_START`]
+    /// direct supertypes, computed on the first walk (the set is read-only by then).
+    starts: OnceLock<BTreeMap<TypeId, StartWalk>>,
+}
+
+/// What the first step of a breadth-first walk up the hierarchy of class `c` does
+/// ([`UnitSignatures::as_super_in`]) from the type `c` when `c` is not generic or the type
+/// is raw, and from `c<T..>`, `c` seen through its own type variables as `this` sees it
+/// ([`UnitSignatures::this_type`]), when `c` is generic. Every walk from such a start takes
+/// the same first step, so it is computed once; the walks then charge it in one go and pop
+/// the queued supertypes from it, building only those they visit (at most
+/// `MAX_SUPER_WALK`) instead of all of `c`'s supertypes, which a class implementing tens of
+/// thousands of interfaces once made quadratic. A walk from `c` with other arguments, and a
+/// class with many supertypes reached past the start, still expands them itself (each walk
+/// bounded by [`WALK_WORK`]).
+#[derive(Clone, Debug)]
+struct StartWalk {
+    /// Whether the class is generic: the `raw` step applies only to a raw type then.
+    generic: bool,
+    /// The step from the class not generic, or raw.
+    raw: StartStep,
+    /// The step from the generic class seen through its own type variables, with those
+    /// arguments; `None` for a class that is not generic.
+    own: Option<(Box<[TypeArg]>, StartStep)>,
+}
+
+/// One summarised first step of [`StartWalk`].
+#[derive(Clone, Debug)]
+struct StartStep {
+    /// The units the step charges, one at a time (every charge of the step is of one
+    /// unit): one per supertype, and the nodes each queued supertype's measure (a class
+    /// that is not generic) or substitution (a generic one through its own variables)
+    /// charges. When `fails`, the units up to and including the failing one's charges.
+    units: u64,
+    /// A supertype nests deeper than [`MAX_TYPE_DEPTH`], or its substitution would pass
+    /// [`MAX_TYPE_DEPTH`] or [`MAX_TYPE_NODES`]: the walk ends there, with `None`.
+    fails: bool,
+    /// The supertypes the step queues, in order: as declared for a class that is not
+    /// generic, erased for a raw generic one, substituted for one through its own
+    /// variables.
+    queued: Box<[(TypeId, Box<[TypeArg]>)]>,
+}
+
+impl StartWalk {
+    /// The first steps of a walk from class `info` of `sigs`.
+    fn of(sigs: &UnitSignatures, info: &ClassGeneric) -> Self {
+        let generic = !info.type_params.is_empty();
+        let raw = StartStep::of(info, |sup, g| {
+            if generic {
+                // A raw type sees its supertypes erased.
+                Some(sup.raw())
+            } else {
+                measure(sup, g)?;
+                Some(sup.clone())
+            }
+        });
+        let own = match sigs.this_type(info.ty) {
+            Type::Class { args, .. } if generic => {
+                let step = StartStep::of(info, |sup, g| {
+                    sigs.substitute_class_args_in(sup, TypeVarOwner::Class(info.ty), &args, g)
+                });
+                Some((args, step))
+            }
+            _ => None,
+        };
+        Self { generic, raw, own }
+    }
+}
+
+impl StartStep {
+    /// The first step of a walk from class `info`, each supertype the walk has not seen
+    /// (all but the class itself) built by `build`, which charges the [`Growth`] it is
+    /// given one unit at a time and gives `None` where the walk ends.
+    fn of(info: &ClassGeneric, mut build: impl FnMut(&Type, &mut Growth) -> Option<Type>) -> Self {
+        let mut units: u64 = 0;
+        let mut queued = Vec::new();
+        for sup in info.superclass.iter().chain(info.interfaces.iter()) {
+            units = units.saturating_add(1);
+            // The walk has seen the class itself only.
+            if sup.class_id().is_none_or(|c| c == info.ty) {
+                continue;
+            }
+            // Unbounded: only the shape of the supertype can end the walk here.
+            let mut g = Growth::new(u64::MAX);
+            let built = build(sup, &mut g);
+            units = units.saturating_add(g.used());
+            let Some(sup) = built else {
+                return Self {
+                    units,
+                    fails: true,
+                    queued: Box::default(),
+                };
+            };
+            if let Type::Class { ty, args } = sup {
+                queued.push((ty, args));
+            }
+        }
+        Self {
+            units,
+            fails: false,
+            queued: queued.into_boxed_slice(),
+        }
+    }
 }
 
 impl UnitSignatures {
@@ -422,9 +530,21 @@ impl UnitSignatures {
         }
         let mut queue: VecDeque<(TypeId, Box<[TypeArg]>)> = VecDeque::new();
         queue.push_back((ty, args.clone()));
+        // The supertypes the start's summarised first step queued, ahead of `queue`: they
+        // come off first, in order, as the step would have queued them before anything
+        // else ([`StartWalk`]).
+        let mut first: &[(TypeId, Box<[TypeArg]>)] = &[];
         let mut seen = HashSet::new();
         let mut visited = 0;
-        while let Some((cur, cur_args)) = queue.pop_front() {
+        loop {
+            let (cur, cur_args) = if let Some(((t, a), rest)) = first.split_first() {
+                first = rest;
+                (*t, a.clone())
+            } else if let Some(next) = queue.pop_front() {
+                next
+            } else {
+                break;
+            };
             visited += 1;
             if visited > MAX_SUPER_WALK {
                 break;
@@ -440,6 +560,28 @@ impl UnitSignatures {
                 continue;
             };
             let generic = !info.type_params.is_empty();
+            if visited == 1 {
+                if let Some(start) = self.start_walk(cur) {
+                    debug_assert_eq!(start.generic, generic);
+                    let step = if !generic || cur_args.is_empty() {
+                        Some(&start.raw)
+                    } else {
+                        start
+                            .own
+                            .as_ref()
+                            .filter(|(own, _)| **own == *cur_args)
+                            .map(|(_, step)| step)
+                    };
+                    if let Some(step) = step {
+                        g.take_units(step.units)?;
+                        if step.fails {
+                            return None;
+                        }
+                        first = &step.queued;
+                        continue;
+                    }
+                }
+            }
             for sup in info.superclass.iter().chain(info.interfaces.iter()) {
                 g.take(1)?;
                 if sup.class_id().is_none_or(|c| seen.contains(&c)) {
@@ -460,6 +602,22 @@ impl UnitSignatures {
             }
         }
         None
+    }
+
+    /// The summarised first step of a walk from class `c` ([`StartWalk`]), for a class with
+    /// more than [`LAZY_START`] direct supertypes.
+    fn start_walk(&self, c: TypeId) -> Option<&StartWalk> {
+        self.starts
+            .get_or_init(|| {
+                self.classes
+                    .iter()
+                    .filter(|(_, info)| {
+                        info.interfaces.len() + usize::from(info.superclass.is_some()) > LAZY_START
+                    })
+                    .map(|(&t, info)| (t, StartWalk::of(self, info)))
+                    .collect()
+            })
+            .get(&c)
     }
 
     /// `t` with its type variables replaced by the arguments `map` gives for them
@@ -616,6 +774,24 @@ impl Growth {
             .used
             .saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
         (self.used <= self.limit).then_some(())
+    }
+
+    /// Takes `n` nodes one at a time, as `n` calls of [`take`](Self::take)`(1)` that stop
+    /// at the first `None` would: past the budget, `used` ends one past the limit (or one
+    /// past where it was, when it was past already).
+    pub(crate) fn take_units(&mut self, n: u64) -> Option<()> {
+        if n == 0 {
+            return Some(());
+        }
+        let room = self.limit.saturating_sub(self.used);
+        if n <= room && self.used <= self.limit {
+            self.used = self.used.saturating_add(n);
+            Some(())
+        } else {
+            let ok = room.min(n);
+            self.used = self.used.saturating_add(ok).saturating_add(1);
+            None
+        }
     }
 }
 
@@ -2318,5 +2494,283 @@ mod tests {
         }
         let e = on_small_stack(move || sigs.erase(&t, TypeId(0)));
         assert_eq!(e, Type::class(TypeId(0)));
+    }
+
+    /// The walk of [`UnitSignatures::as_super_in`] as it was before [`StartWalk`]: every
+    /// walk expands its start's supertypes itself. The reference the summarised walk must
+    /// match, result and work charged alike.
+    fn as_super_reference(
+        sigs: &UnitSignatures,
+        t: &Type,
+        target: TypeId,
+        g: &mut Growth,
+    ) -> Option<Box<[TypeArg]>> {
+        let (ty, args) = match t {
+            Type::Class { ty, args } => (*ty, args),
+            Type::TypeVar(v) => {
+                g.take(1)?;
+                let bound = sigs.type_param(*v)?.bounds.first()?;
+                return match bound {
+                    Type::TypeVar(_) => None,
+                    b => as_super_reference(sigs, b, target, g),
+                };
+            }
+            _ => return None,
+        };
+        if ty == target {
+            g.take(args.len().saturating_add(1))?;
+            return (!args.is_empty()).then(|| args.clone());
+        }
+        let mut queue: VecDeque<(TypeId, Box<[TypeArg]>)> = VecDeque::new();
+        queue.push_back((ty, args.clone()));
+        let mut seen = HashSet::new();
+        let mut visited = 0;
+        while let Some((cur, cur_args)) = queue.pop_front() {
+            visited += 1;
+            if visited > MAX_SUPER_WALK {
+                break;
+            }
+            g.take(1)?;
+            if cur == target {
+                return (!cur_args.is_empty()).then_some(cur_args);
+            }
+            if !seen.insert(cur) {
+                continue;
+            }
+            let Some(info) = sigs.classes.get(&cur) else {
+                continue;
+            };
+            let generic = !info.type_params.is_empty();
+            for sup in info.superclass.iter().chain(info.interfaces.iter()) {
+                g.take(1)?;
+                if sup.class_id().is_none_or(|c| seen.contains(&c)) {
+                    continue;
+                }
+                let sup = if !generic {
+                    measure(sup, g)?;
+                    sup.clone()
+                } else if cur_args.is_empty() {
+                    sup.raw()
+                } else {
+                    sigs.substitute_class_args_in(sup, TypeVarOwner::Class(cur), &cur_args, g)?
+                };
+                if let Type::Class { ty, args } = sup {
+                    queue.push_back((ty, args));
+                }
+            }
+        }
+        None
+    }
+
+    /// A hierarchy with many direct supertypes: class 100 (not generic) and class 101
+    /// (generic in one variable) each list `n` interfaces 1000.. (every third generic in
+    /// one variable and given `String` or, for 101, its variable; every fifth extending
+    /// interface 5000, generic, through its own variable), interface 1003 twice, itself,
+    /// and, when `deep` is set, an interface whose argument nests past [`MAX_TYPE_DEPTH`]
+    /// at position `n / 2`.
+    fn wide(n: u32, deep: bool) -> UnitSignatures {
+        let string = Type::class(TypeId(2));
+        let mut classes = vec![generic(TypeId(5000), 1, None)];
+        let list = |own: TypeId, arg: &Type| -> Vec<Type> {
+            let mut out = Vec::new();
+            for k in 0..n {
+                let ty = TypeId(1000 + k);
+                if deep && k == n / 2 {
+                    let mut t = string.clone();
+                    for _ in 0..=MAX_TYPE_DEPTH {
+                        t = cls(1000 + 3 * k, vec![of(t)]);
+                    }
+                    out.push(t);
+                    continue;
+                }
+                out.push(if k % 3 == 0 {
+                    cls(ty.0, vec![of(arg.clone())])
+                } else {
+                    Type::class(ty)
+                });
+                if k == 3 {
+                    out.push(Type::class(ty));
+                    out.push(Type::class(own));
+                }
+            }
+            out
+        };
+        let c100 = ClassGeneric {
+            interfaces: list(TypeId(100), &string).into(),
+            ..generic(TypeId(100), 0, Some(Type::class(TypeId(0))))
+        };
+        let t101 = var(TypeVarOwner::Class(TypeId(101)), 0);
+        let c101 = ClassGeneric {
+            interfaces: list(TypeId(101), &t101).into(),
+            ..generic(TypeId(101), 1, Some(Type::class(TypeId(0))))
+        };
+        classes.push(c100);
+        classes.push(c101);
+        for k in 0..n {
+            let ty = TypeId(1000 + k);
+            let params = usize::from(k % 3 == 0);
+            let sup5000 = (k % 5 == 0).then(|| {
+                if params == 1 {
+                    cls(5000, vec![of(var(TypeVarOwner::Class(ty), 0))])
+                } else {
+                    cls(5000, vec![of(string.clone())])
+                }
+            });
+            classes.push(ClassGeneric {
+                interfaces: sup5000.into_iter().collect(),
+                ..generic(ty, params, None)
+            });
+        }
+        set(classes)
+    }
+
+    #[test]
+    fn a_walk_from_a_class_with_many_supertypes_answers_as_before() {
+        // The summarised first step (`StartWalk`) gives every walk the result and the work
+        // the walk that expanded its start itself gave: from a class that is not generic,
+        // from a raw generic one, from a generic one through its own variables (as `this`
+        // sees it) and from a parameterised one (which expands itself), to each of its
+        // supertypes, to a supertype of those, to one it does not reach, and to itself, on
+        // budgets from a few nodes to the default, with a supertype that nests too deep and
+        // without one.
+        let string = Type::class(TypeId(2));
+        let mut compared = 0usize;
+        let mut found = 0usize;
+        for deep in [false, true] {
+            let sigs = wide(300, deep);
+            let starts = [
+                Type::class(TypeId(100)),
+                Type::class(TypeId(101)),
+                sigs.this_type(TypeId(101)),
+                cls(101, vec![of(string.clone())]),
+            ];
+            assert_eq!(
+                starts[2],
+                cls(101, vec![of(var(TypeVarOwner::Class(TypeId(101)), 0))])
+            );
+            let mut targets: Vec<TypeId> = (0..300).map(|k| TypeId(1000 + k)).collect();
+            targets.extend([TypeId(5000), TypeId(100), TypeId(101), TypeId(4242)]);
+            for start in &starts {
+                for &target in &targets {
+                    for limit in [3, 40, 401, 1000, 4000, WALK_WORK, u64::MAX / 2] {
+                        let mut a = Growth::new(limit);
+                        let mut b = Growth::new(limit);
+                        let got = sigs.as_super_in(start, target, &mut a);
+                        let want = as_super_reference(&sigs, start, target, &mut b);
+                        assert_eq!(
+                            (&got, a.used()),
+                            (&want, b.used()),
+                            "{start:?} -> {target:?}, limit {limit}, deep {deep}"
+                        );
+                        compared += 1;
+                        found += usize::from(got.is_some());
+                    }
+                }
+            }
+        }
+        assert!(compared > 10_000 && found > 500, "{compared} {found}");
+    }
+
+    #[test]
+    fn walks_from_a_class_with_twenty_thousand_interfaces_take_linear_time() {
+        // The hostile `each` shape of dexrs-decompile's tests/hostile.rs: one walk per
+        // interface from a class listing 20,000 of them. Every walk expanded all of them
+        // (past the default budget, so each answered `None` after 16,384 nodes): 20,000
+        // walks took 9.9 s in a release build. Now the class's first step is summarised once
+        // and charged in one go.
+        let n = 20_000u32;
+        let mut c = generic(TypeId(100), 0, Some(Type::class(TypeId(0))));
+        c.interfaces = (0..n).map(|k| Type::class(TypeId(1000 + k))).collect();
+        let mut classes = vec![c];
+        classes.extend((0..n).map(|k| generic(TypeId(1000 + k), 0, None)));
+        let sigs = set(classes);
+        let from = Type::class(TypeId(100));
+        let start = std::time::Instant::now();
+        for k in 0..n {
+            assert_eq!(sigs.as_super(&from, TypeId(1000 + k)), None);
+        }
+        let t = start.elapsed();
+        assert!(
+            t < std::time::Duration::from_secs(2),
+            "{n} walks took {t:?}"
+        );
+        // The same answers and work as the walk that expands the class itself, sampled.
+        for k in (0..n).step_by(997) {
+            let (mut a, mut b) = (Growth::new(WALK_WORK), Growth::new(WALK_WORK));
+            assert_eq!(
+                sigs.as_super_in(&from, TypeId(1000 + k), &mut a),
+                as_super_reference(&sigs, &from, TypeId(1000 + k), &mut b)
+            );
+            assert_eq!(a.used(), b.used());
+        }
+    }
+
+    #[test]
+    fn walks_from_a_generic_class_with_twenty_thousand_interfaces_take_linear_time() {
+        // The same shape with `Sub<T>` generic, every other interface generic and given
+        // `T`, the walks starting from `Sub<T>` as `this` sees it (the typer's interface
+        // view, legalise's `super` calls). Each walk substituted `T` into all 20,000
+        // interfaces again (3.4 s for 12,000 walks over 12,000 interfaces in a release
+        // build); the step from the class's own variables is summarised like a raw one's.
+        let n = 20_000u32;
+        let sub = TypeId(100);
+        let t = var(TypeVarOwner::Class(sub), 0);
+        let mut c = generic(sub, 1, Some(Type::class(TypeId(0))));
+        c.interfaces = (0..n)
+            .map(|k| {
+                if k % 2 == 0 {
+                    cls(1000 + k, vec![of(t.clone())])
+                } else {
+                    Type::class(TypeId(1000 + k))
+                }
+            })
+            .collect();
+        let mut classes = vec![c];
+        classes.extend((0..n).map(|k| generic(TypeId(1000 + k), usize::from(k % 2 == 0), None)));
+        let sigs = set(classes);
+        let from = sigs.this_type(sub);
+        assert_eq!(from, cls(100, vec![of(t.clone())]));
+        // Past the default budget, as from a raw start: every walk answers `None`.
+        let start = std::time::Instant::now();
+        for k in 0..n {
+            assert_eq!(sigs.as_super(&from, TypeId(1000 + k)), None, "{k}");
+        }
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "{n} walks took {elapsed:?}"
+        );
+        for k in (0..n).step_by(997) {
+            let (mut a, mut b) = (Growth::new(WALK_WORK), Growth::new(WALK_WORK));
+            assert_eq!(
+                sigs.as_super_in(&from, TypeId(1000 + k), &mut a),
+                as_super_reference(&sigs, &from, TypeId(1000 + k), &mut b)
+            );
+            assert_eq!(a.used(), b.used());
+        }
+    }
+
+    #[test]
+    fn taking_units_one_at_a_time_stops_one_past_the_limit() {
+        for (used, limit, n) in [
+            (0, 10, 10),
+            (0, 10, 11),
+            (5, 10, 100),
+            (10, 10, 1),
+            (12, 10, 3),
+            (3, 10, 0),
+        ] {
+            let mut a = Growth { used, limit };
+            let mut b = Growth { used, limit };
+            let got = a.take_units(n);
+            let mut want = Some(());
+            for _ in 0..n {
+                if b.take(1).is_none() {
+                    want = None;
+                    break;
+                }
+            }
+            assert_eq!((got, a.used), (want, b.used), "{used} {limit} {n}");
+        }
     }
 }

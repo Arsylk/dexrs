@@ -5,17 +5,25 @@
 //!
 //! The plugin offers one hook, the IR stage ([`IrStage`](dexrs_plugin::IrStage), implemented
 //! by [`StringDecrypt`] itself, so that `--plugins string-decrypt` runs it): the facts' scan
-//! and merge ([`scan_class`], [`merge_scans`]), [`clean_method`] (folds, opaque branches and
-//! removals, `docs/DEOBF.md` §1 to §7), [`method_notes`] (the method comment, §12.2) and
-//! [`stage_report`] (the stage's section of `report.json`, §12.3). The JVM helper calls,
-//! reflection, forwarder inlining, the out-param and singleton features and the assumption
-//! modes arrive with stage 4b. The crate's parts:
+//! and merge ([`scan_class`], [`merge_scans`]), [`clean_method_with`] (folds, opaque branches,
+//! reflection de-indirection and removals, `docs/DEOBF.md` §1 to §8, with the run's JVM
+//! helper), [`method_notes`] (the method comment, §12.2) and [`stage_report`] (the stage's
+//! section of `report.json`, §12.3). Forwarder inlining, the out-param and singleton features,
+//! junk statics and the assumption modes arrive with plugin run P5. The crate's parts:
 //!
-//! - **The stage** ([`clean_method`]): one pass proves values constant (arithmetic, static
-//!   and instance reads the facts allow, table and local-array elements, root calls of
-//!   program methods and JDK members, builder observers, and the objects a method builds
-//!   itself, replayed under §5.4's rule), then the fold boundary of §6, the sweeps of §7 and
-//!   a rebuilt IR; the records of §12.2 say what changed.
+//! - **The stage** ([`clean_method_with`], [`clean_method`] without a helper): one pass
+//!   proves values constant (arithmetic, static and instance reads the facts allow, the
+//!   simulation's values of a class's own statics in its `<clinit>`, table and local-array
+//!   elements, root calls of program methods and JDK members, reflective chains, builder
+//!   observers, and the objects a method builds itself, replayed under §5.4's rule); then
+//!   reflective calls are made direct under §8.2's six conditions (peeling at most
+//!   [`MAX_PEEL`] `Method.invoke` layers) and `Boxed.valueOf(x).xxxValue()` pairs collapse to
+//!   `x`; then the fold boundary of §6 (a *plain* value, a static or instance `String` read or
+//!   a constant, is never a replacement, §6.2), the sweeps of §7 (the reflective scaffolding
+//!   of §7.3 included) and a rebuilt IR; the records of §12.2 say what changed, and a
+//!   method's record counts the static reads admitted only because of `trust-statics`
+//!   ([`TRUST_READ_KEYS`]) and the removals resting on the framework-initialisation
+//!   assumption ([`FRAMEWORK_INIT_KEY`]).
 //! - **Options** (§12.1): [`OPTIONS`] is the schema, [`DeobfOptions`] the typed value
 //!   ([`DeobfOptions::from_plugin`]).
 //! - **Facts** (§4): [`EvalFacts`] is what the evaluator reads of the whole-program facts,
@@ -45,7 +53,9 @@
 //! - **The JDK table** (§3.2): [`jdk::MEMBERS`], one row per candidate member with its
 //!   plugin handler, [`jdk::Home`], API level and citation ([`jdk::CITATIONS`]), and the Rust
 //!   emulations of the rows whose home is Rust. [`platform::ROWS`] records the §3.6 rows
-//!   this stage confirmed.
+//!   confirmed against their sources; a row not confirmed at `min-sdk` takes its fallback.
+//! - **Reflection** (§8.1): [`reflect`] resolves classes and members by the JDK's lookup
+//!   rules over the model and the class set, and decides §8.2 (2)'s accessibility.
 //! - **Refusals**: every evaluation that stops without a value says why ([`Refusal`],
 //!   [`Reason`]); none is ever read as "the original throws" (§3.1).
 //!
@@ -78,6 +88,7 @@ mod local;
 mod options;
 pub mod platform;
 mod prefix;
+pub mod reflect;
 mod refusal;
 mod replay;
 mod scan;
@@ -97,13 +108,17 @@ pub use prefix::{PrefixRun, PrefixStop, can_throw, handler_always_throws};
 pub use refusal::{EvalResult, Reason, Refusal};
 pub use replay::replay_builder;
 pub use scan::{
-    ClinitOrderRefusal, DuringEnlargement, EnlargeCause, UnresolvedWrite, UnscannedReason,
-    merge_scans, scan_class,
+    ClinitOrderRefusal, DuringEnlargement, EnlargeCause, TrustCounts, TrustRule, UnresolvedWrite,
+    UnscannedReason, WriteKind, merge_scans, scan_class,
 };
-pub use stage::{FRAMEWORK_INIT_KEY, clean_method, method_notes, stage_report};
+pub use stage::{
+    FRAMEWORK_INIT_KEY, MAX_PEEL, TRUST_READ_KEYS, clean_method, clean_method_with, method_notes,
+    stage_report,
+};
 pub use value::{
     ArrData, ArrayObj, B64Variant, BoxKind, CharsetKind, DigestAlg, EXPORT_LIMIT, EvalValue,
-    Exported, HEAP_LIMIT, Heap, Obj, ObjId, OpaqueId, Origin, ScratchObj, box_value, wire_units,
+    Exported, HEAP_LIMIT, Heap, MemberHandle, Obj, ObjId, OpaqueId, Origin, ScratchObj, box_value,
+    wire_units,
 };
 
 /// The plugin's id, which `--plugins` and `-P string-decrypt.<option>` name.
@@ -127,7 +142,7 @@ const fn flag(name: &'static str, default: bool, doc: &'static str) -> OptionSpe
 /// text defaults, which a constant cannot build, so the table is built once on first use.
 /// The jadx plugin's `enabled` is `--plugins string-decrypt`; its `decrypt-strings` is not an
 /// option (decryption is evaluation, governed by `fold-helper-calls`).
-pub static OPTIONS: LazyLock<[OptionSpec; 20]> = LazyLock::new(|| {
+pub static OPTIONS: LazyLock<[OptionSpec; 21]> = LazyLock::new(|| {
     let text = |name: &'static str, default: &str, doc: &'static str| OptionSpec {
         name,
         kind: OptionKind::Str,
@@ -237,6 +252,12 @@ pub static OPTIONS: LazyLock<[OptionSpec; 20]> = LazyLock::new(|| {
             true,
             "run registered replacement pipelines",
         ),
+        flag(
+            "trust-statics",
+            true,
+            "assume the program does not tamper with its own statics through code the facts \
+             cannot resolve (off: the strict rules)",
+        ),
     ]
 });
 
@@ -271,7 +292,7 @@ mod tests {
     use super::*;
 
     /// The options of `docs/DEOBF.md` §12.1, with their defaults as value text.
-    const TABLE: [(&str, &str); 20] = [
+    const TABLE: [(&str, &str); 21] = [
         ("fold-consts", "true"),
         ("fold-helper-calls", "true"),
         ("fold-reflective-bridges", "true"),
@@ -292,6 +313,7 @@ mod tests {
         ("cipher", "AES/ECB/PKCS5Padding"),
         ("key-tail-len", "16"),
         ("script-pipelines", "true"),
+        ("trust-statics", "true"),
     ];
 
     #[test]
@@ -316,7 +338,7 @@ mod tests {
             PluginOptions::resolve(&[&PLUGIN], &[ID], &["string-decrypt.min-sdk=21"]).unwrap();
         assert_eq!(opts.int(ID, "min-sdk"), Some(21));
         assert_eq!(opts.str(ID, "cipher"), Some("AES/ECB/PKCS5Padding"));
-        assert_eq!(opts.iter().count(), 20);
+        assert_eq!(opts.iter().count(), 21);
         let hooks = HookSet::collect(&[&PLUGIN], &opts).unwrap();
         assert_eq!(hooks.plugins, [(ID, VERSION)]);
         assert!(hooks.stage.is_some() && hooks.passes.is_empty());

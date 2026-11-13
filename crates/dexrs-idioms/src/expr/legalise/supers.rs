@@ -302,6 +302,11 @@ fn helper_target(s: &SynthMethodAst) -> Option<MethodId> {
 /// The supertype of the class `cx` describes that a `super` call of a method of class
 /// `owner` searches: the superclass when `owner` is a proper superclass, the interface
 /// itself when the class implements it directly; `None` otherwise.
+///
+/// Whether the class implements `owner` directly is read from its definition's interface
+/// list (what its declaration copies), not from the declaration, which decodes the class's
+/// `Signature` each time: once per `invoke-super`, that made a class with a long signature
+/// cost its calls times its signature's parts.
 fn searched_super(cx: &Cx<'_>, owner: TypeId) -> Option<JType> {
     let class = cx.class.ty;
     let program = cx.program();
@@ -310,9 +315,12 @@ fn searched_super(cx: &Cx<'_>, owner: TypeId) -> Option<JType> {
     }
     let is_interface = cx.with_typer(|t| t.is_interface(owner))?;
     if is_interface {
-        let direct = program
-            .class_decl(class)
-            .is_some_and(|d| d.interfaces.contains(&owner));
+        let direct = match program.class(class) {
+            Some(def) => def.interfaces.contains(&owner),
+            None => program
+                .class_decl(class)
+                .is_some_and(|d| d.interfaces.contains(&owner)),
+        };
         if !direct {
             return None;
         }

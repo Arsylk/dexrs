@@ -295,6 +295,19 @@ pub(crate) fn fits(w: &WireValue, want: &str) -> bool {
                     OBJECT | "Ljava/lang/Cloneable;" | "Ljava/io/Serializable;"
                 )
         }
+        // A box: its class, or a supertype every box class has (`Number` for the numeric
+        // ones).
+        WireValue::Object { ty, .. }
+            if is_immutable_type(ty) && &**ty != STRING && &**ty != CLASS =>
+        {
+            &**ty == want
+                || matches!(
+                    want,
+                    OBJECT | "Ljava/lang/Comparable;" | "Ljava/io/Serializable;"
+                )
+                || (want == "Ljava/lang/Number;"
+                    && !matches!(&**ty, "Ljava/lang/Boolean;" | "Ljava/lang/Character;"))
+        }
         _ => false,
     }
 }

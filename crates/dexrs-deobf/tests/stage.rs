@@ -22,8 +22,8 @@ use std::sync::OnceLock;
 
 use dexrs_container::{Artifact, Bytes};
 use dexrs_deobf::{
-    ClassFacts, DeobfOptions, EvalFacts, FRAMEWORK_INIT_KEY, Flow, clean_method, method_notes,
-    stage_report,
+    ClassFacts, DeobfOptions, EvalFacts, FRAMEWORK_INIT_KEY, Flow, TRUST_READ_KEYS, TrustRule,
+    clean_method, method_notes, stage_report,
 };
 use dexrs_ir::{BlockId, ConstValue, Fuel, MethodIr, Op, Terminator};
 use dexrs_model::{ClassSet, FieldId, MethodId, Program, Role, TypeId};
@@ -44,18 +44,98 @@ const SITES: usize = 64;
 /// The replayed table arguments of `s.G.tableArgs`.
 const REPLAYS: usize = 4;
 
+/// The two sizes of the generated reflective methods of `s.G`, in sites: the cost per site
+/// of the larger may not grow past a small factor of the smaller's.
+const REFLECTIVE: [usize; 2] = [250, 1000];
+
+/// The length of the string `s.G.bigString` returns.
+const BIG: usize = 4000;
+
+/// One reflective site of the generated methods: `s.G.class.getMethod("m", new
+/// Class[]{String.class}).invoke(null, new Object[]{"x"})`, with `v2` holding 1 and `v4` 0.
+const REFLECTIVE_SITE: &str = "    const-class v0, Ls/G;
+    const-string v1, \"m\"
+    new-array v3, v2, [Ljava/lang/Class;
+    const-class v5, Ljava/lang/String;
+    aput-object v5, v3, v4
+    invoke-virtual {v0, v1, v3}, Ljava/lang/Class;->getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
+    move-result-object v0
+    new-array v3, v2, [Ljava/lang/Object;
+    const-string v5, \"x\"
+    aput-object v5, v3, v4
+    const/4 v6, 0
+    invoke-virtual {v0, v6, v3}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
+";
+
+/// One lookup site of `s.G.lookups*`: the handle of `s.G.class.getMethod("m", new
+/// Class[]{String.class})` stored to `s.G.h`, so that it stays read.
+const LOOKUP_SITE: &str = "    const-class v0, Ls/G;
+    const-string v1, \"m\"
+    new-array v3, v2, [Ljava/lang/Class;
+    const-class v5, Ljava/lang/String;
+    aput-object v5, v3, v4
+    invoke-virtual {v0, v1, v3}, Ljava/lang/Class;->getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
+    move-result-object v0
+    sput-object v0, Ls/G;->h:Ljava/lang/reflect/Method;
+";
+
 /// The generated class `s.G`:
 ///
 /// - `tableLengths()I`: [`SITES`] reads of `S.TABLE`'s length, summed;
 /// - `tableHashes()V`: [`SITES`] discarded `Arrays.hashCode(S.TABLE)` calls;
 /// - `tableArgs()I`: [`REPLAYS`] calls `S.isTable(S.TABLE)`, summed;
 /// - `wide(I)V`: a switch of [`WIDE_CASES`] cases, each an unused read of `C.f` (whose class
-///   is not init-pure, so no read may go and none dominates another).
+///   is not init-pure, so no read may go and none dominates another);
+/// - `m(Ljava/lang/String;)V`: an empty public static target, and `h`, a static `Method`;
+/// - `reflOne<K>()V`, for each K of [`REFLECTIVE`]: K [`REFLECTIVE_SITE`]s in one block;
+/// - `reflBlocks<K>(I)V`: the same with an `if-eqz` ending a block after each site;
+/// - `lookups<K>()V`: K [`LOOKUP_SITE`]s, each handle stored to `h`;
+/// - `bigString()Ljava/lang/String;` returns a constant of [`BIG`] characters, and
+///   `bigLength()I` its length.
 fn generated() -> String {
     use std::fmt::Write as _;
     let mut g = String::from(
         ".class public final Ls/G;\n.super Ljava/lang/Object;\n.source \"G.java\"\n\n",
     );
+    g.push_str(".field public static h:Ljava/lang/reflect/Method;\n\n");
+    g.push_str(".method public static m(Ljava/lang/String;)V\n    .registers 1\n    return-void\n.end method\n\n");
+    for k in REFLECTIVE {
+        writeln!(
+            g,
+            ".method public static reflOne{k}()V\n    .registers 7\n    const/4 v2, 1\n    const/4 v4, 0"
+        )
+        .unwrap();
+        for _ in 0..k {
+            g.push_str(REFLECTIVE_SITE);
+        }
+        g.push_str("    return-void\n.end method\n\n");
+        writeln!(
+            g,
+            ".method public static reflBlocks{k}(I)V\n    .registers 8\n    const/4 v2, 1\n    const/4 v4, 0"
+        )
+        .unwrap();
+        for j in 0..k {
+            g.push_str(REFLECTIVE_SITE);
+            writeln!(g, "    if-eqz p0, :b{j}\n    :b{j}").unwrap();
+        }
+        g.push_str("    return-void\n.end method\n\n");
+        writeln!(
+            g,
+            ".method public static lookups{k}()V\n    .registers 6\n    const/4 v2, 1\n    const/4 v4, 0"
+        )
+        .unwrap();
+        for _ in 0..k {
+            g.push_str(LOOKUP_SITE);
+        }
+        g.push_str("    return-void\n.end method\n\n");
+    }
+    writeln!(
+        g,
+        ".method public static bigString()Ljava/lang/String;\n    .registers 1\n    const-string v0, \"{}\"\n    return-object v0\n.end method\n",
+        "a".repeat(BIG)
+    )
+    .unwrap();
+    g.push_str(".method public static bigLength()I\n    .registers 1\n    invoke-static {}, Ls/G;->bigString()Ljava/lang/String;\n    move-result-object v0\n    invoke-virtual {v0}, Ljava/lang/String;->length()I\n    move-result v0\n    return v0\n.end method\n\n");
     g.push_str(".method public static tableLengths()I\n    .registers 3\n    const/4 v0, 0\n");
     for _ in 0..SITES {
         g.push_str(
@@ -134,6 +214,95 @@ fn dex() -> Option<&'static [u8]> {
         bytes
     })
     .as_deref()
+}
+
+/// The Java fixtures of `tests/data/stage/java` (reflective calls, §8.2), compiled with
+/// `javac --release 17` and `d8 --min-api 21` into one DEX, once per test binary; `None`
+/// (the reason printed) when `javac` or `d8` cannot run. Built under the target directory's
+/// temporary directory, read, and the directory removed.
+fn java_dex() -> Option<&'static [u8]> {
+    static DEX: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+    DEX.get_or_init(|| {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/stage/java");
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("dexrs-deobf-stage-java-{}", std::process::id()));
+        let classes = dir.join("classes");
+        std::fs::create_dir_all(&classes).expect("build directory");
+        let mut sources: Vec<PathBuf> = std::fs::read_dir(src.join("r"))
+            .expect("java sources")
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "java"))
+            .collect();
+        sources.sort();
+        let javac = Command::new("javac")
+            .args(["--release", "17", "-g", "-d"])
+            .arg(&classes)
+            .args(&sources)
+            .output();
+        match javac {
+            Ok(o) if o.status.success() => {}
+            Ok(o) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                panic!("javac failed: {}", String::from_utf8_lossy(&o.stderr))
+            }
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                eprintln!("skipped: javac cannot run: {e}");
+                return None;
+            }
+        }
+        let mut class_files: Vec<PathBuf> = std::fs::read_dir(classes.join("r"))
+            .expect("classes")
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        class_files.sort();
+        let out = dir.join("out");
+        std::fs::create_dir_all(&out).expect("d8 output");
+        let d8 = Command::new("d8")
+            .args(["--min-api", "21", "--debug", "--output"])
+            .arg(&out)
+            .args(&class_files)
+            .output();
+        let bytes = match d8 {
+            Ok(o) if o.status.success() => std::fs::read(out.join("classes.dex")).ok(),
+            Ok(o) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                panic!("d8 failed: {}", String::from_utf8_lossy(&o.stderr))
+            }
+            Err(e) => {
+                eprintln!("skipped: d8 cannot run: {e}");
+                None
+            }
+        };
+        std::fs::remove_dir_all(&dir).expect("remove the build directory");
+        bytes
+    })
+    .as_deref()
+}
+
+/// Runs `f` over the program of the Java fixtures.
+fn with_java<R>(f: impl FnOnce(&Program<'_>) -> R) -> Option<R> {
+    let dex = java_dex()?;
+    let artifact =
+        Artifact::from_bytes("classes.dex", Bytes::from_vec(dex.to_vec())).expect("open");
+    let entries = artifact.dex_entries().expect("entries");
+    let mut program = Program::new();
+    program.set_framework(framework()).expect("framework");
+    for entry in &entries {
+        program
+            .add_dex_with(
+                &entry.to_string(),
+                entry.open().expect("dex"),
+                Role::Primary,
+                true,
+            )
+            .expect("add dex");
+    }
+    program.finish().expect("finish");
+    program.build_xrefs();
+    Some(f(&program))
 }
 
 fn framework() -> &'static ClassSet {
@@ -237,6 +406,19 @@ fn clean_used(
     desc: &str,
     fuel: u64,
 ) -> (StageOutcome, u64) {
+    clean_used_with(p, facts, &opts(), class, name, desc, fuel)
+}
+
+/// [`clean_used`] under options `o`.
+fn clean_used_with(
+    p: &Program<'_>,
+    facts: &EvalFacts,
+    o: &DeobfOptions,
+    class: &str,
+    name: &str,
+    desc: &str,
+    fuel: u64,
+) -> (StageOutcome, u64) {
     let m = method(p, class, name, desc);
     let ir = dexrs_lift::lift_method(p, m, &mut Fuel::new(50_000_000)).unwrap();
     let lift = |m: MethodId, fuel: &mut Fuel| -> Option<MethodIr> {
@@ -246,7 +428,7 @@ fn clean_used(
         ir
     };
     let mut budget = Fuel::new(fuel);
-    let out = clean_method(p, facts, &ir, &opts(), &lift, &mut budget);
+    let out = clean_method(p, facts, &ir, o, &lift, &mut budget);
     if let StageOutcome::Cleaned { ir: c, .. } = &out {
         if let Err(e) = dexrs_ir::verify_with(c, p.symbols()) {
             panic!("{name}: {e}");
@@ -565,6 +747,7 @@ fn static_tables_and_scalars_fold_outside_their_initialisation() {
             WireValue::Array(WireArray::Int(vec![1, 2, 3, 4])),
         );
         facts.insert_static(field(p, "Ls/S;", "NAME"), s, WireValue::string("nm"));
+        facts.insert_static(field(p, "Ls/S;", "COUNT"), s, WireValue::Int(41));
         let out = clean(p, &facts, "table", "()I");
         let (ir, r) = cleaned(&out);
         assert_eq!(returned(p, ir), Some(WireValue::Int(3)));
@@ -584,18 +767,35 @@ fn static_tables_and_scalars_fold_outside_their_initialisation() {
             o,
             Op::ArrayGet { .. } | Op::StaticGet { .. }
         )));
-        let out = clean(p, &facts, "name", "()Ljava/lang/String;");
+        // A bare read of a static is a plain value (§6.2): never a replacement, so `name()`
+        // and `count()` keep their reads, with no record and no comment.
+        for (name, desc) in [("name", "()Ljava/lang/String;"), ("count", "()I")] {
+            let out = clean(p, &facts, name, desc);
+            assert!(
+                matches!(out, StageOutcome::Unchanged { .. }),
+                "{name}: {out:?}"
+            );
+            assert!(record(&out).folds.is_empty(), "{name}");
+            assert!(method_notes(record(&out), &opts()).is_empty(), "{name}");
+        }
+        // A phi of two reads of the same static is plain too.
+        let out = clean(p, &facts, "countPhi", "(I)I");
+        assert!(matches!(out, StageOutcome::Unchanged { .. }), "{out:?}");
+        // What an evaluated operation computes from them folds, and the read goes with it.
+        let out = clean(p, &facts, "nameLength", "()I");
         let (ir, r) = cleaned(&out);
-        assert_eq!(returned(p, ir), Some(WireValue::string("nm")));
-        assert_eq!(
-            method_notes(r, &opts()),
-            vec!["dex-rs deobf: 1 folds; strings: \"nm\"".into()] as Vec<Box<str>>
-        );
-        // A read that may run during S's initialisation: refused, clinit-order.
-        let name = method(p, "Ls/S;", "name", "()Ljava/lang/String;");
+        assert_eq!(returned(p, ir), Some(WireValue::Int(2)));
+        assert_eq!(kinds(r).first(), Some(&FoldKind::JdkCall));
+        assert!(!has_op(ir, |o| matches!(o, Op::StaticGet { .. })));
+        let out = clean(p, &facts, "countPlusOne", "()I");
+        let (ir, r) = cleaned(&out);
+        assert_eq!(returned(p, ir), Some(WireValue::Int(42)));
+        assert_eq!(kinds(r).first(), Some(&FoldKind::Constant));
+        // A read whose computation may run during S's initialisation: refused, clinit-order.
+        let name = method(p, "Ls/S;", "nameLength", "()I");
         let mut during = s_facts(p, &[name]);
         during.insert_static(field(p, "Ls/S;", "NAME"), s, WireValue::string("nm"));
-        let out = clean(p, &during, "name", "()Ljava/lang/String;");
+        let out = clean(p, &during, "nameLength", "()I");
         assert!(matches!(out, StageOutcome::Unchanged { .. }), "{out:?}");
         assert!(record(&out).refusals.contains_key("clinit-order"));
         // No fact: mutable.
@@ -610,13 +810,14 @@ fn static_tables_and_scalars_fold_outside_their_initialisation() {
 }
 
 #[test]
-fn an_instance_string_folds_and_its_read_stays() {
+fn an_instance_string_is_plain_and_what_is_computed_from_it_folds() {
     with_program(|p| {
         let mut facts = EvalFacts::new();
         facts.insert_instance_string(
             field(p, "Ls/T;", "tag"),
             "tagged".encode_utf16().collect::<Vec<_>>(),
         );
+        // The read alone is a plain value (§6.2): it stays as written.
         let (_, out) = clean_with(
             p,
             &facts,
@@ -626,8 +827,19 @@ fn an_instance_string_folds_and_its_read_stays() {
             "(Ls/T;)Ljava/lang/String;",
             10_000_000,
         );
+        assert!(matches!(out, StageOutcome::Unchanged { .. }), "{out:?}");
+        // Its length folds; the read stays (it may throw).
+        let (_, out) = clean_with(
+            p,
+            &facts,
+            &opts(),
+            "Ls/S;",
+            "fieldLength",
+            "(Ls/T;)I",
+            10_000_000,
+        );
         let (ir, _) = cleaned(&out);
-        assert_eq!(returned(p, ir), Some(WireValue::string("tagged")));
+        assert_eq!(returned(p, ir), Some(WireValue::Int(6)));
         assert!(
             has_op(ir, |o| matches!(o, Op::InstanceGet { .. })),
             "the read may throw"
@@ -955,17 +1167,12 @@ fn reads_of_a_large_table_cost_no_copy_and_replays_charge_its_elements() {
             used >= REPLAYS as u64 * n,
             "{REPLAYS} replays used {used} fuel"
         );
-        let (out, _) = clean_used(p, &facts, "Ls/G;", "tableArgs", "()I", REPLAYS as u64 * n);
-        assert!(
-            matches!(
-                out,
-                StageOutcome::Refused {
-                    reason: "budget",
-                    ..
-                }
-            ),
-            "{out:?}"
-        );
+        // A budget the replays do not fit in: they share at most half of it, those past the
+        // share are refused (`size`), and the method still completes.
+        let (out, used) = clean_used(p, &facts, "Ls/G;", "tableArgs", "()I", REPLAYS as u64 * n);
+        assert!(!matches!(out, StageOutcome::Refused { .. }), "{out:?}");
+        assert!(record(&out).refusals.contains_key("size"), "{out:?}");
+        assert!(used <= REPLAYS as u64 * n);
     });
 }
 
@@ -1052,5 +1259,952 @@ fn dominance_spans_agree_with_normal_completion_dominance() {
             }
         }
         assert!(checked > 100);
+    });
+}
+
+#[test]
+fn ranked_reachability_agrees_with_a_search_of_every_block() {
+    with_program(|p| {
+        let mut checked = 0usize;
+        for class in ["Ls/S;", "Ls/T;", "Ls/C;", "Ls/K;"] {
+            let cd = p.class(ty(p, class)).unwrap();
+            for md in &cd.methods {
+                let Ok(ir) = dexrs_lift::lift_method(p, md.id, &mut Fuel::new(5_000_000)) else {
+                    continue;
+                };
+                let flow = Flow::new(&ir);
+                let n = ir.blocks.len();
+                for a in (0..n as u32).map(BlockId) {
+                    // Every block reachable from `a` by at least one edge.
+                    let mut seen = vec![false; n];
+                    let mut stack: Vec<BlockId> =
+                        ir.blocks[a.index()].succs.iter().map(|s| s.block).collect();
+                    while let Some(b) = stack.pop() {
+                        if !std::mem::replace(&mut seen[b.index()], true) {
+                            stack.extend(ir.blocks[b.index()].succs.iter().map(|s| s.block));
+                        }
+                    }
+                    for b in (0..n as u32).map(BlockId) {
+                        assert_eq!(
+                            flow.reaches_any(a, &[b]).0,
+                            seen[b.index()],
+                            "{class}: {a:?} to {b:?}"
+                        );
+                        checked += 1;
+                    }
+                    let all: Vec<BlockId> = (0..n as u32).map(BlockId).collect();
+                    assert_eq!(flow.reaches_any(a, &all).0, seen.iter().any(|&x| x));
+                }
+            }
+        }
+        assert!(checked > 100);
+    });
+}
+
+/// The outcome's kind, for messages.
+fn outcome_kind(out: &StageOutcome) -> &'static str {
+    match out {
+        StageOutcome::Cleaned { .. } => "cleaned",
+        StageOutcome::Unchanged { .. } => "unchanged",
+        StageOutcome::Refused { reason, .. } => reason,
+        StageOutcome::Fatal(_) => "fatal",
+    }
+}
+
+#[test]
+fn reflective_sites_and_array_arguments_cost_a_bounded_amount_each() {
+    with_program(|p| {
+        // Each site's de-indirection, lookups and `used after` tests looked at the whole
+        // method (its block, or every block), so the cost per site grew with the number of
+        // sites and a method of 1,000 was refused for the budget at `Budgets::deobf` (50 M).
+        // Now each costs its own distance: the cost per site is bounded and does not grow.
+        let [small, large] = REFLECTIVE;
+        // Measured (one block and many alike): 273 and 278 units per site with 250 or 1,000
+        // reflective sites, all of which go; 79 per lookup. Before, 14,017 and 55,267 per site
+        // in one block, 7,549 and 29,299 in many, 3,600 and 14,100 per lookup.
+        for (family, desc, bound) in [
+            ("reflOne", "()V", 1_000u64),
+            ("reflBlocks", "(I)V", 1_000),
+            ("lookups", "()V", 400),
+        ] {
+            let mut per_site = Vec::new();
+            for k in REFLECTIVE {
+                let name = format!("{family}{k}");
+                let (out, used) =
+                    clean_used(p, &EvalFacts::new(), "Ls/G;", &name, desc, 50_000_000);
+                assert!(
+                    matches!(
+                        out,
+                        StageOutcome::Cleaned { .. } | StageOutcome::Unchanged { .. }
+                    ),
+                    "{name}: {} {:?}",
+                    outcome_kind(&out),
+                    record(&out).refusals
+                );
+                assert!(
+                    !record(&out).refusals.contains_key("budget-share"),
+                    "{name}: {:?}",
+                    record(&out).refusals
+                );
+                let each = used / k as u64;
+                assert!(each < bound, "{name}: {used} fuel, {each} per site");
+                // Every reflective site was decided and cleaned, none left for the budget.
+                if let StageOutcome::Cleaned { ir, .. } = &out {
+                    assert!(!reflective(p, ir), "{name}");
+                }
+                if family != "lookups" {
+                    assert!(matches!(out, StageOutcome::Cleaned { .. }), "{name}");
+                }
+                per_site.push(each);
+            }
+            assert!(
+                per_site[1] < 2 * per_site[0],
+                "{family}: {} per site at {small} sites, {} at {large}",
+                per_site[0],
+                per_site[1]
+            );
+        }
+        // Each phase alone (measured: 156 units per site, and 112): de-indirection without the
+        // sweeps over one block, every site made direct; and the knowledge pass and sweeps
+        // without de-indirection over a block per site, whose `used after` test of each array
+        // argument searched every block (before, about 4,200 units per site at 1,000 sites).
+        for (label, family, desc, o, directs) in [
+            (
+                "no cleanup",
+                "reflOne",
+                "()V",
+                DeobfOptions {
+                    cleanup: false,
+                    cleanup_orphan_arrays: false,
+                    ..opts()
+                },
+                true,
+            ),
+            (
+                "no de-indirection",
+                "reflBlocks",
+                "(I)V",
+                DeobfOptions {
+                    deindirect_reflection: false,
+                    ..opts()
+                },
+                false,
+            ),
+        ] {
+            let mut per_site = Vec::new();
+            for k in REFLECTIVE {
+                let name = format!("{family}{k}");
+                let (out, used) =
+                    clean_used_with(p, &EvalFacts::new(), &o, "Ls/G;", &name, desc, 50_000_000);
+                assert!(
+                    !matches!(out, StageOutcome::Refused { .. }),
+                    "{label} {name}: {out:?}"
+                );
+                let made = kinds(record(&out))
+                    .iter()
+                    .filter(|k| **k == FoldKind::DeIndirection)
+                    .count();
+                assert_eq!(made, if directs { k } else { 0 }, "{label} {name}");
+                let each = used / k as u64;
+                assert!(each < 500, "{label} {name}: {used} fuel, {each} per site");
+                per_site.push(each);
+            }
+            assert!(
+                per_site[1] < 2 * per_site[0],
+                "{label} {family}: {} per site at {small} sites, {} at {large}",
+                per_site[0],
+                per_site[1]
+            );
+        }
+    });
+}
+
+#[test]
+fn a_phase_refused_for_its_share_with_fuel_left_counts_budget_share() {
+    with_program(|p| {
+        // `bigLength` calls `bigString`, whose result exports BIG units: a share that holds
+        // fewer is refused by the evaluator without being emptied. That refusal is the
+        // phase's, not the method's: the stage goes on and counts `budget-share`, and only a
+        // method whose own fuel ran out is refused for the budget.
+        let mut share = 0;
+        let mut completed = 0;
+        for budget in (20..=2 * BIG as u64).step_by(20) {
+            let (out, used) = clean_used(p, &EvalFacts::new(), "Ls/G;", "bigLength", "()I", budget);
+            if let StageOutcome::Refused { reason, .. } = &out {
+                assert_eq!(*reason, "budget", "{budget}: {out:?}");
+                assert_eq!(used, budget, "{budget}: refused with fuel left: {out:?}");
+            } else {
+                completed += 1;
+                if record(&out).refusals.contains_key("budget-share") {
+                    share += 1;
+                }
+            }
+        }
+        assert!(share > 0, "no budget gave budget-share");
+        assert!(completed > 0);
+        // With enough fuel the length folds.
+        let (out, _) = clean_used(
+            p,
+            &EvalFacts::new(),
+            "Ls/G;",
+            "bigLength",
+            "()I",
+            50_000_000,
+        );
+        let (ir, _) = cleaned(&out);
+        assert_eq!(returned(p, ir), Some(WireValue::Int(BIG as i32)));
+    });
+}
+
+// ---- De-indirection (docs/DEOBF.md §8.2), the valueOf/xxxValue collapse and the
+// reflective-scaffolding sweep (§7.3), over the Java fixtures of tests/data/stage/java.
+
+/// Whether row `id` of DEOBF §3.6 holds at `min-sdk` 21 (the reflect unit records P11, P12,
+/// P16 and P17 in `platform::ROWS`; a row not recorded takes its fallback).
+fn row(id: &str) -> bool {
+    dexrs_deobf::platform::ROWS
+        .iter()
+        .any(|r| r.id == id && r.confirmed && u32::from(r.from_api) <= 21)
+}
+
+/// Cleans `r.R.name desc` (or another class of the Java fixtures) under empty facts.
+fn clean_r(p: &Program<'_>, class: &str, name: &str, desc: &str) -> StageOutcome {
+    clean_with(p, &EvalFacts::new(), &opts(), class, name, desc, 50_000_000).1
+}
+
+/// The methods (`class.name`) the IR calls directly.
+fn calls(p: &Program<'_>, ir: &MethodIr) -> Vec<String> {
+    let s = p.symbols();
+    ir.blocks
+        .iter()
+        .flat_map(|b| &b.insts)
+        .filter_map(|&i| match ir.inst(i)?.op {
+            Op::Invoke { target, .. } => Some(match target {
+                dexrs_ir::InvokeTarget::Method(m) => {
+                    let sym = s.get_method(m)?;
+                    format!(
+                        "{}.{}",
+                        s.type_desc(sym.class),
+                        s.get_string(sym.name).unwrap_or("")
+                    )
+                }
+                dexrs_ir::InvokeTarget::Extern(x) => {
+                    let e = ir.extern_method(x)?;
+                    format!("{}.{}", s.type_desc(e.class), e.name)
+                }
+                _ => return None,
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether the IR still calls `Method.invoke`.
+fn reflective(p: &Program<'_>, ir: &MethodIr) -> bool {
+    calls(p, ir)
+        .iter()
+        .any(|c| c == "Ljava/lang/reflect/Method;.invoke")
+}
+
+/// Asserts `out` made its reflective call direct, calling `target` (`class.name`), with a
+/// de-indirection record and no `Method.invoke` left; returns the cleaned IR.
+fn made_direct<'o>(p: &Program<'_>, out: &'o StageOutcome, target: &str) -> &'o MethodIr {
+    let (ir, r) = cleaned(out);
+    assert!(
+        !reflective(p, ir),
+        "{target}: {}",
+        dexrs_ir::print(ir, p.symbols())
+    );
+    assert!(
+        calls(p, ir).iter().any(|c| c == target),
+        "{target}: {:?}",
+        calls(p, ir)
+    );
+    assert!(kinds(r).contains(&FoldKind::DeIndirection), "{r:?}");
+    ir
+}
+
+/// Asserts `out` left the reflective call as it was, counting `reason`.
+fn stays(p: &Program<'_>, out: &StageOutcome, reason: &str) {
+    if let StageOutcome::Cleaned { ir, .. } = out {
+        assert!(
+            reflective(p, ir),
+            "{reason}: {}",
+            dexrs_ir::print(ir, p.symbols())
+        );
+    }
+    assert!(
+        record(out).refusals.contains_key(reason),
+        "expected {reason}: {:?}",
+        record(out).refusals
+    );
+}
+
+#[test]
+fn a_reflective_call_the_evaluator_completes_folds_or_is_made_direct() {
+    with_java(|p| {
+        // §8.1: with P11 and P17 confirmed the evaluator runs `m.invoke(null, 2, 3)` through
+        // the resolved handle; its `intValue()` folds (a reflective chain), and the call, its
+        // lookup on the class literal (§7.3), the argument array and its boxes all go.
+        let out = clean_r(p, "Lr/R;", "constArgs", "()I");
+        let (ir, r) = cleaned(&out);
+        if row("P11") && row("P17") {
+            assert_eq!(
+                returned(p, ir),
+                Some(WireValue::Int(5)),
+                "{}",
+                dexrs_ir::print(ir, p.symbols())
+            );
+            assert!(calls(p, ir).is_empty(), "{:?}", calls(p, ir));
+            assert!(kinds(r).contains(&FoldKind::ReflectiveChain), "{r:?}");
+        } else {
+            // §8.2 (6), first case: the evaluator runs `add(2, 3)` to normal completion; the
+            // re-boxing and its `intValue()` collapse to `return add(2, 3)`.
+            let ir = made_direct(p, &out, "Lr/R;.add");
+            assert_eq!(
+                calls(p, ir),
+                ["Lr/R;.add"],
+                "{}",
+                dexrs_ir::print(ir, p.symbols())
+            );
+        }
+        // Read as an `Object`, the result is a box, which does not fold (§6.3): the call is
+        // made direct, by the first case of §8.2 (6), and its primitive result boxed back.
+        let out = clean_r(p, "Lr/R;", "asObject", "()Ljava/lang/Object;");
+        let ir = made_direct(p, &out, "Lr/R;.add");
+        assert_eq!(
+            calls(p, ir),
+            ["Lr/R;.add", "Ljava/lang/Integer;.valueOf"],
+            "{}",
+            dexrs_ir::print(ir, p.symbols())
+        );
+        assert!(!has_op(ir, |o| matches!(o, Op::NewArray { .. })));
+        // Off, nothing is made direct.
+        let off = DeobfOptions {
+            deindirect_reflection: false,
+            ..opts()
+        };
+        let (_, out) = clean_with(
+            p,
+            &EvalFacts::new(),
+            &off,
+            "Lr/R;",
+            "asObject",
+            "()Ljava/lang/Object;",
+            50_000_000,
+        );
+        if let StageOutcome::Cleaned { ir, .. } = &out {
+            assert!(reflective(p, ir));
+        }
+    });
+}
+
+#[test]
+fn a_call_whose_handler_only_unwraps_the_cause_goes_direct_and_loses_its_edge() {
+    with_java(|p| {
+        // §8.2 (6), second case: rests on P17 (its fallback uses only the first case).
+        for (name, desc) in [
+            ("iteHandler", "(I)I"),
+            ("reference", "(Ljava/lang/String;)Ljava/lang/String;"),
+            ("voidTarget", "(I)V"),
+            ("nested", "(I)I"),
+            ("handleByReflection", "(I)I"),
+            ("peeled", "(I)I"),
+        ] {
+            let out = clean_r(p, "Lr/R;", name, desc);
+            if row("P17") {
+                let target = if name == "reference" {
+                    "Lr/R;.echo"
+                } else if name == "voidTarget" {
+                    "Lr/R;.sink"
+                } else {
+                    "Lr/R;.add"
+                };
+                let ir = made_direct(p, &out, target);
+                // The handler that only unwrapped is gone with its edges, unless other code of
+                // its try range stays (`reference` concatenates).
+                assert!(
+                    name == "reference" || !has_op(ir, |o| matches!(o, Op::Exception { .. })),
+                    "{name}: {}",
+                    dexrs_ir::print(ir, p.symbols())
+                );
+            } else {
+                stays(p, &out, "deindirect-throws");
+            }
+        }
+        // Neither case: nothing unwraps, a handler catches what the target throws, a handler
+        // does more than rethrow, one unwrapping handler for two reflective layers.
+        for (name, desc) in [
+            ("noHandler", "(I)I"),
+            ("broadHandler", "(I)I"),
+            ("loggingHandler", "(I)I"),
+            ("peeledOnce", "(I)I"),
+        ] {
+            let out = clean_r(p, "Lr/R;", name, desc);
+            stays(p, &out, "deindirect-throws");
+        }
+    });
+}
+
+#[test]
+fn a_handle_that_does_not_resolve_stays() {
+    with_java(|p| {
+        // §8.2 (1): no such method; a name the stage does not know.
+        let out = clean_r(p, "Lr/R;", "unresolved", "(I)I");
+        stays(p, &out, "deindirect-unresolved");
+        let out = clean_r(p, "Lr/R;", "computedName", "(Ljava/lang/String;)I");
+        stays(p, &out, "deindirect-unresolved");
+    });
+}
+
+#[test]
+fn a_private_target_goes_direct_only_from_its_own_class() {
+    with_java(|p| {
+        // §8.2 (2): `setAccessible(true)` does not make the direct call legal Java.
+        let out = clean_r(p, "Lr/Other;", "otherSecret", "(I)I");
+        stays(p, &out, "deindirect-access");
+        let out = clean_r(p, "Lr/R;", "ownSecret", "(I)I");
+        if row("P17") {
+            let ir = made_direct(p, &out, "Lr/R;.secret");
+            // The lookup goes with its `setAccessible` only when P11 holds (§7.3).
+            let lookups = calls(p, ir)
+                .iter()
+                .filter(|c| c.as_str() == "Ljava/lang/Class;.getDeclaredMethod")
+                .count();
+            assert_eq!(lookups, usize::from(!row("P11")));
+        } else {
+            stays(p, &out, "deindirect-throws");
+        }
+        // A public target from another class.
+        let out = clean_r(p, "Lr/Other;", "otherAdd", "(I)I");
+        if row("P17") {
+            made_direct(p, &out, "Lr/R;.add");
+        } else {
+            stays(p, &out, "deindirect-throws");
+        }
+    });
+}
+
+#[test]
+fn the_receiver_must_be_of_the_targets_class_and_non_null_unless_p12_holds() {
+    with_java(|p| {
+        // §8.2 (3): an `Object` receiver would need a cast.
+        let out = clean_r(p, "Lr/R;", "instObject", "(Ljava/lang/Object;I)I");
+        stays(p, &out, "deindirect-receiver");
+        // A receiver of the class: non-null proven (`new R()`), or by P12.
+        let out = clean_r(p, "Lr/R;", "instNew", "(I)I");
+        if row("P17") {
+            made_direct(p, &out, "Lr/R;.inst");
+        } else {
+            stays(p, &out, "deindirect-throws");
+        }
+        let out = clean_r(p, "Lr/R;", "instRecv", "(Lr/R;I)I");
+        if !row("P12") {
+            stays(p, &out, "deindirect-receiver");
+        } else if row("P17") {
+            let ir = made_direct(p, &out, "Lr/R;.inst");
+            // §8.2 (5): the kind from the declaration.
+            assert!(has_op(ir, |o| matches!(
+                o,
+                Op::Invoke {
+                    kind: dexrs_model::InvokeKind::Virtual,
+                    target: dexrs_ir::InvokeTarget::Method(_),
+                    ..
+                }
+            )));
+        }
+        // A framework target on a receiver proven non-null, by the no-throw list (§8.2 (6),
+        // first case: `setLength(0)`), when the API-level table covers it or P16 holds.
+        let out = clean_r(p, "Lr/R;", "clearLocal", "()Ljava/lang/String;");
+        let ir = made_direct(p, &out, "Ljava/lang/StringBuilder;.setLength");
+        // The lookup of a framework member stays (§7.1): the member may be missing on the
+        // device.
+        assert!(
+            calls(p, ir)
+                .iter()
+                .any(|c| c == "Ljava/lang/Class;.getMethod")
+        );
+        let out = clean_r(p, "Lr/R;", "clearVia", "(Ljava/lang/StringBuilder;)V");
+        if row("P12") {
+            made_direct(p, &out, "Ljava/lang/StringBuilder;.setLength");
+        } else {
+            stays(p, &out, "deindirect-receiver");
+        }
+    });
+}
+
+#[test]
+fn the_arguments_must_convert_as_method_invoke_converts_them() {
+    with_java(|p| {
+        // §8.2 (4): `null` for a primitive; an `Object` for a `String`; a missing argument; an
+        // array a loop passes again, or a call may write first; a box not proven non-null.
+        for (name, desc) in [
+            ("nullPrimitive", "()I"),
+            ("wrongReference", "(Ljava/lang/Object;)Ljava/lang/String;"),
+            ("arity", "(I)I"),
+            ("inLoop", "(I)I"),
+            ("escaping", "(I)I"),
+            ("boxArg", "(Ljava/lang/Integer;)I"),
+        ] {
+            let out = clean_r(p, "Lr/R;", name, desc);
+            stays(p, &out, "deindirect-args");
+        }
+        // An `Integer` for a `long` parameter: only by widening, which P17 confirms.
+        let out = clean_r(p, "Lr/R;", "widened", "(I)J");
+        if row("P17") {
+            let ir = made_direct(p, &out, "Lr/R;.widen");
+            assert!(has_op(ir, |o| matches!(
+                o,
+                Op::Unary {
+                    op: dexrs_ir::UnOp::IntToLong,
+                    ..
+                }
+            )));
+        } else {
+            stays(p, &out, "deindirect-args");
+        }
+    });
+}
+
+#[test]
+fn an_interface_target_is_called_through_the_interface() {
+    with_java(|p| {
+        // §8.2 (5) for a framework interface method, which the program names only through a
+        // reflection string: an `Extern` call (§2.1).
+        let out = clean_r(p, "Lr/R;", "viaInterface", "(Ljava/lang/Runnable;)I");
+        if row("P17") && row("P12") && row("P16") {
+            let ir = made_direct(p, &out, "Ljava/lang/Runnable;.run");
+            assert!(has_op(ir, |o| matches!(
+                o,
+                Op::Invoke {
+                    kind: dexrs_model::InvokeKind::Interface,
+                    target: dexrs_ir::InvokeTarget::Extern(_),
+                    ..
+                }
+            )));
+        } else if let StageOutcome::Cleaned { ir, .. } = &out {
+            assert!(reflective(p, ir));
+        }
+    });
+}
+
+#[test]
+fn a_box_and_its_unboxing_collapse() {
+    with_java(|p| {
+        // `Integer.valueOf(Integer.parseInt(s)).intValue()` is `Integer.parseInt(s)`.
+        let out = clean_r(p, "Lr/R;", "unbox", "(Ljava/lang/String;)I");
+        let (ir, r) = cleaned(&out);
+        assert_eq!(calls(p, ir), ["Ljava/lang/Integer;.parseInt"]);
+        assert!(kinds(r).contains(&FoldKind::DeIndirection));
+        // Another primitive's member is a conversion, not collapsed.
+        let out = clean_r(p, "Lr/R;", "unboxOther", "(I)J");
+        assert!(matches!(out, StageOutcome::Unchanged { .. }), "{out:?}");
+        // Off with `deindirect-reflection`.
+        let off = DeobfOptions {
+            deindirect_reflection: false,
+            ..opts()
+        };
+        let (_, out) = clean_with(
+            p,
+            &EvalFacts::new(),
+            &off,
+            "Lr/R;",
+            "unbox",
+            "(Ljava/lang/String;)I",
+            50_000_000,
+        );
+        assert!(matches!(out, StageOutcome::Unchanged { .. }), "{out:?}");
+    });
+}
+
+#[test]
+fn reflective_scaffolding_goes_when_it_resolves_to_a_program_member() {
+    with_java(|p| {
+        // §7.3: a class-literal lookup of a program member read by nothing goes; read by
+        // `setAccessible` only, it goes with it when P11 holds.
+        let out = clean_r(p, "Lr/R;", "scaffold", "()V");
+        let (ir, _) = cleaned(&out);
+        let left = calls(p, ir);
+        assert!(
+            !left.iter().any(|c| c == "Ljava/lang/Class;.getMethod"),
+            "{left:?}"
+        );
+        assert_eq!(
+            left.iter()
+                .any(|c| c == "Ljava/lang/Class;.getDeclaredMethod"),
+            !row("P11"),
+            "{left:?}"
+        );
+        // A framework member's lookup stays: on an older device it throws.
+        let out = clean_r(p, "Lr/R;", "frameworkScaffold", "()V");
+        assert!(matches!(out, StageOutcome::Unchanged { .. }), "{out:?}");
+        // `Class.forName` of a framework class goes (its initialisation rests on §4.1's
+        // assumption); of a program class it stays, it initialises the class.
+        let out = clean_r(p, "Lr/R;", "forNames", "()V");
+        let (ir, r) = cleaned(&out);
+        assert_eq!(calls(p, ir), ["Ljava/lang/Class;.forName"]);
+        assert!(r.refusals.contains_key(FRAMEWORK_INIT_KEY), "{r:?}");
+        // Off with `cleanup-reflection` (or without `deindirect-reflection`), nothing goes.
+        for off in [
+            DeobfOptions {
+                cleanup_reflection: false,
+                ..opts()
+            },
+            DeobfOptions {
+                deindirect_reflection: false,
+                ..opts()
+            },
+        ] {
+            let (_, out) = clean_with(
+                p,
+                &EvalFacts::new(),
+                &off,
+                "Lr/R;",
+                "scaffold",
+                "()V",
+                50_000_000,
+            );
+            assert!(matches!(out, StageOutcome::Unchanged { .. }), "{out:?}");
+        }
+    });
+}
+
+#[test]
+fn every_fixture_method_cleans_purely_and_verifies() {
+    with_java(|p| {
+        // Every method of the Java fixtures: clean_with checks purity and verify_with.
+        let s = p.symbols();
+        for cd in p.classes() {
+            for md in &cd.methods {
+                if md.code.is_none() {
+                    continue;
+                }
+                let Some(sym) = s.get_method(md.id) else {
+                    continue;
+                };
+                let class = s.type_desc(sym.class).to_owned();
+                let name = s.get_string(sym.name).unwrap_or("").to_owned();
+                let desc = s.proto_descriptor(sym.proto);
+                let out = clean_r(p, &class, &name, &desc);
+                assert!(
+                    !matches!(out, StageOutcome::Refused { .. }),
+                    "{class}.{name}{desc}: {out:?}"
+                );
+            }
+        }
+    });
+}
+
+/// The code units of the `sget`s and `aget`s of `ir`, in order.
+fn reads_at(ir: &MethodIr) -> (Vec<dexrs_model::CodeUnit>, Vec<dexrs_model::CodeUnit>) {
+    let (mut sgets, mut agets) = (Vec::new(), Vec::new());
+    for b in ir.block_ids() {
+        for (_, i) in ir.insts_of(b) {
+            match i.op {
+                Op::StaticGet { .. } => sgets.push(i.at),
+                Op::ArrayGet { .. } => agets.push(i.at),
+                _ => {}
+            }
+        }
+    }
+    (sgets, agets)
+}
+
+/// The values the cleaned `<clinit>` of `s.K` stores, by field name, when constants.
+fn stored(p: &Program<'_>, ir: &MethodIr) -> std::collections::BTreeMap<String, i64> {
+    let s = p.symbols();
+    let mut out = std::collections::BTreeMap::new();
+    for b in ir.block_ids() {
+        for (_, i) in ir.insts_of(b) {
+            if let Op::StaticPut { field, value, .. } = i.op {
+                let name = s
+                    .get_field(field)
+                    .and_then(|f| s.get_string(f.name))
+                    .unwrap_or("")
+                    .to_owned();
+                let def = ir.value(value).and_then(|v| v.def.inst());
+                if let Some(Op::Const { value: c, .. }) = def.and_then(|d| ir.inst(d)).map(|x| x.op)
+                {
+                    match c {
+                        ConstValue::I32(x) => {
+                            out.insert(name, i64::from(x));
+                        }
+                        ConstValue::I64(x) => {
+                            out.insert(name, x);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn reads_of_its_own_statics_in_clinit_fold_from_the_simulation() {
+    with_program(|p| {
+        let clinit = method(p, "Ls/K;", "<clinit>", "()V");
+        let ir = dexrs_lift::lift_method(p, clinit, &mut Fuel::new(5_000_000)).unwrap();
+        let (sgets, agets) = reads_at(&ir);
+        assert_eq!((sgets.len(), agets.len()), (3, 2));
+        let table = WireValue::Array(WireArray::Long(vec![0x10, 0x20, 0x30, 0x40]));
+        // Without the facts' reads nothing folds: the class's own statics have no recorded
+        // value inside its initialisation.
+        let out = clean_with(
+            p,
+            &EvalFacts::new(),
+            &opts(),
+            "Ls/K;",
+            "<clinit>",
+            "()V",
+            10_000_000,
+        )
+        .1;
+        if let StageOutcome::Cleaned { ir, .. } = &out {
+            assert!(
+                stored(p, ir).is_empty(),
+                "{}",
+                dexrs_ir::print(ir, p.symbols())
+            );
+        }
+        // With them: the element read right after the table's read folds from the array as it
+        // was there (0x30 ^ 0x55 = 101); the scalar plus one folds (102); the element read
+        // after a store folds only from its own recorded value.
+        let mut facts = EvalFacts::new();
+        facts.insert_clinit_read(clinit, sgets[0], table.clone(), Some(TrustRule::Writes));
+        facts.insert_clinit_read(clinit, sgets[1], WireValue::Int(101), None);
+        facts.insert_clinit_read(clinit, sgets[2], table.clone(), None);
+        let out = clean_with(p, &facts, &opts(), "Ls/K;", "<clinit>", "()V", 10_000_000).1;
+        let (cir, r) = cleaned(&out);
+        let got = stored(p, cir);
+        assert_eq!(
+            got.get("c"),
+            Some(&101),
+            "{}",
+            dexrs_ir::print(cir, p.symbols())
+        );
+        assert_eq!(got.get("d"), Some(&102));
+        assert_eq!(got.get("e"), None, "a store came between the reads");
+        // The table read alone is a plain value (§6.2): it is no fold record's.
+        assert!(
+            r.folds
+                .iter()
+                .filter(|f| f.kind != FoldKind::Removal)
+                .all(|f| f.at != sgets[0] && f.at != sgets[1]),
+            "{r:?}"
+        );
+        // The read admitted only because of `trust-statics` rule (a) is counted.
+        assert_eq!(r.refusals.get(TRUST_READ_KEYS[0]), Some(&1), "{r:?}");
+        facts.insert_clinit_read(clinit, agets[1], WireValue::Long(0x20), None);
+        let out = clean_with(p, &facts, &opts(), "Ls/K;", "<clinit>", "()V", 10_000_000).1;
+        let (cir, _) = cleaned(&out);
+        assert_eq!(stored(p, cir).get("e"), Some(&0x23));
+        // The facts may record an element read without the read of the static that holds the
+        // array (a later instruction of the prefix writes an array): the element folds.
+        let mut only = EvalFacts::new();
+        only.insert_clinit_read(clinit, agets[1], WireValue::Long(0x20), None);
+        let alone = clean_with(p, &only, &opts(), "Ls/K;", "<clinit>", "()V", 10_000_000).1;
+        let (cir, r) = cleaned(&alone);
+        assert_eq!(stored(p, cir).get("e"), Some(&0x23));
+        // A read in the class's own `<clinit>` the facts did not record is no refusal.
+        assert!(!r.refusals.contains_key("clinit-order"), "{r:?}");
+        // The report states the fifth assumption and counts the read under rule (a).
+        let m = method(p, "Ls/K;", "<clinit>", "()V");
+        let rep = stage_report(
+            p,
+            &facts,
+            &[(
+                m,
+                StageMethod {
+                    outcome: MethodOutcome::Cleaned,
+                    record: record(&out),
+                },
+            )],
+            &opts(),
+        )
+        .to_json();
+        let trust = rep
+            .get("assumptions")
+            .and_then(|a| a.get("trust_statics"))
+            .unwrap();
+        assert_eq!(
+            trust
+                .get("reads")
+                .and_then(|r| r.get(TrustRule::Writes.name()))
+                .and_then(dexrs_plugin::json::JsonValue::as_u64),
+            Some(1),
+            "{}",
+            trust.to_json()
+        );
+        let stated = rep
+            .get("assumptions")
+            .and_then(|a| a.get("stated"))
+            .map_or(0, |s| s.items().len());
+        assert_eq!(stated, 5);
+        let strict = DeobfOptions {
+            trust_statics: false,
+            ..opts()
+        };
+        let rep = stage_report(p, &facts, &[], &strict).to_json();
+        let stated = rep
+            .get("assumptions")
+            .and_then(|a| a.get("stated"))
+            .map_or(0, |s| s.items().len());
+        assert_eq!(stated, 4);
+    });
+}
+
+#[test]
+fn a_call_that_cannot_throw_loses_the_catch_edges_of_its_block() {
+    with_java(|p| {
+        // §8.2 (6), first case, in a try range: the direct call and the re-boxing of its
+        // result cannot throw, so the block keeps no catch edge and the handler goes.
+        let out = clean_r(p, "Lr/R;", "guarded", "()Ljava/lang/Object;");
+        let ir = made_direct(p, &out, "Lr/R;.add");
+        assert!(
+            calls(p, ir)
+                .iter()
+                .any(|c| c == "Ljava/lang/Integer;.valueOf"),
+            "{}",
+            dexrs_ir::print(ir, p.symbols())
+        );
+        assert!(
+            !has_op(ir, |o| matches!(o, Op::Exception { .. })),
+            "{}",
+            dexrs_ir::print(ir, p.symbols())
+        );
+    });
+}
+
+/// The number of catch edges of the block of the first call to `target` (`class.name`).
+fn catches_at_call(p: &Program<'_>, ir: &MethodIr, target: &str) -> usize {
+    let s = p.symbols();
+    for b in &ir.blocks {
+        for &i in &b.insts {
+            let Some(Op::Invoke {
+                target: dexrs_ir::InvokeTarget::Method(m),
+                ..
+            }) = ir.inst(i).map(|x| x.op)
+            else {
+                continue;
+            };
+            let Some(sym) = s.get_method(m) else { continue };
+            let name = format!(
+                "{}.{}",
+                s.type_desc(sym.class),
+                s.get_string(sym.name).unwrap_or("")
+            );
+            if name == target {
+                return b.catches.len();
+            }
+        }
+    }
+    panic!("no call to {target}: {}", dexrs_ir::print(ir, p.symbols()))
+}
+
+#[test]
+fn what_the_target_initialises_names_and_throws_decides_condition_6() {
+    with_java(|p| {
+        // §8.2 (6), first case, and §7.1 (c): `Boom`'s initialisation fails. `Method.invoke`
+        // initialises the target's class itself and throws the error unwrapped, as the direct
+        // call does, so the call is made direct; the error still reaches the handlers of the
+        // call's block (`catch (Throwable t)`), which therefore keeps its catch edge.
+        let out = clean_r(p, "Lr/R;", "initFails", "()Ljava/lang/String;");
+        let ir = made_direct(p, &out, "Lr/Boom;.f");
+        assert!(
+            catches_at_call(p, ir, "Lr/Boom;.f") > 0,
+            "{}",
+            dexrs_ir::print(ir, p.symbols())
+        );
+        // A target whose evaluated path starts that initialisation: the error is thrown inside
+        // the target, which `Method.invoke` wraps and the direct call would not.
+        let out = clean_r(p, "Lr/R;", "initFailsInside", "()I");
+        stays(p, &out, "deindirect-throws");
+        // A target that names `Base64` (API 26) at min-sdk 21: an older device throws a
+        // linkage error inside the target, which `Method.invoke` wraps.
+        let out = clean_r(p, "Lr/R;", "apiLevel", "()Ljava/lang/String;");
+        stays(p, &out, "deindirect-throws");
+        // At min-sdk 26 the member is on every device: the first case holds, and the direct
+        // call, which has no effect, goes with its lookup (§7.3).
+        let o26 = DeobfOptions {
+            min_sdk: 26,
+            ..opts()
+        };
+        let (_, out) = clean_with(
+            p,
+            &EvalFacts::new(),
+            &o26,
+            "Lr/R;",
+            "apiLevel",
+            "()Ljava/lang/String;",
+            50_000_000,
+        );
+        let (ir, _) = cleaned(&out);
+        assert!(!reflective(p, ir), "{}", dexrs_ir::print(ir, p.symbols()));
+        // §8.2 (4): a peeled layer's inner argument array of primitives is no `Object[]`; the
+        // outer `Method.invoke` throws `IllegalArgumentException`.
+        let out = clean_r(p, "Lr/R;", "peelPrimitive", "()Ljava/lang/String;");
+        stays(p, &out, "deindirect-args");
+        // §8.2 (6), second case: a program target may throw a checked exception it does not
+        // declare, which the `IOException` handler would catch from the direct call while the
+        // original rethrows it past that handler.
+        let out = clean_r(p, "Lr/R;", "sneakyCaller", "(Z)Ljava/lang/String;");
+        stays(p, &out, "deindirect-throws");
+    });
+}
+
+/// A JVM helper whose every call is an infrastructure failure.
+struct FailingHelper(dexrs_plugin::JdkIdentity);
+
+impl dexrs_plugin::JdkOracle for FailingHelper {
+    fn identity(&self) -> &dexrs_plugin::JdkIdentity {
+        &self.0
+    }
+
+    fn call(
+        &self,
+        _req: &dexrs_plugin::JdkRequest,
+    ) -> Result<dexrs_plugin::JdkReply, dexrs_plugin::JdkFailure> {
+        Err(dexrs_plugin::JdkFailure::new("the helper crashed"))
+    }
+}
+
+#[test]
+fn a_helper_failure_stops_the_method_with_fatal() {
+    with_java(|p| {
+        // §3.4: an infrastructure failure of the helper is never "not folded".
+        let m = method(p, "Lr/R;", "big", "()Ljava/lang/String;");
+        let ir = dexrs_lift::lift_method(p, m, &mut Fuel::new(5_000_000)).unwrap();
+        let lift = |m: MethodId, fuel: &mut Fuel| -> Option<MethodIr> {
+            let mut own = Fuel::new(5_000_000);
+            let ir = dexrs_lift::lift_method(p, m, &mut own).ok();
+            fuel.consume(5_000_000 - own.remaining()).ok()?;
+            ir
+        };
+        let helper = FailingHelper(dexrs_plugin::JdkIdentity {
+            vendor: "test".into(),
+            version: "0".into(),
+        });
+        let out = dexrs_deobf::clean_method_with(
+            p,
+            &EvalFacts::new(),
+            &ir,
+            &opts(),
+            &lift,
+            Some(&helper),
+            &mut Fuel::new(10_000_000),
+        );
+        assert!(matches!(out, StageOutcome::Fatal(_)), "{out:?}");
+        // Without a helper the same method is only not folded (helper-absent).
+        let out = clean_method(
+            p,
+            &EvalFacts::new(),
+            &ir,
+            &opts(),
+            &lift,
+            &mut Fuel::new(10_000_000),
+        );
+        assert!(!matches!(out, StageOutcome::Fatal(_)), "{out:?}");
     });
 }

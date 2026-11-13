@@ -84,6 +84,37 @@ impl<'a> Cleaner<'a, '_> {
         }
     }
 
+    /// Counts a static read admitted only because of `trust-statics` rule `rule` (§12.3).
+    fn trust_read(&mut self, rule: crate::facts::TrustRule) {
+        if let Some(key) = super::TRUST_READ_KEYS.get(rule.index()) {
+            self.record.refuse(key);
+        }
+    }
+
+    /// Marks `v` known through a reflective chain.
+    fn set_reflected(&mut self, v: ValueId) {
+        if let Some(slot) = self.via_reflection.get_mut(v.index()) {
+            *slot = true;
+        }
+    }
+
+    /// Whether `v` is known through a reflective chain.
+    fn reflected(&self, v: ValueId) -> bool {
+        self.via_reflection.get(v.index()).copied().unwrap_or(false)
+    }
+
+    /// Marks `v` plain (§6.2).
+    fn set_plain(&mut self, v: ValueId) {
+        if let Some(slot) = self.plain.get_mut(v.index()) {
+            *slot = true;
+        }
+    }
+
+    /// Whether `v` is a plain value (§6.2): never a replacement.
+    pub(super) fn is_plain(&self, v: ValueId) -> bool {
+        self.plain.get(v.index()).copied().unwrap_or(false)
+    }
+
     /// The definition of `v` when an instruction defines it.
     pub(super) fn def_inst(&self, v: ValueId) -> Option<InstId> {
         match self.ir.value(v)?.def {
@@ -114,6 +145,7 @@ impl<'a> Cleaner<'a, '_> {
                     ConstValue::MethodHandle(_) | ConstValue::MethodType(_) => return Ok(()),
                 };
                 self.set_known(dst, Known::Value(w));
+                self.set_plain(dst);
             }
             Op::Phi { dst, args } => {
                 let ops = self.ir.operands_of(args);
@@ -124,13 +156,17 @@ impl<'a> Cleaner<'a, '_> {
                     a == dst || self.value_of(a).is_some_and(|w| same_constant(w, &first))
                 });
                 // A phi over one constant is that constant; its uses get a constant of their
-                // own when the arguments are distinct instructions.
+                // own when the arguments are distinct instructions, unless every argument is
+                // a plain value (§6.2): then the phi is plain too and keeps its reads.
                 if all && ops.iter().any(|&a| a != dst) {
                     let desc = value_desc(program, self.ir, dst)
                         .unwrap_or_default()
                         .into_owned();
                     let w = retype(&first, &desc);
-                    if self.has_uses(dst) && !is_reference(&desc) {
+                    let plain = ops.iter().all(|&a| a == dst || self.is_plain(a));
+                    if plain {
+                        self.set_plain(dst);
+                    } else if self.has_uses(dst) && !is_reference(&desc) {
                         self.try_fold(
                             dst,
                             w.clone(),
@@ -177,6 +213,12 @@ impl<'a> Cleaner<'a, '_> {
                 if let Some(w) = self.value_of(obj).cloned() {
                     if fits(&w, s.type_desc(ty)) && !is_prim(&w) {
                         self.set_known(dst, Known::Value(w));
+                        if self.is_plain(obj) {
+                            self.set_plain(dst);
+                        }
+                        if self.reflected(obj) {
+                            self.set_reflected(dst);
+                        }
                     }
                 }
                 if let Some(&n) = self.lengths.get(&obj) {
@@ -227,19 +269,9 @@ impl<'a> Cleaner<'a, '_> {
                     return Ok(());
                 }
                 if let Some(units) = self.cx.facts.instance_string(fd.id) {
-                    let w = WireValue::String(units.into());
-                    if self.has_uses(dst) {
-                        self.try_fold(
-                            dst,
-                            w.clone(),
-                            FoldKind::Constant,
-                            FoldRoot::Other,
-                            inst.at,
-                            Anchor::After(i),
-                            STRING,
-                        )?;
-                    }
-                    self.set_known(dst, Known::Value(w));
+                    // A plain value (§6.2): known, never a replacement; the read stays.
+                    self.set_known(dst, Known::Value(WireValue::String(units.into())));
+                    self.set_plain(dst);
                 }
             }
             Op::Invoke { .. } => self.visit_invoke(i, fuel)?,
@@ -335,25 +367,71 @@ impl<'a> Cleaner<'a, '_> {
             }
             return Ok(());
         }
+        // An element read of one of the class's own static arrays in its `<clinit>` that the
+        // facts recorded (§4.6): the value the simulation held at this read, whether or not
+        // they recorded the read of the static itself.
+        if let Some(e) = self.cx.facts.clinit_read(self.ir.method, at) {
+            if !matches!(e, WireValue::Array(_)) && self.reads_own_static(array) {
+                if let Some(rule) = self.cx.facts.clinit_read_trust(self.ir.method, at) {
+                    self.trust_read(rule);
+                }
+                let w = retype(e, &desc);
+                if self.has_uses(dst) {
+                    self.try_fold(
+                        dst,
+                        w.clone(),
+                        FoldKind::Constant,
+                        FoldRoot::Other,
+                        at,
+                        Anchor::After(i),
+                        &desc,
+                    )?;
+                }
+                if is_immutable_type(&desc) {
+                    self.set_known(dst, Known::Value(w));
+                }
+                return Ok(());
+            }
+        }
+        if let (Some(&(read, w)), Some(k)) = (self.clinit_arrays.get(&array), k) {
+            // An element of the class's own static array in its `<clinit>` (§4.6): the value
+            // the simulation held at this read, or the array as it was at the static's read
+            // when nothing between the two can write it.
+            let elem = match self.cx.facts.clinit_read(self.ir.method, at) {
+                Some(e) if !matches!(e, WireValue::Array(_)) => Some(e.clone()),
+                _ => {
+                    if self.unwritten_between(read, i) {
+                        element(w, k)
+                    } else {
+                        None
+                    }
+                }
+            };
+            if let Some(elem) = elem.filter(|e| !matches!(e, WireValue::Array(_))) {
+                let w = retype(&elem, &desc);
+                if self.has_uses(dst) {
+                    self.try_fold(
+                        dst,
+                        w.clone(),
+                        FoldKind::Constant,
+                        FoldRoot::Other,
+                        at,
+                        Anchor::After(i),
+                        &desc,
+                    )?;
+                }
+                if is_immutable_type(&desc) {
+                    self.set_known(dst, Known::Value(w));
+                }
+            }
+            return Ok(());
+        }
         if !self.has_uses(dst) || !is_immutable_type(&desc) {
             return Ok(());
         }
         if let Some(k) = k {
             let max = self.cx.opts.max_elements();
-            let known = &self.known;
-            let known_fn = |v: ValueId| match known.get(v.index()) {
-                Some(Some(Known::Value(w))) => Some(w.clone()),
-                _ => None,
-            };
-            let ka = crate::local::known_array(
-                &self.flow,
-                self.cx.program.symbols(),
-                array,
-                i,
-                &known_fn,
-                max,
-                fuel,
-            );
+            let ka = self.local_array(array, i, max, fuel);
             if fuel.is_exhausted() {
                 return Err(Refusal::budget());
             }
@@ -380,7 +458,11 @@ impl<'a> Cleaner<'a, '_> {
         Ok(())
     }
 
-    /// `sget` of a program static: its recorded value (§4.6), or a table (§4.4).
+    /// `sget`: a program static's recorded value (§4.6), a table (§4.4), the value the
+    /// `<clinit>` simulation held at this read of the class's own static (§4.6, in-`<clinit>`
+    /// reads), or a primitive `TYPE` field of a box class. Every one is a plain value (§6.2):
+    /// known to what is computed from it, never a replacement itself (`R` fields, `TAG`
+    /// fields and opaque blobs keep their names).
     fn visit_sget(
         &mut self,
         i: InstId,
@@ -392,14 +474,21 @@ impl<'a> Cleaner<'a, '_> {
         let Some(at) = self.ir.inst(i).map(|x| x.at) else {
             return Ok(());
         };
-        let (Resolution::Defined { class, def: idx }
-        | Resolution::DefinedInSuper {
-            found: class,
-            def: idx,
-            ..
-        }) = program.resolve_field(field)
-        else {
-            return Ok(());
+        let (class, idx) = match program.resolve_field(field) {
+            Resolution::Defined { class, def }
+            | Resolution::DefinedInSuper {
+                found: class, def, ..
+            } => (class, def),
+            Resolution::External {
+                kind: dexrs_model::ExternalKind::Framework,
+            } => {
+                if let Some(c) = crate::reflect::primitive_type_field(program, field) {
+                    self.set_known(dst, Known::Value(WireValue::Class(c.desc)));
+                    self.set_plain(dst);
+                }
+                return Ok(());
+            }
+            _ => return Ok(()),
         };
         let Some(cd) = program.get_class_by_id(class) else {
             return Ok(());
@@ -410,9 +499,39 @@ impl<'a> Cleaner<'a, '_> {
         if !fd.is_static || program.role(cd.dex) != Role::Primary {
             return Ok(());
         }
+        let Some(sym) = s.get_field(fd.id) else {
+            return Ok(());
+        };
+        let desc = s.type_desc(sym.ty).to_owned();
         let facts: &'a EvalFacts = self.cx.facts;
         let Some(w) = facts.static_value(fd.id, self.ir.method) else {
-            if self.has_uses(dst) {
+            // Inside the class's own `<clinit>`: the value the simulation held here.
+            let own_clinit = self.is_own_clinit(cd.ty);
+            if let Some(w) = facts.clinit_read(self.ir.method, at) {
+                if let Some(rule) = facts.clinit_read_trust(self.ir.method, at) {
+                    self.trust_read(rule);
+                }
+                match w {
+                    WireValue::Array(_) => {
+                        // The array as it is at this read: its length cannot change, and an
+                        // element read folds from it only where nothing between can write it
+                        // (`visit_aget`); otherwise the simulation's value at the element read.
+                        if let Some(n) = array_len(w) {
+                            self.lengths.insert(dst, n);
+                        }
+                        self.clinit_arrays.insert(dst, (i, w));
+                    }
+                    _ if is_immutable_type(&desc) => {
+                        self.set_known(dst, Known::Value(retype(w, &desc)));
+                        self.set_plain(dst);
+                    }
+                    _ => {}
+                }
+                return Ok(());
+            }
+            // Inside the class's own `<clinit>` the facts decide per instruction (§4.6): a
+            // read they did not record is no refusal of a fold.
+            if self.has_uses(dst) && !own_clinit {
                 let reason = if facts.static_fact(fd.id).is_some() {
                     Reason::ClinitOrder
                 } else {
@@ -422,15 +541,15 @@ impl<'a> Cleaner<'a, '_> {
             }
             return Ok(());
         };
-        let Some(sym) = s.get_field(fd.id) else {
-            return Ok(());
-        };
-        let member = MemberRef::new(
-            s.type_desc(cd.ty),
-            s.get_string(sym.name).unwrap_or(""),
-            s.type_desc(sym.ty),
-        );
+        if let Some(rule) = facts.read_trust(fd.id, self.ir.method) {
+            self.trust_read(rule);
+        }
         if let WireValue::Array(_) = w {
+            let member = MemberRef::new(
+                s.type_desc(cd.ty),
+                s.get_string(sym.name).unwrap_or(""),
+                s.type_desc(sym.ty),
+            );
             // The facts' array itself, borrowed: no site copies it (§4.4).
             let t = TableRef {
                 field: fd.id,
@@ -440,25 +559,76 @@ impl<'a> Cleaner<'a, '_> {
                 path: Vec::new(),
             };
             self.set_known(dst, Known::Table(Rc::new(t)));
+            self.set_plain(dst);
             return Ok(());
         }
-        let desc = s.type_desc(sym.ty).to_owned();
-        let w = retype(w, &desc);
-        if self.has_uses(dst) {
-            self.try_fold(
-                dst,
-                w.clone(),
-                FoldKind::Constant,
-                FoldRoot::Other,
-                at,
-                Anchor::After(i),
-                &desc,
-            )?;
-        }
         if is_immutable_type(&desc) {
-            self.set_known(dst, Known::Value(w));
+            self.set_known(dst, Known::Value(retype(w, &desc)));
+            self.set_plain(dst);
         }
         Ok(())
+    }
+
+    /// Whether the method is the `<clinit>` of class `ty`.
+    fn is_own_clinit(&self, ty: dexrs_model::TypeId) -> bool {
+        let s = self.cx.program.symbols();
+        s.get_method(self.ir.method)
+            .is_some_and(|m| m.class == ty && s.get_string(m.name) == Some("<clinit>"))
+    }
+
+    /// Whether array value `v` (through casts) is read from a static field of the method's
+    /// own class, in its `<clinit>`.
+    fn reads_own_static(&self, v: ValueId) -> bool {
+        let program = self.cx.program;
+        let s = program.symbols();
+        let mut cur = v;
+        for _ in 0..64 {
+            let Some(i) = self.def_inst(cur) else {
+                return false;
+            };
+            match self.ir.inst(i).map(|x| x.op) {
+                Some(Op::CheckCast { obj, .. }) => cur = obj,
+                Some(Op::StaticGet { field, .. }) => {
+                    return program
+                        .resolve_field_def(field)
+                        .and_then(|(c, _)| program.get_class_by_id(c))
+                        .is_some_and(|cd| self.is_own_clinit(cd.ty));
+                }
+                _ => return false,
+            }
+        }
+        let _ = s;
+        false
+    }
+
+    /// Whether instruction `b` follows `a` in `a`'s block with nothing between them that may
+    /// write memory (a store, `fill-array-data` or a call).
+    fn unwritten_between(&self, a: InstId, b: InstId) -> bool {
+        let (Some((ab, ai)), Some((bb, bi))) = (self.flow.position(a), self.flow.position(b))
+        else {
+            return false;
+        };
+        if ab != bb || bi <= ai {
+            return false;
+        }
+        let Some(block) = self.ir.block(ab) else {
+            return false;
+        };
+        self.tick(bi - ai);
+        block.insts.get(ai + 1..bi).is_some_and(|between| {
+            between.iter().all(|&x| {
+                !matches!(
+                    self.ir.inst(x).map(|y| y.op),
+                    Some(
+                        Op::ArrayPut { .. }
+                            | Op::FillArrayData { .. }
+                            | Op::Invoke { .. }
+                            | Op::StaticPut { .. }
+                            | Op::InstancePut { .. }
+                    ) | None
+                )
+            })
+        })
     }
 
     /// Whether `v` is an unknown reference that an instruction the replay can run defines
@@ -602,13 +772,7 @@ impl<'a> Cleaner<'a, '_> {
                     let mut arg = None;
                     if pdesc.starts_with('[') {
                         let max = self.cx.opts.max_elements();
-                        let known = &self.known;
-                        let known_fn = |v: ValueId| match known.get(v.index()) {
-                            Some(Some(Known::Value(w))) => Some(w.clone()),
-                            _ => None,
-                        };
-                        let ka =
-                            crate::local::known_array(&self.flow, s, a, i, &known_fn, max, fuel);
+                        let ka = self.local_array(a, i, max, fuel);
                         if fuel.is_exhausted() {
                             return Err(Refusal::budget());
                         }
@@ -666,7 +830,13 @@ impl<'a> Cleaner<'a, '_> {
         match out.result {
             Err(r) if r.reason == Reason::Budget => Err(r),
             Err(r) => {
-                if live && has_object && ret != "V" && is_immutable_type(ret) {
+                // A value computed from objects the method builds: replayed. A reflective
+                // call declared to return `Object` (`Method.invoke`) is replayed too: its
+                // value may be a string or a box its uses cast it to (§8.1, §6.2's
+                // `fold-object-invokes`).
+                let replayable_ret =
+                    is_immutable_type(ret) || (is_declared_object(ret) && reflective(class, name));
+                if live && has_object && ret != "V" && replayable_ret {
                     if let Some(d) = dst {
                         return self.replay_value(i, d, ret, fuel);
                     }
@@ -757,11 +927,15 @@ impl<'a> Cleaner<'a, '_> {
                         } else {
                             FoldRoot::Other
                         };
-                        let kind = if program_callee {
-                            FoldKind::HelperCall
-                        } else {
-                            FoldKind::JdkCall
-                        };
+                        let kind =
+                            if reflective(class, name) || ops.iter().any(|&a| self.reflected(a)) {
+                                self.set_reflected(d);
+                                FoldKind::ReflectiveChain
+                            } else if program_callee {
+                                FoldKind::HelperCall
+                            } else {
+                                FoldKind::JdkCall
+                            };
                         self.try_fold(
                             d,
                             value.clone(),
@@ -876,12 +1050,23 @@ impl<'a> Cleaner<'a, '_> {
                 let Some(w) = r.value else {
                     return Ok(());
                 };
+                if r.reflective {
+                    self.set_reflected(dst);
+                }
                 let kind = match inst.op {
+                    _ if r.reflective => FoldKind::ReflectiveChain,
                     Op::Invoke { target, kind, .. } => {
+                        let s = self.cx.program.symbols();
+                        let named = target
+                            .method()
+                            .and_then(|m| s.get_method(m))
+                            .map(|m| (s.type_desc(m.class), s.get_string(m.name).unwrap_or("")));
                         let program_callee = target
                             .method()
                             .is_some_and(|m| program_method(self.cx.program, m, kind).is_some());
-                        if program_callee {
+                        if named.is_some_and(|(c, n)| reflective(c, n)) {
+                            FoldKind::ReflectiveChain
+                        } else if program_callee {
                             FoldKind::HelperCall
                         } else {
                             FoldKind::JdkCall
@@ -902,7 +1087,9 @@ impl<'a> Cleaner<'a, '_> {
                     Anchor::After(p),
                     desc,
                 )?;
-                if is_immutable_type(desc) {
+                // Known when the value cannot change: a primitive, a string, a class or a box,
+                // whatever the declared type (an `Object` a reflective call returned).
+                if is_immutable_type(desc) || immutable_value(&w) {
                     self.set_known(dst, Known::Value(w));
                 }
                 Ok(())
@@ -1170,7 +1357,13 @@ impl<'a> Cleaner<'a, '_> {
     }
 
     /// Whether a value of `values` is used after instruction `at` (later in its block, or in
-    /// a block reachable from it), not counting instruction `except`.
+    /// a block reachable from it), not counting `at` itself or an instruction `removed` marks.
+    ///
+    /// The uses decide first: one later in `at`'s block is a use after it; the blocks of the
+    /// others are then tested together by [`Flow::reaches_any`](crate::Flow::reaches_any),
+    /// which answers without a search for blocks that precede `at`'s in topological order (the
+    /// stores that built an argument array) and otherwise looks only at the blocks in between,
+    /// so that a method with many array-taking calls pays per call for the call's own uses.
     pub(super) fn used_after(
         &self,
         values: &BTreeSet<ValueId>,
@@ -1180,44 +1373,39 @@ impl<'a> Cleaner<'a, '_> {
         let Some((ab, ai)) = self.flow.position(at) else {
             return true;
         };
-        let n = self.ir.blocks.len();
-        self.tick(n);
-        let mut reach = vec![false; n];
-        let mut work: Vec<dexrs_ir::BlockId> = self
-            .ir
-            .block(ab)
-            .map(|b| b.succs.iter().map(|s| s.block).collect())
-            .unwrap_or_default();
-        while let Some(b) = work.pop() {
-            let Some(flag) = reach.get_mut(b.index()) else {
-                continue;
-            };
-            if *flag {
-                continue;
-            }
-            *flag = true;
-            if let Some(blk) = self.ir.block(b) {
-                work.extend(blk.succs.iter().map(|s| s.block));
-            }
-        }
         let gone = |x: InstId| removed.is_some_and(|r| r.get(x.index()).copied().unwrap_or(false));
-        values.iter().any(|v| {
-            self.tick(self.uses.get(v.index()).map_or(1, |l| l.len() + 1));
-            self.uses.get(v.index()).is_some_and(|list| {
-                list.iter().any(|u| match *u {
+        let mut blocks: Vec<dexrs_ir::BlockId> = Vec::new();
+        for v in values {
+            let list = self.uses.get(v.index()).map_or(&[][..], Vec::as_slice);
+            self.tick(list.len() + 1);
+            for u in list {
+                match *u {
                     UseSite::Inst(x) => {
                         if x == at || gone(x) {
-                            return false;
+                            continue;
                         }
                         let Some((xb, xi)) = self.flow.position(x) else {
                             return true;
                         };
-                        (xb == ab && xi > ai) || reach.get(xb.index()).copied().unwrap_or(true)
+                        if xb == ab && xi > ai {
+                            return true;
+                        }
+                        blocks.push(xb);
                     }
-                    UseSite::Term(b) => b == ab || reach.get(b.index()).copied().unwrap_or(true),
-                })
-            })
-        })
+                    // The terminator of `at`'s own block runs after it.
+                    UseSite::Term(b) if b == ab || self.ir.block(b).is_none() => return true,
+                    UseSite::Term(b) => blocks.push(b),
+                }
+            }
+        }
+        if blocks.is_empty() {
+            return false;
+        }
+        blocks.sort_unstable();
+        blocks.dedup();
+        let (found, work) = self.flow.reaches_any(ab, &blocks);
+        self.tick(usize::try_from(work).unwrap_or(usize::MAX));
+        found
     }
 
     /// The terminator of block `b`: a condition or key the knowledge pass proved constant
@@ -1381,6 +1569,25 @@ fn printable_unit(u: u16) -> bool {
 /// Whether the constant is a primitive.
 fn is_prim(w: &WireValue) -> bool {
     types::is_prim(w)
+}
+
+/// Whether a call of `class.name` is a reflective link (§8.1): a member of
+/// `java.lang.reflect`, or `Class.forName` or `newInstance`. A fold whose outermost call is
+/// one is a reflective chain (§12.3).
+pub(super) fn reflective(class: &str, name: &str) -> bool {
+    class.starts_with("Ljava/lang/reflect/")
+        || (class == "Ljava/lang/Class;" && matches!(name, "forName" | "newInstance"))
+}
+
+/// Whether constant `w` is a value that cannot change: a primitive, a string, a class
+/// literal, a `null` or a box.
+fn immutable_value(w: &WireValue) -> bool {
+    match w {
+        WireValue::String(_) | WireValue::Class(_) | WireValue::Null(_) => true,
+        WireValue::Object { ty, .. } => is_immutable_type(ty),
+        WireValue::Array(_) | WireValue::Unknown { .. } => false,
+        _ => is_prim(w),
+    }
 }
 
 /// Whether `desc` is `Object` or `CharSequence`, the declared types whose calls fold only

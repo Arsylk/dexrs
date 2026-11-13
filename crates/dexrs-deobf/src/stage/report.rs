@@ -1,13 +1,17 @@
 //! The stage's section of `report.json` (`docs/DEOBF.md` §12.3), in a fixed key order:
 //!
-//! - `assumptions`: the four assumptions of §4.1 no scan can check, with the number of
-//!   removals and of init-purity decisions that rest on the framework-initialisation one;
+//! - `assumptions`: the assumptions of §4.1 no scan can check (the fifth, `trust-statics`,
+//!   when that option is on), with the number of removals and of init-purity decisions that
+//!   rest on the framework-initialisation one, and `trust_statics`: whether it is on, and per
+//!   rule (a), (b) and (c) the static values the facts recorded, the in-`<clinit>` reads they
+//!   recorded, and the static reads the stage admitted, only because of it;
 //! - `folds`: the fold records by category (constant, helper call, JDK call, ...);
 //! - `refusals`: the refusals by reason, every method's together;
 //! - `outcomes`: how many methods the stage cleaned, left unchanged or refused, by reason;
 //! - `facts`: what the facts report about themselves: whether they ran out of fuel, the
-//!   unscanned methods and the fields and classes they disabled, the unresolved writes and
-//!   the fields each poisoned, the classes whose `during(D)` unresolved reflection or a
+//!   unscanned methods and the fields and classes they disabled, the unresolved writes with
+//!   their kind (`Field.set`, `Unsafe`, updater, `VarHandle`, method handle) and the fields
+//!   each poisoned, the classes whose `during(D)` unresolved reflection or a
 //!   framework callback enlarged (with the instruction and the methods it added), the facts'
 //!   own `clinit-order` refusals, and the methods that construct class loaders or call
 //!   `loadDex`;
@@ -25,8 +29,8 @@ use dexrs_model::{MethodId, Program};
 use dexrs_plugin::json::JsonValue;
 use dexrs_plugin::{FoldKind, MethodOutcome, StageMethod, StageReport};
 
-use super::FRAMEWORK_INIT_KEY;
-use crate::facts::EvalFacts;
+use super::{FRAMEWORK_INIT_KEY, TRUST_READ_KEYS};
+use crate::facts::{EvalFacts, TrustRule};
 use crate::options::DeobfOptions;
 
 /// The assumptions of §4.1, as the report states them.
@@ -36,6 +40,9 @@ const ASSUMPTIONS: [&str; 4] = [
     "the program does not observe the identity of a string the stage folded outside the method that folds it",
     "the program observes no effect of a framework class's initialisation other than its linkage errors",
 ];
+
+/// The fifth assumption of §4.1, stated when `trust-statics` is on.
+const TRUST_STATICS: &str = "trust-statics: the program does not tamper with its own statics through code the facts cannot resolve: (a) a reflective, method-handle, VarHandle, Unsafe or field-updater write whose target does not resolve writes no static field of the program; (b) a reflective lookup whose field does not resolve obtains no static array of the program; (c) a framework call during a class's initialisation calls back into no program code that reads that class's statics";
 
 /// The stage's section of `report.json` from every method's outcome and record, in
 /// `MethodId` order, and the facts.
@@ -53,6 +60,7 @@ pub fn stage_report(
     let mut outcomes: BTreeMap<&str, u64> = BTreeMap::new();
     let mut would_fold: BTreeMap<&str, u64> = BTreeMap::new();
     let mut framework_removals: u64 = 0;
+    let mut trust_reads: [u64; 3] = [0; 3];
     let mut listed = Vec::new();
     for (m, sm) in methods {
         let r = sm.record;
@@ -64,6 +72,12 @@ pub fn stage_report(
         for (&reason, &k) in &r.refusals {
             if reason == FRAMEWORK_INIT_KEY {
                 framework_removals += u64::from(k);
+                continue;
+            }
+            if let Some(i) = TRUST_READ_KEYS.iter().position(|&t| t == reason) {
+                if let Some(slot) = trust_reads.get_mut(i) {
+                    *slot += u64::from(k);
+                }
                 continue;
             }
             *refusals.entry(reason).or_default() += u64::from(k);
@@ -92,12 +106,33 @@ pub fn stage_report(
         ]));
     }
     let mut report = StageReport::new();
+    let mut stated: Vec<&str> = ASSUMPTIONS.to_vec();
+    if opts.trust_statics {
+        stated.push(TRUST_STATICS);
+    }
+    let counts = facts.trust_counts();
+    let by_rule = |v: [u64; 3]| {
+        JsonValue::object(
+            TrustRule::ALL
+                .into_iter()
+                .map(|r| (r.name(), n(v.get(r.index()).copied().unwrap_or(0)))),
+        )
+    };
     report.set(
         "assumptions",
         JsonValue::object([
-            ("stated", JsonValue::strs(ASSUMPTIONS)),
+            ("stated", JsonValue::strs(stated)),
             ("framework_init_removals", n(framework_removals)),
             ("framework_init_purity", n(facts.framework_init_decisions())),
+            (
+                "trust_statics",
+                JsonValue::object([
+                    ("enabled", JsonValue::Bool(opts.trust_statics)),
+                    ("values", by_rule(counts.values)),
+                    ("clinit_reads", by_rule(counts.clinit_reads)),
+                    ("reads", by_rule(trust_reads)),
+                ]),
+            ),
         ]),
     );
     report.set(
@@ -148,6 +183,7 @@ pub fn stage_report(
                             JsonValue::object([
                                 ("method", method(w.method)),
                                 ("at", n(u64::from(w.at.0))),
+                                ("kind", JsonValue::str(w.kind.name())),
                                 ("fields", n(w.fields)),
                             ])
                         })
@@ -219,6 +255,5 @@ pub fn stage_report(
         ]),
     );
     report.set("methods", JsonValue::Array(listed));
-    let _ = opts;
     report
 }

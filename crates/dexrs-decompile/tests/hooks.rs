@@ -751,7 +751,9 @@ mod tests {
     static CLASS_PASS: ClassPass = ClassPass;
 
     /// The program of `tests/data/finish.dex`, whose unit `t/Dup` drops its constructor in
-    /// two rounds after the first.
+    /// two rounds after the first: a whole-unit round (it dropped to the statement tier for a
+    /// missing constructor call, which the constructor-prologue row, a class pass, may give
+    /// it), then an incremental one (a stub at the listing tier).
     fn with_finish_dex<R>(f: impl FnOnce(&Program<'_>) -> R) -> R {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/finish.dex");
         let artifact = common::open(&path);
@@ -781,7 +783,7 @@ mod tests {
                 .unwrap()
             };
             let base = run(&Hooks::none());
-            assert_eq!((base.rounds.whole, base.rounds.incremental), (1, 2));
+            assert_eq!((base.rounds.whole, base.rounds.incremental), (2, 1));
             let methods = base
                 .ast
                 .classes
@@ -797,7 +799,7 @@ mod tests {
             let before = BODY_RUNS.load(Ordering::Relaxed);
             let out = run(&body);
             assert!(BODY_RUNS.load(Ordering::Relaxed) > before);
-            assert_eq!((out.rounds.whole, out.rounds.incremental), (1, 2));
+            assert_eq!((out.rounds.whole, out.rounds.incremental), (2, 1));
             assert_eq!(out.text.matches(BODY_MARK).count(), methods, "{}", out.text);
             let r = out.methods.iter().find(|m| m.method == ctor).unwrap();
             assert!(r.passes.contains(&BODY_MARK), "{r:?}");
@@ -1317,14 +1319,13 @@ mod tests {
                 assert_eq!(r.refusals.get("verify"), Some(&1));
                 assert_eq!(r.refusals.get("unrepresentable"), Some(&1));
             }
-            if cfg!(debug_assertions) {
-                let listed: Vec<MethodId> = run.verify_failures().map(|(m, _)| m).collect();
-                assert_eq!(listed, refused);
-                assert!(
-                    run.verify_failures()
-                        .all(|(_, what)| what.contains("texts"))
-                );
-            }
+            // Listed in release builds too (docs/DEOBF.md §1.1, §1.3).
+            let listed: Vec<MethodId> = run.verify_failures().map(|(m, _)| m).collect();
+            assert_eq!(listed, refused);
+            assert!(
+                run.verify_failures()
+                    .all(|(_, what)| what.contains("texts"))
+            );
             let none = dexrs_decompile::plan(program, &opts, &Hooks::none());
             for unit in plan.unit_ids() {
                 let a =

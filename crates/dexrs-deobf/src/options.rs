@@ -56,6 +56,14 @@ pub struct DeobfOptions {
     pub key_tail_len: u32,
     /// `script-pipelines`: run registered replacement pipelines (`docs/PLUGINS.md` §4.4).
     pub script_pipelines: bool,
+    /// `trust-statics`: §4.1's fifth assumption, that the program does not tamper with its own
+    /// statics through code the facts cannot resolve. On (the default), the facts do not
+    /// apply three strict rules: (a) a reflective, method-handle, `VarHandle`, `Unsafe` or
+    /// field-updater write whose target does not resolve writes no static field (§4.3);
+    /// (b) a reflective lookup whose field does not resolve makes no static array mutable
+    /// (§4.4); (c) a framework callback edge is not followed when `during(D)` is computed
+    /// (§4.2). Off gives the strict rules.
+    pub trust_statics: bool,
 }
 
 impl Default for DeobfOptions {
@@ -81,6 +89,7 @@ impl Default for DeobfOptions {
             cipher: "AES/ECB/PKCS5Padding".into(),
             key_tail_len: 16,
             script_pipelines: true,
+            trust_statics: true,
         }
     }
 }
@@ -123,6 +132,7 @@ impl DeobfOptions {
             cipher: text("cipher", &d.cipher),
             key_tail_len: int("key-tail-len", d.key_tail_len, 4096).max(1),
             script_pipelines: flag("script-pipelines", d.script_pipelines),
+            trust_statics: flag("trust-statics", d.trust_statics),
         }
     }
 
@@ -164,6 +174,7 @@ mod tests {
                 "string-decrypt.cipher=DES/ECB/NoPadding",
                 "string-decrypt.deindirect-reflection=false",
                 "string-decrypt.key-tail-len=8",
+                "string-decrypt.trust-statics=false",
             ],
         )
         .unwrap();
@@ -174,6 +185,8 @@ mod tests {
         assert!(!o.comments);
         assert_eq!(&*o.cipher, "DES/ECB/NoPadding");
         assert_eq!(o.key_tail_len, 8);
+        assert!(!o.trust_statics);
+        assert!(DeobfOptions::default().trust_statics);
         assert!(o.cleanup_reflection && !o.reflection_cleanup());
         assert_eq!(DeobfOptions::default().max_elements(), 4_000_000);
     }

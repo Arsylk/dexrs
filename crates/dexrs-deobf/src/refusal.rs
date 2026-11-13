@@ -20,6 +20,15 @@ pub enum Reason {
     Unmodelled,
     /// The member's home is the JVM helper (§3.4), which this run does not call.
     HelperAbsent,
+    /// The JVM helper refused the request (§3.4): outside its whitelist, a work or size
+    /// cap, a condition of §3.4 (regex subset, Unicode tables, algorithm tables). A
+    /// deterministic refusal, the same on every run.
+    HelperRefused,
+    /// The JVM helper failed (a crash, a closed pipe, a malformed frame, a missed deadline,
+    /// after the client's retries, §3.4). Not a refusal the report counts: the evaluator
+    /// keeps the failure ([`Evaluator::jdk_failure`](crate::Evaluator::jdk_failure)) and the
+    /// stage returns `StageOutcome::Fatal` with it.
+    HelperFailure,
     /// A use §5.1 forbids of an opaque value.
     Opaque,
     /// A store outside what the evaluation allocated (§5.3), or a write of a read-only array.
@@ -43,7 +52,9 @@ pub enum Reason {
     Platform,
     /// The result depends on the bits of a computed NaN (§3.2).
     NanBits,
-    /// Reflection, which this run leaves unresolved (§8.1 is stage 4b).
+    /// Reflection the evaluation does not resolve (§8.1): a lookup that finds no member or
+    /// several, a member or query of `Class`, `Method`, `Constructor` or `Field` the
+    /// evaluator does not model, `Field.set*`, or `fold-reflective-bridges` off.
     Reflection,
     /// A value the fold cannot represent (§6.3), or that fails the value form's check.
     Unrepresentable,
@@ -60,6 +71,8 @@ impl Reason {
             Self::Throws => "throws",
             Self::Unmodelled => "unmodelled",
             Self::HelperAbsent => "helper-absent",
+            Self::HelperRefused => "helper-refused",
+            Self::HelperFailure => "helper-failure",
             Self::Opaque => "opaque",
             Self::Store => "store",
             Self::Size => "size",

@@ -1,0 +1,2097 @@
+Processing 'fixtures/dex/deobf-trust.release.dex'...
+Opened 'fixtures/dex/deobf-trust.release.dex', DEX version '035'
+DEX file header:
+magic               : 'dex\n035\0'
+checksum            : 83ff6431
+signature           : 91ba...32a5
+file_size           : 10948
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 161
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 50
+type_ids_off        : 756 (0x0002f4)
+proto_ids_size      : 34
+proto_ids_off       : 956 (0x0003bc)
+field_ids_size      : 20
+field_ids_off       : 1364 (0x000554)
+method_ids_size     : 78
+method_ids_off      : 1524 (0x0005f4)
+class_defs_size     : 16
+class_defs_off      : 2148 (0x000864)
+data_size           : 8288
+data_off            : 2660 (0x000a64)
+
+Class #0            -
+  Class descriptor  : 'Lat/Links;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lat/Links;)
+      name          : 'STATE'
+      type          : 'Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater;'
+      access        : 0x0018 (STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lat/Links;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 7 16-bit code units
+000af0:                                        |[000af0] at.Links.<clinit>:()V
+000b00: 7100 0300 0000                         |0000: invoke-static {}, Lat/Links;.updater:()Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater; // method@0003
+000b06: 0c00                                   |0003: move-result-object v0
+000b08: 6900 0000                              |0004: sput-object v0, Lat/Links;.STATE:Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater; // field@0000
+000b0c: 0e00                                   |0006: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=16
+      locals        :
+
+    #1              : (in Lat/Links;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000b10:                                        |[000b10] at.Links.<init>:()V
+000b20: 7010 1600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0016
+000b26: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=18
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lat/Links;
+
+    #2              : (in Lat/Links;)
+      name          : 'swap'
+      type          : '(Lat/Node;Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 3
+      insns size    : 7 16-bit code units
+000a64:                                        |[000a64] at.Links.swap:(Lat/Node;Ljava/lang/Object;)Ljava/lang/Object;
+000a74: 6200 0000                              |0000: sget-object v0, Lat/Links;.STATE:Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater; // field@0000
+000a78: 6e30 2800 1002                         |0002: invoke-virtual {v0, v1, v2}, Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater;.getAndSet:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object; // method@0028
+000a7e: 0c01                                   |0005: move-result-object v1
+000a80: 1101                                   |0006: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=31
+      locals        :
+        0x0000 - 0x0007 reg=1 (null) Lat/Node;
+        0x0000 - 0x0007 reg=2 (null) Ljava/lang/Object;
+
+    #3              : (in Lat/Links;)
+      name          : 'updater'
+      type          : '()Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater;'
+      access        : 0x000a (PRIVATE STATIC)
+      code          -
+      registers     : 5
+      ins           : 0
+      outs          : 3
+      insns size    : 46 16-bit code units
+000a84:                                        |[000a84] at.Links.updater:()Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater;
+000a94: 1c00 0300                              |0000: const-class v0, Lat/Node; // type@0003
+000a98: 6e10 1100 0000                         |0002: invoke-virtual {v0}, Ljava/lang/Class;.getDeclaredFields:()[Ljava/lang/reflect/Field; // method@0011
+000a9e: 0c00                                   |0005: move-result-object v0
+000aa0: 2101                                   |0006: array-length v1, v0
+000aa2: 1202                                   |0007: const/4 v2, #int 0 // #0
+000aa4: 3512 1e00                              |0008: if-ge v2, v1, 0026 // +001e
+000aa8: 4603 0002                              |000a: aget-object v3, v0, v2
+000aac: 6e10 2200 0300                         |000c: invoke-virtual {v3}, Ljava/lang/reflect/Field;.getModifiers:()I // method@0022
+000ab2: 0a04                                   |000f: move-result v4
+000ab4: 7110 2700 0400                         |0010: invoke-static {v4}, Ljava/lang/reflect/Modifier;.isVolatile:(I)Z // method@0027
+000aba: 0a04                                   |0013: move-result v4
+000abc: 3804 0f00                              |0014: if-eqz v4, 0023 // +000f
+000ac0: 1c00 0300                              |0016: const-class v0, Lat/Node; // type@0003
+000ac4: 1c01 1200                              |0018: const-class v1, Ljava/lang/Object; // type@0012
+000ac8: 6e10 2300 0300                         |001a: invoke-virtual {v3}, Ljava/lang/reflect/Field;.getName:()Ljava/lang/String; // method@0023
+000ace: 0c02                                   |001d: move-result-object v2
+000ad0: 7130 2900 1002                         |001e: invoke-static {v0, v1, v2}, Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater;.newUpdater:(Ljava/lang/Class;Ljava/lang/Class;Ljava/lang/String;)Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater; // method@0029
+000ad6: 0c00                                   |0021: move-result-object v0
+000ad8: 1100                                   |0022: return-object v0
+000ada: d802 0201                              |0023: add-int/lit8 v2, v2, #int 1 // #01
+000ade: 28e3                                   |0025: goto 0008 // -001d
+000ae0: 2200 0f00                              |0026: new-instance v0, Ljava/lang/IllegalStateException; // type@000f
+000ae4: 1a01 8400                              |0028: const-string v1, "no volatile field" // string@0084
+000ae8: 7020 1400 1000                         |002a: invoke-direct {v0, v1}, Ljava/lang/IllegalStateException;.<init>:(Ljava/lang/String;)V // method@0014
+000aee: 2700                                   |002d: throw v0
+      catches       : (none)
+      positions     :
+        0x0000 line=22
+        0x000c line=23
+        0x0016 line=24
+        0x0026 line=27
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 33 (Links.java)
+
+Class #1            -
+  Class descriptor  : 'Lat/Node;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lat/Node;)
+      name          : 'K'
+      type          : '[J'
+      access        : 0x0008 (STATIC)
+  Instance fields   -
+    #0              : (in Lat/Node;)
+      name          : 'state'
+      type          : 'Ljava/lang/Object;'
+      access        : 0x0040 (VOLATILE)
+  Direct methods    -
+    #0              : (in Lat/Node;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 4
+      ins           : 0
+      outs          : 0
+      insns size    : 18 16-bit code units
+000b28:                                        |[000b28] at.Node.<clinit>:()V
+000b38: 1220                                   |0000: const/4 v0, #int 2 // #2
+000b3a: 2300 2e00                              |0001: new-array v0, v0, [J // type@002e
+000b3e: 6900 0100                              |0003: sput-object v0, Lat/Node;.K:[J // field@0001
+000b42: 1201                                   |0005: const/4 v1, #int 0 // #0
+000b44: 1702 5b12 9653                         |0006: const-wide/32 v2, #float 1.28911e+12 // #5396125b
+000b4a: 4c02 0001                              |0009: aput-wide v2, v0, v1
+000b4e: 1211                                   |000b: const/4 v1, #int 1 // #1
+000b50: 1702 77a1 7405                         |000c: const-wide/32 v2, #float 1.15025e-35 // #0574a177
+000b56: 4c02 0001                              |000f: aput-wide v2, v0, v1
+000b5a: 0e00                                   |0011: return-void
+      catches       : (none)
+      positions     :
+        0x0001 line=6
+        0x0009 line=9
+        0x000f line=10
+      locals        :
+
+    #1              : (in Lat/Node;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000b5c:                                        |[000b5c] at.Node.<init>:()V
+000b6c: 7010 1600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0016
+000b72: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=5
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lat/Node;
+
+  Virtual methods   -
+  source_file_idx   : 66 (Node.java)
+
+Class #2            -
+  Class descriptor  : 'Lat/Use;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lat/Use;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000b9c:                                        |[000b9c] at.Use.<init>:()V
+000bac: 7010 1600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0016
+000bb2: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=6
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lat/Use;
+
+    #1              : (in Lat/Use;)
+      name          : 'retries'
+      type          : '()I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 0
+      outs          : 0
+      insns size    : 11 16-bit code units
+000b74:                                        |[000b74] at.Use.retries:()I
+000b84: 6200 0100                              |0000: sget-object v0, Lat/Node;.K:[J // field@0001
+000b88: 1201                                   |0002: const/4 v1, #int 0 // #0
+000b8a: 4501 0001                              |0003: aget-wide v1, v0, v1
+000b8e: 8410                                   |0005: long-to-int v0, v1
+000b90: 1401 9415 9653                         |0006: const v1, #float 1.28921e+12 // #53961594
+000b96: b710                                   |0009: xor-int/2addr v0, v1
+000b98: 0f00                                   |000a: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=11
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 77 (Use.java)
+
+Class #3            -
+  Class descriptor  : 'Lgs/Bean;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lgs/Bean;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000bb4:                                        |[000bb4] gs.Bean.<init>:()V
+000bc4: 7010 1600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0016
+000bca: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=5
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lgs/Bean;
+
+  Virtual methods   -
+  source_file_idx   : 8 (Bean.java)
+
+Class #4            -
+  Class descriptor  : 'Lgs/Binder;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lgs/Binder;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000c48:                                        |[000c48] gs.Binder.<init>:()V
+000c58: 7010 1600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0016
+000c5e: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=12
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lgs/Binder;
+
+    #1              : (in Lgs/Binder;)
+      name          : 'bind'
+      type          : '(Lgs/Bean;[Ljava/lang/String;[Ljava/lang/Object;)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 12
+      ins           : 3
+      outs          : 3
+      insns size    : 53 16-bit code units
+000bcc:                                        |[000bcc] gs.Binder.bind:(Lgs/Bean;[Ljava/lang/String;[Ljava/lang/Object;)I
+000bdc: 6e10 1700 0900                         |0000: invoke-virtual {v9}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0017
+000be2: 0c00                                   |0003: move-result-object v0
+000be4: 6e10 1100 0000                         |0004: invoke-virtual {v0}, Ljava/lang/Class;.getDeclaredFields:()[Ljava/lang/reflect/Field; // method@0011
+000bea: 0c00                                   |0007: move-result-object v0
+000bec: 2101                                   |0008: array-length v1, v0
+000bee: 1202                                   |0009: const/4 v2, #int 0 // #0
+000bf0: 1203                                   |000a: const/4 v3, #int 0 // #0
+000bf2: 1204                                   |000b: const/4 v4, #int 0 // #0
+000bf4: 3513 2800                              |000c: if-ge v3, v1, 0034 // +0028
+000bf8: 4605 0003                              |000e: aget-object v5, v0, v3
+000bfc: 1206                                   |0010: const/4 v6, #int 0 // #0
+000bfe: 21a7                                   |0011: array-length v7, v10
+000c00: 3576 1f00                              |0012: if-ge v6, v7, 0031 // +001f
+000c04: 21b7                                   |0014: array-length v7, v11
+000c06: 3576 1c00                              |0015: if-ge v6, v7, 0031 // +001c
+000c0a: 6e10 2300 0500                         |0017: invoke-virtual {v5}, Ljava/lang/reflect/Field;.getName:()Ljava/lang/String; // method@0023
+000c10: 0c07                                   |001a: move-result-object v7
+000c12: 4608 0a06                              |001b: aget-object v8, v10, v6
+000c16: 6e20 1b00 8700                         |001d: invoke-virtual {v7, v8}, Ljava/lang/String;.equals:(Ljava/lang/Object;)Z // method@001b
+000c1c: 0a07                                   |0020: move-result v7
+000c1e: 3807 0d00                              |0021: if-eqz v7, 002e // +000d
+000c22: 1217                                   |0023: const/4 v7, #int 1 // #1
+000c24: 6e20 2600 7500                         |0024: invoke-virtual {v5, v7}, Ljava/lang/reflect/Field;.setAccessible:(Z)V // method@0026
+000c2a: 4607 0b06                              |0027: aget-object v7, v11, v6
+000c2e: 6e30 2500 9507                         |0029: invoke-virtual {v5, v9, v7}, Ljava/lang/reflect/Field;.set:(Ljava/lang/Object;Ljava/lang/Object;)V // method@0025
+000c34: d804 0401                              |002c: add-int/lit8 v4, v4, #int 1 // #01
+000c38: d806 0601                              |002e: add-int/lit8 v6, v6, #int 1 // #01
+000c3c: 28e1                                   |0030: goto 0011 // -001f
+000c3e: d803 0301                              |0031: add-int/lit8 v3, v3, #int 1 // #01
+000c42: 28d9                                   |0033: goto 000c // -0027
+000c44: 0f04                                   |0034: return v4
+      catches       : (none)
+      positions     :
+        0x0000 line=17
+        0x0011 line=18
+        0x0017 line=19
+        0x0024 line=20
+        0x0027 line=21
+      locals        :
+        0x0000 - 0x0035 reg=9 (null) Lgs/Bean;
+        0x0000 - 0x0035 reg=10 (null) [Ljava/lang/String;
+        0x0000 - 0x0035 reg=11 (null) [Ljava/lang/Object;
+
+  Virtual methods   -
+  source_file_idx   : 9 (Binder.java)
+
+Class #5            -
+  Class descriptor  : 'Lgs/Settings;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Lgs/Bean;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lgs/Settings;)
+      name          : 'K'
+      type          : '[J'
+      access        : 0x0008 (STATIC)
+  Instance fields   -
+    #0              : (in Lgs/Settings;)
+      name          : 'host'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+    #1              : (in Lgs/Settings;)
+      name          : 'port'
+      type          : 'I'
+      access        : 0x0001 (PUBLIC)
+  Direct methods    -
+    #0              : (in Lgs/Settings;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 4
+      ins           : 0
+      outs          : 0
+      insns size    : 24 16-bit code units
+000c60:                                        |[000c60] gs.Settings.<clinit>:()V
+000c70: 1230                                   |0000: const/4 v0, #int 3 // #3
+000c72: 2300 2e00                              |0001: new-array v0, v0, [J // type@002e
+000c76: 6900 0300                              |0003: sput-object v0, Lgs/Settings;.K:[J // field@0003
+000c7a: 1201                                   |0005: const/4 v1, #int 0 // #0
+000c7c: 1702 d01e e05b                         |0006: const-wide/32 v2, #float 1.26169e+17 // #5be01ed0
+000c82: 4c02 0001                              |0009: aput-wide v2, v0, v1
+000c86: 1211                                   |000b: const/4 v1, #int 1 // #1
+000c88: 1702 7933 e972                         |000c: const-wide/32 v2, #float 9.23805e+30 // #72e93379
+000c8e: 4c02 0001                              |000f: aput-wide v2, v0, v1
+000c92: 1221                                   |0011: const/4 v1, #int 2 // #2
+000c94: 1702 1a30 5653                         |0012: const-wide/32 v2, #float 9.1993e+11 // #5356301a
+000c9a: 4c02 0001                              |0015: aput-wide v2, v0, v1
+000c9e: 0e00                                   |0017: return-void
+      catches       : (none)
+      positions     :
+        0x0001 line=10
+        0x0009 line=13
+        0x000f line=14
+        0x0015 line=15
+      locals        :
+
+    #1              : (in Lgs/Settings;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000ca0:                                        |[000ca0] gs.Settings.<init>:()V
+000cb0: 7010 0800 0000                         |0000: invoke-direct {v0}, Lgs/Bean;.<init>:()V // method@0008
+000cb6: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=9
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lgs/Settings;
+
+  Virtual methods   -
+  source_file_idx   : 70 (Settings.java)
+
+Class #6            -
+  Class descriptor  : 'Lgs/Use;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lgs/Use;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000df0:                                        |[000df0] gs.Use.<init>:()V
+000e00: 7010 1600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0016
+000e06: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=6
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lgs/Use;
+
+    #1              : (in Lgs/Use;)
+      name          : 'host'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 14
+      ins           : 0
+      outs          : 2
+      insns size    : 128 16-bit code units
+000ce0:                                        |[000ce0] gs.Use.host:()Ljava/lang/String;
+000cf0: 6200 0300                              |0000: sget-object v0, Lgs/Settings;.K:[J // field@0003
+000cf4: 1201                                   |0002: const/4 v1, #int 0 // #0
+000cf6: 4502 0001                              |0003: aget-wide v2, v0, v1
+000cfa: 8420                                   |0005: long-to-int v0, v2
+000cfc: 1402 b31e 684b                         |0006: const v2, #float 1.52122e+07 // #4b681eb3
+000d02: b720                                   |0009: xor-int/2addr v0, v2
+000d04: 8e00                                   |000a: int-to-char v0, v0
+000d06: 6202 0300                              |000b: sget-object v2, Lgs/Settings;.K:[J // field@0003
+000d0a: 1213                                   |000d: const/4 v3, #int 1 // #1
+000d0c: 4504 0203                              |000e: aget-wide v4, v2, v3
+000d10: 8442                                   |0010: long-to-int v2, v4
+000d12: 1404 1f33 dc23                         |0011: const v4, #float 2.38741e-17 // #23dc331f
+000d18: b742                                   |0014: xor-int/2addr v2, v4
+000d1a: 8e22                                   |0015: int-to-char v2, v2
+000d1c: 6204 0300                              |0016: sget-object v4, Lgs/Settings;.K:[J // field@0003
+000d20: 1225                                   |0018: const/4 v5, #int 2 // #2
+000d22: 4506 0405                              |0019: aget-wide v6, v4, v5
+000d26: 8464                                   |001b: long-to-int v4, v6
+000d28: 1406 7d30 2427                         |001c: const v6, #float 2.27859e-15 // #2724307d
+000d2e: b764                                   |001f: xor-int/2addr v4, v6
+000d30: 8e44                                   |0020: int-to-char v4, v4
+000d32: 6206 0300                              |0021: sget-object v6, Lgs/Settings;.K:[J // field@0003
+000d36: 4507 0601                              |0023: aget-wide v7, v6, v1
+000d3a: 8476                                   |0025: long-to-int v6, v7
+000d3c: 1407 fe1e 605b                         |0026: const v7, #float 6.30845e+16 // #5b601efe
+000d42: b776                                   |0029: xor-int/2addr v6, v7
+000d44: 8e66                                   |002a: int-to-char v6, v6
+000d46: 6207 0300                              |002b: sget-object v7, Lgs/Settings;.K:[J // field@0003
+000d4a: 4508 0703                              |002d: aget-wide v8, v7, v3
+000d4e: 8487                                   |002f: long-to-int v7, v8
+000d50: 1408 1533 1a7d                         |0030: const v8, #float 1.28104e+37 // #7d1a3315
+000d56: b787                                   |0033: xor-int/2addr v7, v8
+000d58: 8e77                                   |0034: int-to-char v7, v7
+000d5a: 6208 0300                              |0035: sget-object v8, Lgs/Settings;.K:[J // field@0003
+000d5e: 4509 0805                              |0037: aget-wide v9, v8, v5
+000d62: 8498                                   |0039: long-to-int v8, v9
+000d64: 1409 7530 7d14                         |003a: const v9, #float 1.27828e-26 // #147d3075
+000d6a: b798                                   |003d: xor-int/2addr v8, v9
+000d6c: 8e88                                   |003e: int-to-char v8, v8
+000d6e: 6209 0300                              |003f: sget-object v9, Lgs/Settings;.K:[J // field@0003
+000d72: 450a 0901                              |0041: aget-wide v10, v9, v1
+000d76: 84a9                                   |0043: long-to-int v9, v10
+000d78: 140a b31e 211f                         |0044: const v10, #float 3.41185e-20 // #1f211eb3
+000d7e: b7a9                                   |0047: xor-int/2addr v9, v10
+000d80: 8e99                                   |0048: int-to-char v9, v9
+000d82: 620a 0300                              |0049: sget-object v10, Lgs/Settings;.K:[J // field@0003
+000d86: 450b 0a03                              |004b: aget-wide v11, v10, v3
+000d8a: 84ba                                   |004d: long-to-int v10, v11
+000d8c: 140b 1833 146c                         |004e: const v11, #float 7.16649e+26 // #6c143318
+000d92: b7ba                                   |0051: xor-int/2addr v10, v11
+000d94: 8eaa                                   |0052: int-to-char v10, v10
+000d96: 620b 0300                              |0053: sget-object v11, Lgs/Settings;.K:[J // field@0003
+000d9a: 450c 0b05                              |0055: aget-wide v12, v11, v5
+000d9e: 84cb                                   |0057: long-to-int v11, v12
+000da0: 140c 7630 271e                         |0058: const v12, #float 8.85093e-21 // #1e273076
+000da6: b7cb                                   |005b: xor-int/2addr v11, v12
+000da8: 8ebb                                   |005c: int-to-char v11, v11
+000daa: 130c 0900                              |005d: const/16 v12, #int 9 // #9
+000dae: 23cc 2d00                              |005f: new-array v12, v12, [C // type@002d
+000db2: 5000 0c01                              |0061: aput-char v0, v12, v1
+000db6: 5002 0c03                              |0063: aput-char v2, v12, v3
+000dba: 5004 0c05                              |0065: aput-char v4, v12, v5
+000dbe: 1230                                   |0067: const/4 v0, #int 3 // #3
+000dc0: 5006 0c00                              |0068: aput-char v6, v12, v0
+000dc4: 1240                                   |006a: const/4 v0, #int 4 // #4
+000dc6: 5007 0c00                              |006b: aput-char v7, v12, v0
+000dca: 1250                                   |006d: const/4 v0, #int 5 // #5
+000dcc: 5008 0c00                              |006e: aput-char v8, v12, v0
+000dd0: 1260                                   |0070: const/4 v0, #int 6 // #6
+000dd2: 5009 0c00                              |0071: aput-char v9, v12, v0
+000dd6: 1270                                   |0073: const/4 v0, #int 7 // #7
+000dd8: 500a 0c00                              |0074: aput-char v10, v12, v0
+000ddc: 1300 0800                              |0076: const/16 v0, #int 8 // #8
+000de0: 500b 0c00                              |0078: aput-char v11, v12, v0
+000de4: 2200 1500                              |007a: new-instance v0, Ljava/lang/String; // type@0015
+000de8: 7020 1a00 c000                         |007c: invoke-direct {v0, v12}, Ljava/lang/String;.<init>:([C)V // method@001a
+000dee: 1100                                   |007f: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=17
+        0x000b line=18
+        0x0016 line=19
+        0x0021 line=20
+        0x002b line=21
+        0x0035 line=22
+        0x003f line=23
+        0x0049 line=24
+        0x0053 line=25
+        0x007a line=26
+      locals        :
+
+    #2              : (in Lgs/Use;)
+      name          : 'port'
+      type          : '()I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 0
+      outs          : 0
+      insns size    : 11 16-bit code units
+000cb8:                                        |[000cb8] gs.Use.port:()I
+000cc8: 6200 0300                              |0000: sget-object v0, Lgs/Settings;.K:[J // field@0003
+000ccc: 1211                                   |0002: const/4 v1, #int 1 // #1
+000cce: 4501 0001                              |0003: aget-wide v1, v0, v1
+000cd2: 8410                                   |0005: long-to-int v0, v1
+000cd4: 1401 8213 e972                         |0006: const v1, #float 9.2331e+30 // #72e91382
+000cda: b710                                   |0009: xor-int/2addr v0, v1
+000cdc: 0f00                                   |000a: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=11
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 77 (Use.java)
+
+Class #7            -
+  Class descriptor  : 'Lmj/Dec;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lmj/Dec;)
+      name          : 'a'
+      type          : '[J'
+      access        : 0x000a (PRIVATE STATIC)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lmj/Dec;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 4
+      ins           : 0
+      outs          : 0
+      insns size    : 24 16-bit code units
+000f3c:                                        |[000f3c] mj.Dec.<clinit>:()V
+000f4c: 1230                                   |0000: const/4 v0, #int 3 // #3
+000f4e: 2300 2e00                              |0001: new-array v0, v0, [J // type@002e
+000f52: 6900 0700                              |0003: sput-object v0, Lmj/Dec;.a:[J // field@0007
+000f56: 1201                                   |0005: const/4 v1, #int 0 // #0
+000f58: 1702 9658 081b                         |0006: const-wide/32 v2, #float 1.12783e-22 // #1b085896
+000f5e: 4c02 0001                              |0009: aput-wide v2, v0, v1
+000f62: 1211                                   |000b: const/4 v1, #int 1 // #1
+000f64: 1702 f09c 2165                         |000c: const-wide/32 v2, #float 4.76997e+22 // #65219cf0
+000f6a: 4c02 0001                              |000f: aput-wide v2, v0, v1
+000f6e: 1221                                   |0011: const/4 v1, #int 2 // #2
+000f70: 1702 c413 bd40                         |0012: const-wide/32 v2, #float 5.90866 // #40bd13c4
+000f76: 4c02 0001                              |0015: aput-wide v2, v0, v1
+000f7a: 0e00                                   |0017: return-void
+      catches       : (none)
+      positions     :
+        0x0001 line=21
+        0x0009 line=24
+        0x000f line=25
+        0x0015 line=26
+      locals        :
+
+    #1              : (in Lmj/Dec;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000f7c:                                        |[000f7c] mj.Dec.<init>:()V
+000f8c: 7010 1600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0016
+000f92: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=20
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lmj/Dec;
+
+    #2              : (in Lmj/Dec;)
+      name          : 'a'
+      type          : '([B)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 6
+      ins           : 1
+      outs          : 3
+      insns size    : 61 16-bit code units
+000e60:                                        |[000e60] mj.Dec.a:([B)Ljava/lang/String;
+000e70: 6200 0700                              |0000: sget-object v0, Lmj/Dec;.a:[J // field@0007
+000e74: 1201                                   |0002: const/4 v1, #int 0 // #0
+000e76: 4501 0001                              |0003: aget-wide v1, v0, v1
+000e7a: 8412                                   |0005: long-to-int v2, v1
+000e7c: 1401 9658 081b                         |0006: const v1, #float 1.12783e-22 // #1b085896
+000e82: b721                                   |0009: xor-int/2addr v1, v2
+000e84: 2152                                   |000a: array-length v2, v5
+000e86: 1213                                   |000b: const/4 v3, #int 1 // #1
+000e88: 4503 0003                              |000c: aget-wide v3, v0, v3
+000e8c: 8430                                   |000e: long-to-int v0, v3
+000e8e: 1403 e09c 2165                         |000f: const v3, #float 4.76997e+22 // #65219ce0
+000e94: b730                                   |0012: xor-int/2addr v0, v3
+000e96: b102                                   |0013: sub-int/2addr v2, v0
+000e98: 7130 3100 1502                         |0014: invoke-static {v5, v1, v2}, Lmj/Dec;.cut:([BII)[B // method@0031
+000e9e: 0c00                                   |0017: move-result-object v0
+000ea0: 1a01 0700                              |0018: const-string v1, "AES/ECB/PKCS5Padding" // string@0007
+000ea4: 7110 2b00 0100                         |001a: invoke-static {v1}, Ljavax/crypto/Cipher;.getInstance:(Ljava/lang/String;)Ljavax/crypto/Cipher; // method@002b
+000eaa: 0c01                                   |001d: move-result-object v1
+000eac: 6202 0700                              |001e: sget-object v2, Lmj/Dec;.a:[J // field@0007
+000eb0: 1223                                   |0020: const/4 v3, #int 2 // #2
+000eb2: 4503 0203                              |0021: aget-wide v3, v2, v3
+000eb6: 8432                                   |0023: long-to-int v2, v3
+000eb8: 1403 c613 bd40                         |0024: const v3, #float 5.90866 // #40bd13c6
+000ebe: b732                                   |0027: xor-int/2addr v2, v3
+000ec0: 7110 3200 0500                         |0028: invoke-static {v5}, Lmj/Dec;.key:([B)Ljava/security/Key; // method@0032
+000ec6: 0c05                                   |002b: move-result-object v5
+000ec8: 6e30 2c00 2105                         |002c: invoke-virtual {v1, v2, v5}, Ljavax/crypto/Cipher;.init:(ILjava/security/Key;)V // method@002c
+000ece: 2205 1500                              |002f: new-instance v5, Ljava/lang/String; // type@0015
+000ed2: 6e20 2a00 0100                         |0031: invoke-virtual {v1, v0}, Ljavax/crypto/Cipher;.doFinal:([B)[B // method@002a
+000ed8: 0c00                                   |0034: move-result-object v0
+000eda: 6201 0600                              |0035: sget-object v1, Ljava/nio/charset/StandardCharsets;.UTF_8:Ljava/nio/charset/Charset; // field@0006
+000ede: 7030 1900 0501                         |0037: invoke-direct {v5, v0, v1}, Ljava/lang/String;.<init>:([BLjava/nio/charset/Charset;)V // method@0019
+000ee4: 1105                                   |003a: return-object v5
+000ee6: 1205                                   |003b: const/4 v5, #int 0 // #0
+000ee8: 1105                                   |003c: return-object v5
+      catches       : 1
+        0x0018 - 0x003a
+          Ljava/security/GeneralSecurityException; -> 0x003b
+      positions     :
+        0x0000 line=30
+        0x0003 line=31
+        0x000a line=32
+        0x0018 line=34
+        0x001e line=35
+        0x002f line=36
+      locals        :
+        0x0000 - 0x003d reg=5 (null) [B
+
+    #3              : (in Lmj/Dec;)
+      name          : 'cut'
+      type          : '([BII)[B'
+      access        : 0x000a (PRIVATE STATIC)
+      code          -
+      registers     : 8
+      ins           : 3
+      outs          : 0
+      insns size    : 36 16-bit code units
+000e08:                                        |[000e08] mj.Dec.cut:([BII)[B
+000e18: 1200                                   |0000: const/4 v0, #int 0 // #0
+000e1a: 3a06 2000                              |0001: if-ltz v6, 0021 // +0020
+000e1e: 3467 1e00                              |0003: if-lt v7, v6, 0021 // +001e
+000e22: 2151                                   |0005: array-length v1, v5
+000e24: 3717 0300                              |0006: if-le v7, v1, 0009 // +0003
+000e28: 2819                                   |0008: goto 0021 // +0019
+000e2a: b167                                   |0009: sub-int/2addr v7, v6
+000e2c: 2371 2c00                              |000a: new-array v1, v7, [B // type@002c
+000e30: 6202 0700                              |000c: sget-object v2, Lmj/Dec;.a:[J // field@0007
+000e34: 4503 0200                              |000e: aget-wide v3, v2, v0
+000e38: 8430                                   |0010: long-to-int v0, v3
+000e3a: 1402 9658 081b                         |0011: const v2, #float 1.12783e-22 // #1b085896
+000e40: b720                                   |0014: xor-int/2addr v0, v2
+000e42: 3570 0b00                              |0015: if-ge v0, v7, 0020 // +000b
+000e46: 9002 0600                              |0017: add-int v2, v6, v0
+000e4a: 4802 0502                              |0019: aget-byte v2, v5, v2
+000e4e: 4f02 0100                              |001b: aput-byte v2, v1, v0
+000e52: d800 0001                              |001d: add-int/lit8 v0, v0, #int 1 // #01
+000e56: 28f6                                   |001f: goto 0015 // -000a
+000e58: 1101                                   |0020: return-object v1
+000e5a: 2305 2c00                              |0021: new-array v5, v0, [B // type@002c
+000e5e: 1105                                   |0023: return-object v5
+      catches       : (none)
+      positions     :
+        0x0005 line=49
+        0x000a line=53
+        0x000c line=54
+        0x0019 line=55
+        0x0021 line=50
+      locals        :
+        0x0000 - 0x0024 reg=5 (null) [B
+        0x0000 - 0x0024 reg=6 (null) I
+        0x0000 - 0x0024 reg=7 (null) I
+
+    #4              : (in Lmj/Dec;)
+      name          : 'key'
+      type          : '([B)Ljava/security/Key;'
+      access        : 0x000a (PRIVATE STATIC)
+      code          -
+      registers     : 6
+      ins           : 1
+      outs          : 3
+      insns size    : 25 16-bit code units
+000ef8:                                        |[000ef8] mj.Dec.key:([B)Ljava/security/Key;
+000f08: 2200 1f00                              |0000: new-instance v0, Ljavax/crypto/spec/SecretKeySpec; // type@001f
+000f0c: 2151                                   |0002: array-length v1, v5
+000f0e: 6202 0700                              |0003: sget-object v2, Lmj/Dec;.a:[J // field@0007
+000f12: 1213                                   |0005: const/4 v3, #int 1 // #1
+000f14: 4503 0203                              |0006: aget-wide v3, v2, v3
+000f18: 8432                                   |0008: long-to-int v2, v3
+000f1a: 1403 e09c 2165                         |0009: const v3, #float 4.76997e+22 // #65219ce0
+000f20: b732                                   |000c: xor-int/2addr v2, v3
+000f22: b121                                   |000d: sub-int/2addr v1, v2
+000f24: 2152                                   |000e: array-length v2, v5
+000f26: 7130 3100 1502                         |000f: invoke-static {v5, v1, v2}, Lmj/Dec;.cut:([BII)[B // method@0031
+000f2c: 0c05                                   |0012: move-result-object v5
+000f2e: 1a01 0600                              |0013: const-string v1, "AES" // string@0006
+000f32: 7030 2d00 5001                         |0015: invoke-direct {v0, v5, v1}, Ljavax/crypto/spec/SecretKeySpec;.<init>:([BLjava/lang/String;)V // method@002d
+000f38: 1100                                   |0018: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=44
+      locals        :
+        0x0000 - 0x0019 reg=5 (null) [B
+
+  Virtual methods   -
+  source_file_idx   : 10 (Dec.java)
+
+Class #8            -
+  Class descriptor  : 'Lmj/Screen;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lmj/Screen;)
+      name          : 'TITLE'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+    #1              : (in Lmj/Screen;)
+      name          : 'a'
+      type          : '[J'
+      access        : 0x000a (PRIVATE STATIC)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lmj/Screen;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 42
+      ins           : 0
+      outs          : 1
+      insns size    : 498 16-bit code units
+000fbc:                                        |[000fbc] mj.Screen.<clinit>:()V
+000fcc: 1300 0800                              |0000: const/16 v0, #int 8 // #8
+000fd0: 2301 2e00                              |0002: new-array v1, v0, [J // type@002e
+000fd4: 6901 0900                              |0004: sput-object v1, Lmj/Screen;.a:[J // field@0009
+000fd8: 1202                                   |0006: const/4 v2, #int 0 // #0
+000fda: 1703 3d8d 5c1a                         |0007: const-wide/32 v3, #float 4.5609e-23 // #1a5c8d3d
+000fe0: 4c03 0102                              |000a: aput-wide v3, v1, v2
+000fe4: 1215                                   |000c: const/4 v5, #int 1 // #1
+000fe6: 1706 0ce9 0531                         |000d: const-wide/32 v6, #float 1.94865e-09 // #3105e90c
+000fec: 4c06 0105                              |0010: aput-wide v6, v1, v5
+000ff0: 1228                                   |0012: const/4 v8, #int 2 // #2
+000ff2: 1709 1027 e468                         |0013: const-wide/32 v9, #float 8.61936e+24 // #68e42710
+000ff8: 4c09 0108                              |0016: aput-wide v9, v1, v8
+000ffc: 123b                                   |0018: const/4 v11, #int 3 // #3
+000ffe: 170c ed7c 0d5e                         |0019: const-wide/32 v12, #float 2.54882e+18 // #5e0d7ced
+001004: 4c0c 010b                              |001c: aput-wide v12, v1, v11
+001008: 124e                                   |001e: const/4 v14, #int 4 // #4
+00100a: 0810 0100                              |001f: move-object/from16 v16, v1
+00100e: 130f 0800                              |0021: const/16 v15, #int 8 // #8
+001012: 1700 8848 7871                         |0023: const-wide/32 v0, #float 1.22944e+30 // #71784888
+001018: 4c00 100e                              |0026: aput-wide v0, v16, v14
+00101c: 1311 0500                              |0028: const/16 v17, #int 5 // #5
+001020: 1312 0400                              |002a: const/16 v18, #int 4 // #4
+001024: 1313 0800                              |002c: const/16 v19, #int 8 // #8
+001028: 170e 44f8 0920                         |002e: const-wide/32 v14, #float 1.16865e-19 // #2009f844
+00102e: 4c0e 1011                              |0031: aput-wide v14, v16, v17
+001032: 1314 0600                              |0033: const/16 v20, #int 6 // #6
+001036: 170e cc1b 967a                         |0035: const-wide/32 v14, #float 3.89704e+35 // #7a961bcc
+00103c: 4c0e 1014                              |0038: aput-wide v14, v16, v20
+001040: 1317 0700                              |003a: const/16 v23, #int 7 // #7
+001044: 170e 33b5 614d                         |003c: const-wide/32 v14, #float 2.36672e+08 // #4d61b533
+00104a: 4c0e 1017                              |003f: aput-wide v14, v16, v23
+00104e: 1310 0000                              |0041: const/16 v16, #int 0 // #0
+001052: 8432                                   |0043: long-to-int v2, v3
+001054: 1418 500f 7b67                         |0044: const v24, #float 1.1856e+24 // #677b0f50
+00105a: 9702 0218                              |0047: xor-int v2, v2, v24
+00105e: 8d22                                   |0049: int-to-byte v2, v2
+001060: 1318 0100                              |004a: const/16 v24, #int 1 // #1
+001064: 8465                                   |004c: long-to-int v5, v6
+001066: 1419 e94a d63f                         |004d: const v25, #float 1.67416 // #3fd64ae9
+00106c: 9705 0519                              |0050: xor-int v5, v5, v25
+001070: 8d55                                   |0052: int-to-byte v5, v5
+001072: 1319 0200                              |0053: const/16 v25, #int 2 // #2
+001076: 8498                                   |0055: long-to-int v8, v9
+001078: 141a 77af a519                         |0056: const v26, #float 1.71315e-23 // #19a5af77
+00107e: 9708 081a                              |0059: xor-int v8, v8, v26
+001082: 8d88                                   |005b: int-to-byte v8, v8
+001084: 131a 0300                              |005c: const/16 v26, #int 3 // #3
+001088: 84cb                                   |005e: long-to-int v11, v12
+00108a: 141b 8cc6 5f3f                         |005f: const v27, #float 0.874123 // #3f5fc68c
+001090: 970b 0b1b                              |0062: xor-int v11, v11, v27
+001094: 8dbb                                   |0064: int-to-byte v11, v11
+001096: 840c                                   |0065: long-to-int v12, v0
+001098: 140d 6a70 526e                         |0066: const v13, #float 1.62819e+28 // #6e52706a
+00109e: b7dc                                   |0069: xor-int/2addr v12, v13
+0010a0: 8dcc                                   |006a: int-to-byte v12, v12
+0010a2: 1700 44f8 0920                         |006b: const-wide/32 v0, #float 1.16865e-19 // #2009f844
+0010a8: 840d                                   |006e: long-to-int v13, v0
+0010aa: 1400 46df b317                         |006f: const v0, #float 1.1624e-24 // #17b3df46
+0010b0: b7d0                                   |0072: xor-int/2addr v0, v13
+0010b2: 8d00                                   |0073: int-to-byte v0, v0
+0010b4: 1709 cc1b 967a                         |0074: const-wide/32 v9, #float 3.89704e+35 // #7a961bcc
+0010ba: 8491                                   |0077: long-to-int v1, v9
+0010bc: 1409 75a1 c557                         |0078: const v9, #float 4.34594e+14 // #57c5a175
+0010c2: b791                                   |007b: xor-int/2addr v1, v9
+0010c4: 8d11                                   |007c: int-to-byte v1, v1
+0010c6: 84e9                                   |007d: long-to-int v9, v14
+0010c8: 140a 8847 e25b                         |007e: const v10, #float 1.27384e+17 // #5be24788
+0010ce: b7a9                                   |0081: xor-int/2addr v9, v10
+0010d0: 8d99                                   |0082: int-to-byte v9, v9
+0010d2: 843a                                   |0083: long-to-int v10, v3
+0010d4: 140d bde3 c47f                         |0084: const v13, #float nan // #7fc4e3bd
+0010da: b7da                                   |0087: xor-int/2addr v10, v13
+0010dc: 8daa                                   |0088: int-to-byte v10, v10
+0010de: 846d                                   |0089: long-to-int v13, v6
+0010e0: 141e 85dc b00d                         |008a: const v30, #float 1.08999e-30 // #0db0dc85
+0010e6: 970d 0d1e                              |008d: xor-int v13, v13, v30
+0010ea: 8ddd                                   |008f: int-to-byte v13, v13
+0010ec: 1706 1027 e468                         |0090: const-wide/32 v6, #float 8.61936e+24 // #68e42710
+0010f2: 8463                                   |0093: long-to-int v3, v6
+0010f4: 1404 4555 9a2d                         |0094: const v4, #float 1.75456e-11 // #2d9a5545
+0010fa: b743                                   |0097: xor-int/2addr v3, v4
+0010fc: 8d33                                   |0098: int-to-byte v3, v3
+0010fe: 1706 ed7c 0d5e                         |0099: const-wide/32 v6, #float 2.54882e+18 // #5e0d7ced
+001104: 8464                                   |009c: long-to-int v4, v6
+001106: 1406 ca9a 8244                         |009d: const v6, #float 1044.84 // #44829aca
+00110c: b764                                   |00a0: xor-int/2addr v4, v6
+00110e: 8d44                                   |00a1: int-to-byte v4, v4
+001110: 1706 8848 7871                         |00a2: const-wide/32 v6, #float 1.22944e+30 // #71784888
+001116: 846e                                   |00a5: long-to-int v14, v6
+001118: 1406 57d0 f70a                         |00a6: const v6, #float 2.38636e-32 // #0af7d057
+00111e: b7e6                                   |00a9: xor-int/2addr v6, v14
+001120: 8d66                                   |00aa: int-to-byte v6, v6
+001122: 170e 44f8 0920                         |00ab: const-wide/32 v14, #float 1.16865e-19 // #2009f844
+001128: 84e7                                   |00ae: long-to-int v7, v14
+00112a: 140e a559 a93d                         |00af: const v14, #float 0.0826905 // #3da959a5
+001130: b7e7                                   |00b2: xor-int/2addr v7, v14
+001132: 8d77                                   |00b3: int-to-byte v7, v7
+001134: 170e cc1b 967a                         |00b4: const-wide/32 v14, #float 3.89704e+35 // #7a961bcc
+00113a: 0220 0000                              |00b7: move/from16 v32, v0
+00113e: 84e0                                   |00b9: long-to-int v0, v14
+001140: 140e da66 a645                         |00ba: const v14, #float 5324.86 // #45a666da
+001146: b7e0                                   |00bd: xor-int/2addr v0, v14
+001148: 8d00                                   |00be: int-to-byte v0, v0
+00114a: 170e 33b5 614d                         |00bf: const-wide/32 v14, #float 2.36672e+08 // #4d61b533
+001150: 0221 0000                              |00c2: move/from16 v33, v0
+001154: 84e0                                   |00c4: long-to-int v0, v14
+001156: 140e 679d 487a                         |00c5: const v14, #float 2.60413e+35 // #7a489d67
+00115c: b7e0                                   |00c8: xor-int/2addr v0, v14
+00115e: 8d00                                   |00c9: int-to-byte v0, v0
+001160: 170e 3d8d 5c1a                         |00ca: const-wide/32 v14, #float 4.5609e-23 // #1a5c8d3d
+001166: 0222 0000                              |00cd: move/from16 v34, v0
+00116a: 84e0                                   |00cf: long-to-int v0, v14
+00116c: 140e 071b a12d                         |00d0: const v14, #float 1.83156e-11 // #2da11b07
+001172: b7e0                                   |00d3: xor-int/2addr v0, v14
+001174: 8d00                                   |00d4: int-to-byte v0, v0
+001176: 170e 0ce9 0531                         |00d5: const-wide/32 v14, #float 1.94865e-09 // #3105e90c
+00117c: 0223 0000                              |00d8: move/from16 v35, v0
+001180: 84e0                                   |00da: long-to-int v0, v14
+001182: 140e 7396 3b32                         |00db: const v14, #float 1.0919e-08 // #323b9673
+001188: b7e0                                   |00de: xor-int/2addr v0, v14
+00118a: 8d00                                   |00df: int-to-byte v0, v0
+00118c: 170e 1027 e468                         |00e0: const-wide/32 v14, #float 8.61936e+24 // #68e42710
+001192: 0224 0000                              |00e3: move/from16 v36, v0
+001196: 84e0                                   |00e5: long-to-int v0, v14
+001198: 140e 0957 602a                         |00e6: const v14, #float 1.99254e-13 // #2a605709
+00119e: b7e0                                   |00e9: xor-int/2addr v0, v14
+0011a0: 8d00                                   |00ea: int-to-byte v0, v0
+0011a2: 170e ed7c 0d5e                         |00eb: const-wide/32 v14, #float 2.54882e+18 // #5e0d7ced
+0011a8: 0225 0000                              |00ee: move/from16 v37, v0
+0011ac: 84e0                                   |00f0: long-to-int v0, v14
+0011ae: 140e 2f29 f778                         |00f1: const v14, #float 4.01041e+34 // #78f7292f
+0011b4: b7e0                                   |00f4: xor-int/2addr v0, v14
+0011b6: 8d00                                   |00f5: int-to-byte v0, v0
+0011b8: 170e 8848 7871                         |00f6: const-wide/32 v14, #float 1.22944e+30 // #71784888
+0011be: 0226 0000                              |00f9: move/from16 v38, v0
+0011c2: 84e0                                   |00fb: long-to-int v0, v14
+0011c4: 140e 6c69 f50b                         |00fc: const v14, #float 9.45292e-32 // #0bf5696c
+0011ca: b7e0                                   |00ff: xor-int/2addr v0, v14
+0011cc: 8d00                                   |0100: int-to-byte v0, v0
+0011ce: 170e 44f8 0920                         |0101: const-wide/32 v14, #float 1.16865e-19 // #2009f844
+0011d4: 0227 0000                              |0104: move/from16 v39, v0
+0011d8: 84e0                                   |0106: long-to-int v0, v14
+0011da: 140e 1fd4 b32b                         |0107: const v14, #float 1.27776e-12 // #2bb3d41f
+0011e0: b7e0                                   |010a: xor-int/2addr v0, v14
+0011e2: 8d00                                   |010b: int-to-byte v0, v0
+0011e4: 170e cc1b 967a                         |010c: const-wide/32 v14, #float 3.89704e+35 // #7a961bcc
+0011ea: 0228 0000                              |010f: move/from16 v40, v0
+0011ee: 84e0                                   |0111: long-to-int v0, v14
+0011f0: 140e 41e0 0e39                         |0112: const v14, #float 0.000136257 // #390ee041
+0011f6: b7e0                                   |0115: xor-int/2addr v0, v14
+0011f8: 8d00                                   |0116: int-to-byte v0, v0
+0011fa: 170e 33b5 614d                         |0117: const-wide/32 v14, #float 2.36672e+08 // #4d61b533
+001200: 0229 0000                              |011a: move/from16 v41, v0
+001204: 84e0                                   |011c: long-to-int v0, v14
+001206: 140e 53b3 6815                         |011d: const v14, #float 4.69935e-26 // #1568b353
+00120c: b7e0                                   |0120: xor-int/2addr v0, v14
+00120e: 8d00                                   |0121: int-to-byte v0, v0
+001210: 170e 3d8d 5c1a                         |0122: const-wide/32 v14, #float 4.5609e-23 // #1a5c8d3d
+001216: 84ef                                   |0125: long-to-int v15, v14
+001218: 140e cca6 2a74                         |0126: const v14, #float 5.40816e+31 // #742aa6cc
+00121e: b7fe                                   |0129: xor-int/2addr v14, v15
+001220: 8dee                                   |012a: int-to-byte v14, v14
+001222: 021f 0000                              |012b: move/from16 v31, v0
+001226: 011f                                   |012d: move v15, v1
+001228: 1700 0ce9 0531                         |012e: const-wide/32 v0, #float 1.94865e-09 // #3105e90c
+00122e: 8401                                   |0131: long-to-int v1, v0
+001230: 1400 ae27 4e5f                         |0132: const v0, #float 1.4855e+19 // #5f4e27ae
+001236: b710                                   |0135: xor-int/2addr v0, v1
+001238: 8d00                                   |0136: int-to-byte v0, v0
+00123a: 021e 0000                              |0137: move/from16 v30, v0
+00123e: 1700 1027 e468                         |0139: const-wide/32 v0, #float 8.61936e+24 // #68e42710
+001244: 8401                                   |013c: long-to-int v1, v0
+001246: 1400 8cdf 1e77                         |013d: const v0, #float 3.22233e+33 // #771edf8c
+00124c: b710                                   |0140: xor-int/2addr v0, v1
+00124e: 8d00                                   |0141: int-to-byte v0, v0
+001250: 021d 0000                              |0142: move/from16 v29, v0
+001254: 1700 ed7c 0d5e                         |0144: const-wide/32 v0, #float 2.54882e+18 // #5e0d7ced
+00125a: 8401                                   |0147: long-to-int v1, v0
+00125c: 1400 d303 c20b                         |0148: const v0, #float 7.47318e-32 // #0bc203d3
+001262: b710                                   |014b: xor-int/2addr v0, v1
+001264: 8d00                                   |014c: int-to-byte v0, v0
+001266: 021b 0000                              |014d: move/from16 v27, v0
+00126a: 1700 8848 7871                         |014f: const-wide/32 v0, #float 1.22944e+30 // #71784888
+001270: 8401                                   |0152: long-to-int v1, v0
+001272: 1400 f3b8 387e                         |0153: const v0, #float 6.13846e+37 // #7e38b8f3
+001278: b710                                   |0156: xor-int/2addr v0, v1
+00127a: 8d00                                   |0157: int-to-byte v0, v0
+00127c: 021c 0000                              |0158: move/from16 v28, v0
+001280: 1700 44f8 0920                         |015a: const-wide/32 v0, #float 1.16865e-19 // #2009f844
+001286: 8401                                   |015d: long-to-int v1, v0
+001288: 1400 19b5 a70b                         |015e: const v0, #float 6.45985e-32 // #0ba7b519
+00128e: b710                                   |0161: xor-int/2addr v0, v1
+001290: 8d00                                   |0162: int-to-byte v0, v0
+001292: 0215 0000                              |0163: move/from16 v21, v0
+001296: 1700 cc1b 967a                         |0165: const-wide/32 v0, #float 3.89704e+35 // #7a961bcc
+00129c: 8401                                   |0168: long-to-int v1, v0
+00129e: 1400 c261 f727                         |0169: const v0, #float 6.86623e-15 // #27f761c2
+0012a4: b710                                   |016c: xor-int/2addr v0, v1
+0012a6: 8d00                                   |016d: int-to-byte v0, v0
+0012a8: 0216 0000                              |016e: move/from16 v22, v0
+0012ac: 1700 33b5 614d                         |0170: const-wide/32 v0, #float 2.36672e+08 // #4d61b533
+0012b2: 8401                                   |0173: long-to-int v1, v0
+0012b4: 1400 b73b 1526                         |0174: const v0, #float 5.17757e-16 // #26153bb7
+0012ba: b710                                   |0177: xor-int/2addr v0, v1
+0012bc: 8d00                                   |0178: int-to-byte v0, v0
+0012be: 1301 2000                              |0179: const/16 v1, #int 32 // #20
+0012c2: 2311 2c00                              |017b: new-array v1, v1, [B // type@002c
+0012c6: 4f02 0110                              |017d: aput-byte v2, v1, v16
+0012ca: 4f05 0118                              |017f: aput-byte v5, v1, v24
+0012ce: 4f08 0119                              |0181: aput-byte v8, v1, v25
+0012d2: 4f0b 011a                              |0183: aput-byte v11, v1, v26
+0012d6: 4f0c 0112                              |0185: aput-byte v12, v1, v18
+0012da: 4f20 0111                              |0187: aput-byte v32, v1, v17
+0012de: 4f0f 0114                              |0189: aput-byte v15, v1, v20
+0012e2: 4f09 0117                              |018b: aput-byte v9, v1, v23
+0012e6: 4f0a 0113                              |018d: aput-byte v10, v1, v19
+0012ea: 1302 0900                              |018f: const/16 v2, #int 9 // #9
+0012ee: 4f0d 0102                              |0191: aput-byte v13, v1, v2
+0012f2: 1302 0a00                              |0193: const/16 v2, #int 10 // #a
+0012f6: 4f03 0102                              |0195: aput-byte v3, v1, v2
+0012fa: 1302 0b00                              |0197: const/16 v2, #int 11 // #b
+0012fe: 4f04 0102                              |0199: aput-byte v4, v1, v2
+001302: 1302 0c00                              |019b: const/16 v2, #int 12 // #c
+001306: 4f06 0102                              |019d: aput-byte v6, v1, v2
+00130a: 1302 0d00                              |019f: const/16 v2, #int 13 // #d
+00130e: 4f07 0102                              |01a1: aput-byte v7, v1, v2
+001312: 1302 0e00                              |01a3: const/16 v2, #int 14 // #e
+001316: 4f21 0102                              |01a5: aput-byte v33, v1, v2
+00131a: 1302 0f00                              |01a7: const/16 v2, #int 15 // #f
+00131e: 4f22 0102                              |01a9: aput-byte v34, v1, v2
+001322: 1302 1000                              |01ab: const/16 v2, #int 16 // #10
+001326: 4f23 0102                              |01ad: aput-byte v35, v1, v2
+00132a: 1302 1100                              |01af: const/16 v2, #int 17 // #11
+00132e: 4f24 0102                              |01b1: aput-byte v36, v1, v2
+001332: 1302 1200                              |01b3: const/16 v2, #int 18 // #12
+001336: 4f25 0102                              |01b5: aput-byte v37, v1, v2
+00133a: 1302 1300                              |01b7: const/16 v2, #int 19 // #13
+00133e: 4f26 0102                              |01b9: aput-byte v38, v1, v2
+001342: 1302 1400                              |01bb: const/16 v2, #int 20 // #14
+001346: 4f27 0102                              |01bd: aput-byte v39, v1, v2
+00134a: 1302 1500                              |01bf: const/16 v2, #int 21 // #15
+00134e: 4f28 0102                              |01c1: aput-byte v40, v1, v2
+001352: 1302 1600                              |01c3: const/16 v2, #int 22 // #16
+001356: 4f29 0102                              |01c5: aput-byte v41, v1, v2
+00135a: 1302 1700                              |01c7: const/16 v2, #int 23 // #17
+00135e: 4f1f 0102                              |01c9: aput-byte v31, v1, v2
+001362: 1302 1800                              |01cb: const/16 v2, #int 24 // #18
+001366: 4f0e 0102                              |01cd: aput-byte v14, v1, v2
+00136a: 1302 1900                              |01cf: const/16 v2, #int 25 // #19
+00136e: 4f1e 0102                              |01d1: aput-byte v30, v1, v2
+001372: 1302 1a00                              |01d3: const/16 v2, #int 26 // #1a
+001376: 4f1d 0102                              |01d5: aput-byte v29, v1, v2
+00137a: 1302 1b00                              |01d7: const/16 v2, #int 27 // #1b
+00137e: 4f1b 0102                              |01d9: aput-byte v27, v1, v2
+001382: 1302 1c00                              |01db: const/16 v2, #int 28 // #1c
+001386: 4f1c 0102                              |01dd: aput-byte v28, v1, v2
+00138a: 1302 1d00                              |01df: const/16 v2, #int 29 // #1d
+00138e: 4f15 0102                              |01e1: aput-byte v21, v1, v2
+001392: 1302 1e00                              |01e3: const/16 v2, #int 30 // #1e
+001396: 4f16 0102                              |01e5: aput-byte v22, v1, v2
+00139a: 1302 1f00                              |01e7: const/16 v2, #int 31 // #1f
+00139e: 4f00 0102                              |01e9: aput-byte v0, v1, v2
+0013a2: 7110 3000 0100                         |01eb: invoke-static {v1}, Lmj/Dec;.a:([B)Ljava/lang/String; // method@0030
+0013a8: 0c00                                   |01ee: move-result-object v0
+0013aa: 6900 0800                              |01ef: sput-object v0, Lmj/Screen;.TITLE:Ljava/lang/String; // field@0008
+0013ae: 0e00                                   |01f1: return-void
+      catches       : (none)
+      positions     :
+        0x0002 line=10
+        0x000a line=16
+        0x0010 line=17
+        0x0016 line=18
+        0x001c line=19
+        0x0026 line=20
+        0x0031 line=21
+        0x0038 line=22
+        0x003f line=23
+        0x017b line=24
+      locals        :
+
+    #1              : (in Lmj/Screen;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0013b0:                                        |[0013b0] mj.Screen.<init>:()V
+0013c0: 7010 1600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0016
+0013c6: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=9
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lmj/Screen;
+
+  Virtual methods   -
+    #0              : (in Lmj/Screen;)
+      name          : 'hashCode'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 0
+      insns size    : 11 16-bit code units
+000f94:                                        |[000f94] mj.Screen.hashCode:()I
+000fa4: 6200 0900                              |0000: sget-object v0, Lmj/Screen;.a:[J // field@0009
+000fa8: 1251                                   |0002: const/4 v1, #int 5 // #5
+000faa: 4501 0001                              |0003: aget-wide v1, v0, v1
+000fae: 8410                                   |0005: long-to-int v0, v1
+000fb0: 1401 7cfc 0920                         |0006: const v1, #float 1.16879e-19 // #2009fc7c
+000fb6: b710                                   |0009: xor-int/2addr v0, v1
+000fb8: 0f00                                   |000a: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=63
+      locals        :
+        0x0000 - 0x000b reg=3 this Lmj/Screen;
+
+  source_file_idx   : 69 (Screen.java)
+
+Class #9            -
+  Class descriptor  : 'Lmj/Upload;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lmj/Upload;)
+      name          : 'TITLE'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+    #1              : (in Lmj/Upload;)
+      name          : 'a'
+      type          : '[J'
+      access        : 0x000a (PRIVATE STATIC)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lmj/Upload;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 42
+      ins           : 0
+      outs          : 1
+      insns size    : 498 16-bit code units
+0013c8:                                        |[0013c8] mj.Upload.<clinit>:()V
+0013d8: 1300 0800                              |0000: const/16 v0, #int 8 // #8
+0013dc: 2301 2e00                              |0002: new-array v1, v0, [J // type@002e
+0013e0: 6901 0b00                              |0004: sput-object v1, Lmj/Upload;.a:[J // field@000b
+0013e4: 1202                                   |0006: const/4 v2, #int 0 // #0
+0013e6: 1703 2d3f 9974                         |0007: const-wide/32 v3, #float 9.71317e+31 // #74993f2d
+0013ec: 4c03 0102                              |000a: aput-wide v3, v1, v2
+0013f0: 1215                                   |000c: const/4 v5, #int 1 // #1
+0013f2: 1706 487f 7378                         |000d: const-wide/32 v6, #float 1.97548e+34 // #78737f48
+0013f8: 4c06 0105                              |0010: aput-wide v6, v1, v5
+0013fc: 1228                                   |0012: const/4 v8, #int 2 // #2
+0013fe: 1709 09b6 4c45                         |0013: const-wide/32 v9, #float 3275.38 // #454cb609
+001404: 4c09 0108                              |0016: aput-wide v9, v1, v8
+001408: 123b                                   |0018: const/4 v11, #int 3 // #3
+00140a: 170c 5745 2b02                         |0019: const-wide/32 v12, #float 1.2583e-37 // #022b4557
+001410: 4c0c 010b                              |001c: aput-wide v12, v1, v11
+001414: 124e                                   |001e: const/4 v14, #int 4 // #4
+001416: 0810 0100                              |001f: move-object/from16 v16, v1
+00141a: 130f 0800                              |0021: const/16 v15, #int 8 // #8
+00141e: 1700 fee3 090e                         |0023: const-wide/32 v0, #float 1.69963e-30 // #0e09e3fe
+001424: 4c00 100e                              |0026: aput-wide v0, v16, v14
+001428: 1311 0500                              |0028: const/16 v17, #int 5 // #5
+00142c: 1312 0400                              |002a: const/16 v18, #int 4 // #4
+001430: 1313 0800                              |002c: const/16 v19, #int 8 // #8
+001434: 170e 8cf1 c14f                         |002e: const-wide/32 v14, #float 6.50767e+09 // #4fc1f18c
+00143a: 4c0e 1011                              |0031: aput-wide v14, v16, v17
+00143e: 1314 0600                              |0033: const/16 v20, #int 6 // #6
+001442: 170e d60f e17d                         |0035: const-wide/32 v14, #float 3.73948e+37 // #7de10fd6
+001448: 4c0e 1014                              |0038: aput-wide v14, v16, v20
+00144c: 1317 0700                              |003a: const/16 v23, #int 7 // #7
+001450: 170e 7756 f229                         |003c: const-wide/32 v14, #float 1.0762e-13 // #29f25677
+001456: 4c0e 1017                              |003f: aput-wide v14, v16, v23
+00145a: 1310 0000                              |0041: const/16 v16, #int 0 // #0
+00145e: 8432                                   |0043: long-to-int v2, v3
+001460: 1418 a49c 310f                         |0044: const v24, #float 8.75694e-30 // #0f319ca4
+001466: 9702 0218                              |0047: xor-int v2, v2, v24
+00146a: 8d22                                   |0049: int-to-byte v2, v2
+00146c: 1318 0100                              |004a: const/16 v24, #int 1 // #1
+001470: 8465                                   |004c: long-to-int v5, v6
+001472: 1419 1c00 d414                         |004d: const v25, #float 2.14066e-26 // #14d4001c
+001478: 9705 0519                              |0050: xor-int v5, v5, v25
+00147c: 8d55                                   |0052: int-to-byte v5, v5
+00147e: 1319 0200                              |0053: const/16 v25, #int 2 // #2
+001482: 8498                                   |0055: long-to-int v8, v9
+001484: 141a b480 765d                         |0056: const v26, #float 1.11015e+18 // #5d7680b4
+00148a: 9708 081a                              |0059: xor-int v8, v8, v26
+00148e: 8d88                                   |005b: int-to-byte v8, v8
+001490: 131a 0300                              |005c: const/16 v26, #int 3 // #3
+001494: 84cb                                   |005e: long-to-int v11, v12
+001496: 141b df7c fc36                         |005f: const v27, #float 7.52472e-06 // #36fc7cdf
+00149c: 970b 0b1b                              |0062: xor-int v11, v11, v27
+0014a0: 8dbb                                   |0064: int-to-byte v11, v11
+0014a2: 840c                                   |0065: long-to-int v12, v0
+0014a4: 140d 926d 263e                         |0066: const v13, #float 0.162527 // #3e266d92
+0014aa: b7dc                                   |0069: xor-int/2addr v12, v13
+0014ac: 8dcc                                   |006a: int-to-byte v12, v12
+0014ae: 1700 8cf1 c14f                         |006b: const-wide/32 v0, #float 6.50767e+09 // #4fc1f18c
+0014b4: 840d                                   |006e: long-to-int v13, v0
+0014b6: 1400 7bec 1a6a                         |006f: const v0, #float 4.68228e+25 // #6a1aec7b
+0014bc: b7d0                                   |0072: xor-int/2addr v0, v13
+0014be: 8d00                                   |0073: int-to-byte v0, v0
+0014c0: 1709 d60f e17d                         |0074: const-wide/32 v9, #float 3.73948e+37 // #7de10fd6
+0014c6: 8491                                   |0077: long-to-int v1, v9
+0014c8: 1409 e6b7 8e7b                         |0078: const v9, #float 1.48207e+36 // #7b8eb7e6
+0014ce: b791                                   |007b: xor-int/2addr v1, v9
+0014d0: 8d11                                   |007c: int-to-byte v1, v1
+0014d2: 84e9                                   |007d: long-to-int v9, v14
+0014d4: 140a 7278 082f                         |007e: const v10, #float 1.24119e-10 // #2f087872
+0014da: b7a9                                   |0081: xor-int/2addr v9, v10
+0014dc: 8d99                                   |0082: int-to-byte v9, v9
+0014de: 843a                                   |0083: long-to-int v10, v3
+0014e0: 140d 6155 5e40                         |0084: const v13, #float 3.47396 // #405e5561
+0014e6: b7da                                   |0087: xor-int/2addr v10, v13
+0014e8: 8daa                                   |0088: int-to-byte v10, v10
+0014ea: 846d                                   |0089: long-to-int v13, v6
+0014ec: 141e 2422 ab27                         |008a: const v30, #float 4.7499e-15 // #27ab2224
+0014f2: 970d 0d1e                              |008d: xor-int v13, v13, v30
+0014f6: 8ddd                                   |008f: int-to-byte v13, v13
+0014f8: 1706 09b6 4c45                         |0090: const-wide/32 v6, #float 3275.38 // #454cb609
+0014fe: 8463                                   |0093: long-to-int v3, v6
+001500: 1404 8327 5234                         |0094: const v4, #float 1.95721e-07 // #34522783
+001506: b743                                   |0097: xor-int/2addr v3, v4
+001508: 8d33                                   |0098: int-to-byte v3, v3
+00150a: 1706 5745 2b02                         |0099: const-wide/32 v6, #float 1.2583e-37 // #022b4557
+001510: 8464                                   |009c: long-to-int v4, v6
+001512: 1406 c125 bb52                         |009d: const v6, #float 4.01896e+11 // #52bb25c1
+001518: b764                                   |00a0: xor-int/2addr v4, v6
+00151a: 8d44                                   |00a1: int-to-byte v4, v4
+00151c: 1706 fee3 090e                         |00a2: const-wide/32 v6, #float 1.69963e-30 // #0e09e3fe
+001522: 846e                                   |00a5: long-to-int v14, v6
+001524: 1406 20fe e574                         |00a6: const v6, #float 1.45775e+32 // #74e5fe20
+00152a: b7e6                                   |00a9: xor-int/2addr v6, v14
+00152c: 8d66                                   |00aa: int-to-byte v6, v6
+00152e: 170e 8cf1 c14f                         |00ab: const-wide/32 v14, #float 6.50767e+09 // #4fc1f18c
+001534: 84e7                                   |00ae: long-to-int v7, v14
+001536: 140e 731b f11b                         |00af: const v14, #float 3.98878e-22 // #1bf11b73
+00153c: b7e7                                   |00b2: xor-int/2addr v7, v14
+00153e: 8d77                                   |00b3: int-to-byte v7, v7
+001540: 170e d60f e17d                         |00b4: const-wide/32 v14, #float 3.73948e+37 // #7de10fd6
+001546: 0220 0000                              |00b7: move/from16 v32, v0
+00154a: 84e0                                   |00b9: long-to-int v0, v14
+00154c: 140e c3b6 7e5e                         |00ba: const v14, #float 4.58852e+18 // #5e7eb6c3
+001552: b7e0                                   |00bd: xor-int/2addr v0, v14
+001554: 8d00                                   |00be: int-to-byte v0, v0
+001556: 170e 7756 f229                         |00bf: const-wide/32 v14, #float 1.0762e-13 // #29f25677
+00155c: 0221 0000                              |00c2: move/from16 v33, v0
+001560: 84e0                                   |00c4: long-to-int v0, v14
+001562: 140e c272 113c                         |00c5: const v14, #float 0.00887746 // #3c1172c2
+001568: b7e0                                   |00c8: xor-int/2addr v0, v14
+00156a: 8d00                                   |00c9: int-to-byte v0, v0
+00156c: 170e 2d3f 9974                         |00ca: const-wide/32 v14, #float 9.71317e+31 // #74993f2d
+001572: 0222 0000                              |00cd: move/from16 v34, v0
+001576: 84e0                                   |00cf: long-to-int v0, v14
+001578: 140e bc70 bb43                         |00d0: const v14, #float 374.881 // #43bb70bc
+00157e: b7e0                                   |00d3: xor-int/2addr v0, v14
+001580: 8d00                                   |00d4: int-to-byte v0, v0
+001582: 170e 487f 7378                         |00d5: const-wide/32 v14, #float 1.97548e+34 // #78737f48
+001588: 0223 0000                              |00d8: move/from16 v35, v0
+00158c: 84e0                                   |00da: long-to-int v0, v14
+00158e: 140e 8c87 d370                         |00db: const v14, #float 5.23722e+29 // #70d3878c
+001594: b7e0                                   |00de: xor-int/2addr v0, v14
+001596: 8d00                                   |00df: int-to-byte v0, v0
+001598: 170e 09b6 4c45                         |00e0: const-wide/32 v14, #float 3275.38 // #454cb609
+00159e: 0224 0000                              |00e3: move/from16 v36, v0
+0015a2: 84e0                                   |00e5: long-to-int v0, v14
+0015a4: 140e ee98 b65c                         |00e6: const v14, #float 4.11173e+17 // #5cb698ee
+0015aa: b7e0                                   |00e9: xor-int/2addr v0, v14
+0015ac: 8d00                                   |00ea: int-to-byte v0, v0
+0015ae: 170e 5745 2b02                         |00eb: const-wide/32 v14, #float 1.2583e-37 // #022b4557
+0015b4: 0225 0000                              |00ee: move/from16 v37, v0
+0015b8: 84e0                                   |00f0: long-to-int v0, v14
+0015ba: 140e f584 4b56                         |00f1: const v14, #float 5.5943e+13 // #564b84f5
+0015c0: b7e0                                   |00f4: xor-int/2addr v0, v14
+0015c2: 8d00                                   |00f5: int-to-byte v0, v0
+0015c4: 170e fee3 090e                         |00f6: const-wide/32 v14, #float 1.69963e-30 // #0e09e3fe
+0015ca: 0226 0000                              |00f9: move/from16 v38, v0
+0015ce: 84e0                                   |00fb: long-to-int v0, v14
+0015d0: 140e c624 215a                         |00fc: const v14, #float 1.13395e+16 // #5a2124c6
+0015d6: b7e0                                   |00ff: xor-int/2addr v0, v14
+0015d8: 8d00                                   |0100: int-to-byte v0, v0
+0015da: 170e 8cf1 c14f                         |0101: const-wide/32 v14, #float 6.50767e+09 // #4fc1f18c
+0015e0: 0227 0000                              |0104: move/from16 v39, v0
+0015e4: 84e0                                   |0106: long-to-int v0, v14
+0015e6: 140e d733 6208                         |0107: const v14, #float 6.80703e-34 // #086233d7
+0015ec: b7e0                                   |010a: xor-int/2addr v0, v14
+0015ee: 8d00                                   |010b: int-to-byte v0, v0
+0015f0: 170e d60f e17d                         |010c: const-wide/32 v14, #float 3.73948e+37 // #7de10fd6
+0015f6: 0228 0000                              |010f: move/from16 v40, v0
+0015fa: 84e0                                   |0111: long-to-int v0, v14
+0015fc: 140e 265f 4f11                         |0112: const v14, #float 1.63587e-28 // #114f5f26
+001602: b7e0                                   |0115: xor-int/2addr v0, v14
+001604: 8d00                                   |0116: int-to-byte v0, v0
+001606: 170e 7756 f229                         |0117: const-wide/32 v14, #float 1.0762e-13 // #29f25677
+00160c: 0229 0000                              |011a: move/from16 v41, v0
+001610: 84e0                                   |011c: long-to-int v0, v14
+001612: 140e 1a1d cc4d                         |011d: const v14, #float 4.28057e+08 // #4dcc1d1a
+001618: b7e0                                   |0120: xor-int/2addr v0, v14
+00161a: 8d00                                   |0121: int-to-byte v0, v0
+00161c: 170e 2d3f 9974                         |0122: const-wide/32 v14, #float 9.71317e+31 // #74993f2d
+001622: 84ef                                   |0125: long-to-int v15, v14
+001624: 140e 335f 647d                         |0126: const v14, #float 1.89724e+37 // #7d645f33
+00162a: b7fe                                   |0129: xor-int/2addr v14, v15
+00162c: 8dee                                   |012a: int-to-byte v14, v14
+00162e: 021f 0000                              |012b: move/from16 v31, v0
+001632: 011f                                   |012d: move v15, v1
+001634: 1700 487f 7378                         |012e: const-wide/32 v0, #float 1.97548e+34 // #78737f48
+00163a: 8401                                   |0131: long-to-int v1, v0
+00163c: 1400 c2ad 6b53                         |0132: const v0, #float 1.01223e+12 // #536badc2
+001642: b710                                   |0135: xor-int/2addr v0, v1
+001644: 8d00                                   |0136: int-to-byte v0, v0
+001646: 021e 0000                              |0137: move/from16 v30, v0
+00164a: 1700 09b6 4c45                         |0139: const-wide/32 v0, #float 3275.38 // #454cb609
+001650: 8401                                   |013c: long-to-int v1, v0
+001652: 1400 4502 ae09                         |013d: const v0, #float 4.18911e-33 // #09ae0245
+001658: b710                                   |0140: xor-int/2addr v0, v1
+00165a: 8d00                                   |0141: int-to-byte v0, v0
+00165c: 021d 0000                              |0142: move/from16 v29, v0
+001660: 1700 5745 2b02                         |0144: const-wide/32 v0, #float 1.2583e-37 // #022b4557
+001666: 8401                                   |0147: long-to-int v1, v0
+001668: 1400 701d d036                         |0148: const v0, #float 6.20231e-06 // #36d01d70
+00166e: b710                                   |014b: xor-int/2addr v0, v1
+001670: 8d00                                   |014c: int-to-byte v0, v0
+001672: 021b 0000                              |014d: move/from16 v27, v0
+001676: 1700 fee3 090e                         |014f: const-wide/32 v0, #float 1.69963e-30 // #0e09e3fe
+00167c: 8401                                   |0152: long-to-int v1, v0
+00167e: 1400 474d aa2f                         |0153: const v0, #float 3.09777e-10 // #2faa4d47
+001684: b710                                   |0156: xor-int/2addr v0, v1
+001686: 8d00                                   |0157: int-to-byte v0, v0
+001688: 021c 0000                              |0158: move/from16 v28, v0
+00168c: 1700 8cf1 c14f                         |015a: const-wide/32 v0, #float 6.50767e+09 // #4fc1f18c
+001692: 8401                                   |015d: long-to-int v1, v0
+001694: 1400 7f2d af52                         |015e: const v0, #float 3.76191e+11 // #52af2d7f
+00169a: b710                                   |0161: xor-int/2addr v0, v1
+00169c: 8d00                                   |0162: int-to-byte v0, v0
+00169e: 0215 0000                              |0163: move/from16 v21, v0
+0016a2: 1700 d60f e17d                         |0165: const-wide/32 v0, #float 3.73948e+37 // #7de10fd6
+0016a8: 8401                                   |0168: long-to-int v1, v0
+0016aa: 1400 0375 e459                         |0169: const v0, #float 8.03812e+15 // #59e47503
+0016b0: b710                                   |016c: xor-int/2addr v0, v1
+0016b2: 8d00                                   |016d: int-to-byte v0, v0
+0016b4: 0216 0000                              |016e: move/from16 v22, v0
+0016b8: 1700 7756 f229                         |0170: const-wide/32 v0, #float 1.0762e-13 // #29f25677
+0016be: 8401                                   |0173: long-to-int v1, v0
+0016c0: 1400 1753 da35                         |0174: const v0, #float 1.62664e-06 // #35da5317
+0016c6: b710                                   |0177: xor-int/2addr v0, v1
+0016c8: 8d00                                   |0178: int-to-byte v0, v0
+0016ca: 1301 2000                              |0179: const/16 v1, #int 32 // #20
+0016ce: 2311 2c00                              |017b: new-array v1, v1, [B // type@002c
+0016d2: 4f02 0110                              |017d: aput-byte v2, v1, v16
+0016d6: 4f05 0118                              |017f: aput-byte v5, v1, v24
+0016da: 4f08 0119                              |0181: aput-byte v8, v1, v25
+0016de: 4f0b 011a                              |0183: aput-byte v11, v1, v26
+0016e2: 4f0c 0112                              |0185: aput-byte v12, v1, v18
+0016e6: 4f20 0111                              |0187: aput-byte v32, v1, v17
+0016ea: 4f0f 0114                              |0189: aput-byte v15, v1, v20
+0016ee: 4f09 0117                              |018b: aput-byte v9, v1, v23
+0016f2: 4f0a 0113                              |018d: aput-byte v10, v1, v19
+0016f6: 1302 0900                              |018f: const/16 v2, #int 9 // #9
+0016fa: 4f0d 0102                              |0191: aput-byte v13, v1, v2
+0016fe: 1302 0a00                              |0193: const/16 v2, #int 10 // #a
+001702: 4f03 0102                              |0195: aput-byte v3, v1, v2
+001706: 1302 0b00                              |0197: const/16 v2, #int 11 // #b
+00170a: 4f04 0102                              |0199: aput-byte v4, v1, v2
+00170e: 1302 0c00                              |019b: const/16 v2, #int 12 // #c
+001712: 4f06 0102                              |019d: aput-byte v6, v1, v2
+001716: 1302 0d00                              |019f: const/16 v2, #int 13 // #d
+00171a: 4f07 0102                              |01a1: aput-byte v7, v1, v2
+00171e: 1302 0e00                              |01a3: const/16 v2, #int 14 // #e
+001722: 4f21 0102                              |01a5: aput-byte v33, v1, v2
+001726: 1302 0f00                              |01a7: const/16 v2, #int 15 // #f
+00172a: 4f22 0102                              |01a9: aput-byte v34, v1, v2
+00172e: 1302 1000                              |01ab: const/16 v2, #int 16 // #10
+001732: 4f23 0102                              |01ad: aput-byte v35, v1, v2
+001736: 1302 1100                              |01af: const/16 v2, #int 17 // #11
+00173a: 4f24 0102                              |01b1: aput-byte v36, v1, v2
+00173e: 1302 1200                              |01b3: const/16 v2, #int 18 // #12
+001742: 4f25 0102                              |01b5: aput-byte v37, v1, v2
+001746: 1302 1300                              |01b7: const/16 v2, #int 19 // #13
+00174a: 4f26 0102                              |01b9: aput-byte v38, v1, v2
+00174e: 1302 1400                              |01bb: const/16 v2, #int 20 // #14
+001752: 4f27 0102                              |01bd: aput-byte v39, v1, v2
+001756: 1302 1500                              |01bf: const/16 v2, #int 21 // #15
+00175a: 4f28 0102                              |01c1: aput-byte v40, v1, v2
+00175e: 1302 1600                              |01c3: const/16 v2, #int 22 // #16
+001762: 4f29 0102                              |01c5: aput-byte v41, v1, v2
+001766: 1302 1700                              |01c7: const/16 v2, #int 23 // #17
+00176a: 4f1f 0102                              |01c9: aput-byte v31, v1, v2
+00176e: 1302 1800                              |01cb: const/16 v2, #int 24 // #18
+001772: 4f0e 0102                              |01cd: aput-byte v14, v1, v2
+001776: 1302 1900                              |01cf: const/16 v2, #int 25 // #19
+00177a: 4f1e 0102                              |01d1: aput-byte v30, v1, v2
+00177e: 1302 1a00                              |01d3: const/16 v2, #int 26 // #1a
+001782: 4f1d 0102                              |01d5: aput-byte v29, v1, v2
+001786: 1302 1b00                              |01d7: const/16 v2, #int 27 // #1b
+00178a: 4f1b 0102                              |01d9: aput-byte v27, v1, v2
+00178e: 1302 1c00                              |01db: const/16 v2, #int 28 // #1c
+001792: 4f1c 0102                              |01dd: aput-byte v28, v1, v2
+001796: 1302 1d00                              |01df: const/16 v2, #int 29 // #1d
+00179a: 4f15 0102                              |01e1: aput-byte v21, v1, v2
+00179e: 1302 1e00                              |01e3: const/16 v2, #int 30 // #1e
+0017a2: 4f16 0102                              |01e5: aput-byte v22, v1, v2
+0017a6: 1302 1f00                              |01e7: const/16 v2, #int 31 // #1f
+0017aa: 4f00 0102                              |01e9: aput-byte v0, v1, v2
+0017ae: 7110 3000 0100                         |01eb: invoke-static {v1}, Lmj/Dec;.a:([B)Ljava/lang/String; // method@0030
+0017b4: 0c00                                   |01ee: move-result-object v0
+0017b6: 6900 0a00                              |01ef: sput-object v0, Lmj/Upload;.TITLE:Ljava/lang/String; // field@000a
+0017ba: 0e00                                   |01f1: return-void
+      catches       : (none)
+      positions     :
+        0x0002 line=9
+        0x000a line=15
+        0x0010 line=16
+        0x0016 line=17
+        0x001c line=18
+        0x0026 line=19
+        0x0031 line=20
+        0x0038 line=21
+        0x003f line=22
+        0x017b line=23
+      locals        :
+
+    #1              : (in Lmj/Upload;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0017bc:                                        |[0017bc] mj.Upload.<init>:()V
+0017cc: 7010 1600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0016
+0017d2: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=8
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lmj/Upload;
+
+  Virtual methods   -
+  source_file_idx   : 76 (Upload.java)
+
+Class #10            -
+  Class descriptor  : 'Lpb/Msg;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lpb/Msg;)
+      name          : 'K'
+      type          : '[J'
+      access        : 0x0008 (STATIC)
+  Instance fields   -
+    #0              : (in Lpb/Msg;)
+      name          : 'name_'
+      type          : 'Ljava/lang/Object;'
+      access        : 0x0000 ()
+    #1              : (in Lpb/Msg;)
+      name          : 'value_'
+      type          : 'Ljava/lang/Object;'
+      access        : 0x0000 ()
+  Direct methods    -
+    #0              : (in Lpb/Msg;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 4
+      ins           : 0
+      outs          : 0
+      insns size    : 18 16-bit code units
+0017d4:                                        |[0017d4] pb.Msg.<clinit>:()V
+0017e4: 1220                                   |0000: const/4 v0, #int 2 // #2
+0017e6: 2300 2e00                              |0001: new-array v0, v0, [J // type@002e
+0017ea: 6900 0c00                              |0003: sput-object v0, Lpb/Msg;.K:[J // field@000c
+0017ee: 1201                                   |0005: const/4 v1, #int 0 // #0
+0017f0: 1702 54d4 863c                         |0006: const-wide/32 v2, #float 0.0164587 // #3c86d454
+0017f6: 4c02 0001                              |0009: aput-wide v2, v0, v1
+0017fa: 1211                                   |000b: const/4 v1, #int 1 // #1
+0017fc: 1702 5db7 cd3a                         |000c: const-wide/32 v2, #float 0.00156949 // #3acdb75d
+001802: 4c02 0001                              |000f: aput-wide v2, v0, v1
+001806: 0e00                                   |0011: return-void
+      catches       : (none)
+      positions     :
+        0x0001 line=11
+        0x0009 line=14
+        0x000f line=15
+      locals        :
+
+    #1              : (in Lpb/Msg;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001808:                                        |[001808] pb.Msg.<init>:()V
+001818: 7010 1600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0016
+00181e: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=10
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lpb/Msg;
+
+  Virtual methods   -
+  source_file_idx   : 65 (Msg.java)
+
+Class #11            -
+  Class descriptor  : 'Lpb/Schema;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lpb/Schema;)
+      name          : 'offsets'
+      type          : '[J'
+      access        : 0x0012 (PRIVATE FINAL)
+  Direct methods    -
+    #0              : (in Lpb/Schema;)
+      name          : '<init>'
+      type          : '(Ljava/lang/String;)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 6
+      ins           : 2
+      outs          : 2
+      insns size    : 36 16-bit code units
+001890:                                        |[001890] pb.Schema.<init>:(Ljava/lang/String;)V
+0018a0: 7010 1600 0400                         |0000: invoke-direct {v4}, Ljava/lang/Object;.<init>:()V // method@0016
+0018a6: 1a00 0200                              |0003: const-string v0, "," // string@0002
+0018aa: 6e20 1c00 0500                         |0005: invoke-virtual {v5, v0}, Ljava/lang/String;.split:(Ljava/lang/String;)[Ljava/lang/String; // method@001c
+0018b0: 0c05                                   |0008: move-result-object v5
+0018b2: 2150                                   |0009: array-length v0, v5
+0018b4: 2300 2e00                              |000a: new-array v0, v0, [J // type@002e
+0018b8: 5b40 0f00                              |000c: iput-object v0, v4, Lpb/Schema;.offsets:[J // field@000f
+0018bc: 1200                                   |000e: const/4 v0, #int 0 // #0
+0018be: 2151                                   |000f: array-length v1, v5
+0018c0: 3510 1300                              |0010: if-ge v0, v1, 0023 // +0013
+0018c4: 5441 0f00                              |0012: iget-object v1, v4, Lpb/Schema;.offsets:[J // field@000f
+0018c8: 4602 0500                              |0014: aget-object v2, v5, v0
+0018cc: 7110 3b00 0200                         |0016: invoke-static {v2}, Lpb/Schema;.reflectField:(Ljava/lang/String;)Ljava/lang/reflect/Field; // method@003b
+0018d2: 0c02                                   |0019: move-result-object v2
+0018d4: 7110 4000 0200                         |001a: invoke-static {v2}, Lpb/UnsafeUtil;.objectFieldOffset:(Ljava/lang/reflect/Field;)J // method@0040
+0018da: 0b02                                   |001d: move-result-wide v2
+0018dc: 4c02 0100                              |001e: aput-wide v2, v1, v0
+0018e0: d800 0001                              |0020: add-int/lit8 v0, v0, #int 1 // #01
+0018e4: 28ed                                   |0022: goto 000f // -0013
+0018e6: 0e00                                   |0023: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=14
+        0x0003 line=15
+        0x0009 line=16
+        0x000f line=17
+        0x0012 line=18
+      locals        :
+        0x0000 - 0x0024 reg=4 this Lpb/Schema;
+        0x0000 - 0x0024 reg=5 (null) Ljava/lang/String;
+
+    #1              : (in Lpb/Schema;)
+      name          : 'reflectField'
+      type          : '(Ljava/lang/String;)Ljava/lang/reflect/Field;'
+      access        : 0x000a (PRIVATE STATIC)
+      code          -
+      registers     : 5
+      ins           : 1
+      outs          : 2
+      insns size    : 41 16-bit code units
+001820:                                        |[001820] pb.Schema.reflectField:(Ljava/lang/String;)Ljava/lang/reflect/Field;
+001830: 1c00 2300                              |0000: const-class v0, Lpb/Msg; // type@0023
+001834: 6e20 1000 4000                         |0002: invoke-virtual {v0, v4}, Ljava/lang/Class;.getDeclaredField:(Ljava/lang/String;)Ljava/lang/reflect/Field; // method@0010
+00183a: 0c04                                   |0005: move-result-object v4
+00183c: 1104                                   |0006: return-object v4
+00183e: 2200 1400                              |0007: new-instance v0, Ljava/lang/RuntimeException; // type@0014
+001842: 1c01 2300                              |0009: const-class v1, Lpb/Msg; // type@0023
+001846: 6e10 1200 0100                         |000b: invoke-virtual {v1}, Ljava/lang/Class;.getName:()Ljava/lang/String; // method@0012
+00184c: 0c01                                   |000e: move-result-object v1
+00184e: 2202 1600                              |000f: new-instance v2, Ljava/lang/StringBuilder; // type@0016
+001852: 1a03 0b00                              |0011: const-string v3, "Field " // string@000b
+001856: 7020 1d00 3200                         |0013: invoke-direct {v2, v3}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@001d
+00185c: 6e20 1e00 4200                         |0016: invoke-virtual {v2, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001e
+001862: 1a04 0000                              |0019: const-string v4, " not found in " // string@0000
+001866: 6e20 1e00 4200                         |001b: invoke-virtual {v2, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001e
+00186c: 6e20 1e00 1200                         |001e: invoke-virtual {v2, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001e
+001872: 6e10 1f00 0200                         |0021: invoke-virtual {v2}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@001f
+001878: 0c04                                   |0024: move-result-object v4
+00187a: 7020 1800 4000                         |0025: invoke-direct {v0, v4}, Ljava/lang/RuntimeException;.<init>:(Ljava/lang/String;)V // method@0018
+001880: 2700                                   |0028: throw v0
+      catches       : 1
+        0x0000 - 0x0006
+          Ljava/lang/NoSuchFieldException; -> 0x0007
+      positions     :
+        0x0000 line=24
+        0x0007 line=26
+      locals        :
+        0x0000 - 0x0029 reg=4 (null) Ljava/lang/String;
+
+  Virtual methods   -
+    #0              : (in Lpb/Schema;)
+      name          : 'setObject'
+      type          : '(Lpb/Msg;ILjava/lang/Object;)V'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 8
+      ins           : 4
+      outs          : 5
+      insns size    : 20 16-bit code units
+0018e8:                                        |[0018e8] pb.Schema.setObject:(Lpb/Msg;ILjava/lang/Object;)V
+0018f8: 3805 0c00                              |0000: if-eqz v5, 000c // +000c
+0018fc: 6200 1000                              |0002: sget-object v0, Lpb/UnsafeUtil;.UNSAFE:Lsun/misc/Unsafe; // field@0010
+001900: 5441 0f00                              |0004: iget-object v1, v4, Lpb/Schema;.offsets:[J // field@000f
+001904: 4502 0106                              |0006: aget-wide v2, v1, v6
+001908: 6e57 4800 5032                         |0008: invoke-virtual {v0, v5, v2, v3, v7}, Lsun/misc/Unsafe;.putObject:(Ljava/lang/Object;JLjava/lang/Object;)V // method@0048
+00190e: 0e00                                   |000b: return-void
+001910: 2205 1100                              |000c: new-instance v5, Ljava/lang/NullPointerException; // type@0011
+001914: 1a06 7f00                              |000e: const-string v6, "message" // string@007f
+001918: 7020 1500 6500                         |0010: invoke-direct {v5, v6}, Ljava/lang/NullPointerException;.<init>:(Ljava/lang/String;)V // method@0015
+00191e: 2705                                   |0013: throw v5
+      catches       : (none)
+      positions     :
+        0x0002 line=34
+        0x000c line=32
+      locals        :
+        0x0000 - 0x0014 reg=4 this Lpb/Schema;
+        0x0000 - 0x0014 reg=5 (null) Lpb/Msg;
+        0x0000 - 0x0014 reg=6 (null) I
+        0x0000 - 0x0014 reg=7 (null) Ljava/lang/Object;
+
+  source_file_idx   : 68 (Schema.java)
+
+Class #12            -
+  Class descriptor  : 'Lpb/UnsafeUtil;'
+  Access flags      : 0x0010 (FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lpb/UnsafeUtil;)
+      name          : 'UNSAFE'
+      type          : 'Lsun/misc/Unsafe;'
+      access        : 0x0018 (STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lpb/UnsafeUtil;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 7 16-bit code units
+001988:                                        |[001988] pb.UnsafeUtil.<clinit>:()V
+001998: 7100 3f00 0000                         |0000: invoke-static {}, Lpb/UnsafeUtil;.load:()Lsun/misc/Unsafe; // method@003f
+00199e: 0c00                                   |0003: move-result-object v0
+0019a0: 6900 1000                              |0004: sput-object v0, Lpb/UnsafeUtil;.UNSAFE:Lsun/misc/Unsafe; // field@0010
+0019a4: 0e00                                   |0006: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=18
+      locals        :
+
+    #1              : (in Lpb/UnsafeUtil;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0019a8:                                        |[0019a8] pb.UnsafeUtil.<init>:()V
+0019b8: 7010 1600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0016
+0019be: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=20
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lpb/UnsafeUtil;
+
+    #2              : (in Lpb/UnsafeUtil;)
+      name          : 'load'
+      type          : '()Lsun/misc/Unsafe;'
+      access        : 0x000a (PRIVATE STATIC)
+      code          -
+      registers     : 3
+      ins           : 0
+      outs          : 2
+      insns size    : 21 16-bit code units
+001940:                                        |[001940] pb.UnsafeUtil.load:()Lsun/misc/Unsafe;
+001950: 1200                                   |0000: const/4 v0, #int 0 // #0
+001952: 1c01 2800                              |0001: const-class v1, Lsun/misc/Unsafe; // type@0028
+001956: 1a02 9700                              |0003: const-string v2, "theUnsafe" // string@0097
+00195a: 6e20 1000 2100                         |0005: invoke-virtual {v1, v2}, Ljava/lang/Class;.getDeclaredField:(Ljava/lang/String;)Ljava/lang/reflect/Field; // method@0010
+001960: 0c01                                   |0008: move-result-object v1
+001962: 1212                                   |0009: const/4 v2, #int 1 // #1
+001964: 6e20 2600 2100                         |000a: invoke-virtual {v1, v2}, Ljava/lang/reflect/Field;.setAccessible:(Z)V // method@0026
+00196a: 6e20 2000 0100                         |000d: invoke-virtual {v1, v0}, Ljava/lang/reflect/Field;.get:(Ljava/lang/Object;)Ljava/lang/Object; // method@0020
+001970: 0c01                                   |0010: move-result-object v1
+001972: 1f01 2800                              |0011: check-cast v1, Lsun/misc/Unsafe; // type@0028
+001976: 1101                                   |0013: return-object v1
+001978: 1100                                   |0014: return-object v0
+      catches       : 1
+        0x0001 - 0x0013
+          Ljava/lang/ReflectiveOperationException; -> 0x0014
+      positions     :
+        0x0001 line=25
+        0x000a line=26
+        0x000d line=27
+      locals        :
+
+    #3              : (in Lpb/UnsafeUtil;)
+      name          : 'objectFieldOffset'
+      type          : '(Ljava/lang/reflect/Field;)J'
+      access        : 0x0008 (STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 7 16-bit code units
+001920:                                        |[001920] pb.UnsafeUtil.objectFieldOffset:(Ljava/lang/reflect/Field;)J
+001930: 6200 1000                              |0000: sget-object v0, Lpb/UnsafeUtil;.UNSAFE:Lsun/misc/Unsafe; // field@0010
+001934: 6e20 4700 2000                         |0002: invoke-virtual {v0, v2}, Lsun/misc/Unsafe;.objectFieldOffset:(Ljava/lang/reflect/Field;)J // method@0047
+00193a: 0b00                                   |0005: move-result-wide v0
+00193c: 1000                                   |0006: return-wide v0
+      catches       : (none)
+      positions     :
+        0x0000 line=34
+      locals        :
+        0x0000 - 0x0007 reg=2 (null) Ljava/lang/reflect/Field;
+
+  Virtual methods   -
+  source_file_idx   : 75 (UnsafeUtil.java)
+
+Class #13            -
+  Class descriptor  : 'Lpb/Use;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lpb/Use;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001a10:                                        |[001a10] pb.Use.<init>:()V
+001a20: 7010 1600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0016
+001a26: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=6
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lpb/Use;
+
+    #1              : (in Lpb/Use;)
+      name          : 'limit'
+      type          : '()I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 0
+      outs          : 0
+      insns size    : 11 16-bit code units
+0019c0:                                        |[0019c0] pb.Use.limit:()I
+0019d0: 6200 0c00                              |0000: sget-object v0, Lpb/Msg;.K:[J // field@000c
+0019d4: 1211                                   |0002: const/4 v1, #int 1 // #1
+0019d6: 4501 0001                              |0003: aget-wide v1, v0, v1
+0019da: 8410                                   |0005: long-to-int v0, v1
+0019dc: 1401 5da7 cd3a                         |0006: const v1, #float 0.00156901 // #3acda75d
+0019e2: b710                                   |0009: xor-int/2addr v0, v1
+0019e4: 0f00                                   |000a: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=11
+      locals        :
+
+    #2              : (in Lpb/Use;)
+      name          : 'window'
+      type          : '()I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 0
+      outs          : 0
+      insns size    : 11 16-bit code units
+0019e8:                                        |[0019e8] pb.Use.window:()I
+0019f8: 6200 1100                              |0000: sget-object v0, Lpb/Wire;.K:[J // field@0011
+0019fc: 1201                                   |0002: const/4 v1, #int 0 // #0
+0019fe: 4501 0001                              |0003: aget-wide v1, v0, v1
+001a02: 8410                                   |0005: long-to-int v0, v1
+001a04: 1401 a8f0 da3c                         |0006: const v1, #float 0.0267261 // #3cdaf0a8
+001a0a: b710                                   |0009: xor-int/2addr v0, v1
+001a0c: 0f00                                   |000a: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=16
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 77 (Use.java)
+
+Class #14            -
+  Class descriptor  : 'Lpb/Wire;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lpb/Wire;)
+      name          : 'K'
+      type          : '[J'
+      access        : 0x0008 (STATIC)
+  Instance fields   -
+    #0              : (in Lpb/Wire;)
+      name          : 'payload_'
+      type          : 'Ljava/lang/Object;'
+      access        : 0x0000 ()
+  Direct methods    -
+    #0              : (in Lpb/Wire;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 4
+      ins           : 0
+      outs          : 0
+      insns size    : 18 16-bit code units
+001a28:                                        |[001a28] pb.Wire.<clinit>:()V
+001a38: 1220                                   |0000: const/4 v0, #int 2 // #2
+001a3a: 2300 2e00                              |0001: new-array v0, v0, [J // type@002e
+001a3e: 6900 1100                              |0003: sput-object v0, Lpb/Wire;.K:[J // field@0011
+001a42: 1201                                   |0005: const/4 v1, #int 0 // #0
+001a44: 1702 a8f2 da3c                         |0006: const-wide/32 v2, #float 0.026727 // #3cdaf2a8
+001a4a: 4c02 0001                              |0009: aput-wide v2, v0, v1
+001a4e: 1211                                   |000b: const/4 v1, #int 1 // #1
+001a50: 1702 38db 6873                         |000c: const-wide/32 v2, #float 1.84488e+31 // #7368db38
+001a56: 4c02 0001                              |000f: aput-wide v2, v0, v1
+001a5a: 0e00                                   |0011: return-void
+      catches       : (none)
+      positions     :
+        0x0001 line=13
+        0x0009 line=16
+        0x000f line=17
+      locals        :
+
+    #1              : (in Lpb/Wire;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001a5c:                                        |[001a5c] pb.Wire.<init>:()V
+001a6c: 7010 1600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0016
+001a72: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=12
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lpb/Wire;
+
+    #2              : (in Lpb/Wire;)
+      name          : 'set'
+      type          : '(Lpb/Wire;Ljava/lang/reflect/Field;Ljava/lang/Object;)V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 6
+      ins           : 3
+      outs          : 5
+      insns size    : 36 16-bit code units
+001a74:                                        |[001a74] pb.Wire.set:(Lpb/Wire;Ljava/lang/reflect/Field;Ljava/lang/Object;)V
+001a84: 3803 1c00                              |0000: if-eqz v3, 001c // +001c
+001a88: 6e10 2100 0400                         |0002: invoke-virtual {v4}, Ljava/lang/reflect/Field;.getDeclaringClass:()Ljava/lang/Class; // method@0021
+001a8e: 0c00                                   |0005: move-result-object v0
+001a90: 1c01 2700                              |0006: const-class v1, Lpb/Wire; // type@0027
+001a94: 3310 1400                              |0008: if-ne v0, v1, 001c // +0014
+001a98: 6e10 2400 0400                         |000a: invoke-virtual {v4}, Ljava/lang/reflect/Field;.getType:()Ljava/lang/Class; // method@0024
+001a9e: 0c00                                   |000d: move-result-object v0
+001aa0: 1c01 1200                              |000e: const-class v1, Ljava/lang/Object; // type@0012
+001aa4: 3310 0c00                              |0010: if-ne v0, v1, 001c // +000c
+001aa8: 6200 1000                              |0012: sget-object v0, Lpb/UnsafeUtil;.UNSAFE:Lsun/misc/Unsafe; // field@0010
+001aac: 7110 4000 0400                         |0014: invoke-static {v4}, Lpb/UnsafeUtil;.objectFieldOffset:(Ljava/lang/reflect/Field;)J // method@0040
+001ab2: 0b01                                   |0017: move-result-wide v1
+001ab4: 6e55 4800 3021                         |0018: invoke-virtual {v0, v3, v1, v2, v5}, Lsun/misc/Unsafe;.putObject:(Ljava/lang/Object;JLjava/lang/Object;)V // method@0048
+001aba: 0e00                                   |001b: return-void
+001abc: 2203 0e00                              |001c: new-instance v3, Ljava/lang/IllegalArgumentException; // type@000e
+001ac0: 1a04 8600                              |001e: const-string v4, "not an Object field of a Wire" // string@0086
+001ac4: 7020 1300 4300                         |0020: invoke-direct {v3, v4}, Ljava/lang/IllegalArgumentException;.<init>:(Ljava/lang/String;)V // method@0013
+001aca: 2703                                   |0023: throw v3
+      catches       : (none)
+      positions     :
+        0x0002 line=23
+        0x0012 line=26
+        0x001c line=24
+      locals        :
+        0x0000 - 0x0024 reg=3 (null) Lpb/Wire;
+        0x0000 - 0x0024 reg=4 (null) Ljava/lang/reflect/Field;
+        0x0000 - 0x0024 reg=5 (null) Ljava/lang/Object;
+
+  Virtual methods   -
+  source_file_idx   : 86 (Wire.java)
+
+Class #15            -
+  Class descriptor  : 'Ltp/Tamper;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Ltp/Tamper;)
+      name          : 'KEY'
+      type          : '[J'
+      access        : 0x000a (PRIVATE STATIC)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Ltp/Tamper;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 4
+      ins           : 0
+      outs          : 0
+      insns size    : 24 16-bit code units
+001b8c:                                        |[001b8c] tp.Tamper.<clinit>:()V
+001b9c: 1230                                   |0000: const/4 v0, #int 3 // #3
+001b9e: 2300 2e00                              |0001: new-array v0, v0, [J // type@002e
+001ba2: 6900 1300                              |0003: sput-object v0, Ltp/Tamper;.KEY:[J // field@0013
+001ba6: 1201                                   |0005: const/4 v1, #int 0 // #0
+001ba8: 1702 3265 0637                         |0006: const-wide/32 v2, #float 8.01058e-06 // #37066532
+001bae: 4c02 0001                              |0009: aput-wide v2, v0, v1
+001bb2: 1211                                   |000b: const/4 v1, #int 1 // #1
+001bb4: 1702 7598 f658                         |000c: const-wide/32 v2, #float 2.16908e+15 // #58f69875
+001bba: 4c02 0001                              |000f: aput-wide v2, v0, v1
+001bbe: 1221                                   |0011: const/4 v1, #int 2 // #2
+001bc0: 1702 0604 5759                         |0012: const-wide/32 v2, #float 3.7826e+15 // #59570406
+001bc6: 4c02 0001                              |0015: aput-wide v2, v0, v1
+001bca: 0e00                                   |0017: return-void
+      catches       : (none)
+      positions     :
+        0x0001 line=16
+        0x0009 line=19
+        0x000f line=20
+        0x0015 line=21
+      locals        :
+
+    #1              : (in Ltp/Tamper;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001bcc:                                        |[001bcc] tp.Tamper.<init>:()V
+001bdc: 7010 1600 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0016
+001be2: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=24
+      locals        :
+        0x0000 - 0x0004 reg=0 this Ltp/Tamper;
+
+    #2              : (in Ltp/Tamper;)
+      name          : 'install'
+      type          : '(Ljava/lang/String;[J)V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 3
+      insns size    : 15 16-bit code units
+001be4:                                        |[001be4] tp.Tamper.install:(Ljava/lang/String;[J)V
+001bf4: 1c00 2900                              |0000: const-class v0, Ltp/Tamper; // type@0029
+001bf8: 6e20 1000 1000                         |0002: invoke-virtual {v0, v1}, Ljava/lang/Class;.getDeclaredField:(Ljava/lang/String;)Ljava/lang/reflect/Field; // method@0010
+001bfe: 0c01                                   |0005: move-result-object v1
+001c00: 1210                                   |0006: const/4 v0, #int 1 // #1
+001c02: 6e20 2600 0100                         |0007: invoke-virtual {v1, v0}, Ljava/lang/reflect/Field;.setAccessible:(Z)V // method@0026
+001c08: 1200                                   |000a: const/4 v0, #int 0 // #0
+001c0a: 6e30 2500 0102                         |000b: invoke-virtual {v1, v0, v2}, Ljava/lang/reflect/Field;.set:(Ljava/lang/Object;Ljava/lang/Object;)V // method@0025
+001c10: 0e00                                   |000e: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=33
+        0x0007 line=34
+        0x000b line=35
+      locals        :
+        0x0000 - 0x000f reg=1 (null) Ljava/lang/String;
+        0x0000 - 0x000f reg=2 (null) [J
+
+    #3              : (in Ltp/Tamper;)
+      name          : 'installed'
+      type          : '()I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 6
+      ins           : 0
+      outs          : 2
+      insns size    : 68 16-bit code units
+001acc:                                        |[001acc] tp.Tamper.installed:()I
+001adc: 1230                                   |0000: const/4 v0, #int 3 // #3
+001ade: 2301 2d00                              |0001: new-array v1, v0, [C // type@002d
+001ae2: 1302 5900                              |0003: const/16 v2, #int 89 // #59
+001ae6: 1203                                   |0005: const/4 v3, #int 0 // #0
+001ae8: 5002 0103                              |0006: aput-char v2, v1, v3
+001aec: 1212                                   |0008: const/4 v2, #int 1 // #1
+001aee: 1304 4500                              |0009: const/16 v4, #int 69 // #45
+001af2: 5004 0102                              |000b: aput-char v4, v1, v2
+001af6: 1302 4b00                              |000d: const/16 v2, #int 75 // #4b
+001afa: 1224                                   |000f: const/4 v4, #int 2 // #2
+001afc: 5002 0104                              |0010: aput-char v2, v1, v4
+001b00: 3543 0f00                              |0012: if-ge v3, v4, 0021 // +000f
+001b04: 4902 0103                              |0014: aget-char v2, v1, v3
+001b08: 4905 0104                              |0016: aget-char v5, v1, v4
+001b0c: 5005 0103                              |0018: aput-char v5, v1, v3
+001b10: 5002 0104                              |001a: aput-char v2, v1, v4
+001b14: d803 0301                              |001c: add-int/lit8 v3, v3, #int 1 // #01
+001b18: d804 04ff                              |001e: add-int/lit8 v4, v4, #int -1 // #ff
+001b1c: 28f2                                   |0020: goto 0012 // -000e
+001b1e: 2202 1500                              |0021: new-instance v2, Ljava/lang/String; // type@0015
+001b22: 7020 1a00 1200                         |0023: invoke-direct {v2, v1}, Ljava/lang/String;.<init>:([C)V // method@001a
+001b28: 2300 2e00                              |0026: new-array v0, v0, [J // type@002e
+001b2c: 2600 0c00 0000                         |0028: fill-array-data v0, 00000034 // +0000000c
+001b32: 7120 4b00 0200                         |002b: invoke-static {v2, v0}, Ltp/Tamper;.install:(Ljava/lang/String;[J)V // method@004b
+001b38: 7100 4d00 0000                         |002e: invoke-static {}, Ltp/Tamper;.secret:()I // method@004d
+001b3e: 0a00                                   |0031: move-result v0
+001b40: 0f00                                   |0032: return v0
+001b42: 0000                                   |0033: nop // spacer
+001b44: 0003 0800 0300 0000 3265 0637 0000 ... |0034: array-data (16 units)
+      catches       : (none)
+      positions     :
+        0x0001 line=40
+        0x0014 line=42
+        0x0016 line=43
+        0x001a line=44
+        0x0021 line=46
+        0x002e line=47
+      locals        :
+
+    #4              : (in Ltp/Tamper;)
+      name          : 'secret'
+      type          : '()I'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 0
+      outs          : 0
+      insns size    : 11 16-bit code units
+001b64:                                        |[001b64] tp.Tamper.secret:()I
+001b74: 6200 1300                              |0000: sget-object v0, Ltp/Tamper;.KEY:[J // field@0013
+001b78: 1211                                   |0002: const/4 v1, #int 1 // #1
+001b7a: 4501 0001                              |0003: aget-wide v1, v0, v1
+001b7e: 8410                                   |0005: long-to-int v0, v1
+001b80: 1401 a79c f658                         |0006: const v1, #float 2.16922e+15 // #58f69ca7
+001b86: b710                                   |0009: xor-int/2addr v0, v1
+001b88: 0f00                                   |000a: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=29
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 72 (Tamper.java)
+

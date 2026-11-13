@@ -37,8 +37,9 @@ pub const REQUEST_DEADLINE: Duration = Duration::from_secs(60);
 pub const RETRIES: u32 = 3;
 
 /// The most recipe steps one request may hold, its objects' nested recipes included: the
-/// helper's `Exec.MAX_STEPS`, which it applies only once it has read the whole frame.
-pub const MAX_RECIPE_STEPS: usize = 4096;
+/// helper's `Exec.MAX_STEPS`, which it applies only once it has read the whole frame
+/// ([`JdkRequest::MAX_RECIPE_STEPS`], which the evaluator also keeps to).
+pub const MAX_RECIPE_STEPS: usize = JdkRequest::MAX_RECIPE_STEPS;
 
 /// The most elements (array elements and string code units) one value of a request may hold:
 /// the helper's `Exec.MAX_SIZE`, 2^22 (`docs/DEOBF.md` §3.3).

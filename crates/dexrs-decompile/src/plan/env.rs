@@ -18,6 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dexrs_ast::{AliasTable, ClassNesting, NameEnv};
+use dexrs_format::AccessFlags;
 use dexrs_model::{Program, TypeId};
 
 /// How many supertypes one class's walk visits at most.
@@ -174,8 +175,244 @@ pub(crate) fn for_unit(
             }
         }
     }
+    method_members(program, aliases, classes, &mut env);
     env
 }
+
+/// Records, for each class of a unit of several classes, the method names that are its
+/// members (JLS §8.2, §8.4.8) among the names the unit's classes declare: the names for
+/// which an enclosing class could otherwise decide what `m()` means
+/// (`NameEnv::add_method_member`, the `this` qualifiers of `docs/DECOMPILE.md` §8.1). A
+/// unit of one class has no enclosing class, so nothing is recorded for it.
+fn method_members(
+    program: &Program<'_>,
+    aliases: &AliasTable,
+    classes: &[TypeId],
+    env: &mut NameEnv,
+) {
+    if classes.len() < 2 {
+        return;
+    }
+    let s = program.symbols();
+    let mut wanted: BTreeSet<String> = BTreeSet::new();
+    for &c in classes {
+        let Some(def) = program.class(c) else {
+            continue;
+        };
+        for m in &def.methods {
+            if !is_initialiser(program, m.id) {
+                wanted.insert(aliases.method_name(s, m.id).to_owned());
+            }
+        }
+    }
+    if wanted.is_empty() {
+        return;
+    }
+    let mut members = Members {
+        program,
+        aliases,
+        wanted: &wanted,
+        shapes: BTreeMap::new(),
+        memo: BTreeMap::new(),
+    };
+    for &c in classes {
+        let names: Vec<String> = members.of(c).keys().cloned().collect();
+        for n in &names {
+            env.add_method_member(c, n);
+        }
+    }
+}
+
+/// Whether method `m` is a constructor or a static initialiser, which are no members.
+fn is_initialiser(program: &Program<'_>, m: dexrs_model::MethodId) -> bool {
+    let s = program.symbols();
+    s.get_method(m)
+        .and_then(|m| s.get_string(m.name))
+        .is_some_and(|n| n.starts_with('<'))
+}
+
+/// One method that is a member of a type, with what inheritance asks of it.
+#[derive(Clone, Debug)]
+struct MethodMember {
+    /// The parameter part of its descriptor, between the parentheses: two methods of one
+    /// name and these parameters override or hide each other.
+    params: String,
+    private: bool,
+    is_static: bool,
+    /// Neither public, protected nor private: inherited only within its package.
+    package_access: bool,
+    /// The printed package of the class that declares it.
+    package: String,
+}
+
+/// A type's method members by printed name, restricted to the wanted names.
+type MemberMap = BTreeMap<String, Vec<MethodMember>>;
+
+/// What the member computation reads of one type: its direct supertypes and whether it is
+/// an interface; `None` for a type neither the program nor the class set defines.
+type Shape = Option<(Box<[TypeId]>, bool)>;
+
+/// The method members of the types a unit's classes reach, for a fixed set of names,
+/// computed once per type.
+struct Members<'p, 'a, 'w> {
+    program: &'p Program<'a>,
+    aliases: &'p AliasTable,
+    wanted: &'w BTreeSet<String>,
+    shapes: BTreeMap<TypeId, Shape>,
+    memo: BTreeMap<TypeId, MemberMap>,
+}
+
+impl Members<'_, '_, '_> {
+    fn shape(&mut self, ty: TypeId) -> Shape {
+        let program = self.program;
+        self.shapes
+            .entry(ty)
+            .or_insert_with(|| {
+                program.class_decl(ty).map(|d| {
+                    let supers: Box<[TypeId]> = d
+                        .superclass
+                        .into_iter()
+                        .chain(d.interfaces.iter().copied())
+                        .collect();
+                    (supers, d.access.is_interface())
+                })
+            })
+            .clone()
+    }
+
+    /// The members of `ty` of the wanted names. Supertypes come first, in a depth-first
+    /// post-order over an explicit stack (no recursion); a supertype met again on the stack
+    /// (a cyclic hierarchy) and every type past [`MAX_SUPERTYPES`] count as having no
+    /// members, which only leaves names out: what is recorded is a member for certain.
+    fn of(&mut self, ty: TypeId) -> &MemberMap {
+        if !self.memo.contains_key(&ty) {
+            let mut stack: Vec<(TypeId, usize)> = vec![(ty, 0)];
+            let mut on_stack: BTreeSet<TypeId> = BTreeSet::from([ty]);
+            let mut pushed = 1usize;
+            while let Some(&(t, i)) = stack.last() {
+                let supers = self.shape(t).map(|(s, _)| s).unwrap_or_default();
+                if let Some(&sup) = supers.get(i) {
+                    if let Some(top) = stack.last_mut() {
+                        top.1 = i.saturating_add(1);
+                    }
+                    if !self.memo.contains_key(&sup)
+                        && !on_stack.contains(&sup)
+                        && pushed < MAX_SUPERTYPES
+                    {
+                        on_stack.insert(sup);
+                        stack.push((sup, 0));
+                        pushed = pushed.saturating_add(1);
+                    }
+                    continue;
+                }
+                let members = self.compute(t, &supers);
+                self.memo.insert(t, members);
+                stack.pop();
+                on_stack.remove(&t);
+            }
+        }
+        self.memo.get(&ty).unwrap_or(&EMPTY_MEMBERS)
+    }
+
+    /// The members of `t` from its declarations and from those of its direct supertypes
+    /// `supers` already computed (JLS §8.4.8, §9.4.1): a supertype's member is inherited
+    /// unless it is private, a static method of an interface, of package access in another
+    /// package, or overridden or hidden by a method `t` declares with its name and
+    /// parameters.
+    fn compute(&mut self, t: TypeId, supers: &[TypeId]) -> MemberMap {
+        let package = self
+            .aliases
+            .class_name(self.program.symbols(), t)
+            .package
+            .into_owned();
+        let declared = self.declared(t, &package);
+        let mut out = declared.clone();
+        for &sup in supers {
+            let sup_interface = self.shape(sup).is_some_and(|(_, i)| i);
+            let Some(theirs) = self.memo.get(&sup) else {
+                continue;
+            };
+            for (name, list) in theirs {
+                for m in list {
+                    let inherited = !m.private
+                        && (!sup_interface || !m.is_static)
+                        && (!m.package_access || m.package == package);
+                    if !inherited {
+                        continue;
+                    }
+                    let overridden = declared
+                        .get(name)
+                        .is_some_and(|l| l.iter().any(|d| d.params == m.params));
+                    if !overridden {
+                        out.entry(name.clone()).or_default().push(m.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The methods `t` declares of the wanted names, `package` being its printed package:
+    /// a defined class's by the alias table, a framework class's from the class set.
+    /// Constructors, static initialisers and synthetic methods other than bridges are left
+    /// out: the recompiled class has no method of a synthetic one's name unless its source
+    /// declares one, which then counts on its own. A bridge counts: it has the name of the
+    /// method it bridges, which the class declares beside it, and when it prints itself (a
+    /// bridge whose target the input lacks) it is that method.
+    fn declared(&self, t: TypeId, package: &str) -> MemberMap {
+        let program = self.program;
+        let s = program.symbols();
+        let mut out = MemberMap::new();
+        let mut add = |name: &str, params: &str, access: AccessFlags| {
+            if name.starts_with('<')
+                || (access.is_synthetic() && !access.is_bridge())
+                || !self.wanted.contains(name)
+            {
+                return;
+            }
+            out.entry(name.to_owned()).or_default().push(MethodMember {
+                params: params.to_owned(),
+                private: access.is_private(),
+                is_static: access.is_static(),
+                package_access: !access.is_public()
+                    && !access.is_protected()
+                    && !access.is_private(),
+                package: package.to_owned(),
+            });
+        };
+        if let Some(def) = program.class(t) {
+            for m in &def.methods {
+                let Some(sym) = s.get_method(m.id) else {
+                    continue;
+                };
+                if s.get_string(sym.name).is_some_and(|n| n.starts_with('<')) {
+                    continue;
+                }
+                let params: String = s
+                    .get_proto(sym.proto)
+                    .map(|p| p.params.iter().map(|&t| s.type_desc(t)).collect())
+                    .unwrap_or_default();
+                add(self.aliases.method_name(s, m.id), &params, m.access);
+            }
+            return out;
+        }
+        let Some(class) = program.framework().and_then(|set| set.find(s.type_desc(t))) else {
+            return out;
+        };
+        for m in class.methods() {
+            let desc = m.descriptor();
+            let params = desc
+                .strip_prefix('(')
+                .and_then(|d| d.split_once(')'))
+                .map_or("", |(p, _)| p);
+            add(m.name(), params, AccessFlags(m.access()));
+        }
+        out
+    }
+}
+
+/// The members of a type nothing is known of.
+static EMPTY_MEMBERS: MemberMap = BTreeMap::new();
 
 /// The direct supertypes of each type the walks visited, read once.
 type Direct = BTreeMap<TypeId, Box<[TypeId]>>;

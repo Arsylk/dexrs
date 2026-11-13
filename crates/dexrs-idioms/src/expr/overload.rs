@@ -37,6 +37,12 @@ use dexrs_model::{AccessFlags, MethodId, Prim, StringId, Subtype, TypeId};
 use crate::expr::cx::Cx;
 use crate::typing::widens_prim;
 
+// The widened boxing and array initialiser passes of the tidy passes (`docs/DECOMPILE.md`
+// §8.1) live beside the plain passes they widen, in modules the expression registry keeps
+// private; the tidy registry (`crate::tidy::expr`) reaches them through these re-exports.
+pub(crate) use super::array_init::WidenedArrayInit;
+pub(crate) use super::boxing::WidenedBoxing;
+
 /// How many classes the walk of a candidate set visits at most.
 const MAX_CLASSES: usize = 64;
 
@@ -490,6 +496,57 @@ pub(crate) fn has_rival(
         .any(|c| c.key != own && (c.params.len() == n || c.varargs));
     // An incomplete set may hide a rival.
     (rival || *complete).then_some(rival)
+}
+
+/// Whether a call of `m` that searches `searched` (see [`searched_class`]) resolves to `m`
+/// when its arguments have the types `args` (JLS §15.12.2): the re-check of a rewrite that
+/// changes an argument's type (the boxing pass under the tidy switch,
+/// `docs/DECOMPILE.md` §8.1). It holds when the overload set is complete, every argument
+/// type is decided, `m` is not variable-arity and its parameters are known, `m` is
+/// applicable in some phase `p` (strict before loose), and every other candidate of the same
+/// arity is either not applicable by phase `p` or less specific than `m`; a candidate of
+/// another arity is variable-arity at most, applicable in phase 3 only, which a call
+/// applicable in an earlier phase never reaches. Erased parameters over-approximate
+/// applicability, so an answer `true` is safe: more rivals look applicable than javac finds.
+pub(crate) fn resolves_to(
+    cx: &Cx<'_>,
+    m: MethodId,
+    searched: Option<TypeId>,
+    args: &[(JType, bool)],
+) -> bool {
+    let Some(found) = candidates(cx, m, searched) else {
+        return false;
+    };
+    let (set, complete) = &*found;
+    let Some(own_key) = key_of(cx, m) else {
+        return false;
+    };
+    let Some(own) = set.iter().find(|c| c.key == own_key) else {
+        return false;
+    };
+    if !*complete
+        || own.varargs
+        || own.params.len() != args.len()
+        || own.params.iter().any(Option::is_none)
+        || args.iter().any(|(_, sure)| !*sure)
+    {
+        return false;
+    }
+    let Some(p) = phase(cx, &own.params, args) else {
+        return false;
+    };
+    set.iter()
+        .filter(|c| c.key != own_key && c.params.len() == args.len())
+        .all(|c| match phase(cx, &c.params, args) {
+            // Applicable in an earlier phase: javac stops there and picks the rival.
+            Some(q) if q < p => false,
+            Some(q) if q == p => {
+                more_specific(cx, &own.params, &c.params)
+                    && !more_specific(cx, &c.params, &own.params)
+            }
+            // Not applicable, or only in a later phase javac never reaches.
+            _ => true,
+        })
 }
 
 /// The class a call searches for its method (JLS §15.12.1), as far as it differs from the

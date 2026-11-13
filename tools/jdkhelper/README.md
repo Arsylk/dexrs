@@ -66,7 +66,7 @@ resolve, `Class.forName` sees the table's classes only, and nothing calls `setAc
 
 | family | folds | refuses |
 |---|---|---|
-| `Cipher` | `getInstance`, `init` in `DECRYPT_MODE` or `UNWRAP_MODE` with a `SecretKeySpec` of the cipher's algorithm and size and the mode's parameters, `doFinal`; a transformation `algorithm/mode/padding` in Android's table (`Cipher.java` documentation, API 37 sources) at every level of the range, run by SunJCE | an algorithm-only name (§3.6 P10 on its fallback), CTS, GCM-SIV, ChaCha20, RSA, encryption modes, a GCM nonce other than 12 bytes |
+| `Cipher` | `getInstance`, `init` in `DECRYPT_MODE` or `UNWRAP_MODE` with a `SecretKeySpec` of the cipher's algorithm and size and the mode's parameters, `doFinal`; a transformation `algorithm/mode/padding` in Android's table (`Cipher.java` documentation, API 37 sources) at every level of the range, run by SunJCE | an algorithm-only name other than `AES`, `DES` and `DESede` (which fold as `/ECB/PKCS5Padding` from API 14, §3.6 P10), CTS, GCM-SIV, ChaCha20, RSA, encryption modes, a GCM nonce other than 12 bytes |
 | `Mac`, `MessageDigest` | HmacMD5, HmacSHA1, HmacSHA224 (API 1-8, 22+), HmacSHA256/384/512; MD5 and SHA-1 (SHA-2 is Rust's) | other algorithms |
 | `BigInteger` | exact operations; parsing of ASCII digits of the radix | `hashCode` (P14), `doubleValue`, `floatValue`, the probable-prime members |
 | `BigDecimal` | exact operations without a `MathContext` | `hashCode` (P14), `valueOf(double)`, `<init>(double)`, `doubleValue`, `floatValue`, `stripTrailingZeros` of zero, every `MathContext` member |

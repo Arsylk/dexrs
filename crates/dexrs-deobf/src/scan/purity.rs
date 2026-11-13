@@ -214,7 +214,6 @@ impl<'a, 'p> Purity<'a, 'p> {
         };
         // The run of <clinit>; rerun once the classes it reached are decided, all the runs
         // within one allowance.
-        let seeds = super::sim::scalar_seeds(p, cd);
         let mut allowance = Fuel::new(fuel.remaining().min(PURITY_FUEL));
         for _ in 0..8 {
             if allowance.is_exhausted() {
@@ -228,9 +227,9 @@ impl<'a, 'p> Purity<'a, 'p> {
                     lift: self.cx.lift,
                 };
                 let mut ev = Evaluator::new(ecx);
-                ev.begin_simulation(&[ty], &seeds);
                 let budget = allowance.remaining().min(fuel.remaining());
                 let mut run_fuel = Fuel::new(budget);
+                super::sim::begin_class_simulation(p, cd, &mut ev, &mut run_fuel);
                 let r = ev.invoke(clinit, InvokeKind::Static, clinit, &[], &mut run_fuel);
                 let used = budget - run_fuel.remaining();
                 allowance.consume(used).map_err(|_| Exhausted)?;

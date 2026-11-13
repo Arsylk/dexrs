@@ -21,14 +21,16 @@ dexrs-smali = { workspace = true }
 dexrs-format = { workspace = true }
 rayon = { workspace = true }
 miniz_oxide = { workspace = true }
+# Debug builds compare a recomputed cleaned IR with the SHA-256 of its canonical print
+# (docs/DEOBF.md §1.3); the oracles key the protocol results they share on a SHA-256 of
+# their inputs.
+sha2 = { workspace = true }
 
 [dev-dependencies]
 dexrs-classfile = { workspace = true }
 dexrs-container = { workspace = true }
 dexrs-insn = { workspace = true }
 dexrs-testkit = { workspace = true, features = ["classset"] }
-# The oracles key the protocol results they share on a SHA-256 of their inputs.
-sha2 = { workspace = true }
 
 [lints]
 workspace = true

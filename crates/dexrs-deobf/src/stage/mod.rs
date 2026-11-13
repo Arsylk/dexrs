@@ -13,18 +13,28 @@
 //!    method builds itself (`new String(..)`, `new Random(42)`, `MessageDigest`), which are
 //!    replayed in one evaluation under §5.4's rule (slice.rs). Conditions of `if` and
 //!    `switch` fold to the taken edge (§7.4).
-//! 2. **Fold boundary** (§6.1, §6.3, §6.4): a proven value replaces the uses of the original
+//!    A *plain* value (a static read, an instance `String` read, a constant, a phi or cast
+//!    of plain values only) is known to all of this but never a replacement itself (§6.2).
+//! 2. **De-indirection** (deindirect.rs, slots.rs, §8.2): a reflective `Method.invoke` whose
+//!    handle resolves (§8.1), whose receiver, argument array and exceptions meet §8.2's
+//!    conditions, is rewritten in place into the direct call, with the unboxing of its
+//!    primitive arguments and the re-boxing of a primitive result that something reads; its
+//!    result's reads read the rewrite's. The `Boxed.valueOf(x).xxxValue()` pairs this leaves,
+//!    and any others, collapse to `x`.
+//! 3. **Fold boundary** (§6.1, §6.3, §6.4): a proven value replaces the uses of the original
 //!    only when it is representable, fits its type, is fresh when it is an array, cannot be
 //!    told apart by identity in the method, and is not a decoy name (`suppress-decoy-lookups`).
-//! 3. **Removals** (sweep.rs, §7): the folded-calls, dead-pure, dead-array and consumed-blob
+//! 4. **Removals** (sweep.rs, §7): the folded-calls, dead-pure, dead-array and consumed-blob
 //!    sweeps in one fixpoint under the removal rule of §7.1, then dead builders, box
-//!    `valueOf` and framework queries; stores are kept (§7.2). Catch edges that no remaining
-//!    throwing instruction reaches are dropped, and blocks no longer reachable go with them.
-//! 4. **Rebuild** (rebuild.rs): a new [`MethodIr`] built with [`IrBuilder`](dexrs_ir::IrBuilder)
+//!    `valueOf`, framework queries and reflective scaffolding (§7.3); stores are kept (§7.2).
+//!    Catch edges that no remaining throwing instruction reaches, and those a de-indirection
+//!    drops, go, and blocks no longer reachable go with them. Use counts are of the cleaned
+//!    IR: a rewritten call reads what it emits, a substituted value's reads its substitute.
+//! 5. **Rebuild** (rebuild.rs): a new [`MethodIr`] built with [`IrBuilder`](dexrs_ir::IrBuilder)
 //!    from the lifted one; the input IR is never changed (§1.1).
 //!
-//! The records (§12.2) are the method's [`MethodDeobf`]: value folds, then branch folds, then
-//! removals, each sweep in `at` order. [`method_notes`] renders the method comment and
+//! The records (§12.2) are the method's [`MethodDeobf`]: value folds, then de-indirections
+//! (and collapsed unboxings), then branch folds, then removals, each in `at` order. [`method_notes`] renders the method comment and
 //! [`stage_report`] the stage's section of `report.json` (§12.3).
 
 #![allow(
@@ -32,22 +42,25 @@
     reason = "instruction, value, block and symbol-table names as the IR code writes them"
 )]
 
+mod deindirect;
 mod fold;
+mod local_fast;
 mod notes;
 mod rebuild;
 mod report;
 mod slice;
+mod slots;
 mod sweep;
 mod types;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use dexrs_ir::{BlockId, EdgeKind, Fuel, InstId, MethodIr, ValueId};
 use dexrs_model::{ClassId, CodeUnit, MethodId, Program, TypeId};
 use dexrs_plugin::{
-    ClassScan, FoldKind, FoldRecord, FoldRoot, IrStage, MemberRef, MethodDeobf, PluginOptions,
-    StageCx, StageFacts, StageMethod, StageOutcome, StageReport, WireValue,
+    ClassScan, FoldKind, FoldRecord, FoldRoot, IrStage, JdkOracle, MemberRef, MethodDeobf,
+    PluginOptions, StageCx, StageFacts, StageMethod, StageOutcome, StageReport, WireValue,
 };
 
 use crate::eval::{EvalCx, Evaluator};
@@ -57,6 +70,7 @@ use crate::options::DeobfOptions;
 use crate::refusal::{EvalResult, Reason, Refusal};
 use crate::{Effects, StringDecrypt};
 
+pub use deindirect::MAX_PEEL;
 pub use notes::method_notes;
 pub use report::stage_report;
 
@@ -65,6 +79,16 @@ pub use report::stage_report;
 /// report adds these counts to the assumptions' section and leaves them out of its
 /// refusals.
 pub const FRAMEWORK_INIT_KEY: &str = "assumes-framework-init";
+
+/// The refusal-map keys under which a method's record counts the static reads the stage
+/// admitted only because of `trust-statics`, by the rule (a), (b) or (c) of `docs/DEOBF.md`
+/// §4.1 the strict facts would have applied (§12.3). They are not refusals: the report adds
+/// them to the assumptions' section.
+pub const TRUST_READ_KEYS: [&str; 3] = [
+    "assumes-trust-statics-a",
+    "assumes-trust-statics-b",
+    "assumes-trust-statics-c",
+];
 
 impl IrStage for StringDecrypt {
     fn scan(
@@ -98,7 +122,7 @@ impl IrStage for StringDecrypt {
         let opts = DeobfOptions::from_plugin(cx.opts);
         let empty = EvalFacts::new();
         let facts = facts.as_any().downcast_ref::<EvalFacts>().unwrap_or(&empty);
-        clean_method(program, facts, ir, &opts, cx.lift, fuel)
+        clean_method_with(program, facts, ir, &opts, cx.lift, cx.jdk, fuel)
     }
 
     fn notes(&self, record: &MethodDeobf, opts: &PluginOptions) -> Vec<Box<str>> {
@@ -118,15 +142,8 @@ impl IrStage for StringDecrypt {
     }
 }
 
-/// Cleans one method's lifted IR (`docs/DEOBF.md` §1.1): the folds, branch folds and
-/// removals of this stage, over the whole-program `facts`, under `opts`, with `lift` as the
-/// lifter of other methods (`StageCx::lift`) and `fuel` as the budget.
-///
-/// `ir` is not changed. The outcome is `Cleaned` with a new IR when anything changed,
-/// `Unchanged` otherwise, and `Refused { reason: "budget" }` (without fold records) when the
-/// fuel ran out; every outcome carries the method's record. `Refused { reason: "rebuild" }`
-/// would say that the new IR could not be built consistently, a defect of the stage that
-/// the tests check never happens.
+/// Cleans one method's lifted IR (`docs/DEOBF.md` §1.1) without the JVM helper: see
+/// [`clean_method_with`].
 pub fn clean_method(
     program: &Program<'_>,
     facts: &EvalFacts,
@@ -135,14 +152,44 @@ pub fn clean_method(
     lift: &(dyn Fn(MethodId, &mut Fuel) -> Option<MethodIr> + Sync),
     fuel: &mut Fuel,
 ) -> StageOutcome {
+    clean_method_with(program, facts, ir, opts, lift, None, fuel)
+}
+
+/// Cleans one method's lifted IR (`docs/DEOBF.md` §1.1): the folds, branch folds,
+/// de-indirections and removals of this stage, over the whole-program `facts`, under `opts`,
+/// with `lift` as the lifter of other methods (`StageCx::lift`), `jdk` as the run's JVM helper
+/// (`StageCx::jdk`, §3.4; `None` refuses every helper call `helper-absent`) and `fuel` as the
+/// budget.
+///
+/// `ir` is not changed. The outcome is `Cleaned` with a new IR when anything changed,
+/// `Unchanged` otherwise, and `Refused { reason: "budget" }` (without fold records) when the
+/// fuel ran out; every outcome carries the method's record. `Fatal` carries a helper
+/// infrastructure failure the evaluation met (§3.4), whatever else happened.
+/// `Refused { reason: "rebuild" }` would say that the new IR could not be built
+/// consistently, a defect of the stage that the tests check never happens.
+pub fn clean_method_with(
+    program: &Program<'_>,
+    facts: &EvalFacts,
+    ir: &MethodIr,
+    opts: &DeobfOptions,
+    lift: &(dyn Fn(MethodId, &mut Fuel) -> Option<MethodIr> + Sync),
+    jdk: Option<&dyn JdkOracle>,
+    fuel: &mut Fuel,
+) -> StageOutcome {
     let cx = EvalCx {
         program,
         facts,
         opts,
         lift,
     };
-    let mut cleaner = Cleaner::new(cx, ir);
-    match cleaner.run(fuel) {
+    let mut cleaner = Cleaner::new(cx, ir, jdk);
+    let out = cleaner.run(fuel);
+    // An infrastructure failure of the helper stops the run (§3.4): it never turns into
+    // "not folded".
+    if let Some(f) = cleaner.ev.jdk_failure() {
+        return StageOutcome::Fatal(f.clone());
+    }
+    match out {
         Ok(Some(new)) => StageOutcome::Cleaned {
             ir: new,
             record: cleaner.record,
@@ -272,6 +319,98 @@ pub(crate) enum Decided {
     Key(i32),
 }
 
+/// A value the cleaned IR reads: one of the lifted IR, or one that a rewrite emits (the
+/// emitted instruction `k` of the rewrite of instruction `i`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum Val {
+    /// A value of the lifted IR.
+    Old(ValueId),
+    /// The value emitted instruction `.1` of the rewrite of instruction `.0` defines.
+    New(InstId, u16),
+}
+
+/// What a read of a lifted value takes in the cleaned IR.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Read {
+    /// The constant of this folded value.
+    Fold(ValueId),
+    /// This value.
+    Val(Val),
+}
+
+/// The method an emitted call calls.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Callee {
+    /// A method the program's symbols name.
+    Method(MethodId),
+    /// A framework method without a `MethodId` (`docs/DEOBF.md` §2.1).
+    Extern(dexrs_ir::ExternMethod),
+}
+
+/// An instruction a rewrite emits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum EmitOp {
+    /// A call.
+    Invoke {
+        /// The invoke kind (§8.2 (5)).
+        kind: dexrs_ir::InvokeKind,
+        /// The method.
+        callee: Callee,
+        /// The arguments, the receiver first for an instance call.
+        args: Vec<Val>,
+    },
+    /// A primitive widening conversion.
+    Unary {
+        /// The conversion.
+        op: dexrs_ir::UnOp,
+        /// The operand.
+        src: Val,
+    },
+    /// The constant `null`.
+    Null,
+}
+
+impl EmitOp {
+    /// The values the instruction reads.
+    pub(crate) fn operands(&self) -> Vec<Val> {
+        match self {
+            Self::Invoke { args, .. } => args.clone(),
+            Self::Unary { src, .. } => vec![*src],
+            Self::Null => Vec::new(),
+        }
+    }
+}
+
+/// One instruction a rewrite emits, in place of the rewritten one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Emit {
+    /// What it does.
+    pub op: EmitOp,
+    /// The hint of the value it defines, `None` when it defines none.
+    pub dst: Option<dexrs_ir::TypeHint>,
+    /// Whether it is emitted only when its value is read (a re-boxing `valueOf`).
+    pub on_demand: bool,
+}
+
+/// The instructions that replace one instruction of the lifted IR (`docs/DEOBF.md` §8.2: a
+/// reflective call made direct), what its result becomes, and the catch edge its block
+/// loses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Rewrite {
+    /// The instructions, in order.
+    pub emits: Vec<Emit>,
+    /// What every read of the replaced instruction's result reads instead.
+    pub result: Option<Val>,
+    /// The handlers whose catch edges the instruction's block loses: the one that only
+    /// unwrapped the target's exception (§8.2 (6), second case), or every one when nothing in
+    /// the block can throw any more (the first case, with a receiver that cannot be `null`, or
+    /// a static target whose class's initialisation §7.1 (c) guarantees at the call).
+    pub drop_catches: Vec<BlockId>,
+    /// The argument arrays whose slots gave the emitted call its arguments, outermost
+    /// first (one per reflective layer).
+    pub arrays: Vec<ValueId>,
+}
+
 /// The state of one `clean` call.
 pub(crate) struct Cleaner<'a, 'p> {
     /// What the evaluator reads.
@@ -286,28 +425,75 @@ pub(crate) struct Cleaner<'a, 'p> {
     pub uses: Vec<Vec<UseSite>>,
     /// What the knowledge pass proved, by value.
     pub known: Vec<Option<Known<'a>>>,
+    /// The *plain* values (§6.2): a static read, an instance `String` field read, a constant,
+    /// and a phi or cast of plain values only. They are known to the evaluator but never a
+    /// replacement; what an evaluated operation computes from them folds.
+    pub plain: Vec<bool>,
+    /// The values known through a reflective chain (§8.1): a fold of a call that reads one
+    /// is a reflective chain too (§12.3).
+    pub via_reflection: Vec<bool>,
     /// Arrays proven non-null with this length, by value (their length cannot change).
     pub lengths: BTreeMap<ValueId, i32>,
+    /// The reads of the class's own static arrays in its `<clinit>` that the simulation
+    /// evaluated exactly (§4.6): the read and the array as it was there.
+    pub clinit_arrays: BTreeMap<ValueId, (InstId, &'a WireValue)>,
     /// The values that fold, by value.
     pub folds: BTreeMap<ValueId, Folded>,
     /// The calls the evaluator completed, by instruction.
     pub calls: BTreeMap<InstId, CallEval>,
     /// The folded conditions, by block.
     pub taken: Vec<Option<Taken>>,
+    /// The rewritten instructions (§8.2), by instruction.
+    pub rewrites: BTreeMap<InstId, Rewrite>,
+    /// Lifted values whose every kept read reads another value instead: a rewritten call's
+    /// result, and the `xxxValue()` of a `valueOf` box (§8.2's collapse).
+    pub subst: BTreeMap<ValueId, Val>,
+    /// The `xxxValue()` calls whose result the collapse replaced: they cannot throw and have
+    /// no effect, so the folded-calls sweep may remove them once nothing reads them.
+    pub unboxes: BTreeSet<InstId>,
+    /// The index of each emitted value in the counts of the sweep, after the lifted values.
+    pub new_index: BTreeMap<(InstId, u16), usize>,
+    /// The reflective calls de-indirection decided, and whether each was rewritten.
+    pub deind_done: BTreeMap<InstId, bool>,
+    /// The reflective calls being resolved (a guard against cycles).
+    pub deind_active: BTreeSet<InstId>,
+    /// The catch edges (block, handler) the rewrites drop (§8.2 (6), second case).
+    pub dropped: BTreeSet<(BlockId, BlockId)>,
+    /// The effects of the target the evaluator last ran to normal completion while deciding
+    /// a de-indirection (§8.2 (6), first case).
+    pub proven: Option<Effects>,
     /// The method's record, built as the stage goes.
     pub record: MethodDeobf,
     /// The class of the method being cleaned.
     pub own_class: Option<TypeId>,
     /// Whether the method is static.
     pub is_static: bool,
+    /// The fuel the replays of this method may use together (half the fuel the stage
+    /// starts with), and what they used so far.
+    pub replay_cap: u64,
+    /// The fuel the replays used so far.
+    pub replay_spent: u64,
     /// Work the analyses that take no fuel themselves did (use walks, path searches), charged
     /// to the fuel at the next [`charge_work`](Self::charge_work).
     pub work: std::cell::Cell<u64>,
+    /// Whether each class-literal lookup of the lifted IR the reflective-scaffolding sweep
+    /// asked about resolves to a program member (§7.3), decided once: what it reads does not
+    /// change between the sweep's rounds.
+    pub lookup_memo: std::cell::RefCell<BTreeMap<InstId, bool>>,
+    /// The same for the lookups a rewrite made direct.
+    pub rewritten_memo: std::cell::RefCell<BTreeMap<InstId, bool>>,
+    /// The initialising instructions of the lifted IR, indexed for §7.1 (c), built when
+    /// de-indirection first needs them (§8.2 (6)).
+    deind_inits: Option<sweep::InitIndex>,
 }
 
 impl<'a, 'p> Cleaner<'a, 'p> {
     /// The state of a `clean` call over `ir`.
-    pub(crate) fn new(cx: EvalCx<'a, 'p>, ir: &'a MethodIr) -> Self {
+    pub(crate) fn new(
+        cx: EvalCx<'a, 'p>,
+        ir: &'a MethodIr,
+        jdk: Option<&'a dyn JdkOracle>,
+    ) -> Self {
         let s = cx.program.symbols();
         let own_class = s.get_method(ir.method).map(|m| m.class);
         let declared = types::method_types(s, ir.method).map_or(0, |(p, _)| p.len());
@@ -333,17 +519,33 @@ impl<'a, 'p> Cleaner<'a, 'p> {
             cx,
             ir,
             flow: Flow::new(ir),
-            ev: Evaluator::new(cx),
+            ev: Evaluator::new(cx).with_jdk(jdk),
             uses,
             known: vec![None; ir.values.len()],
+            plain: vec![false; ir.values.len()],
+            via_reflection: vec![false; ir.values.len()],
             lengths: BTreeMap::new(),
+            clinit_arrays: BTreeMap::new(),
             folds: BTreeMap::new(),
             calls: BTreeMap::new(),
             taken: vec![None; ir.blocks.len()],
+            rewrites: BTreeMap::new(),
+            subst: BTreeMap::new(),
+            unboxes: BTreeSet::new(),
+            new_index: BTreeMap::new(),
+            deind_done: BTreeMap::new(),
+            deind_active: BTreeSet::new(),
+            dropped: BTreeSet::new(),
+            proven: None,
             record: MethodDeobf::default(),
             own_class,
             is_static,
+            replay_cap: 0,
+            replay_spent: 0,
             work: std::cell::Cell::new(0),
+            lookup_memo: std::cell::RefCell::new(BTreeMap::new()),
+            rewritten_memo: std::cell::RefCell::new(BTreeMap::new()),
+            deind_inits: None,
         }
     }
 
@@ -362,7 +564,23 @@ impl<'a, 'p> Cleaner<'a, 'p> {
     fn run(&mut self, fuel: &mut Fuel) -> EvalResult<Option<MethodIr>> {
         let size = self.ir.insts.len() + self.ir.blocks.len();
         fuel.consume(size as u64).map_err(Refusal::from)?;
-        self.knowledge(fuel)?;
+        // The phases share the method's budget (a deterministic bound where §1.5 is silent):
+        // the knowledge pass at most 70% of it (its replays at most half), de-indirection at
+        // most half of what is left, so that a very large method still reaches its sweeps.
+        // A phase past its share stops where it is: what it proved stays proven, the rest is
+        // not known, and the record counts `budget-share`.
+        let start = fuel.remaining();
+        self.replay_cap = start / 2;
+        self.phase(fuel, start / 10 * 7, |c, f| {
+            c.knowledge(f)?;
+            c.charge_work(f)
+        })?;
+        let rest = fuel.remaining();
+        self.phase(fuel, rest / 2, |c, f| {
+            c.deindirect(f)?;
+            c.charge_work(f)
+        })?;
+        self.collapse_unboxes(fuel)?;
         self.charge_work(fuel)?;
         let plan = self.sweep(fuel)?;
         self.charge_work(fuel)?;
@@ -374,9 +592,107 @@ impl<'a, 'p> Cleaner<'a, 'p> {
         Ok(Some(ir))
     }
 
+    /// What a kept read of lifted value `u` at `site` (an instruction, `None` for a
+    /// terminator) takes in the cleaned IR: the constant of a fold (`u`'s own, unless `site`
+    /// is the one instruction that keeps reading the original), or the value `u` is
+    /// substituted by, followed through further substitutions and folds.
+    pub(crate) fn read_of(&self, u: ValueId, site: Option<InstId>) -> Read {
+        if self
+            .folds
+            .get(&u)
+            .is_some_and(|f| f.except.is_none() || f.except != site)
+        {
+            return Read::Fold(u);
+        }
+        let mut cur = u;
+        for _ in 0..64 {
+            match self.subst.get(&cur) {
+                Some(&Val::Old(w)) => {
+                    if self.folds.get(&w).is_some_and(|f| f.except.is_none()) {
+                        return Read::Fold(w);
+                    }
+                    cur = w;
+                }
+                Some(&v) => return Read::Val(v),
+                None => return Read::Val(Val::Old(cur)),
+            }
+        }
+        Read::Val(Val::Old(cur))
+    }
+
+    /// The index of `v` in the sweep's counts: a lifted value's own, an emitted value's after
+    /// them.
+    pub(crate) fn val_index(&self, v: Val) -> Option<usize> {
+        match v {
+            Val::Old(u) => Some(u.index()),
+            Val::New(i, k) => self.new_index.get(&(i, k)).copied(),
+        }
+    }
+
+    /// The number of values the sweep counts: the lifted ones and the emitted ones.
+    pub(crate) fn counted_values(&self) -> usize {
+        self.ir.values.len() + self.new_index.len()
+    }
+
+    /// The values kept instruction `x` reads, as the sweep counts them: a rewritten
+    /// instruction's emitted operands (not those it emits itself), any other's operands.
+    /// A phi's arguments are the caller's to filter by edge.
+    pub(crate) fn reads_of(&self, x: InstId) -> Vec<Val> {
+        if let Some(r) = self.rewrites.get(&x) {
+            return r
+                .emits
+                .iter()
+                .flat_map(|e| e.op.operands())
+                .filter(|v| !matches!(v, Val::New(i, _) if *i == x))
+                .collect();
+        }
+        self.ir
+            .inst(x)
+            .map(|inst| self.ir.uses_of(inst).map(Val::Old).collect())
+            .unwrap_or_default()
+    }
+
+    /// Whether the catch edge from block `b` to `handler` is dropped by a rewrite of an
+    /// instruction of `b` (§8.2 (6), second case).
+    pub(crate) fn catch_dropped(&self, b: BlockId, handler: BlockId) -> bool {
+        self.dropped.contains(&(b, handler))
+    }
+
+    /// Runs phase `f` on at most `cap` units of `fuel` (charged to `fuel` as it uses them);
+    /// a phase that runs out of its share stops there and the stage goes on, counting
+    /// `budget-share`; one that runs out of `fuel` itself stops the stage.
+    ///
+    /// The phase sees only its share, so every budget refusal it returns is one of its share,
+    /// whether the share is empty or not: the evaluator refuses an export that needs more
+    /// units than are left without spending them (`eval/mod.rs`), and a stage that refused the
+    /// whole method there would lose every fold the phase proved, depending only on whether
+    /// its share ran out on an instruction or on an export.
+    fn phase(
+        &mut self,
+        fuel: &mut Fuel,
+        cap: u64,
+        f: impl FnOnce(&mut Self, &mut Fuel) -> EvalResult<()>,
+    ) -> EvalResult<()> {
+        let cap = cap.min(fuel.remaining());
+        let mut share = Fuel::new(cap);
+        let out = f(self, &mut share);
+        fuel.consume(cap - share.remaining())
+            .map_err(Refusal::from)?;
+        match out {
+            Err(r) if r.reason == Reason::Budget && !fuel.is_exhausted() => {
+                self.work.set(0);
+                self.record.refuse("budget-share");
+                Ok(())
+            }
+            other => other,
+        }
+    }
+
     /// Counts a refusal of reason `r` in the record.
     pub(crate) fn refuse(&mut self, r: Refusal) -> EvalResult<()> {
-        if r.reason == Reason::Budget {
+        // The budget stops the stage; so does a helper infrastructure failure, which is no
+        // refusal and is not counted (`clean_method_with` turns it into `Fatal`).
+        if matches!(r.reason, Reason::Budget | Reason::HelperFailure) {
             return Err(r);
         }
         self.record.refuse(r.reason.name());
@@ -399,6 +715,36 @@ impl<'a, 'p> Cleaner<'a, 'p> {
             })
             .collect();
         values.sort_by_key(|r| r.at);
+        // The reflective calls made direct and the `valueOf`/`xxxValue` pairs collapsed
+        // (§8.2), where they reach the output.
+        let reached = |i: InstId| {
+            self.ir.inst(i).is_some_and(|x| {
+                plan.reachable
+                    .get(x.block.index())
+                    .copied()
+                    .unwrap_or(false)
+            })
+        };
+        let mut direct: Vec<FoldRecord> = self
+            .rewrites
+            .keys()
+            .chain(&self.unboxes)
+            .filter(|&&i| {
+                reached(i)
+                    && (self.unboxes.contains(&i)
+                        || !plan.removed.get(i.index()).copied().unwrap_or(true))
+            })
+            .filter_map(|&i| {
+                Some(FoldRecord {
+                    at: self.ir.inst(i)?.at,
+                    kind: FoldKind::DeIndirection,
+                    value: None,
+                    root: FoldRoot::Other,
+                    assumption: None,
+                })
+            })
+            .collect();
+        direct.sort_by_key(|r| r.at);
         let mut branches: Vec<FoldRecord> = self
             .taken
             .iter()
@@ -449,6 +795,7 @@ impl<'a, 'p> Cleaner<'a, 'p> {
             .collect();
         removals.sort_by_key(|r| r.at);
         self.record.folds.extend(values);
+        self.record.folds.extend(direct);
         self.record.folds.extend(branches);
         self.record.folds.extend(removals);
         for _ in 0..plan.framework_init {

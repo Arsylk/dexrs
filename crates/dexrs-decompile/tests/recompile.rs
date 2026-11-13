@@ -7,7 +7,9 @@
 //! Acceptance: at least 80% of the denominator recompiles in each variant and at least 50%
 //! in every set of every variant. The thresholds are met once the idiom passes converge;
 //! until then the test prints the numbers and asserts them only with
-//! `DEXRS_ORACLE_ASSERT` set. `DEXRS_ORACLE_SETS=a,b` limits the sets.
+//! `DEXRS_ORACLE_ASSERT` set. `DEXRS_ORACLE_SETS=a,b` limits the sets, and
+//! `DEXRS_ORACLE_TIDY=0` exports without the tidy passes (`docs/DECOMPILE.md` §8.1), as
+//! every oracle built on the protocol does.
 
 mod common;
 

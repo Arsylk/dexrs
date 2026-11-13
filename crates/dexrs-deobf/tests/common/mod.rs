@@ -17,6 +17,7 @@
 )]
 
 pub mod exec_input;
+pub mod oracle;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -99,6 +100,38 @@ pub fn stage_options(extra: &[&str]) -> PluginOptions {
     settings.extend_from_slice(extra);
     PluginOptions::resolve(&[&dexrs_deobf::PLUGIN], &[dexrs_deobf::ID], &settings)
         .expect("the options resolve")
+}
+
+/// The mode `trust-statics=false` of the manifest: the strict rules of `docs/DEOBF.md` §4.2,
+/// §4.3 and §4.4 (§4.1's fifth assumption off).
+pub fn trust_off() -> DeobfRowMode {
+    DeobfRowMode::Option {
+        name: "trust-statics".into(),
+        value: "false".into(),
+    }
+}
+
+/// The plugin options of manifest mode `mode` like [`plugin_options`], or the reason they
+/// do not resolve (an option a unit of the run has not built yet): `Ok(None)` when the mode
+/// leaves the plugin off.
+pub fn try_plugin_options(mode: &DeobfRowMode) -> Result<Option<PluginOptions>, String> {
+    let Some(settings) = mode.plugin_options() else {
+        return Ok(None);
+    };
+    let mut text: Vec<String> = settings.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    if !text
+        .iter()
+        .any(|t| t.starts_with("string-decrypt.min-sdk="))
+    {
+        text.push(format!(
+            "string-decrypt.min-sdk={}",
+            dexrs_testkit::DEOBF_MIN_SDK
+        ));
+    }
+    let refs: Vec<&str> = text.iter().map(String::as_str).collect();
+    PluginOptions::resolve(&[&dexrs_deobf::PLUGIN], &[dexrs_deobf::ID], &refs)
+        .map(Some)
+        .map_err(|e| format!("mode {mode}: {e}"))
 }
 
 /// The hooks of `opts` (no JVM helper, no pipelines).
@@ -240,13 +273,65 @@ pub fn class_file(dir: &Path, class: &str) -> PathBuf {
     dir.join(format!("{}.java", top.replace('.', "/")))
 }
 
-/// A scratch directory under the test target's temporary directory.
+/// A scratch directory under `$TMPDIR`, or under cargo's temporary directory of the test
+/// target when `TMPDIR` is not set (never the system's `/tmp`, a small tmpfs on the machines
+/// these tests run on). [`Scratch`] removes it again.
 pub fn scratch(name: &str) -> PathBuf {
-    let tmp = std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
+    let tmp = std::env::var_os("TMPDIR")
+        .map_or_else(|| PathBuf::from(env!("CARGO_TARGET_TMPDIR")), PathBuf::from);
     let dir = tmp.join(format!("dexrs-deobf-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+/// A [`scratch`] directory removed with its contents when dropped, unless the test is
+/// failing (the thread panics, or [`keep`](Self::keep) was called: the outputs are kept for
+/// diagnosis, and their path printed) or `DEXRS_KEEP_SCRATCH` is set, as for the test kit's
+/// `ScratchDir`.
+pub struct Scratch {
+    path: PathBuf,
+    keep: bool,
+}
+
+impl Scratch {
+    /// A new, empty scratch directory named after `name` and the process.
+    pub fn new(name: &str) -> Self {
+        Self {
+            path: scratch(name),
+            keep: false,
+        }
+    }
+
+    /// Keeps the directory when it is dropped (a failure found but not asserted yet).
+    pub fn keep(&mut self) {
+        self.keep = true;
+    }
+}
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl AsRef<Path> for Scratch {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if self.keep || std::thread::panicking() || std::env::var_os("DEXRS_KEEP_SCRATCH").is_some()
+        {
+            eprintln!("scratch directory kept: {}", self.path.display());
+        } else {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
 }
 
 /// Every deobf set with every variant whose DEX file exists.

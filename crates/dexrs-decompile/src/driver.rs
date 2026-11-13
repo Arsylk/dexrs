@@ -445,6 +445,9 @@ fn unit_output(
     MethodFacts::sort(&mut facts);
     let print = PrintOptions {
         number_duplicates: opts.print.number_duplicates || hooks.number_duplicates,
+        // The printing forms of the tidy passes (`docs/DECOMPILE.md` §8.1) follow
+        // `DecompileOptions::tidy`, whatever `opts.print` says.
+        tidy: opts.tidy,
         ..opts.print.clone()
     };
     let mut cx = Cx {

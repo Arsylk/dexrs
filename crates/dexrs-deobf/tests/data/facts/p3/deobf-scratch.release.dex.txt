@@ -1,0 +1,7 @@
+class Lobf/Api; init_pure=true everything=true clinit=Lobf/Api;-><clinit>()V during=[]
+class Lobf/Codec; init_pure=true everything=true clinit= during=[]
+class Lobf/HexSink; init_pure=true everything=true clinit= during=[]
+class Lobf/Unfog; init_pure=true everything=true clinit= during=[]
+class Lobf/Use; init_pure=true everything=true clinit= during=[]
+disabled fields=0 classes=0
+framework-init 0 exhausted false

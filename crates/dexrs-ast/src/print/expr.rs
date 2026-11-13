@@ -6,6 +6,7 @@ use dexrs_model::{FieldId, TypeId};
 use super::Printer;
 use super::types::TyMode;
 use crate::expr::{Expr, ExprKind, JBinOp, JRefQualifier, JUnOp, LambdaBody, Provenance};
+use crate::literal::{LitCtx, LitForm, Literal};
 use crate::source_map::SpanId;
 use crate::ty::JType;
 
@@ -24,11 +25,14 @@ const P_POSTFIX: u8 = 15;
 /// Primaries: names, literals, calls, field and array accesses, `new`.
 const P_PRIMARY: u8 = 16;
 
-/// The precedence level of the printed form of `e`.
-fn prec(e: &Expr) -> u8 {
+/// The precedence level of the printed form of `e`, `tidy` the printer's tidy switch (a
+/// `byte` literal then always prints as a cast). A literal that a bitwise context prints in
+/// hex is a primary where its plain form may be unary; every such context needs no
+/// parentheses around either.
+fn prec(e: &Expr, tidy: bool) -> u8 {
     match &e.kind {
         ExprKind::Lit(l) => {
-            if l.form().is_unary() {
+            if lit_form(l, tidy).is_unary() {
                 P_UNARY
             } else {
                 P_PRIMARY
@@ -50,15 +54,24 @@ fn prec(e: &Expr) -> u8 {
     }
 }
 
+/// The form of literal `l` outside a bitwise context, under the tidy switch `tidy`.
+fn lit_form(l: &Literal, tidy: bool) -> LitForm {
+    if tidy {
+        l.tidy_form(LitCtx::Plain)
+    } else {
+        l.form()
+    }
+}
+
 /// Whether the printed form of `e` starts with `-` (`minus`) or `+`.
-fn starts_with_sign(e: &Expr, minus: bool) -> bool {
+fn starts_with_sign(e: &Expr, minus: bool, tidy: bool) -> bool {
     match &e.kind {
         ExprKind::Unary { op, .. } => match op {
             JUnOp::Neg | JUnOp::PreDec => minus,
             JUnOp::Plus | JUnOp::PreInc => !minus,
             _ => false,
         },
-        ExprKind::Lit(l) => minus && l.form().starts_with_minus(),
+        ExprKind::Lit(l) => minus && lit_form(l, tidy).starts_with_minus(),
         _ => false,
     }
 }
@@ -82,11 +95,22 @@ fn clarity(parent: JBinOp, child: &Expr) -> bool {
 impl<'a> Printer<'a> {
     /// Writes `e`, in parentheses when its level is below `min`.
     pub(super) fn expr(&mut self, e: &'a Expr, min: u8) {
-        self.expr_paren(e, prec(e) < min);
+        self.expr_paren(e, prec(e, self.tidy) < min);
+    }
+
+    /// The precedence level of the printed form of `e`.
+    fn prec_of(&self, e: &Expr) -> u8 {
+        prec(e, self.tidy)
     }
 
     /// Writes `e`, in parentheses when `paren`, recording its span.
     fn expr_paren(&mut self, e: &'a Expr, paren: bool) {
+        self.expr_paren_in(e, paren, LitCtx::Plain);
+    }
+
+    /// [`expr_paren`](Self::expr_paren) for an operand in literal context `ctx`: a literal
+    /// there prints in the context's tidy form when the tidy switch is on.
+    fn expr_paren_in(&mut self, e: &'a Expr, paren: bool, ctx: LitCtx) {
         if !self.enter() {
             self.out.w("/* dex-rs: nesting too deep */ dexrs$tooDeep");
             return;
@@ -95,7 +119,10 @@ impl<'a> Printer<'a> {
             self.out.w("(");
         }
         let start = self.out.start();
-        self.expr_inner(e);
+        match &e.kind {
+            ExprKind::Lit(l) if ctx != LitCtx::Plain => self.literal_in(l, ctx),
+            _ => self.expr_inner(e),
+        }
         self.span(start, e.prov);
         if paren {
             self.out.w(")");
@@ -112,7 +139,7 @@ impl<'a> Printer<'a> {
     /// Writes the receiver of a call or field access, or an array of an index: a primary,
     /// array creations in parentheses.
     pub(super) fn receiver(&mut self, e: &'a Expr) {
-        let paren = prec(e) < P_PRIMARY
+        let paren = self.prec_of(e) < P_PRIMARY
             || matches!(e.kind, ExprKind::NewArray { .. } | ExprKind::ArrayLit(_));
         self.expr_paren(e, paren);
     }
@@ -129,20 +156,33 @@ impl<'a> Printer<'a> {
         self.out.w(")");
     }
 
-    /// Writes `{a, b}`, nested initialisers bare.
-    pub(super) fn array_items(&mut self, items: &'a [Expr], prov: Option<Provenance>) {
+    /// Writes `{a, b}`, nested initialisers bare: the initialiser of an array of type
+    /// `array` (`byte[]` elements print in the tidy switch's `byte` form).
+    pub(super) fn array_items(
+        &mut self,
+        array: &JType,
+        items: &'a [Expr],
+        prov: Option<Provenance>,
+    ) {
         let start = self.out.start();
         self.out.w("{");
+        let component = array.component();
+        let ctx = if matches!(component, Some(JType::Prim(dexrs_model::Prim::Byte))) {
+            LitCtx::ByteElem
+        } else {
+            LitCtx::Plain
+        };
         for (i, x) in items.iter().enumerate() {
             if i > 0 {
                 self.out.w(", ");
             }
             match &x.kind {
                 ExprKind::ArrayLit(inner) if self.enter() => {
-                    self.array_items(inner, x.prov);
+                    let inner_ty = component.unwrap_or(&x.ty);
+                    self.array_items(inner_ty, inner, x.prov);
                     self.leave();
                 }
-                _ => self.expr(x, P_ASSIGN),
+                _ => self.expr_paren_in(x, self.prec_of(x) < P_ASSIGN, ctx),
             }
         }
         self.out.w("}");
@@ -151,7 +191,7 @@ impl<'a> Printer<'a> {
 
     fn expr_inner(&mut self, e: &'a Expr) {
         match &e.kind {
-            ExprKind::Lit(l) => self.literal(l),
+            ExprKind::Lit(l) => self.literal_in(l, LitCtx::Plain),
             ExprKind::Local(id) => self.local_name(*id),
             ExprKind::This => self.out.w("this"),
             ExprKind::Super => self.out.w("super"),
@@ -242,7 +282,7 @@ impl<'a> Printer<'a> {
                     for _ in 0..total.max(1) {
                         self.out.w("[]");
                     }
-                    self.array_items(items, None);
+                    self.array_items(ty, items, None);
                 } else {
                     for d in dims {
                         self.out.w("[");
@@ -259,7 +299,7 @@ impl<'a> Printer<'a> {
                     self.out.w("new ");
                     self.ty(&e.ty, TyMode::Raw);
                 }
-                self.array_items(items, None);
+                self.array_items(&e.ty, items, None);
             }
             ExprKind::Unary { op, e: x } => {
                 if op.is_postfix() {
@@ -271,21 +311,34 @@ impl<'a> Printer<'a> {
                         self.target(x, false);
                     } else {
                         let clash = match op {
-                            JUnOp::Neg => starts_with_sign(x, true),
-                            JUnOp::Plus => starts_with_sign(x, false),
+                            JUnOp::Neg => starts_with_sign(x, true, self.tidy),
+                            JUnOp::Plus => starts_with_sign(x, false, self.tidy),
                             _ => false,
                         };
-                        self.expr_paren(x, clash || prec(x) < P_UNARY);
+                        let ctx = if self.tidy && *op == JUnOp::BitNot {
+                            LitCtx::Bits
+                        } else {
+                            LitCtx::Plain
+                        };
+                        self.expr_paren_in(x, clash || self.prec_of(x) < P_UNARY, ctx);
                     }
                 }
             }
             ExprKind::Binary { op, l, r } => {
                 let p = op.precedence();
-                self.expr_paren(l, prec(l) < p || clarity(*op, l));
+                // Under the tidy switch, literal operands of `&`, `|` and `^` and the left
+                // operand of a shift print in hex; a shift distance stays decimal.
+                let (lc, rc) = match op {
+                    _ if !self.tidy => (LitCtx::Plain, LitCtx::Plain),
+                    o if o.is_bitwise() => (LitCtx::Bits, LitCtx::Bits),
+                    o if o.is_shift() => (LitCtx::Bits, LitCtx::Plain),
+                    _ => (LitCtx::Plain, LitCtx::Plain),
+                };
+                self.expr_paren_in(l, self.prec_of(l) < p || clarity(*op, l), lc);
                 self.out.w(" ");
                 self.out.w(op.token());
                 self.out.w(" ");
-                self.expr_paren(r, prec(r) <= p || clarity(*op, r));
+                self.expr_paren_in(r, self.prec_of(r) <= p || clarity(*op, r), rc);
             }
             ExprKind::Assign { target, op, value } => {
                 self.target(target, op.is_none());
@@ -294,7 +347,11 @@ impl<'a> Printer<'a> {
                     self.out.w(op.token());
                 }
                 self.out.w("= ");
-                self.expr(value, P_ASSIGN);
+                let ctx = match op {
+                    Some(o) if self.tidy && o.is_bitwise() => LitCtx::Bits,
+                    _ => LitCtx::Plain,
+                };
+                self.expr_paren_in(value, self.prec_of(value) < P_ASSIGN, ctx);
             }
             ExprKind::Cond { c, t, e: f } => {
                 self.expr(c, P_COND_OR);
@@ -307,9 +364,18 @@ impl<'a> Printer<'a> {
                 self.out.w("(");
                 self.ty(ty, TyMode::Cast);
                 self.out.w(") ");
-                let signed =
-                    !ty.is_primitive() && (starts_with_sign(x, true) || starts_with_sign(x, false));
-                self.expr_paren(x, signed || prec(x) < P_UNARY);
+                let signed = !ty.is_primitive()
+                    && (starts_with_sign(x, true, self.tidy)
+                        || starts_with_sign(x, false, self.tidy));
+                // `(byte) 1`, `(byte) -12`: under the tidy switch the byte's hex digits,
+                // `(byte) 0x01`, `(byte) 0xF4`, like a `byte` literal (`docs/DECOMPILE.md`
+                // §8.1: every byte value in hex).
+                let ctx = if self.tidy && *ty == JType::BYTE {
+                    LitCtx::ByteCast
+                } else {
+                    LitCtx::Plain
+                };
+                self.expr_paren_in(x, signed || self.prec_of(x) < P_UNARY, ctx);
             }
             ExprKind::InstanceOf { e: x, ty } => {
                 self.expr(x, P_RELATIONAL);
@@ -514,7 +580,12 @@ impl<'a> Printer<'a> {
         // such a call keeps its `this.` or `Cls.` qualifier.
         let restricted =
             method.is_some_and(|m| self.aliases.method_name(self.symbols, m) == "yield");
-        let own = class.is_some_and(|c| self.is_current(c)) && type_args.is_empty() && !restricted;
+        let own = (class.is_some_and(|c| self.is_current(c))
+            || method.is_some_and(|m| {
+                self.this_call_unqualified(recv, self.aliases.method_name(self.symbols, m))
+            }))
+            && type_args.is_empty()
+            && !restricted;
         self.call_qualifier(recv, class, own);
         if !type_args.is_empty() {
             self.ty_list(type_args);
@@ -542,13 +613,72 @@ impl<'a> Printer<'a> {
         type_args: &[JType],
         args: &'a [Expr],
     ) {
-        let own = self.is_current(class) && type_args.is_empty() && name != "yield";
+        let own = (self.is_current(class) || self.this_call_unqualified(recv, name))
+            && type_args.is_empty()
+            && name != "yield";
         self.call_qualifier(recv, Some(class), own);
         if !type_args.is_empty() {
             self.ty_list(type_args);
         }
         self.ident(name);
         self.args(args);
+    }
+
+    /// Whether a call on `this` (`recv`) of the method printed `name`, declared outside the
+    /// class being printed, prints unqualified under the tidy switch (`docs/DECOMPILE.md`
+    /// §8.1, `this` qualifiers): `this.m()` and `m()` search the same class unless the class
+    /// being printed has no member `m` while a lexically enclosing class has one (JLS
+    /// §15.12.1), so the qualifier stays when a lexically enclosing class (a member class's
+    /// outer classes, a local or anonymous class's enclosing ones) prints a method of that
+    /// name or the name environment records one for it. When the class being printed is
+    /// known to have a member of that name, because it prints a method of that name or the
+    /// name environment records one as its member ([`NameEnv::add_method_member`]: declared
+    /// or inherited), both forms search it whatever the enclosing classes declare, and the
+    /// call prints unqualified. The answer depends only on the class and the name, so every
+    /// such call of one class prints alike.
+    ///
+    /// [`NameEnv::add_method_member`]: crate::NameEnv::add_method_member
+    fn this_call_unqualified(&mut self, recv: Option<&Expr>, name: &str) -> bool {
+        if !self.tidy || !recv.is_some_and(|r| matches!(r.kind, ExprKind::This)) {
+            return false;
+        }
+        // The class frames from the innermost out; each `&'a ClassAst` is copied out of the
+        // frame, so the walk allocates nothing and `prints_method_named` may borrow the
+        // printer.
+        let mut innermost = true;
+        for i in (0..self.frames.len()).rev() {
+            let Some(&super::Frame::Class(c)) = self.frames.get(i) else {
+                continue;
+            };
+            if std::mem::take(&mut innermost) {
+                // The class `this` denotes: a member of that name there is the one both
+                // forms find (JLS §15.12.1 stops at the innermost class with a member `m`).
+                if self.env.is_method_member(c.ty, name) || self.prints_method_named(c, name) {
+                    return true;
+                }
+                continue;
+            }
+            if self.env.has_method(c.ty, name) || self.prints_method_named(c, name) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Whether class `c` of the unit prints a method named `name` (its printed name; a
+    /// synthesised method's own name).
+    fn prints_method_named(&mut self, c: &'a crate::unit::ClassAst, name: &str) -> bool {
+        let (symbols, aliases) = (self.symbols, self.aliases);
+        self.method_names
+            .entry(c.id)
+            .or_insert_with(|| {
+                c.methods()
+                    .filter(|m| m.hidden.is_none())
+                    .map(|m| aliases.method_name(symbols, m.id).into())
+                    .chain(c.synth_methods().map(|m| m.name.clone()))
+                    .collect()
+            })
+            .contains(name)
     }
 
     /// What precedes a called method's name: `super.` or `Iface.super.` for a `super`

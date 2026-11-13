@@ -44,6 +44,9 @@ pub(crate) struct Reach {
     /// The edges that enlarged the set, with the methods each added: method, code unit,
     /// cause, count.
     pub enlarged: Vec<(MethodId, CodeUnit, EnlargeCause, u64)>,
+    /// Whether the search did not follow a framework-callback edge that would have added
+    /// methods (rule (c) of `trust-statics`, §4.2).
+    pub skipped: bool,
 }
 
 /// The `<clinit>` nodes an initialisation runs.
@@ -359,8 +362,11 @@ impl<'a, 'p> Graph<'a, 'p> {
         Some(out)
     }
 
-    /// A new search: nothing reached yet.
-    pub(crate) fn start(&mut self) -> Search {
+    /// A new search: nothing reached yet. With `skip_callbacks` it does not follow the
+    /// framework-callback edges of §4.2's first bullet (rule (c) of `trust-statics`, which
+    /// `during(D)` and §4.6 rule 3 apply and init-purity does not), and records whether one
+    /// would have added methods.
+    pub(crate) fn start_with(&mut self, skip_callbacks: bool) -> Search {
         self.round = self.round.wrapping_add(1);
         if self.round == 0 {
             self.stamp.iter_mut().for_each(|s| *s = 0);
@@ -372,6 +378,29 @@ impl<'a, 'p> Graph<'a, 'p> {
             pending: BTreeSet::new(),
             everything: false,
             enlarged: Vec::new(),
+            skip_callbacks,
+            skipped: false,
+        }
+    }
+
+    /// Whether `edge` is a callback edge `search` does not follow; records that it skipped
+    /// one that would have added methods.
+    fn skips(&self, search: &mut Search, edge: &Edge) -> bool {
+        if !search.skip_callbacks {
+            return false;
+        }
+        match edge {
+            Edge::Callback => {
+                search.skipped = true;
+                true
+            }
+            Edge::MaybeCallback(ts) => {
+                if ts.iter().any(|t| self.extended.contains(t)) {
+                    search.skipped = true;
+                }
+                true
+            }
+            _ => false,
         }
     }
 
@@ -399,6 +428,9 @@ impl<'a, 'p> Graph<'a, 'p> {
         }
         // The extra edges are the prefix's own: their enlargements are not reported.
         for e in extra {
+            if self.skips(search, e) {
+                continue;
+            }
             self.cross(search, e, fuel)?;
             if search.everything {
                 return Some(());
@@ -432,6 +464,9 @@ impl<'a, 'p> Graph<'a, 'p> {
             let Some(edge) = self.edge(n, k) else {
                 continue;
             };
+            if self.skips(search, &edge) {
+                continue;
+            }
             let cause = match edge {
                 Edge::Reflect(_) | Edge::AllClinits | Edge::Init(_) => EnlargeCause::Reflection,
                 Edge::Callback | Edge::MaybeCallback(_) => EnlargeCause::FrameworkCallback,
@@ -450,9 +485,10 @@ impl<'a, 'p> Graph<'a, 'p> {
         calls: &[(MethodId, InvokeKind)],
         inits: &[TypeId],
         extra: &[Edge],
+        skip_callbacks: bool,
         fuel: &mut Fuel,
     ) -> Option<Reach> {
-        let mut search = self.start();
+        let mut search = self.start_with(skip_callbacks);
         for &r in roots {
             self.visit(&mut search, r);
         }
@@ -461,6 +497,7 @@ impl<'a, 'p> Graph<'a, 'p> {
             everything: search.everything,
             methods: Vec::new(),
             enlarged: std::mem::take(&mut search.enlarged),
+            skipped: search.skipped,
         };
         if !out.everything {
             out.methods = self.methods(&search, 0);
@@ -633,6 +670,8 @@ pub(crate) struct Search {
     pending: BTreeSet<(MethodId, CodeUnit, u32, u32)>,
     everything: bool,
     enlarged: Vec<(MethodId, CodeUnit, EnlargeCause, u64)>,
+    skip_callbacks: bool,
+    skipped: bool,
 }
 
 impl Search {

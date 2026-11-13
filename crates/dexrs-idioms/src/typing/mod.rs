@@ -404,14 +404,21 @@ impl<'s, 'a> Typer<'s, 'a> {
         self.program().superclass(ty).map(JType::class)
     }
 
-    /// Whether `ty` is an interface.
+    /// Whether `ty` is an interface: from the unit's declaration, else the class
+    /// definition's access flags (its declaration's `class_access`, read without decoding
+    /// the class's `Signature` per question), else the declaration of a class no entry
+    /// defines.
     pub(crate) fn is_interface(&self, ty: TypeId) -> Option<bool> {
         if let Some(c) = self.unit_class(ty) {
             return Some(c.kind.is_interface());
         }
-        self.program()
-            .class_decl(ty)
-            .map(|d| d.class_access.is_interface())
+        let program = self.program();
+        match program.class(ty) {
+            Some(def) => Some(def.access.is_interface()),
+            None => program
+                .class_decl(ty)
+                .map(|d| d.class_access.is_interface()),
+        }
     }
 
     // -----------------------------------------------------------------------------------
@@ -798,14 +805,20 @@ impl<'s, 'a> Typer<'s, 'a> {
     }
 
     /// Whether `iface` is an interface class `class` lists, as the printer decides to
-    /// print `Iface.super`: from the unit's declaration, else the program's.
+    /// print `Iface.super`: from the unit's declaration, else the program's (the class
+    /// definition's interface list, which its declaration copies, without decoding its
+    /// `Signature` per question; the declaration for a class no entry defines).
     fn is_direct_interface(&self, class: TypeId, iface: TypeId) -> bool {
         if let Some(c) = self.unit_class(class) {
             return c.interfaces.iter().any(|i| i.class_id() == Some(iface));
         }
-        self.program()
-            .class_decl(class)
-            .is_some_and(|d| d.interfaces.contains(&iface))
+        let program = self.program();
+        match program.class(class) {
+            Some(def) => def.interfaces.contains(&iface),
+            None => program
+                .class_decl(class)
+                .is_some_and(|d| d.interfaces.contains(&iface)),
+        }
     }
 
     // -----------------------------------------------------------------------------------

@@ -37,7 +37,15 @@
 //!   and only the target of a plain `=` that is a static field of the class keeps its
 //!   simple name (JLS §16, blank finals). Instance fields are always `this.f` or `expr.f`.
 //!   An instance call on `this` to a method of the class being printed is written `m()`,
-//!   except a method named `yield`, which keeps `this.` or `Cls.` (JLS §15.12). A simple
+//!   except a method named `yield`, which keeps `this.` or `Cls.` (JLS §15.12). Under
+//!   [`PrintOptions::tidy`] a call on `this` of any other method is written `m()` too
+//!   (`docs/DECOMPILE.md` §8.1, `this` qualifiers), unless it has explicit type arguments, is
+//!   named `yield`, or a lexically enclosing class of the class being printed prints a method
+//!   of that name or has one recorded in the name environment ([`NameEnv::add_method_name`]):
+//!   `m()` alone would then search that class when the class being printed has no member `m`
+//!   (JLS §15.12.1). The enclosing classes are not asked when the class being printed prints
+//!   a method of that name or the name environment records one as its member
+//!   ([`NameEnv::add_method_member`]): both forms then search it. A simple
 //!   name never collides with a local in scope: locals avoid the field names written that
 //!   way. An `invoke-super` prints `super.m()`, `Iface.super.m()` for a method of a direct
 //!   superinterface, or `Outer.super.m()` ([`ExprKind::OuterSuper`]).
@@ -112,6 +120,13 @@
 //!   parameter annotations: Java gives the parameters the components' annotations, and a
 //!   parameter annotation its component lacks keeps the explicit form); a mark anywhere
 //!   else is ignored by the printer and rejected by [`verify_method`].
+//! - **Hex literals.** Under [`PrintOptions::tidy`] every `byte` value prints in hex,
+//!   `(byte) 0xF4` (`Byte.MIN_VALUE` as `(byte) 0x80`), without the cast as a non-negative
+//!   element of a `byte[]` initialiser (`0x7F`), and an `int` operand of a cast to `byte` in
+//!   byte range as that byte (`(byte) 0x01`); an `int` or `long` literal operand of `&`, `|`,
+//!   `^` and `~`, the left operand of a shift and the right operand of `&=`, `|=` and `^=`
+//!   prints in hex outside `-9 .. 9`, negative values in the operand type's two's complement
+//!   (`0xFFFFFF00`, `0x80000000`, `0x8000000000000000L`); a shift distance stays decimal.
 //! - **Markers.** A method below tier 1 prints `/* dex-rs: tier N (name) */` before its
 //!   declaration; renamed declarations print `/* renamed from: <original> */`; synthetic
 //!   and bridge members and classes print `/* synthetic */` and `/* bridge */`.

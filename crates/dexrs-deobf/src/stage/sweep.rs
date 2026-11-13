@@ -16,7 +16,7 @@ use dexrs_model::{Resolution, Role, TypeId};
 use dexrs_plugin::WireValue;
 
 use super::types::{fits, is_reference, method_types};
-use super::{Cleaner, Known, UseSite, program_method};
+use super::{Cleaner, Known, Read, UseSite, Val, program_method};
 use crate::flow::Flow;
 use crate::prefix::can_throw;
 use crate::refusal::{EvalResult, Refusal};
@@ -185,6 +185,9 @@ pub(crate) struct Plan {
     pub branch_folds: bool,
     /// The removals that rest on the framework-initialisation assumption (§4.1).
     pub framework_init: u32,
+    /// Whether a reachable instruction that stays is rewritten, or a reachable unboxing
+    /// collapsed (§8.2).
+    pub rewritten: bool,
 }
 
 impl Plan {
@@ -192,10 +195,21 @@ impl Plan {
     pub(crate) fn changed(&self) -> bool {
         !self.materialised.is_empty()
             || self.branch_folds
+            || self.rewritten
             || self.removed.iter().any(|r| *r)
             || self.pruned.iter().any(|p| *p)
             || self.reachable.iter().any(|r| !*r)
     }
+}
+
+/// What the reflective-scaffolding sweep decides for a call of a `java.lang.Class` member.
+enum Lookup {
+    /// The call is no reflective lookup or `Class.forName`: the other sweeps decide.
+    NotOne,
+    /// A lookup that stays.
+    Keep,
+    /// A lookup that goes, with what goes with it.
+    Remove(Removal),
 }
 
 /// What a removal decision takes out, and the framework classes whose initialisation it may
@@ -289,12 +303,7 @@ impl Cleaner<'_, '_> {
                             continue;
                         };
                         for y in std::iter::once(x).chain(also) {
-                            if let Some(r) = plan.removed.get_mut(y.index()) {
-                                if !*r {
-                                    *r = true;
-                                    self.uncount(y, &mut counts);
-                                }
-                            }
+                            self.remove(y, &mut plan, &mut counts);
                         }
                         assumed.extend(classes.into_iter().map(|c| (x, c)));
                         changed = true;
@@ -321,9 +330,11 @@ impl Cleaner<'_, '_> {
         let counts = self.counts(&plan);
         let mut kept = vec![0u32; self.ir.values.len()];
         self.each_kept_use(&plan, |site, u| {
-            if self.replaced(u, site) {
-                if let Some(k) = kept.get_mut(u.index()) {
-                    *k = k.saturating_add(1);
+            if let Val::Old(u) = u {
+                if let Read::Fold(w) = self.read_of(u, site) {
+                    if let Some(k) = kept.get_mut(w.index()) {
+                        *k = k.saturating_add(1);
+                    }
                 }
             }
         });
@@ -343,11 +354,27 @@ impl Cleaner<'_, '_> {
                 continue;
             }
             if let Op::Invoke { dst: Some(d), .. } = inst.op {
-                if self.folds.contains_key(&d) && counts.get(d.index()).copied().unwrap_or(0) == 0 {
+                if self.folds.contains_key(&d)
+                    && counts.get(d.index()).copied().unwrap_or(0) == 0
+                    && !self.rewrites.contains_key(&InstId(i as u32))
+                {
                     plan.undst.insert(InstId(i as u32));
                 }
             }
         }
+        let reached = |i: InstId| {
+            self.ir.inst(i).is_some_and(|x| {
+                plan.reachable
+                    .get(x.block.index())
+                    .copied()
+                    .unwrap_or(false)
+            })
+        };
+        plan.rewritten = self
+            .rewrites
+            .keys()
+            .any(|&i| reached(i) && !plan.removed.get(i.index()).copied().unwrap_or(true))
+            || self.unboxes.iter().any(|&i| reached(i));
         plan.branch_folds = self
             .taken
             .iter()
@@ -384,15 +411,22 @@ impl Cleaner<'_, '_> {
                 ),
             }
             if !pruned.get(b.index()).copied().unwrap_or(false) {
-                work.extend(block.catches.iter().map(|c| c.handler));
+                work.extend(
+                    block
+                        .catches
+                        .iter()
+                        .filter(|c| !self.catch_dropped(b, c.handler))
+                        .map(|c| c.handler),
+                );
             }
         }
         seen
     }
 
     /// Calls `f` for every value a remaining instruction (`Some`) or terminator (`None`) of a
-    /// reachable block reads, folded values included.
-    fn each_kept_use(&self, plan: &Plan, mut f: impl FnMut(Option<InstId>, ValueId)) {
+    /// reachable block reads, folded values included; a rewritten instruction reads the
+    /// operands of what it emits (not the values it emits itself).
+    pub(super) fn each_kept_use(&self, plan: &Plan, mut f: impl FnMut(Option<InstId>, Val)) {
         for (b, block) in self.ir.blocks.iter().enumerate() {
             if !plan.reachable.get(b).copied().unwrap_or(false) {
                 continue;
@@ -410,18 +444,18 @@ impl Cleaner<'_, '_> {
                         if block.preds.get(k).is_some_and(|p| {
                             self.edge_kept(p.block, p.edge, BlockId(b as u32), plan)
                         }) {
-                            f(Some(x), a);
+                            f(Some(x), Val::Old(a));
                         }
                     }
                     continue;
                 }
-                for u in self.ir.uses_of(inst) {
+                for u in self.reads_of(x) {
                     f(Some(x), u);
                 }
             }
             if self.taken.get(b).copied().flatten().is_none() {
                 for u in block.term.uses().into_iter().flatten() {
-                    f(None, u);
+                    f(None, Val::Old(u));
                 }
             }
         }
@@ -439,7 +473,8 @@ impl Cleaner<'_, '_> {
             return false;
         }
         if edge.is_catch() {
-            return !plan.pruned.get(pred.index()).copied().unwrap_or(false);
+            return !plan.pruned.get(pred.index()).copied().unwrap_or(false)
+                && !self.catch_dropped(pred, block);
         }
         match self.taken.get(pred.index()).copied().flatten() {
             Some(t) => t.target == block && t.edge == edge,
@@ -447,38 +482,70 @@ impl Cleaner<'_, '_> {
         }
     }
 
-    /// Whether the read of `u` at `site` takes a folded value's constant instead of `u`.
-    pub(super) fn replaced(&self, u: ValueId, site: Option<InstId>) -> bool {
-        self.folds
-            .get(&u)
-            .is_some_and(|f| f.except.is_none() || f.except != site)
+    /// The counts slot of what a read of `v` at `site` takes, `None` for a folded constant.
+    fn count_slot(&self, v: Val, site: Option<InstId>) -> Option<usize> {
+        match v {
+            Val::Old(u) => match self.read_of(u, site) {
+                Read::Fold(_) => None,
+                Read::Val(w) => self.val_index(w),
+            },
+            Val::New(..) => self.val_index(v),
+        }
     }
 
-    /// The number of remaining reads of each value that are not replaced by a folded
-    /// value's constant.
-    fn counts(&self, plan: &Plan) -> Vec<u32> {
-        let mut counts = vec![0u32; self.ir.values.len()];
+    /// The number of remaining reads of each value (lifted values, then emitted ones) that
+    /// are not replaced by a folded value's constant.
+    pub(super) fn counts(&self, plan: &Plan) -> Vec<u32> {
+        let mut counts = vec![0u32; self.counted_values()];
         self.each_kept_use(plan, |site, u| {
-            if !self.replaced(u, site) {
-                if let Some(c) = counts.get_mut(u.index()) {
-                    *c = c.saturating_add(1);
-                }
+            if let Some(c) = self.count_slot(u, site).and_then(|k| counts.get_mut(k)) {
+                *c = c.saturating_add(1);
             }
         });
         counts
     }
 
-    /// Takes the reads of removed instruction `x` off the counts.
-    fn uncount(&self, x: InstId, counts: &mut [u32]) {
+    /// Removes instruction `x` from the plan and takes its reads off the counts (a phi's on
+    /// the edges that remain only, as [`counts`](Self::counts) counted them).
+    fn remove(&self, x: InstId, plan: &mut Plan, counts: &mut [u32]) {
+        if plan.removed.get(x.index()).copied().unwrap_or(true) {
+            return;
+        }
+        if let Some(r) = plan.removed.get_mut(x.index()) {
+            *r = true;
+        }
         let Some(inst) = self.ir.inst(x) else { return };
-        for u in self.ir.uses_of(inst) {
-            if self.replaced(u, Some(x)) {
-                continue;
-            }
-            if let Some(c) = counts.get_mut(u.index()) {
+        let reads: Vec<Val> = if let Op::Phi { args, .. } = inst.op {
+            let preds = self
+                .ir
+                .block(inst.block)
+                .map(|b| b.preds.clone())
+                .unwrap_or_default();
+            self.ir
+                .operands_of(args)
+                .iter()
+                .enumerate()
+                .filter(|(k, _)| {
+                    preds
+                        .get(*k)
+                        .is_some_and(|p| self.edge_kept(p.block, p.edge, inst.block, plan))
+                })
+                .map(|(_, &a)| Val::Old(a))
+                .collect()
+        } else {
+            self.reads_of(x)
+        };
+        for u in reads {
+            if let Some(c) = self.count_slot(u, Some(x)).and_then(|k| counts.get_mut(k)) {
                 *c = c.saturating_sub(1);
             }
         }
+    }
+
+    /// Whether kept instruction `x` still reads lifted value `v` (a rewritten instruction
+    /// reads only the operands of what it emits).
+    fn still_reads(&self, x: InstId, v: ValueId) -> bool {
+        !self.rewrites.contains_key(&x) || self.reads_of(x).contains(&Val::Old(v))
     }
 
     /// Whether the value is unread.
@@ -548,7 +615,11 @@ impl Cleaner<'_, '_> {
                 let ok = match self.value_of(obj) {
                     Some(WireValue::Null(_)) => true,
                     Some(w) => fits(w, s.type_desc(ty)),
-                    None => false,
+                    None => {
+                        self.box_class(obj, Some(x))
+                            .is_some_and(|c| c == s.type_desc(ty) || c == super::types::OBJECT)
+                            || self.emitted_fits(obj, x, s.type_desc(ty))
+                    }
                 };
                 ok.then_some((Vec::new(), Vec::new()))
             }
@@ -655,7 +726,12 @@ impl Cleaner<'_, '_> {
     /// `x`, or a framework class (the assumption of §4.1). `Some(true)` for a framework class:
     /// whether the removal rests on the assumption depends on the accesses that stay, which
     /// [`assumed_inits`](Self::assumed_inits) judges once the plan is final.
-    fn init_ok(&self, c: TypeId, x: InstId, inits: &mut Option<InitIndex>) -> Option<bool> {
+    pub(super) fn init_ok(
+        &self,
+        c: TypeId,
+        x: InstId,
+        inits: &mut Option<InitIndex>,
+    ) -> Option<bool> {
         let program = self.cx.program;
         if let Some(own) = self.own_class {
             if own == c || program.superclass_chain(own).take(4096).any(|s| s == c) {
@@ -805,9 +881,6 @@ impl Cleaner<'_, '_> {
         else {
             return None;
         };
-        if dst.is_some_and(|d| !Self::dead(counts, d)) {
-            return None;
-        }
         let program = self.cx.program;
         let s = program.symbols();
         let m = target.method()?;
@@ -815,6 +888,44 @@ impl Cleaner<'_, '_> {
         let class = s.type_desc(sym.class);
         let name = s.get_string(sym.name).unwrap_or("");
         let min_sdk = self.cx.opts.min_sdk;
+        if class == "Ljava/lang/Class;" {
+            match self.lookup_removable(x, name, counts, plan, inits) {
+                Lookup::Remove(r) => return Some(r),
+                Lookup::Keep => return None,
+                Lookup::NotOne => {}
+            }
+        }
+        if dst.is_some_and(|d| !Self::dead(counts, d)) {
+            return None;
+        }
+        if self.rewrites.contains_key(&x) {
+            // A call made direct goes only when the evaluator ran the original to normal
+            // completion with no effect and nothing reads what its rewrite emits.
+            let r = self.rewrites.get(&x)?;
+            let read = (0..r.emits.len()).any(|k| {
+                let k = u16::try_from(k).unwrap_or(u16::MAX);
+                self.val_index(Val::New(x, k))
+                    .is_some_and(|j| counts.get(j).copied().unwrap_or(1) > 0)
+            });
+            if read {
+                return None;
+            }
+            if self.rewritten_lookup(x) {
+                // A lookup made direct that resolves to a program member (§7.3): nothing reads
+                // it, and it cannot throw.
+                return Some((Vec::new(), Vec::new()));
+            }
+            if !self.calls.contains_key(&x) {
+                return None;
+            }
+        }
+        if self.unboxes.contains(&x) {
+            // `Box.xxxValue()` of a `valueOf` box the collapse replaced: no effect, and it
+            // cannot throw on the non-null box.
+            let desc = s.proto_descriptor(sym.proto);
+            let row = crate::jdk::lookup(class, name, &desc)?;
+            return (u32::from(row.api) <= min_sdk).then(|| (Vec::new(), Vec::new()));
+        }
         let Some(ce) = self.calls.get(&x) else {
             // Box `valueOf` of a primitive, and the framework queries of the pure-query list.
             if kind != InvokeKind::Static {
@@ -900,6 +1011,211 @@ impl Cleaner<'_, '_> {
         Some((also, assumed))
     }
 
+    /// The reflective-scaffolding sweep (§7.3, `cleanup-reflection`) for a call of
+    /// `java.lang.Class` member `name` at `x`: the decision when `x` is a reflective lookup
+    /// or `Class.forName`, which only this sweep may remove; [`Lookup::NotOne`] for any other
+    /// member.
+    ///
+    /// A `get[Declared]{Method,Field,Constructor}` on a class literal that resolves to a
+    /// program member (§8.1), whose result is read by nothing but `setAccessible` calls,
+    /// goes with them (a `setAccessible(true)` on a program member succeeds when P11 holds;
+    /// otherwise only an unread lookup goes). A lookup of a framework member never goes: the
+    /// member may be missing on the device and the lookup throws there (§7.1). An unread
+    /// `Class.forName(name)` goes only for a framework class of §3.1's API-level table at or
+    /// below `min-sdk`, its initialisation resting on §4.1's assumption; one of a program
+    /// class initialises it and stays.
+    fn lookup_removable(
+        &self,
+        x: InstId,
+        name: &str,
+        counts: &[u32],
+        plan: &Plan,
+        inits: &mut Option<InitIndex>,
+    ) -> Lookup {
+        use crate::reflect::LookupScope;
+        let scope = match name {
+            "getMethod" | "getField" | "getConstructor" | "forName" => LookupScope::Public,
+            "getDeclaredMethod" | "getDeclaredField" | "getDeclaredConstructor" => {
+                LookupScope::Declared
+            }
+            _ => return Lookup::NotOne,
+        };
+        self.lookup_decision(x, name, scope, counts, plan, inits)
+            .map_or(Lookup::Keep, Lookup::Remove)
+    }
+
+    /// The removal of reflective lookup or `Class.forName` `x` (member `name`, lookup scope
+    /// `scope`), `None` when it stays; see [`lookup_removable`](Self::lookup_removable).
+    fn lookup_decision(
+        &self,
+        x: InstId,
+        name: &str,
+        scope: crate::reflect::LookupScope,
+        counts: &[u32],
+        plan: &Plan,
+        inits: &mut Option<InitIndex>,
+    ) -> Option<Removal> {
+        use crate::reflect::{self, ReflectClassKind, ReflectOrigin};
+        let inst = self.ir.inst(x)?;
+        let Op::Invoke { dst, args, .. } = inst.op else {
+            return None;
+        };
+        if !self.cx.opts.reflection_cleanup() {
+            return None;
+        }
+        let program = self.cx.program;
+        let s = program.symbols();
+        let ops = self.ir.operands_of(args).to_vec();
+        // The resolution's own work, charged to the sweep.
+        let mut fuel = Fuel::new(1_000_000);
+        let charge = |fuel: &Fuel| self.tick((1_000_000 - fuel.remaining()) as usize);
+        if name == "forName" {
+            if dst.is_some_and(|d| !Self::dead(counts, d)) {
+                return None;
+            }
+            let [arg] = ops[..] else { return None };
+            let Some(WireValue::String(units)) = self.value_of(arg) else {
+                return None;
+            };
+            let c = reflect::class_for_name(program, units).ok()?;
+            let ty = c.ty?;
+            if c.kind != ReflectClassKind::Framework
+                || crate::jdk::class_api(&c.desc)
+                    .is_none_or(|a| u32::from(a) > self.cx.opts.min_sdk)
+            {
+                return None;
+            }
+            let assumed = self.init_ok(ty, x, inits)?;
+            return Some((Vec::new(), assumed.then_some(ty).into_iter().collect()));
+        }
+        // The receiver is a class literal.
+        let recv = *ops.first()?;
+        let Some(Op::Const {
+            value: ConstValue::Class(_),
+            ..
+        }) = self
+            .def_inst(recv)
+            .and_then(|i| self.ir.inst(i))
+            .map(|i| i.op)
+        else {
+            return None;
+        };
+        let Some(WireValue::Class(class)) = self.value_of(recv) else {
+            return None;
+        };
+        // What still reads the handle: `setAccessible` calls only. Decided first: it depends
+        // on the plan, but costs only the handle's uses.
+        let mut also = Vec::new();
+        if let Some(d) = dst {
+            let reads = counts.get(d.index()).copied().unwrap_or(0);
+            let list = self.uses.get(d.index()).map_or(&[][..], Vec::as_slice);
+            self.tick(list.len());
+            for u in list {
+                let UseSite::Inst(y) = *u else {
+                    if let UseSite::Term(b) = *u {
+                        if plan.reachable.get(b.index()).copied().unwrap_or(false) {
+                            return None;
+                        }
+                    }
+                    continue;
+                };
+                let yi = self.ir.inst(y)?;
+                if plan.removed.get(y.index()).copied().unwrap_or(true)
+                    || !plan
+                        .reachable
+                        .get(yi.block.index())
+                        .copied()
+                        .unwrap_or(false)
+                    || !self.still_reads(y, d)
+                {
+                    continue;
+                }
+                let ok = match yi.op {
+                    Op::Invoke {
+                        dst: ydst,
+                        kind: InvokeKind::Virtual,
+                        target,
+                        args,
+                    } => {
+                        let yops = self.ir.operands_of(args);
+                        let sym = target.method().and_then(|m| s.get_method(m));
+                        sym.is_some_and(|sym| {
+                            matches!(
+                                s.type_desc(sym.class),
+                                "Ljava/lang/reflect/AccessibleObject;"
+                                    | "Ljava/lang/reflect/Method;"
+                                    | "Ljava/lang/reflect/Field;"
+                                    | "Ljava/lang/reflect/Constructor;"
+                            ) && s.get_string(sym.name) == Some("setAccessible")
+                                && s.proto_descriptor(sym.proto) == "(Z)V"
+                        }) && ydst.is_none_or(|v| Self::dead(counts, v))
+                            && matches!(yops, [r, b] if *r == d && *b != d
+                                && matches!(self.value_of(*b), Some(WireValue::Int(_) | WireValue::Boolean(_))))
+                    }
+                    _ => false,
+                };
+                if !ok {
+                    return None;
+                }
+                also.push(y);
+            }
+            if u32::try_from(also.len()).ok()? != reads {
+                return None;
+            }
+            if !also.is_empty() && !super::deindirect::row_holds("P11", self.cx.opts.min_sdk) {
+                return None;
+            }
+        }
+        // Whether the lookup resolves to a program member: its inputs (known values, the IR)
+        // do not change between the sweep's rounds, so it is decided once per lookup.
+        if let Some(&memo) = self.lookup_memo.borrow().get(&x) {
+            return memo.then_some((also, Vec::new()));
+        }
+        let program_member = match name {
+            "getMethod" | "getDeclaredMethod" => {
+                let [_, n, p] = ops[..] else {
+                    return None;
+                };
+                let found = self
+                    .lookup(
+                        Val::Old(recv),
+                        Val::Old(n),
+                        Val::Old(p),
+                        x,
+                        scope,
+                        &[],
+                        &mut fuel,
+                    )
+                    .ok()
+                    .flatten();
+                found.is_some_and(|m| m.origin == ReflectOrigin::Program)
+            }
+            "getField" | "getDeclaredField" => {
+                let [_, n] = ops[..] else { return None };
+                let Some(WireValue::String(units)) = self.value_of(n) else {
+                    return None;
+                };
+                reflect::find_field(program, class, units, scope, &mut fuel)
+                    .is_ok_and(|f| f.origin == ReflectOrigin::Program)
+            }
+            _ => {
+                let [_, p] = ops[..] else { return None };
+                let params = self
+                    .class_list(Val::Old(p), x, &[], &mut fuel)
+                    .ok()
+                    .flatten();
+                params.is_some_and(|ps| {
+                    let refs: Vec<&str> = ps.iter().map(String::as_str).collect();
+                    reflect::find_constructor(program, class, &refs, scope, &mut fuel)
+                        .is_ok_and(|m| m.origin == ReflectOrigin::Program)
+                })
+            }
+        };
+        charge(&fuel);
+        self.lookup_memo.borrow_mut().insert(x, program_member);
+        program_member.then_some((also, Vec::new()))
+    }
+
     /// The dead-builder sweep: a `StringBuilder` whose every observer folded and whose every
     /// mutator dominates one of them (so each was replayed, its arguments known) goes with
     /// its construction, its mutators and its observers.
@@ -941,12 +1257,7 @@ impl Cleaner<'_, '_> {
                 continue;
             }
             for y in std::iter::once(n).chain(group) {
-                if let Some(r) = plan.removed.get_mut(y.index()) {
-                    if !*r {
-                        *r = true;
-                        self.uncount(y, counts);
-                    }
-                }
+                self.remove(y, plan, counts);
             }
             // The builder's class initialisation: the framework assumption, unless a
             // remaining access dominates the builder.
@@ -989,6 +1300,11 @@ impl Cleaner<'_, '_> {
                         .unwrap_or(false)
                 {
                     continue;
+                }
+                if self.rewrites.contains_key(&x) {
+                    // A call made direct on the builder (or any read of it a rewrite keeps):
+                    // the builder stays.
+                    return None;
                 }
                 let Op::Invoke {
                     dst, args, target, ..
@@ -1125,6 +1441,7 @@ impl Cleaner<'_, '_> {
                         .get(xi.block.index())
                         .copied()
                         .unwrap_or(false)
+                    || !self.still_reads(x, v)
                 {
                     continue;
                 }
@@ -1139,7 +1456,10 @@ impl Cleaner<'_, '_> {
                             Some(WireValue::Int(k)) => *k,
                             _ => -1,
                         };
-                        let value_ok = if is_reference(&component) {
+                        let value_ok = if component == super::types::OBJECT {
+                            // Any value can be stored into an `Object[]`.
+                            true
+                        } else if is_reference(&component) {
                             match self.value_of(value) {
                                 Some(WireValue::Null(_) | WireValue::Int(0)) => true,
                                 Some(w) => fits(w, &component),
@@ -1162,16 +1482,13 @@ impl Cleaner<'_, '_> {
                 }
                 writes.push(x);
             }
-            if !ok {
+            // Every remaining read of the array is one of those stores: a rewrite (§8.2) may
+            // read it where the lifted IR did not.
+            if !ok || counts.get(v.index()).copied().unwrap_or(1) as usize != writes.len() {
                 continue;
             }
             for y in std::iter::once(a).chain(writes) {
-                if let Some(r) = plan.removed.get_mut(y.index()) {
-                    if !*r {
-                        *r = true;
-                        self.uncount(y, counts);
-                    }
-                }
+                self.remove(y, plan, counts);
             }
             changed = true;
         }

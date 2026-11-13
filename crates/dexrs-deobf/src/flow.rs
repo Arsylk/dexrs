@@ -10,9 +10,11 @@
 //! dominance. (§7.1 states it as "computed without the catch edges of the instruction's own
 //! block", which counts that join as dominated.)
 //!
-//! Instruction positions, the blocks on cycles and the dominators of normal completion are
+//! Instruction positions, the strongly connected components (the blocks on cycles, and a
+//! topological rank of each block's component) and the dominators of normal completion are
 //! computed once (the last two on first use), so that each query of the analyses costs O(1)
-//! per instruction it looks at.
+//! per instruction it looks at, and a reachability query only the blocks between its ends in
+//! topological order ([`Flow::reaches_any`]).
 
 use std::cell::OnceCell;
 
@@ -26,8 +28,8 @@ pub struct Flow<'a> {
     loops: Loops,
     /// Each instruction's block and position in it, by instruction index.
     positions: Vec<Option<(BlockId, usize)>>,
-    /// The blocks that lie on a cycle, computed on first use.
-    cycles: OnceCell<Vec<bool>>,
+    /// The strongly connected components, computed on first use.
+    sccs: OnceCell<Sccs>,
     /// The dominators of the graph that splits each block at its normal completion,
     /// computed on first use.
     split: OnceCell<SplitDom>,
@@ -52,7 +54,7 @@ impl<'a> Flow<'a> {
             dom,
             loops,
             positions,
-            cycles: OnceCell::new(),
+            sccs: OnceCell::new(),
             split: OnceCell::new(),
         }
     }
@@ -169,11 +171,104 @@ impl<'a> Flow<'a> {
     /// Whether block `b` lies on a cycle (it is reachable from one of its successors).
     #[must_use]
     pub fn on_cycle(&self, b: BlockId) -> bool {
-        self.cycles
-            .get_or_init(|| cyclic_blocks(self.ir))
-            .get(b.index())
-            .copied()
-            .unwrap_or(false)
+        self.sccs().cyclic.get(b.index()).copied().unwrap_or(false)
+    }
+
+    /// The strongly connected components, built on first use.
+    fn sccs(&self) -> &Sccs {
+        self.sccs.get_or_init(|| Sccs::new(self.ir))
+    }
+
+    /// Whether one of the blocks `targets` is reachable from block `a` by a path of at least
+    /// one edge (normal or catch), and how many blocks the search looked at (the work, for the
+    /// caller to charge).
+    ///
+    /// A target in `a`'s own component is reachable exactly when `a` lies on a cycle; one whose
+    /// component comes before `a`'s in topological order is not reachable, with no search.
+    /// Otherwise a depth-first search from `a`'s successors decides, over only the blocks whose
+    /// component's rank lies between `a`'s and the latest target's: a path never goes back in
+    /// topological order, so no other block is on one. A query whose targets precede `a` (the
+    /// stores of an array before the call that reads it) therefore costs the number of
+    /// targets, and one whose targets follow it the blocks in between.
+    #[must_use]
+    pub fn reaches_any(&self, a: BlockId, targets: &[BlockId]) -> (bool, u64) {
+        let out = self.reaches_any_ranked(a, targets);
+        // Debug builds check the ranked search against a search of every block.
+        #[cfg(debug_assertions)]
+        {
+            let n = self.ir.blocks.len();
+            let mut seen = vec![false; n];
+            let mut stack: Vec<BlockId> = self
+                .ir
+                .block(a)
+                .map(|b| b.succs.iter().map(|s| s.block).collect())
+                .unwrap_or_default();
+            while let Some(b) = stack.pop() {
+                let Some(f) = seen.get_mut(b.index()) else {
+                    continue;
+                };
+                if !*f {
+                    *f = true;
+                    if let Some(block) = self.ir.block(b) {
+                        stack.extend(block.succs.iter().map(|s| s.block));
+                    }
+                }
+            }
+            let full = targets
+                .iter()
+                .any(|t| seen.get(t.index()).copied().unwrap_or(false));
+            assert_eq!(out.0, full, "the ranked reachability search disagrees");
+        }
+        out
+    }
+
+    /// [`reaches_any`](Self::reaches_any) without the debug builds' check.
+    fn reaches_any_ranked(&self, a: BlockId, targets: &[BlockId]) -> (bool, u64) {
+        let sccs = self.sccs();
+        let rank = |b: BlockId| sccs.comp.get(b.index()).copied();
+        let mut work = targets.len() as u64 + 1;
+        let Some(ra) = rank(a) else {
+            return (false, work);
+        };
+        let mut limit: Option<u32> = None;
+        let mut want = std::collections::BTreeSet::new();
+        for &t in targets {
+            let Some(rt) = rank(t) else { continue };
+            if rt == ra {
+                if self.on_cycle(a) {
+                    return (true, work);
+                }
+                continue;
+            }
+            if rt > ra {
+                want.insert(t);
+                limit = Some(limit.map_or(rt, |l| l.max(rt)));
+            }
+        }
+        let Some(limit) = limit else {
+            return (false, work);
+        };
+        let n = self.ir.blocks.len();
+        let mut seen: std::collections::BTreeSet<BlockId> = std::collections::BTreeSet::new();
+        let mut stack: Vec<BlockId> = self
+            .ir
+            .block(a)
+            .map(|b| b.succs.iter().map(|s| s.block).collect())
+            .unwrap_or_default();
+        while let Some(b) = stack.pop() {
+            if b.index() >= n || rank(b).is_none_or(|r| r > limit) || !seen.insert(b) {
+                continue;
+            }
+            work = work.saturating_add(1);
+            if want.contains(&b) {
+                return (true, work);
+            }
+            if let Some(block) = self.ir.block(b) {
+                work = work.saturating_add(block.succs.len() as u64);
+                stack.extend(block.succs.iter().map(|s| s.block));
+            }
+        }
+        (false, work)
     }
 
     /// Whether blocks `a` and `b` lie in the same loops.
@@ -214,73 +309,90 @@ impl<'a> Flow<'a> {
     }
 }
 
-/// The blocks of `ir` that lie on a cycle: those of a strongly connected component with more
-/// than one block, or with an edge to themselves (Kosaraju's two passes, iteratively).
-fn cyclic_blocks(ir: &MethodIr) -> Vec<bool> {
-    let n = ir.blocks.len();
-    let succs = |b: usize| ir.blocks.get(b).map_or(&[][..], |bl| &bl.succs[..]);
-    let preds = |b: usize| ir.blocks.get(b).map_or(&[][..], |bl| &bl.preds[..]);
-    // 1. The finishing order of a depth-first search over successors.
-    let mut order = Vec::with_capacity(n);
-    let mut seen = vec![false; n];
-    for root in 0..n {
-        if seen.get(root).copied().unwrap_or(true) {
-            continue;
-        }
-        if let Some(f) = seen.get_mut(root) {
-            *f = true;
-        }
-        let mut stack: Vec<(usize, usize)> = vec![(root, 0)];
-        while let Some(&mut (b, ref mut next)) = stack.last_mut() {
-            if let Some(s) = succs(b).get(*next) {
-                *next += 1;
-                let t = s.block.index();
-                if let Some(f) = seen.get_mut(t) {
-                    if !*f {
-                        *f = true;
-                        stack.push((t, 0));
-                    }
-                }
-            } else {
-                order.push(b);
-                stack.pop();
+/// The strongly connected components of a method's blocks over normal and catch edges
+/// (Kosaraju's two passes, iteratively).
+#[derive(Debug)]
+struct Sccs {
+    /// Each block's component, numbered in topological order of the condensation: an edge
+    /// never leads to a component of a lower number (the second pass finds a source component
+    /// first).
+    comp: Vec<u32>,
+    /// Whether each block lies on a cycle: its component has more than one block, or the block
+    /// has an edge to itself.
+    cyclic: Vec<bool>,
+}
+
+impl Sccs {
+    /// The components of `ir`.
+    fn new(ir: &MethodIr) -> Self {
+        let n = ir.blocks.len();
+        let succs = |b: usize| ir.blocks.get(b).map_or(&[][..], |bl| &bl.succs[..]);
+        let preds = |b: usize| ir.blocks.get(b).map_or(&[][..], |bl| &bl.preds[..]);
+        // 1. The finishing order of a depth-first search over successors.
+        let mut order = Vec::with_capacity(n);
+        let mut seen = vec![false; n];
+        for root in 0..n {
+            if seen.get(root).copied().unwrap_or(true) {
+                continue;
             }
-        }
-    }
-    // 2. Components over predecessors, in reverse finishing order.
-    let mut comp = vec![usize::MAX; n];
-    let mut sizes: Vec<usize> = Vec::new();
-    for &root in order.iter().rev() {
-        if comp.get(root).copied() != Some(usize::MAX) {
-            continue;
-        }
-        let c = sizes.len();
-        sizes.push(0);
-        let mut work = vec![root];
-        if let Some(x) = comp.get_mut(root) {
-            *x = c;
-        }
-        while let Some(b) = work.pop() {
-            if let Some(size) = sizes.get_mut(c) {
-                *size += 1;
+            if let Some(f) = seen.get_mut(root) {
+                *f = true;
             }
-            for p in preds(b) {
-                let t = p.block.index();
-                if let Some(x) = comp.get_mut(t) {
-                    if *x == usize::MAX {
-                        *x = c;
-                        work.push(t);
+            let mut stack: Vec<(usize, usize)> = vec![(root, 0)];
+            while let Some(&mut (b, ref mut next)) = stack.last_mut() {
+                if let Some(s) = succs(b).get(*next) {
+                    *next += 1;
+                    let t = s.block.index();
+                    if let Some(f) = seen.get_mut(t) {
+                        if !*f {
+                            *f = true;
+                            stack.push((t, 0));
+                        }
                     }
+                } else {
+                    order.push(b);
+                    stack.pop();
                 }
             }
         }
+        // 2. Components over predecessors, in reverse finishing order: the first found is a
+        // source of the condensation, and each later one is reached only from earlier ones.
+        let mut comp = vec![u32::MAX; n];
+        let mut sizes: Vec<usize> = Vec::new();
+        for &root in order.iter().rev() {
+            if comp.get(root).copied() != Some(u32::MAX) {
+                continue;
+            }
+            let c = u32::try_from(sizes.len()).unwrap_or(u32::MAX);
+            sizes.push(0);
+            let mut work = vec![root];
+            if let Some(x) = comp.get_mut(root) {
+                *x = c;
+            }
+            while let Some(b) = work.pop() {
+                if let Some(size) = sizes.last_mut() {
+                    *size += 1;
+                }
+                for p in preds(b) {
+                    let t = p.block.index();
+                    if let Some(x) = comp.get_mut(t) {
+                        if *x == u32::MAX {
+                            *x = c;
+                            work.push(t);
+                        }
+                    }
+                }
+            }
+        }
+        let cyclic = (0..n)
+            .map(|b| {
+                let c = comp.get(b).copied().unwrap_or(u32::MAX) as usize;
+                sizes.get(c).copied().unwrap_or(0) > 1
+                    || succs(b).iter().any(|s| s.block.index() == b)
+            })
+            .collect();
+        Self { comp, cyclic }
     }
-    (0..n)
-        .map(|b| {
-            let c = comp.get(b).copied().unwrap_or(usize::MAX);
-            sizes.get(c).copied().unwrap_or(0) > 1 || succs(b).iter().any(|s| s.block.index() == b)
-        })
-        .collect()
 }
 
 /// The dominator tree of the split graph of a method (see

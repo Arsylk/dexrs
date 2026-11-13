@@ -96,14 +96,17 @@
     return v1
 .end method
 
-# A phi of two equal constants at the start of a try block: not folded there.
+# A phi of two equal computed constants at the start of a try block: not folded there (a phi
+# of plain constants is never folded at all, docs/DEOBF.md §6.2).
 .method public static phiInTry(I)I
     .registers 5
     if-eqz p0, :b
-    const/16 v0, 180
+    const/16 v0, 90
+    mul-int/lit8 v0, v0, 2
     goto :join
     :b
-    const/16 v0, 180
+    const/16 v0, 60
+    mul-int/lit8 v0, v0, 3
     :join
     :try_start
     invoke-static {p0}, Ls/S;->twice(I)I
@@ -214,6 +217,45 @@
     return-object v0
 .end method
 
+# What is computed from a plain value folds (docs/DEOBF.md §6.2): the length of the instance
+# field's string.
+.method public fieldLength(Ls/T;)I
+    .registers 4
+    iget-object v0, p1, Ls/T;->tag:Ljava/lang/String;
+    invoke-virtual {v0}, Ljava/lang/String;->length()I
+    move-result v1
+    return v1
+.end method
+
+# The length of the static string, and the static scalar plus one: computed from plain
+# values, they fold; the reads alone do not.
+.method public static nameLength()I
+    .registers 2
+    sget-object v0, Ls/S;->NAME:Ljava/lang/String;
+    invoke-virtual {v0}, Ljava/lang/String;->length()I
+    move-result v1
+    return v1
+.end method
+
+.method public static countPlusOne()I
+    .registers 1
+    sget v0, Ls/S;->COUNT:I
+    add-int/lit8 v0, v0, 1
+    return v0
+.end method
+
+# A phi of two reads of the same static: plain, never a replacement.
+.method public static countPhi(I)I
+    .registers 2
+    if-eqz p0, :b
+    sget v0, Ls/S;->COUNT:I
+    goto :join
+    :b
+    sget v0, Ls/S;->COUNT:I
+    :join
+    return v0
+.end method
+
 # Reads of the static scalar from a method the initialisation runs.
 .method public static count()I
     .registers 1
@@ -253,17 +295,19 @@
     return-void
 .end method
 
-# A phi of two equal constants in a handler entry that covers no code and shares its start
+# A phi of two equal computed constants in a handler entry that covers no code and shares its start
 # with the join it falls through to: not folded there (the constant would cover code at a
 # start another block has, `verify` invariant 7).
 .method public static phiInHandler(I)I
     .registers 2
-    const/4 v0, 5
+    const/4 v0, 2
+    add-int/lit8 v0, v0, 3
     :t1
     invoke-static {}, Ls/S;->touch()V
     :e1
     .catchall {:t1 .. :e1} :join
-    const/4 v0, 5
+    const/4 v0, 4
+    add-int/lit8 v0, v0, 1
     :t2
     invoke-static {}, Ls/S;->touch()V
     :e2

@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use dexrs_model::{AccessFlags, ExternalKind, InvokeKind, MethodId, Resolution, Role, TypeId};
 
-use super::{Evaluator, MAX_DEPTH};
+use super::{Evaluator, MAX_DEPTH, Missing};
 use crate::jdk::{self, Host, JdkMember};
 use crate::options::DeobfOptions;
 use crate::refusal::{EvalResult, Reason, Refusal, refuse};
@@ -166,7 +166,7 @@ impl Evaluator<'_, '_> {
         m: MethodId,
         args: &[EvalValue],
     ) -> EvalResult<Option<EvalValue>> {
-        if self.stack.len() > MAX_DEPTH {
+        if self.depth() > MAX_DEPTH {
             return refuse(Reason::Depth, "call depth");
         }
         let names = self.names(m)?;
@@ -189,7 +189,7 @@ impl Evaluator<'_, '_> {
                     }
                 }
                 if &*names.class == "Ljava/lang/Object;" && &*names.name == "<init>" {
-                    return Ok(self.object_init(args));
+                    return self.object_init(args);
                 }
                 if let Some((def, access, class, has_code)) = self.program_def(m, kind)? {
                     if kind == InvokeKind::Static {
@@ -224,9 +224,15 @@ impl Evaluator<'_, '_> {
         }
     }
 
+    /// The nesting of the current evaluation: the methods on [`stack`](Self::stack) and the
+    /// reflective calls under way, bounded together by [`MAX_DEPTH`].
+    pub(crate) fn depth(&self) -> usize {
+        self.stack.len().saturating_add(self.reflect_depth)
+    }
+
     /// `java.lang.Object.<init>`: a no-op; a `new Object()` becomes a scratch object of
     /// class `Object`.
-    fn object_init(&mut self, args: &[EvalValue]) -> Option<EvalValue> {
+    fn object_init(&mut self, args: &[EvalValue]) -> EvalResult<Option<EvalValue>> {
         if let Some(EvalValue::Ref(id)) = args.first() {
             if let Some(obj) = self.heap.get_mut(*id) {
                 if matches!(obj, Obj::Uninit(c) if &**c == "Ljava/lang/Object;") {
@@ -237,8 +243,8 @@ impl Evaluator<'_, '_> {
                 }
             }
         }
-        self.note_api(Some(1));
-        None
+        self.note_api(Some(1), Missing::Linkage)?;
+        Ok(None)
     }
 
     /// Records that opaque value `id` was used as a receiver (§5.1).
@@ -314,6 +320,7 @@ impl Evaluator<'_, '_> {
                         refuse(Reason::Unmodelled, "call on an uninitialised object")
                     }
                     Receiver::Jdk(runtime) => {
+                        self.check_named_class(&runtime, &names.class)?;
                         let row = jdk::lookup_dispatched(
                             &names.class,
                             &runtime,
@@ -321,19 +328,31 @@ impl Evaluator<'_, '_> {
                             &names.desc,
                         )
                         .or_else(|| {
+                            // A member a JDK supertype of the run-time class declares
+                            // (`Method.setAccessible` is `AccessibleObject`'s).
+                            jdk::jdk_supertypes(&runtime)
+                                .iter()
+                                .find_map(|sup| jdk::lookup(sup, &names.name, &names.desc))
+                        })
+                        .or_else(|| {
                             // Object's own members on any modelled object.
-                            jdk::lookup("Ljava/lang/Object;", &names.name, &names.desc).filter(
-                                |_| {
-                                    jdk::is_jdk_supertype(&runtime, &names.class)
-                                        || *names.class == *runtime
-                                },
-                            )
+                            jdk::lookup("Ljava/lang/Object;", &names.name, &names.desc)
                         });
                         self.jdk_row(row, args, names)
                     }
                 }
             }
-            EvalValue::Class(_) => refuse(Reason::Reflection, "call on a Class value"),
+            EvalValue::Class(_) => {
+                // A member of `Class` (§8.1), or `Object`'s on a `Class` value.
+                self.check_named_class("Ljava/lang/Class;", &names.class)?;
+                let row = jdk::lookup_dispatched(
+                    &names.class,
+                    "Ljava/lang/Class;",
+                    &names.name,
+                    &names.desc,
+                );
+                self.jdk_row(row, args, names)
+            }
             _ => refuse(Reason::Unmodelled, "call on a primitive"),
         }
     }
@@ -659,7 +678,7 @@ impl Evaluator<'_, '_> {
             // A synchronized method locks its receiver or class; on a scratch object or a
             // class whose monitor nobody else holds in an evaluation, that is a no-op.
         }
-        if self.stack.len() > MAX_DEPTH {
+        if self.depth() > MAX_DEPTH {
             return refuse(Reason::Depth, "call depth");
         }
         let ir = self.body(def)?;
@@ -677,19 +696,62 @@ impl Evaluator<'_, '_> {
         names: &MethodNames,
     ) -> EvalResult<Option<EvalValue>> {
         let Some(row) = row else {
-            self.note_api(None);
-            let _ = names;
+            self.note_api(None, Missing::Linkage)?;
+            // A member without a row on a helper object: the helper's whitelist decides.
+            let recipe = args.first().is_some_and(|a| self.is_recipe(a))
+                && names.params.len() + 1 == args.len();
+            if recipe {
+                if let Some(runtime) = args.first().and_then(|a| self.heap.runtime_desc(a)) {
+                    self.check_named_class(&runtime, &names.class)?;
+                }
+                return self.helper_member(&names.class, &names.name, &names.desc, args);
+            }
             return refuse(Reason::Unmodelled, "framework member");
         };
-        self.note_api(Some(row.api));
+        self.note_api(Some(row.api), Missing::Linkage)?;
         if args.iter().any(|a| matches!(a, EvalValue::Par(_))) {
             return refuse(Reason::Opaque, "parity value as a JDK argument");
         }
-        let out = jdk::call(self, row, args);
+        let out = self.run_jdk_row(row, args);
         // The arrays the member wrote in place (a writable root argument's copy among them).
         let written = self.heap.take_written();
         self.effects.written_args.extend(written);
         out
+    }
+
+    /// That a call naming class `named` may run on a modelled JDK object of run-time class
+    /// `runtime`: `named` is that class, `Object` or one of its JDK supertypes. A modelled JDK
+    /// class implements no program interface, so an `invoke-interface` of one throws
+    /// `IncompatibleClassChangeError` there (ART's verifier does not check interface
+    /// receivers).
+    ///
+    /// # Errors
+    ///
+    /// [`Reason::Throws`] for a program interface, [`Reason::Unmodelled`] for any other
+    /// class.
+    fn check_named_class(&self, runtime: &str, named: &str) -> EvalResult<()> {
+        if named == runtime || jdk::is_jdk_supertype(runtime, named) {
+            return Ok(());
+        }
+        let program_interface = self
+            .cx
+            .program
+            .symbols()
+            .lookup_type(named)
+            .filter(|&t| self.is_program_class(t))
+            .and_then(|t| self.cx.program.class(t))
+            .is_some_and(dexrs_model::ClassDef::is_interface);
+        if program_interface {
+            refuse(
+                Reason::Throws,
+                "IncompatibleClassChangeError: a program interface on a JDK object",
+            )
+        } else {
+            refuse(
+                Reason::Unmodelled,
+                "a call naming another class on a JDK object",
+            )
+        }
     }
 
     /// Whether the initialisation of program class `ty` is guaranteed at the current point:
@@ -830,6 +892,41 @@ impl Host for Evaluator<'_, '_> {
             Override::Returned(Some(EvalValue::I32(h))) => Ok(h),
             Override::Returned(_) => refuse(Reason::Unmodelled, "hashCode result"),
             Override::Inherited => refuse(Reason::Identity, "Object.hashCode"),
+        }
+    }
+
+    fn recipe_to_string(&mut self, obj: ObjId) -> EvalResult<Rc<[u16]>> {
+        let class = self
+            .heap
+            .get(obj)
+            .map(Obj::class)
+            .ok_or(Refusal::new(Reason::Unmodelled, "dangling"))?;
+        let v = self
+            .helper_member(
+                &class,
+                "toString",
+                "()Ljava/lang/String;",
+                &[EvalValue::Ref(obj)],
+            )?
+            .ok_or(Refusal::new(
+                Reason::Unmodelled,
+                "toString returned nothing",
+            ))?;
+        self.heap
+            .str_of(&v)?
+            .ok_or(Refusal::new(Reason::Unmodelled, "toString returned null"))
+    }
+
+    fn recipe_equals(&mut self, obj: ObjId, other: &EvalValue) -> EvalResult<bool> {
+        let class = self
+            .heap
+            .get(obj)
+            .map(Obj::class)
+            .ok_or(Refusal::new(Reason::Unmodelled, "dangling"))?;
+        let args = [EvalValue::Ref(obj), other.clone()];
+        match self.helper_member(&class, "equals", "(Ljava/lang/Object;)Z", &args)? {
+            Some(EvalValue::I32(b)) => Ok(b != 0),
+            _ => refuse(Reason::Unmodelled, "equals result"),
         }
     }
 

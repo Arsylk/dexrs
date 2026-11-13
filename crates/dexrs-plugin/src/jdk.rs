@@ -91,6 +91,33 @@ pub struct JdkRequest {
 }
 
 impl JdkRequest {
+    /// The most recipe steps one request may hold, its objects' nested recipes included: the
+    /// helper's `Exec.MAX_STEPS`. The `dexrs` client refuses a request past it without
+    /// sending it, and the evaluator never builds one.
+    pub const MAX_RECIPE_STEPS: usize = 4096;
+
+    /// The recipe steps of the request's JDK objects (receiver and arguments, the objects
+    /// nested in arrays and in the steps' arguments included), saturating. Iterative, so
+    /// that a deep value costs no stack.
+    #[must_use]
+    pub fn recipe_steps(&self) -> usize {
+        let mut n = 0usize;
+        let mut stack: Vec<&WireValue> = self.receiver.iter().chain(&self.args).collect();
+        while let Some(v) = stack.pop() {
+            match v {
+                WireValue::Array(crate::value::WireArray::Ref { items, .. }) => {
+                    stack.extend(items.iter());
+                }
+                WireValue::Object { build, .. } => {
+                    n = n.saturating_add(build.len());
+                    stack.extend(build.iter().flat_map(|step| step.args.iter()));
+                }
+                _ => {}
+            }
+        }
+        n
+    }
+
     /// The request as JSON.
     #[must_use]
     pub fn to_json(&self) -> JsonValue {
@@ -158,10 +185,13 @@ impl JdkRequest {
     }
 
     /// The fuel this call charges with `reply` as its answer (`docs/DEOBF.md` §3.3): one unit,
-    /// plus one per element of every array and per code unit of every string in the receiver,
-    /// the arguments (an object's build arguments included) and the reply's value. It depends
-    /// on the request and the reply only, so a reply served from the per-run cache charges what
-    /// the request charged when the helper answered it (§1.5). Saturates at `u64::MAX`.
+    /// plus, in the receiver, the arguments and the reply's value, one per element of every
+    /// array and per code unit of every string, and one per recipe step and per argument of
+    /// each step of every JDK object (nested ones included), so that the work of sending,
+    /// replaying and caching a recipe is charged by its size, not only by its elements. It
+    /// depends on the request and the reply only, so a reply served from the per-run cache
+    /// charges what the request charged when the helper answered it (§1.5). Saturates at
+    /// `u64::MAX`.
     #[must_use]
     pub fn fuel(&self, reply: &JdkReply) -> u64 {
         let mut n = 1u64;
@@ -175,9 +205,10 @@ impl JdkRequest {
     }
 }
 
-/// The elements of `v` that [`JdkRequest::fuel`] counts: a string's code units, an array's
-/// elements and, inside a reference array or an object's recipe, those of every nested value.
-/// Iterative, so that a deep value costs no stack.
+/// The units of `v` that [`JdkRequest::fuel`] counts: a string's code units, an array's
+/// elements, an object's recipe steps and their arguments and, inside a reference array or an
+/// object's recipe, those of every nested value. Iterative, so that a deep value costs no
+/// stack.
 fn elements(v: &WireValue) -> u64 {
     let mut n = 0u64;
     let mut stack = vec![v];
@@ -191,7 +222,9 @@ fn elements(v: &WireValue) -> u64 {
                 }
             }
             WireValue::Object { build, .. } => {
+                n = n.saturating_add(build.len() as u64);
                 for step in build {
+                    n = n.saturating_add(step.args.len() as u64);
                     stack.extend(step.args.iter());
                 }
             }
@@ -506,17 +539,64 @@ mod tests {
             }),
             args: vec![WireValue::Array(WireArray::Byte(vec![1; 32]))],
         };
-        // 1 + the key's 16 bytes and 3 units of "AES" + the 32 input bytes.
-        assert_eq!(req.fuel(&JdkReply::Void), 1 + 16 + 3 + 32);
+        // 1 + the key's 16 bytes and 3 units of "AES" + the 32 input bytes + the two recipe
+        // steps (the cipher's `init`, the key's constructor) and their four arguments.
+        assert_eq!(req.fuel(&JdkReply::Void), 1 + 16 + 3 + 32 + 2 + 4);
+        assert_eq!(req.recipe_steps(), 2);
         let reply = JdkReply::Value(WireValue::Array(WireArray::Ref {
             ty: "[Ljava/lang/String;".into(),
             items: vec![WireValue::string("ab"), WireValue::string("c")],
         }));
         // The reply's two elements and their three code units.
-        assert_eq!(req.fuel(&reply), 1 + 16 + 3 + 32 + 2 + 3);
+        assert_eq!(req.fuel(&reply), 1 + 16 + 3 + 32 + 2 + 4 + 2 + 3);
         assert_eq!(
             req.fuel(&JdkReply::Refused { reason: "x".into() }),
             req.fuel(&JdkReply::Void)
         );
+    }
+
+    #[test]
+    fn recipe_steps_charge_linearly_in_their_number() {
+        // A digest fed one byte at a time: every `update(B)V` step costs its step and its
+        // argument, though no step holds an element (DEOBF §3.3).
+        let digest = |n: usize| {
+            let mut build = vec![BuildStep {
+                member: MemberRef::new(
+                    "Ljava/security/MessageDigest;",
+                    "getInstance",
+                    "(Ljava/lang/String;)Ljava/security/MessageDigest;",
+                ),
+                args: vec![WireValue::string("MD5")],
+            }];
+            build.extend((0..n).map(|i| BuildStep {
+                member: MemberRef::new("Ljava/security/MessageDigest;", "update", "(B)V"),
+                args: vec![WireValue::Byte(i as i8)],
+            }));
+            JdkRequest {
+                member: MemberRef::new("Ljava/security/MessageDigest;", "digest", "()[B"),
+                receiver: Some(WireValue::Object {
+                    ty: "Ljava/security/MessageDigest;".into(),
+                    build,
+                }),
+                args: Vec::new(),
+            }
+        };
+        for n in [0usize, 1, 100, 4000] {
+            let req = digest(n);
+            assert_eq!(req.recipe_steps(), n + 1);
+            // 1 + "MD5" + the getInstance step and its argument + 2 per update.
+            assert_eq!(req.fuel(&JdkReply::Void), 1 + 3 + 2 + 2 * n as u64);
+        }
+        // Objects nested in reference arrays and in step arguments count too.
+        let inner = digest(3).receiver.unwrap();
+        let req = JdkRequest {
+            member: MemberRef::new("Ljava/util/Arrays;", "toString", "([Ljava/lang/Object;)V"),
+            receiver: None,
+            args: vec![WireValue::Array(WireArray::Ref {
+                ty: "[Ljava/lang/Object;".into(),
+                items: vec![inner.clone(), inner],
+            })],
+        };
+        assert_eq!(req.recipe_steps(), 8);
     }
 }

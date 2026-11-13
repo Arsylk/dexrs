@@ -324,6 +324,23 @@ final class SelfTest {
                 Wire.step("Ljavax/crypto/Cipher;", "init", desc, init));
     }
 
+    /**
+     * The second block of the ECB/PKCS5Padding encryption of a 16-byte plaintext under
+     * {@link #KEY}: a block of sixteen 0x10 bytes, encrypted here by SunJCE.
+     */
+    private static String ecbPaddingBlock() {
+        try {
+            javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/ECB/NoPadding", "SunJCE");
+            c.init(javax.crypto.Cipher.ENCRYPT_MODE,
+                    new javax.crypto.spec.SecretKeySpec(java.util.HexFormat.of().parseHex(KEY), "AES"));
+            byte[] pad = new byte[16];
+            java.util.Arrays.fill(pad, (byte) 16);
+            return java.util.HexFormat.of().formatHex(c.doFinal(pad));
+        } catch (java.security.GeneralSecurityException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     private static Map<String, Object> aesKey(String hex) {
         return obj("Ljavax/crypto/spec/SecretKeySpec;",
                 step("Ljavax/crypto/spec/SecretKeySpec;-><init>([BLjava/lang/String;)V", bytes(hex), str("AES")));
@@ -348,8 +365,17 @@ final class SelfTest {
                 "Android's Cipher table"), "CFB8 is not in Android's table");
         check(refused(call(26, doFinal, cipher("AES/CTS/NoPadding", 2, aesKey(KEY), iv(IV)), bytes(CBC1)),
                 "Android's Cipher table"), "CTS is left out");
-        check(refused(call(doFinal, cipher("AES", 2, aesKey(KEY), null), bytes(CBC1)), "P10"),
-                "an algorithm-only transformation is refused");
+        // §3.6 P10: AES, DES and DESede alone mean /ECB/PKCS5Padding from API 14. A one-block
+        // ECB/PKCS5 ciphertext of the 16-byte PLAIN1 is PLAIN1's NIST block then a full padding
+        // block; the algorithm-only name decrypts it to PLAIN1, NoPadding would keep the padding.
+        String ecb = "3ad77bb40d7a3660a89ecaf32466ef97" + ecbPaddingBlock();
+        Object alone = valueOf(call(doFinal, cipher("aes", 2, aesKey(KEY), null), bytes(ecb)));
+        check(Json.write(bytes(PLAIN1)).equals(Json.write(alone)),
+                "an algorithm-only AES is ECB/PKCS5Padding (§3.6 P10): " + alone);
+        check(refused(call(13, doFinal, cipher("AES", 2, aesKey(KEY), null), bytes(ecb)), "P10"),
+                "an algorithm-only transformation below API 14 is refused");
+        check(refused(call(doFinal, cipher("Blowfish", 2, aesKey(KEY), null), bytes(ecb)), "P10"),
+                "an algorithm-only name P10 does not confirm is refused");
         check(refused(call(doFinal, cipher("AES/CBC/NoPadding", 2, aesKey(KEY), null), bytes(CBC1)), "IvParameterSpec"),
                 "CBC without an IV is refused");
         Map<String, Object> desKey = obj("Ljavax/crypto/spec/SecretKeySpec;",

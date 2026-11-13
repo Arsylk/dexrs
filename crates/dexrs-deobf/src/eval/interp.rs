@@ -11,7 +11,7 @@ use dexrs_ir::{
 };
 use dexrs_model::{ExternalKind, FieldId, Resolution, TypeId};
 
-use super::Evaluator;
+use super::{Evaluator, Missing};
 use crate::facts::StaticKind;
 use crate::jdk;
 use crate::refusal::{EvalResult, Reason, Refusal, refuse};
@@ -42,12 +42,25 @@ fn default_of(desc: &str) -> EvalValue {
 }
 
 impl<'a> Evaluator<'a, '_> {
-    /// Interprets `ir` with `args` bound to its parameters, from its entry to a return.
+    /// Interprets `ir` with `args` bound to its parameters, from its entry to a return, as a
+    /// frame above the root site whose current block's handlers guard the framework members
+    /// it names (§3.1, [`Evaluator::note_api`]).
     pub(crate) fn run_body(
         &mut self,
-        ir: &MethodIr,
+        ir: &Rc<MethodIr>,
         args: &[EvalValue],
     ) -> EvalResult<Option<EvalValue>> {
+        self.guards.push(super::GuardFrame::Body {
+            ir: Rc::clone(ir),
+            block: ir.entry,
+        });
+        let out = self.run_frame(ir, args);
+        self.guards.pop();
+        out
+    }
+
+    /// The body of [`run_body`](Self::run_body) within its guard frame.
+    fn run_frame(&mut self, ir: &MethodIr, args: &[EvalValue]) -> EvalResult<Option<EvalValue>> {
         if ir.params.len() != args.len() {
             return refuse(Reason::Unmodelled, "parameter count");
         }
@@ -62,6 +75,9 @@ impl<'a> Evaluator<'a, '_> {
             let b = ir
                 .block(block)
                 .ok_or(Refusal::new(Reason::Unmodelled, "block"))?;
+            if let Some(super::GuardFrame::Body { block: at, .. }) = self.guards.last_mut() {
+                *at = block;
+            }
             if let Some((pred, edge)) = from {
                 self.enter_phis(ir, block, pred, edge, &mut frame)?;
             }
@@ -256,6 +272,7 @@ impl<'a> Evaluator<'a, '_> {
                                 | Obj::Locale(_)
                                 | Obj::B64Encoder { .. }
                                 | Obj::B64Decoder(_)
+                                | Obj::Recipe { .. }
                         )
                     )
                 };
@@ -312,6 +329,7 @@ impl<'a> Evaluator<'a, '_> {
             }
             Op::InstanceOf { dst, obj, ty } => {
                 let v = read(frame, obj)?;
+                self.note_type_api(self.desc(ty))?;
                 let r = if v.is_null() {
                     false
                 } else {
@@ -323,6 +341,7 @@ impl<'a> Evaluator<'a, '_> {
             }
             Op::CheckCast { dst, obj, ty } => {
                 let v = read(frame, obj)?;
+                self.note_type_api(self.desc(ty))?;
                 if !v.is_null() {
                     let t = self.desc(ty);
                     if !self.instance_of(&v, t)? {
@@ -361,7 +380,7 @@ impl<'a> Evaluator<'a, '_> {
                 }
                 self.charge(n as u64)?;
                 let desc = self.desc(ty);
-                self.note_type_api(desc);
+                self.note_type_api(desc)?;
                 let data = ArrData::zeroed(desc, n)
                     .ok_or(Refusal::new(Reason::Unmodelled, "array type"))?;
                 let v = self.heap.array(desc, data)?;
@@ -390,7 +409,7 @@ impl<'a> Evaluator<'a, '_> {
                         return refuse(Reason::Unmodelled, "filled-new-array element");
                     }
                 }
-                self.note_type_api(desc);
+                self.note_type_api(desc)?;
                 let v = self.heap.array(desc, data)?;
                 if let Some(dst) = dst {
                     write(frame, dst, v);
@@ -525,7 +544,7 @@ impl<'a> Evaluator<'a, '_> {
             }
             ConstValue::Class(ty) => {
                 let d = self.desc(ty);
-                self.note_type_api(d);
+                self.note_type_api(d)?;
                 EvalValue::Class(Rc::from(d))
             }
             ConstValue::MethodHandle(_) | ConstValue::MethodType(_) => {
@@ -667,7 +686,12 @@ impl<'a> Evaluator<'a, '_> {
         }
     }
 
-    fn instance_get(&mut self, o: &EvalValue, key: FieldId, ty: &str) -> EvalResult<EvalValue> {
+    pub(crate) fn instance_get(
+        &mut self,
+        o: &EvalValue,
+        key: FieldId,
+        ty: &str,
+    ) -> EvalResult<EvalValue> {
         match o {
             o if o.is_null() => refuse(Reason::Throws, "iget on null"),
             EvalValue::Ref(id) => match self.heap.get(*id) {
@@ -716,7 +740,11 @@ impl<'a> Evaluator<'a, '_> {
     }
 
     /// `sget` of `field` at a site in method `site` (§5.2).
-    fn static_get(&mut self, site: dexrs_model::MethodId, field: FieldId) -> EvalResult<EvalValue> {
+    pub(crate) fn static_get(
+        &mut self,
+        site: dexrs_model::MethodId,
+        field: FieldId,
+    ) -> EvalResult<EvalValue> {
         let p: &'a dexrs_model::Program<'_> = self.cx.program;
         let s = p.symbols();
         let fs = *s
@@ -768,6 +796,9 @@ impl<'a> Evaluator<'a, '_> {
                         refuse(Reason::Mutable, "static without a recorded value")
                     };
                 };
+                // Importing a table builds its elements: one unit per element and code unit
+                // (§1.5), once per evaluation (the import is cached below).
+                self.charge(crate::value::wire_units(w) as u64)?;
                 let v = self.heap.import_with(w, Origin::Static(fd.id))?;
                 self.statics.insert(fd.id, v.clone());
                 Ok(v)
@@ -782,14 +813,15 @@ impl<'a> Evaluator<'a, '_> {
                 let name = s.get_string(fs.name).unwrap_or("");
                 self.effects.inits.insert(decl);
                 let Some(row) = jdk::lookup(class, name, ty) else {
-                    self.note_api(None);
+                    self.note_api(None, Missing::Linkage)?;
                     return Ok(self.opaque(ty, None));
                 };
-                self.note_api(Some(row.api));
+                self.note_api(Some(row.api), Missing::Linkage)?;
                 match row.imp {
                     Some(imp) => {
                         imp(self, row, &[])?.ok_or(Refusal::new(Reason::Unmodelled, "static field"))
                     }
+                    None if row.home == jdk::Home::Helper => self.helper_field(row),
                     None => Ok(self.opaque(ty, None)),
                 }
             }
@@ -834,7 +866,7 @@ impl<'a> Evaluator<'a, '_> {
     /// `new-instance` of `ty` (§5.2): a scratch object of a program class whose
     /// initialisation is guaranteed or init-pure and whose superclasses up to `Object` are
     /// program classes; an uninitialised modelled framework object.
-    fn new_instance(&mut self, ty: TypeId) -> EvalResult<EvalValue> {
+    pub(crate) fn new_instance(&mut self, ty: TypeId) -> EvalResult<EvalValue> {
         let desc = self.desc(ty);
         self.effects.inits.insert(ty);
         if self.is_program_class(ty) {
@@ -882,7 +914,17 @@ impl<'a> Evaluator<'a, '_> {
             | "Ljava/lang/StringBuffer;"
             | "Ljava/util/Random;"
             | "Ljava/lang/Object;" => {
-                self.note_type_api(desc);
+                self.note_type_api(desc)?;
+                let class = self.class_name(ty);
+                let id = self.heap.alloc(Obj::Uninit(class))?;
+                Ok(EvalValue::Ref(id))
+            }
+            d if super::HELPER_CONSTRUCTED.contains(&d) => {
+                // A JDK object of the helper (§3.4): its constructor's reply replaces it.
+                if self.helper.jdk.is_none() {
+                    return refuse(Reason::HelperAbsent, "new-instance of a helper class");
+                }
+                self.note_type_api(desc)?;
                 let class = self.class_name(ty);
                 let id = self.heap.alloc(Obj::Uninit(class))?;
                 Ok(EvalValue::Ref(id))
@@ -892,20 +934,20 @@ impl<'a> Evaluator<'a, '_> {
     }
 
     /// Records the API level of the framework class named by `desc` (arrays by their
-    /// element class; program classes and primitives name none).
-    fn note_type_api(&mut self, desc: &str) {
+    /// element class; program classes and primitives name none), [`Evaluator::note_api`].
+    fn note_type_api(&mut self, desc: &str) -> EvalResult<()> {
         let elem = desc.trim_start_matches('[');
         if !elem.starts_with('L') {
-            return;
+            return Ok(());
         }
         let s = self.cx.program.symbols();
         if let Some(t) = s.lookup_type(elem) {
             if self.is_program_class(t) {
-                return;
+                return Ok(());
             }
         }
         let api = jdk::class_api(elem);
-        self.note_api(api);
+        self.note_api(api, Missing::Linkage)
     }
 
     /// Whether non-null `v` may be stored where type `t` (a descriptor) is expected.

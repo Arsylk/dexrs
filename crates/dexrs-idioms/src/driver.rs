@@ -38,6 +38,7 @@ use dexrs_ir::Fuel;
 use dexrs_model::MethodId;
 
 use crate::facts::UnitFacts;
+use crate::tidy::IdiomOptions;
 use crate::walk;
 
 /// One idiom pass: a rewrite of a unit's AST with a pattern and a safety condition
@@ -157,6 +158,17 @@ pub fn target_passes(target: IdiomTarget) -> Vec<&'static dyn Pass> {
 pub fn pass_list(target: IdiomTarget) -> Vec<&'static dyn Pass> {
     let mut v = common_passes();
     v.extend(target_passes(target));
+    v
+}
+
+/// The full list for `target` under `options`: [`pass_list`], then the tidy passes of
+/// `docs/DECOMPILE.md` §8.1 ([`tidy::passes_for`](crate::tidy::passes_for)) when
+/// [`IdiomOptions::tidy`] is set. Each round runs the §8 passes first and the tidy passes
+/// after them; legalise is not in the list.
+#[must_use]
+pub fn pass_list_with(target: IdiomTarget, options: &IdiomOptions) -> Vec<&'static dyn Pass> {
+    let mut v = pass_list(target);
+    v.extend(crate::tidy::passes_for(options));
     v
 }
 
@@ -394,8 +406,9 @@ pub fn run_legalise(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) 
     r.report
 }
 
-/// The idioms of `docs/DECOMPILE.md` §1 for one unit: the fixpoint of `target`'s list, then
-/// legalise (skipped when the fixpoint ran out of fuel).
+/// The idioms of `docs/DECOMPILE.md` §1 for one unit: the fixpoint of `target`'s §8 list
+/// ([`pass_list`], without the tidy passes), then legalise (skipped when the fixpoint ran out
+/// of fuel). [`run_idioms_with`] runs the tidy passes too.
 pub fn run_idioms(
     unit: &mut UnitAst,
     facts: &UnitFacts<'_>,
@@ -403,7 +416,31 @@ pub fn run_idioms(
     fuel: &mut Fuel,
 ) -> FixpointReport {
     let passes = pass_list(target);
-    let mut report = run_fixpoint(unit, facts, &passes, fuel);
+    run_list(unit, facts, &passes, fuel)
+}
+
+/// The idioms for one unit under `options`: the fixpoint of [`pass_list_with`] (the §8
+/// passes, then the tidy passes when [`IdiomOptions::tidy`] is set), then legalise (skipped
+/// when the fixpoint ran out of fuel).
+pub fn run_idioms_with(
+    unit: &mut UnitAst,
+    facts: &UnitFacts<'_>,
+    target: IdiomTarget,
+    options: &IdiomOptions,
+    fuel: &mut Fuel,
+) -> FixpointReport {
+    let passes = pass_list_with(target, options);
+    run_list(unit, facts, &passes, fuel)
+}
+
+/// The fixpoint of `passes`, then legalise unless the fuel ran out.
+fn run_list(
+    unit: &mut UnitAst,
+    facts: &UnitFacts<'_>,
+    passes: &[&dyn Pass],
+    fuel: &mut Fuel,
+) -> FixpointReport {
+    let mut report = run_fixpoint(unit, facts, passes, fuel);
     if !report.budget_exhausted {
         let legal = run_legalise(unit, facts, fuel);
         report.absorb(legal);

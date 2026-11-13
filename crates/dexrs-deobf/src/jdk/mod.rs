@@ -5,10 +5,13 @@
 //!
 //! The candidate set is the plugin's handler allow-lists (`jdk/*Handler.registerMethods`).
 //! A row's [`Home`] is where its value is computed: in Rust ([`Home::Rust`], by its
-//! emulation), in the JVM helper ([`Home::Helper`], §3.4; not called in this run, so the
-//! evaluator refuses with `helper-absent`), by reflective resolution over the model
-//! ([`Home::Reflection`], §8.1, stage 4b), or nowhere ([`Home::None`], with the reason §14
-//! lists). A member that is in no row refuses as unmodelled.
+//! emulation), in the JVM helper ([`Home::Helper`], §3.4: the evaluator sends the call to
+//! the run's helper, and refuses with `helper-absent` without one), by reflective resolution
+//! over the model ([`Home::Reflection`], §8.1, evaluated by the evaluator over
+//! [`crate::reflect`]), or nowhere ([`Home::None`], with the reason §14 lists). A member that
+//! is in no row refuses as unmodelled. The helper rows are every member of the helper's
+//! whitelist (`tools/jdkhelper`'s `Whitelist.java`), each with the API level that added it
+//! (§3.1), and the rows §3.2 sends there that the helper refuses by name.
 //!
 //! Every call is bounded by work (§3.3): one unit of fuel plus one per element of every
 //! array or string argument and of the result; size-driving arguments and results above
@@ -185,6 +188,26 @@ pub trait Host {
     ///
     /// As [`program_to_string`](Self::program_to_string).
     fn program_equals(&mut self, obj: ObjId, other: &EvalValue) -> EvalResult<bool>;
+    /// `obj.toString()` of a JDK object of the helper ([`Obj::Recipe`], §3.4), by the
+    /// helper. Without one, [`Reason::HelperAbsent`].
+    ///
+    /// # Errors
+    ///
+    /// The helper's refusal, or [`Reason::HelperAbsent`] without a helper.
+    fn recipe_to_string(&mut self, obj: ObjId) -> EvalResult<Rc<[u16]>> {
+        let _ = obj;
+        refuse(Reason::HelperAbsent, "toString of a helper object")
+    }
+    /// `obj.equals(other)` of a JDK object of the helper ([`Obj::Recipe`], §3.4), by the
+    /// helper. Without one, [`Reason::HelperAbsent`].
+    ///
+    /// # Errors
+    ///
+    /// The helper's refusal, or [`Reason::HelperAbsent`] without a helper.
+    fn recipe_equals(&mut self, obj: ObjId, other: &EvalValue) -> EvalResult<bool> {
+        let _ = (obj, other);
+        refuse(Reason::HelperAbsent, "equals of a helper object")
+    }
 }
 
 /// The rows by (class, name, descriptor).
@@ -272,12 +295,15 @@ pub fn jdk_supertypes(class: &str) -> &'static [&'static str] {
             "Ljava/lang/Appendable;",
             CS,
         ],
+        // The boxes, and the JDK objects of the helper that are numbers (§3.4).
         "Ljava/lang/Integer;"
         | "Ljava/lang/Long;"
         | "Ljava/lang/Short;"
         | "Ljava/lang/Byte;"
         | "Ljava/lang/Float;"
-        | "Ljava/lang/Double;" => &[NUM, SERIAL, CMP],
+        | "Ljava/lang/Double;"
+        | "Ljava/math/BigInteger;"
+        | "Ljava/math/BigDecimal;" => &[NUM, SERIAL, CMP],
         "Ljava/lang/Boolean;" | "Ljava/lang/Character;" => &[SERIAL, CMP],
         "Ljava/util/Random;" => &[SERIAL],
         // `java.lang.Class` implements these from API 1 (`Constable` and the
@@ -293,6 +319,26 @@ pub fn jdk_supertypes(class: &str) -> &'static [&'static str] {
         "Ljava/util/Locale;" => &["Ljava/lang/Cloneable;", SERIAL],
         "Ljava/nio/ByteBuffer;" => &["Ljava/nio/Buffer;", CMP],
         "Ljava/nio/CharBuffer;" => &["Ljava/nio/Buffer;", CMP, "Ljava/lang/Appendable;", CS],
+        // The other JDK objects of the helper (§3.4), by the classes of API 1.
+        "Ljava/math/RoundingMode;" => &["Ljava/lang/Enum;", SERIAL, CMP],
+        "Ljavax/crypto/spec/SecretKeySpec;" => &[
+            "Ljava/security/spec/KeySpec;",
+            "Ljavax/crypto/SecretKey;",
+            "Ljava/security/Key;",
+            SERIAL,
+        ],
+        "Ljavax/crypto/spec/IvParameterSpec;" | "Ljavax/crypto/spec/GCMParameterSpec;" => {
+            &["Ljava/security/spec/AlgorithmParameterSpec;"]
+        }
+        "Ljavax/crypto/Mac;" => &["Ljava/lang/Cloneable;"],
+        // Reflective handles (§8.1), by the interfaces of API 1.
+        "Ljava/lang/reflect/Method;"
+        | "Ljava/lang/reflect/Constructor;"
+        | "Ljava/lang/reflect/Field;" => &[
+            "Ljava/lang/reflect/AccessibleObject;",
+            "Ljava/lang/reflect/Member;",
+            "Ljava/lang/reflect/AnnotatedElement;",
+        ],
         _ => &[],
     }
 }
@@ -607,6 +653,7 @@ pub fn to_string(host: &mut dyn Host, v: &EvalValue) -> EvalResult<Rc<[u16]>> {
                 Some(Obj::Builder { text, .. }) => Ok(Rc::from(&text[..])),
                 Some(Obj::Boxed(k, bits)) => boxes::box_to_string(*k, *bits),
                 Some(Obj::Scratch(_)) => host.program_to_string(id),
+                Some(Obj::Recipe { .. }) => host.recipe_to_string(id),
                 Some(Obj::Locale(_)) => refuse(Reason::Unmodelled, "Locale.toString"),
                 _ => refuse(Reason::Identity, "toString"),
             }
@@ -652,6 +699,8 @@ enum EqualsBy {
     Locale(Rc<str>),
     /// A scratch object: its class's override, or identity.
     Scratch,
+    /// A JDK object of the helper: the helper's `equals`.
+    Recipe,
     /// `Object.equals`, identity, which is sound only for objects the original allocates
     /// afresh as the evaluator does: builders, arrays, `Random`, `MessageDigest`.
     Identity,
@@ -685,6 +734,7 @@ pub fn equals(host: &mut dyn Host, a: &EvalValue, b: &EvalValue) -> EvalResult<b
         Some(Obj::Charset(c)) => EqualsBy::Charset(*c),
         Some(Obj::Locale(l)) => EqualsBy::Locale(Rc::clone(l)),
         Some(Obj::Scratch(_)) => EqualsBy::Scratch,
+        Some(Obj::Recipe { .. }) => EqualsBy::Recipe,
         Some(Obj::Builder { .. } | Obj::Array(_) | Obj::Random(_) | Obj::Digest { .. }) => {
             EqualsBy::Identity
         }
@@ -693,6 +743,7 @@ pub fn equals(host: &mut dyn Host, a: &EvalValue, b: &EvalValue) -> EvalResult<b
             | Obj::B64Decoder(_)
             | Obj::ByteBuffer { .. }
             | Obj::CharView { .. }
+            | Obj::Member { .. }
             | Obj::Uninit(_),
         ) => {
             return refuse(
@@ -702,8 +753,10 @@ pub fn equals(host: &mut dyn Host, a: &EvalValue, b: &EvalValue) -> EvalResult<b
         }
         None => return refuse(Reason::Unmodelled, "dangling"),
     };
-    if let EqualsBy::Scratch = by {
-        return host.program_equals(id, b);
+    match by {
+        EqualsBy::Scratch => return host.program_equals(id, b),
+        EqualsBy::Recipe => return host.recipe_equals(id, b),
+        _ => {}
     }
     let other = match b {
         b if b.is_null() => return Ok(false),

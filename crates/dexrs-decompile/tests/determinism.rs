@@ -1,6 +1,7 @@
 //! The determinism oracle (`docs/DECOMPILE.md` §13.7): every fixture is planned and
 //! exported twice, on 1 thread and on 16; the `.java` and `.java.map` files and
-//! `report.json` without its timings are byte-identical.
+//! `report.json` without its timings are byte-identical. `DEXRS_ORACLE_TIDY=0` exports
+//! without the tidy passes, as for the other oracles.
 
 mod common;
 
@@ -54,7 +55,7 @@ mod tests {
             for threads in [1usize, 16] {
                 let opts = DecompileOptions {
                     threads,
-                    ..DecompileOptions::default()
+                    ..common::oracle::options()
                 };
                 let pool = rayon::ThreadPoolBuilder::new()
                     .num_threads(threads)

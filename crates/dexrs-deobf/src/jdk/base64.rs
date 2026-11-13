@@ -268,6 +268,12 @@ pub fn jdk_encode(src: &[u8], variant: B64Variant, padding: bool) -> Vec<u8> {
     out
 }
 
+/// The API level from which `java.util.Base64`'s MIME decoder skips a byte of 0x80 or above
+/// after the encoded data instead of throwing (libcore `ojluni/src/main/java/java/util/
+/// Base64.java`: `base64[src[sp++]]` at android-8.0.0_r1 to android-13.0.0_r1,
+/// `base64[src[sp++] & 0xff]` at android-14.0.0_r1 and android-16.0.0_r1).
+pub(crate) const MIME_HIGH_BYTE_FROM: u32 = 34;
+
 /// `java.util.Base64.Decoder.decode` (`decodedOutLength`'s length check and `decode0` of the
 /// `OpenJDK` class Android ships); `None` where it throws `IllegalArgumentException`.
 #[must_use]
@@ -416,6 +422,19 @@ pub(crate) fn jdk_member(host: &mut dyn Host, m: &JdkMember, args: &[EvalValue])
             } else {
                 bytes(host, args, 1)?.iter().map(|&x| x as u8).collect()
             };
+            // Up to android-13 (API 33) the MIME decoder indexed its table with the signed
+            // byte when it skipped the bytes after the encoded data (`base64[src[sp++]]`),
+            // so a byte of 0x80 or above there throws `ArrayIndexOutOfBoundsException`;
+            // from android-14 (API 34) it is masked and skipped. Refused below API 34.
+            if variant == B64Variant::Mime
+                && host.opts().min_sdk < MIME_HIGH_BYTE_FROM
+                && src.iter().any(|&b| b >= 0x80)
+            {
+                return refuse(
+                    Reason::Platform,
+                    "MIME decode of a byte above 0x7f below API 34",
+                );
+            }
             match jdk_decode(&src, variant) {
                 Some(out) => new_array(
                     host,

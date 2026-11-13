@@ -1446,6 +1446,93 @@ fn objects_and_object_members_refuse_identity() {
     );
 }
 
+/// `getClass()` gives only a class every release gives: an abstract class (`MessageDigest`,
+/// `Charset`, `ByteBuffer`, `CharBuffer`) is never the run-time class, and a helper object
+/// only by its own class's constructor (DEOBF §3.1).
+#[test]
+fn get_class_refuses_abstract_and_factory_classes() {
+    use crate::value::{CharsetKind, DigestAlg, Obj};
+    let mut h = TestHost::new();
+    let bytes = h.heap.alloc(Obj::Array(crate::value::ArrayObj {
+        ty: std::rc::Rc::from("[B"),
+        data: crate::value::ArrData::B(vec![0, 65]),
+        origin: crate::value::Origin::Fresh,
+    }));
+    let bytes = bytes.unwrap();
+    let step = |class: &str, name: &str, desc: &str| dexrs_plugin::BuildStep {
+        member: dexrs_plugin::MemberRef::new(class, name, desc),
+        args: Vec::new(),
+    };
+    let not_exact = [
+        Obj::Digest {
+            alg: DigestAlg::Sha256,
+            name: std::rc::Rc::from(&[0x53u16][..]),
+            data: Vec::new(),
+        },
+        Obj::Charset(CharsetKind::Utf8),
+        Obj::ByteBuffer { array: bytes },
+        Obj::CharView {
+            array: bytes,
+            position: 0,
+        },
+        Obj::Recipe {
+            ty: std::rc::Rc::from("Ljava/security/MessageDigest;"),
+            build: vec![step(
+                "Ljava/security/MessageDigest;",
+                "getInstance",
+                "(Ljava/lang/String;)Ljava/security/MessageDigest;",
+            )],
+        },
+    ];
+    for obj in not_exact {
+        assert!(!obj.class_is_exact(), "{obj:?}");
+        let v = EvalValue::Ref(h.heap.alloc(obj).unwrap());
+        assert_eq!(
+            why!(
+                h,
+                "Ljava/lang/Object;",
+                "getClass",
+                "()Ljava/lang/Class;",
+                [v]
+            ),
+            Reason::Unmodelled
+        );
+    }
+    let spec = Obj::Recipe {
+        ty: std::rc::Rc::from("Ljavax/crypto/spec/SecretKeySpec;"),
+        build: vec![step(
+            "Ljavax/crypto/spec/SecretKeySpec;",
+            "<init>",
+            "([BLjava/lang/String;)V",
+        )],
+    };
+    assert!(spec.class_is_exact());
+    for obj in [
+        Obj::Charset(CharsetKind::Utf8),
+        Obj::Locale(std::rc::Rc::from("en_US")),
+        Obj::Random(1),
+        Obj::B64Decoder(crate::value::B64Variant::Basic),
+    ] {
+        let exact = !matches!(obj, Obj::Charset(_));
+        assert_eq!(obj.class_is_exact(), exact, "{obj:?}");
+    }
+    let loc = EvalValue::Ref(
+        h.heap
+            .alloc(Obj::Locale(std::rc::Rc::from("en_US")))
+            .unwrap(),
+    );
+    assert_eq!(
+        ok!(
+            h,
+            "Ljava/lang/Object;",
+            "getClass",
+            "()Ljava/lang/Class;",
+            [loc]
+        ),
+        Some(WireValue::Class("Ljava/util/Locale;".into()))
+    );
+}
+
 #[test]
 fn random_matches_the_seeded_generator() {
     let mut h = TestHost::new();
@@ -1635,16 +1722,19 @@ fn base64_codecs_fold() {
         ),
         Reason::Throws
     );
+    // java.util.Base64 is confirmed on every release that has it (API 26 on; below it the
+    // kept instruction throws, §3.1): it evaluates at min-sdk 21 too (the MIME rule below
+    // API 34 is java_base64_folds_below_its_api_level_and_refuses_the_old_mime_skip).
     let mut old = TestHost::with_sdk(21);
-    assert_eq!(
-        why!(
-            old,
+    assert!(
+        old.call(
             "Ljava/util/Base64;",
             "getDecoder",
             "()Ljava/util/Base64$Decoder;",
-            []
-        ),
-        Reason::Platform
+            &[]
+        )
+        .unwrap()
+        .is_some()
     );
 }
 
@@ -2496,4 +2586,44 @@ fn jdk_writers_record_the_argument_arrays_they_write() {
         .unwrap();
     assert_eq!(h.heap.take_written().into_iter().collect::<Vec<_>>(), [2]);
     assert!(h.heap.take_written().is_empty());
+}
+
+/// `java.util.Base64` is confirmed on every release that has it (API 26 on); the MIME
+/// decoder's skip of a byte above 0x7f after the encoded data threw up to android-13
+/// (API 33), so it is refused below API 34 and folds from there.
+#[test]
+fn java_base64_folds_below_its_api_level_and_refuses_the_old_mime_skip() {
+    const DEC: &str = "Ljava/util/Base64$Decoder;";
+    const B64: &str = "Ljava/util/Base64;";
+    for sdk in [21, 34] {
+        let mut h = TestHost::with_sdk(sdk);
+        let d = h
+            .call(B64, "getDecoder", "()Ljava/util/Base64$Decoder;", &[])
+            .unwrap()
+            .unwrap();
+        let s = h.s("aGk=");
+        let out = h
+            .eval(DEC, "decode", "(Ljava/lang/String;)[B", &[d, s])
+            .unwrap();
+        assert_eq!(out, Some(bytes(b"hi")), "sdk {sdk}");
+        let m = h
+            .call(B64, "getMimeDecoder", "()Ljava/util/Base64$Decoder;", &[])
+            .unwrap()
+            .unwrap();
+        let input = h.v(&bytes(&[b'a', b'G', b'k', b'=', 0xC3]));
+        let got = h.call(DEC, "decode", "([B)[B", &[m.clone(), input]);
+        if sdk < 34 {
+            assert_eq!(got.unwrap_err().reason, Reason::Platform);
+        } else {
+            let v = got.unwrap().unwrap();
+            assert_eq!(h.heap.export(&v, "[B"), Some(bytes(b"hi")));
+        }
+        // Without such a byte the MIME decoder folds at every level.
+        let input = h.v(&bytes(b"aG\r\nk="));
+        let v = h
+            .call(DEC, "decode", "([B)[B", &[m, input])
+            .unwrap()
+            .unwrap();
+        assert_eq!(h.heap.export(&v, "[B"), Some(bytes(b"hi")));
+    }
 }

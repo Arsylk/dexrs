@@ -14,10 +14,25 @@
 //! left out is still scanned in full.
 //!
 //! The merge decides, in `ClassId` order: the untrusted writes (§4.3), the init graph and
-//! `during(D)` (§4.2), the static values (§4.4 to §4.6, §10.5, §10.7), init-purity (§4.2) and
-//! the instance `String` fields (§4.7), with the disqualifications of §4.1. Every reflective
-//! lookup or invocation counts as unresolved (stage 4b adds §8.1's resolution), and the facts
-//! never call the JVM helper.
+//! `during(D)` (§4.2), the static values (§4.4 to §4.6, §10.5, §10.7), the in-`<clinit>`
+//! reads (§4.6), init-purity (§4.2) and the instance `String` fields (§4.7), with the
+//! disqualifications of §4.1. The facts never call the JVM helper.
+//!
+//! Reflective writes and lookups (§4.3, §4.4) are resolved through §8.1 ([`crate::reflect`])
+//! where the class and the name are constants, narrowed by the class and the name where only
+//! they are, traced to the static that holds the handle (a `Field`, `Unsafe` offset,
+//! `Atomic*FieldUpdater` or `VarHandle` stored only by its class's `<clinit>` prefix, a
+//! *holder*), and otherwise limited by what the operation can write: an unresolved `Unsafe`
+//! write reaches the instance fields of its value kind of the classes its object operand may
+//! be an instance of, and static fields only when the program names `staticFieldOffset` or
+//! `staticFieldBase`; an updater only `volatile` instance fields of its kind; a `VarHandle`
+//! write only fields that are not `final` (§3.6 P18, from its API level on). With the option
+//! `trust-statics` (§4.1's fifth assumption, on by default) three strict rules are set aside:
+//! (a) a write that does not resolve to one field reaches no static field; (b) a lookup that
+//! does not resolve to one field makes no static array mutable; (c) `during(D)` and §4.6
+//! rule 3 do not follow framework-callback edges (init-purity does). The facts record which
+//! rule each value and in-`<clinit>` read rests on, by deciding each class again under the
+//! strict rules one at a time ([`EvalFacts::trust_counts`]).
 //!
 //! Fuel (§1.5): the scan charges one unit per instruction it scans or simulates, the lift
 //! cost of every method it lifts and one unit per array element and string code unit it
@@ -57,7 +72,9 @@ mod ir;
 mod merge;
 mod method;
 mod purity;
+mod refl;
 mod sim;
+mod worlds;
 
 use std::sync::Arc;
 
@@ -68,7 +85,8 @@ use dexrs_plugin::{ClassScan, StageCx, WireValue};
 use crate::facts::EvalFacts;
 // The report types of the facts (§12.3), re-exported from the crate root with this module.
 pub use crate::facts::{
-    ClinitOrderRefusal, DuringEnlargement, EnlargeCause, UnresolvedWrite, UnscannedReason,
+    ClinitOrderRefusal, DuringEnlargement, EnlargeCause, TrustCounts, TrustRule, UnresolvedWrite,
+    UnscannedReason, WriteKind,
 };
 
 pub(crate) use ir::Denote;
@@ -116,15 +134,7 @@ pub(crate) enum Edge {
     Init(Denote),
 }
 
-/// What made a reflective write untrusted (§4.3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) enum Poison {
-    /// An unresolvable `Field.set*`: every field of every class the `Class` value denotes.
-    Fields(Denote),
-    /// An `Unsafe`, `VarHandle` or `Atomic*FieldUpdater` write whose target does not
-    /// resolve: every field of the program.
-    Everything,
-}
+pub(crate) use refl::{Lookup, Write};
 
 /// What the scan recorded of one method with code.
 #[derive(Clone, Debug)]
@@ -158,10 +168,20 @@ pub(crate) struct MethodScan {
     /// The static array fields a value read from which it writes as a class-init helper:
     /// mutable unless the helper is one (§4.4, §10.4).
     pub helper_array_bad: Vec<FieldId>,
-    /// Its reflective writes that do not resolve (§4.3).
-    pub poison: Vec<(CodeUnit, Poison)>,
-    /// What its reflective field lookups (`getField` and the others) are made on (§4.4).
-    pub lookups: Vec<Denote>,
+    /// Its reflective, method-handle, `Unsafe`, field-updater and `VarHandle` writes (§4.3),
+    /// with what each may write.
+    pub poison: Vec<(CodeUnit, Write)>,
+    /// Its reflective field lookups (`getField` and the others, §4.4), with what each may
+    /// denote.
+    pub lookups: Vec<Lookup>,
+    /// The stores of its class's own statics in the straight-line prefix of its `<clinit>`
+    /// (exact or not), with the handle each stores when the static's type can hold one (a
+    /// `Field`, `VarHandle`, updater or `long` holder, §4.3).
+    pub holder_stores: Vec<(FieldId, CodeUnit, refl::Stored)>,
+    /// Whether it names `Unsafe.staticFieldOffset` or `staticFieldBase`: an invoke of either
+    /// on any `Unsafe` class, a method handle to one, or a `const-string` equal to either
+    /// name (§4.3).
+    pub static_offsets: bool,
     /// The static fields a value read from which reaches a use §4.4 does not allow.
     pub array_bad: Vec<FieldId>,
     /// The resolved static fields it reads, sorted.
@@ -208,6 +228,26 @@ pub(crate) struct SimScan {
     /// The calls and class initialisations of the prefix before each `String` store (§4.6
     /// rule 3).
     pub trace: PrefixTrace,
+    /// The reads of the class's own statics in `<clinit>`'s prefix the simulation evaluated
+    /// exactly, with their values (§4.6's in-`<clinit>` reads), for the merge to keep
+    /// those whose fields it trusts.
+    pub clinit_reads: Vec<ClinitCandidate>,
+}
+
+/// A read of one of the class's own statics in `<clinit>`'s prefix that the simulation
+/// evaluated exactly (§4.6), and what its value rests on.
+#[derive(Clone, Debug)]
+pub(crate) struct ClinitCandidate {
+    /// The read's code unit in `<clinit>`.
+    pub at: CodeUnit,
+    /// Its position in the prefix (an index into the instructions the run executed).
+    pub pos: usize,
+    /// The value the simulation held there.
+    pub value: Arc<WireValue>,
+    /// The own statics the value depends on: the static read, the statics whose arrays the
+    /// reads of its index chain went through, and the statics it was computed from. Each must
+    /// have no untrusted write and, when it holds an array, an array that passes §4.4.
+    pub deps: Vec<FieldId>,
 }
 
 /// The value a `<clinit>` simulation recorded for a static (§4.5).
@@ -344,6 +384,8 @@ impl MethodScan {
             helper_array_bad: Vec::new(),
             poison: Vec::new(),
             lookups: Vec::new(),
+            holder_stores: Vec::new(),
+            static_offsets: false,
             array_bad: Vec::new(),
             reads: Vec::new(),
             handle_fields: Vec::new(),

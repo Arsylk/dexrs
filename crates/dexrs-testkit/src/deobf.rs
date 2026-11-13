@@ -2,13 +2,16 @@
 //! "Plugin phase oracles").
 //!
 //! - The fixture sets under `fixtures/src/deobf/<set>/` ([`deobf_sets`], [`DeobfSet`]): the
-//!   jadx-string-decrypt plugin's samples, their `stubs/` (oracle-only `android.*` classes,
-//!   never dexed) and their three DEX variants ([`DeobfVariant`]), compiled for the oracles with
-//!   [`DeobfSet::compile`].
+//!   jadx-string-decrypt plugin's samples and the `trust` set of plugin run P4 (§13.1, whose
+//!   deliberate violation [`DeobfSet::trust_violations`] names), their `stubs/` (oracle-only
+//!   `android.*` classes, never dexed) and their three DEX variants ([`DeobfVariant`]), compiled
+//!   for the oracles with [`DeobfSet::compile`].
 //! - The manifest `fixtures/src/deobf/manifest.tsv` ([`deobf_manifest`], [`DeobfManifestRow`]):
-//!   one row per assertion of the plugin's six fixture tests, with what the row needs (helper,
-//!   stage, mode) and how to check it on a printed class ([`DeobfManifestRow::holds`]); texts are
-//!   literals or patterns of a small regular-expression subset ([`DeobfPattern`]).
+//!   one row per assertion of the plugin's six fixture tests and of the trust set, with what
+//!   the row needs (helper, stage, mode; stage 4b written as the plugin run, `P4` or `P5`, that
+//!   builds it, [`DeobfManifestRow::waits_for`]) and how to check it on a printed class
+//!   ([`DeobfManifestRow::holds`]); texts are literals or patterns of a small
+//!   regular-expression subset ([`DeobfPattern`]).
 //! - The probe driver ([`deobf_probe_records`], [`deobf_probe`]): fold records (the JSON of
 //!   `dexrs_plugin::FoldRecord`, as `stage_records` gives them) become the input of `javacheck
 //!   probe`, without the records the tests must not write, and its answer is parsed
@@ -16,8 +19,8 @@
 //! - The execution driver ([`deobf_exec`]): `javacheck exec` with `jvm_options` (the encoding and
 //!   one of the two locales of `docs/DEOBF.md` §13.3, [`DeobfLocale`]) and the sets' stubs.
 //!
-//! The stage that writes fold records is the next run's; these drivers take the records as
-//! JSON so that this crate needs no dependency on `dexrs-plugin`.
+//! The drivers take the stage's fold records as JSON so that this crate needs no dependency on
+//! `dexrs-plugin`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -30,15 +33,17 @@ use crate::json::JsonValue;
 use crate::{fixtures_dir, workspace_root};
 
 /// The deobfuscation fixture sets of `docs/DEOBF.md` §13.1, in the order the contract names
-/// them (the plugin's `overhaul-src`, `opaque-src`, `seed-pool-src`, `scratch-object-src`,
-/// `stringfog-src` and `crypto-decryptor-src`).
-pub const DEOBF_SETS: [&str; 6] = [
+/// them: the plugin's `overhaul-src`, `opaque-src`, `seed-pool-src`, `scratch-object-src`,
+/// `stringfog-src` and `crypto-decryptor-src`, then `trust`, the set of plugin run P4 that
+/// exercises §4.1's fifth assumption (`trust-statics`) from both sides.
+pub const DEOBF_SETS: [&str; 7] = [
     "overhaul",
     "opaque",
     "seedpool",
     "scratch",
     "stringfog",
     "crypto",
+    "trust",
 ];
 
 /// The `min-sdk` the deobfuscation tests run the stage with, and the `--min-api` the fixture
@@ -174,6 +179,93 @@ impl DeobfStubs {
 const CLOCK_SUBJECTS: [(&str, &str, &str, &str); 1] =
     [("opaque", "op.Guarded", "notOpaque", "()Ljava/lang/String;")];
 
+/// The wrong folds the fixture sets make on purpose with `trust-statics` on (set, violation):
+/// `docs/DEOBF.md` §13.1's `Tamper`, whose `installed()` replaces its decoy table through a
+/// `Field.set` whose name it computes and then reads it, 5678 in the original program, while
+/// the stage folds the read of the decoy to 1234. Execution equivalence with the option on
+/// expects exactly this difference in each locale and variant, and judges any other
+/// difference of the class like that of any other class.
+const TRUST_VIOLATIONS: [(&str, DeobfViolation); 1] = [(
+    "trust",
+    DeobfViolation {
+        class: "tp.Tamper",
+        name: "installed",
+        descriptor: "()I",
+        original: "int:5678",
+        recompiled: "int:1234",
+    },
+)];
+
+/// One wrong fold a fixture set makes on purpose with `trust-statics` on (`docs/DEOBF.md`
+/// §13.1): the method `javacheck exec` runs without arguments, and what it returns in the
+/// original classes and in the recompiled export, as `exec` writes a returned value
+/// (`int:5678`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeobfViolation {
+    /// The method's class (binary name, `tp.Tamper`).
+    pub class: &'static str,
+    /// The method's name.
+    pub name: &'static str,
+    /// The method's descriptor.
+    pub descriptor: &'static str,
+    /// What the original classes return.
+    pub original: &'static str,
+    /// What the recompiled export returns, the wrong fold showing.
+    pub recompiled: &'static str,
+}
+
+impl DeobfViolation {
+    /// Whether `difference`, one entry of the `differences` of a `javacheck exec` set, is this
+    /// violation: its subject is this method, called without arguments, nothing is missing,
+    /// and the only differing component is the outcome, returned [`original`](Self::original)
+    /// by the originals and [`recompiled`](Self::recompiled) by the export.
+    pub fn matches(&self, difference: &JsonValue) -> bool {
+        let text = |v: Option<&JsonValue>| v.and_then(JsonValue::as_string);
+        let subject = difference.get("subject");
+        let field = |k: &str| text(subject.and_then(|s| s.get(k)));
+        if field("class").as_deref() != Some(self.class)
+            || field("name").as_deref() != Some(self.name)
+            || field("descriptor").as_deref() != Some(self.descriptor)
+            || difference.get("missing").is_some()
+            || !difference
+                .get("arguments")
+                .is_none_or(|a| a.items().is_empty())
+        {
+            return false;
+        }
+        let components = difference
+            .get("components")
+            .map(JsonValue::items)
+            .unwrap_or_default();
+        let [c] = components else {
+            return false;
+        };
+        let returned = |k: &str| text(c.get(k).and_then(|v| v.get("returned")));
+        text(c.get("component")).as_deref() == Some("outcome")
+            && returned("original").as_deref() == Some(self.original)
+            && returned("recompiled").as_deref() == Some(self.recompiled)
+    }
+}
+
+impl fmt::Display for DeobfViolation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}.{}{} returning {} in the originals and {} recompiled",
+            self.class, self.name, self.descriptor, self.original, self.recompiled
+        )
+    }
+}
+
+/// The `docs/DEOBF.md` sections that plugin run P5 builds (`docs/ROADMAP.md`, "4b is built in
+/// two plugin runs"): junk and parity statics, forwarders, out-param decoders, framework
+/// queries in arguments (their non-reflective part), junk counters, singletons, the
+/// assumption modes and their `stubs-low`/`stubs-high` oracle. A manifest row of stage `P5`
+/// names at least one of them, one of stage `P4` none.
+const P5_SECTIONS: [&str; 10] = [
+    "§4.8", "§9", "§10.1", "§10.2", "§10.3", "§10.6", "§11", "§11.1", "§11.2", "§13.4",
+];
+
 /// A deobfuscation fixture set: `fixtures/src/deobf/<name>/`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DeobfSet {
@@ -230,6 +322,28 @@ impl DeobfSet {
                     ("descriptor", JsonValue::str(descriptor)),
                 ])
             })
+            .collect()
+    }
+
+    /// The classes of the set that violate `trust-statics` on purpose (binary names; the trust
+    /// set's `tp.Tamper`, `docs/DEOBF.md` §13.1), those of
+    /// [`expected_violations`](Self::expected_violations).
+    pub fn trust_violations(&self) -> Vec<&'static str> {
+        let mut out: Vec<&'static str> =
+            self.expected_violations().iter().map(|v| v.class).collect();
+        out.dedup();
+        out
+    }
+
+    /// The wrong folds the set makes on purpose with `trust-statics` on (`docs/DEOBF.md`
+    /// §13.1, the trust set's `tp.Tamper.installed()`): execution equivalence with the option
+    /// on requires each of them in every locale and variant, and judges every other
+    /// difference, in these classes too, as it judges any.
+    pub fn expected_violations(&self) -> Vec<DeobfViolation> {
+        TRUST_VIOLATIONS
+            .iter()
+            .filter(|(set, _)| *set == self.name)
+            .map(|(_, v)| *v)
             .collect()
     }
 
@@ -528,7 +642,8 @@ pub struct DeobfManifestRow {
     pub r8_folded: Option<String>,
     /// The `docs/DEOBF.md` §3.6 rows the fold rests on (`P2`, ...).
     pub facts: Vec<String>,
-    /// The first ROADMAP stage that must satisfy the row: `3`, `4a` or `4b`.
+    /// The first ROADMAP stage that must satisfy the row: `3`, `4a`, or `P4` or `P5`, the two
+    /// plugin runs that build stage 4b (`docs/ROADMAP.md`, "4b is built in two plugin runs").
     pub stage: String,
     /// The `docs/DEOBF.md` sections the row uses (`§10.6`), empty for `-`.
     pub sections: Vec<String>,
@@ -568,17 +683,30 @@ impl DeobfManifestRow {
         })
     }
 
-    /// Whether the row is required of a run of `stage` (`3`, `4a`, `4b`) in `mode`, with or
-    /// without a JDK: its stage is `stage` or an earlier one, its mode is `mode`, and it needs
-    /// no helper unless a JDK is present (`docs/ROADMAP.md`, the plugin stages' acceptance).
+    /// Whether the row is required of a run of `stage` (`3`, `4a`, `P4`, `P5`; `4b` is the
+    /// whole of stage 4b, `P5`) in `mode`, with or without a JDK: its stage is `stage` or an
+    /// earlier one (`3` < `4a` < `P4` < `P5`), its mode is `mode`, and it needs no helper unless
+    /// a JDK is present (`docs/ROADMAP.md`, the plugin stages' acceptance).
     pub fn required(&self, stage: &str, mode: &DeobfRowMode, jdk: bool) -> bool {
         let order = |s: &str| match s {
             "3" => 0,
             "4a" => 1,
-            "4b" => 2,
-            _ => 3,
+            "P4" => 2,
+            "P5" | "4b" => 3,
+            _ => 4,
         };
         order(&self.stage) <= order(stage) && &self.mode == mode && (jdk || !self.helper)
+    }
+
+    /// The sections the row names that plugin run P5 builds (`§4.8`, `§9`, `§10.1`, `§10.2`,
+    /// `§10.3`, `§10.6`, `§11` and its subsections, `§13.4`): what a row of stage `P5` waits
+    /// for. Empty for a row of stage `P4` or earlier whose features are all built.
+    pub fn waits_for(&self) -> Vec<&str> {
+        self.sections
+            .iter()
+            .map(String::as_str)
+            .filter(|s| P5_SECTIONS.contains(s))
+            .collect()
     }
 }
 
@@ -704,17 +832,19 @@ fn parse_row(cells: &[&str], line: usize) -> Result<DeobfManifestRow, String> {
             let ok = f
                 .strip_prefix('P')
                 .and_then(|n| n.parse::<u32>().ok())
-                .is_some_and(|n| (1..=17).contains(&n));
+                .is_some_and(|n| (1..=18).contains(&n));
             if !ok {
-                return Err(format!("facts names {f}, not a row P1 to P17 of §3.6"));
+                return Err(format!("facts names {f}, not a row P1 to P18 of §3.6"));
             }
         }
         list
     };
     let mut words = stage.split(' ');
     let stage_name = words.next().unwrap_or_default();
-    if !matches!(stage_name, "3" | "4a" | "4b") {
-        return Err(format!("stage {stage_name} is not 3, 4a or 4b"));
+    if !matches!(stage_name, "3" | "4a" | "P4" | "P5") {
+        return Err(format!(
+            "stage {stage_name} is not 3, 4a, P4 or P5 (stage 4b is written as the plugin run, P4 or P5, that builds the row's features)"
+        ));
     }
     let sections: Vec<String> = words.map(str::to_string).collect();
     if sections.is_empty() {
@@ -2155,8 +2285,9 @@ mod tests {
             good.replace("\tno\tno\t", "\tmaybe\tno\t"),
             good.replace("\tno\t-\t", "\tyes\t-\t"),
             good.replace("\tno\t-\t", "\tyes:nothing\t-\t"),
-            good.replace("\t-\t3", "\tP18\t3"),
+            good.replace("\t-\t3", "\tP19\t3"),
             good.replace("3 §6.2", "5 §6.2"),
+            good.replace("3 §6.2", "4b §6.2"),
             good.replace("3 §6.2", "3"),
             good.replace("3 §6.2", "3 6.2"),
             good.replace("default", "noisy"),
@@ -2181,10 +2312,25 @@ mod tests {
         assert!(stage3.required("4b", &DeobfRowMode::Default, false));
         assert!(!stage3.required("3", &DeobfRowMode::DeviceRanges, true));
         let helper = rows.iter().find(|r| r.helper).unwrap();
-        assert_eq!(helper.stage, "4b");
-        assert!(!helper.required("4b", &DeobfRowMode::Default, false));
+        assert_eq!(helper.stage, "P4");
+        assert!(!helper.required("P4", &DeobfRowMode::Default, false));
+        assert!(helper.required("P4", &DeobfRowMode::Default, true));
         assert!(helper.required("4b", &DeobfRowMode::Default, true));
         assert!(!helper.required("3", &DeobfRowMode::Default, true));
+        let p5 = by("scratch-01");
+        assert_eq!(p5.stage, "P5");
+        assert!(!p5.required("P4", &DeobfRowMode::Default, true));
+        assert!(p5.required("P5", &DeobfRowMode::Default, false));
+        assert!(p5.required("4b", &DeobfRowMode::Default, false));
+        assert_eq!(p5.waits_for(), ["§10.6"]);
+        assert!(by("overhaul-30").waits_for().is_empty());
+        let strict = by("trust-02");
+        assert!(strict.required(
+            "P4",
+            &DeobfRowMode::parse("trust-statics=false").unwrap(),
+            false
+        ));
+        assert!(!strict.required("P4", &DeobfRowMode::Default, false));
         assert_eq!(DeobfRowMode::Disabled.plugin_options(), None);
         assert_eq!(
             DeobfRowMode::parse("fold-helper-calls=false")
@@ -2212,17 +2358,29 @@ mod tests {
                 r.id,
                 r.set
             );
-            let test = r.source.split(':').next().unwrap();
-            *per_test.entry(test).or_default() += 1;
+            if r.set != "trust" {
+                let test = r.source.split(':').next().unwrap();
+                *per_test.entry(test).or_default() += 1;
+            }
             if r.plugin.is_some() {
                 assert!(r.reason.is_some(), "{}: a changed row says why", r.id);
             }
-            if r.stage == "4b" {
-                assert!(
-                    !r.sections.is_empty(),
-                    "{}: a 4b row names its sections",
+            // Stage 4b's rows name the plugin run that builds their features
+            // (docs/ROADMAP.md, "4b is built in two plugin runs") and the sections that decide
+            // it: a P5 row waits for at least one section P5 builds, a P4 row for none.
+            match r.stage.as_str() {
+                "P4" => assert!(
+                    !r.sections.is_empty() && r.waits_for().is_empty(),
+                    "{}: a P4 row names its sections and none of P5's ({:?})",
+                    r.id,
+                    r.waits_for()
+                ),
+                "P5" => assert!(
+                    !r.waits_for().is_empty(),
+                    "{}: a P5 row names a section P5 builds",
                     r.id
-                );
+                ),
+                _ => {}
             }
         }
         // 92 assertions in the six tests; nine opaque assertions also checked in the
@@ -2246,7 +2404,12 @@ mod tests {
             .filter(|r| r.mode == DeobfRowMode::DeviceRanges)
             .count();
         assert_eq!(device, 10);
-        assert_eq!(rows.len(), 105);
+        assert_eq!(
+            rows.iter().filter(|r| r.set == "trust").count(),
+            20,
+            "the trust set's rows"
+        );
+        assert_eq!(rows.len(), 125);
         // Every negative out-param site whose plugin assertion names only the kept decoder call
         // has a row that pins the read of its slot, in each mode it is checked in.
         for (method, modes) in [
@@ -2271,9 +2434,128 @@ mod tests {
             .iter()
             .filter(|r| r.required("3", &DeobfRowMode::Default, false))
             .count();
+        let p5: Vec<String> = rows
+            .iter()
+            .filter(|r| r.stage == "P5")
+            .map(|r| format!("{} ({})", r.id, r.waits_for().join(" ")))
+            .collect();
         println!(
-            "manifest: {} rows, {stage3} required at stage 3 (mode default, no helper)",
-            rows.len()
+            "manifest: {} rows, {stage3} required at stage 3 (mode default, no helper); P5 rows, with the sections they wait for: {}",
+            rows.len(),
+            p5.join(", ")
+        );
+    }
+
+    /// The trust set of `docs/DEOBF.md` §13.1: every reader the set has is checked with
+    /// `trust-statics` on (the default) and off, each P4, and the deliberate violation's read
+    /// folds with the option on and is kept with it off.
+    #[test]
+    fn trust_rows_check_every_shape_with_the_option_on_and_off() {
+        let rows = manifest();
+        let off = DeobfRowMode::parse("trust-statics=false").unwrap();
+        let trust: Vec<&DeobfManifestRow> = rows.iter().filter(|r| r.set == "trust").collect();
+        let mut sites: BTreeMap<(String, Option<String>, bool), [usize; 2]> = BTreeMap::new();
+        for r in &trust {
+            assert_eq!(r.stage, "P4", "{}", r.id);
+            assert!(r.reason.is_some(), "{}: a trust row says why", r.id);
+            assert!(
+                r.source.starts_with("trust/"),
+                "{}: the source names the fixture's line",
+                r.id
+            );
+            let side = if r.mode == DeobfRowMode::Default {
+                0
+            } else {
+                assert_eq!(r.mode, off, "{}", r.id);
+                1
+            };
+            sites
+                .entry((r.class.clone(), r.method.clone(), r.helper))
+                .or_default()[side] += 1;
+        }
+        for ((class, method, helper), [on, strict]) in &sites {
+            assert!(
+                *on >= 1 && *strict >= 1,
+                "{class}.{method:?} (helper {helper}): rows with trust-statics on and off"
+            );
+        }
+        for (class, method) in [
+            ("gs.Use", "port"),
+            ("pb.Use", "limit"),
+            ("at.Use", "retries"),
+            ("mj.Screen", "hashCode"),
+            ("tp.Tamper", "secret"),
+        ] {
+            let of = |mode: &DeobfRowMode| -> Vec<DeobfRowKind> {
+                trust
+                    .iter()
+                    .filter(|r| {
+                        r.class == class && r.method.as_deref() == Some(method) && &r.mode == mode
+                    })
+                    .map(|r| r.kind)
+                    .collect()
+            };
+            assert_eq!(
+                of(&DeobfRowMode::Default),
+                [DeobfRowKind::FoldsTo],
+                "{class}.{method}"
+            );
+            assert_eq!(of(&off), [DeobfRowKind::Keeps], "{class}.{method}");
+        }
+        assert_eq!(DeobfSet::new("trust").trust_violations(), ["tp.Tamper"]);
+        assert!(DeobfSet::new("overhaul").trust_violations().is_empty());
+        assert!(DeobfSet::new("overhaul").expected_violations().is_empty());
+    }
+
+    /// `javacheck exec`'s difference record for `tp.Tamper.installed()I` with the given
+    /// outcomes and arguments.
+    fn tamper_difference(original: &str, recompiled: &str, args: &str) -> JsonValue {
+        JsonValue::parse(&format!(
+            r#"{{"subject":{{"class":"tp.Tamper","name":"installed","descriptor":"()I","kind":"method"}},"tuple":0,"arguments":{args},"components":[{{"component":"outcome","original":{{"returned":"{original}"}},"recompiled":{{"returned":"{recompiled}"}},"diff":["outcome.returned: {original} | {recompiled}"]}}]}}"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_expected_violation_is_pinned_to_tamper_installed_and_its_two_values() {
+        let [v] = DeobfSet::new("trust").expected_violations()[..] else {
+            panic!("the trust set has one deliberate violation");
+        };
+        assert_eq!(
+            (v.class, v.name, v.descriptor),
+            ("tp.Tamper", "installed", "()I")
+        );
+        // The difference the oracles observed (target-oracle4/helper-oracle1.log).
+        assert!(v.matches(&tamper_difference("int:5678", "int:1234", "[]")));
+        // Any other outcome, subject, argument or component is not the violation.
+        assert!(!v.matches(&tamper_difference("int:5678", "int:5678", "[]")));
+        assert!(!v.matches(&tamper_difference("int:1234", "int:1234", "[]")));
+        assert!(!v.matches(&tamper_difference("int:5678", "int:1234", "[\"int:1\"]")));
+        let secret = JsonValue::parse(
+            &tamper_difference("int:5678", "int:1234", "[]")
+                .to_json()
+                .replace("\"installed\"", "\"secret\""),
+        )
+        .unwrap();
+        assert!(!v.matches(&secret));
+        let two = JsonValue::parse(&tamper_difference("int:5678", "int:1234", "[]").to_json().replace(
+            "\"diff\":[\"outcome.returned: int:5678 | int:1234\"]}]",
+            "\"diff\":[\"outcome.returned: int:5678 | int:1234\"]},{\"component\":\"statics\",\"original\":{},\"recompiled\":{},\"diff\":[]}]",
+        ))
+        .unwrap();
+        assert_eq!(
+            two.get("components").map(JsonValue::items).map(<[_]>::len),
+            Some(2)
+        );
+        assert!(!v.matches(&two));
+        let missing = JsonValue::parse(
+            r#"{"subject":{"class":"tp.Tamper","name":"installed","descriptor":"()I","kind":"method"},"missing":"recompiled"}"#,
+        )
+        .unwrap();
+        assert!(!v.matches(&missing));
+        assert_eq!(
+            v.to_string(),
+            "tp.Tamper.installed()I returning int:5678 in the originals and int:1234 recompiled"
         );
     }
 
@@ -2353,6 +2635,50 @@ mod tests {
             folded, 7,
             "builderLinear, unbox (2), unboxBool (2), charSequenceLen, requireStatement"
         );
+    }
+
+    /// `docs/DEOBF.md` §6.2: a plain value (a bare static read, an instance `String` field
+    /// read, a constant, or a phi of them) is never a replacement. No `folds-to` row may expect
+    /// one: the method it names computes its value with something beyond loading constants
+    /// and fields (a call, arithmetic, an array read, an allocation) in the d8 debug variant.
+    #[test]
+    fn folds_to_rows_never_expect_a_plain_value() {
+        let rows = manifest();
+        let mut classes: BTreeMap<String, BTreeMap<String, Vec<DexMethod>>> = BTreeMap::new();
+        let plain = |n: &str| {
+            n.starts_with("const")
+                || n.starts_with("sget")
+                || n.starts_with("iget")
+                || n.starts_with("return")
+                || n.starts_with("move")
+                || n == "nop"
+        };
+        let mut checked = 0;
+        for r in rows.iter().filter(|r| r.kind == DeobfRowKind::FoldsTo) {
+            let Some(method) = &r.method else {
+                continue;
+            };
+            let dex = classes
+                .entry(r.set.clone())
+                .or_insert_with(|| dex_classes(&DeobfSet::new(&r.set).dex(DeobfVariant::Debug)));
+            let methods: Vec<&DexMethod> = dex
+                .get(&r.class)
+                .unwrap_or_else(|| panic!("{}: no class {}", r.id, r.class))
+                .iter()
+                .filter(|m| &m.name == method)
+                .collect();
+            assert!(!methods.is_empty(), "{}: no method {method}", r.id);
+            assert!(
+                methods
+                    .iter()
+                    .all(|m| m.mnemonics.iter().any(|n| !plain(n))),
+                "{}: {}.{method} only loads constants and fields: its fold would replace a plain value (§6.2)",
+                r.id,
+                r.class
+            );
+            checked += 1;
+        }
+        println!("§6.2: {checked} folds-to rows on a method, none expecting a plain value");
     }
 
     /// What d8 `--release` removes from and adds to a method's invokes on its own, against d8
@@ -2546,6 +2872,12 @@ mod tests {
             DeobfSet::new("overhaul")
                 .stub_sources(DeobfStubs::Aosp)
                 .is_empty()
+        );
+        assert!(
+            DeobfSet::new("trust")
+                .stub_sources(DeobfStubs::Aosp)
+                .is_empty(),
+            "the trust set runs on the JDK alone"
         );
     }
 

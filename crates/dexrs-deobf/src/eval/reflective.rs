@@ -1,0 +1,825 @@
+//! Evaluating reflection (`docs/DEOBF.md` §8.1, the evaluation half): `Class.forName`, the
+//! member lookups, `setAccessible`, `Method.invoke`, `Constructor.newInstance` and `Field.get*`
+//! over the members [`crate::reflect`] resolves, and the plain queries of `Class`, `Method`,
+//! `Constructor` and `Field` (names, declaring classes, parameter and return types).
+//!
+//! A lookup gives a handle ([`Obj::Member`]) holding the resolved member and whether
+//! `setAccessible(true)` ran on it; an evaluation follows one path, so the flag the call reads
+//! is the one that path set. Every check of §8.1 that fails refuses, never read as the
+//! exception the original throws:
+//!
+//! 1. Unless `setAccessible(true)` ran on the handle, the member is accessible from the class
+//!    of the method holding the call by §8.2 (2) ([`crate::reflect::accessible`]); that ART and
+//!    Dalvik grant at least that is §3.6 P11, and while P11 is not confirmed (its fallback)
+//!    the access rule refuses unless `setAccessible(true)` ran, and `setAccessible` refuses.
+//! 2. For an instance member the receiver is proven non-null and an instance of the declaring
+//!    class, and the body is chosen as §5.3 chooses it (virtual dispatch on the receiver); an
+//!    opaque receiver refuses. A static member ignores the receiver and initialises its class
+//!    as `invoke-static` does.
+//! 3. The argument array is `null`, empty, or an array of the evaluation (§5.5 knows a local
+//!    one), of the parameter count, each element converting to its parameter: a reference
+//!    when it is an instance of the parameter type or `null`; a primitive from a box by
+//!    unboxing and widening (§3.6 P17; on P17's fallback, only its own wrapper type), never
+//!    from `null`.
+//! 4. A throw of the target refuses, as every throw does.
+//!
+//! `Constructor.newInstance` applies (1) and (3), refuses an abstract class, and builds a
+//! scratch object (§5.2) or a modelled framework object (§3.2) before running the constructor.
+//! `Field.get*` applies (1) and (2) and reads a static as `static-get` does (§5.2), an
+//! instance field only of a scratch object. `Field.set*` refuses. With
+//! `fold-reflective-bridges` off nothing reflective is evaluated.
+
+use std::rc::Rc;
+
+use dexrs_model::{AccessFlags, InvokeKind, TypeId};
+
+use super::{Evaluator, MAX_DEPTH, Missing};
+use crate::jdk::{self, JdkMember};
+use crate::reflect::{self, LookupScope, ReflectMethod, ReflectRefusal};
+use crate::refusal::{EvalResult, Reason, Refusal, refuse};
+use crate::value::{ArrData, BoxKind, EvalValue, MemberHandle, Obj, is_reference};
+
+/// The refusal of a resolution: the fuel, or why the lookup failed.
+fn refusal(r: ReflectRefusal) -> Refusal {
+    match r {
+        ReflectRefusal::Budget => Refusal::budget(),
+        other => Refusal::new(Reason::Reflection, other.name()),
+    }
+}
+
+/// The binary name `Class.getName()` returns for descriptor `desc`: `java.lang.String`, `[I`,
+/// `[Ljava.lang.String;`, `int`.
+fn binary_name(desc: &str) -> Option<String> {
+    Some(match desc {
+        "Z" => "boolean".into(),
+        "B" => "byte".into(),
+        "C" => "char".into(),
+        "S" => "short".into(),
+        "I" => "int".into(),
+        "J" => "long".into(),
+        "F" => "float".into(),
+        "D" => "double".into(),
+        "V" => "void".into(),
+        d if d.starts_with('[') => d.replace('/', "."),
+        d => d.strip_prefix('L')?.strip_suffix(';')?.replace('/', "."),
+    })
+}
+
+/// The bits of the box of a primitive evaluator value of type `desc` (§5.1's box form).
+fn box_bits(v: &EvalValue, desc: &str) -> Option<(BoxKind, i64)> {
+    let kind = BoxKind::of_prim(desc)?;
+    let bits = match (v, kind) {
+        (EvalValue::I32(x), BoxKind::Boolean) => i64::from(*x != 0),
+        (EvalValue::I32(x), BoxKind::Char) => i64::from(*x as u16),
+        (EvalValue::I32(x), BoxKind::Float) => i64::from(*x as u32),
+        (EvalValue::I32(x), BoxKind::Byte | BoxKind::Short | BoxKind::Int) => i64::from(*x),
+        (EvalValue::I64(x), BoxKind::Long | BoxKind::Double) => *x,
+        _ => return None,
+    };
+    Some((kind, bits))
+}
+
+/// The value of a box of `kind` holding `bits` converted to primitive type `want` by
+/// unboxing and widening (JLS §5.1.2), or with `exact` only by its own type; `None` when it
+/// does not convert (`IllegalArgumentException` in the original).
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "JLS §5.1.2's widening to float and double rounds to nearest, as Rust's casts do"
+)]
+fn unbox_to(kind: BoxKind, bits: i64, want: &str, exact: bool) -> Option<EvalValue> {
+    let from = kind.prim();
+    if from == want {
+        return Some(match kind {
+            BoxKind::Long | BoxKind::Double => EvalValue::I64(bits),
+            BoxKind::Float => EvalValue::I32(bits as u32 as i32),
+            _ => EvalValue::I32(bits as i32),
+        });
+    }
+    if exact {
+        return None;
+    }
+    // The integral source value, or the float's.
+    let int_like = matches!(
+        kind,
+        BoxKind::Byte | BoxKind::Short | BoxKind::Char | BoxKind::Int
+    );
+    let widens = match from {
+        "B" => matches!(want, "S" | "I" | "J" | "F" | "D"),
+        "S" | "C" => matches!(want, "I" | "J" | "F" | "D"),
+        "I" => matches!(want, "J" | "F" | "D"),
+        "J" => matches!(want, "F" | "D"),
+        "F" => want == "D",
+        _ => false,
+    };
+    if !widens {
+        return None;
+    }
+    Some(match want {
+        "S" | "I" => EvalValue::I32(bits as i32),
+        "J" => EvalValue::I64(bits),
+        "F" if int_like => EvalValue::I32((bits as i32 as f32).to_bits() as i32),
+        "F" => EvalValue::I32((bits as f32).to_bits() as i32),
+        "D" if int_like => EvalValue::I64(f64::from(bits as i32).to_bits() as i64),
+        "D" if kind == BoxKind::Long => EvalValue::I64((bits as f64).to_bits() as i64),
+        "D" => EvalValue::I64(f64::from(f32::from_bits(bits as u32)).to_bits() as i64),
+        _ => return None,
+    })
+}
+
+/// Whether §3.6 row `id` holds from `min_sdk` on, as `platform::ROWS` records it (a row not
+/// recorded is on its fallback).
+fn row_holds(id: &str, min_sdk: u32) -> bool {
+    crate::platform::ROWS
+        .iter()
+        .any(|r| r.id == id && r.confirmed && u32::from(r.from_api) <= min_sdk)
+}
+
+impl Evaluator<'_, '_> {
+    /// Whether §3.6 row `id` holds for this run (or a test assumes it).
+    fn platform(&self, id: &'static str) -> bool {
+        !self.helper.denied.contains(&id)
+            && (self.helper.assumed.contains(&id) || row_holds(id, self.cx.opts.min_sdk))
+    }
+
+    /// Assumes §3.6 row `id` does not hold (its fallback), for tests of the fallbacks.
+    #[cfg(test)]
+    pub(crate) fn deny_platform(&mut self, id: &'static str) {
+        self.helper.denied.push(id);
+    }
+
+    /// Assumes §3.6 row `id` holds, for tests of the rules that rest on it.
+    #[cfg(test)]
+    pub(crate) fn assume_platform(&mut self, id: &'static str) {
+        self.helper.assumed.push(id);
+    }
+
+    /// Runs a reflection row (`Home::Reflection`) over `args`, the receiver first.
+    ///
+    /// Each reflective call under way counts, with the methods on the evaluator's stack,
+    /// against [`MAX_DEPTH`]: a `Method.invoke` whose target is `Method.invoke` (on a
+    /// self-referential argument array) re-enters here without interpreting a body, and
+    /// would otherwise recurse without bound.
+    pub(crate) fn reflect_row(
+        &mut self,
+        row: &'static JdkMember,
+        args: &[EvalValue],
+    ) -> EvalResult<Option<EvalValue>> {
+        if !self.cx.opts.fold_reflective_bridges {
+            return refuse(Reason::Reflection, "fold-reflective-bridges is off");
+        }
+        if self.depth() > MAX_DEPTH {
+            return refuse(Reason::Depth, "reflective call depth");
+        }
+        self.reflect_depth += 1;
+        let out = self.reflect_inner(row, args);
+        self.reflect_depth -= 1;
+        out
+    }
+
+    /// The body of [`reflect_row`](Self::reflect_row), one reflective nesting level deep.
+    fn reflect_inner(
+        &mut self,
+        row: &'static JdkMember,
+        args: &[EvalValue],
+    ) -> EvalResult<Option<EvalValue>> {
+        // One unit, and one per element of every string or array argument (§3.3).
+        let units = args
+            .iter()
+            .map(|a| jdk::content_len(&self.heap, a) as u64)
+            .fold(1u64, u64::saturating_add);
+        self.charge(units)?;
+        match (row.class, row.name) {
+            ("Ljava/lang/Class;", "forName") if args.len() == 1 => self.for_name(args),
+            ("Ljava/lang/Class;", "getMethod" | "getDeclaredMethod") => {
+                let scope = scope_of(row.name);
+                let class = Self::class_arg(args, 0)?;
+                let name = self.name_arg(args, 1)?;
+                let params = self.class_array(args.get(2))?;
+                let params: Vec<&str> = params.iter().map(|p| &**p).collect();
+                let p = self.cx.program;
+                let m = reflect::find_method(p, &class, &name, &params, scope, &mut self.fuel)
+                    .map_err(refusal)?;
+                self.note_member_api(&m.name, &m.descriptor, m.home)?;
+                self.handle(MemberHandle::Method(m))
+            }
+            ("Ljava/lang/Class;", "getConstructor" | "getDeclaredConstructor") => {
+                let scope = scope_of(row.name);
+                let class = Self::class_arg(args, 0)?;
+                let params = self.class_array(args.get(1))?;
+                let params: Vec<&str> = params.iter().map(|p| &**p).collect();
+                let p = self.cx.program;
+                let m = reflect::find_constructor(p, &class, &params, scope, &mut self.fuel)
+                    .map_err(refusal)?;
+                self.note_member_api(&m.name, &m.descriptor, m.home)?;
+                self.handle(MemberHandle::Constructor(m))
+            }
+            ("Ljava/lang/Class;", "getField" | "getDeclaredField") => {
+                let scope = scope_of(row.name);
+                let class = Self::class_arg(args, 0)?;
+                let name = self.name_arg(args, 1)?;
+                let p = self.cx.program;
+                let f = reflect::find_field(p, &class, &name, scope, &mut self.fuel)
+                    .map_err(refusal)?;
+                self.note_member_api(&f.name, &f.ty, f.home)?;
+                self.handle(MemberHandle::Field(f))
+            }
+            ("Ljava/lang/Class;", "getName") => {
+                let class = Self::class_arg(args, 0)?;
+                let name =
+                    binary_name(&class).ok_or(Refusal::new(Reason::Unmodelled, "class name"))?;
+                let units: Vec<u16> = name.encode_utf16().collect();
+                jdk::new_string(self, units)
+            }
+            ("Ljava/lang/Class;", "isArray") => {
+                let class = Self::class_arg(args, 0)?;
+                Ok(Some(EvalValue::I32(i32::from(class.starts_with('[')))))
+            }
+            ("Ljava/lang/Class;", "isPrimitive") => {
+                let class = Self::class_arg(args, 0)?;
+                Ok(Some(EvalValue::I32(i32::from(class.len() == 1))))
+            }
+            ("Ljava/lang/Class;", "getComponentType") => {
+                let class = Self::class_arg(args, 0)?;
+                Ok(Some(match class.strip_prefix('[') {
+                    Some(c) => EvalValue::Class(Rc::from(c)),
+                    None => EvalValue::Null,
+                }))
+            }
+            ("Ljava/lang/reflect/AccessibleObject;", "setAccessible") => self.set_accessible(args),
+            ("Ljava/lang/reflect/AccessibleObject;", "isAccessible") => {
+                let (_, accessible) = self.member_arg(args)?;
+                Ok(Some(EvalValue::I32(i32::from(accessible))))
+            }
+            ("Ljava/lang/reflect/Method;", "invoke") => self.method_invoke(args),
+            ("Ljava/lang/reflect/Constructor;", "newInstance") => self.new_instance_of(args),
+            ("Ljava/lang/reflect/Field;", "get" | "getInt" | "getLong" | "getBoolean") => {
+                self.field_get(row.name, args)
+            }
+            ("Ljava/lang/reflect/Field;", "set") => {
+                refuse(Reason::Reflection, "Field.set (DEOBF §8.1)")
+            }
+            (_, "getName") => {
+                let (h, _) = self.member_arg(args)?;
+                let name = match &h {
+                    MemberHandle::Method(m) => m.name.to_string(),
+                    MemberHandle::Field(f) => f.name.to_string(),
+                    MemberHandle::Constructor(c) => {
+                        binary_name(self.desc(c.declaring)).unwrap_or_default()
+                    }
+                };
+                let units: Vec<u16> = name.encode_utf16().collect();
+                jdk::new_string(self, units)
+            }
+            (_, "getDeclaringClass") => {
+                let (h, _) = self.member_arg(args)?;
+                let ty = match &h {
+                    MemberHandle::Method(m) | MemberHandle::Constructor(m) => m.declaring,
+                    MemberHandle::Field(f) => f.declaring,
+                };
+                Ok(Some(EvalValue::Class(Rc::from(self.desc(ty)))))
+            }
+            (_, "getReturnType") => match self.member_arg(args)?.0 {
+                MemberHandle::Method(m) => Ok(Some(EvalValue::Class(Rc::from(m.ret())))),
+                _ => refuse(Reason::Unmodelled, "getReturnType"),
+            },
+            (_, "getType") => match self.member_arg(args)?.0 {
+                MemberHandle::Field(f) => Ok(Some(EvalValue::Class(Rc::from(&*f.ty)))),
+                _ => refuse(Reason::Unmodelled, "getType"),
+            },
+            (_, "getParameterTypes" | "getParameterCount") => {
+                let (h, _) = self.member_arg(args)?;
+                let (MemberHandle::Method(m) | MemberHandle::Constructor(m)) = &h else {
+                    return refuse(Reason::Unmodelled, row.name);
+                };
+                let params: Vec<EvalValue> = m
+                    .params()
+                    .into_iter()
+                    .map(|p| EvalValue::Class(Rc::from(p)))
+                    .collect();
+                if row.name == "getParameterCount" {
+                    return Ok(Some(EvalValue::I32(params.len() as i32)));
+                }
+                jdk::new_array(self, "[Ljava/lang/Class;", ArrData::L(params))
+            }
+            (_, "isVarArgs") => match self.member_arg(args)?.0 {
+                MemberHandle::Method(m) => Ok(Some(EvalValue::I32(i32::from(
+                    m.access.contains(AccessFlags::VARARGS),
+                )))),
+                _ => refuse(Reason::Unmodelled, "isVarArgs"),
+            },
+            _ => refuse(Reason::Reflection, row.name),
+        }
+    }
+
+    /// Records the API level of the framework member `name` `desc` of class `home` (§3.1,
+    /// §3.6 P16), whose lookup fails on an older release ([`Evaluator::note_api`]); a
+    /// program member names none.
+    fn note_member_api(&mut self, name: &str, desc: &str, home: TypeId) -> EvalResult<()> {
+        if self.is_program_class(home) {
+            return Ok(());
+        }
+        let class = self.desc(home);
+        let api = jdk::lookup(class, name, desc)
+            .map(|r| r.api)
+            .or_else(|| (name == "<init>").then(|| jdk::class_api(class)).flatten());
+        self.note_api(api, Missing::Lookup)
+    }
+
+    /// A new handle object.
+    fn handle(&mut self, handle: MemberHandle) -> EvalResult<Option<EvalValue>> {
+        let id = self.heap.alloc(Obj::Member {
+            handle,
+            accessible: false,
+        })?;
+        Ok(Some(EvalValue::Ref(id)))
+    }
+
+    /// `Class.forName(name)` with a constant name: the class it denotes; a program class's
+    /// initialisation is among the path's effects, as for `invoke-static` (§7.1 (c)).
+    fn for_name(&mut self, args: &[EvalValue]) -> EvalResult<Option<EvalValue>> {
+        let name = self.name_arg(args, 0)?;
+        let p = self.cx.program;
+        let c = reflect::class_for_name(p, &name).map_err(refusal)?;
+        match (c.kind, c.ty) {
+            (reflect::ReflectClassKind::Program, Some(ty)) => {
+                self.effects.inits.insert(ty);
+            }
+            (reflect::ReflectClassKind::Framework, Some(ty)) => {
+                self.effects.inits.insert(ty);
+                let api = jdk::class_api(&c.desc);
+                self.note_api(api, Missing::Lookup)?;
+            }
+            _ => {}
+        }
+        Ok(Some(EvalValue::Class(Rc::from(&*c.desc))))
+    }
+
+    /// Argument `i` as a `Class` value's descriptor; `null` throws in the original.
+    fn class_arg(args: &[EvalValue], i: usize) -> EvalResult<Rc<str>> {
+        match args.get(i) {
+            Some(EvalValue::Class(c)) => Ok(Rc::clone(c)),
+            Some(v) if v.is_null() => refuse(Reason::Throws, "null Class"),
+            Some(EvalValue::Opaque(_)) => refuse(Reason::Opaque, "opaque Class"),
+            _ => refuse(Reason::Unmodelled, "not a Class"),
+        }
+    }
+
+    /// Argument `i` as a non-null string's code units.
+    fn name_arg(&self, args: &[EvalValue], i: usize) -> EvalResult<Rc<[u16]>> {
+        let v = args
+            .get(i)
+            .ok_or(Refusal::new(Reason::Unmodelled, "argument count"))?;
+        self.heap
+            .str_of(v)?
+            .ok_or(Refusal::new(Reason::Throws, "null name"))
+    }
+
+    /// A `Class[]` argument as parameter descriptors: `null` or empty for no parameters.
+    fn class_array(&self, v: Option<&EvalValue>) -> EvalResult<Vec<Rc<str>>> {
+        let Some(v) = v else {
+            return refuse(Reason::Unmodelled, "argument count");
+        };
+        let Some(a) = self.heap.array_of(v)? else {
+            return Ok(Vec::new());
+        };
+        let ArrData::L(items) = &a.data else {
+            return refuse(Reason::Unmodelled, "not a Class[]");
+        };
+        items
+            .iter()
+            .map(|e| match e {
+                EvalValue::Class(c) => Ok(Rc::clone(c)),
+                EvalValue::Opaque(_) => refuse(Reason::Opaque, "opaque parameter type"),
+                e if e.is_null() => refuse(Reason::Reflection, "null parameter type"),
+                _ => refuse(Reason::Unmodelled, "not a Class"),
+            })
+            .collect()
+    }
+
+    /// The receiver of a handle member: the handle and its access flag.
+    fn member_arg(&self, args: &[EvalValue]) -> EvalResult<(MemberHandle, bool)> {
+        match args.first() {
+            Some(EvalValue::Ref(id)) => match self.heap.get(*id) {
+                Some(Obj::Member { handle, accessible }) => Ok((handle.clone(), *accessible)),
+                _ => refuse(Reason::Unmodelled, "not a reflective handle"),
+            },
+            Some(v) if v.is_null() => refuse(Reason::Throws, "null handle"),
+            Some(EvalValue::Opaque(_)) => refuse(Reason::Opaque, "opaque handle"),
+            _ => refuse(Reason::Unmodelled, "not a reflective handle"),
+        }
+    }
+
+    /// `setAccessible(flag)` on a handle: recorded on it (§8.1), when §3.6 P11 confirms that
+    /// it succeeds on a program member; a framework member, or P11 on its fallback, refuses.
+    fn set_accessible(&mut self, args: &[EvalValue]) -> EvalResult<Option<EvalValue>> {
+        let (handle, _) = self.member_arg(args)?;
+        let flag = match args.get(1) {
+            Some(EvalValue::I32(b)) => *b != 0,
+            Some(EvalValue::Opaque(_)) => return refuse(Reason::Opaque, "opaque flag"),
+            _ => return refuse(Reason::Unmodelled, "setAccessible argument"),
+        };
+        if !self.platform("P11") {
+            return refuse(
+                Reason::Platform,
+                "setAccessible (DEOBF §3.6 P11 on its fallback)",
+            );
+        }
+        let program = match &handle {
+            MemberHandle::Method(m) | MemberHandle::Constructor(m) => {
+                m.origin == reflect::ReflectOrigin::Program
+            }
+            MemberHandle::Field(f) => f.origin == reflect::ReflectOrigin::Program,
+        };
+        if !program && flag {
+            return refuse(Reason::Reflection, "setAccessible on a framework member");
+        }
+        if let Some(EvalValue::Ref(id)) = args.first() {
+            if let Some(Obj::Member { accessible, .. }) = self.heap.get_mut(*id) {
+                *accessible = flag;
+            }
+        }
+        Ok(None)
+    }
+
+    /// The class of the method whose code holds the reflective call.
+    fn referring_class(&self) -> EvalResult<TypeId> {
+        self.stack
+            .last()
+            .and_then(|&m| self.cx.program.symbols().get_method(m))
+            .map(|s| s.class)
+            .ok_or(Refusal::new(Reason::Unmodelled, "calling method"))
+    }
+
+    /// The program class of a scratch receiver, for the protected-access rule.
+    fn receiver_type(&self, v: &EvalValue) -> Option<TypeId> {
+        match v {
+            EvalValue::Ref(id) => match self.heap.get(*id) {
+                Some(Obj::Scratch(s)) => self.cx.program.symbols().lookup_type(&s.class),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Check (1) of §8.1.
+    fn check_access(
+        &self,
+        accessible: bool,
+        declaring: TypeId,
+        home: TypeId,
+        access: AccessFlags,
+        receiver: Option<TypeId>,
+    ) -> EvalResult<()> {
+        if accessible {
+            return Ok(());
+        }
+        if !self.platform("P11") {
+            return refuse(
+                Reason::Platform,
+                "reflective access without setAccessible (DEOBF §3.6 P11 on its fallback)",
+            );
+        }
+        let referring = self.referring_class()?;
+        if reflect::accessible(
+            self.cx.program,
+            declaring,
+            home,
+            access,
+            referring,
+            receiver,
+        ) {
+            Ok(())
+        } else {
+            refuse(Reason::Throws, "IllegalAccessException")
+        }
+    }
+
+    /// Check (2) of §8.1 for an instance member of `declaring`: the receiver.
+    fn check_receiver(&mut self, recv: &EvalValue, declaring: TypeId) -> EvalResult<()> {
+        match recv {
+            r if r.is_null() => refuse(Reason::Throws, "NullPointerException: null receiver"),
+            EvalValue::Opaque(_) => refuse(Reason::Opaque, "opaque reflective receiver"),
+            r => {
+                let desc = self.desc(declaring);
+                if self.instance_of(r, desc)? {
+                    Ok(())
+                } else {
+                    refuse(Reason::Throws, "IllegalArgumentException: wrong receiver")
+                }
+            }
+        }
+    }
+
+    /// Check (3) of §8.1: the elements of the argument array converted to `params`.
+    fn convert_args(&self, array: &EvalValue, params: &[&str]) -> EvalResult<Vec<EvalValue>> {
+        let items: Vec<EvalValue> = match self.heap.array_of(array)? {
+            None => Vec::new(),
+            Some(a) => match &a.data {
+                ArrData::L(items) => items.clone(),
+                _ => return refuse(Reason::Throws, "IllegalArgumentException: not an Object[]"),
+            },
+        };
+        if items.len() != params.len() {
+            return refuse(Reason::Throws, "IllegalArgumentException: argument count");
+        }
+        let exact = !self.platform("P17");
+        let mut out = Vec::with_capacity(items.len());
+        for (e, p) in items.iter().zip(params) {
+            if is_reference(p) {
+                match e {
+                    e if e.is_null() => out.push(EvalValue::Null),
+                    // An opaque value may be passed to a callee (§5.1), unchecked: its type
+                    // is the static type of what it stands for, a cast refuses below.
+                    EvalValue::Opaque(_) => return refuse(Reason::Opaque, "opaque argument"),
+                    e if self.instance_of(e, p)? => out.push(e.clone()),
+                    _ => return refuse(Reason::Throws, "IllegalArgumentException: argument type"),
+                }
+                continue;
+            }
+            let (kind, bits) = match e {
+                e if e.is_null() => {
+                    return refuse(Reason::Throws, "IllegalArgumentException: null primitive");
+                }
+                EvalValue::Ref(id) => match self.heap.get(*id) {
+                    Some(Obj::Boxed(k, b)) => (*k, *b),
+                    _ => {
+                        return refuse(Reason::Throws, "IllegalArgumentException: argument type");
+                    }
+                },
+                EvalValue::Opaque(_) => return refuse(Reason::Opaque, "opaque argument"),
+                _ => return refuse(Reason::Unmodelled, "argument"),
+            };
+            match unbox_to(kind, bits, p, exact) {
+                Some(v) => out.push(v),
+                None if exact => {
+                    return refuse(
+                        Reason::Platform,
+                        "a widening argument conversion (DEOBF §3.6 P17 on its fallback)",
+                    );
+                }
+                None => return refuse(Reason::Throws, "IllegalArgumentException: conversion"),
+            }
+        }
+        Ok(out)
+    }
+
+    /// The invoke kind of a call of `m`: from its declaration.
+    fn kind_of(&self, m: &ReflectMethod) -> InvokeKind {
+        if m.is_static() {
+            InvokeKind::Static
+        } else if m.access.is_private() || m.is_constructor() {
+            InvokeKind::Direct
+        } else if self
+            .cx
+            .program
+            .class_decl(m.declaring)
+            .is_some_and(|d| d.class_access.is_interface())
+        {
+            InvokeKind::Interface
+        } else {
+            InvokeKind::Virtual
+        }
+    }
+
+    /// Calls resolved method `m` with `kind` over `args` (the receiver first): its program
+    /// definition, or the framework member's row.
+    fn call_member(
+        &mut self,
+        m: &ReflectMethod,
+        kind: InvokeKind,
+        args: &[EvalValue],
+    ) -> EvalResult<Option<EvalValue>> {
+        if let Some(id) = m.id {
+            return self.invoke_inner(kind, id, args);
+        }
+        // A framework member the program does not reference: its row, dispatched on the
+        // receiver's class for an instance member.
+        let class = self.desc(m.home);
+        let row = match args.first().filter(|_| kind != InvokeKind::Static) {
+            Some(recv) => {
+                let runtime = self
+                    .heap
+                    .runtime_desc(recv)
+                    .ok_or(Refusal::new(Reason::Unmodelled, "receiver class"))?;
+                jdk::lookup_dispatched(class, &runtime, &m.name, &m.descriptor)
+            }
+            None => jdk::lookup(class, &m.name, &m.descriptor),
+        };
+        // The lookup that returned the handle recorded what the member's absence throws.
+        let Some(row) = row else {
+            self.note_api(None, Missing::Nothing)?;
+            return refuse(Reason::Unmodelled, "framework member");
+        };
+        self.note_api(Some(row.api), Missing::Nothing)?;
+        if kind == InvokeKind::Static {
+            self.effects.inits.insert(m.declaring);
+        }
+        let out = self.run_jdk_row(row, args);
+        let written = self.heap.take_written();
+        self.effects.written_args.extend(written);
+        out
+    }
+
+    /// `Method.invoke(receiver, args)` (§8.1 (1) to (4)).
+    fn method_invoke(&mut self, args: &[EvalValue]) -> EvalResult<Option<EvalValue>> {
+        let (handle, accessible) = self.member_arg(args)?;
+        let MemberHandle::Method(m) = handle else {
+            return refuse(Reason::Unmodelled, "invoke on another handle");
+        };
+        let recv = args
+            .get(1)
+            .ok_or(Refusal::new(Reason::Unmodelled, "argument count"))?;
+        let array = args
+            .get(2)
+            .ok_or(Refusal::new(Reason::Unmodelled, "argument count"))?;
+        let receiver = if m.is_static() {
+            None
+        } else {
+            self.receiver_type(recv)
+        };
+        self.check_access(accessible, m.declaring, m.home, m.access, receiver)?;
+        let mut call = Vec::new();
+        if !m.is_static() {
+            self.check_receiver(recv, m.declaring)?;
+            call.push(recv.clone());
+        }
+        let params = m.params();
+        call.extend(self.convert_args(array, &params)?);
+        let kind = self.kind_of(&m);
+        let out = self.call_member(&m, kind, &call)?;
+        let ret = m.ret();
+        match out {
+            None => Ok(Some(EvalValue::Null)),
+            Some(v) if ret.len() == 1 => {
+                let (k, bits) =
+                    box_bits(&v, ret).ok_or(Refusal::new(Reason::Unmodelled, "result kind"))?;
+                Ok(Some(EvalValue::Ref(self.heap.alloc(Obj::Boxed(k, bits))?)))
+            }
+            Some(v) => Ok(Some(v)),
+        }
+    }
+
+    /// `Constructor.newInstance(args)` (§8.1: checks (1) and (3), an abstract class refused).
+    fn new_instance_of(&mut self, args: &[EvalValue]) -> EvalResult<Option<EvalValue>> {
+        let (handle, accessible) = self.member_arg(args)?;
+        let MemberHandle::Constructor(c) = handle else {
+            return refuse(Reason::Unmodelled, "newInstance on another handle");
+        };
+        let array = args
+            .get(1)
+            .ok_or(Refusal::new(Reason::Unmodelled, "argument count"))?;
+        self.check_access(accessible, c.declaring, c.home, c.access, None)?;
+        let abstract_class = self
+            .cx
+            .program
+            .class_decl(c.declaring)
+            .is_some_and(|d| d.class_access.is_abstract() || d.class_access.is_interface());
+        if abstract_class {
+            return refuse(Reason::Throws, "InstantiationException: abstract class");
+        }
+        let params = c.params();
+        let rest = self.convert_args(array, &params)?;
+        let obj = self.new_instance(c.declaring)?;
+        let mut call = vec![obj.clone()];
+        call.extend(rest);
+        self.call_member(&c, InvokeKind::Direct, &call)?;
+        Ok(Some(obj))
+    }
+
+    /// `Field.get`, `getInt`, `getLong`, `getBoolean` (§8.1: checks (1) and (2)).
+    fn field_get(&mut self, which: &str, args: &[EvalValue]) -> EvalResult<Option<EvalValue>> {
+        let (handle, accessible) = self.member_arg(args)?;
+        let MemberHandle::Field(f) = handle else {
+            return refuse(Reason::Unmodelled, "get on another handle");
+        };
+        let recv = args
+            .get(1)
+            .ok_or(Refusal::new(Reason::Unmodelled, "argument count"))?;
+        let receiver = if f.is_static() {
+            None
+        } else {
+            self.receiver_type(recv)
+        };
+        self.check_access(accessible, f.declaring, f.home, f.access, receiver)?;
+        let id = f.id.ok_or(Refusal::new(
+            Reason::Unmodelled,
+            "field outside the program's references",
+        ))?;
+        let v = if f.is_static() {
+            let site = *self
+                .stack
+                .last()
+                .ok_or(Refusal::new(Reason::Unmodelled, "calling method"))?;
+            self.static_get(site, id)?
+        } else {
+            self.check_receiver(recv, f.declaring)?;
+            self.instance_get(recv, id, &f.ty)?
+        };
+        let ty: &str = &f.ty;
+        // The getters widen as the JDK specifies; `get` boxes a primitive.
+        let widened = match (which, ty) {
+            ("get", t) if t.len() == 1 => {
+                let (k, bits) =
+                    box_bits(&v, t).ok_or(Refusal::new(Reason::Unmodelled, "field value"))?;
+                return Ok(Some(EvalValue::Ref(self.heap.alloc(Obj::Boxed(k, bits))?)));
+            }
+            ("get", _) => return Ok(Some(v)),
+            ("getInt", "B" | "S" | "C" | "I") | ("getBoolean", "Z") | ("getLong", "J") => v,
+            ("getLong", "B" | "S" | "C" | "I") => match v {
+                EvalValue::I32(x) => EvalValue::I64(i64::from(x)),
+                _ => return refuse(Reason::Unmodelled, "field value"),
+            },
+            _ => return refuse(Reason::Throws, "IllegalArgumentException: field type"),
+        };
+        Ok(Some(widened))
+    }
+}
+
+/// The lookup scope of `getX` (public) or `getDeclaredX` (declared).
+fn scope_of(name: &str) -> LookupScope {
+    if name.starts_with("getDeclared") {
+        LookupScope::Declared
+    } else {
+        LookupScope::Public
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn binary_names_of_descriptors() {
+        assert_eq!(
+            binary_name("Ljava/lang/String;").unwrap(),
+            "java.lang.String"
+        );
+        assert_eq!(binary_name("La/B$C;").unwrap(), "a.B$C");
+        assert_eq!(binary_name("[I").unwrap(), "[I");
+        assert_eq!(
+            binary_name("[[Ljava/lang/String;").unwrap(),
+            "[[Ljava.lang.String;"
+        );
+        assert_eq!(binary_name("I").unwrap(), "int");
+        assert_eq!(binary_name("X"), None);
+    }
+
+    #[test]
+    #[allow(clippy::cast_precision_loss, reason = "the expected rounding")]
+    fn unboxing_and_widening() {
+        // Own type always converts.
+        assert_eq!(
+            unbox_to(BoxKind::Int, 7, "I", true),
+            Some(EvalValue::I32(7))
+        );
+        // Widening only without `exact` (P17).
+        assert_eq!(unbox_to(BoxKind::Int, 7, "J", true), None);
+        assert_eq!(
+            unbox_to(BoxKind::Int, -7, "J", false),
+            Some(EvalValue::I64(-7))
+        );
+        assert_eq!(
+            unbox_to(BoxKind::Byte, -1, "D", false),
+            Some(EvalValue::I64((-1.0f64).to_bits() as i64))
+        );
+        assert_eq!(
+            unbox_to(BoxKind::Float, i64::from(1.5f32.to_bits()), "D", false),
+            Some(EvalValue::I64(1.5f64.to_bits() as i64))
+        );
+        assert_eq!(
+            unbox_to(BoxKind::Long, 1 << 40, "F", false),
+            Some(EvalValue::I32(((1i64 << 40) as f32).to_bits() as i32))
+        );
+        // Narrowing and boolean never convert.
+        assert_eq!(unbox_to(BoxKind::Long, 1, "I", false), None);
+        assert_eq!(unbox_to(BoxKind::Boolean, 1, "I", false), None);
+        assert_eq!(unbox_to(BoxKind::Char, 65, "S", false), None);
+        assert_eq!(
+            unbox_to(BoxKind::Char, 65, "I", false),
+            Some(EvalValue::I32(65))
+        );
+    }
+
+    #[test]
+    fn boxes_of_primitives() {
+        assert_eq!(
+            box_bits(&EvalValue::I32(1), "Z"),
+            Some((BoxKind::Boolean, 1))
+        );
+        assert_eq!(
+            box_bits(&EvalValue::I32(-1), "C"),
+            Some((BoxKind::Char, 0xffff))
+        );
+        assert_eq!(
+            box_bits(&EvalValue::I32(-1), "B"),
+            Some((BoxKind::Byte, -1))
+        );
+        assert_eq!(
+            box_bits(&EvalValue::I32(-1), "F"),
+            Some((BoxKind::Float, 0xffff_ffff))
+        );
+        assert_eq!(box_bits(&EvalValue::I64(5), "J"), Some((BoxKind::Long, 5)));
+        assert_eq!(box_bits(&EvalValue::I64(5), "I"), None);
+        assert!(!row_holds("P999", 37));
+    }
+}

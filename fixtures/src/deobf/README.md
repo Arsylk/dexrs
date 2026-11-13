@@ -3,8 +3,9 @@
 The fixture sets of `docs/DEOBF.md` §13.1: the Java sources of the
 jadx-string-decrypt plugin's test samples
 (`/opt/github/jadx/jadx-plugins/jadx-string-decrypt/src/test/resources/test-samples`),
-copied unchanged with their package names, and the manifest of the plugin's
-fixture tests. `dexrs-testkit` lists them (`deobf_sets`, `deobf_manifest`) and
+copied unchanged with their package names; the set `trust` of plugin run P4,
+which exercises §4.1's fifth assumption (`trust-statics`) from both sides; and
+the manifest of the plugin's fixture tests and of the trust set. `dexrs-testkit` lists them (`deobf_sets`, `deobf_manifest`) and
 drives the oracles over them (`deobf_probe`, `deobf_exec`).
 
 | set | plugin sample | classes | stubs |
@@ -15,6 +16,65 @@ drives the oracles over them (`deobf_probe`, `deobf_exec`).
 | `scratch` | `scratch-object-src/obf` | `obf.Api`, `Codec`, `HexSink`, `Unfog`, `Use` | none |
 | `stringfog` | `stringfog-src` | `com.github.megatronking.stringfog.IStringFog`, `.xor.StringFogImpl`, `com.yausername.youtubedl_android.StringFog`, `sf.fixture.Use` | none |
 | `crypto` | `crypto-decryptor-src/crypto` | `crypto.fixture.Dec`, `Use` | an AOSP port of `android.util.Base64` |
+| `trust` | written for §13.1 (plugin run P4) | `gs.*`, `pb.*`, `at.*`, `mj.*`, `tp.Tamper` | none: it runs on the JDK alone |
+
+## The trust set
+
+Each package holds a static key table that only one of the strict rules of
+`docs/DEOBF.md` §4.2 to §4.4 blocks, with readers in another class (or in an
+override, for the callback rule), so that each rule's effect stays on its own
+table; with `trust-statics` (the default) every table folds, with
+`trust-statics=false` each is refused, and `tp.Tamper` violates the
+assumption on purpose:
+
+- `gs` (gson's reflective binding): `Binder.bind` sets, by reflection, every
+  declared field of `target.getClass()` whose name is in its argument, the
+  target being a `Bean`. The facts cannot name the field, so the write may
+  reach every field of `Bean` and its subclasses (§4.3; `getClass()` on a value
+  of static type T names T and its subclasses), `Settings.K` included, and the
+  lookup makes `K` mutable (§4.4). Readers `gs.Use.port` (8443) and `host`
+  (`"cfg.local"`, built from the table in a local `char[]`).
+- `pb` (protobuf-lite): `Schema` looks `Msg`'s fields up by names read from
+  its argument (`reflectField`) and writes them through `sun.misc.Unsafe`
+  offsets; the lookup may obtain `Msg.K` (§4.4), while the Unsafe write
+  reaches instance fields only (§4.3, §3.6 P18). `Wire` is written through the
+  offset of a `Field` its caller passes and nothing looks it up: its table is
+  the one of the set the strict rules do not block (when P18 holds). Readers
+  `pb.Use.limit` (4096, `Msg.K`) and `window` (512, `Wire.K`). Nothing names
+  `staticFieldOffset` or `staticFieldBase`, and no method takes an offset as an
+  argument, so execution equivalence never writes through an offset it made
+  up.
+- `at` (an `AtomicReferenceFieldUpdater` held in a static, as kotlinx.atomicfu
+  and guava's `AbstractFuture` hold theirs): `Links.STATE` is built for the
+  first volatile field `Node.class.getDeclaredFields()` lists. The updater
+  writes volatile instance fields only (§4.3, P18); the lookup may obtain
+  `Node.K` (§4.4). Reader `at.Use.retries` (1999).
+- `mj` (the com.mistral.jon shape, `z.bdh.a([B)`): `Dec.a` decrypts
+  AES/ECB/PKCS5Padding with the key cut from the end of its argument, its
+  constants masked by its own non-final table; `Screen` and `Upload` fill a
+  non-final `long[] a` in their static initialisers and then decrypt their
+  `TITLE` from bytes computed from it (`"Screen recorder"`, `"Upload
+  endpoint"`). `Dec.a` hands `Cipher.init` a key that `Dec.key` returns as a
+  `java.security.Key`, an interface a program class may implement, so that call
+  is a framework call that may run any override (§4.2), the only one `Dec.a`
+  makes (a failure returns null rather than constructing an exception): under
+  the strict rules `Screen.hashCode` (1080) may run while `Screen` initialises
+  and its read is refused (§4.6 rule 2), the report's `during(D)` enlargement
+  naming the `Cipher.init` (`Dec.a` at 0x2c in every variant);
+  the reads inside the static initialisers fold in both modes (§4.6's
+  in-`<clinit>` reads), and the titles fold with the JVM helper.
+- `tp.Tamper`, the deliberate violation: its static initialiser fills a decoy
+  table, which `install` replaces through a `Field.set` whose name `installed`
+  computes. `secret` returns 1234 with the decoy and 5678 once `installed` ran:
+  with `trust-statics` the stage folds the decoy, wrong by design, which
+  execution equivalence shows (`installed` returns 1234 recompiled, 5678 in
+  the original); with `trust-statics=false` nothing of `Tamper` folds. The
+  table is not final: the JVM refuses `Field.set` of a static final field even
+  after `setAccessible(true)`.
+
+`DeobfSet::trust_violations` names `tp.Tamper`: the oracles run the trust set
+with the option on, where `Tamper` must show its wrong fold and no other class
+a difference, and with it off, where nothing may differ.
 
 The samples' `Gen.java` files (host programs that print the expected values or
 generate the pool) and `README.md` files are not copied: they are not part of
@@ -29,8 +89,9 @@ samples rely on), its `stubs/` first and on the class path, and dexes the
 classes, never the stubs, three ways at `--min-api 21`, as the samples'
 READMEs say: `fixtures/dex/deobf-<set>.dex` (d8 `--debug`),
 `deobf-<set>.release.dex` (d8 `--release`) and `deobf-<set>.r8.dex` (R8 with
-`fixtures/src/java/r8-default.cfg`, keep everything), with the reference files
-of every other set. The DEX files name the real framework classes, which d8 and
+`fixtures/src/java/r8-default.cfg`, keep everything; the trust set's own
+`proguard.cfg` adds `-dontwarn sun.misc.Unsafe`, which `android.jar` lacks), with
+the reference files of every other set. The DEX files name the real framework classes, which d8 and
 R8 resolve in the SDK's `android.jar`. The deobfuscation tests run the stage
 with `min-sdk` 21 (`DEOBF_MIN_SDK`).
 
@@ -44,7 +105,13 @@ synthetic `crypto.fixture.Dec$0`. d8 `--release` folds `builderLinear` too,
 rewrites the unbox pairs to a null check (`Integer.valueOf(i).getClass()`) and
 removes `requireStatement`'s `Objects.requireNonNull` call; it leaves every
 other site's invokes as d8 `--debug` makes them, which the manifest test checks
-(see `r8-folded`).
+(see `r8-folded`). In the trust set, d8 `--release` and R8 compute the table
+reads of `mj.Screen`'s and `mj.Upload`'s static initialisers themselves (the
+values are still in registers), so only the d8 debug variant reads those tables
+again there; R8 reads `Settings.K` and the other tables into locals before
+indexing them, which the manifest's patterns accept; and d8 rewrites
+`AtomicReferenceFieldUpdater.compareAndSet` into a synthetic helper class, so
+`Links` uses `getAndSet`.
 
 ## Stubs
 
@@ -104,7 +171,10 @@ that no rule may fold); `pool.Use` `qemuProp` `ro.kernel.qemu`, `tag`
 `second key per call site`; `sf.fixture.Use` `param` and `viaImpl` `id`,
 `action` `android.intent.action.VIEW`, `secret` `stringfog secret value`;
 `crypto.fixture.Use.all` `DECRYPTED_BY_PLUGIN`, `android.intent.action.VIEW`,
-`aes-cbc secret value`.
+`aes-cbc secret value`; trust: `gs.Use.port` 8443, `host` `cfg.local`,
+`pb.Use.limit` 4096, `window` 512, `at.Use.retries` 1999, `mj.Screen.TITLE`
+`Screen recorder`, `new Screen().hashCode()` 1080, `mj.Upload.TITLE` `Upload
+endpoint`, `tp.Tamper.secret` 1234, `installed` 5678.
 
 ## manifest.tsv
 
@@ -114,7 +184,9 @@ One row per assertion of the plugin's six fixture tests (`OverhaulFixtureTest`,
 the mode `device-ranges` for each of the nine assertions on the `opaque` sites
 that read a device range or a clock (the plugin always read ranges), plus four
 rows that pin the read of the out-param slot at the negative sites `notOpaque`
-(in both modes), `observedCounter` and `brokenParity`: 105 rows.
+(in both modes), `observedCounter` and `brokenParity`: 105 rows; and the 20 rows
+of the trust set (`trust-01` to `trust-20`), every reader in both modes: 125
+rows.
 Tab-separated, `#` lines are comments, the first other line is the header, `-`
 is an empty cell. The columns:
 
@@ -142,9 +214,18 @@ is an empty cell. The columns:
 - `facts`: the `docs/DEOBF.md` §3.6 rows the fold rests on (`P2` for a fold
   that evaluates a §3.2 entry, `P3` the default charset, `P4` charset names,
   `P9` the regex subset, `P10` algorithm-only cipher names, `P11`, `P12`,
-  `P16` and `P17` the reflection rows).
+  `P16` and `P17` the reflection rows, `P18` the Unsafe and updater
+  narrowing). A row resting on an unconfirmed §3.6 row stays required and
+  fails until the row is confirmed (§13.2).
 - `stage`: the first ROADMAP plugin stage that must satisfy the row, then the
-  DEOBF sections it uses (`4b §10.6 §5.1`). For `folds-to` rows that is the
+  DEOBF sections it uses (`P5 §10.6 §5.1`). Stage 4b is written as the plugin
+  run that builds the row's features (`docs/ROADMAP.md`, "4b is built in two
+  plugin runs"): `P4` (reflection §8.1 and §8.2, the narrowings of §4.3 and §4.4
+  and `trust-statics`, §4.6's in-`<clinit>` reads, §6.2's plain-value rule, the
+  evaluator's helper calls §3.4) or `P5` (§4.8, §9, §10.1, §10.2's
+  non-reflective part, §10.3, §10.6, §11 and §13.4's stub sets); a `P5` row
+  names at least one of P5's sections, which the tests list as what it waits
+  for, and a `P4` row none. For `folds-to` rows that is the
   first stage whose scope holds every feature the fold uses; for `keeps` and
   `does-not-contain` rows, the first stage at which the row must hold, with the
   rules that make it hold, some of which belong to a later stage that must keep
@@ -153,8 +234,10 @@ is an empty cell. The columns:
 - `mode`: `default` (the plugin enabled with its defaults), `device-ranges`
   (§11.1), `appended-key-cipher` (§11.2), `disabled` (the plugin not enabled:
   the plugin test that set `string-decrypt.enabled=false`), or
-  `<option>=<value>` (the plugin test that set `fold-helper-calls=false`).
-- `source`: the plugin's assertion, `<Test>.java:<line>`.
+  `<option>=<value>` (the plugin test that set `fold-helper-calls=false`, and
+  the trust set's `trust-statics=false`).
+- `source`: the plugin's assertion, `<Test>.java:<line>`; for the trust set,
+  the fixture's site, `trust/<file>:<line>`.
 - `plugin`, `reason`: for a row that differs from the plugin's expectation, the
   plugin's assertion and why (`docs/DEOBF.md` §13.2); a note otherwise.
 
@@ -185,3 +268,11 @@ parameter name and d8 `--release`'s null-check form; `requireStatement` is a
 line holding only `"x";`; StringFog's two whole-class `"id"` assertions name
 `param` and `viaImpl`; the `disabled` row on the summary comment is enforced by
 the neutrality check of §13.2, since matching ignores comments.
+
+No row's expectation replaces a plain value (§6.2: a bare static or instance
+`String` field read, a constant, or a phi of them): every `folds-to` row's
+value is computed (a call, arithmetic over a table element, a builder), checked
+when run P4 marked the rows. Rows on text a tidy pass reprints (`docs/DECOMPILE.md`
+§8.1: hex literals, boolean and negation rewrites, constant locals) are written
+against the folded value or the call, not the printed operands: the trust set's
+rows name the table read (`Settings.K`) or the absence of `^`, never a mask.

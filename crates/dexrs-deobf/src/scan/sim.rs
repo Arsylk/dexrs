@@ -16,7 +16,11 @@ use super::ctor;
 use super::graph::HIERARCHY_LIMIT;
 use super::ir::{Descs, Stale, def_inst, stale_values, straight_prefix, writes_memory};
 use super::method::{Acc, InitRole, MethodScanner};
-use super::{ClassData, Cut, PrefixTrace, SIM_FUEL, SIM_KEEP, SimScan, SimValue, UnscannedReason};
+use super::refl::Resolver;
+use super::{
+    ClassData, ClinitCandidate, Cut, PrefixTrace, SIM_FUEL, SIM_KEEP, SimScan, SimValue,
+    UnscannedReason,
+};
 use crate::eval::{EvalCx, Evaluator, Frame, MAX_DEPTH};
 use crate::facts::EvalFacts;
 use crate::options::DeobfOptions;
@@ -81,6 +85,52 @@ pub(crate) fn scalar_seeds(program: &Program<'_>, cd: &ClassDef) -> Vec<(FieldId
         }
     }
     out
+}
+
+/// The initial values of `cd`'s static fields in the value form (§10.5), strings included,
+/// for a seeded simulation ([`Evaluator::begin_seeded_simulation`]): each static's encoded
+/// value, or its type's default.
+pub(crate) fn wire_seeds(program: &Program<'_>, cd: &ClassDef) -> Vec<(FieldId, WireValue)> {
+    let decls = program.field_decls(cd.ty);
+    let s = program.symbols();
+    let mut out = Vec::new();
+    for (k, fd) in cd.fields.iter().enumerate() {
+        if !fd.is_static {
+            continue;
+        }
+        let Some(fs) = s.get_field(fd.id) else {
+            continue;
+        };
+        let desc = s.type_desc(fs.ty);
+        let constant = decls
+            .as_ref()
+            .and_then(|d| d.get(k))
+            .and_then(|d| d.constant.as_ref());
+        let value = match constant {
+            Some(v) => initial_wire(program, desc, v),
+            None => Some(default_of(desc)),
+        };
+        if let Some(v) = value {
+            out.push((fd.id, v));
+        }
+    }
+    out
+}
+
+/// Begins the simulation of class `cd`'s initialisation on `ev` with its statics' initial
+/// values, strings included (the seeded simulation of the evalhelper unit); when importing
+/// them refuses, with the values that need no heap only (stage 3's seeding). The import is
+/// charged to `fuel`.
+pub(crate) fn begin_class_simulation(
+    program: &Program<'_>,
+    cd: &ClassDef,
+    ev: &mut Evaluator<'_, '_>,
+    fuel: &mut Fuel,
+) {
+    let seeds = wire_seeds(program, cd);
+    if ev.begin_seeded_simulation(&[cd.ty], &seeds, fuel).is_err() {
+        ev.begin_simulation(&[cd.ty], &scalar_seeds(program, cd));
+    }
 }
 
 /// The default value of a field of type `desc`, in the value form.
@@ -231,6 +281,56 @@ struct InitInfo {
     /// What the first inexact write of the `<clinit>` prefix made stale in each helper run
     /// after it.
     helper_stale: BTreeMap<MethodId, Stale>,
+    /// The instructions of `<clinit>`'s prefix the run executed, exact or not, in order.
+    clinit_ran: Vec<InstId>,
+}
+
+/// The static types a holder (§4.3: a static holding a `Field`, `VarHandle`, updater or
+/// `Unsafe` offset) may have.
+fn holder_type(desc: &str) -> bool {
+    matches!(
+        desc,
+        "Ljava/lang/reflect/Field;"
+            | "Ljava/lang/invoke/VarHandle;"
+            | "Ljava/util/concurrent/atomic/AtomicIntegerFieldUpdater;"
+            | "Ljava/util/concurrent/atomic/AtomicLongFieldUpdater;"
+            | "Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater;"
+            | "J"
+    )
+}
+
+/// The stores of `ty`'s own statics among `<clinit>`'s prefix instructions `ran`, each with
+/// the handle it stores when the static can be a holder (§4.3). `None` when the fuel runs
+/// out.
+fn holder_stores(
+    program: &Program<'_>,
+    ty: TypeId,
+    ir: &MethodIr,
+    ran: &[InstId],
+    p18: bool,
+    fuel: &mut Fuel,
+) -> Option<Vec<(FieldId, dexrs_model::CodeUnit, super::refl::Stored)>> {
+    let s = program.symbols();
+    let r = Resolver::new(program, ir, p18);
+    let mut out = Vec::new();
+    for &i in ran {
+        fuel.consume(1).ok()?;
+        let Some(inst) = ir.inst(i) else { continue };
+        let Op::StaticPut { field, value, .. } = inst.op else {
+            continue;
+        };
+        let Some(f) = own_static(program, ty, field) else {
+            continue;
+        };
+        let desc = s.get_field(f).map_or("", |fs| s.type_desc(fs.ty));
+        let stored = if holder_type(desc) {
+            r.stored(value, desc, fuel)?
+        } else {
+            None
+        };
+        out.push((f, inst.at, stored));
+    }
+    Some(out)
 }
 
 /// Scans class `class`.
@@ -272,6 +372,7 @@ pub(crate) fn scan(
     }
     data.clinit = clinit_of(program, cd);
     let opts = DeobfOptions::from_plugin(cx.opts);
+    let p18 = crate::platform::p18_holds(opts.min_sdk);
     let descs = Descs::default();
     // The simulation of <clinit> (§4.5), for primary classes only: only they get facts.
     let mut info = InitInfo::default();
@@ -309,11 +410,19 @@ pub(crate) fn scan(
         } else {
             InitRole::None
         };
-        let scanner = MethodScanner::new(program, ir, cd, role, &descs);
-        let Some(ms) = scanner.scan(fuel) else {
+        let scanner = MethodScanner::new(program, ir, cd, role, &descs, p18);
+        let Some(mut ms) = scanner.scan(fuel) else {
             all_unscanned(&mut data);
             return data;
         };
+        if Some(m) == data.clinit && data.sim.is_some() {
+            let Some(stores) = holder_stores(program, cd.ty, ir, &info.clinit_ran, p18, fuel)
+            else {
+                all_unscanned(&mut data);
+                return data;
+            };
+            ms.holder_stores = stores;
+        }
         if ms.is_ctor && data.primary {
             let Some(c) = ctor::scan_ctor(program, cd, &scanner, &strings, fuel) else {
                 all_unscanned(&mut data);
@@ -347,6 +456,11 @@ struct Simulation<'s, 'p> {
 }
 
 impl Simulation<'_, '_> {
+    /// Whether §3.6 P18 holds from the run's `min-sdk` on.
+    fn p18(&self) -> bool {
+        crate::platform::p18_holds(self.opts.min_sdk)
+    }
+
     /// Simulates `<clinit>` (§4.5) and records what its prefix stored, the helpers it
     /// entered, the arrays it tainted, the statics it read and the trace of rule 3. `None`
     /// when the class's fuel runs out.
@@ -360,10 +474,10 @@ impl Simulation<'_, '_> {
             lift: cx.lift,
         };
         let mut ev = Evaluator::new(ecx);
-        ev.begin_simulation(&[cd.ty], &scalar_seeds(program, cd));
         let mut frame = Frame::new(ir);
         let budget = fuel.remaining().min(SIM_FUEL);
         let mut sim_fuel = Fuel::new(budget);
+        begin_class_simulation(program, cd, &mut ev, &mut sim_fuel);
         let run = ev.run_prefix(ir, &mut frame, &mut sim_fuel);
         fuel.consume(budget - sim_fuel.remaining()).ok()?;
         let inexact: HashSet<InstId> = run.inexact.iter().copied().collect();
@@ -384,6 +498,9 @@ impl Simulation<'_, '_> {
         });
         let values = stale_values(ir, &run.ran, &after, fuel)?;
         info.clinit_stale = Stale { after, values };
+        info.clinit_ran.clone_from(&run.ran);
+        let clinit_reads =
+            self.clinit_candidates(&ev, &frame, &run.ran, &inexact, first_write, fuel)?;
         // The helpers the prefix entered: exact ones with their prefixes, recursively, and
         // the helpers each calls.
         let mut work: Vec<(MethodId, bool, usize)> = Vec::new();
@@ -452,6 +569,7 @@ impl Simulation<'_, '_> {
         }
         let mut sim = SimScan {
             helpers: info.helpers.keys().copied().collect(),
+            clinit_reads,
             ..SimScan::default()
         };
         sim.helpers_rerun = self.reruns(info, fuel)?;
@@ -522,6 +640,164 @@ impl Simulation<'_, '_> {
         sim.tainted = tainted.into_iter().collect();
         sim.trace = self.trace(&run.ran, &sim, &last, fuel)?;
         Some(sim)
+    }
+
+    /// The reads of the class's own statics in `<clinit>`'s prefix that the simulation
+    /// evaluated exactly, with the values it held there (§4.6's in-`<clinit>` reads): an
+    /// `sget` of an own static (an array only when no later prefix instruction can write an
+    /// array), and an `aget` whose array is an own static's. Before the prefix's first
+    /// inexact instruction that may write memory (`first_write`) every exact value is what
+    /// the program computes, provided the own statics it was read from are trusted, which
+    /// the merge checks against the candidate's dependencies. After it, a read is kept only
+    /// when its value and its index come from constants, arithmetic and reads of own statics
+    /// alone: an inexact call cannot write an own static the facts find no untrusted write
+    /// of, nor an array of one that passes §4.4, so those reads see what the simulation
+    /// holds (§4.6). `None` when the fuel runs out.
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "the scan's short names for the program, symbols and values"
+    )]
+    fn clinit_candidates(
+        &self,
+        ev: &Evaluator<'_, '_>,
+        frame: &Frame,
+        ran: &[InstId],
+        inexact: &HashSet<InstId>,
+        first_write: Option<usize>,
+        fuel: &mut Fuel,
+    ) -> Option<Vec<ClinitCandidate>> {
+        let (program, cd, ir) = (self.program, self.cd, self.ir);
+        let s = program.symbols();
+        let mut out = Vec::new();
+        let mut kept = 0usize;
+        // Where each array of the simulation's heap may be written last, and the last
+        // position that may write an array the frame does not know (an unknown array operand
+        // or argument, or a class-init helper, which writes through the class's statics): an
+        // array read before either has not settled.
+        let mut last_write: HashMap<u32, usize> = HashMap::new();
+        let mut last_unknown: Option<usize> = None;
+        for (k, &i) in ran.iter().enumerate() {
+            fuel.consume(1).ok()?;
+            let Some(inst) = ir.inst(i) else { continue };
+            let targets: Vec<ValueId> = match inst.op {
+                Op::ArrayPut { array, .. } | Op::FillArrayData { array, .. } => vec![array],
+                Op::Invoke { args, .. } => {
+                    if helper_call(program, cd.ty, ir, i).is_some() {
+                        last_unknown = Some(k);
+                    }
+                    ir.operands_of(args).to_vec()
+                }
+                _ => continue,
+            };
+            for v in targets {
+                match frame.get(v) {
+                    Some(EvalValue::Ref(id)) => {
+                        last_write.insert(id.0, k);
+                    }
+                    Some(_) => {}
+                    None => last_unknown = Some(k),
+                }
+            }
+        }
+        let written_after = |k: usize, id: u32| {
+            last_unknown.is_some_and(|w| w > k) || last_write.get(&id).is_some_and(|&w| w > k)
+        };
+        let positions: HashMap<InstId, usize> =
+            ran.iter().enumerate().map(|(k, &i)| (i, k)).collect();
+        for (k, &i) in ran.iter().enumerate() {
+            fuel.consume(1).ok()?;
+            if inexact.contains(&i) {
+                continue;
+            }
+            let Some(inst) = ir.inst(i) else { continue };
+            let late = first_write.is_some_and(|w| k > w);
+            let (dst, desc, deps) = match inst.op {
+                Op::StaticGet { dst, field, .. } => {
+                    let Some(f) = own_static(program, cd.ty, field) else {
+                        continue;
+                    };
+                    let desc = s.get_field(f).map_or("", |fs| s.type_desc(fs.ty));
+                    (dst, desc.to_owned(), vec![f])
+                }
+                Op::ArrayGet {
+                    dst, array, index, ..
+                } => {
+                    let mut deps = Vec::new();
+                    if !own_array(program, cd.ty, ir, array, &positions, inexact, &mut deps) {
+                        continue;
+                    }
+                    if late
+                        && !pure_chain(
+                            program, cd.ty, ir, index, &positions, inexact, &mut deps, fuel,
+                        )?
+                    {
+                        continue;
+                    }
+                    let elem = match frame.get(array) {
+                        Some(EvalValue::Ref(id)) => match ev.heap().get(*id) {
+                            Some(Obj::Array(a)) => a.ty.strip_prefix('[').unwrap_or("").to_owned(),
+                            _ => continue,
+                        },
+                        _ => continue,
+                    };
+                    (dst, elem, deps)
+                }
+                _ => continue,
+            };
+            let Some(v) = frame.get(dst) else { continue };
+            let value = match v {
+                EvalValue::Ref(id) => match ev.heap().get(*id) {
+                    Some(Obj::Array(a)) => {
+                        // An array read: only when nothing after it can write the array (the
+                        // heap holds its final contents), and only a table.
+                        if written_after(k, id.0)
+                            || !table_type(&a.ty)
+                            || a.data.len() > self.opts.max_table_size as usize
+                        {
+                            continue;
+                        }
+                        match ev
+                            .heap()
+                            .export_bounded(v, &desc, SIM_KEEP.saturating_sub(kept))
+                        {
+                            Exported::Value(w, n) => {
+                                fuel.consume(n as u64).ok()?;
+                                kept = kept.saturating_add(n);
+                                w
+                            }
+                            Exported::Unrepresentable | Exported::OverLimit => continue,
+                        }
+                    }
+                    Some(Obj::Str(_)) => match ev.export(v, &desc) {
+                        Some(w) => {
+                            let n = crate::value::wire_units(&w) as u64;
+                            if kept.saturating_add(n as usize) > SIM_KEEP {
+                                continue;
+                            }
+                            fuel.consume(n).ok()?;
+                            kept = kept.saturating_add(n as usize);
+                            w
+                        }
+                        None => continue,
+                    },
+                    _ => continue,
+                },
+                _ => match ev.export(v, &desc) {
+                    Some(w) => w,
+                    None => continue,
+                },
+            };
+            let mut deps = deps;
+            deps.sort_unstable();
+            deps.dedup();
+            out.push(ClinitCandidate {
+                at: inst.at,
+                pos: k,
+                value: Arc::new(value),
+                deps,
+            });
+        }
+        Some(out)
     }
 
     /// The helpers `<clinit>` or an entered helper calls outside the instructions the
@@ -896,8 +1172,14 @@ impl Simulation<'_, '_> {
             }
         }
         for (mir, exact, stale) in methods {
-            let scanner =
-                MethodScanner::new(self.program, mir, self.cd, InitRole::None, self.descs);
+            let scanner = MethodScanner::new(
+                self.program,
+                mir,
+                self.cd,
+                InitRole::None,
+                self.descs,
+                self.p18(),
+            );
             for b in mir.block_ids() {
                 for (_, inst) in mir.insts_of(b) {
                     fuel.consume(1).ok()?;
@@ -949,7 +1231,7 @@ impl Simulation<'_, '_> {
         let supers: BTreeSet<TypeId> = std::iter::once(cd.ty)
             .chain(program.superclass_chain(cd.ty).take(HIERARCHY_LIMIT))
             .collect();
-        let scanner = MethodScanner::new(program, ir, cd, InitRole::None, self.descs);
+        let scanner = MethodScanner::new(program, ir, cd, InitRole::None, self.descs, self.p18());
         let mut acc = Acc::new(ir.method);
         for (k, &i) in ran.iter().enumerate().take(end.saturating_add(1)) {
             fuel.consume(1).ok()?;
@@ -1029,6 +1311,169 @@ fn clear_scan(sc: &mut super::MethodScan) {
     sc.handle_fields.clear();
     sc.const_classes.clear();
     sc.const_strings.clear();
+}
+
+/// Whether the array value `v` of `<clinit>` comes only from exact `sget`s of class `ty`'s
+/// own statics in the prefix (through casts and phis), adding those statics to `deps`.
+fn own_array(
+    program: &Program<'_>,
+    ty: TypeId,
+    ir: &MethodIr,
+    v: ValueId,
+    positions: &HashMap<InstId, usize>,
+    inexact: &HashSet<InstId>,
+    deps: &mut Vec<FieldId>,
+) -> bool {
+    let rs = roots(ir, v);
+    if rs.is_empty() || rs.len() > 16 {
+        return false;
+    }
+    for r in rs {
+        let Some((i, inst)) = def_inst(ir, r) else {
+            return false;
+        };
+        if !positions.contains_key(&i) || inexact.contains(&i) {
+            return false;
+        }
+        let Op::StaticGet { field, .. } = inst.op else {
+            return false;
+        };
+        let Some(f) = own_static(program, ty, field) else {
+            return false;
+        };
+        deps.push(f);
+    }
+    true
+}
+
+/// Whether value `v` of `<clinit>` is computed, by instructions of the prefix the
+/// simulation evaluated exactly, only from constants, arithmetic, casts and reads of class
+/// `ty`'s own statics and of the arrays they hold (adding those statics to `deps`): such a
+/// value cannot be changed by a call the facts prove writes none of them (§4.6).
+///
+/// The walk decides each value once (a value two operands share, as in `x + x`, is not
+/// walked again, so a chain of self-doublings costs one step per value, not one per path)
+/// and charges one unit of `fuel` per value it decides. `None` when the fuel runs out.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one prefix's context, handed to the walk"
+)]
+fn pure_chain(
+    program: &Program<'_>,
+    ty: TypeId,
+    ir: &MethodIr,
+    v: ValueId,
+    positions: &HashMap<InstId, usize>,
+    inexact: &HashSet<InstId>,
+    deps: &mut Vec<FieldId>,
+    fuel: &mut Fuel,
+) -> Option<bool> {
+    let mut walk = PureChain {
+        program,
+        ty,
+        ir,
+        positions,
+        inexact,
+        decided: HashMap::new(),
+    };
+    walk.pure(v, deps, 0, fuel)
+}
+
+/// The walk of [`pure_chain`] over one prefix: its context and the values it decided.
+struct PureChain<'a, 'p> {
+    program: &'a Program<'p>,
+    ty: TypeId,
+    ir: &'a MethodIr,
+    positions: &'a HashMap<InstId, usize>,
+    inexact: &'a HashSet<InstId>,
+    /// The values decided so far; a value being decided is recorded as `false` first, so a
+    /// cycle through phis is not pure (as before the walk had a memory, when the depth bound
+    /// cut it).
+    decided: HashMap<ValueId, bool>,
+}
+
+impl PureChain<'_, '_> {
+    /// Whether `v` is pure (see [`pure_chain`]). `None` when the fuel runs out.
+    fn pure(
+        &mut self,
+        v: ValueId,
+        deps: &mut Vec<FieldId>,
+        depth: usize,
+        fuel: &mut Fuel,
+    ) -> Option<bool> {
+        if let Some(&known) = self.decided.get(&v) {
+            return Some(known);
+        }
+        if depth > 32 || deps.len() > 64 {
+            return Some(false);
+        }
+        fuel.consume(1).ok()?;
+        self.decided.insert(v, false);
+        let pure = self.decide(v, deps, depth, fuel)?;
+        self.decided.insert(v, pure);
+        Some(pure)
+    }
+
+    /// Whether `v` is pure, its operands decided through [`pure`](Self::pure).
+    fn decide(
+        &mut self,
+        v: ValueId,
+        deps: &mut Vec<FieldId>,
+        depth: usize,
+        fuel: &mut Fuel,
+    ) -> Option<bool> {
+        let (program, ty, ir) = (self.program, self.ty, self.ir);
+        let Some(dexrs_ir::Def::Inst(def) | dexrs_ir::Def::Phi(def)) = ir.value(v).map(|x| x.def)
+        else {
+            return Some(false);
+        };
+        if !self.positions.contains_key(&def) || self.inexact.contains(&def) {
+            // A phi of the prefix's single-predecessor blocks is not in `ran`.
+            if !matches!(ir.inst(def).map(|x| x.op), Some(Op::Phi { .. })) {
+                return Some(false);
+            }
+        }
+        let Some(inst) = ir.inst(def) else {
+            return Some(false);
+        };
+        let operands: Vec<ValueId> = match inst.op {
+            Op::Const { value, .. } => {
+                return Some(matches!(
+                    value,
+                    dexrs_ir::ConstValue::I32(_)
+                        | dexrs_ir::ConstValue::I64(_)
+                        | dexrs_ir::ConstValue::String(_)
+                        | dexrs_ir::ConstValue::Text(_)
+                ));
+            }
+            Op::StaticGet { field, .. } => {
+                return Some(match own_static(program, ty, field) {
+                    Some(f) => {
+                        deps.push(f);
+                        true
+                    }
+                    None => false,
+                });
+            }
+            Op::ArrayGet { array, index, .. } => {
+                if !own_array(program, ty, ir, array, self.positions, self.inexact, deps) {
+                    return Some(false);
+                }
+                vec![index]
+            }
+            Op::Phi { args, .. } => ir.operands_of(args).to_vec(),
+            Op::CheckCast { .. } | Op::Binary { .. } | Op::Unary { .. } | Op::Compare { .. } => {
+                ir.uses_of(inst).collect()
+            }
+            _ => return Some(false),
+        };
+        for a in operands {
+            if !self.pure(a, deps, depth + 1, fuel)? {
+                return Some(false);
+            }
+        }
+        Some(true)
+    }
 }
 
 /// Whether an array of type `ty` is one the facts record as a table (§4.5, §10.7): one

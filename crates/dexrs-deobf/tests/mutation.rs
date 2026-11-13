@@ -1,13 +1,16 @@
 //! Robustness of the stage (`docs/DEOBF.md` §13.2): the code items of every deobf fixture are
 //! mutated, as `dexrs-lift/tests/mutation.rs` does, and the stage's `scan`, `merge` and
-//! `clean` run over each mutated program. None may panic, and every `Cleaned` IR passes
-//! `dexrs_ir::verify_with`.
+//! `clean` run over each mutated program. None may panic, every `Cleaned` IR passes
+//! `dexrs_ir::verify_with`, and no method is refused `rebuild` (a defect of the stage).
 //!
 //! Per DEX file, 300 single-bit flips and 30 truncations come from `mutation_plan` over the
 //! file's code items laid end to end; a flip changes one bit of the file inside a code item,
 //! a truncation lowers that item's `insns_size`. Each mutated file that still opens is built
 //! into a program with the platform class set, the stage's facts are computed from it, and
-//! every method with code that lifts is cleaned, with `string-decrypt.min-sdk=21`.
+//! every method with code that lifts is cleaned, with `string-decrypt.min-sdk=21`: under the
+//! defaults (`trust-statics` on, reflection de-indirected and its scaffolding swept) for the
+//! even mutations of the plan, and with `trust-statics=false` (the strict facts) for the odd
+//! ones, so that both rule sets meet every file.
 
 #![allow(
     clippy::unwrap_used,
@@ -57,10 +60,15 @@ struct Tally {
     methods: u64,
 }
 
-/// Runs the stage over `program`: scan, merge, then clean every method with code.
-fn run_stage(program: &Program<'_>, failures: &mut Vec<String>, tally: &mut Tally) {
+/// Runs the stage over `program`: scan, merge, then clean every method with code, with the
+/// default options or, when `strict`, with `trust-statics=false`.
+fn run_stage(program: &Program<'_>, strict: bool, failures: &mut Vec<String>, tally: &mut Tally) {
     let stage = &dexrs_deobf::PLUGIN;
-    let opts = common::stage_options(&[]);
+    let opts = if strict {
+        common::stage_options(&["string-decrypt.trust-statics=false"])
+    } else {
+        common::stage_options(&[])
+    };
     let lift = |m: MethodId, fuel: &mut Fuel| -> Option<MethodIr> {
         let mut own = Fuel::new(5_000_000);
         let ir = dexrs_lift::lift_method(program, m, &mut own).ok();
@@ -89,14 +97,25 @@ fn run_stage(program: &Program<'_>, failures: &mut Vec<String>, tally: &mut Tall
         };
         tally.methods += 1;
         let out = stage.clean(program, &*facts, &ir, &cx, &mut Fuel::new(5_000_000));
-        if let StageOutcome::Cleaned { ir: cleaned, .. } = out {
-            tally.cleaned += 1;
-            if let Err(e) = dexrs_ir::verify_with(&cleaned, program.symbols()) {
-                failures.push(format!(
-                    "{}: cleaned IR fails verify_with: {e}",
-                    program.symbols().method_descriptor(m)
-                ));
+        match out {
+            StageOutcome::Cleaned { ir: cleaned, .. } => {
+                tally.cleaned += 1;
+                if let Err(e) = dexrs_ir::verify_with(&cleaned, program.symbols()) {
+                    failures.push(format!(
+                        "{}: cleaned IR fails verify_with: {e}",
+                        program.symbols().method_descriptor(m)
+                    ));
+                }
             }
+            // A new IR the stage could not build consistently is a defect of the stage
+            // (`clean_method_with`), on any input.
+            StageOutcome::Refused {
+                reason: "rebuild", ..
+            } => failures.push(format!(
+                "{}: refused rebuild",
+                program.symbols().method_descriptor(m)
+            )),
+            _ => {}
         }
     }
 }
@@ -145,7 +164,7 @@ fn mutated_code_items_never_panic_the_stage_and_cleaned_irs_verify() {
         }
         let plan = mutation_plan(total, 300, 30);
         let label = format!("{} {}", deobf.name(), variant.name());
-        plan.par_iter().for_each(|m| {
+        plan.par_iter().enumerate().for_each(|(index, m)| {
             let pos = match *m {
                 Mutation::BitFlip { byte, .. } => byte,
                 Mutation::Truncate { len } => len,
@@ -186,7 +205,7 @@ fn mutated_code_items_never_panic_the_stage_and_cleaned_irs_verify() {
                 }
                 p.build_xrefs();
                 built.fetch_add(1, Ordering::Relaxed);
-                run_stage(&p, &mut local_failures, &mut tally);
+                run_stage(&p, index % 2 == 1, &mut local_failures, &mut tally);
             }));
             cleaned.fetch_add(tally.cleaned, Ordering::Relaxed);
             methods.fetch_add(tally.methods, Ordering::Relaxed);
@@ -215,6 +234,9 @@ fn mutated_code_items_never_panic_the_stage_and_cleaned_irs_verify() {
         failures.len(),
         failures.join("\n")
     );
-    assert!(files >= 18, "{files} deobf DEX files");
+    assert!(
+        files >= 21,
+        "{files} deobf DEX files (seven sets, three variants)"
+    );
     assert!(built.into_inner() > 0, "no mutated program was built");
 }

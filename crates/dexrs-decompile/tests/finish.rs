@@ -306,9 +306,12 @@ mod tests {
     #[test]
     fn a_method_that_drops_is_rebuilt_alone() {
         // t/Dup's constructor fails `verify` at the expression and the statement tier (no
-        // class pass changed it): the first round runs the idioms over the whole unit, the
-        // two after it rebuild only the constructor. (Until the types unit's array-operand
-        // repair, d8-release Types.casts showed this with `types`.)
+        // class pass changed it): the first round runs the idioms over the whole unit; the
+        // second does too, since the constructor dropped to the statement tier for a missing
+        // constructor call, which only the constructor-prologue row, a class pass, can give
+        // it; the third rebuilds only the constructor, a stub at the listing tier. (Until
+        // the types unit's array-operand repair, d8-release Types.casts showed this with
+        // `types`.)
         with_finish_dex(|program| {
             let opts = DecompileOptions::default();
             let plan = dexrs_decompile::plan(program, &opts, &dexrs_decompile::Hooks::none());
@@ -318,7 +321,7 @@ mod tests {
             assert_eq!(r.tier, Tier::Listing, "{r:?}");
             assert_eq!(
                 (out.rounds.whole, out.rounds.incremental),
-                (1, 2),
+                (2, 1),
                 "{:?}",
                 out.rounds
             );
@@ -784,5 +787,161 @@ mod tests {
             assert!(r.tier > Tier::Statement, "{r:?}");
             assert!(r.reasons.iter().any(|x| x == "budget"), "{r:?}");
         });
+    }
+
+    /// `bk/Ctor` (mobywatel's `dj/a` reduced): `Ctor(Context)` computes the five arguments
+    /// of its `this(..)` call before it, which the constructor-prologue row moves into
+    /// `dexrs$arg` helpers once the body is at the statement tier; its `<clinit>` stores a
+    /// constant into a `static final int`, which stays in the static block (an initialiser
+    /// would make the field a constant variable).
+    fn prologue_classes() -> Vec<(String, String)> {
+        vec![
+            ("Ctor.smali".to_owned(), CTOR_SMALI.to_owned()),
+            ("R.smali".to_owned(), R_SMALI.to_owned()),
+            ("Res.smali".to_owned(), RES_SMALI.to_owned()),
+        ]
+    }
+
+    const CTOR_SMALI: &str = r".class public Lbk/Ctor;
+.super Ljava/lang/Object;
+
+.field private static final f:I
+
+.field private final a:Z
+
+.field private final b:I
+
+.field private final c:I
+
+.field private final d:I
+
+.field private final e:F
+
+.method static constructor <clinit>()V
+    .registers 1
+
+    const/4 v0, 0x5
+
+    sput v0, Lbk/Ctor;->f:I
+
+    return-void
+.end method
+
+.method public constructor <init>(Landroid/content/Context;)V
+    .registers 10
+
+    sget v0, Lbk/R;->k:I
+
+    const/4 v1, 0x0
+
+    invoke-static {p1, v0, v1}, Lbk/Res;->flag(Landroid/content/Context;IZ)Z
+
+    move-result v3
+
+    sget v0, Lbk/R;->j:I
+
+    invoke-static {p1, v0, v1}, Lbk/Res;->size(Landroid/content/Context;II)I
+
+    move-result v4
+
+    sget v0, Lbk/R;->i:I
+
+    invoke-static {p1, v0, v1}, Lbk/Res;->size(Landroid/content/Context;II)I
+
+    move-result v5
+
+    sget v0, Lbk/R;->g:I
+
+    invoke-static {p1, v0, v1}, Lbk/Res;->size(Landroid/content/Context;II)I
+
+    move-result v6
+
+    invoke-virtual {p1}, Landroid/content/Context;->getResources()Landroid/content/res/Resources;
+
+    move-result-object p1
+
+    invoke-virtual {p1}, Landroid/content/res/Resources;->getDisplayMetrics()Landroid/util/DisplayMetrics;
+
+    move-result-object p1
+
+    iget v7, p1, Landroid/util/DisplayMetrics;->density:F
+
+    move-object v2, p0
+
+    invoke-direct/range {v2 .. v7}, Lbk/Ctor;-><init>(ZIIIF)V
+
+    return-void
+.end method
+
+.method public constructor <init>(ZIIIF)V
+    .registers 6
+
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+
+    iput-boolean p1, p0, Lbk/Ctor;->a:Z
+
+    iput p2, p0, Lbk/Ctor;->b:I
+
+    iput p3, p0, Lbk/Ctor;->c:I
+
+    iput p4, p0, Lbk/Ctor;->d:I
+
+    iput p5, p0, Lbk/Ctor;->e:F
+
+    return-void
+.end method
+";
+
+    const R_SMALI: &str = r".class public final Lbk/R;
+.super Ljava/lang/Object;
+
+.field public static g:I
+
+.field public static i:I
+
+.field public static j:I
+
+.field public static k:I
+";
+
+    const RES_SMALI: &str = r".class public final Lbk/Res;
+.super Ljava/lang/Object;
+
+.method public static flag(Landroid/content/Context;IZ)Z
+    .registers 3
+    const/4 v0, 0x1
+    return v0
+.end method
+
+.method public static size(Landroid/content/Context;II)I
+    .registers 3
+    return p1
+.end method
+";
+
+    #[test]
+    fn a_constructor_dropping_for_its_missing_call_gets_the_prologue_row_again() {
+        // The constructor fails at tier 1 (statements before its call) and drops to tier 2,
+        // where the prologue row moves them into helpers. It needs the class passes to run
+        // over its rebuilt body: before the fix the static initialiser, which no class pass
+        // changed, let the incremental rebuild take it (body passes only), and it dropped on
+        // to the listing tier ("constructor without a constructor call"); it printed at
+        // tier 2 only when the field-initialisers pass happened to hide the `<clinit>`.
+        let Some((_scratch, dex)) = common::smali::assemble("ctor-prologue", &prologue_classes())
+        else {
+            return;
+        };
+        let artifact = common::open(&dex);
+        let entries = common::entries(&artifact);
+        let program = common::program(&entries, Some(common::embedded()));
+        let opts = DecompileOptions::default();
+        let plan = dexrs_decompile::plan(&program, &opts, &dexrs_decompile::Hooks::none());
+        let out = unit_of(&program, &plan, "bk/Ctor", &opts);
+        let ctor = method(&program, "Lbk/Ctor;-><init>(Landroid/content/Context;)V");
+        let r = out.methods.iter().find(|m| m.method == ctor).unwrap();
+        assert!(r.tier <= Tier::Statement, "{r:?}\n{}", out.text);
+        assert!(out.text.contains("dexrs$arg"), "{}", out.text);
+        // The static block stays: the constant would make `f` a constant variable.
+        assert!(out.text.contains("static {"), "{}", out.text);
     }
 }

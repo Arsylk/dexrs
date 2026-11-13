@@ -117,7 +117,12 @@ final class Whitelist {
     static {
         CITES.put(Family.CIPHER, "javax/crypto/Cipher.java class documentation, the table of "
                 + "algorithms, modes and paddings with their API levels (SDK sources 37.0 r2); "
-                + "SunJCE must accept the transformation too. See Crypto.");
+                + "SunJCE must accept the transformation too. Algorithm-only AES, DES and DESede "
+                + "(§3.6 P10, from API 14): libcore security.properties and javax/crypto/Cipher.java "
+                + "(luni to 6.0, ojluni from 7.0), Conscrypt's OpenSSLProvider.java, Bouncy Castle's "
+                + "symmetric/{AES,DES,DESede}.java, JCEBlockCipher.java or BaseBlockCipher.java and "
+                + "PaddedBufferedBlockCipher.java, and AndroidKeyStoreBCWorkaroundProvider.java at "
+                + TAGS + ". See Crypto.");
         CITES.put(Family.KEYSPEC, "javax/crypto/spec/{SecretKeySpec,IvParameterSpec,GCMParameterSpec}"
                 + ".java (SDK sources 37.0 r2): value carriers, copied arrays only.");
         CITES.put(Family.MAC, "javax/crypto/Mac.java class documentation, the algorithm table "

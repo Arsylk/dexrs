@@ -62,7 +62,7 @@ impl Default for Budgets {
 /// [`export`](crate::export()). A plain value: the hooks the enabled plugins offer travel
 /// separately ([`Hooks`](crate::Hooks)); these are the data that configure them
 /// (`docs/PLUGINS.md` §3.2, §5).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DecompileOptions {
     /// Methods printed at the bytecode tier with the reason `forced` (the recompilation
     /// oracle's `--force-fallback`, `docs/DECOMPILE.md` §11).
@@ -88,4 +88,24 @@ pub struct DecompileOptions {
     /// the default, keeps all. A consumer of a method whose IR the plan did not keep runs the
     /// stage again (`ir_of`), which gives the same IR: this changes memory use, not output.
     pub keep_stage_irs: usize,
+    /// Run the readability (tidy) passes of `docs/DECOMPILE.md` §8.1: on by default; off
+    /// (`--no-tidy`) gives the Phase 3 output. Passed to the idiom passes' tidy flag and to
+    /// the printer's tidy switch.
+    pub tidy: bool,
+}
+
+impl Default for DecompileOptions {
+    fn default() -> Self {
+        Self {
+            force_fallback: BTreeSet::new(),
+            erase_class: BTreeSet::new(),
+            print: PrintOptions::default(),
+            budgets: Budgets::default(),
+            threads: 0,
+            plugins: PluginOptions::default(),
+            rename_short: false,
+            keep_stage_irs: 0,
+            tidy: true,
+        }
+    }
 }

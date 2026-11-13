@@ -22,7 +22,7 @@ use dexrs_plugin::{WireArray, WireValue};
 
 use super::sweep::Plan;
 use super::types::{CLASS, STRING};
-use super::{Anchor, Cleaner};
+use super::{Anchor, Callee, Cleaner, EmitOp, Read, Val};
 use crate::refusal::{EvalResult, Reason, Refusal};
 
 impl Cleaner<'_, '_> {
@@ -81,7 +81,7 @@ impl Cleaner<'_, '_> {
                 Def::Param(_) => continue,
                 Def::Inst(i) | Def::Phi(i) | Def::Exception(i) => i,
             };
-            if !kept(def) || plan.undst.contains(&def) {
+            if !kept(def) || plan.undst.contains(&def) || self.rewrites.contains_key(&def) {
                 continue;
             }
             let hint = exception_hints.get(&def).copied().unwrap_or(value.hint);
@@ -114,13 +114,61 @@ impl Cleaner<'_, '_> {
                 Anchor::BlockStart(blk) => at_start.entry(blk).or_default().push(v),
             }
         }
-        let map_use = |u: ValueId, site: Option<InstId>| -> Option<ValueId> {
-            if self.replaced(u, site) {
-                if let Some(&c) = cmap.get(&u) {
-                    return Some(c);
+        // The values the kept rewrites emit (§8.2): an instruction is emitted unless it is a
+        // re-boxing nobody reads, and defines a value when something reads it.
+        let counts = self.counts(plan);
+        let mut nmap: BTreeMap<(InstId, u16), ValueId> = BTreeMap::new();
+        let mut emitted: BTreeMap<InstId, Vec<bool>> = BTreeMap::new();
+        for (&x, r) in &self.rewrites {
+            if !kept(x) {
+                continue;
+            }
+            let n = r.emits.len();
+            let mut on = vec![false; n];
+            let mut inner = vec![false; n];
+            for k in (0..n).rev() {
+                let kk = u16::try_from(k).map_err(|_| fail("emit"))?;
+                let external = self
+                    .val_index(Val::New(x, kk))
+                    .is_some_and(|j| counts.get(j).copied().unwrap_or(0) > 0);
+                let e = r.emits.get(k).ok_or(fail("emit"))?;
+                let read = external || inner.get(k).copied().unwrap_or(false);
+                let emit = !e.on_demand || read;
+                if let Some(slot) = on.get_mut(k) {
+                    *slot = emit;
+                }
+                if !emit {
+                    continue;
+                }
+                for o in e.op.operands() {
+                    if let Val::New(y, j) = o {
+                        if y == x {
+                            if let Some(slot) = inner.get_mut(usize::from(j)) {
+                                *slot = true;
+                            }
+                        }
+                    }
+                }
+                if read {
+                    if let Some(hint) = e.dst {
+                        nmap.insert((x, kk), b.new_value(hint));
+                    }
                 }
             }
-            vmap.get(u.index()).copied().flatten()
+            emitted.insert(x, on);
+        }
+        let map_use = |u: ValueId, site: Option<InstId>| -> Option<ValueId> {
+            match self.read_of(u, site) {
+                Read::Fold(w) => cmap.get(&w).copied(),
+                Read::Val(Val::Old(w)) => vmap.get(w.index()).copied().flatten(),
+                Read::Val(Val::New(y, k)) => nmap.get(&(y, k)).copied(),
+            }
+        };
+        let map_val = |v: Val, site: InstId| -> Option<ValueId> {
+            match v {
+                Val::Old(u) => map_use(u, Some(site)),
+                Val::New(y, k) => nmap.get(&(y, k)).copied(),
+            }
         };
         // Switch tables of the kept switches, their targets renumbered.
         let mut tables: BTreeMap<dexrs_ir::SwitchId, dexrs_ir::SwitchId> = BTreeMap::new();
@@ -160,7 +208,49 @@ impl Cleaner<'_, '_> {
                     }
                     start_done = true;
                 }
-                if kept(i) {
+                if kept(i) && self.rewrites.contains_key(&i) {
+                    let r = self.rewrites.get(&i).ok_or(fail("rewrite"))?;
+                    let on = emitted.get(&i).ok_or(fail("rewrite"))?;
+                    for (k, e) in r.emits.iter().enumerate() {
+                        if !on.get(k).copied().unwrap_or(false) {
+                            continue;
+                        }
+                        let kk = u16::try_from(k).map_err(|_| fail("emit"))?;
+                        let dst = nmap.get(&(i, kk)).copied();
+                        let op = match &e.op {
+                            EmitOp::Invoke { kind, callee, args } => {
+                                let mapped: Vec<ValueId> = args
+                                    .iter()
+                                    .map(|&a| map_val(a, i))
+                                    .collect::<Option<_>>()
+                                    .ok_or(fail("emit operand"))?;
+                                let args = b.operands(&mapped);
+                                let target = match callee {
+                                    Callee::Method(m) => dexrs_ir::InvokeTarget::Method(*m),
+                                    Callee::Extern(x) => {
+                                        dexrs_ir::InvokeTarget::Extern(b.add_extern(x.clone()))
+                                    }
+                                };
+                                Op::Invoke {
+                                    dst,
+                                    kind: *kind,
+                                    target,
+                                    args,
+                                }
+                            }
+                            EmitOp::Unary { op, src } => Op::Unary {
+                                dst: dst.ok_or(fail("emit result"))?,
+                                op: *op,
+                                src: map_val(*src, i).ok_or(fail("emit operand"))?,
+                            },
+                            EmitOp::Null => Op::Const {
+                                dst: dst.ok_or(fail("emit result"))?,
+                                value: ConstValue::I32(0),
+                            },
+                        };
+                        b.push_inst(nb, op, inst.at);
+                    }
+                } else if kept(i) {
                     let mut op = inst.op;
                     let list: Vec<ValueId> = op
                         .list()
@@ -215,6 +305,9 @@ impl Cleaner<'_, '_> {
             b.set_term(nb, term, blk.term_at);
             if !plan.pruned.get(bi).copied().unwrap_or(false) {
                 for c in &blk.catches {
+                    if self.catch_dropped(ob, c.handler) {
+                        continue;
+                    }
                     if let Some(h) = block(c.handler) {
                         b.add_catch(nb, c.ty, h);
                     }
@@ -284,11 +377,19 @@ impl Cleaner<'_, '_> {
                 }
             }
         }
-        // Local bindings: a folded value's move to its constant, a removed value's go.
+        // Local bindings: a folded value's move to its constant, a substituted value's to its
+        // substitute when that is of the same kind (a reference or a primitive of the same
+        // width), a removed value's go.
         for lb in &ir.local_bindings {
             let to = if self.folds.contains_key(&lb.value) && plan.materialised.contains(&lb.value)
             {
                 cmap.get(&lb.value).copied()
+            } else if self.subst.contains_key(&lb.value) {
+                map_use(lb.value, None).filter(|&v| {
+                    let old = ir.value(lb.value).map(|x| x.hint);
+                    let new = b.hint(v);
+                    matches!((old, new), (Some(o), Some(n)) if same_kind(s, o, n))
+                })
             } else {
                 vmap.get(lb.value.index()).copied().flatten()
             };
@@ -605,4 +706,27 @@ fn map_term(
         Terminator::Return(None) | Terminator::Unreachable => {}
     }
     Some(())
+}
+
+/// Whether values of hints `a` and `b` are of the same kind for a local binding: both
+/// references, or both primitives of the same width.
+fn same_kind(s: &dexrs_model::Symbols, a: TypeHint, b: TypeHint) -> bool {
+    use dexrs_model::Prim;
+    let prim = |p: Prim| match p {
+        Prim::Long | Prim::Double => Some(2u8),
+        Prim::Void => None,
+        _ => Some(1),
+    };
+    let kind = |h: TypeHint| match h {
+        TypeHint::Exact(t) => match s.prim(t) {
+            Some(p) => prim(p),
+            None => Some(0),
+        },
+        TypeHint::Ref | TypeHint::Null => Some(0),
+        TypeHint::Wide => Some(2),
+        TypeHint::Prim(p) => prim(p),
+        TypeHint::Int32 => Some(1),
+        TypeHint::Unknown => None,
+    };
+    kind(a).is_some_and(|k| Some(k) == kind(b))
 }

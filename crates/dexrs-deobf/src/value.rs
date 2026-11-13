@@ -436,6 +436,17 @@ pub enum B64Variant {
     Mime,
 }
 
+/// The member a reflective handle of the evaluation resolved to (`docs/DEOBF.md` §8.1).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum MemberHandle {
+    /// A `java.lang.reflect.Method`.
+    Method(crate::reflect::ReflectMethod),
+    /// A `java.lang.reflect.Constructor`.
+    Constructor(crate::reflect::ReflectMethod),
+    /// A `java.lang.reflect.Field`.
+    Field(crate::reflect::ReflectField),
+}
+
 /// A heap object.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Obj {
@@ -495,9 +506,61 @@ pub enum Obj {
         /// The view's position, in chars.
         position: usize,
     },
+    /// A resolved reflective member (`docs/DEOBF.md` §8.1): a `Method`, `Constructor` or
+    /// `Field` a lookup of the evaluation returned, with whether `setAccessible(true)` ran on
+    /// this handle (on the evaluated path, which is the only one an evaluation follows).
+    Member {
+        /// The member.
+        handle: MemberHandle,
+        /// Whether `setAccessible(true)` ran on it last (`setAccessible(false)` clears it).
+        accessible: bool,
+    },
+    /// A JDK object whose members are the JVM helper's (`docs/DEOBF.md` §3.4): a `Cipher`, a
+    /// `Mac` or a `MessageDigest` of a non-SHA-2 algorithm, a `SecretKeySpec`, an
+    /// `IvParameterSpec`, a `GCMParameterSpec`, a `BigInteger`, a `BigDecimal`, a
+    /// `RoundingMode`, described by the calls that build it (its recipe), each of which the
+    /// helper answered or an imported value named (the helper checks every step again when a
+    /// call sends the recipe). A call on it sends the recipe; a `void` step on it the helper
+    /// answered is appended to the recipe in place, so every alias sees it.
+    Recipe {
+        /// The object's class, a descriptor.
+        ty: Rc<str>,
+        /// The calls that build it, in order: the first creates it (a constructor, a static
+        /// factory or a static field read), each later one is called on it.
+        build: Vec<dexrs_plugin::BuildStep>,
+    },
 }
 
 impl Obj {
+    /// Whether [`class`](Self::class) is the object's run-time class on every release, so
+    /// that `getClass()` may give it: not for a `MessageDigest`, `Charset`, `ByteBuffer` or
+    /// `CharBuffer`, whose class is abstract and whose run-time class an implementation
+    /// subclass that varies with the release and the provider, nor for a helper object other
+    /// than one its own class's constructor built (a factory may return a subclass).
+    #[must_use]
+    pub fn class_is_exact(&self) -> bool {
+        match self {
+            Self::Digest { .. }
+            | Self::Charset(_)
+            | Self::ByteBuffer { .. }
+            | Self::CharView { .. } => false,
+            Self::Recipe { ty, build } => build
+                .first()
+                .is_some_and(|s| &*s.member.name == "<init>" && *s.member.class == **ty),
+            Self::Str(_)
+            | Self::Array(_)
+            | Self::Scratch(_)
+            | Self::Uninit(_)
+            | Self::Builder { .. }
+            | Self::Boxed(..)
+            | Self::Random(_)
+            | Self::Locale(_)
+            | Self::B64Encoder { .. }
+            | Self::B64Decoder(_)
+            | Self::Member { .. } => true,
+        }
+    }
+
     /// The descriptor of the object's run-time class.
     #[must_use]
     pub fn class(&self) -> Rc<str> {
@@ -517,6 +580,12 @@ impl Obj {
             Self::B64Decoder(_) => "Ljava/util/Base64$Decoder;",
             Self::ByteBuffer { .. } => "Ljava/nio/ByteBuffer;",
             Self::CharView { .. } => "Ljava/nio/CharBuffer;",
+            Self::Recipe { ty, .. } => return Rc::clone(ty),
+            Self::Member { handle, .. } => match handle {
+                MemberHandle::Method(_) => "Ljava/lang/reflect/Method;",
+                MemberHandle::Constructor(_) => "Ljava/lang/reflect/Constructor;",
+                MemberHandle::Field(_) => "Ljava/lang/reflect/Field;",
+            },
         };
         Rc::from(fixed)
     }
@@ -612,6 +681,7 @@ impl Heap {
             Obj::Array(a) => a.data.len(),
             Obj::Builder { text, .. } => text.len(),
             Obj::Digest { data, .. } => data.len(),
+            Obj::Recipe { build, .. } => recipe_units(build).saturating_add(build.len()).max(1),
             _ => 1,
         };
         self.charge(n)?;
@@ -729,12 +799,13 @@ impl Heap {
     }
 
     /// Builds a fresh heap value from `w`: strings and arrays are new objects, a box is a
-    /// new box, an `unknown` is refused (callers make opaque values themselves).
+    /// new box, any other object of the value form a JDK object of the helper by its recipe
+    /// ([`Obj::Recipe`]), an `unknown` is refused (callers make opaque values themselves).
     ///
     /// # Errors
     ///
-    /// [`Reason::Unrepresentable`] for an object the evaluator does not model, or an
-    /// `unknown`; [`Reason::Size`] past the heap's bound.
+    /// [`Reason::Unrepresentable`] for an object without steps, or an `unknown`;
+    /// [`Reason::Size`] past the heap's bound.
     pub fn import(&mut self, w: &WireValue) -> EvalResult<EvalValue> {
         self.import_with(w, Origin::Fresh)
     }
@@ -787,6 +858,11 @@ impl Heap {
             }
             WireValue::Object { ty, build } => match box_of(ty, build) {
                 Some((kind, bits)) => EvalValue::Ref(self.alloc(Obj::Boxed(kind, bits))?),
+                // A JDK object of the helper (§3.4), by its recipe.
+                None if !build.is_empty() => EvalValue::Ref(self.alloc(Obj::Recipe {
+                    ty: Rc::from(&**ty),
+                    build: build.clone(),
+                })?),
                 None => return refuse(Reason::Unrepresentable, "object value"),
             },
             WireValue::Unknown { .. } => return refuse(Reason::Unrepresentable, "unknown"),
@@ -974,6 +1050,17 @@ impl ExportWalk {
             }
         }
     }
+}
+
+/// The array elements and string code units of the arguments of a recipe's steps, nested
+/// ones included (saturating).
+#[must_use]
+pub fn recipe_units(build: &[dexrs_plugin::BuildStep]) -> usize {
+    build
+        .iter()
+        .flat_map(|s| s.args.iter())
+        .map(wire_units)
+        .fold(0usize, usize::saturating_add)
 }
 
 /// The array elements and string code units of a value form, nested ones included

@@ -62,6 +62,7 @@ mod inner_table;
 mod plan;
 mod refs;
 mod scope;
+pub mod tidy;
 mod typing;
 pub mod walk;
 

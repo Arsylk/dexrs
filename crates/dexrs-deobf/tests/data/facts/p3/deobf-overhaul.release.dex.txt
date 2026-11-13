@@ -1,0 +1,10 @@
+class Lov/Base; init_pure=true everything=true clinit= during=[]
+class Lov/FinalBase; init_pure=true everything=true clinit= during=[]
+class Lov/Mix; init_pure=true everything=true clinit= during=[]
+class Lov/Refl; init_pure=true everything=true clinit= during=[]
+class Lov/Sub; init_pure=true everything=true clinit= during=[]
+class Lov/Tables; init_pure=true everything=true clinit=Lov/Tables;-><clinit>()V during=[]
+class Lov/Use; init_pure=true everything=true clinit= during=[]
+class Lov/Xor; init_pure=true everything=true clinit= during=[]
+disabled fields=0 classes=0
+framework-init 0 exhausted false

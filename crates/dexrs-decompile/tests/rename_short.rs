@@ -297,7 +297,7 @@ mod tests {
         let scratch = dexrs_testkit::ScratchDir::new("dexrs-rename-short");
         let opts = DecompileOptions {
             rename_short: true,
-            ..DecompileOptions::default()
+            ..oracle::options()
         };
         let sets = oracle::selected_sets();
         let originals: BTreeMap<String, PathBuf> = sets

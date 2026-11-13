@@ -240,6 +240,66 @@ impl Literal {
     }
 }
 
+/// Where a literal prints, for the hex forms of the tidy switch (`docs/DECOMPILE.md` §8.1,
+/// hex literals; [`PrintOptions::tidy`](crate::PrintOptions::tidy)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LitCtx {
+    /// Anywhere else: only a `byte` value changes, to `(byte) 0xF4`.
+    Plain,
+    /// An operand of `&`, `|`, `^` or `~`, the left operand of a shift, or the right operand
+    /// of `&=`, `|=` or `^=`: an `int` or `long` outside `-9 .. 9` prints in hex.
+    Bits,
+    /// An element of a `byte[]` initialiser: an assignment context, where an `int` constant
+    /// representable in `byte` needs no cast (JLS §5.2), so a non-negative value prints
+    /// `0x7F` and a negative one `(byte) 0xF4`.
+    ByteElem,
+    /// The operand of a cast to `byte` (`(byte) 1`, legalise's narrowing of an `int`): an
+    /// `int` whose value fits `byte` prints as that byte's two hex digits, which the cast
+    /// narrows to the same value (`(byte) 0xF4` is -12).
+    ByteCast,
+}
+
+/// The values an operand keeps in decimal (`docs/DECOMPILE.md` §8.1: `x & 1`, `x | -1`).
+const DECIMAL_OPERANDS: std::ops::RangeInclusive<i64> = -9..=9;
+
+impl Literal {
+    /// How the literal prints under the tidy switch in context `ctx`: a `byte` in hex with
+    /// two digits, cast unless it is a non-negative element of a `byte[]` initialiser
+    /// (`(byte) 0x80` for `Byte.MIN_VALUE`, `0x7F` there for `Byte.MAX_VALUE`); an `int`
+    /// element of a `byte[]` initialiser whose value fits `byte` as that `byte` would print;
+    /// an `int` or `long` operand of a bitwise context outside `-9 .. 9` in hex, a negative
+    /// value in its type's two's complement (`0xFFFFFF00`, `0x80000000` for
+    /// `Integer.MIN_VALUE`, `0x8000000000000000L` for `Long.MIN_VALUE`); an `int` operand of a
+    /// cast to `byte` whose value fits `byte` as that byte's hex digits. Everything else as
+    /// [`form`](Self::form) prints it. The value and the type are those of the literal.
+    pub(crate) fn tidy_form(&self, ctx: LitCtx) -> LitForm {
+        match (self, ctx) {
+            (Self::Byte(v), LitCtx::ByteElem) if *v >= 0 => LitForm::Text(byte_hex(*v)),
+            (Self::Byte(v), _) => LitForm::Cast("byte", byte_hex(*v)),
+            (Self::Int(v), LitCtx::ByteElem) => match i8::try_from(*v) {
+                Ok(b) => Self::Byte(b).tidy_form(ctx),
+                Err(_) => self.form(),
+            },
+            (Self::Int(v), LitCtx::ByteCast) => match i8::try_from(*v) {
+                Ok(b) => LitForm::Text(byte_hex(b)),
+                Err(_) => self.form(),
+            },
+            (Self::Int(v), LitCtx::Bits) if !DECIMAL_OPERANDS.contains(&i64::from(*v)) => {
+                LitForm::Text(format!("0x{:X}", *v as u32))
+            }
+            (Self::Long(v), LitCtx::Bits) if !DECIMAL_OPERANDS.contains(v) => {
+                LitForm::Text(format!("0x{:X}L", *v as u64))
+            }
+            _ => self.form(),
+        }
+    }
+}
+
+/// A `byte` as two hex digits of its two's complement, `0xF4` for -12.
+fn byte_hex(v: i8) -> String {
+    format!("0x{:02X}", v as u8)
+}
+
 /// The spelling of a literal, before naming the `java.lang` class of a named constant.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum LitForm {
@@ -483,6 +543,41 @@ mod tests {
         assert_eq!(java(&Literal::Byte(-128)), "Byte.MIN_VALUE");
         assert_eq!(java(&Literal::Short(300)), "(short) 300");
         assert_eq!(java(&Literal::Short(i16::MAX)), "Short.MAX_VALUE");
+    }
+
+    #[test]
+    fn tidy_forms_are_hex_in_their_contexts_only() {
+        let tidy = |l: &Literal, ctx: LitCtx| match l.tidy_form(ctx) {
+            LitForm::Text(t) => t,
+            LitForm::Cast(p, t) => format!("({p}) {t}"),
+            LitForm::Named { neg, class, field } => {
+                format!("{}{class}.{field}", if neg { "-" } else { "" })
+            }
+        };
+        assert_eq!(tidy(&Literal::Byte(-12), LitCtx::Plain), "(byte) 0xF4");
+        assert_eq!(tidy(&Literal::Byte(i8::MIN), LitCtx::Bits), "(byte) 0x80");
+        assert_eq!(tidy(&Literal::Byte(i8::MAX), LitCtx::ByteElem), "0x7F");
+        assert_eq!(tidy(&Literal::Byte(-1), LitCtx::ByteElem), "(byte) 0xFF");
+        assert_eq!(tidy(&Literal::Int(5), LitCtx::ByteElem), "0x05");
+        assert_eq!(tidy(&Literal::Int(-128), LitCtx::ByteElem), "(byte) 0x80");
+        assert_eq!(tidy(&Literal::Int(200), LitCtx::ByteElem), "200");
+        assert_eq!(tidy(&Literal::Int(-12), LitCtx::ByteCast), "0xF4");
+        assert_eq!(tidy(&Literal::Int(255), LitCtx::Bits), "0xFF");
+        assert_eq!(tidy(&Literal::Int(255), LitCtx::Plain), "255");
+        assert_eq!(tidy(&Literal::Int(-9), LitCtx::Bits), "-9");
+        assert_eq!(tidy(&Literal::Int(-10), LitCtx::Bits), "0xFFFFFFF6");
+        assert_eq!(tidy(&Literal::Int(i32::MIN), LitCtx::Bits), "0x80000000");
+        assert_eq!(
+            tidy(&Literal::Int(i32::MIN), LitCtx::Plain),
+            "Integer.MIN_VALUE"
+        );
+        assert_eq!(
+            tidy(&Literal::Long(i64::MIN), LitCtx::Bits),
+            "0x8000000000000000L"
+        );
+        assert_eq!(tidy(&Literal::Long(9), LitCtx::Bits), "9L");
+        assert_eq!(tidy(&Literal::Short(-1), LitCtx::Bits), "(short) -1");
+        assert_eq!(tidy(&Literal::Char(65), LitCtx::Bits), "'A'");
     }
 
     #[test]

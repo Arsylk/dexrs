@@ -1,0 +1,30 @@
+Data of tests/tidy_flow.rs (the control-flow tidy passes, docs/DECOMPILE.md §8.1).
+
+smali/Shapes.smali  hand-written shapes modelled on what R8 and d8 leave in com.hddoc.hink
+                    (labeled blocks with short and long tails, a tail after a try, a loop
+                    exit past the code after it, loops with leading and trailing tests,
+                    exception-edge copies, else-after-return, a Boolean condition, tails
+                    after a try that unbox an Integer or a Boolean).
+smali/Flow.smali    d8's output of original/tf/Flow.java, produced with
+                      javac --release 17 -g -parameters -d classes original/tf/Flow.java
+                      d8 --release --min-api 21 --lib android-37.0/android.jar \
+                         --output dex classes/tf/*.class
+                      java -cp '<jadx lib>/*' com.android.tools.smali.baksmali.Main d \
+                         -o smali-out dex/classes.dex
+                    (javac 25 on PATH, d8 from PATH, baksmali 3.0.10 of the jadx distribution).
+original/tf/Flow.java  the Java original; the exec test runs its classes against the
+                    tidy-on export.
+smali/Twr.smali, smali/Twr$Res.smali
+                    d8's debug output of original/tf/Twr.java (a try-with-resources whose
+                    catch clause breaks out of a labeled block), produced with
+                      javac --release 17 -g -parameters -d classes original/tf/Twr.java
+                      d8 --debug --min-api 21 --lib android-37.0/android.jar \
+                         --output dex classes/tf/*.class
+                      java -cp '<jadx lib>/*' com.android.tools.smali.baksmali.Main d \
+                         -o smali-out dex/classes.dex
+                    (the debug build keeps the label in the shape whose continuation must
+                    not move before the resource's close()).
+original/tf/Twr.java  the Java original; the exec test runs its classes against the tidy-on
+                    export too.
+
+The test assembles smali/ at test time with the jadx distribution's smali jar.

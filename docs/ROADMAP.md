@@ -236,20 +236,33 @@ separate new modules, and may run in parallel after it.
      test; the crackme's properties (with a JDK), the assumption-mode checks of `docs/DEOBF.md` §13.4,
      the pipeline tests of `docs/PLUGINS.md` §7; every row of `docs/DEOBF.md` §3.6 assigned to stage 4b
      confirmed or its rule on the row's fallback.
-   - 4b is built in two plugin runs (decided 2026-11-12, after the measurements of
-     `docs/notes/trust-statics-2026-11-12.md`). **P4**, what makes real applications fold:
-     reflection (§8.1 resolution and evaluation, §8.2 de-indirection, the reflective-scaffolding
-     sweep of §7.3), the narrowings of §4.3 and §4.4 and the `trust-statics` assumption of §4.1,
-     the plain-value rule of §6.2, the evaluator's helper calls (§3.4), rows P11, P12, P16, P17
-     and P18 of §3.6, the `trust` fixture set and the env-gated sample tests of §13.1, and the
-     crackme's properties (§13.4). Its acceptance adds, with the JVM helper: `com.mistral.jon`'s
+   - 4b is built in two plugin runs, P4 and P5 (decided 2026-11-12, after the measurements of
+     `docs/notes/trust-statics-2026-11-12.md`), with a follow-up run P4c between them (below).
+     **P4**, what makes real applications fold: reflection (§8.1 resolution and evaluation, §8.2
+     de-indirection, the reflective-scaffolding sweep of §7.3), the narrowings of §4.3 and §4.4 and
+     the `trust-statics` assumption of §4.1, the plain-value rule of §6.2, the evaluator's helper
+     calls (§3.4), rows P11, P12, P16, P17 and P18 of §3.6, and the `trust` fixture set and the
+     env-gated sample tests of §13.1. Its acceptance adds, with the JVM helper: `com.mistral.jon`'s
      package `com/mistral/jon` keeps at most 1,000 `^` operators (57,994 without the plugin; the
-     plugin leaves 5) and folds every call of its decryptor `z.bdh.a([B)` whose argument is
-     constant, apart from calls listed with their refusal reasons; `CrackMe_OLLVM.apk` folds
-     every call of `d.d.a.b.a(String)` with a constant argument apart from calls so listed; and
-     on hink and mobywatel no plain value is replaced (§6.2). **P5**: §4.8, §9, §10.1, §10.2,
-     §10.3, §10.6, the assumption modes of §11, the pipeline hook and its tests, and the
-     stubs-low/stubs-high oracle of §13.4; with P5 the whole of 4b's acceptance above holds.
+     plugin leaves 5) and folds every call of its decryptor `z.bdh.a([B)` whose argument is constant,
+     apart from calls listed with their refusal reasons; `CrackMe_OLLVM.apk` folds every call of
+     `d.d.a.b.a(String)` with a constant argument apart from calls so listed; and on hink and
+     mobywatel no plain value is replaced (§6.2). **P5**: §4.8, §9, §10.1, §10.2, §10.3, §10.6, the
+     assumption modes of §11, the pipeline hook and its tests, and the stubs-low/stubs-high oracle of
+     §13.4; with P5 the whole of 4b's acceptance above holds.
+   - **P4c** follows P4, before P5 (decided 2026-11-13, after P4's gate). It builds the
+     class-initialisation condition of §8.2 (3), which P4's stage does not apply; the
+     crackme's properties of §13.4, moved from P4, at the `min-sdk` the test states and to the
+     level of the jadx plugin's golden for `k2015.a1.Check` (207 lines, no `.invoke(`, no
+     `new BigInteger(`, the `BigDecimal` chain called directly), the recompile property
+     included; the dead checked catch and the merging of adjacent `try` statements, as tidy
+     passes (new rows of `docs/DECOMPILE.md` §8.1); and the arithmetic-signs row's extension to
+     a product, quotient or remainder. On P4's tree (min-sdk 21, JVM helper) `Check` prints
+     217,528 lines with 4,067 `.invoke(` and 1,559 `new BigInteger(` left; javac's "code too
+     large" comes from one `try` statement per instruction, its checked catch kept behind an
+     `if (false) { throw (X) null; }` guard (a shape every corpus prints without the plugin:
+     ali 7,383, mobywatel 1,656), and from the scaffolding the stage leaves, not from the
+     method itself.
 - Real applications (apk), at the end of stage 2 with `smart-naming` and `--rename-short`, and at the end
   of stages 3 and 4b with `string-decrypt`: no panic; the methods at tier 1 or 2 with the plugin number at
   least those without it, less 0.5% of the methods with code; every method that drops is listed with its
@@ -276,5 +289,9 @@ are built in plugin run P4, in the Phase 3 crates, beside 4b's first half. Accep
   least 90%, `+ -k` and `- -k` gone, every decimal literal of six or more digits that is a bitwise
   operand gone, every byte literal in hex, `this.` on method calls only where §8.1 needs it, and
   each remaining `.intValue()`-style call and labeled block classified by the condition that kept
-  it;
+  it. The targets hold over the six corpora together; a corpus that falls short is listed with
+  its leftovers classified. At P4, labeled blocks went down 64.1% over all six, and 48.1% on
+  `gemalto.heavy-obfuscate6`, whose remaining blocks are the obfuscator's switch-dispatched
+  state machines (breaks inside a `switch`, a `try` or another labeled block, which §8.1 (a)
+  to (d) exclude);
 - the goldens updated, every changed golden traced to a pass.

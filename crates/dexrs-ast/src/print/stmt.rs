@@ -552,7 +552,7 @@ impl<'a> Printer<'a> {
     pub(super) fn initializer(&mut self, e: &'a Expr) {
         match &e.kind {
             ExprKind::ArrayLit(items) if matches!(e.ty, JType::Array(_)) => {
-                self.array_items(items, e.prov);
+                self.array_items(&e.ty, items, e.prov);
             }
             _ => self.expr(e, 0),
         }

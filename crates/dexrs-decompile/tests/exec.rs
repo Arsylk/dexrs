@@ -31,7 +31,6 @@ mod tests {
     use std::time::Duration;
 
     use dexrs_ast::Tier;
-    use dexrs_decompile::DecompileOptions;
     use dexrs_testkit::JsonValue;
 
     use super::common::{self, exec_input, oracle};
@@ -100,7 +99,7 @@ mod tests {
                 let tainted = common::with_fixture(
                     &variant.dex(set),
                     common::class_set(),
-                    &DecompileOptions::default(),
+                    &oracle::options(),
                     |program, _| {
                         let s = program.symbols();
                         let bad: BTreeSet<_> = o

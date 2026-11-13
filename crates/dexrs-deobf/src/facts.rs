@@ -27,6 +27,14 @@
 //! - [`init_pure`](EvalFacts::init_pure): the class's initialisation is init-pure (§4.2),
 //!   which covers its superclasses and superinterfaces with default methods.
 //! - [`static_kind`](EvalFacts::static_kind): a junk or parity-only static (§4.8, stage 4b).
+//! - [`clinit_read`](EvalFacts::clinit_read): inside `D.<clinit>`, the value a read of one
+//!   of D's own statics (an `sget`, or an `aget` of an array such a static holds) sees at an
+//!   instruction of the straight-line prefix the simulation evaluated exactly (§4.6's
+//!   in-`<clinit>` reads, the `clinit_reads` of stage 4b).
+//! - [`read_trust`](EvalFacts::read_trust) and [`clinit_read_trust`](EvalFacts::clinit_read_trust):
+//!   which rule of §4.1's fifth assumption (`trust-statics`) a read the facts admit rests on,
+//!   `None` when the strict facts admit it too; [`trust_counts`](EvalFacts::trust_counts):
+//!   the values recorded only because of each rule (§12.3).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -65,6 +73,86 @@ pub struct StaticFact {
     pub class: TypeId,
     /// The value after the class's initialisation.
     pub value: WireValue,
+}
+
+/// A rule of §4.1's fifth assumption (`trust-statics`): a rule the strict facts apply and
+/// the trusting facts do not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TrustRule {
+    /// (a) A reflective, method-handle, `VarHandle`, `Unsafe` or field-updater write whose
+    /// target field does not resolve writes no static field of the program (§4.3).
+    Writes,
+    /// (b) A reflective lookup whose field does not resolve obtains no static array of the
+    /// program (§4.4).
+    Lookups,
+    /// (c) A framework call that may call back into program code calls back into none that
+    /// reads the statics of the class whose initialisation it runs during (§4.2).
+    Callbacks,
+}
+
+impl TrustRule {
+    /// The three rules, in the order (a), (b), (c).
+    pub const ALL: [Self; 3] = [Self::Writes, Self::Lookups, Self::Callbacks];
+
+    /// The rule's letter in `docs/DEOBF.md` §4.1: `a`, `b` or `c`.
+    #[must_use]
+    pub const fn letter(self) -> char {
+        match self {
+            Self::Writes => 'a',
+            Self::Lookups => 'b',
+            Self::Callbacks => 'c',
+        }
+    }
+
+    /// The rule's name in `report.json`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Writes => "writes",
+            Self::Lookups => "lookups",
+            Self::Callbacks => "callbacks",
+        }
+    }
+
+    /// The rule's index in [`ALL`](Self::ALL) and in [`TrustCounts`]' arrays.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Writes => 0,
+            Self::Lookups => 1,
+            Self::Callbacks => 2,
+        }
+    }
+}
+
+/// What the facts recorded only because of `trust-statics` (§4.1's fifth assumption,
+/// §12.3), per rule, indexed by [`TrustRule::index`]: each value is counted once, under the
+/// first rule in the order (a), (b), (c) that the strict facts would have applied to it. All
+/// zero when the option is off. The reads the stage admits are counted by the stage, from
+/// [`EvalFacts::read_trust`] and [`EvalFacts::clinit_read_trust`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct TrustCounts {
+    /// The static values (§4.5, §4.6, §10.5) recorded only because of each rule.
+    pub values: [u64; 3],
+    /// The in-`<clinit>` reads (§4.6) recorded only because of each rule.
+    pub clinit_reads: [u64; 3],
+}
+
+/// What `during(D)` the strict facts (without rule (c) of `trust-statics`) would have
+/// computed beyond the trusting one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum StrictDuring {
+    /// Every method.
+    Everything,
+    /// These methods besides the trusting `during(D)`.
+    Extra(BTreeSet<MethodId>),
+}
+
+/// An in-`<clinit>` read the facts recorded (§4.6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ClinitRead {
+    value: WireValue,
+    rests: Option<TrustRule>,
 }
 
 /// Why the facts could not scan a method (`docs/DEOBF.md` §4.1).
@@ -126,6 +214,37 @@ pub struct DuringEnlargement {
     pub added: u64,
 }
 
+/// What kind of instruction a reflective write is (§4.3, §12.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WriteKind {
+    /// `Field.set*`.
+    FieldSet,
+    /// A `sun.misc.Unsafe` or `jdk.internal.misc.Unsafe` member that writes memory.
+    Unsafe,
+    /// An `Atomic*FieldUpdater` write.
+    Updater,
+    /// A `VarHandle` write access mode.
+    VarHandle,
+    /// A `MethodHandles.Lookup` setter or `VarHandle` lookup (`findSetter`,
+    /// `findStaticSetter`, `findVarHandle`, `findStaticVarHandle`, `unreflectSetter`,
+    /// `unreflectVarHandle`), recorded at the lookup site.
+    MethodHandle,
+}
+
+impl WriteKind {
+    /// The kind's name in `report.json`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::FieldSet => "field-set",
+            Self::Unsafe => "unsafe",
+            Self::Updater => "updater",
+            Self::VarHandle => "var-handle",
+            Self::MethodHandle => "method-handle",
+        }
+    }
+}
+
 /// A write the facts could not resolve to a field, and how many fields it poisoned (§4.3,
 /// §12.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -134,8 +253,11 @@ pub struct UnresolvedWrite {
     pub method: MethodId,
     /// The write's code unit in that method.
     pub at: CodeUnit,
-    /// The number of program fields it counts as an untrusted write of.
+    /// The number of program fields it counts as an untrusted write of, under the run's
+    /// rules (with `trust-statics`, instance fields only), after the narrowings of §4.3.
     pub fields: u64,
+    /// What kind of write it is.
+    pub kind: WriteKind,
 }
 
 /// A value or init-purity decision the facts refused because of the order of class
@@ -207,6 +329,12 @@ pub struct EvalFacts {
     statics: BTreeMap<FieldId, StaticFact>,
     instance_strings: BTreeMap<FieldId, Box<[u16]>>,
     kinds: BTreeMap<FieldId, StaticKind>,
+    clinit_reads: BTreeMap<(MethodId, CodeUnit), ClinitRead>,
+    /// The in-`<clinit>` reads shown to see two different values: never recorded again.
+    clinit_conflicts: BTreeSet<(MethodId, CodeUnit)>,
+    static_rests: BTreeMap<FieldId, TrustRule>,
+    strict_during: BTreeMap<TypeId, StrictDuring>,
+    trust: TrustCounts,
     diagnostics: FactsDiagnostics,
 }
 
@@ -231,6 +359,7 @@ impl EvalFacts {
             && self.statics.is_empty()
             && self.instance_strings.is_empty()
             && self.kinds.is_empty()
+            && self.clinit_reads.is_empty()
     }
 
     /// Records what is known about class `ty`, replacing what was recorded.
@@ -323,6 +452,117 @@ impl EvalFacts {
     /// The classes the facts know, in `TypeId` order.
     pub fn classes(&self) -> impl ExactSizeIterator<Item = (TypeId, &ClassFacts)> {
         self.classes.iter().map(|(t, c)| (*t, c))
+    }
+
+    /// Records the value a read at instruction `at` of `<clinit>` method `method` sees
+    /// (§4.6's in-`<clinit>` reads), and the `trust-statics` rule it rests on (`None` when
+    /// the strict facts record it too). A different value at the same instruction removes the
+    /// entry for good: the read is then not known, whatever is recorded there later.
+    pub fn insert_clinit_read(
+        &mut self,
+        method: MethodId,
+        at: CodeUnit,
+        value: WireValue,
+        rests: Option<TrustRule>,
+    ) {
+        if self.clinit_conflicts.contains(&(method, at)) {
+            return;
+        }
+        match self.clinit_reads.entry((method, at)) {
+            std::collections::btree_map::Entry::Vacant(e) => {
+                e.insert(ClinitRead { value, rests });
+            }
+            std::collections::btree_map::Entry::Occupied(e) => {
+                if e.get().value != value {
+                    e.remove();
+                    self.clinit_conflicts.insert((method, at));
+                }
+            }
+        }
+    }
+
+    /// Inside `D.<clinit>` (`method`), the value the read at instruction `at` sees (§4.6):
+    /// an `sget` of one of D's own statics, or an `aget` of an array one of them holds, at an
+    /// instruction of the straight-line prefix that the `<clinit>` simulation (§4.5)
+    /// evaluated exactly, before any point from which a value it computed may be stale. The
+    /// field has no untrusted write (§4.3, under §4.1's fifth assumption when
+    /// `trust-statics` is on), its array passes §4.4, and no class has an unscanned method
+    /// (§4.1). For an `sget` of an array static the value is the array as it is at the read,
+    /// recorded only when no later prefix instruction can write that array (an `aput` or
+    /// `fill-array-data` on it or on an unknown array, a call taking it or an unknown
+    /// argument, a class-init helper's call); for an `aget` it is the element.
+    /// Elements and strings are in the value form; an `aget` of a `byte[]` is a
+    /// [`WireValue::Byte`].
+    #[must_use]
+    pub fn clinit_read(&self, method: MethodId, at: CodeUnit) -> Option<&WireValue> {
+        self.clinit_reads.get(&(method, at)).map(|r| &r.value)
+    }
+
+    /// The `trust-statics` rule the in-`<clinit>` read at `at` of `method` rests on, `None`
+    /// when the strict facts record it too or there is no such read.
+    #[must_use]
+    pub fn clinit_read_trust(&self, method: MethodId, at: CodeUnit) -> Option<TrustRule> {
+        self.clinit_reads.get(&(method, at)).and_then(|r| r.rests)
+    }
+
+    /// The recorded in-`<clinit>` reads, in (method, code unit) order.
+    pub fn clinit_reads(
+        &self,
+    ) -> impl ExactSizeIterator<Item = ((MethodId, CodeUnit), &WireValue)> {
+        self.clinit_reads.iter().map(|(k, r)| (*k, &r.value))
+    }
+
+    /// Records that the value of static `field` was recorded only because of `rule` of
+    /// `trust-statics` (the first in the order (a), (b), (c) the strict facts would have
+    /// applied).
+    pub fn set_static_rests(&mut self, field: FieldId, rule: TrustRule) {
+        self.static_rests.insert(field, rule);
+    }
+
+    /// Records that the strict facts' `during(ty)` (rule (c) of `trust-statics` not applied)
+    /// holds `extra` besides the recorded `during(ty)`, or every method when `extra` is
+    /// `None`.
+    pub fn set_strict_during(&mut self, ty: TypeId, extra: Option<BTreeSet<MethodId>>) {
+        let v = extra.map_or(StrictDuring::Everything, StrictDuring::Extra);
+        if v != StrictDuring::Extra(BTreeSet::new()) {
+            self.strict_during.insert(ty, v);
+        }
+    }
+
+    /// Records the counts of §12.3 for `trust-statics`.
+    pub fn set_trust_counts(&mut self, counts: TrustCounts) {
+        self.trust = counts;
+    }
+
+    /// The `trust-statics` rule that a read of static `field` in method `site`, which
+    /// [`static_value`](Self::static_value) admits, rests on: the rule the field's value
+    /// rests on, or (c) when only the strict `during(D)` holds `site`. `None` when the
+    /// strict facts admit the read too, or when [`static_value`](Self::static_value) does
+    /// not.
+    #[must_use]
+    pub fn read_trust(&self, field: FieldId, site: MethodId) -> Option<TrustRule> {
+        self.static_value(field, site)?;
+        if let Some(r) = self.static_rests.get(&field) {
+            return Some(*r);
+        }
+        let class = self.statics.get(&field)?.class;
+        match self.strict_during.get(&class)? {
+            StrictDuring::Everything => Some(TrustRule::Callbacks),
+            StrictDuring::Extra(m) => m.contains(&site).then_some(TrustRule::Callbacks),
+        }
+    }
+
+    /// The `trust-statics` rule the recorded value of `field` rests on, `None` when the
+    /// strict facts record it too (whatever the read site).
+    #[must_use]
+    pub fn static_trust(&self, field: FieldId) -> Option<TrustRule> {
+        self.static_rests.get(&field).copied()
+    }
+
+    /// The values the facts recorded only because of `trust-statics`, per rule (§12.3).
+    #[must_use]
+    pub fn trust_counts(&self) -> TrustCounts {
+        self.trust
     }
 
     // What §12.3 reports of the facts. None of it changes a query's answer.
@@ -483,5 +723,27 @@ mod tests {
         assert_eq!(f.statics().len(), 1);
         let any: &dyn StageFacts = &f;
         assert!(any.as_any().downcast_ref::<EvalFacts>().is_some());
+    }
+
+    #[test]
+    fn an_in_clinit_read_seen_with_two_values_stays_unknown() {
+        let mut f = EvalFacts::new();
+        let (m, at) = (MethodId(4), CodeUnit(6));
+        f.insert_clinit_read(m, at, WireValue::Int(1), None);
+        f.insert_clinit_read(m, at, WireValue::Int(1), Some(TrustRule::Writes));
+        assert_eq!(f.clinit_read(m, at), Some(&WireValue::Int(1)));
+        assert_eq!(f.clinit_read_trust(m, at), None, "the first record stands");
+        f.insert_clinit_read(m, at, WireValue::Int(2), None);
+        assert_eq!(f.clinit_read(m, at), None);
+        // A third record at the conflicted read, of either value, is ignored.
+        f.insert_clinit_read(m, at, WireValue::Int(1), None);
+        assert_eq!(f.clinit_read(m, at), None);
+        f.insert_clinit_read(m, at, WireValue::Int(2), None);
+        assert_eq!(f.clinit_read(m, at), None);
+        assert_eq!(f.clinit_reads().count(), 0);
+        assert!(f.is_empty());
+        // Another read of the method is unaffected.
+        f.insert_clinit_read(m, CodeUnit(8), WireValue::Int(3), None);
+        assert_eq!(f.clinit_read(m, CodeUnit(8)), Some(&WireValue::Int(3)));
     }
 }

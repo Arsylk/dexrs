@@ -58,6 +58,15 @@ pub struct PrintOptions {
     /// (`docs/PLUGINS.md` §4.3, which also turns numbering on when a plugin asks through
     /// `Hooks::number_duplicates`; the CLI never sets this option itself).
     pub number_duplicates: bool,
+    /// The printing forms of the tidy passes (`docs/DECOMPILE.md` §8.1), set from the
+    /// decompiler's tidy option (`DecompileOptions::tidy`, on by default; `--no-tidy` clears
+    /// it): hex literals (every `byte` value, `(byte) 0xF4`, and `0x7F` without a cast as an
+    /// element of a `byte[]` initialiser; an `int` or `long` operand of `&`, `|`, `^` and `~`,
+    /// the left operand of a shift and the right operand of `&=`, `|=` and `^=`, outside
+    /// `-9 .. 9`), and calls on `this` printed unqualified wherever the call still resolves
+    /// to the same method (JLS §15.12.1). `false`, the default, prints as before the tidy
+    /// passes existed.
+    pub tidy: bool,
 }
 
 /// Everything the printer reads besides the unit.
@@ -181,6 +190,8 @@ struct Printer<'a> {
     qualify_all: bool,
     /// Whether duplicate local name bases are numbered from 1.
     number_duplicates: bool,
+    /// Whether the tidy printing forms are on ([`PrintOptions::tidy`]).
+    tidy: bool,
     /// Import decisions: the top-level types that print by simple name.
     simple_types: HashSet<(String, String)>,
     /// The simple names of `simple_types`.
@@ -231,6 +242,9 @@ struct Printer<'a> {
     too_deep: BTreeSet<MemberKey>,
     /// The printed names of each class's declared fields, computed on first use.
     field_names: HashMap<ClassId, HashSet<Box<str>>>,
+    /// The printed names of each class's printed methods (synthesised ones included),
+    /// computed on first use.
+    method_names: HashMap<ClassId, HashSet<Box<str>>>,
 }
 
 impl<'a> Printer<'a> {
@@ -293,6 +307,7 @@ impl<'a> Printer<'a> {
             pkg,
             qualify_all: ctx.options.qualify_all.contains(&unit.top),
             number_duplicates: ctx.options.number_duplicates,
+            tidy: ctx.options.tidy,
             simple_types: HashSet::new(),
             simple_names: HashSet::new(),
             imports: Vec::new(),
@@ -317,6 +332,7 @@ impl<'a> Printer<'a> {
             member: None,
             too_deep: BTreeSet::new(),
             field_names: HashMap::new(),
+            method_names: HashMap::new(),
         }
     }
 

@@ -61,6 +61,20 @@ fn probe<R>(
     })
 }
 
+/// [`probe`] under the strict rules (`trust-statics=false`) and under the default options:
+/// `f` gets both facts.
+fn probe_both<R>(
+    sources: &[(String, String)],
+    api: u32,
+    f: impl FnOnce(&Program<'_>, &EvalFacts, &EvalFacts) -> R,
+) -> Option<R> {
+    with_sources(sources, api, |p| {
+        let strict = facts_with(p, &["string-decrypt.trust-statics=false"], 2);
+        let trusting = facts(p);
+        f(p, &strict, &trusting)
+    })
+}
+
 #[test]
 fn a_value_derived_from_a_stale_simulated_static_is_not_recorded() {
     // `static int SIZE = Src.compute(); static int HALF = SIZE / 2;`: the store of SIZE is
@@ -381,13 +395,25 @@ fn a_reflective_write_on_get_class_poisons_the_subtypes_only() {
                  return-void\n.end method\n",
         ),
     ];
-    probe(&src, 26, |p, f| {
+    // Run P4: the write is narrowed by its constant name (§4.3), so with the strict rules
+    // only Base6.V (named V, of Base6 or a subclass) is poisoned; with trust-statics an
+    // unresolved write reaches no static (rule (a)).
+    probe_both(&src, 26, |p, f, t| {
         assert_eq!(value(f, p, "Lp/Base6;", "V", "I"), None);
-        assert_eq!(value(f, p, "Lp/Kid6;", "W", "I"), None);
+        assert_eq!(value(f, p, "Lp/Kid6;", "W", "I"), Some(&WireValue::Int(2)));
         assert_eq!(value(f, p, "Lp/Lone6;", "U", "I"), Some(&WireValue::Int(3)));
         let w = f.unresolved_writes();
         assert_eq!(w.len(), 1);
-        assert_eq!(w[0].fields, 2, "Base6.V and Kid6.W");
+        assert_eq!(w[0].fields, 1, "Base6.V");
+        assert_eq!(value(t, p, "Lp/Base6;", "V", "I"), Some(&WireValue::Int(1)));
+        let v = field(p, "Lp/Base6;", "V", "I");
+        assert_eq!(t.static_trust(v), Some(dexrs_deobf::TrustRule::Writes));
+        assert_eq!(t.unresolved_writes().len(), 1);
+        assert_eq!(
+            t.unresolved_writes()[0].fields,
+            0,
+            "no instance field named V"
+        );
     });
 }
 
@@ -767,12 +793,20 @@ fn a_modelled_constructor_given_a_program_char_sequence_may_call_back() {
             ),
         ),
     ];
-    probe(&src, 26, |p, f| {
+    // The strict rules follow the callback edge; trust-statics (rule (c)) does not, and the
+    // read in Sq.length then rests on rule (c).
+    probe_both(&src, 26, |p, f, t| {
         let k = field(p, "Lp/Dq;", "K", "I");
         assert_eq!(f.static_fact(k).map(|s| &s.value), Some(&WireValue::Int(7)));
         let length = method(p, "Lp/Sq;", "length", "()I");
         assert!(f.may_run_during_init(ty(p, "Lp/Dq;"), length));
         assert_eq!(f.static_value(k, length), None);
+        assert!(!t.may_run_during_init(ty(p, "Lp/Dq;"), length));
+        assert_eq!(t.static_value(k, length), Some(&WireValue::Int(7)));
+        assert_eq!(
+            t.read_trust(k, length),
+            Some(dexrs_deobf::TrustRule::Callbacks)
+        );
     });
 }
 
@@ -849,7 +883,7 @@ fn poison_all(params: &str, regs: u32, write: &str) -> Vec<(String, String)> {
 }
 
 #[test]
-fn unsafe_var_handle_and_field_updater_writes_poison_every_field() {
+fn unsafe_var_handle_and_field_updater_writes_follow_the_p18_rule() {
     let cases = [
         (
             "Unsafe.putInt",
@@ -879,10 +913,28 @@ fn unsafe_var_handle_and_field_updater_writes_poison_every_field() {
             ),
         ),
     ];
+    // Run P4 (§4.3): with the strict rules, an unresolved VarHandle write reaches every
+    // non-final field, statics included; an Unsafe or updater write reaches statics only
+    // while §3.6 P18 is unconfirmed (its fallback). With trust-statics (rule (a)) none
+    // reaches a static.
     for (what, src) in cases {
-        probe(&src, 26, |p, f| {
-            assert_eq!(value(f, p, "Lp/Kept;", "K", "I"), None, "{what}");
-            assert_eq!(f.statics().len(), 0, "{what}");
+        probe_both(&src, 26, |p, f, t| {
+            let reaches_statics = what == "VarHandle.set" || !dexrs_deobf::platform::p18_holds(21);
+            if reaches_statics {
+                assert_eq!(value(f, p, "Lp/Kept;", "K", "I"), None, "{what}");
+            } else {
+                assert_eq!(
+                    value(f, p, "Lp/Kept;", "K", "I"),
+                    Some(&WireValue::Int(5)),
+                    "{what}"
+                );
+            }
+            assert_eq!(
+                value(t, p, "Lp/Kept;", "K", "I"),
+                Some(&WireValue::Int(5)),
+                "{what}"
+            );
+            assert_eq!(t.unresolved_writes().len(), 1, "{what}");
             let w = f.unresolved_writes();
             assert_eq!(w.len(), 1, "{what}");
             assert_eq!(

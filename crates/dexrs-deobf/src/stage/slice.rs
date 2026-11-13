@@ -46,6 +46,9 @@ pub(super) struct Replayed {
     pub eval: CallEval,
     /// Whether the folded instruction reads an array a call of the slice was given.
     pub out_param: bool,
+    /// Whether the slice runs a reflective link (§8.1: `Method.invoke`, `Constructor`,
+    /// `Field`, `Class.forName`): its fold is a reflective chain (§12.3).
+    pub reflective: bool,
 }
 
 /// A value the replay does not compute: a constant, a table, or an opaque value.
@@ -91,6 +94,39 @@ impl<'a> Cleaner<'a, '_> {
     /// initialises) typed by `desc`. The outer error is a fuel exhaustion; the inner one the
     /// refusal of the rule or the evaluation.
     pub(super) fn replay(
+        &mut self,
+        p: InstId,
+        target: ValueId,
+        desc: &str,
+        fuel: &mut Fuel,
+    ) -> EvalResult<Result<Replayed, Refusal>> {
+        // The replays of one method share at most half the method's budget (a deterministic
+        // bound, like the facts' per-part bounds, §1.5), so that a method with many
+        // reflective or builder chains still reaches its de-indirection and sweeps; a replay
+        // past the share is refused, the method is not.
+        let left = self.replay_cap.saturating_sub(self.replay_spent);
+        if left == 0 {
+            return Ok(Err(Refusal::new(
+                Reason::Size,
+                "replay share of the budget",
+            )));
+        }
+        let mut share = Fuel::new(left.min(fuel.remaining()));
+        let out = self.replay_slice(p, target, desc, &mut share);
+        let used = left.min(fuel.remaining()) - share.remaining();
+        self.replay_spent = self.replay_spent.saturating_add(used);
+        fuel.consume(used).map_err(Refusal::from)?;
+        match out {
+            Err(r) if r.reason == Reason::Budget && !fuel.is_exhausted() => Ok(Err(Refusal::new(
+                Reason::Size,
+                "replay share of the budget",
+            ))),
+            other => other,
+        }
+    }
+
+    /// [`replay`](Self::replay) on the fuel `fuel` the method's share gives it.
+    fn replay_slice(
         &mut self,
         p: InstId,
         target: ValueId,
@@ -313,6 +349,21 @@ impl<'a> Cleaner<'a, '_> {
             }),
             _ => false,
         };
+        let symbols = self.cx.program.symbols();
+        let reflective = slice.iter().any(|&x| {
+            let Some(Op::Invoke { target, .. }) = ir.inst(x).map(|i| i.op) else {
+                return false;
+            };
+            target
+                .method()
+                .and_then(|m| symbols.get_method(m))
+                .is_some_and(|sym| {
+                    super::fold::reflective(
+                        symbols.type_desc(sym.class),
+                        symbols.get_string(sym.name).unwrap_or(""),
+                    )
+                })
+        });
         Ok(Ok(Replayed {
             value,
             eval: CallEval {
@@ -323,6 +374,7 @@ impl<'a> Cleaner<'a, '_> {
                 constructs: None,
             },
             out_param,
+            reflective,
         }))
     }
 }

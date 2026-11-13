@@ -9,18 +9,88 @@ use dexrs_plugin::{ClassScan, StageCx, WireArray, WireValue};
 
 use super::graph::{Chain, Graph, HIERARCHY_LIMIT, Supers, Supertypes};
 use super::purity::Purity;
+use super::worlds::{FieldInfo, Out, Reflective, World};
 use super::{
-    ClassData, ClinitOrderRefusal, CtorScan, Denote, DuringEnlargement, Establish, Poison,
-    SuperCall, UnresolvedWrite, UnscannedReason,
+    ClassData, ClinitOrderRefusal, CtorScan, Denote, DuringEnlargement, Establish, SuperCall,
+    UnresolvedWrite, UnscannedReason,
 };
-use crate::facts::{ClassFacts, EvalFacts};
+use crate::facts::{ClassFacts, EvalFacts, TrustCounts, TrustRule};
 use crate::options::DeobfOptions;
-
-/// The fuel ran out.
-struct Out;
 
 fn charge(fuel: &mut Fuel, n: u64) -> Result<(), Out> {
     fuel.consume(n).map_err(|_| Out)
+}
+
+/// Which rules of §4.1's fifth assumption (`trust-statics`) the facts apply: `true` is the
+/// strict rule, `false` sets it aside.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Rules {
+    /// (a): unresolved writes reach static fields.
+    writes: bool,
+    /// (b): unresolved lookups make static arrays mutable.
+    lookups: bool,
+    /// (c): `during(D)` and §4.6 rule 3 follow framework-callback edges.
+    callbacks: bool,
+}
+
+impl Rules {
+    const STRICT: Self = Self {
+        writes: true,
+        lookups: true,
+        callbacks: true,
+    };
+    const TRUSTING: Self = Self {
+        writes: false,
+        lookups: false,
+        callbacks: false,
+    };
+
+    /// The run's rules.
+    fn of(opts: &DeobfOptions) -> Self {
+        if opts.trust_statics {
+            Self::TRUSTING
+        } else {
+            Self::STRICT
+        }
+    }
+
+    /// The variants that attribute a trusting fact to a rule: (a) strict, then (a) and (b),
+    /// then all three, with the rule each adds.
+    const LADDER: [(Self, TrustRule); 3] = [
+        (
+            Self {
+                writes: true,
+                lookups: false,
+                callbacks: false,
+            },
+            TrustRule::Writes,
+        ),
+        (
+            Self {
+                writes: true,
+                lookups: true,
+                callbacks: false,
+            },
+            TrustRule::Lookups,
+        ),
+        (Self::STRICT, TrustRule::Callbacks),
+    ];
+}
+
+/// One class's decided values, with the rule each rests on.
+type Decided = (usize, ClassValues, Vec<(FieldId, TrustRule)>);
+
+/// What [`Merge::static_values`] decides for one class under one set of rules.
+#[derive(Debug, Default)]
+struct ClassValues {
+    /// The statics' values.
+    values: Vec<(FieldId, WireValue)>,
+    /// The candidates the unscanned methods disqualified.
+    disabled: u64,
+    /// The in-`<clinit>` reads (§4.6): code unit and value.
+    reads: Vec<(dexrs_model::CodeUnit, WireValue)>,
+    /// The `String` statics §4.6 rule 3 refused, with the site to report.
+    refused: Vec<(FieldId, Option<(MethodId, dexrs_model::CodeUnit)>)>,
 }
 
 /// Merges `scans` into the facts.
@@ -150,16 +220,19 @@ struct Merge<'a, 'p> {
     program: &'a Program<'p>,
     data: &'a [ClassData],
     opts: &'a DeobfOptions,
+    /// The run's rules of `trust-statics`.
+    rules: Rules,
     unscanned: Unscanned,
-    /// Fields with an untrusted write (§4.3), resolved.
+    /// Fields with an untrusted `sput` or `iput` (§4.3), resolved.
     untrusted: HashSet<FieldId>,
-    /// Whether some write may target every field.
-    poison_all: bool,
-    /// The denotations of unresolvable `Field.set*` writes, sorted.
-    poison_list: Vec<Denote>,
-    poison_fields: DenoteSet,
-    /// The denotations of reflective field lookups (§4.4).
-    lookups: DenoteSet,
+    /// The reflective writes, lookups and holder stores.
+    refl: Reflective,
+    /// The resolution with rule (a) applied, and the one without it (with `trust-statics`
+    /// only).
+    strict: Option<World>,
+    trusting: Option<World>,
+    /// The holder candidates that fail the structural checks.
+    not_holder: HashSet<FieldId>,
     /// The denotations of unresolved reflective invocations (§10.4).
     reflect: DenoteSet,
     supers: Supers,
@@ -191,12 +264,13 @@ impl<'a, 'p> Merge<'a, 'p> {
             program,
             data,
             opts,
+            rules: Rules::of(opts),
             unscanned: Unscanned::default(),
             untrusted: HashSet::new(),
-            poison_all: false,
-            poison_list: Vec::new(),
-            poison_fields: DenoteSet::default(),
-            lookups: DenoteSet::default(),
+            refl: Reflective::default(),
+            strict: None,
+            trusting: None,
+            not_holder: HashSet::new(),
             reflect: DenoteSet::default(),
             supers: Supers::default(),
             array_bad: HashSet::new(),
@@ -209,13 +283,17 @@ impl<'a, 'p> Merge<'a, 'p> {
             scans: HashMap::new(),
         };
         m.globals(facts, fuel)?;
+        m.worlds(fuel)?;
         m.report_poison(facts, fuel)?;
         let mut graph = Graph::new(program, data, fuel).ok_or(Out)?;
+        let run_rules = m.rules;
         // Every primary class gets its class facts; during(D) only where a static is
         // recorded (the only query that reads it, §4.6 rule 2).
         let mut disabled_fields = 0u64;
         let mut disabled_classes = 0u64;
-        let mut statics: Vec<(usize, Vec<(FieldId, WireValue)>)> = Vec::new();
+        let mut trust = TrustCounts::default();
+        let mut statics: Vec<Decided> = Vec::new();
+        let mut read_rests: Vec<(usize, Vec<(dexrs_model::CodeUnit, TrustRule)>)> = Vec::new();
         for (di, d) in data.iter().enumerate() {
             charge(fuel, 1)?;
             if !d.primary {
@@ -227,11 +305,54 @@ impl<'a, 'p> Merge<'a, 'p> {
             if !d.unscanned.is_empty() {
                 disabled_classes += 1;
             }
-            let (values, disabled) = m.static_values(d, cd, &mut graph, facts, fuel)?;
-            disabled_fields += disabled;
-            statics.push((di, values));
+            let cv = m.static_values(d, cd, &mut graph, run_rules, fuel)?;
+            disabled_fields += cv.disabled;
+            for &(f, site) in &cv.refused {
+                facts.push_clinit_order(ClinitOrderRefusal {
+                    class: cd.ty,
+                    field: Some(f),
+                    site,
+                    detail: "a call before the store may read the field",
+                });
+            }
+            // With trust-statics, the values and reads the strict facts would not record,
+            // each under the first rule of the ladder that drops it (§12.3).
+            let mut rests = Vec::new();
+            let mut rrests = Vec::new();
+            if run_rules == Rules::TRUSTING && (!cv.values.is_empty() || !cv.reads.is_empty()) {
+                let mut vleft: BTreeSet<FieldId> = cv.values.iter().map(|(f, _)| *f).collect();
+                let mut rleft: BTreeSet<dexrs_model::CodeUnit> =
+                    cv.reads.iter().map(|(at, _)| *at).collect();
+                for (rules, rule) in Rules::LADDER {
+                    if vleft.is_empty() && rleft.is_empty() {
+                        break;
+                    }
+                    let v = m.static_values(d, cd, &mut graph, rules, fuel)?;
+                    let kept: BTreeSet<FieldId> = v.values.iter().map(|(f, _)| *f).collect();
+                    let rkept: BTreeSet<dexrs_model::CodeUnit> =
+                        v.reads.iter().map(|(at, _)| *at).collect();
+                    for f in vleft.iter().filter(|f| !kept.contains(f)) {
+                        rests.push((*f, rule));
+                        if let Some(c) = trust.values.get_mut(rule.index()) {
+                            *c += 1;
+                        }
+                    }
+                    for at in rleft.iter().filter(|at| !rkept.contains(at)) {
+                        rrests.push((*at, rule));
+                        if let Some(c) = trust.clinit_reads.get_mut(rule.index()) {
+                            *c += 1;
+                        }
+                    }
+                    vleft.retain(|f| kept.contains(f));
+                    rleft.retain(|at| rkept.contains(at));
+                }
+            }
+            read_rests.push((di, rrests));
+            statics.push((di, cv, rests));
         }
-        for (di, values) in statics {
+        let mut read_rests: HashMap<usize, Vec<(dexrs_model::CodeUnit, TrustRule)>> =
+            read_rests.into_iter().collect();
+        for (di, cv, rests) in statics {
             charge(fuel, 1)?;
             let d = data.get(di).ok_or(Out)?;
             let ty = d.ty;
@@ -241,9 +362,10 @@ impl<'a, 'p> Merge<'a, 'p> {
                 during_everything: true,
                 clinit: d.clinit,
             };
-            if !values.is_empty() {
+            if !cv.values.is_empty() {
                 if let Chain::Nodes(roots) = graph.chain(ty, fuel).ok_or(Out)? {
-                    let reach = graph.reach(&roots, &[], &[], &[], fuel).ok_or(Out)?;
+                    let skip = !run_rules.callbacks;
+                    let reach = graph.reach(&roots, &[], &[], &[], skip, fuel).ok_or(Out)?;
                     for (method, at, cause, added) in &reach.enlarged {
                         facts.push_enlargement(DuringEnlargement {
                             class: ty,
@@ -257,14 +379,41 @@ impl<'a, 'p> Merge<'a, 'p> {
                     if !reach.everything {
                         cf.during = reach.methods.into_iter().collect();
                     }
+                    // Rule (c): the reads only the skipped callback edges would refuse.
+                    if skip && reach.skipped && !cf.during_everything {
+                        let strict = graph.reach(&roots, &[], &[], &[], false, fuel).ok_or(Out)?;
+                        let extra = (!strict.everything).then(|| {
+                            strict
+                                .methods
+                                .into_iter()
+                                .filter(|x| !cf.during.contains(x))
+                                .collect::<BTreeSet<MethodId>>()
+                        });
+                        facts.set_strict_during(ty, extra);
+                    }
                 }
             }
             facts.set_class(ty, cf);
-            for (f, v) in values {
+            for (f, v) in cv.values {
                 facts.insert_static(f, ty, v);
+            }
+            for (f, r) in rests {
+                facts.set_static_rests(f, r);
+            }
+            if let Some(clinit) = d.clinit {
+                let rr: HashMap<dexrs_model::CodeUnit, TrustRule> = read_rests
+                    .remove(&di)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect();
+                for (at, v) in cv.reads {
+                    let rests = rr.get(&at).copied();
+                    facts.insert_clinit_read(clinit, at, v, rests);
+                }
             }
         }
         facts.set_disabled(disabled_fields, disabled_classes);
+        facts.set_trust_counts(trust);
         // Init-purity, in ClassId order (§4.2), on at most half the fuel left: past it the
         // classes not yet decided are not init-pure, which is sound and keeps the facts
         // already recorded.
@@ -295,9 +444,8 @@ impl<'a, 'p> Merge<'a, 'p> {
     /// The program-wide sets of the scans.
     fn globals(&mut self, facts: &mut EvalFacts, fuel: &mut Fuel) -> Result<(), Out> {
         let p = self.program;
-        let mut poison: Vec<Denote> = Vec::new();
-        let mut lookups: Vec<Denote> = Vec::new();
         let mut reflect: Vec<Denote> = Vec::new();
+        let mut helper_written: HashSet<FieldId> = HashSet::new();
         for (ci, d) in self.data.iter().enumerate() {
             for (mi, ms) in d.methods.iter().enumerate() {
                 self.scans.entry(ms.id).or_insert((ci, mi));
@@ -313,8 +461,6 @@ impl<'a, 'p> Merge<'a, 'p> {
                     (ms.untrusted.len()
                         + ms.helper_writes.len()
                         + ms.helper_array_bad.len()
-                        + ms.poison.len()
-                        + ms.lookups.len()
                         + ms.array_bad.len()
                         + ms.handle_fields.len()
                         + ms.const_classes.len()
@@ -328,13 +474,7 @@ impl<'a, 'p> Merge<'a, 'p> {
                     self.stored.insert(f);
                 }
                 self.stored.extend(ms.helper_writes.iter().copied());
-                for &(_, poison_kind) in &ms.poison {
-                    match poison_kind {
-                        Poison::Everything => self.poison_all = true,
-                        Poison::Fields(d) => poison.push(d),
-                    }
-                }
-                lookups.extend(ms.lookups.iter().copied());
+                helper_written.extend(ms.helper_writes.iter().copied());
                 self.array_bad.extend(ms.array_bad.iter().copied());
                 self.handle_fields.extend(ms.handle_fields.iter().copied());
                 self.const_classes.extend(ms.const_classes.iter().copied());
@@ -356,15 +496,36 @@ impl<'a, 'p> Merge<'a, 'p> {
                 self.stored.extend(sim.values.iter().map(|v| v.field));
             }
         }
-        for v in [&mut poison, &mut lookups, &mut reflect] {
-            charge(fuel, v.len() as u64)?;
-            v.sort();
-            v.dedup();
-        }
-        self.poison_fields = DenoteSet::new(&poison);
-        self.lookups = DenoteSet::new(&lookups);
+        charge(fuel, reflect.len() as u64)?;
+        reflect.sort();
+        reflect.dedup();
         self.reflect = DenoteSet::new(&reflect);
-        self.poison_list = poison;
+        // The reflective writes, lookups and holder stores (§4.3, §4.4).
+        self.refl = Reflective::gather(self.data, fuel)?;
+        // A holder's every store is one of its <clinit> prefix stores, no class-init helper
+        // stores it, no method handle names it, and every method of the program is scanned.
+        let mut not_holder: HashSet<FieldId> = HashSet::new();
+        for f in self.refl.holder_values.keys() {
+            if self.unscanned.any || helper_written.contains(f) || self.handle_fields.contains(f) {
+                not_holder.insert(*f);
+            }
+        }
+        if !self.refl.holder_values.is_empty() {
+            for d in self.data {
+                for ms in &d.methods {
+                    charge(fuel, ms.untrusted.len() as u64)?;
+                    for &(f, at) in &ms.untrusted {
+                        let Some(sites) = self.refl.holder_sites.get(&f) else {
+                            continue;
+                        };
+                        if !sites.contains(&(ms.id, at)) {
+                            not_holder.insert(f);
+                        }
+                    }
+                }
+            }
+        }
+        self.not_holder = not_holder;
         // The class-init helpers that are not (§10.4): their stores are untrusted and the
         // arrays they write are mutable.
         for d in self.data {
@@ -409,129 +570,239 @@ impl<'a, 'p> Merge<'a, 'p> {
         Ok(())
     }
 
-    /// Records the unresolved writes and the fields each poisoned (§4.3, §12.3).
+    /// Resolves the reflective writes and lookups: with rule (a) applied, and, with
+    /// `trust-statics`, without it.
+    fn worlds(&mut self, fuel: &mut Fuel) -> Result<(), Out> {
+        let p = self.program;
+        self.strict = Some(World::build(
+            p,
+            &self.refl,
+            true,
+            &self.not_holder,
+            &mut self.supers,
+            fuel,
+        )?);
+        if !self.rules.writes {
+            self.trusting = Some(World::build(
+                p,
+                &self.refl,
+                false,
+                &self.not_holder,
+                &mut self.supers,
+                fuel,
+            )?);
+        }
+        Ok(())
+    }
+
+    /// Records the unresolved writes and the fields each poisoned under the run's rules
+    /// (§4.3, §12.3): the fields of its sets, counted once per set (a write through a holder
+    /// with several stores may count a field twice).
     fn report_poison(&mut self, facts: &mut EvalFacts, fuel: &mut Fuel) -> Result<(), Out> {
         let p = self.program;
-        let mut counts: HashMap<Denote, u64> = HashMap::new();
-        let any = self
-            .data
-            .iter()
-            .any(|d| d.methods.iter().any(|ms| !ms.poison.is_empty()));
-        if any {
-            // One pass over the primary classes: each adds its fields to every denotation
-            // that covers it.
-            let mut total = 0u64;
-            let mut sub: HashMap<TypeId, u64> = HashMap::new();
-            let mut unknown = 0u64;
-            let roots: HashSet<TypeId> = self.poison_fields.sub.clone();
+        let strict = self.rules.writes;
+        let offsets = self.refl.static_offsets;
+        let world = if strict {
+            self.strict.take()
+        } else {
+            self.trusting.take()
+        }
+        .ok_or(Out)?;
+        let mut counts: Vec<u64> = vec![0; world.writes.sets().len()];
+        if !world.unresolved.is_empty() {
             for d in self.data.iter().filter(|d| d.primary) {
                 charge(fuel, 1)?;
                 let Some(cd) = p.get_class_by_id(d.class) else {
                     continue;
                 };
-                let n = cd.fields.len() as u64;
-                total += n;
-                if self.poison_fields.one.contains(&d.ty) {
-                    *counts.entry(Denote::One(d.ty)).or_default() += n;
-                }
-                if roots.is_empty() {
+                let sets = world
+                    .writes
+                    .class_sets(p, &mut self.supers, cd.ty, offsets, fuel)?;
+                if sets.is_empty() {
                     continue;
                 }
-                match self.supers.of(p, d.ty, fuel).ok_or(Out)? {
-                    Supertypes::Known(sup) => {
-                        for t in sup.iter().filter(|t| roots.contains(t)) {
-                            *sub.entry(*t).or_default() += n;
+                for fd in &cd.fields {
+                    let info = FieldInfo::of(p, cd.ty, fd);
+                    for &k in &sets {
+                        charge(fuel, 1)?;
+                        if world.writes.reaches(
+                            p,
+                            &mut self.supers,
+                            &info,
+                            &[k],
+                            strict,
+                            offsets,
+                            fuel,
+                        )? {
+                            if let Some(c) = counts.get_mut(k) {
+                                *c += 1;
+                            }
                         }
                     }
-                    Supertypes::Unknown => unknown += n,
                 }
             }
-            for (t, n) in sub {
-                counts.insert(Denote::Sub(t), n);
-            }
-            for &t in &roots {
-                *counts.entry(Denote::Sub(t)).or_default() += unknown;
-            }
-            counts.insert(Denote::All, total);
-            counts.insert(Denote::Nothing, 0);
         }
         let mut writes = Vec::new();
-        for d in self.data {
-            for ms in &d.methods {
-                for &(at, poison) in &ms.poison {
-                    charge(fuel, 1)?;
-                    let fields = match poison {
-                        Poison::Everything => counts.get(&Denote::All).copied().unwrap_or(0),
-                        Poison::Fields(den) => counts.get(&den).copied().unwrap_or(0),
-                    };
-                    writes.push(UnresolvedWrite {
-                        method: ms.id,
-                        at,
-                        fields,
-                    });
-                }
-            }
+        for (method, at, kind, sets) in &world.unresolved {
+            charge(fuel, 1)?;
+            let fields = sets
+                .iter()
+                .map(|&k| counts.get(k).copied().unwrap_or(0))
+                .fold(0u64, u64::saturating_add);
+            writes.push(UnresolvedWrite {
+                method: *method,
+                at: *at,
+                fields,
+                kind: *kind,
+            });
         }
         writes.sort();
+        writes.dedup();
         for w in writes {
             facts.push_unresolved_write(w);
+        }
+        if strict {
+            self.strict = Some(world);
+        } else {
+            self.trusting = Some(world);
         }
         Ok(())
     }
 
-    /// Whether class `ty`'s fields are all written by an unresolvable `Field.set*` or an
-    /// `Unsafe`, `VarHandle` or field-updater write (§4.3).
-    fn class_poisoned(&mut self, ty: TypeId, fuel: &mut Fuel) -> Result<bool, Out> {
-        if self.poison_all {
+    /// Whether field `f` (of class `class`) has an untrusted write (§4.3) under `rules`:
+    /// an untrusted `sput` or `iput`, a method handle naming it, or a reflective write that
+    /// reaches it (an unresolved one reaching a static only under rule (a)). `class_sets` are
+    /// the indices of the write sets that include its class.
+    fn is_untrusted(
+        &mut self,
+        info: &FieldInfo<'_>,
+        rules: Rules,
+        class_sets: &[usize],
+        fuel: &mut Fuel,
+    ) -> Result<bool, Out> {
+        if self.untrusted.contains(&info.id) || self.handle_fields.contains(&info.id) {
             return Ok(true);
         }
-        self.poison_fields
-            .covers(self.program, &mut self.supers, ty, fuel)
+        let p = self.program;
+        let offsets = self.refl.static_offsets;
+        let world = if rules.writes {
+            self.strict.as_ref()
+        } else {
+            self.trusting.as_ref()
+        }
+        .ok_or(Out)?;
+        world.writes.reaches(
+            p,
+            &mut self.supers,
+            info,
+            class_sets,
+            rules.writes,
+            offsets,
+            fuel,
+        )
     }
 
-    /// Whether field `f` has an untrusted write (§4.3), `poisoned` saying whether its
-    /// class's fields all have one ([`class_poisoned`](Self::class_poisoned)).
-    fn is_untrusted(&self, f: FieldId, poisoned: bool) -> bool {
-        poisoned || self.untrusted.contains(&f) || self.handle_fields.contains(&f)
+    /// Whether static field `info` is obtained by a reflective lookup (§4.4) under `rules`:
+    /// a lookup resolved to it, or, under rule (b), an unresolved one whose set reaches it.
+    /// `class_sets` are the indices of the lookup sets that include its class.
+    fn looked_up(
+        &mut self,
+        info: &FieldInfo<'_>,
+        rules: Rules,
+        class_sets: &[usize],
+        fuel: &mut Fuel,
+    ) -> Result<bool, Out> {
+        let p = self.program;
+        let world = if rules.writes {
+            self.strict.as_ref()
+        } else {
+            self.trusting.as_ref()
+        }
+        .ok_or(Out)?;
+        if world.lookups.exact(info.id) {
+            return Ok(true);
+        }
+        if !rules.lookups {
+            return Ok(false);
+        }
+        world
+            .lookups
+            .reaches(p, &mut self.supers, info, class_sets, true, false, fuel)
     }
 
-    /// The values of the statics of class `d` the facts record (§4.4 to §4.6, §10.5,
-    /// §10.7), and the number of candidates the unscanned methods disqualified.
+    /// The values of the statics of class `d` the facts record under `rules` (§4.4 to §4.6,
+    /// §10.5, §10.7), the in-`<clinit>` reads (§4.6), the number of candidates the unscanned
+    /// methods disqualified, and the `String` statics rule 3 refused.
+    #[allow(
+        clippy::too_many_lines,
+        clippy::many_single_char_names,
+        reason = "the rules of §4.4 to §4.6 for one class, kept together, in the merge's short names"
+    )]
     fn static_values(
         &mut self,
         d: &ClassData,
         cd: &ClassDef,
         graph: &mut Graph<'_, '_>,
-        facts: &mut EvalFacts,
+        rules: Rules,
         fuel: &mut Fuel,
-    ) -> Result<(Vec<(FieldId, WireValue)>, u64), Out> {
+    ) -> Result<ClassValues, Out> {
         let p = self.program;
         let s = p.symbols();
-        let mut out = Vec::new();
-        let mut disabled = 0u64;
-        let poisoned = self.class_poisoned(cd.ty, fuel)?;
-        let looked_up = self.lookups.covers(p, &mut self.supers, cd.ty, fuel)?;
+        let mut out = ClassValues::default();
+        // The write sets that include the class, and the fields' untrusted state and
+        // lookups, each decided once.
+        let (class_sets, lookup_sets) = {
+            let world = if rules.writes {
+                self.strict.as_ref()
+            } else {
+                self.trusting.as_ref()
+            }
+            .ok_or(Out)?;
+            let writes = world.writes.class_sets(
+                p,
+                &mut self.supers,
+                cd.ty,
+                self.refl.static_offsets,
+                fuel,
+            )?;
+            let lookups = if rules.lookups {
+                world
+                    .lookups
+                    .class_sets(p, &mut self.supers, cd.ty, false, fuel)?
+            } else {
+                Vec::new()
+            };
+            (writes, lookups)
+        };
+        let mut untrusted: HashMap<FieldId, bool> = HashMap::new();
+        let mut looked: HashMap<FieldId, bool> = HashMap::new();
+        for fd in cd.fields.iter().filter(|fd| fd.is_static) {
+            charge(fuel, 1)?;
+            let info = FieldInfo::of(p, cd.ty, fd);
+            let u = self.is_untrusted(&info, rules, &class_sets, fuel)?;
+            untrusted.insert(fd.id, u);
+            let l = self.looked_up(&info, rules, &lookup_sets, fuel)?;
+            looked.insert(fd.id, l);
+        }
+        let is_untrusted = |f: &FieldId| untrusted.get(f).copied().unwrap_or(true);
+        let any_untrusted = untrusted.values().any(|u| *u);
         // The simulated values. From the first point where the simulation read a static of
         // the class that has an untrusted write (one it did not see: a superclass's
         // <clinit> storing into it, an inexact store, another writer), what it computed may
         // rest on a stale value: every simulated value that settles there or later is
         // dropped (the fields stay stored, so no dex value stands in).
         let mut sim_values: BTreeMap<FieldId, Option<&WireValue>> = BTreeMap::new();
+        let mut stale_from: Option<usize> = None;
         if let Some(sim) = &d.sim {
             charge(fuel, (sim.values.len() + sim.reads.len()) as u64)?;
-            let mut stale_from = sim
+            stale_from = sim
                 .reads
                 .iter()
-                .filter(|(f, _)| self.is_untrusted(*f, poisoned))
+                .filter(|(f, _)| is_untrusted(f))
                 .map(|(_, k)| *k)
                 .min();
             if let Some(k) = sim.reads_all {
-                let any = poisoned
-                    || cd
-                        .fields
-                        .iter()
-                        .any(|fd| fd.is_static && self.is_untrusted(fd.id, false));
-                if any {
+                if any_untrusted {
                     stale_from = Some(stale_from.map_or(k, |s| s.min(k)));
                 }
             }
@@ -551,10 +822,10 @@ impl<'a, 'p> Merge<'a, 'p> {
         if let Some(sim) = &d.sim {
             for (f, id) in &sim.arrays {
                 charge(fuel, 1)?;
-                if looked_up
+                if looked.get(f).copied().unwrap_or(true)
                     || sim.tainted.contains(f)
                     || self.array_bad.contains(f)
-                    || self.is_untrusted(*f, poisoned)
+                    || is_untrusted(f)
                 {
                     bad_arrays.insert(*id);
                 }
@@ -562,15 +833,14 @@ impl<'a, 'p> Merge<'a, 'p> {
         }
         // §4.6 rule 3: the String statics a call of the prefix before their store may read
         // (searched only when one could be recorded).
-        let candidates = !poisoned
-            && !self.unscanned.disqualifies()
+        let candidates = !self.unscanned.disqualifies()
             && d.sim.as_ref().is_some_and(|sim| {
                 sim.trace.cuts.iter().any(|(f, _)| {
-                    sim_values.get(f).is_some_and(Option::is_some) && !self.is_untrusted(*f, false)
+                    sim_values.get(f).is_some_and(Option::is_some) && !is_untrusted(f)
                 })
             });
         let refused = if candidates {
-            self.rule3(d, graph, fuel)?
+            self.rule3(d, graph, !rules.callbacks, fuel)?
         } else {
             BTreeMap::new()
         };
@@ -601,7 +871,7 @@ impl<'a, 'p> Merge<'a, 'p> {
                 }
                 Some(None) | None => continue,
             };
-            if self.is_untrusted(fd.id, poisoned) {
+            if is_untrusted(&fd.id) {
                 continue;
             }
             let wire: &WireValue = match &value {
@@ -634,16 +904,11 @@ impl<'a, 'p> Merge<'a, 'p> {
                 continue;
             }
             if self.unscanned.classes.contains(&cd.ty) || self.unscanned.disqualifies() {
-                disabled += 1;
+                out.disabled += 1;
                 continue;
             }
             if let Some(r) = refused.get(&fd.id) {
-                facts.push_clinit_order(ClinitOrderRefusal {
-                    class: cd.ty,
-                    field: Some(fd.id),
-                    site: *r,
-                    detail: "a call before the store may read the field",
-                });
+                out.refused.push((fd.id, *r));
                 continue;
             }
             // The recorded value: the simulation's (a copy per field, charged per element
@@ -656,9 +921,30 @@ impl<'a, 'p> Merge<'a, 'p> {
                 }
                 Val::Dex(v) => v,
             };
-            out.push((fd.id, value));
+            out.values.push((fd.id, value));
         }
-        Ok((out, disabled))
+        // §4.6's in-<clinit> reads: before the first point the stale-region rule drops
+        // values from, of statics with no untrusted write whose arrays pass §4.4.
+        if let Some(sim) = &d.sim {
+            if !self.unscanned.disqualifies() && !sim.clinit_reads.is_empty() {
+                let clean = |f: &FieldId| {
+                    !is_untrusted(f)
+                        && !sim.tainted.contains(f)
+                        && !self.array_bad.contains(f)
+                        && !looked.get(f).copied().unwrap_or(true)
+                        && arrays.get(f).is_none_or(|id| !bad_arrays.contains(id))
+                };
+                for c in &sim.clinit_reads {
+                    charge(fuel, 1 + c.deps.len() as u64)?;
+                    if stale_from.is_some_and(|k| c.pos >= k) || !c.deps.iter().all(clean) {
+                        continue;
+                    }
+                    charge(fuel, wire_units(&c.value))?;
+                    out.reads.push((c.at, (*c.value).clone()));
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// §4.6 rule 3 for class `d`: the `String` statics with a simulated value that a call or
@@ -670,6 +956,7 @@ impl<'a, 'p> Merge<'a, 'p> {
         &self,
         d: &ClassData,
         graph: &mut Graph<'_, '_>,
+        skip_callbacks: bool,
         fuel: &mut Fuel,
     ) -> Result<BTreeMap<FieldId, Option<(MethodId, dexrs_model::CodeUnit)>>, Out> {
         let mut refused = BTreeMap::new();
@@ -682,7 +969,7 @@ impl<'a, 'p> Merge<'a, 'p> {
         }
         let own: HashSet<FieldId> = trace.cuts.iter().map(|(f, _)| *f).collect();
         let mut read: HashSet<FieldId> = HashSet::new();
-        let mut search = graph.start();
+        let mut search = graph.start_with(skip_callbacks);
         let mut done = super::Cut::default();
         let mut reached = 0usize;
         for &(f, cut) in &trace.cuts {
@@ -728,9 +1015,10 @@ impl<'a, 'p> Merge<'a, 'p> {
     ) -> Result<(), Out> {
         let p = self.program;
         let s = p.symbols();
-        if self.computed_names || self.poison_all {
+        if self.computed_names {
             return Ok(());
         }
+        let rules = self.rules;
         let ctors: HashMap<MethodId, &CtorScan> = self
             .data
             .iter()
@@ -787,12 +1075,27 @@ impl<'a, 'p> Merge<'a, 'p> {
             if named {
                 continue;
             }
-            let poisoned = self.class_poisoned(cd.ty, fuel)?;
+            let class_sets = {
+                let world = if rules.writes {
+                    self.strict.as_ref()
+                } else {
+                    self.trusting.as_ref()
+                }
+                .ok_or(Out)?;
+                world.writes.class_sets(
+                    p,
+                    &mut self.supers,
+                    cd.ty,
+                    self.refl.static_offsets,
+                    fuel,
+                )?
+            };
             for (f, _) in &first.establishes {
                 charge(fuel, 1)?;
-                let Some(_fd) = cd.fields.iter().find(|x| x.id == *f) else {
+                let Some(fd) = cd.fields.iter().find(|x| x.id == *f) else {
                     continue;
                 };
+                let info = FieldInfo::of(p, cd.ty, fd);
                 let mut text: Option<Box<[u16]>> = None;
                 let mut ok = true;
                 for c in &d.ctors {
@@ -807,7 +1110,7 @@ impl<'a, 'p> Merge<'a, 'p> {
                 let Some(text) = text.filter(|_| ok) else {
                     continue;
                 };
-                if self.is_untrusted(*f, poisoned) {
+                if self.is_untrusted(&info, rules, &class_sets, fuel)? {
                     continue;
                 }
                 if self.unscanned.classes.contains(&cd.ty) || self.unscanned.disqualifies() {

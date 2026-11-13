@@ -292,10 +292,12 @@ fn const_uses(
             let Some(inst) = ir.inst(i) else { continue };
             let removed = l.removed.get(i.index()).copied().flatten();
             if let Op::Phi { args, dst } = inst.op {
-                // A phi of an absorbed handler block has no copies: it went with its handler.
-                if flags.handler_block(b) {
-                    continue;
-                }
+                // A block a rule absorbed whole is never emitted: the copies of its phis on
+                // catch edges went with it (a monitor handler's, a rethrow block's). The
+                // copies on its normal edges are emitted wherever the edge is laid out (the
+                // phis at the start of a `finally` copy, assigned on the exits of the `try`
+                // that run it), and the ledger counts them as for any block.
+                let absorbed = flags.handler_block(b);
                 for (k, &a) in ir.operands_of(args).iter().enumerate() {
                     if a == dst || !is_const(a) {
                         continue;
@@ -304,6 +306,9 @@ fn const_uses(
                         continue;
                     };
                     let count = if let EdgeKind::Catch(_) = p.edge {
+                        if absorbed {
+                            continue;
+                        }
                         occ(p.block)
                     } else {
                         succ_index
