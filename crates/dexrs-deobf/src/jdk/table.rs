@@ -7590,10 +7590,10 @@ pub static MEMBERS: &[JdkMember] = &[
         "displayName",
         "()Ljava/lang/String;",
         "CharsetHandler",
-        Home::Helper,
+        Home::Rust,
         1,
         "charset",
-        None,
+        Some(charset::charset_member),
     ),
     row(
         "Ljava/nio/charset/Charset;",
@@ -9285,6 +9285,80 @@ pub static MEMBERS: &[JdkMember] = &[
         "helper",
         None,
     ),
+    // Members no evaluation computes, listed for §3.1's API-level table so that the sweeps of
+    // §7.3 may remove an access whose value nothing reads (plugin run P4c): the standard
+    // streams, which obfuscators pass to decoders that ignore them, and the unwrapping
+    // members of `InvocationTargetException`, which reflective handlers call.
+    row(
+        "Ljava/lang/System;",
+        "out",
+        "Ljava/io/PrintStream;",
+        "StringDecryptPass",
+        Home::None("not an evaluator value: a stream"),
+        1,
+        "sweep",
+        None,
+    ),
+    row(
+        "Ljava/lang/System;",
+        "err",
+        "Ljava/io/PrintStream;",
+        "StringDecryptPass",
+        Home::None("not an evaluator value: a stream"),
+        1,
+        "sweep",
+        None,
+    ),
+    row(
+        "Ljava/lang/System;",
+        "in",
+        "Ljava/io/InputStream;",
+        "StringDecryptPass",
+        Home::None("not an evaluator value: a stream"),
+        1,
+        "sweep",
+        None,
+    ),
+    row(
+        "Ljava/math/BigDecimal;",
+        "add",
+        "(Ljava/math/BigDecimal;Ljava/math/MathContext;)Ljava/math/BigDecimal;",
+        "StringDecryptPass",
+        Home::None("an operation with a MathContext (§3.4)"),
+        1,
+        "sweep",
+        None,
+    ),
+    row(
+        "Ljava/math/BigDecimal;",
+        "divide",
+        "(Ljava/math/BigDecimal;Ljava/math/MathContext;)Ljava/math/BigDecimal;",
+        "StringDecryptPass",
+        Home::None("an operation with a MathContext (§3.4)"),
+        1,
+        "sweep",
+        None,
+    ),
+    row(
+        "Ljava/lang/reflect/InvocationTargetException;",
+        "getTargetException",
+        "()Ljava/lang/Throwable;",
+        "StringDecryptPass",
+        Home::None("not an evaluator value: a throwable"),
+        1,
+        "sweep",
+        None,
+    ),
+    row(
+        "Ljava/lang/reflect/InvocationTargetException;",
+        "getCause",
+        "()Ljava/lang/Throwable;",
+        "StringDecryptPass",
+        Home::None("not an evaluator value: a throwable"),
+        1,
+        "sweep",
+        None,
+    ),
 ];
 
 /// The framework classes the table names, with the API level that added each.
@@ -9327,6 +9401,14 @@ pub static CLASSES: &[JdkClass] = &[
     },
     JdkClass {
         class: "Landroid/widget/ExpandableListView;",
+        api: 1,
+    },
+    JdkClass {
+        class: "Ljava/io/InputStream;",
+        api: 1,
+    },
+    JdkClass {
+        class: "Ljava/io/PrintStream;",
         api: 1,
     },
     JdkClass {
@@ -9410,6 +9492,10 @@ pub static CLASSES: &[JdkClass] = &[
         api: 1,
     },
     JdkClass {
+        class: "Ljava/lang/reflect/InvocationTargetException;",
+        api: 1,
+    },
+    JdkClass {
         class: "Ljava/lang/reflect/Method;",
         api: 1,
     },
@@ -9419,6 +9505,10 @@ pub static CLASSES: &[JdkClass] = &[
     },
     JdkClass {
         class: "Ljava/math/BigInteger;",
+        api: 1,
+    },
+    JdkClass {
+        class: "Ljava/math/MathContext;",
         api: 1,
     },
     JdkClass {
@@ -9616,6 +9706,7 @@ pub static CITATIONS: &[Citation] = &[
         sources: &[
             "libcore luni/src/main/java/java/nio/charset/Charset.java @ android-2.3_r1, android-4.4.4_r1, android-6.0.1_r1",
             "libcore ojluni/src/main/java/java/nio/charset/Charset.java @ android-7.0.0_r1; java/nio/charset/Charset.java @ API 37",
+            "displayName (plugin run P4c): libcore luni/src/main/java/java/nio/charset/Charset.java and CharsetICU.java @ android-4.4_r1; ojluni/.../Charset.java @ android-7.0.0_r1, android-16.0.0_r1; luni/.../CharsetICU.java @ android-7.0.0_r1; external/icu android_icu4j/libcore_bridge/src/java/com/android/icu/charset/CharsetICU.java @ android-16.0.0_r1 (the canonical name; not overridden)",
         ],
         confirmed_from: 9,
         note: "Only well-formed input folds (§3.2); canonical names only (P4's fallback); UTF-16 with its byte-order mark refused below API 24; a decoded leading byte-order mark is refused. Below API 9 (no tag read) the group refuses.",
@@ -9754,6 +9845,17 @@ pub static CITATIONS: &[Citation] = &[
         sources: &["§8.1: resolved over the model in stage 4b"],
         confirmed_from: 1,
         note: "Not evaluated in this stage (sound: every reflective lookup and invocation is unresolved).",
+    },
+    Citation {
+        key: "sweep",
+        sources: &[
+            "platforms/android-37.0/data/api-versions.xml (since 1 for each row)",
+            "libcore luni/src/main/java/java/lang/System.java @ android-4.4_r1 and ojluni/src/main/java/java/lang/System.java @ android-16.0.0_r1 (public static final in, out, err)",
+            "libcore luni/src/main/java/java/lang/reflect/InvocationTargetException.java @ android-4.4_r1 and ojluni/... @ android-16.0.0_r1 (getTargetException, getCause return the target)",
+            "BigDecimal add and divide with a MathContext: since 1 in api-versions.xml; listed for their lookups only (§3.4 refuses MathContext operations)",
+        ],
+        confirmed_from: 1,
+        note: "Not evaluated: listed only with their API levels, for the removal of an access nothing reads (§3.1, §7.3; plugin run P4c).",
     },
     Citation {
         key: "helper",

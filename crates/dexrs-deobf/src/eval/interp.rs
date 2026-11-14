@@ -342,6 +342,21 @@ impl<'a> Evaluator<'a, '_> {
             Op::CheckCast { dst, obj, ty } => {
                 let v = read(frame, obj)?;
                 self.note_type_api(self.desc(ty))?;
+                // A cast of an opaque value to `Object`, or to a supertype of a static type the
+                // verifier enforces, succeeds whatever the value (`null` or an instance of that
+                // type passes it), and gives the same value (§5.1 as amended in plugin run
+                // P4c, `opaque_fits`); any other cast of it refuses.
+                let opaque_up = match self.opaque_type(&v) {
+                    Some(have) => {
+                        let have = have.to_owned();
+                        self.opaque_fits(&have, self.desc(ty))
+                    }
+                    None => false,
+                };
+                if opaque_up {
+                    write(frame, dst, v);
+                    return Ok(());
+                }
                 if !v.is_null() {
                     let t = self.desc(ty);
                     if !self.instance_of(&v, t)? {
@@ -767,7 +782,7 @@ impl<'a> Evaluator<'a, '_> {
                     return refuse(Reason::Throws, "IncompatibleClassChangeError");
                 }
                 let decl = cd.ty;
-                self.effects.inits.insert(decl);
+                self.note_init(decl);
                 if let Some(sim) = &self.sim {
                     if sim.classes.contains(&decl) {
                         return sim
@@ -811,7 +826,7 @@ impl<'a> Evaluator<'a, '_> {
                     .ok_or(Refusal::new(Reason::Unmodelled, "framework field"))?;
                 let class = s.type_desc(decl);
                 let name = s.get_string(fs.name).unwrap_or("");
-                self.effects.inits.insert(decl);
+                self.note_init(decl);
                 let Some(row) = jdk::lookup(class, name, ty) else {
                     self.note_api(None, Missing::Linkage)?;
                     return Ok(self.opaque(ty, None));
@@ -845,7 +860,7 @@ impl<'a> Evaluator<'a, '_> {
             .get(def)
             .ok_or(Refusal::new(Reason::Unmodelled, "field"))?;
         let decl = cd.ty;
-        self.effects.inits.insert(decl);
+        self.note_init(decl);
         if let Some(sim) = &mut self.sim {
             if sim.classes.contains(&decl) {
                 if matches!(v, EvalValue::Par(_)) {
@@ -868,7 +883,7 @@ impl<'a> Evaluator<'a, '_> {
     /// program classes; an uninitialised modelled framework object.
     pub(crate) fn new_instance(&mut self, ty: TypeId) -> EvalResult<EvalValue> {
         let desc = self.desc(ty);
-        self.effects.inits.insert(ty);
+        self.note_init(ty);
         if self.is_program_class(ty) {
             let p = self.cx.program;
             let mut chain = p.superclass_chain(ty);
@@ -950,9 +965,43 @@ impl<'a> Evaluator<'a, '_> {
         self.note_api(api, Missing::Linkage)
     }
 
-    /// Whether non-null `v` may be stored where type `t` (a descriptor) is expected.
-    fn fits(&self, v: &EvalValue, t: &str) -> EvalResult<bool> {
+    /// Whether non-null `v` may be stored where type `t` (a descriptor) is expected. An opaque
+    /// value fits where [`opaque_fits`](Self::opaque_fits) holds for the static type it stands
+    /// for (§5.1).
+    pub(crate) fn fits(&self, v: &EvalValue, t: &str) -> EvalResult<bool> {
+        if let Some(have) = self.opaque_type(v) {
+            if self.opaque_fits(have, t) {
+                return Ok(true);
+            }
+        }
         self.instance_of(v, t)
+    }
+
+    /// Whether every value an opaque value of static type `have` can hold at run time passes a
+    /// cast to `target` (§5.1 as amended in plugin run P4c): `target` is `Object`, or `have`
+    /// is a type the verifier enforces and a subtype of `target`. ART's verifier
+    /// (`RegType::AssignableFrom`) and the JVM's (JVMS §4.10.1.2) let any reference be passed
+    /// or stored where an interface is declared, so a value of static type `I` (or `I[]`, an
+    /// interface's array) may be any object, and a cast of it to `I` may throw. A class type,
+    /// a primitive array, and an array of a class are enforced; an interface, an array of one,
+    /// and a class the program and the class set do not declare (an unknown declaration counts
+    /// as an interface) are not.
+    pub(crate) fn opaque_fits(&self, have: &str, target: &str) -> bool {
+        if target == "Ljava/lang/Object;" {
+            return true;
+        }
+        let elem = have.trim_start_matches('[');
+        let enforced = if elem.starts_with('L') {
+            let program = self.cx.program;
+            program
+                .symbols()
+                .lookup_type(elem)
+                .and_then(|t| program.class_decl(t))
+                .is_some_and(|d| !d.class_access.is_interface())
+        } else {
+            have.starts_with('[') && elem.len() == 1
+        };
+        enforced && self.subtype(have, target).unwrap_or(false)
     }
 
     /// Whether non-null `v` is an instance of type `t` (a descriptor).

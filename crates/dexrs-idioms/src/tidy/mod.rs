@@ -5,7 +5,8 @@
 //! shapes javac's, d8's and R8's code generation leaves (labeled blocks from tail merging,
 //! `if (c) return true; return false;`, `while (true)` loops with a leading or trailing
 //! `break`, redundant copies, trailing `return;`, and the expression forms of
-//! [`expr`]). Each is a rewrite with an exactness condition, like an idiom: the rewritten
+//! [`expr`]), and the shapes obfuscators leave (a handler of a checked class around code
+//! that cannot throw it, one try statement per instruction). Each is a rewrite with an exactness condition, like an idiom: the rewritten
 //! code keeps the evaluation order, the exceptions at the same points, the values of every
 //! type (NaN, `-0.0`, `null`, overflow) and the members it resolves to; a pass that cannot
 //! prove its condition leaves the code alone.
@@ -37,12 +38,14 @@ use crate::driver::Pass;
 pub mod expr;
 
 mod booleans;
+mod catches;
 mod copies;
 mod guards;
 mod labels;
 mod loops;
 mod negations;
 mod returns;
+mod tries;
 mod util;
 
 pub use crate::driver::{pass_list_with, run_idioms_with};
@@ -75,6 +78,8 @@ impl IdiomOptions {
 /// into two passes: `boolean values (statements)` and `negations (if-else)` are the
 /// control-flow forms, `boolean values` and `negations` the expression forms.
 pub const TIDY_ORDER: &[&str] = &[
+    "dead checked catches",
+    "adjacent try statements",
     "redundant copies",
     "literal casts",
     "constant locals",
@@ -92,6 +97,10 @@ pub const TIDY_ORDER: &[&str] = &[
     "trailing return",
 ];
 
+/// The dead checked catches pass.
+static DEAD_CATCHES: catches::DeadCatches = catches::DeadCatches;
+/// The adjacent try statements pass.
+static ADJACENT_TRIES: tries::AdjacentTries = tries::AdjacentTries;
 /// The redundant copies pass.
 static REDUNDANT_COPIES: copies::RedundantCopies = copies::RedundantCopies;
 /// The labeled blocks pass.
@@ -110,6 +119,8 @@ static TRAILING_RETURN: returns::TrailingReturn = returns::TrailingReturn;
 /// The control-flow tidy passes of this module.
 fn flow_passes() -> Vec<&'static dyn Pass> {
     vec![
+        &DEAD_CATCHES,
+        &ADJACENT_TRIES,
         &REDUNDANT_COPIES,
         &LABELED_BLOCKS,
         &LOOP_CONDITIONS,

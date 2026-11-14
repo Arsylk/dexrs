@@ -287,18 +287,55 @@ pub(crate) fn writes_any(stmts: &[Stmt], locals: &[LocalId]) -> bool {
     if locals.is_empty() {
         return false;
     }
+    writes_where(stmts, |l| locals.contains(&l))
+}
+
+/// Whether `stmts` store into a local `pred` accepts anywhere (a walk cut short answers
+/// yes). The walk is the only work: `pred` is asked once per store.
+pub(crate) fn writes_where(stmts: &[Stmt], mut pred: impl FnMut(LocalId) -> bool) -> bool {
     let mut hit = false;
     let w = walk::for_each_expr(stmts, &mut |e| {
+        if hit {
+            return;
+        }
         let target = match &e.kind {
             ExprKind::Assign { target, .. } => Some(&**target),
             ExprKind::Unary { op, e: x } if op.is_increment() => Some(&**x),
             _ => None,
         };
-        hit |= target
-            .and_then(walk::as_local)
-            .is_some_and(|l| locals.contains(&l));
+        hit = target.and_then(walk::as_local).is_some_and(&mut pred);
     });
     hit || w.truncated
+}
+
+/// Removes the elements at positions `gone` (ascending; repeats and positions past the end
+/// count once or not at all) from `v` in one pass: each element from the first removed
+/// one on moves once, however many go. Returns how many elements the pass visited.
+pub(crate) fn remove_sorted<T>(v: &mut Vec<T>, gone: &[usize]) -> usize {
+    let Some(&from) = gone.first() else {
+        return 0;
+    };
+    if from >= v.len() {
+        return 0;
+    }
+    let tail = v.split_off(from);
+    let visited = tail.len();
+    let mut next = gone.iter().copied().peekable();
+    for (i, x) in tail.into_iter().enumerate() {
+        let at = from.saturating_add(i);
+        let mut removed = false;
+        while let Some(&g) = next.peek() {
+            if g > at {
+                break;
+            }
+            removed |= g == at;
+            next.next();
+        }
+        if !removed {
+            v.push(x);
+        }
+    }
+    visited
 }
 
 /// The labels a loop or switch statement carries: its own `label` field.
@@ -658,6 +695,39 @@ mod tests {
         assert!(up.may_widen(&[declare(1)], &stack, |_| true));
         assert!(up.pushed(&[declare(1)], |_| true));
         assert!(!up.may_widen(&[declare(1)], &stack, |_| true));
+    }
+
+    #[test]
+    fn sorted_positions_are_removed_in_one_pass() {
+        let mut v: Vec<u32> = (0..10).collect();
+        // Repeats count once, positions past the end not at all.
+        assert_eq!(remove_sorted(&mut v, &[2, 3, 3, 7, 12]), 8);
+        assert_eq!(v, [0, 1, 4, 5, 6, 8, 9]);
+        assert_eq!(remove_sorted(&mut v, &[]), 0);
+        assert_eq!(remove_sorted(&mut v, &[7]), 0);
+        assert_eq!(remove_sorted(&mut v, &[6]), 1);
+        assert_eq!(v, [0, 1, 4, 5, 6, 8]);
+        assert_eq!(remove_sorted(&mut v, &[0, 1, 2, 3, 4, 5]), 6);
+        assert!(v.is_empty());
+    }
+
+    #[test]
+    fn stores_into_chosen_locals_are_found() {
+        let store = |l: u32| {
+            Stmt::Expr(Expr::synth(
+                ExprKind::Assign {
+                    target: Box::new(Expr::local(LocalId(l), JType::INT)),
+                    op: None,
+                    value: Box::new(Expr::lit(Literal::Int(1), JType::INT)),
+                },
+                JType::INT,
+            ))
+        };
+        let stmts = [store(1), Stmt::Nested(vec![store(4)])];
+        assert!(writes_where(&stmts, |l| l == LocalId(4)));
+        assert!(!writes_where(&stmts, |l| l == LocalId(2)));
+        assert!(writes_any(&stmts, &[LocalId(1)]));
+        assert!(!writes_any(&stmts, &[]));
     }
 
     #[test]

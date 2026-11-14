@@ -76,6 +76,10 @@ mod refl;
 mod sim;
 mod worlds;
 
+/// The modelled reference types no program class can extend (§4.2), which the stage's
+/// dead-handler rule reads too.
+pub(crate) use method::MODELLED_FINAL;
+
 use std::sync::Arc;
 
 use dexrs_ir::Fuel;

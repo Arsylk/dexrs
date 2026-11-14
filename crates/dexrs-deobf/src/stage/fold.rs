@@ -870,7 +870,7 @@ impl<'a> Cleaner<'a, '_> {
                         effects,
                         writes_ok,
                         receivers,
-                        objects: Vec::new(),
+                        objects: super::SliceObjects::default(),
                         constructs: None,
                     },
                 );
@@ -1008,6 +1008,7 @@ impl<'a> Cleaner<'a, '_> {
         };
         match self.replay(i, recv, STRING, fuel)? {
             Ok(r) => {
+                self.record_steps(&r.steps, &r.casts);
                 if let Some(w) = r.value {
                     let mut eval = r.eval;
                     eval.constructs = Some(n);
@@ -1047,6 +1048,7 @@ impl<'a> Cleaner<'a, '_> {
         };
         match self.replay(p, dst, desc, fuel)? {
             Ok(r) => {
+                self.record_steps(&r.steps, &r.casts);
                 let Some(w) = r.value else {
                     return Ok(());
                 };
@@ -1096,6 +1098,16 @@ impl<'a> Cleaner<'a, '_> {
             }
             Err(r) => self.refuse(r),
         }
+    }
+
+    /// Records what a replay proved of the calls and casts of its slice (`Replayed::steps`,
+    /// `Replayed::casts`), for those the evaluator has not judged yet: each ran to normal
+    /// completion on the values it has on every execution (§5.4).
+    fn record_steps(&mut self, steps: &[(InstId, CallEval)], casts: &[InstId]) {
+        for (x, e) in steps {
+            self.calls.entry(*x).or_insert_with(|| e.clone());
+        }
+        self.proven_casts.extend(casts.iter().copied());
     }
 
     /// The fold boundary (§6.1, §6.3, §6.4): records the fold of `v` to `w` when `w` is
@@ -1408,6 +1420,119 @@ impl<'a> Cleaner<'a, '_> {
         found
     }
 
+    /// Whether a value of `values` is read after instruction `at` by an instruction that
+    /// `removed` does not remove, on a path that does not define that value again: the uses
+    /// [`used_after`](Self::used_after) finds, less those that only a path re-executing the
+    /// value's definition reaches (in a loop's body, a use in a later iteration reads the
+    /// object the definition makes afresh, not the one `at` took).
+    pub(super) fn used_after_once(
+        &self,
+        values: &BTreeSet<ValueId>,
+        at: InstId,
+        removed: Option<&[bool]>,
+    ) -> bool {
+        if !self.used_after(values, at, removed) {
+            return false;
+        }
+        let Some((ab, ai)) = self.flow.position(at) else {
+            return true;
+        };
+        let gone = |x: InstId| removed.is_some_and(|r| r.get(x.index()).copied().unwrap_or(false));
+        let n = self.ir.blocks.len();
+        for v in values {
+            let Some((db, di)) = self.def_inst(*v).and_then(|d| self.flow.position(d)) else {
+                // A parameter or a phi: every path counts.
+                if self.used_after(&BTreeSet::from([*v]), at, removed) {
+                    return true;
+                }
+                continue;
+            };
+            let list = self.uses.get(v.index()).map_or(&[][..], Vec::as_slice);
+            let mut targets: BTreeSet<dexrs_ir::BlockId> = BTreeSet::new();
+            for u in list {
+                match *u {
+                    UseSite::Inst(x) => {
+                        if x == at || gone(x) {
+                            continue;
+                        }
+                        let Some((xb, xi)) = self.flow.position(x) else {
+                            return true;
+                        };
+                        // Later in `at`'s block, with no definition of the value between.
+                        if xb == ab && xi > ai && !(db == ab && di > ai && di < xi) {
+                            return true;
+                        }
+                        targets.insert(xb);
+                    }
+                    UseSite::Term(b) if b == ab => {
+                        if !(db == ab && di > ai) {
+                            return true;
+                        }
+                    }
+                    UseSite::Term(b) => {
+                        targets.insert(b);
+                    }
+                }
+            }
+            if targets.is_empty() {
+                continue;
+            }
+            // A search from `at`'s successors that does not go through the definition's
+            // block: entering it runs the definition again (it dominates `at`), unless the
+            // use precedes the definition there.
+            let mut seen = vec![false; n];
+            let mut stack: Vec<dexrs_ir::BlockId> = self
+                .ir
+                .block(ab)
+                .map(|b| b.succs.iter().map(|s| s.block).collect())
+                .unwrap_or_default();
+            if db == ab && di > ai {
+                // The definition follows `at` in its block: every successor path runs it.
+                stack.clear();
+            }
+            let mut work = 0usize;
+            while let Some(b) = stack.pop() {
+                let Some(f) = seen.get_mut(b.index()) else {
+                    continue;
+                };
+                if *f {
+                    continue;
+                }
+                *f = true;
+                work += 1;
+                if b == db {
+                    // Only a use before the definition in its block is reached.
+                    let before = list.iter().any(|u| match *u {
+                        UseSite::Inst(x) => {
+                            !gone(x)
+                                && x != at
+                                && self
+                                    .flow
+                                    .position(x)
+                                    .is_some_and(|(xb, xi)| xb == db && xi < di)
+                        }
+                        UseSite::Term(_) => false,
+                    });
+                    if before {
+                        self.tick(work);
+                        return true;
+                    }
+                    continue;
+                }
+                if targets.contains(&b) {
+                    self.tick(work);
+                    return true;
+                }
+                if let Some(block) = self.ir.block(b) {
+                    work += block.succs.len();
+                    stack.extend(block.succs.iter().map(|s| s.block));
+                }
+            }
+            self.tick(work);
+        }
+        false
+    }
+
     /// The terminator of block `b`: a condition or key the knowledge pass proved constant
     /// takes one edge (§7.4).
     fn visit_term(&mut self, b: dexrs_ir::BlockId) {
@@ -1581,7 +1706,7 @@ pub(super) fn reflective(class: &str, name: &str) -> bool {
 
 /// Whether constant `w` is a value that cannot change: a primitive, a string, a class
 /// literal, a `null` or a box.
-fn immutable_value(w: &WireValue) -> bool {
+pub(super) fn immutable_value(w: &WireValue) -> bool {
     match w {
         WireValue::String(_) | WireValue::Class(_) | WireValue::Null(_) => true,
         WireValue::Object { ty, .. } => is_immutable_type(ty),

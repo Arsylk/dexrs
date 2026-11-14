@@ -314,6 +314,20 @@ pub static ROWS: &[PlatformRow] = &[
         ],
         note: "sun.misc.Unsafe has no staticFieldOffset or staticFieldBase at any tag read, and its objectFieldOffset throws IllegalArgumentException for a static field; jdk.internal.misc.Unsafe (hidden) has both, which the naming rule of §4.3 covers. The updaters' constructors require a volatile field of their kind and take its offset through objectFieldOffset. A VarHandle of a final field keeps only the read access modes (API 28 on; the class is absent below, where such a call cannot write).",
     },
+    PlatformRow {
+        id: "P19",
+        stage: "4b",
+        confirmed: true,
+        from_api: 9,
+        sources: &[
+            "libcore luni/src/main/java/java/lang/Class.java and java/lang/reflect/AccessibleObject.java @ android-2.3.7_r1, android-4.0.1_r1",
+            "libcore libdvm/src/main/java/java/lang/Class.java and java/lang/reflect/AccessibleObject.java @ android-4.4_r1",
+            "libcore libart/src/main/java/java/lang/Class.java and java/lang/reflect/AccessibleObject.java @ android-4.4_r1, android-5.0.0_r1, android-6.0.1_r1",
+            "libcore ojluni/src/main/java/java/lang/Class.java and java/lang/reflect/AccessibleObject.java @ android-7.0.0_r1, android-9.0.0_r1, android-12.0.0_r1, android-16.0.0_r1",
+            "art runtime/hidden_api.h @ android-9.0.0_r1 (GetActionFromAccessFlags: kWhitelist allowed), android-16.0.0_r1 (CreateRuntimeFlags_Impl: an Sdk member gets kAccPublicApi); runtime/hidden_api.cc @ android-16.0.0_r1 (ShouldDenyAccessToMember returns false for kAccPublicApi first); runtime/native/java_lang_Class.cc @ android-9.0.0_r1, android-16.0.0_r1 (lookups deny only what ShouldDenyAccessToMember denies)",
+        ],
+        note: "Plugin run P4c. Class.getMethod, getDeclaredMethod, getField, getDeclaredField, getConstructor and getDeclaredConstructor throw only NullPointerException for a null name, NoSuchMethodException for a null parameter type and NoSuchMethodException or NoSuchFieldException for a member the class does not have (or, for the public forms, has but not public); at android-2.3.7_r1 they also consult an installed SecurityManager, which no app can install from API 9 (P11's reading of System.setSecurityManager). The hidden-API checks of API 28 on never deny a member of the public SDK. AccessibleObject.setAccessible(true) sets the handle's flag and nothing else on every member but a constructor of Class (refused from android-5.0.0_r1), Method or Field (both refused from android-7.0.0_r1), at every tag read from API 9 (android-2.3.7_r1 consults the SecurityManager no app can install). So a lookup of a member that §3.1's API-level table lists at or below min-sdk, with a known name and parameter types, throws nothing, and setAccessible(true) on it has no effect but on the handle. Below API 9 a framework lookup stays and setAccessible(true) on a framework member refuses.",
+    },
 ];
 
 #[cfg(test)]
@@ -328,7 +342,7 @@ mod tests {
             (P18_CONFIRMED, P18_FROM)
         );
         assert!(!p18_holds(3) && p18_holds(4) && p18_holds(21));
-        for id in ["P11", "P12", "P16", "P17", "P18"] {
+        for id in ["P11", "P12", "P16", "P17", "P18", "P19"] {
             let r = ROWS.iter().find(|r| r.id == id).unwrap();
             assert_eq!(r.stage, "4b", "{id}");
             assert!(!r.sources.is_empty() && !r.note.is_empty(), "{id}");

@@ -684,6 +684,20 @@ fn a_gson_style_field_set_on_a_computed_class_blocks_tables_only_under_the_stric
 }
 
 #[test]
+fn a_write_poisons_each_field_once_however_many_of_its_sets_reach_it() {
+    // Gap (c) of plugin run P4c (§12.3, §4.3): `Writer.set`'s `Field` is one of `Pa`'s or of
+    // the class of an object of static type `Pa`: its sets overlap on `Pa.x` and `Pa.y`,
+    // which it poisons once each, with `Pb.z`: three fields, not five.
+    with_case("poison", 26, |p| {
+        let strict = facts_with(p, STRICT, 2);
+        let w = strict.unresolved_writes();
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert_eq!(w[0].kind, WriteKind::FieldSet);
+        assert_eq!(w[0].fields, 3, "{w:?}");
+    });
+}
+
+#[test]
 fn a_protobuf_style_unsafe_write_with_an_offset_from_data_reaches_instance_fields_only() {
     with_case("unsafe", 26, |p| {
         let strict = facts_with(p, STRICT, 2);

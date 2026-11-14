@@ -5,7 +5,8 @@
 //! When an IR stage is enabled, the plan computes the stage's whole-program facts (`scan`
 //! over every class in parallel, each on its own [`Budgets::deobf_plan`], then `merge` once
 //! on another), then runs the stage over every method with code in parallel, each on its own
-//! lift budget and [`Budgets::deobf`], and merges the outcomes in `MethodId` order. A
+//! lift budget and a stage budget that grows with its size from [`Budgets::deobf`] up to a cap
+//! ([`Budgets::deobf_for`]), and merges the outcomes in `MethodId` order. A
 //! `Cleaned` IR that fails `verify_with` counts as `Refused { reason: "verify" }`, its fold
 //! records dropped. The plan keeps, per method, its outcome, its record, its notes (rendered
 //! by `IrStage::notes` for a cleaned method) and, up to
@@ -24,6 +25,7 @@
 //!
 //! [`Budgets::deobf_plan`]: crate::Budgets::deobf_plan
 //! [`Budgets::deobf`]: crate::Budgets::deobf
+//! [`Budgets::deobf_for`]: crate::Budgets::deobf_for
 
 use std::any::Any;
 use std::borrow::Cow;
@@ -171,10 +173,12 @@ struct Results {
     facts: Box<dyn StageFacts>,
     /// The lift budget the stage's methods were lifted on, which every rerun lifts on too.
     lift: u64,
-    /// The stage budget each method was cleaned on ([`Budgets::deobf`]), which every rerun
-    /// cleans on too: a rerun under the caller's budgets could end otherwise.
+    /// The plan's [`Budgets::deobf`], from which each method's stage budget is computed
+    /// ([`Budgets::deobf_for`]), on every rerun too: a rerun under the caller's budgets could
+    /// end otherwise.
     ///
     /// [`Budgets::deobf`]: crate::Budgets::deobf
+    /// [`Budgets::deobf_for`]: crate::Budgets::deobf_for
     deobf: u64,
     methods: BTreeMap<MethodId, Entry>,
     kept: BTreeMap<MethodId, MethodIr>,
@@ -521,9 +525,11 @@ enum Cleaned {
     Fatal(JdkFailure),
 }
 
-/// Runs the stage on `lifted` on a budget of `deobf` units
-/// ([`Budgets::deobf`](crate::Budgets::deobf)): a `Cleaned` IR that fails `verify_with`
-/// becomes `Refused { reason: "verify" }` without its fold records (`docs/DEOBF.md` §1.1).
+/// Runs the stage on `lifted` on its per-method budget, computed from the plan's
+/// [`Budgets::deobf`](crate::Budgets::deobf) `deobf` and the size of `lifted` (its instructions
+/// and blocks, [`Budgets::deobf_for`](crate::Budgets::deobf_for), `docs/DEOBF.md` §1.5): a
+/// `Cleaned` IR that fails `verify_with` becomes `Refused { reason: "verify" }` without its
+/// fold records (`docs/DEOBF.md` §1.1).
 fn clean(
     program: &Program<'_>,
     stage: &dyn IrStage,
@@ -532,7 +538,12 @@ fn clean(
     cx: &StageCx<'_>,
     deobf: u64,
 ) -> Cleaned {
-    let mut fuel = Fuel::new(deobf);
+    let budgets = crate::Budgets {
+        deobf,
+        ..crate::Budgets::DEFAULT
+    };
+    let size = lifted.insts.len().saturating_add(lifted.blocks.len());
+    let mut fuel = Fuel::new(budgets.deobf_for(size));
     match stage.clean(program, facts, lifted, cx, &mut fuel) {
         StageOutcome::Cleaned { ir, record } => {
             match dexrs_ir::verify_with(&ir, program.symbols()) {

@@ -133,7 +133,12 @@ pub fn decode(b: &[i8], cs: CharsetKind) -> EvalResult<Vec<u16>> {
     }
 }
 
-/// `Charset.forName`, `name`, `canEncode`, `equals`, `hashCode` and `toString`.
+/// `Charset.forName`, `name`, `displayName`, `canEncode`, `equals`, `hashCode` and
+/// `toString`. `displayName()` is the canonical name: libcore's `Charset.displayName` returns
+/// it at android-4.4_r1 (`luni`), android-7.0.0_r1 and android-16.0.0_r1 (`ojluni`), and
+/// Android's `CharsetICU` (libcore `luni` @ android-4.4_r1, android-7.0.0_r1; `external/icu`
+/// `android_icu4j/libcore_bridge` @ android-16.0.0_r1) does not override it; the JDK's
+/// returns `name()` too.
 pub(crate) fn charset_member(host: &mut dyn Host, m: &JdkMember, args: &[EvalValue]) -> R {
     match m.name {
         "forName" => {
@@ -146,7 +151,7 @@ pub(crate) fn charset_member(host: &mut dyn Host, m: &JdkMember, args: &[EvalVal
                 None => refuse(Reason::Unmodelled, "charset name"),
             }
         }
-        "name" | "toString" => {
+        "name" | "toString" | "displayName" => {
             let cs = charset_of(host, arg(args, 0)?)?;
             new_string(host, super::utf16(cs.name()))
         }

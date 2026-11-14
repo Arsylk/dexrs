@@ -80,7 +80,7 @@ impl Acc {
 
 /// The modelled reference types §3 makes evaluator values that no program class can extend
 /// (§4.2, first bullet).
-const MODELLED_FINAL: &[&str] = &[
+pub(crate) const MODELLED_FINAL: &[&str] = &[
     "Ljava/lang/String;",
     "Ljava/lang/StringBuilder;",
     "Ljava/lang/StringBuffer;",

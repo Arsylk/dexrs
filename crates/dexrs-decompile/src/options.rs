@@ -29,7 +29,8 @@ pub struct Budgets {
     /// The plan's throws summary of one method (its lift included).
     pub throws: u64,
     /// An IR stage on one method, its evaluations included (`docs/DEOBF.md` §1.3; the
-    /// method's lift has its own [`lift`](Self::lift) budget).
+    /// method's lift has its own [`lift`](Self::lift) budget): the base of the per-method
+    /// budget, which grows with the method's size up to a cap ([`deobf_for`](Self::deobf_for)).
     pub deobf: u64,
     /// An IR stage's whole-program facts: each class's scan, and the merge of the scans,
     /// each on a budget of this size (`docs/DEOBF.md` §1.3).
@@ -50,6 +51,36 @@ impl Budgets {
         deobf: 50_000_000,
         deobf_plan: 500_000_000,
     };
+
+    /// How many instructions and blocks of a method's lifted IR add one more
+    /// [`deobf`](Self::deobf) to its stage budget ([`deobf_for`](Self::deobf_for)).
+    pub const DEOBF_GROWTH: u64 = 5_000;
+
+    /// The most [`deobf`](Self::deobf)s one method's stage budget may hold
+    /// ([`deobf_for`](Self::deobf_for)).
+    pub const DEOBF_CAP: u64 = 20;
+
+    /// The IR stage's budget for one method whose lifted IR has `size` instructions and
+    /// blocks together (`docs/DEOBF.md` §1.5): [`deobf`](Self::deobf), plus `deobf` for every
+    /// [`DEOBF_GROWTH`](Self::DEOBF_GROWTH) of them (pro rata), at most
+    /// [`DEOBF_CAP`](Self::DEOBF_CAP) times `deobf`.
+    ///
+    /// The stage's work on a method grows with its size (each fold site is evaluated, and
+    /// each replay and sweep walks the method), so a flat budget refuses a large method's
+    /// later sites that a small method of the same shape folds. The growth keeps the run's
+    /// total linear in the program's size: the budgets of all methods sum to at most
+    /// `deobf` per method plus `deobf / DEOBF_GROWTH` per instruction and block; the cap
+    /// bounds any one method, hostile or not. With the default `deobf` of 50,000,000 a method
+    /// gains 10,000 units per instruction and block and reaches the cap of 1,000,000,000 at
+    /// 95,000 of them.
+    #[must_use]
+    pub fn deobf_for(&self, size: usize) -> u64 {
+        let base = u128::from(self.deobf);
+        let size = u128::try_from(size).unwrap_or(u128::MAX);
+        let grown = base.saturating_add(base.saturating_mul(size) / u128::from(Self::DEOBF_GROWTH));
+        let cap = base.saturating_mul(u128::from(Self::DEOBF_CAP));
+        u64::try_from(grown.min(cap)).unwrap_or(u64::MAX)
+    }
 }
 
 impl Default for Budgets {

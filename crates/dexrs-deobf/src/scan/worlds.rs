@@ -112,11 +112,6 @@ impl Coverage {
     pub(crate) fn exact(&self, f: FieldId) -> bool {
         self.exact.contains(&f)
     }
-
-    /// The field sets.
-    pub(crate) fn sets(&self) -> &[(SetKey, Filter)] {
-        &self.sets
-    }
 }
 
 /// What a field check needs of a field.

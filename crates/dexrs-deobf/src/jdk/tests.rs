@@ -628,9 +628,31 @@ fn string_constructors_and_charsets_fold_only_well_formed_input() {
             "Ljava/nio/charset/Charset;",
             "name",
             "()Ljava/lang/String;",
+            [fwd.clone()]
+        ),
+        Some(ws("UTF-8"))
+    );
+    // `displayName()` is the canonical name on every release (plugin run P4c, a member §3.2
+    // routed to the helper, which never whitelisted it).
+    assert_eq!(
+        ok!(
+            h,
+            "Ljava/nio/charset/Charset;",
+            "displayName",
+            "()Ljava/lang/String;",
             [fwd]
         ),
         Some(ws("UTF-8"))
+    );
+    assert_eq!(
+        ok!(
+            h,
+            "Ljava/nio/charset/Charset;",
+            "displayName",
+            "()Ljava/lang/String;",
+            [cs.clone()]
+        ),
+        Some(ws("UTF-16LE"))
     );
     let alias = h.s("utf8");
     assert_eq!(

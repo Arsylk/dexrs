@@ -193,7 +193,7 @@ impl Evaluator<'_, '_> {
                 }
                 if let Some((def, access, class, has_code)) = self.program_def(m, kind)? {
                     if kind == InvokeKind::Static {
-                        self.effects.inits.insert(class);
+                        self.note_init(class);
                     }
                     if let Some(EvalValue::Opaque(id)) =
                         args.first().filter(|_| kind != InvokeKind::Static)
@@ -208,7 +208,7 @@ impl Evaluator<'_, '_> {
                             .map_or_else(|| Rc::clone(&names.class), |t| Rc::from(self.desc(t)));
                         if kind == InvokeKind::Static {
                             if let Some(t) = self.cx.program.symbols().lookup_type(&class) {
-                                self.effects.inits.insert(t);
+                                self.note_init(t);
                             }
                         }
                         let row = jdk::lookup(&class, &names.name, &names.desc)
@@ -250,7 +250,9 @@ impl Evaluator<'_, '_> {
     /// Records that opaque value `id` was used as a receiver (§5.1).
     pub(crate) fn note_receiver(&mut self, id: crate::value::OpaqueId) {
         if let Some(slot) = self.opaques.get(id.0 as usize).and_then(|o| o.slot) {
-            self.effects.receivers.insert(slot);
+            if self.effects.receivers.insert(slot) {
+                self.receiver_log.push(slot);
+            }
         }
     }
 

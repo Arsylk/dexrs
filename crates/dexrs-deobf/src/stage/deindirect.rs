@@ -383,7 +383,7 @@ impl Cleaner<'_, '_> {
             Ok(res) => res,
             Err(why) => return Ok(Err(why)),
         };
-        self.build(x, dst, &resolved, fuel)
+        self.build(x, dst, &resolved, depth, fuel)
     }
 
     /// Resolves the target of reflective call `x` (handle `h`, receiver `r`, argument array
@@ -522,8 +522,11 @@ impl Cleaner<'_, '_> {
         containers: &[ValueId],
         fuel: &mut Fuel,
     ) -> EvalResult<Option<Vec<String>>> {
-        let Val::Old(v) = v else {
-            return Ok(None);
+        let v = match v {
+            Val::Old(v) => v,
+            // The `null` a rewrite emits for a slot nothing stored (§8.2 (4)): no parameters.
+            Val::New(..) if self.emitted_null(v) => return Ok(Some(Vec::new())),
+            Val::New(..) => return Ok(None),
         };
         if let Some(w) = self.value_of(v) {
             return Ok(match w {
@@ -565,6 +568,17 @@ impl Cleaner<'_, '_> {
                 })
                 .collect()
         }))
+    }
+
+    /// Whether emitted value `v` is a `null` constant a rewrite emits.
+    fn emitted_null(&self, v: Val) -> bool {
+        let Val::New(i, k) = v else {
+            return false;
+        };
+        self.rewrites
+            .get(&i)
+            .and_then(|r| r.emits.get(usize::from(k)))
+            .is_some_and(|e| e.op == EmitOp::Null)
     }
 
     /// Whether lifted value `v` is the constant `null`.
@@ -665,6 +679,9 @@ impl Cleaner<'_, '_> {
                 if let Some(&w) = self.subst.get(&u) {
                     return self.static_type(w);
                 }
+                if let Some(t) = self.phi_type(u) {
+                    return Some(t);
+                }
                 value_desc(self.cx.program, self.ir, u).map(std::borrow::Cow::into_owned)
             }
             Val::New(x, k) => {
@@ -681,6 +698,49 @@ impl Cleaner<'_, '_> {
                 }
             }
         }
+    }
+
+    /// The static type of phi `u` when every value it can take has one type: the operands'
+    /// types, through further phis (at most 64 visited), `null` constants and the phis
+    /// already visited aside, all the same reference type. `None` otherwise, or when `u` is
+    /// no phi.
+    fn phi_type(&self, u: ValueId) -> Option<String> {
+        let phi_args = |v: ValueId| match self.ir.value(v)?.def {
+            dexrs_ir::Def::Phi(i) => match self.ir.inst(i)?.op {
+                Op::Phi { args, .. } => Some(self.ir.operands_of(args).to_vec()),
+                _ => None,
+            },
+            _ => None,
+        };
+        phi_args(u)?;
+        let mut seen: BTreeSet<ValueId> = BTreeSet::new();
+        let mut work = vec![u];
+        let mut ty: Option<String> = None;
+        while let Some(v) = work.pop() {
+            if !seen.insert(v) {
+                continue;
+            }
+            if seen.len() > 64 {
+                return None;
+            }
+            if self.is_null_value(v) {
+                continue;
+            }
+            if let Some(args) = phi_args(v) {
+                work.extend(args);
+                continue;
+            }
+            let t = if let Some(&w) = self.subst.get(&v) {
+                self.static_type(w)?
+            } else {
+                value_desc(self.cx.program, self.ir, v)?.into_owned()
+            };
+            if !is_reference(&t) || ty.as_ref().is_some_and(|x| *x != t) {
+                return None;
+            }
+            ty = Some(t);
+        }
+        ty
     }
 
     /// Whether a value of type `sub` is assignable to type `sup` (both reference
@@ -757,23 +817,26 @@ impl Cleaner<'_, '_> {
 
     /// Whether rewritten instruction `x` emits a lookup (`get[Declared]Method`, `getField`,
     /// `getConstructor` and their `Declared` forms) on a class literal that resolves to a
-    /// program member: a lookup the reflective-scaffolding sweep may remove (§7.3).
+    /// program member, or to a framework member whose lookup throws nothing (§3.6 P19): a
+    /// lookup the reflective-scaffolding sweep may remove (§7.3).
     pub(super) fn rewritten_lookup(&self, x: InstId) -> bool {
+        self.rewritten_lookup_kind(x).is_some()
+    }
+
+    /// [`rewritten_lookup`](Self::rewritten_lookup), with whether the member is a framework
+    /// one (`Some(true)`) or a program one (`Some(false)`).
+    pub(super) fn rewritten_lookup_kind(&self, x: InstId) -> Option<bool> {
         if !self.cx.opts.reflection_cleanup() {
-            return false;
+            return None;
         }
-        let Some(r) = self.rewrites.get(&x) else {
-            return false;
-        };
+        let r = self.rewrites.get(&x)?;
         let Some(EmitOp::Invoke { callee, args, .. }) = r.emits.last().map(|e| &e.op) else {
-            return false;
+            return None;
         };
         let s = self.cx.program.symbols();
         let (class, name, desc) = match callee {
             Callee::Method(m) => {
-                let Some(sym) = s.get_method(*m) else {
-                    return false;
-                };
+                let sym = s.get_method(*m)?;
                 (
                     s.type_desc(sym.class).to_owned(),
                     s.get_string(sym.name).unwrap_or("").to_owned(),
@@ -789,30 +852,19 @@ impl Cleaner<'_, '_> {
         if class != CLASS
             || desc != "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;"
         {
-            return false;
+            return None;
         }
         let scope = match name.as_str() {
             "getMethod" => LookupScope::Public,
             "getDeclaredMethod" => LookupScope::Declared,
-            _ => return false,
+            _ => return None,
         };
         let [recv @ Val::Old(c), n, p] = args[..] else {
-            return false;
+            return None;
         };
-        let literal = self
-            .def_inst(c)
-            .and_then(|i| self.ir.inst(i))
-            .is_some_and(|i| {
-                matches!(
-                    i.op,
-                    Op::Const {
-                        value: dexrs_ir::ConstValue::Class(_),
-                        ..
-                    }
-                )
-            });
-        if !literal {
-            return false;
+        // A class the stage knows: a class literal, or a value folded to one.
+        if !matches!(self.value_of(c), Some(WireValue::Class(_))) {
+            return None;
         }
         // Its inputs (known values, rewrites, the IR) do not change while the sweep asks, round
         // after round: resolved once.
@@ -825,9 +877,17 @@ impl Cleaner<'_, '_> {
             .ok()
             .flatten();
         self.tick(usize::try_from(1_000_000 - fuel.remaining()).unwrap_or(usize::MAX));
-        let program = found.is_some_and(|m| m.origin == ReflectOrigin::Program);
-        self.rewritten_memo.borrow_mut().insert(x, program);
-        program
+        // A program member, or a framework member whose lookup throws nothing on any
+        // release in range (§3.6 P19, §3.1's API-level table).
+        let class = self.known_val(recv);
+        let goes = found.and_then(|m| match m.origin {
+            ReflectOrigin::Program => Some(false),
+            ReflectOrigin::Framework => matches!(&class, Some(WireValue::Class(c))
+                if self.framework_lookup_goes(c, &m))
+            .then_some(true),
+        });
+        self.rewritten_memo.borrow_mut().insert(x, goes);
+        goes
     }
 
     /// The values stored in the slots of the argument array `a` at reflective call `x`
@@ -853,13 +913,15 @@ impl Cleaner<'_, '_> {
     }
 
     /// The rewrite of reflective call `x` to `res`'s target, or why it stays reflective
-    /// (§8.2 (2) to (6)).
+    /// (§8.2 (2) to (6)). `depth` is `x`'s depth in the resolution ([`MAX_DEPTH`] bounds the
+    /// reflective calls of its handlers that it resolves first).
     #[allow(clippy::too_many_lines, reason = "the conditions of §8.2 in order")]
     fn build(
         &mut self,
         x: InstId,
         dst: Option<ValueId>,
         res: &Resolved,
+        depth: usize,
         fuel: &mut Fuel,
     ) -> EvalResult<Result<Rewrite, &'static str>> {
         let program = self.cx.program;
@@ -881,6 +943,14 @@ impl Cleaner<'_, '_> {
         }
         // (3) The receiver of an instance target: its static type is the class the call
         // prints against or below it, so no cast is inserted; non-null unless P12 holds.
+        // And the target's declaring class is initialised where `Method.invoke` would
+        // initialise it (decision D2 of plugin run P4c): ART's `InvokeMethod` runs
+        // `EnsureInitialized` on the declaring class before it checks the receiver, while a
+        // direct call on a `null` receiver initialises nothing, and a direct
+        // `invoke-interface` or `invoke-virtual` never initialises an interface that declares
+        // the target. So either the receiver is proven non-null and the declaring class is a
+        // class (an instance of a subclass exists, whose initialisation initialised it), or
+        // the declaring class's initialisation is guaranteed at the call under §7.1 (c).
         let recv_ty = if t.is_static() {
             None
         } else {
@@ -893,7 +963,15 @@ impl Cleaner<'_, '_> {
             if !self.assignable(&rt, &home) {
                 return Ok(Err("deindirect-receiver"));
             }
-            if !row_holds("P12", min_sdk) && !self.val_non_null(recv) {
+            let non_null = self.val_non_null(recv);
+            if !row_holds("P12", min_sdk) && !non_null {
+                return Ok(Err("deindirect-receiver"));
+            }
+            let interface = program
+                .class_decl(t.declaring)
+                .is_none_or(|d| d.class_access.is_interface());
+            let instance_of_class = non_null && !interface;
+            if !instance_of_class && !self.init_guaranteed(t.declaring, x) {
                 return Ok(Err("deindirect-receiver"));
             }
             s.lookup_type(&rt)
@@ -948,7 +1026,9 @@ impl Cleaner<'_, '_> {
         self.proven = None;
         let block = self.ir.inst(x).and_then(|i| self.ir.block(i.block));
         let mut drop_catches: Vec<dexrs_ir::BlockId> = Vec::new();
-        if self.cannot_throw(t, kind, res.recv, &constants, x, fuel)? {
+        if self.reflective_no_throw(t, &args, x, &res.arrays, fuel)?
+            || self.cannot_throw(t, kind, res.recv, &constants, x, fuel)?
+        {
             // First case: nothing the direct call does can throw when its receiver cannot be
             // null either and, for a static target, its class's initialisation cannot fail
             // (`Method.invoke` and the direct call both start it and throw its failure
@@ -973,11 +1053,21 @@ impl Cleaner<'_, '_> {
             if entry_safe && rest_safe {
                 drop_catches =
                     block.map_or_else(Vec::new, |b| b.catches.iter().map(|c| c.handler).collect());
+            } else if let Some(b) = block {
+                // Otherwise the direct call throws at most an unchecked exception (its
+                // receiver's `NullPointerException`, its class's initialisation error), so the
+                // edges to handlers of checked exceptions that nothing else of the block can
+                // throw go (the dead-handler rule of §7.1, applied to the call made direct).
+                drop_catches = self.dead_checked_catches(b, x);
             }
         } else {
             if !widen {
                 return Ok(Err("deindirect-throws"));
             }
+            // The reflective calls of the handlers are decided first: a handler that unwraps
+            // through one (`getTargetException()` called reflectively) has its shape once that
+            // call is made direct.
+            self.resolve_handlers(x, depth, fuel)?;
             match self.ite_handler(x, res.layers, t) {
                 Some(h) => drop_catches.push(h),
                 None => return Ok(Err("deindirect-throws")),
@@ -1045,7 +1135,7 @@ impl Cleaner<'_, '_> {
                         effects,
                         writes_ok: true,
                         receivers,
-                        objects: Vec::new(),
+                        objects: super::SliceObjects::default(),
                         constructs: None,
                     },
                 );
@@ -1219,6 +1309,33 @@ impl Cleaner<'_, '_> {
                 return Ok(true);
             }
         }
+        // The reflective call itself ran to normal completion with the values it has on every
+        // execution: as a root call, or as a call of a replayed slice (§5.4, the knowledge
+        // pass's `calls`). `Method.invoke` completes normally only when its target does, so
+        // the direct call of the same target with the same values does too.
+        if let Some(ce) = self.calls.get(&x) {
+            let e = ce.effects.clone();
+            let receivers_ok = ce.receivers.iter().all(|&r| self.non_null(r));
+            if receivers_ok
+                && e.is_pure()
+                && !e.api_unknown
+                && u32::from(e.max_api) <= self.cx.opts.min_sdk
+            {
+                let own = t.is_static().then_some(t.declaring);
+                let mut guaranteed = true;
+                for &c in &e.inits {
+                    if Some(c) != own && Some(c) != Some(t.declaring) && !self.init_guaranteed(c, x)
+                    {
+                        guaranteed = false;
+                        break;
+                    }
+                }
+                if guaranteed {
+                    self.proven = Some(e);
+                    return Ok(true);
+                }
+            }
+        }
         // The evaluator: every argument a constant, the receiver a constant or opaque.
         let Some(id) = t.id else { return Ok(false) };
         if args.iter().any(Option::is_none) {
@@ -1259,6 +1376,114 @@ impl Cleaner<'_, '_> {
             }
             Err(r) if r.reason == Reason::Budget => Err(r),
             Err(_) => Ok(false),
+        }
+    }
+
+    /// Whether the direct call of reflective member `t` with operands `args` (the receiver
+    /// first) provably throws nothing (§8.2 (6), first case) by §3.6 P19: a lookup
+    /// (`get[Declared]Method`, `get[Declared]Field`, `get[Declared]Constructor`) on a known
+    /// class with a known name and known parameter classes that resolves (§8.1) to a program
+    /// member, or to a framework member whose lookup throws nothing on any release in range
+    /// (the reflective-scaffolding sweep's rule); or `setAccessible` on a `Method` or `Field`,
+    /// which only a constructor of `Class`, `Method` or `Field` refuses. Neither has an effect
+    /// a removal must keep besides the handle it makes or marks.
+    fn reflective_no_throw(
+        &mut self,
+        t: &ReflectMethod,
+        args: &[Val],
+        x: InstId,
+        containers: &[ValueId],
+        fuel: &mut Fuel,
+    ) -> EvalResult<bool> {
+        let min_sdk = self.cx.opts.min_sdk;
+        if t.origin != ReflectOrigin::Framework || !row_holds("P19", min_sdk) {
+            return Ok(false);
+        }
+        let s = self.cx.program.symbols();
+        let class = s.type_desc(t.declaring);
+        let ok = match (class, &*t.name, &*t.descriptor) {
+            ("Ljava/lang/reflect/AccessibleObject;", "setAccessible", "(Z)V") => args
+                .first()
+                .and_then(|&r| self.static_type(r))
+                .is_some_and(|ty| {
+                    matches!(
+                        ty.as_str(),
+                        "Ljava/lang/reflect/Method;" | "Ljava/lang/reflect/Field;"
+                    )
+                }),
+            (
+                CLASS,
+                "getMethod" | "getDeclaredMethod",
+                "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;",
+            ) => {
+                let scope = if &*t.name == "getMethod" {
+                    LookupScope::Public
+                } else {
+                    LookupScope::Declared
+                };
+                let [c, n, p] = args[..] else {
+                    return Ok(false);
+                };
+                match self.lookup(c, n, p, x, scope, containers, fuel)? {
+                    Some(m) => self.lookup_target_goes(c, &m),
+                    None => false,
+                }
+            }
+            (
+                CLASS,
+                "getField" | "getDeclaredField",
+                "(Ljava/lang/String;)Ljava/lang/reflect/Field;",
+            ) => {
+                let scope = if &*t.name == "getField" {
+                    LookupScope::Public
+                } else {
+                    LookupScope::Declared
+                };
+                let [c, n] = args[..] else {
+                    return Ok(false);
+                };
+                let (Some(WireValue::Class(cd)), Some(WireValue::String(name))) =
+                    (self.known_val(c), self.known_val(n))
+                else {
+                    return Ok(false);
+                };
+                match reflect::find_field(self.cx.program, &cd, &name, scope, fuel) {
+                    Ok(f) => match f.origin {
+                        ReflectOrigin::Program => true,
+                        ReflectOrigin::Framework => {
+                            let listed = |d: &str| {
+                                crate::jdk::class_api(d).is_some_and(|a| u32::from(a) <= min_sdk)
+                                    && crate::jdk::lookup(d, &f.name, &f.ty)
+                                        .is_some_and(|r| u32::from(r.api) <= min_sdk)
+                            };
+                            crate::jdk::class_api(&cd).is_some_and(|a| u32::from(a) <= min_sdk)
+                                && (listed(s.type_desc(f.home)) || listed(s.type_desc(f.declaring)))
+                        }
+                    },
+                    Err(reflect::ReflectRefusal::Budget) => return Err(Refusal::budget()),
+                    Err(_) => false,
+                }
+            }
+            _ => false,
+        };
+        if ok {
+            let api = crate::jdk::lookup(class, &t.name, &t.descriptor).map(|r| r.api);
+            self.proven = Some(crate::Effects {
+                max_api: api.unwrap_or(0),
+                api_unknown: api.is_none(),
+                ..crate::Effects::default()
+            });
+        }
+        Ok(ok)
+    }
+
+    /// Whether a lookup on class value `c` that found `m` throws nothing: `m` is a program
+    /// member, or a framework member whose lookup the reflective-scaffolding sweep may remove.
+    fn lookup_target_goes(&self, c: Val, m: &ReflectMethod) -> bool {
+        match m.origin {
+            ReflectOrigin::Program => true,
+            ReflectOrigin::Framework => matches!(self.known_val(c),
+                Some(WireValue::Class(cd)) if self.framework_lookup_goes(&cd, m)),
         }
     }
 
@@ -1381,13 +1606,14 @@ impl Cleaner<'_, '_> {
     /// does `throw e.getCause()` or `throw e.getTargetException()` on the exception it
     /// caught: its blocks hold nothing else and follow one another by `goto`.
     fn unwrap_handler(&self, h: dexrs_ir::BlockId) -> Option<dexrs_ir::BlockId> {
-        let s = self.cx.program.symbols();
         let mut b = h;
         let mut caught: Option<ValueId> = None;
         let mut cause: Option<ValueId> = None;
         let mut seen = BTreeSet::new();
+        // The arrays the handler allocated itself so far: the only ones it may store into.
+        let mut locals: BTreeSet<ValueId> = BTreeSet::new();
         loop {
-            if !seen.insert(b) || seen.len() > 16 {
+            if !seen.insert(b) || seen.len() > 64 {
                 return None;
             }
             let block = self.ir.block(b)?;
@@ -1395,36 +1621,408 @@ impl Cleaner<'_, '_> {
                 return None;
             }
             for &i in &block.insts {
-                match self.ir.inst(i)?.op {
+                let op = self.ir.inst(i)?.op;
+                match op {
                     Op::Phi { .. } if b == h => {}
                     Op::Exception { dst } if b == h && caught.is_none() => caught = Some(dst),
-                    Op::Invoke {
-                        dst: Some(d),
-                        kind: InvokeKind::Virtual,
-                        target: InvokeTarget::Method(m),
-                        args,
-                    } if cause.is_none() => {
-                        let sym = s.get_method(m)?;
-                        let class = s.type_desc(sym.class);
-                        let name = s.get_string(sym.name)?;
-                        let ok = matches!(
-                            (class, name),
-                            (ITE, "getCause" | "getTargetException")
-                                | ("Ljava/lang/Throwable;", "getCause")
-                        ) && s.proto_descriptor(sym.proto) == "()Ljava/lang/Throwable;";
-                        if !ok || self.ir.operands_of(args) != [caught?] {
-                            return None;
-                        }
-                        cause = Some(d);
+                    _ if cause.is_none() && caught.is_some_and(|c| self.unwraps(i, c)) => {
+                        cause = op.dst();
                     }
-                    _ => return None,
+                    // `(Throwable) cause`, which a reflective `getTargetException()` needs.
+                    Op::CheckCast { dst, obj, ty }
+                        if Some(obj) == cause
+                            && matches!(
+                                self.cx.program.symbols().type_desc(ty),
+                                "Ljava/lang/Throwable;" | "Ljava/lang/Object;"
+                            ) =>
+                    {
+                        cause = Some(dst);
+                    }
+                    _ if self.inert(i, &mut locals) => {}
+                    _ => {
+                        return None;
+                    }
                 }
             }
             match block.term {
                 Terminator::Goto(next) => b = next,
                 Terminator::Throw(t) if Some(t) == cause => return Some(b),
-                _ => return None,
+                _ => {
+                    return None;
+                }
             }
+        }
+    }
+
+    /// Decides the reflective calls in the handlers reflective call `x` may reach (the blocks
+    /// they run through, and the handlers of those, at most 64 blocks), before §8.2 (6)'s
+    /// second case reads their shape. `x` is at `depth` in the resolution: each handler's call
+    /// is one level deeper, so that [`MAX_DEPTH`] bounds a chain of handlers that each hold the
+    /// next reflective call (a call past the bound stays reflective there, undecided, and the
+    /// handler that holds it keeps its shape for now; `deindirect`'s own walk decides it later).
+    fn resolve_handlers(&mut self, x: InstId, depth: usize, fuel: &mut Fuel) -> EvalResult<()> {
+        let Some(start) = self.ir.inst(x).and_then(|i| self.ir.block(i.block)) else {
+            return Ok(());
+        };
+        let mut work: Vec<dexrs_ir::BlockId> = start.catches.iter().map(|c| c.handler).collect();
+        let mut seen: BTreeSet<dexrs_ir::BlockId> = BTreeSet::new();
+        let mut sites: Vec<InstId> = Vec::new();
+        while let Some(b) = work.pop() {
+            if seen.len() >= 64 || !seen.insert(b) {
+                continue;
+            }
+            let Some(block) = self.ir.block(b) else {
+                continue;
+            };
+            self.tick(block.insts.len() + 1);
+            sites.extend(
+                block
+                    .insts
+                    .iter()
+                    .copied()
+                    .filter(|&i| i != x && self.reflective_invoke(i).is_some()),
+            );
+            if let Terminator::Goto(next) = block.term {
+                work.push(next);
+            }
+            work.extend(block.catches.iter().map(|c| c.handler));
+        }
+        for i in sites {
+            self.site(i, depth + 1, fuel)?;
+        }
+        Ok(())
+    }
+
+    /// Whether instruction `i` of a handler is `caught.getTargetException()`,
+    /// `caught.getCause()` (of `InvocationTargetException` or `Throwable`), called directly
+    /// or through a reflective call that a rewrite made direct (§8.2): the unwrapping a
+    /// handler of the second case of §8.2 (6) rethrows.
+    fn unwraps(&self, i: InstId, caught: ValueId) -> bool {
+        let s = self.cx.program.symbols();
+        let unwrapping = |class: &str, name: &str, desc: &str| {
+            matches!(
+                (class, name),
+                (ITE, "getCause" | "getTargetException") | ("Ljava/lang/Throwable;", "getCause")
+            ) && desc == "()Ljava/lang/Throwable;"
+        };
+        if let Some(r) = self.rewrites.get(&i) {
+            let Some(EmitOp::Invoke { callee, args, .. }) = r.emits.last().map(|e| &e.op) else {
+                return false;
+            };
+            if args[..] != [Val::Old(caught)] {
+                return false;
+            }
+            return match callee {
+                Callee::Method(m) => s.get_method(*m).is_some_and(|sym| {
+                    unwrapping(
+                        s.type_desc(sym.class),
+                        s.get_string(sym.name).unwrap_or(""),
+                        &s.proto_descriptor(sym.proto),
+                    )
+                }),
+                Callee::Extern(e) => unwrapping(s.type_desc(e.class), &e.name, &e.descriptor),
+            };
+        }
+        let Some(Op::Invoke {
+            dst: Some(_),
+            kind: InvokeKind::Virtual,
+            target: InvokeTarget::Method(m),
+            args,
+        }) = self.ir.inst(i).map(|x| x.op)
+        else {
+            return false;
+        };
+        let Some(sym) = s.get_method(m) else {
+            return false;
+        };
+        unwrapping(
+            s.type_desc(sym.class),
+            s.get_string(sym.name).unwrap_or(""),
+            &s.proto_descriptor(sym.proto),
+        ) && self.ir.operands_of(args) == [caught]
+    }
+
+    /// Whether instruction `i` of a handler can neither throw nor have an effect anything
+    /// observes, so that a handler holding it besides its unwrapping still only rethrows the
+    /// target's exception (§8.2 (6), second case, as amended in plugin run P4c): the
+    /// reflective scaffolding obfuscators put in front of `getTargetException()`. A constant;
+    /// an array of a constant length (at most §3.3's `MAX_SIZE_ARG`, the evaluator's own bound
+    /// on an allocation it runs) or with constant elements, which joins `locals` (the arrays
+    /// the handler allocated so far), and a store of a constant in-bounds index or a
+    /// `fill-array-data` into one of `locals`; a read of a constant in-bounds index of any array
+    /// of known length; a cast proven to succeed (of one of `locals`, it joins them); a
+    /// `new-instance` of a public, concrete framework class §3.1's API-level table lists at or
+    /// below `min-sdk`, without a `finalize()` other than `Object`'s; `Class.forName` of a
+    /// constant name of a framework class (or an array of one) that the table lists (its
+    /// initialisation rests on §4.1's assumption); a lookup the reflective-scaffolding sweep may
+    /// remove (§7.3, §3.6 P19), direct or made direct; and `setAccessible` on a `Method` or
+    /// `Field` (P19).
+    ///
+    /// A store goes with the handler only into an array the handler allocated: the handler's
+    /// blocks follow one another by `goto` from its head to the rethrow, so such an array can
+    /// leave the handler only through an instruction this rule rejects (a store into another
+    /// array, a field or a static, a return) or through a call it accepts, none of which can
+    /// make it observable after the rethrow: a lookup and `setAccessible` keep nothing they are
+    /// given, and a call the evaluator ran to normal completion with no effect wrote at most
+    /// into copies of its arguments (a root call) or into objects of its replay, none of which
+    /// the method let escape (§5.4). The handler and the array go together. An array allocated
+    /// before the handler may be one the method stored or passed elsewhere, so a store into it
+    /// is never inert.
+    #[allow(clippy::too_many_lines, reason = "one arm per inert operation")]
+    fn inert(&self, i: InstId, locals: &mut BTreeSet<ValueId>) -> bool {
+        let Some(inst) = self.ir.inst(i).copied() else {
+            return false;
+        };
+        let program = self.cx.program;
+        let s = program.symbols();
+        let min_sdk = self.cx.opts.min_sdk;
+        let p19 = row_holds("P19", min_sdk);
+        let listed = |d: &str| crate::jdk::class_api(d).is_some_and(|a| u32::from(a) <= min_sdk);
+        if let Some(r) = self.rewrites.get(&i) {
+            if self.rewritten_lookup(i) {
+                return true;
+            }
+            let Some(EmitOp::Invoke { callee, args, .. }) = r.emits.last().map(|e| &e.op) else {
+                return false;
+            };
+            let named = match callee {
+                Callee::Method(m) => s.get_method(*m).map(|sym| {
+                    (
+                        s.type_desc(sym.class).to_owned(),
+                        s.get_string(sym.name).unwrap_or("").to_owned(),
+                    )
+                }),
+                Callee::Extern(e) => Some((s.type_desc(e.class).to_owned(), e.name.to_string())),
+            };
+            return p19
+                && r.emits.len() == 1
+                && matches!(named, Some((c, n)) if c == "Ljava/lang/reflect/AccessibleObject;"
+                    && n == "setAccessible")
+                && args
+                    .first()
+                    .and_then(|&a| self.static_type(a))
+                    .is_some_and(|t| {
+                        matches!(
+                            t.as_str(),
+                            "Ljava/lang/reflect/Method;" | "Ljava/lang/reflect/Field;"
+                        )
+                    });
+        }
+        // A call the evaluator ran to normal completion on the values it has on every
+        // execution (a root call, or a call of a replayed slice, §5.4), with no effect and only
+        // framework classes' initialisations (§4.1).
+        if let Some(ce) = self.calls.get(&i) {
+            let e = &ce.effects;
+            if e.is_pure()
+                && !e.api_unknown
+                && u32::from(e.max_api) <= min_sdk
+                && ce.receivers.iter().all(|&r| self.non_null(r))
+                && e.inits.iter().all(|&c| {
+                    program.class(c).is_none()
+                        || self.cx.facts.init_pure(c)
+                        || self.own_class.is_some_and(|own| {
+                            own == c || program.superclass_chain(own).take(4096).any(|x| x == c)
+                        })
+                })
+            {
+                return true;
+            }
+        }
+        if !crate::prefix::can_throw(&inst.op) {
+            // Arithmetic, conversions, comparisons and constants: no effect either.
+            return !matches!(
+                inst.op,
+                Op::Phi { .. } | Op::Exception { .. } | Op::MonitorEnter { .. }
+            );
+        }
+        match inst.op {
+            Op::Const { .. } => true,
+            // A read of a framework static that §3.1's table lists (`System.out`): it exists on
+            // every release in range, and its class's initialisation rests on §4.1.
+            Op::StaticGet { field, .. } => {
+                matches!(
+                    program.resolve_field(field),
+                    dexrs_model::Resolution::External {
+                        kind: dexrs_model::ExternalKind::Framework
+                    }
+                ) && program.resolve_field_decl(field).is_some_and(|(decl, fd)| {
+                    fd.access.is_static()
+                        && s.get_field(field).is_some_and(|sym| {
+                            crate::jdk::lookup(
+                                s.type_desc(decl),
+                                s.get_string(sym.name).unwrap_or(""),
+                                s.type_desc(sym.ty),
+                            )
+                            .is_some_and(|r| u32::from(r.api) <= min_sdk)
+                        })
+                })
+            }
+            // An instance of a public, concrete framework class the table lists, which its
+            // constructor (judged as a call above) initialises: `new-instance` of an abstract
+            // class or an interface throws `InstantiationError`, of an inaccessible class
+            // `IllegalAccessError`, and an object with a finaliser is observed by the collector.
+            Op::NewInstance { ty, .. } => {
+                self.dead_framework_object(ty)
+                    && program.class_decl(ty).is_some_and(|d| {
+                        let a = d.class_access;
+                        a.is_public() && !a.is_interface() && !a.is_abstract()
+                    })
+            }
+            Op::ArrayGet { array, index, .. } => {
+                let Some(&len) = self.lengths.get(&array) else {
+                    return false;
+                };
+                matches!(self.value_of(index), Some(WireValue::Int(k)) if (0..len).contains(k))
+            }
+            Op::FillArrayData { array, data } => {
+                if !locals.contains(&array) {
+                    return false;
+                }
+                let Some(&len) = self.lengths.get(&array) else {
+                    return false;
+                };
+                self.ir
+                    .array_data_at(data)
+                    .is_some_and(|d| i32::try_from(d.len()).is_ok_and(|n| n <= len))
+            }
+            Op::NewArray { dst, len, ty } => {
+                let max = crate::jdk::MAX_SIZE_ARG.min(self.cx.opts.max_table_size as usize);
+                let ok = matches!(self.value_of(len),
+                    Some(WireValue::Int(n)) if usize::try_from(*n).is_ok_and(|n| n <= max))
+                    && self.type_listed(ty);
+                if ok {
+                    locals.insert(dst);
+                }
+                ok
+            }
+            Op::FilledNewArray { dst, ty, .. } => {
+                let ok = self.type_listed(ty);
+                if let (true, Some(d)) = (ok, dst) {
+                    locals.insert(d);
+                }
+                ok
+            }
+            Op::ArrayPut {
+                array,
+                index,
+                value,
+                ..
+            } => {
+                if !locals.contains(&array) {
+                    return false;
+                }
+                let Some(&len) = self.lengths.get(&array) else {
+                    return false;
+                };
+                let in_bounds =
+                    matches!(self.value_of(index), Some(WireValue::Int(k)) if (0..len).contains(k));
+                let component = value_desc(program, self.ir, array)
+                    .map(|d| d.get(1..).unwrap_or("").to_owned())
+                    .unwrap_or_default();
+                let stores = component == OBJECT
+                    || !is_reference(&component)
+                    || match self.value_of(value) {
+                        Some(w) => super::types::fits(w, &component),
+                        None => false,
+                    };
+                in_bounds && stores
+            }
+            Op::CheckCast { dst, obj, ty } => {
+                let ok = self.proven_casts.contains(&i)
+                    || self
+                        .value_of(obj)
+                        .is_some_and(|w| super::types::fits(w, s.type_desc(ty)));
+                if ok && locals.contains(&obj) {
+                    locals.insert(dst);
+                }
+                ok
+            }
+            Op::Invoke {
+                kind,
+                target: InvokeTarget::Method(m),
+                args,
+                ..
+            } => {
+                let Some(sym) = s.get_method(m) else {
+                    return false;
+                };
+                let class = s.type_desc(sym.class);
+                let name = s.get_string(sym.name).unwrap_or("");
+                let ops = self.ir.operands_of(args);
+                match (class, name) {
+                    (CLASS, "forName") if kind == InvokeKind::Static => {
+                        let [n] = ops[..] else { return false };
+                        let Some(WireValue::String(units)) = self.value_of(n) else {
+                            return false;
+                        };
+                        match reflect::class_for_name(program, units) {
+                            Ok(c) if c.kind == reflect::ReflectClassKind::Framework => {
+                                listed(&c.desc)
+                            }
+                            Ok(c) if c.kind == reflect::ReflectClassKind::Array => {
+                                let elem = c.desc.trim_start_matches('[');
+                                !elem.starts_with('L') || listed(elem)
+                            }
+                            _ => false,
+                        }
+                    }
+                    (
+                        CLASS,
+                        "getMethod"
+                        | "getDeclaredMethod"
+                        | "getField"
+                        | "getDeclaredField"
+                        | "getConstructor"
+                        | "getDeclaredConstructor",
+                    ) => {
+                        let scope = if name.starts_with("getDeclared") {
+                            LookupScope::Declared
+                        } else {
+                            LookupScope::Public
+                        };
+                        let Some(&recv) = ops.first() else {
+                            return false;
+                        };
+                        let Some(WireValue::Class(c)) = self.value_of(recv) else {
+                            return false;
+                        };
+                        let mut fuel = Fuel::new(1_000_000);
+                        let goes = self.lookup_goes(i, name, scope, c, ops, recv, &mut fuel);
+                        self.tick(usize::try_from(1_000_000 - fuel.remaining()).unwrap_or(0));
+                        goes.is_some()
+                    }
+                    (
+                        "Ljava/lang/reflect/AccessibleObject;"
+                        | "Ljava/lang/reflect/Method;"
+                        | "Ljava/lang/reflect/Field;",
+                        "setAccessible",
+                    ) => {
+                        p19 && ops.first().is_some_and(|&h| {
+                            value_desc(program, self.ir, h).is_some_and(|t| {
+                                matches!(
+                                    &*t,
+                                    "Ljava/lang/reflect/Method;" | "Ljava/lang/reflect/Field;"
+                                )
+                            })
+                        })
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether an array type's element class exists on every release from `min-sdk` on.
+    fn type_listed(&self, ty: TypeId) -> bool {
+        let s = self.cx.program.symbols();
+        let elem = s.type_desc(ty).trim_start_matches('[');
+        if !elem.starts_with('L') {
+            return true;
+        }
+        match s.lookup_type(elem) {
+            Some(e) if self.cx.program.class(e).is_some() => true,
+            _ => crate::jdk::class_api(elem).is_some_and(|a| u32::from(a) <= self.cx.opts.min_sdk),
         }
     }
 

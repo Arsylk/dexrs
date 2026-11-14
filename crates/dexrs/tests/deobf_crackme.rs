@@ -5,11 +5,15 @@
 //! argument they ignore. Env-gated and `#[ignore]` like the other sample tests
 //! (`scripts/check.sh --apk`).
 //!
-//! The run's `min-sdk` is the APK's `minSdkVersion`: its manifest has no `<uses-sdk>`
-//! (`aapt dump xmltree AliCrackme_1.apk AndroidManifest.xml`, build-tools 37.0.0), so Android
-//! takes 1, the default.
+//! The run's `min-sdk` is the one this test states (decision D1 of plugin run P4c, §13.4): the
+//! APK's `minSdkVersion` when its manifest declares one. `AliCrackme_1.apk`'s manifest has no
+//! `<uses-sdk>` (`aapt dump xmltree AliCrackme_1.apk AndroidManifest.xml`, build-tools 37.0.0),
+//! so Android would take 1, at which every §3.6 row and §3.2 group is on its fallback (no AOSP
+//! tag below API 4 exists) and the properties cannot hold by construction; the test states 21,
+//! as the sample tests of §13.1 do and as a user who knows the devices sets it (§14). It also
+//! exports at `min-sdk` 1 and reports the counts there, asserting nothing on them.
 //!
-//! With a JDK, the export of `dexrs export --plugins string-decrypt -P string-decrypt.min-sdk=1
+//! With a JDK, the export of `dexrs export --plugins string-decrypt -P string-decrypt.min-sdk=21
 //! --jdk <java>` must have, in `Check` (comments and the contents of literals excluded):
 //! - no `.invoke(`;
 //! - no call of either decoder, and no key-table arithmetic outside the decoders: no
@@ -39,8 +43,13 @@ use std::path::Path;
 
 use deobf_common::oracle;
 
-/// The APK's `minSdkVersion` (no `<uses-sdk>` in its manifest: Android's default, 1).
-const MIN_SDK: u32 = 1;
+/// The `min-sdk` the test states (decision D1, §13.4): the manifest declares no
+/// `minSdkVersion`, and 21 is what the sample tests of §13.1 run at.
+const MIN_SDK: u32 = 21;
+
+/// Android's default when a manifest declares no `minSdkVersion`: the counts there are
+/// reported only (§13.4).
+const DEFAULT_MIN_SDK: u32 = 1;
 
 /// The decoders of `Check`.
 const DECODERS: [&str; 2] = ["access$_T11306", "access$_T15566"];
@@ -171,17 +180,35 @@ fn apk_deobf_crackme() {
         java.as_deref(),
         &out.join("cache"),
     );
+    let default_settings = vec![format!("string-decrypt.min-sdk={DEFAULT_MIN_SDK}")];
+    let at_default = deobf_common::cli_export(
+        &apk,
+        &out.join("default"),
+        None,
+        Some(&default_settings),
+        java.as_deref(),
+        &out.join("cache"),
+    );
     let check = |dir: &Path| {
         std::fs::read_to_string(deobf_common::class_file(dir, "k2015.a1.Check")).unwrap()
     };
     let before = properties(&check(&none.dir));
     let after = properties(&check(&on.dir));
+    let default = properties(&check(&at_default.dir));
     println!(
-        "{test}: min-sdk {MIN_SDK} (no <uses-sdk> in the manifest); helper {}",
+        "{test}: min-sdk {MIN_SDK} as the test states (no <uses-sdk> in the manifest); helper {}",
         on.helper()
     );
     println!("{test}: without the plugin {before:?}");
     println!("{test}: with string-decrypt {after:?}");
+    println!(
+        "{test}: with string-decrypt at min-sdk {DEFAULT_MIN_SDK} (Android's default, reported only) {default:?}"
+    );
+    println!(
+        "{test}: Check.java {} lines (without the plugin {})",
+        check(&on.dir).lines().count(),
+        check(&none.dir).lines().count()
+    );
     if let Some(stage) = on.report.get("stage") {
         for k in ["outcomes", "folds", "refusals"] {
             println!(

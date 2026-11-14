@@ -137,16 +137,7 @@ pub(crate) fn value_desc<'a>(
                     return Some(Cow::Borrowed(s.type_desc(ty)));
                 }
                 Op::FilledNewArray { ty, .. } => return Some(Cow::Borrowed(s.type_desc(ty))),
-                Op::ArrayGet { kind, array, .. } => {
-                    if let Some(a) = value_desc(program, ir, array) {
-                        if let Some(c) = a.strip_prefix('[') {
-                            if elem_fits(kind, c) {
-                                return Some(Cow::Owned(c.to_owned()));
-                            }
-                        }
-                    }
-                    elem_desc(kind)
-                }
+                Op::ArrayGet { kind, array, .. } => return aget_desc(program, ir, kind, array),
                 Op::InstanceGet { field, .. } | Op::StaticGet { field, .. } => {
                     let f = s.get_field(field)?;
                     return Some(Cow::Borrowed(s.type_desc(f.ty)));
@@ -161,6 +152,59 @@ pub(crate) fn value_desc<'a>(
             Some(Cow::Borrowed(fixed))
         }
     }
+}
+
+/// The most `aget`s a chain of element reads may hold for [`value_desc`] to follow it to the
+/// array it starts from: a descriptor has at most 255 dimensions, so a read past them is of an
+/// array whose type is no longer known as an array type, and the read's own width decides.
+const MAX_AGET_CHAIN: usize = 256;
+
+/// The descriptor of the element an `aget` of width `kind` reads from `array`: the array's
+/// component when it fits the width, else the width's own type. A chain of element reads
+/// (`a[i][j]..`, or a hostile method's thousands of `aget-object v0, v0, v1`) is followed in a
+/// loop, not by recursion, to the array it starts from (at most [`MAX_AGET_CHAIN`] reads;
+/// past them the width decides), and its descriptor is then peeled once per read.
+fn aget_desc<'a>(
+    program: &'a Program<'_>,
+    ir: &MethodIr,
+    kind: ElemKind,
+    array: ValueId,
+) -> Option<Cow<'a, str>> {
+    let mut kinds = vec![kind];
+    let mut cur = array;
+    let base = loop {
+        let inner = match ir.value(cur).map(|v| v.def) {
+            Some(Def::Inst(i)) => match ir.inst(i).map(|x| x.op) {
+                Some(Op::ArrayGet { kind, array, .. }) => Some((kind, array)),
+                _ => None,
+            },
+            _ => None,
+        };
+        match inner {
+            Some(_) if kinds.len() >= MAX_AGET_CHAIN => {
+                return Some(Cow::Borrowed(elem_desc(kind)));
+            }
+            Some((k, a)) => {
+                kinds.push(k);
+                cur = a;
+            }
+            // Not an element read: no recursion into this arm.
+            None => break value_desc(program, ir, cur),
+        }
+    };
+    let mut desc = base;
+    for &k in kinds.iter().rev() {
+        let component = desc
+            .as_deref()
+            .and_then(|a| a.strip_prefix('['))
+            .filter(|c| elem_fits(k, c))
+            .map(str::to_owned);
+        desc = Some(match component {
+            Some(c) => Cow::Owned(c),
+            None => Cow::Borrowed(elem_desc(k)),
+        });
+    }
+    desc
 }
 
 /// Whether an access of width `kind` reads elements of type `component`.

@@ -28,7 +28,7 @@ use dexrs_ir::{Fuel, InstId, InvokeKind, Op, ValueId};
 use dexrs_plugin::WireValue;
 
 use super::types::{OBJECT, is_immutable_type, is_reference, value_desc};
-use super::{CallEval, Cleaner, Known, TableRef, UseSite, program_method};
+use super::{CallEval, Cleaner, Known, SliceObjects, TableRef, UseSite, program_method};
 use crate::Effects;
 use crate::eval::Frame;
 use crate::refusal::{EvalResult, Reason, Refusal};
@@ -49,6 +49,16 @@ pub(super) struct Replayed {
     /// Whether the slice runs a reflective link (§8.1: `Method.invoke`, `Constructor`,
     /// `Field`, `Class.forName`): its fold is a reflective chain (§12.3).
     pub reflective: bool,
+    /// What the removal rule needs to know about each call of the slice other than the
+    /// folded instruction: the replay ran it to normal completion with these effects, on the
+    /// values it has on every execution (§5.4), so the folded-calls sweep may remove it once
+    /// nothing reads its result and nothing reads, after it, an object of the slice that
+    /// exists when it runs (§7.1 (b)): the call may have changed any of them, through an alias
+    /// or through an object that holds it, not only the objects it takes.
+    pub steps: Vec<(InstId, CallEval)>,
+    /// The casts of the slice the replay ran: each succeeds on every execution (§5.4), so the
+    /// dead-pure sweep may remove it once nothing reads its result.
+    pub casts: Vec<InstId>,
 }
 
 /// A value the replay does not compute: a constant, a table, or an opaque value.
@@ -208,7 +218,12 @@ impl<'a> Cleaner<'a, '_> {
                     )));
                 }
                 charge(fuel, ir.blocks.len())?;
-                let mid = self.flow.between(cb, pb);
+                // The paths from the creation to the folded instruction that do not create the
+                // object again: a use on a path that does (after the folded instruction in a
+                // loop's body, before the creation in its block) reads an earlier object, never
+                // the one the folded instruction reads, which the creation makes afresh on
+                // every path to it (it dominates it, in the same loops).
+                let mid = self.flow.between_once(cb, pb);
                 let uses = self.uses.get(obj.index()).cloned().unwrap_or_default();
                 charge(fuel, uses.len())?;
                 for u in uses {
@@ -226,7 +241,7 @@ impl<'a> Cleaner<'a, '_> {
                             // as `k = r.nextInt(..)`) is held to the rule like any other: the
                             // replay runs it once, so the original must too.
                             let in_slice = slice.contains(&x);
-                            if x == p || (!in_slice && !self.flow.on_path(&mid, c, p, x)) {
+                            if x == p || (!in_slice && !self.flow.on_path_once(&mid, c, p, x)) {
                                 continue;
                             }
                             let Some(xi) = ir.inst(x).copied() else {
@@ -301,6 +316,14 @@ impl<'a> Cleaner<'a, '_> {
         let mut opaques: Vec<ValueId> = Vec::new();
         for (&v, leaf) in &leaves {
             let value = match leaf {
+                // The knowledge pass knows no array as a value (an array is known only as a
+                // table or where §5.5 proves its contents at one read); should one appear, it is
+                // one the method holds, so a write into it refuses rather than passing for a
+                // write into an object of the replay.
+                Leaf::Value(w @ WireValue::Array(_)) => match self.ev.import(w, Origin::Foreign) {
+                    Ok(x) => x,
+                    Err(r) => return finish(r),
+                },
                 Leaf::Value(w) => match self.ev.import(w, Origin::Fresh) {
                     Ok(x) => x,
                     Err(r) => return finish(r),
@@ -317,31 +340,97 @@ impl<'a> Cleaner<'a, '_> {
             };
             frame.set(v, value);
         }
-        for &x in &order {
+        // The objects in the order the replay creates them (every instruction of the slice
+        // precedes `p` on one chain of dominators, `order`), so that the objects that exist
+        // when a call of the slice runs are a prefix of the list: those the call may have
+        // changed, directly, through an alias (a cast or a move of one) or through another
+        // object that holds them (a field, an element), all of which the slice holds (§5.4).
+        // Positions count from 1; an object whose creation is not in `order` (none is: every
+        // creation is an instruction of the slice other than `p`) would count from 0, as one
+        // that exists before every call.
+        let index: BTreeMap<InstId, usize> =
+            order.iter().enumerate().map(|(k, &x)| (x, k + 1)).collect();
+        let created = |c: &InstId| index.get(c).copied().unwrap_or(0);
+        let mut by_creation: Vec<(usize, ValueId)> =
+            objects.iter().map(|&(v, c)| (created(&c), v)).collect();
+        by_creation.sort_unstable();
+        let all_objects: Rc<[ValueId]> = by_creation.iter().map(|&(_, v)| v).collect();
+        let mut steps: Vec<(InstId, CallEval)> = Vec::new();
+        let mut casts: Vec<InstId> = Vec::new();
+        for (k, &x) in order.iter().enumerate() {
+            let call = ir.inst(x).filter(|i| matches!(i.op, Op::Invoke { .. }));
+            // What the step adds is read from the evaluator's logs past their lengths here, at
+            // no cost in the classes initialised so far (a copy of the effects would be).
+            let (inits_from, receivers_from) = (self.ev.inits_len(), self.ev.receivers_len());
             if let Err(r) = self.ev.step(ir, &mut frame, x, fuel) {
                 return finish(r);
             }
+            if matches!(ir.inst(x).map(|i| i.op), Some(Op::CheckCast { .. })) {
+                casts.push(x);
+            }
+            if let Some(xi) = call {
+                let after = self.ev.effects();
+                // Created before `x` (at position k + 1): not `x`'s own result.
+                let existing = by_creation.partition_point(|&(c, _)| c <= k);
+                // The new-instance a constructor initialises: removed with it.
+                let constructs = match xi.op {
+                    Op::Invoke {
+                        kind: InvokeKind::Direct,
+                        args,
+                        ..
+                    } => ir
+                        .operands_of(args)
+                        .first()
+                        .and_then(|&o| self.def_inst(o))
+                        .filter(|&n| {
+                            matches!(ir.inst(n).map(|i| i.op), Some(Op::NewInstance { .. }))
+                        }),
+                    _ => None,
+                };
+                let eval = CallEval {
+                    effects: Effects {
+                        stores: after.stores,
+                        written_args: after.written_args.clone(),
+                        inits: self.ev.inits_since(inits_from).iter().copied().collect(),
+                        max_api: after.max_api,
+                        api_unknown: after.api_unknown,
+                        receivers: BTreeSet::new(),
+                    },
+                    writes_ok: after.written_args.is_empty(),
+                    receivers: self
+                        .ev
+                        .receivers_since(receivers_from)
+                        .iter()
+                        .filter_map(|&k| opaques.get(usize::from(k)).copied())
+                        .collect(),
+                    objects: SliceObjects::new(&all_objects, existing),
+                    constructs,
+                };
+                steps.push((x, eval));
+            }
         }
-        let before: Effects = self.ev.effects().clone();
+        let inits_from = self.ev.inits_len();
         if let Err(r) = self.ev.step(ir, &mut frame, p, fuel) {
             return finish(r);
         }
-        let after = self.ev.effects().clone();
+        let after = self.ev.effects();
         let value = frame.get(target).and_then(|v| self.ev.export(v, desc));
         let effects = Effects {
             stores: after.stores,
-            written_args: BTreeSet::new(),
-            inits: after.inits.difference(&before.inits).copied().collect(),
+            written_args: after.written_args.clone(),
+            inits: self.ev.inits_since(inits_from).iter().copied().collect(),
             max_api: after.max_api,
             api_unknown: after.api_unknown,
             receivers: BTreeSet::new(),
         };
-        let receivers: Vec<ValueId> = after
-            .receivers
+        let writes_ok = after.written_args.is_empty();
+        let receivers: Vec<ValueId> = self
+            .ev
+            .receivers_since(0)
             .iter()
             .filter_map(|&k| opaques.get(usize::from(k)).copied())
             .collect();
-        let objects: Vec<ValueId> = objects.iter().map(|&(v, _)| v).collect();
+        let objects = SliceObjects::new(&all_objects, all_objects.len());
         let out_param = match pinst.op {
             Op::ArrayGet { array, .. } => slice.iter().any(|&x| {
                 matches!(ir.inst(x).map(|i| i.op), Some(Op::Invoke { args, .. })
@@ -368,13 +457,15 @@ impl<'a> Cleaner<'a, '_> {
             value,
             eval: CallEval {
                 effects,
-                writes_ok: true,
+                writes_ok,
                 receivers,
                 objects,
                 constructs: None,
             },
             out_param,
             reflective,
+            steps,
+            casts,
         }))
     }
 }

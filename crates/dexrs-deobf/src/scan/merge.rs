@@ -608,7 +608,10 @@ impl<'a, 'p> Merge<'a, 'p> {
             self.trusting.take()
         }
         .ok_or(Out)?;
-        let mut counts: Vec<u64> = vec![0; world.writes.sets().len()];
+        // Per field, the sets that reach it, kept as the number of fields with each
+        // combination of sets: a write whose sets reach a field through several of them
+        // poisons it once (§12.3).
+        let mut combos: BTreeMap<Vec<usize>, u64> = BTreeMap::new();
         if !world.unresolved.is_empty() {
             for d in self.data.iter().filter(|d| d.primary) {
                 charge(fuel, 1)?;
@@ -623,6 +626,7 @@ impl<'a, 'p> Merge<'a, 'p> {
                 }
                 for fd in &cd.fields {
                     let info = FieldInfo::of(p, cd.ty, fd);
+                    let mut reached: Vec<usize> = Vec::new();
                     for &k in &sets {
                         charge(fuel, 1)?;
                         if world.writes.reaches(
@@ -634,21 +638,41 @@ impl<'a, 'p> Merge<'a, 'p> {
                             offsets,
                             fuel,
                         )? {
-                            if let Some(c) = counts.get_mut(k) {
-                                *c += 1;
-                            }
+                            reached.push(k);
                         }
+                    }
+                    if !reached.is_empty() {
+                        reached.sort_unstable();
+                        reached.dedup();
+                        *combos.entry(reached).or_insert(0) += 1;
                     }
                 }
             }
         }
         let mut writes = Vec::new();
+        // The combinations each set is part of, so that a write's count costs the
+        // combinations its own sets reach, not every combination of the program.
+        let combos: Vec<(Vec<usize>, u64)> = combos.into_iter().collect();
+        let mut by_set: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (ci, (reached, _)) in combos.iter().enumerate() {
+            charge(fuel, reached.len() as u64)?;
+            for &k in reached {
+                by_set.entry(k).or_default().push(ci);
+            }
+        }
         for (method, at, kind, sets) in &world.unresolved {
             charge(fuel, 1)?;
-            let fields = sets
-                .iter()
-                .map(|&k| counts.get(k).copied().unwrap_or(0))
-                .fold(0u64, u64::saturating_add);
+            let mut seen: BTreeSet<usize> = BTreeSet::new();
+            let mut fields = 0u64;
+            for k in sets {
+                let list = by_set.get(k).map_or(&[][..], Vec::as_slice);
+                charge(fuel, 1 + list.len() as u64)?;
+                for &ci in list {
+                    if seen.insert(ci) {
+                        fields = fields.saturating_add(combos.get(ci).map_or(0, |c| c.1));
+                    }
+                }
+            }
             writes.push(UnresolvedWrite {
                 method: *method,
                 at: *at,

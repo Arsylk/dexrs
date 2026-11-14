@@ -51,9 +51,12 @@ Fixture sets:
 - `deobf/` (plugin phase): the Java sources of `jadx-string-decrypt`'s test
   samples (`overhaul`, `opaque`, `seedpool`, `scratch`, `stringfog`,
   `crypto`), each with an oracle-only `stubs/` directory that is compiled for
-  running the originals and never dexed, built like the Java sets (d8
-  `--debug`, d8 `--release`, R8 keep-all) at `--min-api 21`, and a
-  `manifest.tsv` of expected folds (`docs/DEOBF.md` §13).
+  running the originals and never dexed, and `trust`, written for dexrs
+  (`docs/DEOBF.md` §13.1: §4.1's fifth assumption from both sides, and the
+  package `ri` of plugin run P4c's rules), which uses only the JDK and has no
+  stubs; built like the Java sets (d8 `--debug`, d8 `--release`, R8
+  keep-all) at `--min-api 21`, with a `manifest.tsv` of expected folds
+  (`docs/DEOBF.md` §13).
 - `kotlin/`: idioms the Kotlin passes must recover (properties, data classes,
   lambdas, when, safe calls, string templates, coroutines, sealed classes,
   companions, extension functions, inline classes, default arguments,
@@ -115,6 +118,12 @@ full in `fixtures/README.md`:
   `apk` integration tests parse, decode, lift and (later) decompile every
   class, assert no error from the format layer, and print timings. CI on this
   machine sets it to the two local applications.
+- Obfuscated samples: `DEXRS_DEOBF_SAMPLES` names a directory outside the
+  repository holding `AliCrackme_1.apk`, `com.mistral.jon.classes.dex`,
+  `CrackMe_OLLVM.apk` and `gemalto.heavy-obfuscate6.dex` (`docs/DEOBF.md`
+  §13.1, §13.4). The tests that read it are `#[ignore]` and skip, saying why,
+  when it is unset or not a directory; `scripts/check.sh --apk` sets it, to
+  `/opt/github/dex-rs-samples` unless it is already set.
 
 ## Running
 
@@ -279,6 +288,21 @@ files byte-identical.
 The decompiler's oracles (`docs/DECOMPILE.md` §13) need a JDK. Two pieces exist
 before the decompiler: `tools/javacheck`, which runs javac and the execution
 harness, and the `dexrs-testkit` helpers the Rust drivers use to reach it.
+
+The drivers are `dexrs-decompile`'s tests (`recompile.rs`, `exec.rs`,
+`declarations.rs`, `profile.rs`, `determinism.rs`, and `apk.rs` for the real
+applications), over the protocol of `tests/common/oracle.rs`. They read:
+`DEXRS_ORACLE_ASSERT` (set: assert the acceptance thresholds; unset: print the
+numbers and pass); `DEXRS_ORACLE_SETS=a,b` (only those sets);
+`DEXRS_ORACLE_JOBS` (sets run at once, default 4); `DEXRS_ORACLE_FRESH` (set:
+recompute in the test's scratch directory instead of reusing the results kept
+under `target-shared/oracle/<key>`); and `DEXRS_ORACLE_TIDY=0`, which turns
+`DecompileOptions::tidy` off for every export and plan of the oracles (no tidy
+passes and no tidy printing, `docs/DECOMPILE.md` §8.1; unset or any other
+value keeps them on). The tidy setting is part of the cache key, so a run with
+it and one without compare the oracles over the same inputs, as the readability
+acceptance of `docs/ROADMAP.md` asks; `apk.rs` reads it for hink's javac files
+with errors.
 
 ### `tools/javacheck`
 
@@ -517,11 +541,13 @@ tests. The pieces:
   `facts` lists the §3.6 rows the fold rests on. `stage` is, for a
   `folds-to` row, the first ROADMAP stage whose scope holds every feature
   the fold uses, and for a `keeps` or `does-not-contain` row the first stage
-  at which the row must hold, written with the DEOBF sections it uses, such
-  as `4b §10.6`, so that a review can check it; `3 -` marks a row dexrs's
-  printer satisfies without the stage. `mode` is the options the row runs
-  with: `default`, `device-ranges`, `appended-key-cipher`, `disabled` (the
-  plugin not enabled) or `<option>=<value>` (one option changed, such as
+  at which the row must hold, written `3`, `4a`, `P4` or `P5` (stage 4b as the
+  plugin run that builds the row; the parser refuses a bare `4b`) with the
+  DEOBF sections it uses, such as `P5 §10.6`, so that a review can check it;
+  `3 -` marks a row dexrs's printer satisfies without the stage. `mode` is
+  the options the row runs with: `default`, `device-ranges`,
+  `appended-key-cipher`, `disabled` (the plugin not enabled) or
+  `<option>=<value>` (one option changed, such as
   `fold-helper-calls=false`); every mode that enables the plugin also sets
   `-P string-decrypt.min-sdk=21` (`docs/DEOBF.md` §13.1). `source` is the
   plugin's assertion (`<Test>.java:<line>`); `plugin` and `reason` give, for
@@ -538,15 +564,41 @@ tests. The pieces:
   distribution's smali jar, or `SMALI_LIB`) and `tests/jdk_diff.rs` (the
   Rust JDK table of §3.2 against the JVM on generated inputs under `en_US`
   and `tr_TR`: every fold equals the JVM's result, and every call refused as
-  throwing throws there). `dexrs-naming`: `tests/oracle.rs` (the naming
-  tests of `docs/PLUGINS.md` §7), `proposals.rs`, `determinism.rs` and
-  `apk.rs` (run by `scripts/check.sh --apk`). `dexrs-decompile`:
-  `tests/naming_hooks.rs` (the naming hooks' call sites with test-only
-  providers). `dexrs`: `tests/jdkhelper.rs` and `tests/jdkhelper_client.rs`
-  (above). `dexrs-testkit`'s `deobf` module: the fixture build, the
-  manifest's parsing and its `r8-folded` marks, `probe` and the `exec` keys
-  above, and `exec` on identical copies of every deobf set under both
-  locales.
+  throwing throws there); `tests/manifest.rs` (the manifest rows of stage 3
+  and the P4 rows that need no helper, on every variant; the P5 rows listed
+  with the sections they wait for); `tests/oracle.rs` (probes and execution
+  equivalence of `docs/DEOBF.md` §13.2 with the helper off, under both
+  locales, the trust set with `trust-statics` on and off); `neutrality.rs`
+  and `mutation.rs` (§13.2); `helper.rs` and `helper_fix.rs` (the
+  evaluator's helper calls against the JDK, the real helper and a fake one);
+  `apk.rs` (`DEXRS_APKS` and `DEXRS_DEOBF_SAMPLES`, no helper) and
+  `helper_samples.rs`, both env-gated; and, from plugin run P4c,
+  `deindirect_init.rs` (§8.2 (3) on the trust set's `ri.Use`),
+  `crackme_rules.rs` (the rules the crackme needed, each with its negative,
+  on `ri.Shapes` and smali), `budget.rs` (the per-method budget of §1.5, and
+  hostile sizes and shapes cleaned on a 2 MiB stack) and `fuel_memo.rs`
+  (§3.3's charge of a call Rust hands to the helper). `dexrs-naming`:
+  `tests/oracle.rs` (the naming tests of `docs/PLUGINS.md` §7),
+  `proposals.rs`, `determinism.rs` and `apk.rs` (run by `scripts/check.sh
+  --apk`). `dexrs-decompile`: `tests/naming_hooks.rs` (the naming hooks' call
+  sites with test-only providers). `dexrs-idioms`: `tests/tidy_try.rs` (the
+  try passes of `docs/DECOMPILE.md` §8.1 on hand-built bodies, and the whole
+  pipeline over `tests/data/tidy_try/tidy_try.dex`, smali modelled on the
+  crackme's `Check`, exported with tidy on and off, both recompiled and run
+  against each other by `javacheck exec`; the DEX files are committed and
+  `build.sh` there reassembles them with the jadx distribution's smali
+  3.0.10). `dexrs`: `tests/jdkhelper.rs` and `tests/jdkhelper_client.rs`
+  (above); the helper-backed oracles, `tests/deobf_oracle.rs` (every manifest
+  row of stage 3 or P4, helper rows included, and probes and execution
+  equivalence with the helper on, all on the `dexrs` binary's export as users
+  run it, the in-process export whose records are probed checked equal to
+  it), and, env-gated by `DEXRS_DEOBF_SAMPLES`, `tests/deobf_samples.rs`
+  (the samples' acceptance of `docs/ROADMAP.md`, run P4) and
+  `tests/deobf_crackme.rs` (`docs/DEOBF.md` §13.4), sharing
+  `tests/deobf_common/`. `dexrs-testkit`'s `deobf` module: the fixture
+  build, the manifest's parsing and its `r8-folded` marks, `probe` and the
+  `exec` keys above, and `exec` on identical copies of every deobf set under
+  both locales.
 - **Without a JDK** the probe, execution and helper rows skip with their
   reason, as every Phase 3 oracle does, and the crackme test reports its
   counts without asserting (`docs/DEOBF.md` §13.4); the other manifest rows,

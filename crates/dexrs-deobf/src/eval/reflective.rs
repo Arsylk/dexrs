@@ -342,10 +342,10 @@ impl Evaluator<'_, '_> {
         let c = reflect::class_for_name(p, &name).map_err(refusal)?;
         match (c.kind, c.ty) {
             (reflect::ReflectClassKind::Program, Some(ty)) => {
-                self.effects.inits.insert(ty);
+                self.note_init(ty);
             }
             (reflect::ReflectClassKind::Framework, Some(ty)) => {
-                self.effects.inits.insert(ty);
+                self.note_init(ty);
                 let api = jdk::class_api(&c.desc);
                 self.note_api(api, Missing::Lookup)?;
             }
@@ -410,7 +410,9 @@ impl Evaluator<'_, '_> {
     }
 
     /// `setAccessible(flag)` on a handle: recorded on it (§8.1), when §3.6 P11 confirms that
-    /// it succeeds on a program member; a framework member, or P11 on its fallback, refuses.
+    /// it succeeds on a program member, or, on a framework member, when P19 confirms that it
+    /// succeeds there and has no other effect (every member but a constructor of `Class`,
+    /// `Method` or `Field`); otherwise it refuses.
     fn set_accessible(&mut self, args: &[EvalValue]) -> EvalResult<Option<EvalValue>> {
         let (handle, _) = self.member_arg(args)?;
         let flag = match args.get(1) {
@@ -430,7 +432,7 @@ impl Evaluator<'_, '_> {
             }
             MemberHandle::Field(f) => f.origin == reflect::ReflectOrigin::Program,
         };
-        if !program && flag {
+        if !program && flag && !self.framework_accessible(&handle) {
             return refuse(Reason::Reflection, "setAccessible on a framework member");
         }
         if let Some(EvalValue::Ref(id)) = args.first() {
@@ -439,6 +441,22 @@ impl Evaluator<'_, '_> {
             }
         }
         Ok(None)
+    }
+
+    /// Whether `setAccessible(true)` succeeds on framework member `handle` with no effect but
+    /// the handle's flag, on every release from `min-sdk` on (§3.6 P19): any member but a
+    /// constructor of `Class`, `Method` or `Field`.
+    fn framework_accessible(&self, handle: &MemberHandle) -> bool {
+        if !self.platform("P19") {
+            return false;
+        }
+        match handle {
+            MemberHandle::Constructor(c) => !matches!(
+                self.desc(c.declaring),
+                "Ljava/lang/Class;" | "Ljava/lang/reflect/Method;" | "Ljava/lang/reflect/Field;"
+            ),
+            MemberHandle::Method(_) | MemberHandle::Field(_) => true,
+        }
     }
 
     /// The class of the method whose code holds the reflective call.
@@ -528,8 +546,11 @@ impl Evaluator<'_, '_> {
             if is_reference(p) {
                 match e {
                     e if e.is_null() => out.push(EvalValue::Null),
-                    // An opaque value may be passed to a callee (§5.1), unchecked: its type
-                    // is the static type of what it stands for, a cast refuses below.
+                    // An opaque value may be passed to a callee (§5.1) where the parameter's
+                    // type is `Object` or a supertype of an enforced static type it stands for
+                    // (`opaque_fits`): `Method.invoke`'s check passes it whatever it is (`null`
+                    // or an instance of that type).
+                    EvalValue::Opaque(_) if self.fits(e, p)? => out.push(e.clone()),
                     EvalValue::Opaque(_) => return refuse(Reason::Opaque, "opaque argument"),
                     e if self.instance_of(e, p)? => out.push(e.clone()),
                     _ => return refuse(Reason::Throws, "IllegalArgumentException: argument type"),
@@ -612,7 +633,7 @@ impl Evaluator<'_, '_> {
         };
         self.note_api(Some(row.api), Missing::Nothing)?;
         if kind == InvokeKind::Static {
-            self.effects.inits.insert(m.declaring);
+            self.note_init(m.declaring);
         }
         let out = self.run_jdk_row(row, args);
         let written = self.heap.take_written();
@@ -641,6 +662,12 @@ impl Evaluator<'_, '_> {
         let mut call = Vec::new();
         if !m.is_static() {
             self.check_receiver(recv, m.declaring)?;
+            // `Method.invoke` initialises the declaring class of an instance target too
+            // (ART's `InvokeMethod` runs `EnsureInitialized` before it checks the receiver,
+            // §8.2 (3), decision D2 of plugin run P4c): a class initialisation the evaluated
+            // path starts, which §7.1 (b) judges at the removed call's site. A static
+            // target's is recorded where the call is made (`call_member`, the interpreter).
+            self.note_init(m.declaring);
             call.push(recv.clone());
         }
         let params = m.params();

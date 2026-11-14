@@ -391,6 +391,13 @@ pub struct Evaluator<'a, 'p> {
     /// The reflective calls (`Method.invoke`, `Constructor.newInstance`, ...) under way,
     /// which count with [`stack`](Self::stack) against [`MAX_DEPTH`].
     pub(crate) reflect_depth: usize,
+    /// The classes of [`Effects::inits`] in the order the current evaluation first started
+    /// their initialisation, so that a replay reads what each of its steps added from the
+    /// log's length before it, without copying the set (an append-only mirror of the set).
+    pub(crate) init_log: Vec<TypeId>,
+    /// The slots of [`Effects::receivers`] in the order the current evaluation first used them
+    /// as receivers, as [`init_log`](Self::init_log) mirrors the classes.
+    pub(crate) receiver_log: Vec<u16>,
 }
 
 impl std::fmt::Debug for Evaluator<'_, '_> {
@@ -447,6 +454,8 @@ impl<'a, 'p> Evaluator<'a, 'p> {
             },
             guards: Vec::new(),
             reflect_depth: 0,
+            init_log: Vec::new(),
+            receiver_log: Vec::new(),
         }
     }
 
@@ -468,11 +477,48 @@ impl<'a, 'p> Evaluator<'a, 'p> {
         &self.effects
     }
 
+    /// The classes whose initialisation the current evaluation started, from the `from`-th
+    /// it started on, in that order (`from` a length of the log read earlier in the same
+    /// evaluation): what a replay's step added to [`Effects::inits`], read without copying the
+    /// set.
+    #[must_use]
+    pub(crate) fn inits_since(&self, from: usize) -> &[TypeId] {
+        self.init_log.get(from..).unwrap_or(&[])
+    }
+
+    /// The number of classes [`inits_since`](Self::inits_since) counts from.
+    #[must_use]
+    pub(crate) fn inits_len(&self) -> usize {
+        self.init_log.len()
+    }
+
+    /// The receiver slots the current evaluation used from the `from`-th on, as
+    /// [`inits_since`](Self::inits_since) reads the classes.
+    #[must_use]
+    pub(crate) fn receivers_since(&self, from: usize) -> &[u16] {
+        self.receiver_log.get(from..).unwrap_or(&[])
+    }
+
+    /// The number of receiver slots [`receivers_since`](Self::receivers_since) counts from.
+    #[must_use]
+    pub(crate) fn receivers_len(&self) -> usize {
+        self.receiver_log.len()
+    }
+
+    /// Records that the evaluated path starts class `c`'s initialisation ([`Effects::inits`]).
+    pub(crate) fn note_init(&mut self, c: TypeId) {
+        if self.effects.inits.insert(c) {
+            self.init_log.push(c);
+        }
+    }
+
     /// Starts a new evaluation: an empty heap, no opaque values, no effects.
     pub fn begin(&mut self) {
         self.heap.clear();
         self.opaques.clear();
         self.effects = Effects::default();
+        self.init_log.clear();
+        self.receiver_log.clear();
         self.statics.clear();
         self.sim = None;
         self.stack.clear();
@@ -631,6 +677,8 @@ impl<'a, 'p> Evaluator<'a, 'p> {
         self.helper.in_root = false;
         let written = self.heap.take_written();
         self.effects.written_args.extend(written);
+        self.init_log.clear();
+        self.receiver_log.clear();
         (result, std::mem::take(&mut self.effects))
     }
 
@@ -690,7 +738,7 @@ impl<'a, 'p> Evaluator<'a, 'p> {
         let names = self.names(call.method)?;
         if call.kind == InvokeKind::Static {
             if let Some(class) = self.declaring_class(call.method, call.kind) {
-                self.effects.inits.insert(class);
+                self.note_init(class);
             }
         }
         self.stack.push(call.site);

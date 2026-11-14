@@ -1079,6 +1079,207 @@ fn concatenations_and_unsigned_extremes_keep_their_sign() {
 }
 
 #[test]
+fn products_lose_the_sign_of_their_negative_literal() {
+    // Plugin run P4c: `x + -k * y` is `x - k * y`, `x - -k * y` is `x + k * y`, and the
+    // same for a quotient or a remainder led by the negative literal.
+    with_shapes("arithmetic_signs_products", |h| {
+        let m = h.m("Ltx/Shapes;->signs(IJDF)J");
+        let i = || local(0, JType::INT);
+        let j = || local(1, JType::LONG);
+        let d = || local(2, JType::DOUBLE);
+        let f = || local(3, JType::FLOAT);
+        let stmts = vec![
+            declare(
+                4,
+                bin(
+                    JBinOp::Add,
+                    i(),
+                    bin(JBinOp::Mul, int(-3), i(), JType::INT),
+                    JType::INT,
+                ),
+            ),
+            declare(
+                5,
+                bin(
+                    JBinOp::Sub,
+                    j(),
+                    bin(
+                        JBinOp::Mul,
+                        lit(dexrs_ast::Literal::Long(-5), JType::LONG),
+                        j(),
+                        JType::LONG,
+                    ),
+                    JType::LONG,
+                ),
+            ),
+            declare(
+                6,
+                bin(
+                    JBinOp::Add,
+                    d(),
+                    bin(
+                        JBinOp::Div,
+                        lit(dexrs_ast::Literal::double(-1.5), JType::DOUBLE),
+                        d(),
+                        JType::DOUBLE,
+                    ),
+                    JType::DOUBLE,
+                ),
+            ),
+            declare(
+                7,
+                bin(
+                    JBinOp::Sub,
+                    f(),
+                    bin(
+                        JBinOp::Rem,
+                        lit(dexrs_ast::Literal::float(-2.0), JType::FLOAT),
+                        f(),
+                        JType::FLOAT,
+                    ),
+                    JType::FLOAT,
+                ),
+            ),
+            // A negated literal, and a float product in a double sum (widening a float to a
+            // double commutes with its negation).
+            declare(
+                8,
+                bin(
+                    JBinOp::Add,
+                    j(),
+                    bin(
+                        JBinOp::Mul,
+                        neg(lit(dexrs_ast::Literal::Long(7), JType::LONG)),
+                        j(),
+                        JType::LONG,
+                    ),
+                    JType::LONG,
+                ),
+            ),
+            declare(
+                9,
+                bin(
+                    JBinOp::Add,
+                    d(),
+                    bin(
+                        JBinOp::Mul,
+                        lit(dexrs_ast::Literal::float(-2.5), JType::FLOAT),
+                        f(),
+                        JType::FLOAT,
+                    ),
+                    JType::DOUBLE,
+                ),
+            ),
+            Stmt::Return(Some(local(5, JType::LONG))),
+        ];
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::LONG,
+            vec![JType::INT, JType::LONG, JType::DOUBLE, JType::FLOAT],
+            vec![
+                JType::INT,
+                JType::LONG,
+                JType::DOUBLE,
+                JType::FLOAT,
+                JType::LONG,
+                JType::DOUBLE,
+            ],
+            stmts,
+        );
+        assert!(run("arithmetic signs", &mut unit, h));
+        let java = java(h, &unit);
+        let lines = lines_of(&java, "long signs(");
+        assert_eq!(
+            lines[..6],
+            [
+                "int i2 = i - 3 * i;",
+                "long j2 = j + 5L * j;",
+                "double d2 = d - 1.5d / d;",
+                "float f2 = f + 2.0f % f;",
+                "long j3 = j - 7L * j;",
+                "double d3 = d - 2.5f * f;",
+            ],
+            "{java}"
+        );
+        assert!(!run("arithmetic signs", &mut unit, h));
+    });
+}
+
+#[test]
+fn products_that_keep_their_sign() {
+    with_shapes("arithmetic_signs_products_kept", |h| {
+        let m = h.m("Ltx/Shapes;->signs(IJDF)J");
+        let s = h.string();
+        let i = || local(0, JType::INT);
+        let j = || local(1, JType::LONG);
+        let stmts = vec![
+            // `+` may be a concatenation.
+            declare(
+                4,
+                bin(
+                    JBinOp::Add,
+                    h.s("s"),
+                    bin(JBinOp::Mul, int(-1), i(), JType::INT),
+                    s.clone(),
+                ),
+            ),
+            // The minimum value: `-(Integer.MIN_VALUE)` is itself, so (-k)/y is not -(k/y);
+            // `Integer.MIN_VALUE` prints without a sign.
+            declare(
+                5,
+                bin(
+                    JBinOp::Add,
+                    i(),
+                    bin(JBinOp::Div, neg(int(i32::MIN)), i(), JType::INT),
+                    JType::INT,
+                ),
+            ),
+            declare(
+                6,
+                bin(
+                    JBinOp::Sub,
+                    i(),
+                    bin(JBinOp::Rem, int(i32::MIN), i(), JType::INT),
+                    JType::INT,
+                ),
+            ),
+            // An int product in a long sum: -(2 * i) is not the negation of the widened
+            // product when 2 * i is Integer.MIN_VALUE.
+            declare(
+                7,
+                bin(
+                    JBinOp::Add,
+                    j(),
+                    bin(JBinOp::Mul, int(-2), i(), JType::INT),
+                    JType::LONG,
+                ),
+            ),
+            // The literal is the right operand of the product.
+            declare(
+                8,
+                bin(
+                    JBinOp::Add,
+                    i(),
+                    bin(JBinOp::Mul, i(), int(-3), JType::INT),
+                    JType::INT,
+                ),
+            ),
+            Stmt::Return(Some(local(7, JType::LONG))),
+        ];
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::LONG,
+            vec![JType::INT, JType::LONG, JType::DOUBLE, JType::FLOAT],
+            vec![s, JType::INT, JType::INT, JType::LONG, JType::INT],
+            stmts,
+        );
+        assert!(!run("arithmetic signs", &mut unit, h));
+    });
+}
+
+#[test]
 fn constructor_argument_helpers_lose_their_signs_too() {
     // A `dexrs$arg` helper holds statements of a constructor's prologue (legalise rewrites
     // its body as a method's): the expression passes visit it, and leave a synthesised

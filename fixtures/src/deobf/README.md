@@ -16,7 +16,7 @@ drives the oracles over them (`deobf_probe`, `deobf_exec`).
 | `scratch` | `scratch-object-src/obf` | `obf.Api`, `Codec`, `HexSink`, `Unfog`, `Use` | none |
 | `stringfog` | `stringfog-src` | `com.github.megatronking.stringfog.IStringFog`, `.xor.StringFogImpl`, `com.yausername.youtubedl_android.StringFog`, `sf.fixture.Use` | none |
 | `crypto` | `crypto-decryptor-src/crypto` | `crypto.fixture.Dec`, `Use` | an AOSP port of `android.util.Base64` |
-| `trust` | written for §13.1 (plugin run P4) | `gs.*`, `pb.*`, `at.*`, `mj.*`, `tp.Tamper` | none: it runs on the JDK alone |
+| `trust` | written for §13.1 (plugin run P4; `ri` in plugin run P4c) | `gs.*`, `pb.*`, `at.*`, `mj.*`, `tp.Tamper`, `ri.*` | none: it runs on the JDK alone |
 
 ## The trust set
 
@@ -71,6 +71,38 @@ assumption on purpose:
   the original); with `trust-statics=false` nothing of `Tamper` folds. The
   table is not final: the JVM refuses `Field.set` of a static final field even
   after `setAccessible(true)`.
+
+The package `ri` (plugin run P4c) holds no static table and no manifest row: it
+holds the shapes of the rules P4c added, which `dexrs-deobf`'s tests
+`deindirect_init.rs` and `crackme_rules.rs` check the stage's decisions on and
+the oracles execute in every variant and locale with the rest of the set:
+
+- `ri.Use`, de-indirection and class initialisation (`docs/DEOBF.md` §8.2 (3),
+  decision D2): `Target`, `Iface` and `Impl` have static initialisers that add
+  to `Use.log`, which execution equivalence observes after each call.
+  `maybeNull` (a receiver that may be `null`, `Target` not initialised at the
+  call) and `viaInterface` (a non-null receiver of an interface's method,
+  `Iface` not initialised) stay reflective; `fresh`, `afterRead` and
+  `viaInterfaceAfterRead` (a new instance, a dominating read that initialises
+  the class) are made direct. On the JVM, `Method.invoke` of an interface method
+  initialises the interface, so a direct `viaInterface` shows as a difference;
+  the JVM checks a `null` receiver before it initialises the class, unlike ART,
+  so `maybeNull` behaves alike in both forms there.
+- `ri.Shapes`, the crackme's rules with their negatives: dead checked handlers
+  (`deadHandler`, `liveHandler`), the objects of a replay (`seeded`,
+  `seededEscapes`), objects built afresh in a loop's body (`builtInTheLoop`,
+  `builtBeforeTheLoop`), `setAccessible` and lookups of framework members under
+  §3.6 P19 (`trimmed`), the standard streams a decoder ignores (`banner`,
+  `bannerTimed`), array `forName` (`arrays`) and a receiver merged from two
+  strings (`merged`). The negatives the review of P4c found missing write what
+  the stage must keep into `Shapes`' statics (`log`, `out`, `bytes`, `alias`),
+  which execution equivalence compares: an unwrapping handler that stores into
+  an array allocated before the call (`handlerStoresEscaping`), calls of a
+  replayed slice that change an object they do not take, through the object
+  that holds it (`stepThroughField`) or another name of it (`stepThroughAlias`),
+  and calls that write an array folded as a constant and read afterwards
+  (`stepWritesKnownArray`, a call of the slice; `foldSiteWritesFoldedArray`,
+  the folded call itself).
 
 `DeobfSet::trust_violations` names `tp.Tamper`: the oracles run the trust set
 with the option on, where `Tamper` must show its wrong fold and no other class

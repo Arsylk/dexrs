@@ -1,0 +1,24 @@
+Data of tests/tidy_try.rs (the try tidy passes of docs/DECOMPILE.md §8.1: dead checked
+catches, adjacent try statements; and the arithmetic signs of a product).
+
+smali/tt/Tries.smali   hand-written shapes modelled on AliCrackme_1's k2015.a1.Check: one
+                       try range per instruction with one InvocationTargetException handler
+                       (some ranges without a call), a program checked class (Oops) and
+                       IOException handlers around code that cannot throw them, handlers of
+                       Exception, RuntimeException, Throwable and an unchecked program class,
+                       handlers around a call, around a throw of a Throwable and around a
+                       throw of a null cast to the caught class (nullThrow: javac counts it
+                       as a throw of that class), adjacent
+                       ranges with different handlers and with handlers that complete
+                       normally, Exception handlers separated by inert and by throwing code,
+                       and x + -k * y / x - -k * y / x - -k / y shapes.
+smali/tt/Oops.smali, Unchecked.smali
+                       a checked (extends Exception) and an unchecked (extends
+                       RuntimeException) exception class of the program.
+hand/tt/Hand.smali     the host of the hand-built bodies; it names the types and members
+                       they use (and tt/Missing, defined nowhere: a catch type whose
+                       hierarchy is unknown), so it is never recompiled.
+
+build.sh assembles smali/ into tidy_try.dex and hand/ into tidy_try_hand.dex with the jadx
+distribution's smali jar (smali 3.0.10, --api 26). The DEX files are committed; the tests
+read them and do not assemble anything.

@@ -1717,12 +1717,13 @@ fn the_receiver_must_be_of_the_targets_class_and_non_null_unless_p12_holds() {
         // first case: `setLength(0)`), when the API-level table covers it or P16 holds.
         let out = clean_r(p, "Lr/R;", "clearLocal", "()Ljava/lang/String;");
         let ir = made_direct(p, &out, "Ljava/lang/StringBuilder;.setLength");
-        // The lookup of a framework member stays (§7.1): the member may be missing on the
-        // device.
-        assert!(
+        // The lookup of a framework member that §3.1's table lists at or below `min-sdk` goes
+        // when §3.6 P19 holds (plugin run P4c): it throws nothing on any release in range.
+        assert_eq!(
             calls(p, ir)
                 .iter()
-                .any(|c| c == "Ljava/lang/Class;.getMethod")
+                .any(|c| c == "Ljava/lang/Class;.getMethod"),
+            !row("P19")
         );
         let out = clean_r(p, "Lr/R;", "clearVia", "(Ljava/lang/StringBuilder;)V");
         if row("P12") {
@@ -1835,8 +1836,29 @@ fn reflective_scaffolding_goes_when_it_resolves_to_a_program_member() {
             !row("P11"),
             "{left:?}"
         );
-        // A framework member's lookup stays: on an older device it throws.
+        // A framework member's lookup goes too when §3.6 P19 holds and §3.1's table lists the
+        // member and its class at or below `min-sdk`: it then throws nothing on any release in
+        // range (plugin run P4c). Below P19's level it stays: there it may throw.
         let out = clean_r(p, "Lr/R;", "frameworkScaffold", "()V");
+        if row("P19") {
+            let (ir, _) = cleaned(&out);
+            assert!(calls(p, ir).is_empty(), "{:?}", calls(p, ir));
+        } else {
+            assert!(matches!(out, StageOutcome::Unchanged { .. }), "{out:?}");
+        }
+        let before_p19 = DeobfOptions {
+            min_sdk: 8,
+            ..opts()
+        };
+        let (_, out) = clean_with(
+            p,
+            &EvalFacts::new(),
+            &before_p19,
+            "Lr/R;",
+            "frameworkScaffold",
+            "()V",
+            50_000_000,
+        );
         assert!(matches!(out, StageOutcome::Unchanged { .. }), "{out:?}");
         // `Class.forName` of a framework class goes (its initialisation rests on §4.1's
         // assumption); of a program class it stays, it initialises the class.

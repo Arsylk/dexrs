@@ -29,7 +29,11 @@
 //!   unbox the same operands in the same order.
 //! - **Arithmetic signs** take a literal printed with a leading minus (`-1`, `-1.5f`,
 //!   `-Float.MAX_VALUE`) or a negation of a numeric literal; the minimum integral values and
-//!   the negative infinities print without a sign and stay.
+//!   the negative infinities print without a sign and stay. The product forms of plugin run
+//!   P4c (`x + -k * y`) take the literal only as the direct left operand of the product,
+//!   quotient or remainder, and an integral product only when it has the type of the `+` or
+//!   `-` already (the negated product is computed, and widening `Integer.MIN_VALUE` does not
+//!   commute with its negation).
 //! - **Constant locals** inline a literal into a `String` or class-typed local only when the
 //!   literal's type is exactly the local's, and `null` bare only into a reference slot that
 //!   resolves nothing against it, `(T) null` elsewhere; a name a provider proposed counts as

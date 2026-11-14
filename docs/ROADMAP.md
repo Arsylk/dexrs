@@ -262,7 +262,13 @@ separate new modules, and may run in parallel after it.
      large" comes from one `try` statement per instruction, its checked catch kept behind an
      `if (false) { throw (X) null; }` guard (a shape every corpus prints without the plugin:
      ali 7,383, mobywatel 1,656), and from the scaffolding the stage leaves, not from the
-     method itself.
+     method itself. Built; its gate passed on 2026-11-14
+     (`.orchestration/plugins/reports/stagegate-P4c-1.json`): at min-sdk 21 with the JVM helper
+     `Check` prints 98 lines with no `.invoke(`, no `new BigInteger(` and the `BigDecimal` chain
+     called directly, and its unit recompiles; each difference from the golden is a removal
+     the contract makes exactly, code the contract keeps (a program class's `forName`,
+     `Field.get`, `Constructor.newInstance`) or printing. Left open: the box fold of
+     `docs/DEOBF.md` §6.3 and the in-`<clinit>` reads inside class-init helpers of §4.6.
 - Real applications (apk), at the end of stage 2 with `smart-naming` and `--rename-short`, and at the end
   of stages 3 and 4b with `string-decrypt`: no panic; the methods at tier 1 or 2 with the plugin number at
   least those without it, less 0.5% of the methods with code; every method that drops is listed with its
@@ -276,7 +282,11 @@ merging, `? true : false`, `!(a < b)`, decimal bit masks, `.intValue()` calls, `
 tidy passes of `docs/DECOMPILE.md` §8.1 rewrite them into source-like code under exactness
 conditions. They are core decompiler functionality, not a plugin, and change the Phase 3 output
 deliberately: on by default, `--no-tidy` (`DecompileOptions::tidy`) gives the previous output. They
-are built in plugin run P4, in the Phase 3 crates, beside 4b's first half. Acceptance:
+are built in plugin run P4, in the Phase 3 crates, beside 4b's first half. Plugin run P4c added
+the dead checked catches and adjacent try statements and extended arithmetic signs to a
+product, quotient or remainder led by the negative literal (decision D6, whose condition the
+run corrected: an integral product must already have the type of the `+` or `-`, since
+x + (-z) = x - z fails across a widening of a computed `Integer.MIN_VALUE`). Acceptance:
 
 - every pass with the positive and negative tests §8.1 names; the Phase 3 oracles (§13.2
   recompilation, §13.3 execution, §13.4 declarations, §13.7 determinism) at least as high with
@@ -293,5 +303,9 @@ are built in plugin run P4, in the Phase 3 crates, beside 4b's first half. Accep
   its leftovers classified. At P4, labeled blocks went down 64.1% over all six, and 48.1% on
   `gemalto.heavy-obfuscate6`, whose remaining blocks are the obfuscator's switch-dispatched
   state machines (breaks inside a `switch`, a `try` or another labeled block, which §8.1 (a)
-  to (d) exclude);
+  to (d) exclude). At P4c's gate (2026-11-14), tidy on against `--no-tidy` without the plugin,
+  labeled blocks went down 65.3% over all six and 54.4% on `gemalto.heavy-obfuscate6`, with
+  the same leftovers; the `if (false) { throw (X) null; }` guards printed without the plugin
+  went from 10,275 at P4 to 1,811 over the six, and each guard left is one the §8.1 rows keep
+  (a call in the try body, a throw of a related type, a multi-catch);
 - the goldens updated, every changed golden traced to a pass.

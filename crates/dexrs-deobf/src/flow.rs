@@ -168,6 +168,76 @@ impl<'a> Flow<'a> {
         fwd.iter().zip(&bwd).map(|(x, y)| *x && *y).collect()
     }
 
+    /// The blocks on some path from block `a` to block `b` that does not enter `a` again
+    /// (both included when such a path exists), over normal and catch edges: the paths from
+    /// an instruction of `a` to one of `b` that do not execute it again, when it dominates the
+    /// latter ([`on_path_once`](Self::on_path_once)).
+    #[must_use]
+    pub fn between_once(&self, a: BlockId, b: BlockId) -> Vec<bool> {
+        let n = self.ir.blocks.len();
+        let mut fwd = vec![false; n];
+        let mut work = vec![a];
+        if let Some(f) = fwd.get_mut(a.index()) {
+            *f = true;
+        }
+        while let Some(x) = work.pop() {
+            for s in self.ir.block(x).map_or(&[][..], |bl| &bl.succs) {
+                if let Some(f) = fwd.get_mut(s.block.index()) {
+                    if !*f {
+                        *f = true;
+                        work.push(s.block);
+                    }
+                }
+            }
+        }
+        // Backwards from `b`, never through `a`: a path that enters `a` again starts over.
+        let mut bwd = vec![false; n];
+        let mut work = vec![b];
+        if let Some(f) = bwd.get_mut(b.index()) {
+            *f = true;
+        }
+        while let Some(x) = work.pop() {
+            if x == a {
+                continue;
+            }
+            for p in self.ir.block(x).map_or(&[][..], |bl| &bl.preds) {
+                if let Some(f) = bwd.get_mut(p.block.index()) {
+                    if !*f {
+                        *f = true;
+                        work.push(p.block);
+                    }
+                }
+            }
+        }
+        fwd.iter().zip(&bwd).map(|(x, y)| *x && *y).collect()
+    }
+
+    /// Whether instruction `x` can execute on a path from instruction `a` to instruction `p`
+    /// that does not execute `a` again (`a` and `p` excluded), given `mid`, the result of
+    /// [`between_once`](Self::between_once) of their blocks; `a` dominates `p`. Such a path
+    /// never passes `p` before its end either, since `p` cannot run again without `a`.
+    #[must_use]
+    pub fn on_path_once(&self, mid: &[bool], a: InstId, p: InstId, x: InstId) -> bool {
+        let (Some((ab, ai)), Some((pb, pi)), Some((xb, xi))) =
+            (self.position(a), self.position(p), self.position(x))
+        else {
+            return false;
+        };
+        if !mid.get(xb.index()).copied().unwrap_or(false) || x == a || x == p {
+            return false;
+        }
+        if xb == ab && xi < ai {
+            return false;
+        }
+        if xb == pb && xi > pi {
+            return false;
+        }
+        if ab == pb {
+            return xb == ab && ai < xi && xi < pi;
+        }
+        true
+    }
+
     /// Whether block `b` lies on a cycle (it is reachable from one of its successors).
     #[must_use]
     pub fn on_cycle(&self, b: BlockId) -> bool {

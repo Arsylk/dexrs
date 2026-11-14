@@ -44,6 +44,7 @@
 
 mod deindirect;
 mod fold;
+mod handlers;
 mod local_fast;
 mod notes;
 mod rebuild;
@@ -289,12 +290,48 @@ pub(crate) struct CallEval {
     /// The values the evaluation used as receivers while they were opaque: each must be
     /// proven non-null for the call to be removable.
     pub receivers: Vec<ValueId>,
-    /// For a replayed call: the objects of its slice, none of which may be used after the
-    /// call for the call to be removable (it may have changed them).
-    pub objects: Vec<ValueId>,
+    /// For a replayed call (the folded instruction of a replay, or a call of its slice): the
+    /// objects of the slice that exist when the call runs, none of which may be used after
+    /// the call for the call to be removable (it may have changed them, or an object
+    /// reachable from them).
+    pub objects: SliceObjects,
     /// The new-instance whose constructor this call is, when the call is a modelled framework
     /// constructor whose object folded (`new String(..)`): removed together.
     pub constructs: Option<InstId>,
+}
+
+/// The objects of a replayed slice (§5.4) that exist when one of its calls runs: the first
+/// [`len`](Self::len) of a list of the slice's objects in the order the replay creates them,
+/// shared by every call of the replay (one list per replay, not one per call).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SliceObjects {
+    /// Every object of the slice, by creation.
+    all: Option<std::rc::Rc<[ValueId]>>,
+    /// How many of them exist when the call runs.
+    len: usize,
+}
+
+impl SliceObjects {
+    /// The first `len` objects of `all`.
+    pub(crate) fn new(all: &std::rc::Rc<[ValueId]>, len: usize) -> Self {
+        Self {
+            all: Some(std::rc::Rc::clone(all)),
+            len: len.min(all.len()),
+        }
+    }
+
+    /// The objects.
+    pub(crate) fn as_slice(&self) -> &[ValueId] {
+        self.all
+            .as_deref()
+            .and_then(|a| a.get(..self.len))
+            .unwrap_or(&[])
+    }
+
+    /// Whether there is none.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.as_slice().is_empty()
+    }
 }
 
 /// A folded condition: the block a terminator now always enters, the edge of the lifted IR
@@ -441,6 +478,8 @@ pub(crate) struct Cleaner<'a, 'p> {
     pub folds: BTreeMap<ValueId, Folded>,
     /// The calls the evaluator completed, by instruction.
     pub calls: BTreeMap<InstId, CallEval>,
+    /// The casts a replay ran (§5.4): each succeeds on every execution.
+    pub proven_casts: BTreeSet<InstId>,
     /// The folded conditions, by block.
     pub taken: Vec<Option<Taken>>,
     /// The rewritten instructions (§8.2), by instruction.
@@ -457,7 +496,8 @@ pub(crate) struct Cleaner<'a, 'p> {
     pub deind_done: BTreeMap<InstId, bool>,
     /// The reflective calls being resolved (a guard against cycles).
     pub deind_active: BTreeSet<InstId>,
-    /// The catch edges (block, handler) the rewrites drop (§8.2 (6), second case).
+    /// The catch edges (block, handler) the rewrites drop (§8.2 (6), second case), and those
+    /// the dead-handler rule drops (handlers.rs).
     pub dropped: BTreeSet<(BlockId, BlockId)>,
     /// The effects of the target the evaluator last ran to normal completion while deciding
     /// a de-indirection (§8.2 (6), first case).
@@ -477,11 +517,12 @@ pub(crate) struct Cleaner<'a, 'p> {
     /// to the fuel at the next [`charge_work`](Self::charge_work).
     pub work: std::cell::Cell<u64>,
     /// Whether each class-literal lookup of the lifted IR the reflective-scaffolding sweep
-    /// asked about resolves to a program member (§7.3), decided once: what it reads does not
-    /// change between the sweep's rounds.
-    pub lookup_memo: std::cell::RefCell<BTreeMap<InstId, bool>>,
+    /// asked about may go (§7.3): `Some(false)` for a program member, `Some(true)` for a
+    /// framework member under §3.6 P19, `None` when it stays; decided once, since what it
+    /// reads does not change between the sweep's rounds.
+    pub lookup_memo: std::cell::RefCell<BTreeMap<InstId, Option<bool>>>,
     /// The same for the lookups a rewrite made direct.
-    pub rewritten_memo: std::cell::RefCell<BTreeMap<InstId, bool>>,
+    pub rewritten_memo: std::cell::RefCell<BTreeMap<InstId, Option<bool>>>,
     /// The initialising instructions of the lifted IR, indexed for §7.1 (c), built when
     /// de-indirection first needs them (§8.2 (6)).
     deind_inits: Option<sweep::InitIndex>,
@@ -528,6 +569,7 @@ impl<'a, 'p> Cleaner<'a, 'p> {
             clinit_arrays: BTreeMap::new(),
             folds: BTreeMap::new(),
             calls: BTreeMap::new(),
+            proven_casts: BTreeSet::new(),
             taken: vec![None; ir.blocks.len()],
             rewrites: BTreeMap::new(),
             subst: BTreeMap::new(),
@@ -653,7 +695,7 @@ impl<'a, 'p> Cleaner<'a, 'p> {
     }
 
     /// Whether the catch edge from block `b` to `handler` is dropped by a rewrite of an
-    /// instruction of `b` (§8.2 (6), second case).
+    /// instruction of `b` (§8.2 (6), second case) or by the dead-handler rule.
     pub(crate) fn catch_dropped(&self, b: BlockId, handler: BlockId) -> bool {
         self.dropped.contains(&(b, handler))
     }

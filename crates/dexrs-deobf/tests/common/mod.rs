@@ -277,9 +277,13 @@ pub fn class_file(dir: &Path, class: &str) -> PathBuf {
 /// target when `TMPDIR` is not set (never the system's `/tmp`, a small tmpfs on the machines
 /// these tests run on). [`Scratch`] removes it again.
 pub fn scratch(name: &str) -> PathBuf {
+    // One number per call, so that two tests of one binary that run at the same time never
+    // share a directory (each removes its directory when it starts).
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = std::env::var_os("TMPDIR")
         .map_or_else(|| PathBuf::from(env!("CARGO_TARGET_TMPDIR")), PathBuf::from);
-    let dir = tmp.join(format!("dexrs-deobf-{name}-{}", std::process::id()));
+    let dir = tmp.join(format!("dexrs-deobf-{name}-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir

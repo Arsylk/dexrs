@@ -360,8 +360,9 @@ pub struct PluginOptions { /* BTreeMap<Box<str>, PluginValue>, keyed "<plugin>.<
 `DecompileOptions` gains `plugins: PluginOptions`: the enabled plugin ids, and for each its
 complete option map, defaults filled in, validated against its schema. It derives `Eq` and
 `Hash`, and is written to `report.json` and to the cache key in key order, together with each
-plugin's version. `Budgets` gains `deobf` (the stage on one method, its evaluations included)
-and `deobf_plan` (the stage's whole-program facts).
+plugin's version. `Budgets` gains `deobf` (the base of the stage's per-method budget, its
+evaluations included; `docs/DEOBF.md` §1.5 scales it with the method's size) and `deobf_plan`
+(the stage's whole-program facts).
 
 The CLI (which parses its own arguments) gives `decompile` and `export` two flags:
 `--plugins <id,..>` enables plugins, and `-P <plugin>.<option>=<value>` (repeatable) sets an
