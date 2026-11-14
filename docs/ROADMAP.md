@@ -263,12 +263,43 @@ separate new modules, and may run in parallel after it.
      `if (false) { throw (X) null; }` guard (a shape every corpus prints without the plugin:
      ali 7,383, mobywatel 1,656), and from the scaffolding the stage leaves, not from the
      method itself. Built; its gate passed on 2026-11-14
-     (`.orchestration/plugins/reports/stagegate-P4c-1.json`): at min-sdk 21 with the JVM helper
+     (`.orchestration/plugins/reports/P4c/stagegate-P4c-1.json`): at min-sdk 21 with the JVM helper
      `Check` prints 98 lines with no `.invoke(`, no `new BigInteger(` and the `BigDecimal` chain
      called directly, and its unit recompiles; each difference from the golden is a removal
      the contract makes exactly, code the contract keeps (a program class's `forName`,
      `Field.get`, `Constructor.newInstance`) or printing. Left open: the box fold of
      `docs/DEOBF.md` §6.3 and the in-`<clinit>` reads inside class-init helpers of §4.6.
+   - **P5 also takes five rewrites past the jadx golden** (decided 2026-11-14, from `Check` as P4c
+     prints it; the golden keeps all of them). Each is exact under its own condition, written into
+     the contract with its negative tests:
+     1. `Class.forName(name)` as a statement whose result is unused, `name` a constant naming the
+        calling method's own class or a class whose initialisation `docs/DEOBF.md` §7.1 (c)
+        guarantees at the call, loaded by the caller's loader: it cannot throw and initialises
+        nothing new (a §7.3 amendment; 13 left in `Check`).
+     2. A reflective read of a resolved static field (`getField` or `getDeclaredField`, an optional
+        `setAccessible(true)`, then `Field.get(null)` or a typed getter) printed as the field read
+        (`MathContext.DECIMAL64`, `System.out`): both forms initialise the declaring class and read
+        its current value. Under §8.2's conditions as they apply to fields (accessible by JLS §6.6
+        from the referring class, the `Field` object used for nothing else, row P19's lookups); a
+        field that is a compile-time constant is out unless its value is confirmed (javac inlines
+        the stub's value), and a primitive field keeps `Field.get`'s boxing (§6.4's identity rule).
+     3. Integral facts that make a value or a condition constant: `x % 1` and `x % -1` are 0;
+        `(x & m) < 0` is false and `(x & m) >= 0` true for a literal mask `m >= 0`. A folded
+        condition removes its dead branch. An operand whose evaluation may throw or has an effect
+        is kept (`s.hashCode()` on a receiver not proven non-null stays as a statement).
+     4. An expression statement whose value is unused and whose evaluation cannot throw and has no
+        effect (`Boolean.valueOf("4680".equals(s)).booleanValue();`): every call on a member known
+        pure and non-throwing, every receiver proven non-null.
+     5. Casts that change nothing: `(T) (Object) e` and `(T) e` where `e`'s static type as printed
+        is `T` (`(BigDecimal) (Object) a.add(b)`, `(String) "DECIMAL64"`). A cast that changes the
+        static type stays wherever that type matters (an argument's overload resolution, a
+        conditional's type, a lambda's target, inference).
+     Rows 3 to 5 hold without a plugin, so they are tidy passes (`docs/DECOMPILE.md` §8.1) where
+     the purity they need is known without the plugin; rows 1 and 2 belong to the stage. Acceptance
+     adds, on `Check` at min-sdk 21 with the JVM helper: no `Class.forName("k2015.a1.Check")`, no
+     `getField(`, no `% 1`, no mask comparison with a constant result, no `(Object)` cast; and on
+     the six corpora each new rule's rewrite count, `--no-tidy` output unchanged by rows 3 to 5,
+     and the Phase 3 oracles equal with tidy on and off.
 - Real applications (apk), at the end of stage 2 with `smart-naming` and `--rename-short`, and at the end
   of stages 3 and 4b with `string-decrypt`: no panic; the methods at tier 1 or 2 with the plugin number at
   least those without it, less 0.5% of the methods with code; every method that drops is listed with its
