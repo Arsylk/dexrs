@@ -156,7 +156,7 @@ fn map_only_indexed(cx: &Cx<'_>, map: FieldId, clinit: MethodId) -> bool {
             .insts
             .iter()
             .filter_map(|inst| match inst.op {
-                Op::StaticGet { dst, field, .. } if field == map => Some(dst),
+                Op::StaticGet { dst, field, .. } if field.field() == Some(map) => Some(dst),
                 _ => None,
             })
             .collect();
@@ -209,7 +209,7 @@ fn map_keys(cx: &Cx<'_>, map: FieldId) -> Option<BTreeMap<i32, FieldId>> {
                 }
                 aliases.push(value);
             }
-            Op::StaticGet { dst, field, .. } if field == map => aliases.push(dst),
+            Op::StaticGet { dst, field, .. } if field.field() == Some(map) => aliases.push(dst),
             _ => {}
         }
     }
@@ -263,7 +263,8 @@ fn map_keys(cx: &Cx<'_>, map: FieldId) -> Option<BTreeMap<i32, FieldId>> {
             return None;
         };
         let Some(Op::StaticGet {
-            field: constant, ..
+            field: dexrs_ir::FieldTarget::Field(constant),
+            ..
         }) = def_op(&ir, *c)
         else {
             return None;

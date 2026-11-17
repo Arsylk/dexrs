@@ -8,7 +8,12 @@
 //!   two plugin runs") that needs no JVM helper, in each mode it names (`default`, and
 //!   `trust-statics=false` for the trust set of §13.1). The helper rows run where the helper
 //!   lives, in `crates/dexrs/tests/deobf_oracle.rs`;
-//! - the rows of run P5 are listed with the sections they wait for and skipped.
+//! - every row of plugin run P5 (stage `P5`, the end of stage 4b) that needs no JVM helper, in
+//!   each mode it names (`default`, `device-ranges`, `inline-forwarders=false`), with the
+//!   sections it rests on (§4.8, §9, §10.1, §10.2, §10.6, §11): the opaque, scratch and
+//!   stringfog rows the base listed as waiting, and the rows of the `forward` (§9) and `appkey`
+//!   (§11.2, its rows without the mode) sets. The `appended-key-cipher` rows need the helper
+//!   and run in `crates/dexrs/tests/deobf_oracle.rs`.
 //!
 //! A row whose site R8 folded on its own (`r8-folded`) tests nothing in the R8 variant and is
 //! reported, not asserted, there. The tests also print, per variant, the stage's outcome
@@ -169,8 +174,7 @@ mod tests {
         report("manifest (stage 3)", &check_rows(&required, "manifest"));
     }
 
-    /// The rows of plugin run P4 without the JVM helper, in every mode they name; and the
-    /// rows of run P5, listed with what they wait for.
+    /// The rows of plugin run P4 without the JVM helper, in every mode they name.
     #[test]
     fn p4_rows_hold_on_every_variant() {
         if common::class_set().is_none() {
@@ -191,19 +195,75 @@ mod tests {
             p4.len(),
             p4.iter().filter(|r| r.mode == common::trust_off()).count()
         );
+        report("manifest (P4)", &check_rows(&p4, "manifest-p4"));
+    }
+
+    /// The rows of plugin run P5 without the JVM helper, in every mode they name; the helper
+    /// rows (the `appended-key-cipher` mode) are listed.
+    #[test]
+    fn p5_rows_hold_on_every_variant() {
+        if common::class_set().is_none() {
+            return;
+        }
+        let rows = dexrs_testkit::deobf_manifest().unwrap();
+        let p5: Vec<&DeobfManifestRow> = rows
+            .iter()
+            .filter(|r| r.stage == "P5" && r.required("P5", &r.mode, false))
+            .collect();
         for r in rows.iter().filter(|r| r.stage == "P5") {
-            println!(
-                "skipped P5 row {} ({} {} {}, mode {}): waits for {}",
-                r.id,
-                r.class,
-                r.method.as_deref().unwrap_or("*"),
-                r.kind.name(),
-                r.mode,
-                r.waits_for().join(" ")
-            );
             assert!(!r.waits_for().is_empty(), "{}: names no P5 section", r.id);
         }
-        report("manifest (P4)", &check_rows(&p4, "manifest-p4"));
+        let helper: Vec<&str> = rows
+            .iter()
+            .filter(|r| r.stage == "P5" && r.helper)
+            .map(|r| r.id.as_str())
+            .collect();
+        let per_mode: BTreeMap<String, usize> = p5.iter().fold(BTreeMap::new(), |mut m, r| {
+            *m.entry(r.mode.to_string()).or_default() += 1;
+            m
+        });
+        println!(
+            "P5 rows without the helper: {} {per_mode:?}; with the helper (crates/dexrs/tests/deobf_oracle.rs): {helper:?}",
+            p5.len()
+        );
+        report("manifest (P5)", &check_rows(&p5, "manifest-p5"));
+    }
+
+    /// The plugin's own forwarding-wrapper example, `sb.append(dec(a, b)).append(s)`
+    /// (`fw.W.chain`, `docs/DEOBF.md` §9), per variant: d8 `--debug` passes each parameter
+    /// once and the call is inlined (`Dec.dec(0, 9)` folds in `fw.Use.chained`); d8
+    /// `--release` and R8 know that `append` returns its receiver and use `sb` three times
+    /// (two appends and the return), so "every parameter used exactly once" does not hold and
+    /// the call stays. Not a manifest row: a row holds on every variant.
+    #[test]
+    fn the_plugins_chained_wrapper_is_inlined_only_where_each_parameter_is_used_once() {
+        if common::class_set().is_none() {
+            return;
+        }
+        let plugins = common::plugin_options(&DeobfRowMode::Default).unwrap();
+        let scratch = common::Scratch::new("manifest-chain");
+        let set = dexrs_testkit::DeobfSet::new("forward");
+        let mut failures = Vec::new();
+        for variant in DeobfVariant::ALL {
+            let dir = scratch.join(variant.name());
+            common::export(&set.dex(variant), Some(&plugins), &dir).unwrap();
+            let text = std::fs::read_to_string(common::class_file(&dir, "fw.Use")).unwrap();
+            let method = dexrs_testkit::deobf_method_source(&text, "chained")
+                .unwrap()
+                .to_owned();
+            let code = dexrs_testkit::deobf_strip_comments(&method);
+            let inlined = !code.contains("W.chain(") && code.contains("\"forwarded\"");
+            let want = variant == DeobfVariant::Debug;
+            println!(
+                "fw.Use.chained {}: {}",
+                variant.name(),
+                if inlined { "inlined" } else { "kept" }
+            );
+            if inlined != want {
+                failures.push(format!("{}:\n{method}", variant.name()));
+            }
+        }
+        assert!(failures.is_empty(), "{failures:?}");
     }
 
     /// The stage with empty facts: `scan` and `merge` know nothing, `clean`, `notes` and
@@ -264,7 +324,8 @@ mod tests {
     static NO_FACTS: NoFacts = NoFacts;
 
     /// Which required rows rest on the whole-program facts (`docs/DEOBF.md` §4): the rows of
-    /// stage 3 and P4, mode `default`, no helper, checked with a stage whose facts are empty.
+    /// stage 3, P4 and P5, mode `default`, no helper, checked with a stage whose facts are
+    /// empty.
     /// Reported, not asserted: an empty fact set is sound but folds no program static and no
     /// class's initialisation is init-pure. The trust set's `default` rows that fold a table
     /// must be among them.
@@ -276,7 +337,7 @@ mod tests {
         let rows = dexrs_testkit::deobf_manifest().unwrap();
         let required: Vec<_> = rows
             .iter()
-            .filter(|r| r.required("P4", &DeobfRowMode::Default, false))
+            .filter(|r| r.required("P5", &DeobfRowMode::Default, false))
             .collect();
         let plugins = common::plugin_options(&DeobfRowMode::Default).unwrap();
         let hooks = dexrs_decompile::Hooks {

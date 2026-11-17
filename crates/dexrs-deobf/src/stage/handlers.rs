@@ -169,8 +169,9 @@ impl Cleaner<'_, '_> {
     /// Whether call `x` may throw an exception a handler of checked type `t` catches: a
     /// subtype of `t`, or a supertype of it (an exception of the supertype may be a `t`).
     fn may_throw(&self, x: InstId, t: TypeId) -> bool {
-        if self.rewrites.contains_key(&x) {
-            return true;
+        if let Some(r) = self.rewrites.get(&x) {
+            // A static field read made direct (and its boxing) throws nothing checked.
+            return r.kind != super::RewriteKind::FieldRead;
         }
         let program = self.cx.program;
         let s = program.symbols();
@@ -259,7 +260,7 @@ impl Cleaner<'_, '_> {
 
 /// Whether reference type `desc` is one no program class can extend: a modelled final type
 /// (§4.2), or an array of primitives or of such types.
-fn closed_type(desc: &str) -> bool {
+pub(super) fn closed_type(desc: &str) -> bool {
     let elem = desc.trim_start_matches('[');
     if elem.len() != desc.len() && !elem.starts_with('L') {
         return true;

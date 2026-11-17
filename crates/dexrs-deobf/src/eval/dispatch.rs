@@ -127,6 +127,32 @@ impl Evaluator<'_, '_> {
             .map(|(ty, _)| ty)
     }
 
+    /// The device-range row (`docs/DEOBF.md` §11.1) static method `m` resolves to, with the
+    /// class whose initialisation the call starts; `None` when `m` resolves to a program
+    /// definition, does not resolve, or names no row.
+    pub(crate) fn range_row(
+        &mut self,
+        m: MethodId,
+    ) -> Option<(&'static jdk::ranges::DeviceRange, Option<TypeId>)> {
+        let names = self.names(m).ok()?;
+        // Most root calls name no getter: a cheap test before the resolution.
+        if !jdk::ranges::RANGES
+            .iter()
+            .any(|r| r.name == &*names.name && r.descriptor == &*names.desc)
+        {
+            return None;
+        }
+        if !matches!(self.program_def(m, InvokeKind::Static), Ok(None)) {
+            return None;
+        }
+        let declaring = self.declaring_class(m, InvokeKind::Static);
+        let class = declaring.map_or_else(|| Rc::clone(&names.class), |t| Rc::from(self.desc(t)));
+        let row = jdk::ranges::lookup(&class, &names.name, &names.desc)
+            .or_else(|| jdk::ranges::lookup(&names.class, &names.name, &names.desc))?;
+        let init = declaring.or_else(|| self.cx.program.symbols().lookup_type(&class));
+        Some((row, init))
+    }
+
     /// The program definition `m` resolves to with `kind`: its method id and access flags,
     /// with the declaring class; `Ok(None)` for a framework member; a refusal otherwise.
     fn program_def(
@@ -209,6 +235,16 @@ impl Evaluator<'_, '_> {
                         if kind == InvokeKind::Static {
                             if let Some(t) = self.cx.program.symbols().lookup_type(&class) {
                                 self.note_init(t);
+                            }
+                            // A device-range getter has no single value: inside an evaluation
+                            // it stops it (§11.1; only a root call reports its range).
+                            let ranged = jdk::ranges::lookup(&class, &names.name, &names.desc)
+                                .or_else(|| {
+                                    jdk::ranges::lookup(&names.class, &names.name, &names.desc)
+                                });
+                            if let Some(row) = ranged {
+                                self.note_api(Some(row.api), Missing::Linkage)?;
+                                return refuse(Reason::DeviceRange, row.name);
                             }
                         }
                         let row = jdk::lookup(&class, &names.name, &names.desc)

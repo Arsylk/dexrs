@@ -22,8 +22,8 @@ use std::sync::OnceLock;
 
 use dexrs_container::{Artifact, Bytes};
 use dexrs_deobf::{
-    ClassFacts, DeobfOptions, EvalFacts, FRAMEWORK_INIT_KEY, Flow, TRUST_READ_KEYS, TrustRule,
-    clean_method, method_notes, stage_report,
+    ClassFacts, DeobfOptions, EvalFacts, FORNAME_KEY, FRAMEWORK_INIT_KEY, Flow, TRUST_READ_KEYS,
+    TrustRule, clean_method, method_notes, stage_report,
 };
 use dexrs_ir::{BlockId, ConstValue, Fuel, MethodIr, Op, Terminator};
 use dexrs_model::{ClassSet, FieldId, MethodId, Program, Role, TypeId};
@@ -934,6 +934,7 @@ fn the_report_counts_every_method_in_a_fixed_order() {
             [
                 "assumptions",
                 "folds",
+                "rewrites",
                 "refusals",
                 "outcomes",
                 "facts",
@@ -1861,11 +1862,14 @@ fn reflective_scaffolding_goes_when_it_resolves_to_a_program_member() {
         );
         assert!(matches!(out, StageOutcome::Unchanged { .. }), "{out:?}");
         // `Class.forName` of a framework class goes (its initialisation rests on §4.1's
-        // assumption); of a program class it stays, it initialises the class.
+        // assumption); of a program class only when §7.1 (c) guarantees its initialisation
+        // at the call (rewrite 1 of plugin run P5): here the calling method's own class `R`.
+        // tests/stage5.rs holds the negative (a class nothing initialises).
         let out = clean_r(p, "Lr/R;", "forNames", "()V");
         let (ir, r) = cleaned(&out);
-        assert_eq!(calls(p, ir), ["Ljava/lang/Class;.forName"]);
+        assert!(calls(p, ir).is_empty(), "{:?}", calls(p, ir));
         assert!(r.refusals.contains_key(FRAMEWORK_INIT_KEY), "{r:?}");
+        assert_eq!(r.refusals.get(FORNAME_KEY).copied(), Some(1), "{r:?}");
         // Off with `cleanup-reflection` (or without `deindirect-reflection`), nothing goes.
         for off in [
             DeobfOptions {

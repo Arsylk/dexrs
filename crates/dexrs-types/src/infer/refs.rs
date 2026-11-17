@@ -9,7 +9,8 @@
 use std::collections::VecDeque;
 
 use dexrs_ir::{
-    ConstValue, Def, EdgeKind, ExternId, InstId, InvokeKind, InvokeTarget, Op, TypeHint, ValueId,
+    ConstValue, Def, EdgeKind, ExternId, FieldTarget, InstId, InvokeKind, InvokeTarget, Op,
+    TypeHint, ValueId,
 };
 use dexrs_model::{Prim, Subtype, TypeId};
 
@@ -697,7 +698,19 @@ impl Cx<'_, '_> {
                 .filter(|c| c.is_reference())
                 .map(|c| (c.clone(), self.refs.widened(array))),
             Op::InstanceGet { obj, field, .. } => exact(self.field_type(field, Some(obj))),
-            Op::StaticGet { field, .. } => exact(self.field_type(field, None)),
+            Op::StaticGet {
+                field: FieldTarget::Field(field),
+                ..
+            } => exact(self.field_type(field, None)),
+            Op::StaticGet {
+                field: FieldTarget::Extern(x),
+                ..
+            } => exact(
+                self.ir
+                    .extern_field(x)
+                    .and_then(|e| Type::of_descriptor_text(self.symbols, &e.descriptor))
+                    .filter(Type::is_reference),
+            ),
             Op::Invoke {
                 kind,
                 target: InvokeTarget::Method(m),

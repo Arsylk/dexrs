@@ -8,8 +8,11 @@
 //! and merge ([`scan_class`], [`merge_scans`]), [`clean_method_with`] (folds, opaque branches,
 //! reflection de-indirection and removals, `docs/DEOBF.md` §1 to §8, with the run's JVM
 //! helper), [`method_notes`] (the method comment, §12.2) and [`stage_report`] (the stage's
-//! section of `report.json`, §12.3). Forwarder inlining, the out-param and singleton features,
-//! junk statics and the assumption modes arrive with plugin run P5. The crate's parts:
+//! section of `report.json`, §12.3), with forwarder inlining (§9), out-param decoders (§10.1),
+//! the assumption modes (§11), replacement pipelines ([`clean_method_hooked`],
+//! `docs/PLUGINS.md` §4.4) and plugin run P5's two rewrites past the jadx plugin (an unread
+//! `Class.forName` of a class whose initialisation is guaranteed, a reflective static field
+//! read made direct). The crate's parts:
 //!
 //! - **The stage** ([`clean_method_with`], [`clean_method`] without a helper): one pass
 //!   proves values constant (arithmetic, static and instance reads the facts allow, the
@@ -97,8 +100,8 @@ mod value;
 
 pub use dexrs_plugin::{StageFacts, WireArray, WireValue};
 pub use eval::{
-    CallArg, CallOutcome, Effects, EvalCx, Evaluator, Frame, MAX_DEPTH, MEMO_LIMIT, Provenance,
-    Returned, RootCall, arith,
+    CallArg, CallOutcome, Effects, EvalCx, Evaluator, Frame, MAX_DEPTH, MEMO_LIMIT,
+    OutParamOutcome, Provenance, Returned, RootCall, arith,
 };
 pub use facts::{ClassFacts, EvalFacts, StaticFact, StaticKind};
 pub use flow::Flow;
@@ -112,8 +115,9 @@ pub use scan::{
     UnscannedReason, WriteKind, merge_scans, scan_class,
 };
 pub use stage::{
-    FRAMEWORK_INIT_KEY, MAX_PEEL, TRUST_READ_KEYS, clean_method, clean_method_with, method_notes,
-    stage_report,
+    APPENDED_DISCARD_KEY, FIELD_READ_KEY, FORNAME_KEY, FRAMEWORK_INIT_KEY, MAX_PEEL,
+    OUT_PARAM_CALL_KEY, REWRITE_KEYS, TRUST_READ_KEYS, clean_method, clean_method_hooked,
+    clean_method_with, method_notes, stage_report,
 };
 pub use value::{
     ArrData, ArrayObj, B64Variant, BoxKind, CharsetKind, DigestAlg, EXPORT_LIMIT, EvalValue,

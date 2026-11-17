@@ -23,6 +23,20 @@
 //! - the unit recompiles under `docs/DECOMPILE.md` §13.2 (javac against `android.jar` and the
 //!   other recompiled units, which rounds remove when javac rejects them).
 //!
+//! Plugin run P5 adds the five rewrites past the jadx golden (`docs/ROADMAP.md`, "P5 also takes
+//! five rewrites past the jadx golden"; rewrites 1 and 2 are the stage's, 3 to 5 tidy passes),
+//! checked in the same export of `Check`:
+//! - no `Class.forName("k2015.a1.Check")` (rewrite 1: an unused `forName` of the method's own
+//!   class; counted with comments left out and literals kept);
+//! - no `getField(` (rewrite 2: a reflective read of a resolved static field printed as the
+//!   field read);
+//! - no `% 1` or `% -1` (rewrite 3: `x % 1` is 0) and no mask comparison with a constant
+//!   result (rewrite 3: `(x & m) < 0` or `(x & m) >= 0` with a literal `m >= 0`);
+//! - no `(Object)` cast (rewrite 5: casts that change nothing);
+//! - `Check` at most [`MAX_LINES`] lines, the base's (P4c's gate: 98).
+//!
+//! The whole of `Check` is printed, for the gate's report.
+//!
 //! Without a JDK it reports how many `.invoke(` calls and decoder calls are left and asserts
 //! nothing else.
 
@@ -54,6 +68,13 @@ const DEFAULT_MIN_SDK: u32 = 1;
 /// The decoders of `Check`.
 const DECODERS: [&str; 2] = ["access$_T11306", "access$_T15566"];
 
+/// The most lines `Check.java` may have with the plugin: P4c's (its gate, at `min-sdk` 21 with
+/// the JVM helper), which the five rewrites of plugin run P5 may only lower.
+const MAX_LINES: usize = 98;
+
+/// Rewrite 1's call: a `forName` of the calling method's own class.
+const FORNAME_SELF: &str = "Class.forName(\"k2015.a1.Check\")";
+
 /// `code` without the bodies of the methods named in [`DECODERS`] (from the header line at
 /// the member indentation to the next line that is exactly `    }`).
 fn without_decoders(code: &str) -> String {
@@ -80,7 +101,8 @@ fn without_decoders(code: &str) -> String {
     out
 }
 
-/// The counts of `Check`'s properties in its exported source.
+/// The counts of `Check`'s properties in its exported source: those of `docs/DEOBF.md` §13.4,
+/// then those of the five rewrites of plugin run P5.
 #[derive(Debug, Default)]
 struct Properties {
     invokes: usize,
@@ -88,9 +110,21 @@ struct Properties {
     element_arithmetic: usize,
     big_integers: usize,
     big_decimal_calls: usize,
+    /// Rewrite 1: `Class.forName("k2015.a1.Check")`.
+    forname_self: usize,
+    /// Rewrite 2: `getField(` (and, reported with it, `getDeclaredField(`).
+    get_field: usize,
+    get_declared_field: usize,
+    /// Rewrite 3: a remainder by the literal 1 or -1.
+    rem_one: usize,
+    /// Rewrite 3: a mask comparison whose result is constant.
+    mask_compare: usize,
+    /// Rewrite 5: `(Object)` casts.
+    object_casts: usize,
 }
 
 fn properties(text: &str) -> Properties {
+    let with_literals = dexrs_testkit::deobf_strip_comments(text);
     let code = deobf_common::code_only(text);
     let outside = without_decoders(&code);
     let element_arithmetic = outside
@@ -116,6 +150,12 @@ fn properties(text: &str) -> Properties {
         element_arithmetic,
         big_integers: outside.matches("new BigInteger(").count(),
         big_decimal_calls: outside.matches("BigDecimal.valueOf(").count(),
+        forname_self: with_literals.matches(FORNAME_SELF).count(),
+        get_field: code.matches("getField(").count(),
+        get_declared_field: code.matches("getDeclaredField(").count(),
+        rem_one: deobf_common::remainders_by_one(&code),
+        mask_compare: deobf_common::constant_mask_comparisons(&code),
+        object_casts: code.matches("(Object)").count(),
     }
 }
 
@@ -204,10 +244,14 @@ fn apk_deobf_crackme() {
     println!(
         "{test}: with string-decrypt at min-sdk {DEFAULT_MIN_SDK} (Android's default, reported only) {default:?}"
     );
+    let lines = check(&on.dir).lines().count();
     println!(
-        "{test}: Check.java {} lines (without the plugin {})",
-        check(&on.dir).lines().count(),
+        "{test}: Check.java {lines} lines (without the plugin {})",
         check(&none.dir).lines().count()
+    );
+    println!(
+        "{test}: Check.java with string-decrypt (min-sdk {MIN_SDK}):\n{}",
+        check(&on.dir)
     );
     if let Some(stage) = on.report.get("stage") {
         for k in ["outcomes", "folds", "refusals"] {
@@ -253,6 +297,30 @@ fn apk_deobf_crackme() {
             "the BigDecimal chain is not called directly (no BigDecimal.valueOf()".to_owned(),
         );
     }
+    // The five rewrites of plugin run P5 (rows 1 and 2 the stage's, 3 to 5 tidy passes).
+    let rewrites = [
+        (
+            after.forname_self,
+            "1: Class.forName(\"k2015.a1.Check\") left",
+        ),
+        (after.get_field, "2: getField( left"),
+        (after.rem_one, "3: a remainder by 1 left"),
+        (
+            after.mask_compare,
+            "3: a mask comparison with a constant result left",
+        ),
+        (after.object_casts, "5: (Object) casts left"),
+    ];
+    for (n, what) in rewrites {
+        if n != 0 {
+            failures.push(format!("rewrite {what}: {n}"));
+        }
+    }
+    if lines > MAX_LINES {
+        failures.push(format!(
+            "Check.java has {lines} lines, more than {MAX_LINES}"
+        ));
+    }
     match recompiles(&on.dir, &out.join("javac")) {
         Some(true) => println!("{test}: the unit of Check recompiles"),
         Some(false) => failures.push("the unit of Check does not recompile".to_owned()),
@@ -262,6 +330,67 @@ fn apk_deobf_crackme() {
         println!("FAILED {f}");
     }
     assert!(failures.is_empty(), "{} failures", failures.len());
+}
+
+#[test]
+fn the_five_rewrites_are_counted_on_p4c_s_check() {
+    // P4c's Check (its gate's export, .orchestration/plugins/reports/P4c/Check.sd-min21.java),
+    // the lines that hold what the five rewrites remove.
+    let text = "public class Check {\n    public static boolean check(String str) throws ClassNotFoundException {\n        Class.forName(\"k2015.a1.Check\");\n        Field field = MathContext.class.getField((String) \"DECIMAL64\");\n        BigDecimal bigDecimal = (BigDecimal) (Object) BigDecimal.valueOf(0L, 0);\n        if (i % 1 != 0) {\n        }\n        long j3 = x % 1000000L + 124750L;\n        if (((Integer) (Object) Integer.valueOf(str2.hashCode()) & 0xF) < 0) {\n        }\n        String s = \"Class.forName(\\\"k2015.a1.Check\\\") % 1 (Object)\";\n        // Class.forName(\"k2015.a1.Check\") % 1\n        return z;\n    }\n}\n";
+    let p = properties(text);
+    assert_eq!(p.forname_self, 1, "{p:?}");
+    assert_eq!(p.get_field, 1, "{p:?}");
+    assert_eq!(p.get_declared_field, 0, "{p:?}");
+    assert_eq!(p.rem_one, 1, "{p:?}");
+    assert_eq!(p.mask_compare, 1, "{p:?}");
+    assert_eq!(p.object_casts, 2, "{p:?}");
+}
+
+#[test]
+fn remainders_and_masks_count_only_the_constant_forms() {
+    let rem = |s: &str| deobf_common::remainders_by_one(&deobf_common::code_only(s));
+    assert_eq!(rem("a % 1;"), 1);
+    assert_eq!(rem("a % -1L;"), 1);
+    assert_eq!(rem("a %= 1;"), 1);
+    assert_eq!(rem("a % 0x1;"), 1);
+    assert_eq!(
+        rem("a % 10; a % 1000000L; a % 1.0; a % 1_0; a % 128; a % 2"),
+        0
+    );
+    assert_eq!(rem("a % 1e3; a % 1.5f; a % b1"), 0);
+    let mask = |s: &str| deobf_common::constant_mask_comparisons(&deobf_common::code_only(s));
+    assert_eq!(mask("if ((h & 0xF) < 0) {"), 1);
+    assert_eq!(mask("if ((h & 15) >= 0) {"), 1);
+    assert_eq!(mask("if ((h & 0x7FFFFFFFFFFFFFFFL) < 0) {"), 1);
+    // A mask that is negative as Java reads it, a comparison with another value or operator,
+    // a variable mask: not constant.
+    assert_eq!(mask("if ((h & 0xFFFFFFFF) < 0) {"), 0);
+    assert_eq!(mask("if ((h & 0x80000000) >= 0) {"), 0);
+    assert_eq!(mask("if ((h & 0xFFFFFFFFFFFFFFFFL) < 0) {"), 0);
+    assert_eq!(mask("if ((h & 15) < 1) {"), 0);
+    assert_eq!(mask("if ((h & 15) > 0) {"), 0);
+    assert_eq!(mask("if ((h & 15) <= 0) {"), 0);
+    assert_eq!(mask("if ((h & m) < 0) {"), 0);
+    assert_eq!(mask("if ((h & 15) < 0x10) {"), 0);
+    assert_eq!(mask("if ((h & 15L) < 0L) {"), 1);
+    assert_eq!(mask("if ((h & 15) < 0.0) {"), 0);
+    // The `&` is not the operand's top-level operator: a call's argument, under a looser
+    // `|`, `^`, `?:` or an assignment; `&&`. None is constant.
+    assert_eq!(mask("return Integer.compare(a, b & 1) < 0;"), 0);
+    assert_eq!(mask("if (f(b & 1) < 0) {"), 0);
+    assert_eq!(mask("if ((a | b & 1) < 0) {"), 0);
+    assert_eq!(mask("if ((a ^ b & 1) >= 0) {"), 0);
+    assert_eq!(mask("x = (c ? -5 : y & 3) < 0;"), 0);
+    assert_eq!(mask("x = (y -= z & 3) < 0;"), 0);
+    assert_eq!(mask("x = (p && q & 1) < 0;"), 0);
+    // The `&` at the top: after a cast, `return`, tighter operators, nested parentheses, an
+    // index or a call on its left.
+    assert_eq!(mask("return (h & 1) < 0;"), 1);
+    assert_eq!(mask("z = (int) (h & 1) >= 0;"), 1);
+    assert_eq!(mask("if ((a + b << 2 & 1) < 0) {"), 1);
+    assert_eq!(mask("if ((a * b & 1) < 0 || (g(x, y) & 7) >= 0) {"), 2);
+    assert_eq!(mask("if ((arr[i | 1] & 7) < 0) {"), 1);
+    assert_eq!(mask("if ((h & k & 0xF) < 0) {"), 1);
 }
 
 #[test]

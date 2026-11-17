@@ -51,12 +51,17 @@ Fixture sets:
 - `deobf/` (plugin phase): the Java sources of `jadx-string-decrypt`'s test
   samples (`overhaul`, `opaque`, `seedpool`, `scratch`, `stringfog`,
   `crypto`), each with an oracle-only `stubs/` directory that is compiled for
-  running the originals and never dexed, and `trust`, written for dexrs
-  (`docs/DEOBF.md` §13.1: §4.1's fifth assumption from both sides, and the
-  package `ri` of plugin run P4c's rules), which uses only the JDK and has no
-  stubs; built like the Java sets (d8 `--debug`, d8 `--release`, R8
-  keep-all) at `--min-api 21`, with a `manifest.tsv` of expected folds
-  (`docs/DEOBF.md` §13).
+  running the originals and never dexed (`opaque` also has `stubs-low/` and
+  `stubs-high/`, layered over `stubs/`, for the assumption mode), and three
+  sets written for dexrs (`docs/DEOBF.md` §13.1), which use only the JDK and
+  have no stubs: `trust` (§4.1's fifth assumption from both sides, and the
+  package `ri` of plugin run P4c's rules), `forward` (forwarding wrappers,
+  §9) and `appkey` (appended-key decryptors, §11.2). A set's `synthetic`
+  file lists binary class names that the build marks `ACC_SYNTHETIC` in
+  their class files before dexing (javac cannot write the flag; the oracles
+  run the classes as javac wrote them). Built like the Java sets (d8
+  `--debug`, d8 `--release`, R8 keep-all) at `--min-api 21`, with a
+  `manifest.tsv` of expected folds (`docs/DEOBF.md` §13).
 - `kotlin/`: idioms the Kotlin passes must recover (properties, data classes,
   lambdas, when, safe calls, string templates, coroutines, sealed classes,
   companions, extension functions, inline classes, default arguments,
@@ -123,7 +128,9 @@ full in `fixtures/README.md`:
   `CrackMe_OLLVM.apk` and `gemalto.heavy-obfuscate6.dex` (`docs/DEOBF.md`
   §13.1, §13.4). The tests that read it are `#[ignore]` and skip, saying why,
   when it is unset or not a directory; `scripts/check.sh --apk` sets it, to
-  `/opt/github/dex-rs-samples` unless it is already set.
+  `/opt/github/dex-rs-samples` unless it is already set. The deobfuscation
+  tests that export through the `dexrs` binary read `DEXRS_EXPORT_THREADS`
+  (the `--threads` of every export; unset, the binary's default).
 
 ## Running
 
@@ -530,7 +537,8 @@ tests. The pieces:
   input and output, and these keys, field by field.
 - **Manifest** (`fixtures/src/deobf/manifest.tsv`; `fixtures/src/deobf/README.md`
   gives its columns): one row per assertion of the plugin's six fixture
-  tests, those that disable the plugin or change an option included, with
+  tests, those that disable the plugin or change an option included, and the
+  rows of the sets written for dexrs (143 rows), with
   the columns `id set class method kind text helper r8-folded facts stage
   mode source plugin reason`. `id` is `<set>-<nn>`; kind `folds-to`, `keeps`
   or `does-not-contain`; method `*` for a row the plugin asserted on a whole
@@ -548,25 +556,30 @@ tests. The pieces:
   the options the row runs with: `default`, `device-ranges`,
   `appended-key-cipher`, `disabled` (the plugin not enabled) or
   `<option>=<value>` (one option changed, such as
-  `fold-helper-calls=false`); every mode that enables the plugin also sets
+  `fold-helper-calls=false` or `inline-forwarders=false`); every mode that enables the plugin also sets
   `-P string-decrypt.min-sdk=21` (`docs/DEOBF.md` §13.1). `source` is the
-  plugin's assertion (`<Test>.java:<line>`); `plugin` and `reason` give, for
+  plugin's assertion (`<Test>.java:<line>`), or `<set>/<file>:<line>` for
+  the sets written for dexrs; `plugin` and `reason` give, for
   a row that differs from the plugin's expectations, the plugin's text and
   why (`docs/DEOBF.md` §13.2). A negative site whose plugin assertion names
   only a call dexrs keeps for its stores also has a row pinning the read the
   fold would replace.
 - **Stub sets**: `stubs/` (AOSP behaviour) and, for the assumption mode,
-  `stubs-low/` and `stubs-high/` returning each end of every modelled range
-  (`docs/DEOBF.md` §11.1, §13.4). One run gives the same stub set to the
-  original and the recompiled side.
+  `stubs-low/` and `stubs-high/`, which hold only the range getters, each
+  returning one end of its row of the stage's table, and are layered over
+  `stubs/` (`DeobfCompiled::stubs` gives the range directory first, so its
+  classes shadow the AOSP ones; `docs/DEOBF.md` §11.1, §13.4). One run gives
+  the same stub set to the original and the recompiled side.
 - **Test files.** `dexrs-deobf`: `tests/eval.rs` (the evaluator of
   `docs/DEOBF.md` §5 over smali-assembled methods; needs `java` and the jadx
   distribution's smali jar, or `SMALI_LIB`) and `tests/jdk_diff.rs` (the
   Rust JDK table of §3.2 against the JVM on generated inputs under `en_US`
   and `tr_TR`: every fold equals the JVM's result, and every call refused as
-  throwing throws there); `tests/manifest.rs` (the manifest rows of stage 3
-  and the P4 rows that need no helper, on every variant; the P5 rows listed
-  with the sections they wait for); `tests/oracle.rs` (probes and execution
+  throwing throws there); `tests/manifest.rs` (every manifest row that needs
+  no helper, on every variant, the P5 rows in their modes, `default`,
+  `device-ranges` and `inline-forwarders=false`; and the plugin's chained
+  wrapper of the `forward` set, inlined in d8 `--debug` only, pinned per
+  variant); `tests/oracle.rs` (probes and execution
   equivalence of `docs/DEOBF.md` §13.2 with the helper off, under both
   locales, the trust set with `trust-statics` on and off); `neutrality.rs`
   and `mutation.rs` (§13.2); `helper.rs` and `helper_fix.rs` (the
@@ -577,7 +590,23 @@ tests. The pieces:
   `crackme_rules.rs` (the rules the crackme needed, each with its negative,
   on `ri.Shapes` and smali), `budget.rs` (the per-method budget of §1.5, and
   hostile sizes and shapes cleaned on a 2 MiB stack) and `fuel_memo.rs`
-  (§3.3's charge of a call Rust hands to the helper). `dexrs-naming`:
+  (§3.3's charge of a call Rust hands to the helper); and, from plugin run
+  P5, `junk.rs` and `singleton.rs` (§4.8 and §10.6 over smali under
+  `tests/data/junk/` and `tests/data/singleton/`, their negatives and hostile
+  sizes), `facts_p5.rs` (`DEXRS_APKS`- and `DEXRS_DEOBF_SAMPLES`-gated: the
+  kinds, singletons and the folds resting on them), `ranges.rs` (§11.1's
+  table and range rules, §10.1's writer evaluation and §10.2's ports, over
+  `tests/data/ranges/`), `helper_appended.rs` (§11.2 through the real
+  helper), `stage5.rs` (§9, §10.1, §11 and the pipeline resolver in the
+  stage, the five rewrites' stage rows, each with its negatives and hostile
+  sizes), `stubs.rs` (the §13.4 stubs-low and stubs-high oracle: the table
+  check and the `device-ranges` export's probes and execution under each
+  set), `pipeline_oracle.rs` (the pipeline tests of `docs/PLUGINS.md` §7 on
+  the `appkey` set) and `samples.rs` (`apk_deobf_p5_facts`, env-gated: the
+  §4.8 and §10.6 facts on the six corpora with `trust-statics` on and off,
+  which `report.json` does not hold, and `p5_facts_on_the_fixtures`).
+  `dexrs-ir`: `tests/extern_fields.rs` (the extern field table's verify and
+  print rules). `dexrs-naming`:
   `tests/oracle.rs` (the naming tests of `docs/PLUGINS.md` §7),
   `proposals.rs`, `determinism.rs` and `apk.rs` (run by `scripts/check.sh
   --apk`). `dexrs-decompile`: `tests/naming_hooks.rs` (the naming hooks' call
@@ -587,15 +616,33 @@ tests. The pieces:
   crackme's `Check`, exported with tidy on and off, both recompiled and run
   against each other by `javacheck exec`; the DEX files are committed and
   `build.sh` there reassembles them with the jadx distribution's smali
-  3.0.10). `dexrs`: `tests/jdkhelper.rs` and `tests/jdkhelper_client.rs`
-  (above); the helper-backed oracles, `tests/deobf_oracle.rs` (every manifest
-  row of stage 3 or P4, helper rows included, and probes and execution
-  equivalence with the helper on, all on the `dexrs` binary's export as users
-  run it, the in-process export whose records are probed checked equal to
-  it), and, env-gated by `DEXRS_DEOBF_SAMPLES`, `tests/deobf_samples.rs`
-  (the samples' acceptance of `docs/ROADMAP.md`, run P4) and
-  `tests/deobf_crackme.rs` (`docs/DEOBF.md` §13.4), sharing
-  `tests/deobf_common/`. `dexrs-testkit`'s `deobf` module: the fixture
+  3.0.10) and `tests/tidy5.rs` (the passes of plugin run P5, integral facts,
+  unused pure expressions, redundant casts and the widened boxing, with
+  legalise's bare `throw null` and its conditional over two boxes, each with
+  its negatives, hostile sizes and a fuel sweep, over hand-built bodies and
+  the committed `tests/data/tidy5/` DEX files `tidy5.dex`, `tidy5_hand.dex`
+  and `tidy5_boxes.dex`, assembled the same way; exports with tidy on and
+  off are recompiled and run). `dexrs`: `tests/jdkhelper.rs` and
+  `tests/jdkhelper_client.rs` (above); the helper-backed oracles,
+  `tests/deobf_oracle.rs` (every manifest row, helper and
+  `appended-key-cipher` rows included, probes and execution equivalence with
+  the helper on, all on the `dexrs` binary's export as users run it, the
+  in-process export whose records are probed checked equal to it, and
+  `appended_key_mode_is_reported`: the one standard-error line for an
+  unavailable cipher), and, env-gated by `DEXRS_DEOBF_SAMPLES`,
+  `tests/deobf_samples.rs` (the samples' acceptance of `docs/ROADMAP.md`, run
+  P4), `tests/deobf_crackme.rs` (`docs/DEOBF.md` §13.4, and the five rewrites
+  of plugin run P5 on `k2015.a1.Check`) and `tests/deobf_p5_counts.rs`
+  (`apk_deobf_p5_counts`: on the six corpora, with and without the plugin,
+  tidy on and off, and in the two assumption modes, the counts of the P5
+  rules from `report.json` and of the five rewrites from the text, each
+  export repeated with a base build, `DEXRS_BASE_CLI` or else
+  `target-shared/p4c-base/dexrs`, side by side, asserting that the
+  `if (false) {` guards are no more than the base's; `DEXRS_P5_SITES` names
+  a directory into which it copies the base and new files of the sites it
+  lists, and `DEXRS_P5_CORPORA` and `DEXRS_P5_CONFIGS`, comma-separated
+  words, keep only the corpora whose file name contains one and the configs
+  so named), sharing `tests/deobf_common/`. `dexrs-testkit`'s `deobf` module: the fixture
   build, the manifest's parsing and its `r8-folded` marks, `probe` and the
   `exec` keys above, and `exec` on identical copies of every deobf set under
   both locales.

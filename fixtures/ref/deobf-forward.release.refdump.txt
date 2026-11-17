@@ -1,0 +1,207 @@
+dex deobf-forward.release.dex
+class 0 Lfw/Dec;
+method 0 Lfw/Dec;-><init>()V 1408 1 1 1 4 0
+0 70 3 1 0 26
+3 0e 1
+method 1 Lfw/Dec;->byCaller(II)Ljava/lang/String; 1128 7 2 2 66 0
+0 3a 2 5 58
+2 3a 2 6 56
+4 d9 2 0 5 48
+6 36 2 6 0 52
+8 71 3 0 35
+11 0c 1 0
+12 6e 3 1 0 36
+15 0c 1 0
+16 21 1 1 0
+17 12 1 2 0
+18 12 1 3 2
+19 37 2 1 3 13
+21 46 2 0 0 3
+23 6e 3 1 0 27
+26 0c 1 0
+27 6e 3 1 0 31
+30 0a 1 0
+31 28 1 2
+32 12 1 0 0
+33 23 2 1 6 15
+35 35 2 2 6 17
+37 1a 2 3 8
+39 90 2 4 5 2
+41 6e 3 2 3 4 29
+44 0a 1 3
+45 b7 1 3 0
+46 8e 1 3 3
+47 50 2 3 1 2
+49 d8 2 2 2 1
+51 28 1 -16
+52 22 2 5 11
+54 70 3 2 5 1 28
+57 11 1 5
+58 22 2 5 8
+60 1a 2 6 62
+62 70 3 2 5 6 25
+65 27 1 5
+method 2 Lfw/Dec;->cat(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String; 1276 2 2 2 5 0
+0 6e 3 2 0 1 30
+3 0c 1 0
+4 11 1 0
+method 3 Lfw/Dec;->dec(II)Ljava/lang/String; 1304 6 2 2 43 0
+0 3a 2 4 35
+2 3a 2 5 33
+4 d9 2 0 4 48
+6 36 2 5 0 29
+8 23 2 0 5 15
+10 12 1 1 0
+11 35 2 1 5 18
+13 1a 2 2 8
+15 90 2 3 4 1
+17 6e 3 2 2 3 29
+20 0a 1 2
+21 df 2 2 2 42
+23 8e 1 2 2
+24 50 2 2 0 1
+26 d8 2 1 1 1
+28 28 1 -17
+29 22 2 4 11
+31 70 3 2 4 0 28
+34 11 1 4
+35 22 2 4 8
+37 1a 2 5 62
+39 70 3 2 4 5 25
+42 27 1 4
+class 1 Lfw/Late;
+method 4 Lfw/Late;-><clinit>()V 1468 2 0 2 22 0
+0 62 2 0 1
+2 22 2 1 12
+4 70 3 1 1 32
+7 6e 3 2 1 0 33
+10 1a 2 0 15
+12 6e 3 2 1 0 33
+15 6e 3 1 1 34
+18 0c 1 0
+19 69 2 0 1
+21 0e 1
+method 5 Lfw/Late;-><init>()V 1528 1 1 1 4 0
+0 70 3 1 0 26
+3 0e 1
+method 6 Lfw/Late;->join(IILjava/lang/String;)Ljava/lang/String; 1432 3 3 2 9 0
+0 71 3 2 0 1 3
+3 0c 1 0
+4 71 3 2 0 2 2
+7 0c 1 0
+8 11 1 0
+method 7 Lfw/Late;->touch()V 1552 0 0 0 1 0
+0 0e 1
+class 2 Lfw/Neg;
+method 8 Lfw/Neg;-><clinit>()V 1768 0 0 0 1 0
+0 0e 1
+method 9 Lfw/Neg;-><init>()V 1788 1 1 1 4 0
+0 70 3 1 0 26
+3 0e 1
+method 10 Lfw/Neg;->guarded(Ljava/lang/String;)Ljava/lang/String; 1572 3 1 3 11 1
+0 13 2 0 35
+2 12 1 1 7
+3 71 3 3 0 1 2 21
+6 0c 1 2
+7 11 1 2
+8 1a 2 2 42
+10 11 1 2
+method 11 Lfw/Neg;->stack(Ljava/lang/String;)Ljava/lang/String; 1624 4 1 3 19 0
+0 22 2 0 12
+2 70 3 1 0 32
+5 13 2 1 28
+7 12 1 2 7
+8 71 3 3 1 2 0 23
+11 6e 3 2 0 3 33
+14 6e 3 1 0 34
+17 0c 1 3
+18 11 1 3
+method 12 Lfw/Neg;->synced(Ljava/lang/String;)Ljava/lang/String; 1680 4 1 3 19 0
+0 22 2 0 12
+2 70 3 1 0 32
+5 13 2 1 22
+7 12 1 2 6
+8 71 3 3 1 2 0 24
+11 6e 3 2 0 3 33
+14 6e 3 1 0 34
+17 0c 1 3
+18 11 1 3
+method 13 Lfw/Neg;->uninit(Ljava/lang/String;)Ljava/lang/String; 1736 3 1 3 8 0
+0 13 2 0 42
+2 12 1 1 6
+3 71 3 3 0 1 2 6
+6 0c 1 2
+7 11 1 2
+class 3 Lfw/Use;
+method 14 Lfw/Use;-><init>()V 1988 1 1 1 4 0
+0 70 3 1 0 26
+3 0e 1
+method 15 Lfw/Use;->afterTouch(Ljava/lang/String;)Ljava/lang/String; 1812 3 1 3 11 0
+0 71 3 0 7
+3 13 2 0 15
+5 12 1 1 7
+6 71 3 3 0 1 2 6
+9 0c 1 2
+10 11 1 2
+method 16 Lfw/Use;->chained(Ljava/lang/String;)Ljava/lang/String; 1852 4 1 4 16 0
+0 22 2 0 12
+2 70 3 1 0 32
+5 12 1 1 0
+6 13 2 2 9
+8 71 3 4 1 2 0 3 20
+11 6e 3 1 0 34
+14 0c 1 3
+15 11 1 3
+method 17 Lfw/Use;->inlined(Ljava/lang/String;)Ljava/lang/String; 1900 4 1 3 19 0
+0 22 2 0 12
+2 70 3 1 0 32
+5 12 1 1 0
+6 13 2 2 9
+8 71 3 3 1 2 0 22
+11 6e 3 2 0 3 33
+14 6e 3 1 0 34
+17 0c 1 3
+18 11 1 3
+method 18 Lfw/Use;->joined(Ljava/lang/String;)Ljava/lang/String; 1956 3 1 3 8 0
+0 13 2 0 9
+2 12 1 1 6
+3 71 3 3 0 1 2 21
+6 0c 1 2
+7 11 1 2
+class 4 Lfw/W;
+method 19 Lfw/W;-><init>()V 2088 1 1 1 4 0
+0 70 3 1 0 26
+3 0e 1
+method 20 Lfw/W;->chain(IILjava/lang/StringBuilder;Ljava/lang/String;)Ljava/lang/StringBuilder; 2048 4 4 2 11 0
+0 71 3 2 0 1 3
+3 0c 1 0
+4 6e 3 2 2 0 33
+7 6e 3 2 2 3 33
+10 11 1 2
+method 21 Lfw/W;->join(IILjava/lang/String;)Ljava/lang/String; 2012 3 3 2 9 0
+0 71 3 2 0 1 3
+3 0c 1 0
+4 71 3 2 0 2 2
+7 0c 1 0
+8 11 1 0
+method 22 Lfw/W;->wrap(IILjava/lang/StringBuilder;)V 2112 3 3 2 8 0
+0 71 3 2 0 1 3
+3 0c 1 0
+4 6e 3 2 2 0 33
+7 0e 1
+method 23 Lfw/W;->wrapStack(IILjava/lang/StringBuilder;)V 2144 3 3 2 8 0
+0 71 3 2 0 1 1
+3 0c 1 0
+4 6e 3 2 2 0 33
+7 0e 1
+method 24 Lfw/W;->wrapSync(IILjava/lang/StringBuilder;)V 2176 4 3 2 15 2
+0 1c 2 0 7
+2 1d 1 0
+3 71 3 2 1 2 3
+6 0c 1 1
+7 6e 3 2 3 1 33
+10 1e 1 0
+11 0e 1
+12 0d 1 1
+13 1e 1 0
+14 27 1 1

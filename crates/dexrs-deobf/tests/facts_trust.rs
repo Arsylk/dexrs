@@ -37,9 +37,34 @@ const SETS: [&str; 6] = [
 ];
 const VARIANTS: [&str; 3] = ["", ".release", ".r8"];
 
-/// Lines of a dump that may differ from P3's: (file, line prefix). None so far: no deobf
-/// fixture uses reflection or `Unsafe` that §8.1 or the narrowings resolve.
-const ALLOWED: &[(&str, &str)] = &[];
+/// Lines of a dump that may differ from P3's: (file, line prefix). No deobf fixture uses
+/// reflection or `Unsafe` that §8.1 or the narrowings resolve. Since plugin run P5 the facts
+/// compute `during(D)` for a class with a singleton candidate (§10.6: a read through the
+/// frozen object obeys §4.6 rule 2), where P3 left the class's initialisation possibly
+/// running every method: the class lines of those classes.
+const ALLOWED: &[(&str, &str)] = &[
+    ("deobf-opaque.dex", "class Lop/Leaky;"),
+    ("deobf-opaque.dex", "class Lop/Sbox;"),
+    ("deobf-opaque.release.dex", "class Lop/Leaky;"),
+    ("deobf-opaque.release.dex", "class Lop/Sbox;"),
+    ("deobf-opaque.r8.dex", "class Lop/Leaky;"),
+    ("deobf-opaque.r8.dex", "class Lop/Sbox;"),
+    ("deobf-scratch.dex", "class Lobf/Api;"),
+    ("deobf-scratch.release.dex", "class Lobf/Api;"),
+    ("deobf-scratch.r8.dex", "class Lobf/Api;"),
+    (
+        "deobf-stringfog.dex",
+        "class Lcom/yausername/youtubedl_android/StringFog;",
+    ),
+    (
+        "deobf-stringfog.release.dex",
+        "class Lcom/yausername/youtubedl_android/StringFog;",
+    ),
+    (
+        "deobf-stringfog.r8.dex",
+        "class Lcom/yausername/youtubedl_android/StringFog;",
+    ),
+];
 
 fn method_name(p: &Program<'_>, m: MethodId) -> String {
     p.symbols().method_descriptor(m)

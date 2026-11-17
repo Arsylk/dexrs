@@ -11,7 +11,9 @@ use core::ops::Range;
 use dexrs_insn::CodeUnit;
 use dexrs_model::{FieldId, MethodId, Prim, ProtoId, StringId, TypeId};
 
-use crate::ids::{ArrayDataId, BlockId, CallSiteId, ExternId, MethodHandleId, TextId, ValueId};
+use crate::ids::{
+    ArrayDataId, BlockId, CallSiteId, ExternFieldId, ExternId, MethodHandleId, TextId, ValueId,
+};
 use crate::value::RegWidth;
 
 /// One IR instruction.
@@ -197,8 +199,9 @@ pub enum Op {
         dst: ValueId,
         /// The access width.
         kind: ElemKind,
-        /// The field.
-        field: FieldId,
+        /// The field: a program field, or a framework field without a `FieldId`
+        /// (deobfuscation stage only).
+        field: FieldTarget,
     },
     /// `field = value` (`sput*`).
     StaticPut {
@@ -919,6 +922,60 @@ impl ExternMethod {
     }
 }
 
+/// What a [`StaticGet`](Op::StaticGet) reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FieldTarget {
+    /// A field of the program's symbols.
+    Field(FieldId),
+    /// A framework static field without a `FieldId`, from
+    /// [`MethodIr::extern_fields`](crate::MethodIr::extern_fields): a read of the class-set
+    /// field its entry names. Only the deobfuscation stage creates it (`docs/DEOBF.md` §2.1),
+    /// for a reflective read it makes direct when the program never references the field.
+    Extern(ExternFieldId),
+}
+
+impl FieldTarget {
+    /// The field id, `None` for an extern field.
+    #[must_use]
+    pub const fn field(self) -> Option<FieldId> {
+        match self {
+            Self::Field(f) => Some(f),
+            Self::Extern(_) => None,
+        }
+    }
+}
+
+impl From<FieldId> for FieldTarget {
+    fn from(f: FieldId) -> Self {
+        Self::Field(f)
+    }
+}
+
+/// A framework static field that has no `FieldId`: the target of a
+/// [`FieldTarget::Extern`] read (`docs/IR.md` §1, `docs/DEOBF.md` §2.1).
+///
+/// The field resolves from `class` with `name` and `descriptor` by JVM field resolution
+/// over the class set (the class, its superinterfaces, then its superclass chain); `class`
+/// is the class the read prints against.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ExternField {
+    /// The class the read names.
+    pub class: TypeId,
+    /// The field's name.
+    pub name: Box<str>,
+    /// The field's type descriptor, such as `Ljava/math/MathContext;`.
+    pub descriptor: Box<str>,
+}
+
+impl ExternField {
+    /// Whether [`descriptor`](Self::descriptor) is one well-formed field type descriptor
+    /// (JVMS §4.3.2), by the rules of [`split_method_descriptor`].
+    #[must_use]
+    pub fn descriptor_is_well_formed(&self) -> bool {
+        field_type_len(&self.descriptor) == Some(self.descriptor.len())
+    }
+}
+
 /// The parameter descriptors and the return descriptor of method descriptor `d`
 /// (`(I[Ljava/lang/String;)V` gives `["I", "[Ljava/lang/String;"]` and `"V"`), or `None`
 /// when `d` is not a well-formed method descriptor (JVMS §4.3.3): every type is a
@@ -1150,6 +1207,24 @@ mod tests {
         assert_eq!(zero.len(), 0);
         assert_eq!(zero.elements().count(), 0);
         assert_eq!(zero.value(0), None);
+    }
+
+    #[test]
+    fn extern_fields_check_their_descriptor() {
+        let f = |d: &str| ExternField {
+            class: TypeId(1),
+            name: "DECIMAL64".into(),
+            descriptor: d.into(),
+        };
+        for good in ["I", "Ljava/math/MathContext;", "[[J"] {
+            assert!(f(good).descriptor_is_well_formed(), "{good}");
+        }
+        for bad in ["", "V", "II", "Ljava/math/MathContext", "(I)V", "L;"] {
+            assert!(!f(bad).descriptor_is_well_formed(), "{bad}");
+        }
+        let id = crate::ids::ExternFieldId(0);
+        assert_eq!(FieldTarget::Extern(id).field(), None);
+        assert_eq!(FieldTarget::from(FieldId(3)).field(), Some(FieldId(3)));
     }
 
     #[test]

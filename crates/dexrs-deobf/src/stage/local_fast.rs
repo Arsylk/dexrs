@@ -36,8 +36,11 @@ impl Cleaner<'_, '_> {
         max_len: usize,
         fuel: &mut Fuel,
     ) -> Option<KnownArray> {
+        // A value resting on a device range is no constant to a local array (§11.1): the
+        // array's contents, and every fold, root call, writer argument or request built from
+        // them, would carry no assumption.
         let known = |u: ValueId| match self.known.get(u.index()) {
-            Some(Some(super::Known::Value(w))) => Some(w.clone()),
+            Some(Some(super::Known::Value(w))) if self.taint_of(u).is_none() => Some(w.clone()),
             _ => None,
         };
         match self.same_block_array(v, at, max_len, &known, fuel) {

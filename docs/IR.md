@@ -23,22 +23,27 @@ pub struct MethodIr {
     pub locals_ended: u32,                 // local ranges a write ended early (§6)
     pub texts: Vec<Box<[u16]>>,            // TextId indexes this; empty unless the deobfuscation stage made the IR
     pub externs: Vec<ExternMethod>,        // ExternId indexes this; likewise
+    pub extern_fields: Vec<ExternField>,   // ExternFieldId indexes this; likewise
 }
 
 pub struct ExternMethod { pub class: TypeId, pub name: Box<str>, pub descriptor: Box<str> }
+pub struct ExternField  { pub class: TypeId, pub name: Box<str>, pub descriptor: Box<str> }
 
 pub struct LocalBinding { pub local: LocalRangeId, pub value: ValueId, pub at: CodeUnit }
 ```
 
 Ids are `u32` newtypes: `BlockId`, `InstId`, `ValueId`, `SwitchId`,
 `ArrayDataId`, `LocalRangeId`, which indexes `meta.locals` (the debug
-info's local variable ranges), and `TextId` and `ExternId`, which index the
-two tables only the deobfuscation stage fills (`docs/DEOBF.md` §2): a string
-the program's pool does not hold, as UTF-16 code units with lone surrogates
-kept, and a framework method that has no `MethodId` (its class has a
-`TypeId`; the method resolves from that class with that descriptor by JVM
-method resolution over the class set, `dexrs_types::resolve_framework_method`).
-A lifted IR has both tables empty. `MethodIr::const_string(&self, symbols,
+info's local variable ranges), and `TextId`, `ExternId` and `ExternFieldId`,
+which index the three tables only the deobfuscation stage fills
+(`docs/DEOBF.md` §2): a string the program's pool does not hold, as UTF-16
+code units with lone surrogates kept, a framework method that has no
+`MethodId` (its class has a `TypeId`; the method resolves from that class with
+that descriptor by JVM method resolution over the class set,
+`dexrs_types::resolve_framework_method`), and a framework static field that
+has no `FieldId` (the class that declares it, which the read prints against,
+its name and its type descriptor; plugin run P5).
+A lifted IR has the three tables empty. `MethodIr::const_string(&self, symbols,
 v: ValueId)` returns the UTF-16 code units of a `String` or `Text` constant
 alike, and every IR reader of string constants goes through it
 (`docs/DEOBF.md` §2.2). `CallSiteId` and `MethodHandleId` are
@@ -102,7 +107,7 @@ ArrayGet     { dst, kind: ElemKind, array, index }
 ArrayPut     { kind, array, index, value }
 InstanceGet  { dst, kind: ElemKind, obj, field: FieldId }
 InstancePut  { kind, obj, field: FieldId, value }
-StaticGet    { dst, kind, field: FieldId }
+StaticGet    { dst, kind, field: FieldTarget }   // Field(FieldId) | Extern(ExternFieldId)
 StaticPut    { kind, field: FieldId, value }
 Invoke       { dst: Option<ValueId>, kind: InvokeKind, target: InvokeTarget, args: Operands }
 MonitorEnter { obj }
@@ -113,10 +118,15 @@ MonitorExit  { obj }
 | Char | Short`. `InvokeKind` is `Virtual | Super | Direct | Static |
 Interface | Polymorphic | Custom`; `InvokeTarget` is `Method(MethodId)`,
 `Polymorphic { method: MethodId, proto: ProtoId }`, `CallSite(CallSiteId)` or
-`Extern(ExternId)` (deobfuscation stage only). `ConstValue::Text` and
-`InvokeTarget::Extern` keep both enums `Copy`. Every consumer handles the two
-variants explicitly: a `Text` constant is a `java.lang.String` constant like
-`String`, an `Extern` call is a call of the class-set method its entry names.
+`Extern(ExternId)` (deobfuscation stage only). `FieldTarget` is
+`Field(FieldId)` or `Extern(ExternFieldId)` (deobfuscation stage only, for a
+reflective static field read it makes direct); only `StaticGet` takes it, the
+other field operations name a `FieldId`. `ConstValue::Text`,
+`InvokeTarget::Extern` and `FieldTarget::Extern` keep the enums `Copy`. Every
+consumer handles the three variants explicitly: a `Text` constant is a
+`java.lang.String` constant like `String`, an `Extern` call is a call of the
+class-set method its entry names, an `Extern` read is a read of the class-set
+field its entry names.
 `dst` of an invoke is `Some` only when a `move-result*` consumed the result.
 
 ### Wide values
@@ -256,13 +266,15 @@ lifting (instruction count bounds `insts` and `values`, block splits bound
    matches that type, at a code unit inside the range (`start <= at <
    end`); the bindings strictly ascend by `(local, at, value)`, and
    `locals_ended` does not exceed the number of ranges.
-9. Every `TextId` and `ExternId` an instruction uses indexes its table; an
-   `Extern` entry's class is a valid `TypeId` of a class, its name is not
-   empty and its descriptor is a well-formed method descriptor; a `Text`
-   constant is hinted `Exact(java.lang.String)` (`Ref` when the program does
-   not intern that class, as for `const-string`). `ir::verify` checks the
-   indices and that an `Extern` call's kind is neither `Polymorphic` nor
-   `Custom`; `verify_with` checks the entries and the hints.
+9. Every `TextId`, `ExternId` and `ExternFieldId` an instruction uses indexes
+   its table; an `Extern` entry's class is a valid `TypeId` of a class, its
+   name is not empty and its descriptor is a well-formed method descriptor
+   (an extern field's, a well-formed field descriptor); a `Text` constant is
+   hinted `Exact(java.lang.String)` (`Ref` when the program does not intern
+   that class, as for `const-string`). `ir::verify` checks the indices and
+   that an `Extern` call's kind is neither `Polymorphic` nor `Custom`;
+   `verify_with` checks the entries, the hints, and an extern field read's
+   kind against its descriptor (rule 6, as for a field's type).
 
 `verify` checks the invariants that need no symbols. `verify_with(&ir,
 &symbols)` adds the width checks that need prototypes and field types:
@@ -297,9 +309,10 @@ B3 @0010  preds: B1(catch Ljava/lang/Exception;) B2(catch Ljava/lang/Exception;)
 ```
 
 A `Text` constant prints as `const text "<escaped UTF-16>"` (the escapes of
-`dexrs_ast::JString`) and an `Extern` call names its entry as
-`extern Lclass;->name(descriptor)`, so a cleaned IR prints as completely as a
-lifted one.
+`dexrs_ast::JString`), an `Extern` call names its entry as
+`extern Lclass;->name(descriptor)` and an extern field read as
+`sget.<kind> extern Lclass;->name:descriptor`, so a cleaned IR prints as
+completely as a lifted one.
 
 After the blocks come the array payloads, the try ranges, the line table,
 the local variables (one line each, headed by their `LocalRangeId`), one

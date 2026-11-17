@@ -19,8 +19,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 
 use dexrs_ir::{
-    BinOp, Block, Cond, ConstValue, ElemKind, ExternId, Fuel, InstId, InvokeKind, InvokeTarget,
-    LocalBinding, MethodIr, NumKind, Op, Terminator, TypeHint, ValueId,
+    BinOp, Block, Cond, ConstValue, ElemKind, ExternId, FieldTarget, Fuel, InstId, InvokeKind,
+    InvokeTarget, LocalBinding, MethodIr, NumKind, Op, Terminator, TypeHint, ValueId,
 };
 use dexrs_model::{AccessFlags, Prim, Program, Symbols, TypeId};
 
@@ -1060,9 +1060,26 @@ impl<'c, 'a> Cx<'c, 'a> {
                     self.def_pin(dst.0, set);
                 }
             }
-            Op::StaticGet { dst, field, .. } => {
+            Op::StaticGet {
+                dst,
+                field: FieldTarget::Field(field),
+                ..
+            } => {
                 if let Some(f) = self.symbols.get_field(field).copied() {
                     let set = self.desc_set(f.ty);
+                    self.def_pin(dst.0, set);
+                }
+            }
+            Op::StaticGet {
+                dst,
+                field: FieldTarget::Extern(x),
+                ..
+            } => {
+                if let Some(e) = ir.extern_field(x) {
+                    let set = match desc_prim(&e.descriptor) {
+                        Some(p) => Candidates::of(p),
+                        None => Candidates::REF,
+                    };
                     self.def_pin(dst.0, set);
                 }
             }

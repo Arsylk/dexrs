@@ -409,7 +409,7 @@ fn denote_at(
         }
         Op::StaticGet { field, .. } => {
             // The primitive classes (`Integer.TYPE` and the others) denote no program class.
-            let Some(fs) = s.get_field(field) else {
+            let Some(fs) = field.field().and_then(|f| s.get_field(f)) else {
                 return Denote::All;
             };
             let name = s.get_string(fs.name).unwrap_or("");

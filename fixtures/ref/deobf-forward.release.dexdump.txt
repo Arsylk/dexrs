@@ -1,0 +1,705 @@
+Processing 'fixtures/dex/deobf-forward.release.dex'...
+Opened 'fixtures/dex/deobf-forward.release.dex', DEX version '035'
+DEX file header:
+magic               : 'dex\n035\0'
+checksum            : 220efe32
+signature           : 72e9...d7f3
+file_size           : 4108
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 74
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 17
+type_ids_off        : 408 (0x000198)
+proto_ids_size      : 15
+proto_ids_off       : 476 (0x0001dc)
+field_ids_size      : 2
+field_ids_off       : 656 (0x000290)
+method_ids_size     : 37
+method_ids_off      : 672 (0x0002a0)
+class_defs_size     : 5
+class_defs_off      : 968 (0x0003c8)
+data_size           : 2980
+data_off            : 1128 (0x000468)
+
+Class #0            -
+  Class descriptor  : 'Lfw/Dec;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfw/Dec;)
+      name          : 'POOL'
+      type          : 'Ljava/lang/String;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      value         : "LEX]KXNON@ECDON^E_IBONYSDIONwpegoa`M_KXNON_DCDC^"
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfw/Dec;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000580:                                        |[000580] fw.Dec.<init>:()V
+000590: 7010 1a00 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@001a
+000596: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=14
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfw/Dec;
+
+    #1              : (in Lfw/Dec;)
+      name          : 'byCaller'
+      type          : '(II)Ljava/lang/String;'
+      access        : 0x0008 (STATIC)
+      code          -
+      registers     : 7
+      ins           : 2
+      outs          : 2
+      insns size    : 66 16-bit code units
+000468:                                        |[000468] fw.Dec.byCaller:(II)Ljava/lang/String;
+000478: 3a05 3a00                              |0000: if-ltz v5, 003a // +003a
+00047c: 3a06 3800                              |0002: if-ltz v6, 003a // +0038
+000480: d900 0530                              |0004: rsub-int/lit8 v0, v5, #int 48 // #30
+000484: 3606 3400                              |0006: if-gt v6, v0, 003a // +0034
+000488: 7100 2300 0000                         |0008: invoke-static {}, Ljava/lang/Thread;.currentThread:()Ljava/lang/Thread; // method@0023
+00048e: 0c00                                   |000b: move-result-object v0
+000490: 6e10 2400 0000                         |000c: invoke-virtual {v0}, Ljava/lang/Thread;.getStackTrace:()[Ljava/lang/StackTraceElement; // method@0024
+000496: 0c00                                   |000f: move-result-object v0
+000498: 2101                                   |0010: array-length v1, v0
+00049a: 1202                                   |0011: const/4 v2, #int 0 // #0
+00049c: 1223                                   |0012: const/4 v3, #int 2 // #2
+00049e: 3731 0d00                              |0013: if-le v1, v3, 0020 // +000d
+0004a2: 4600 0003                              |0015: aget-object v0, v0, v3
+0004a6: 6e10 1b00 0000                         |0017: invoke-virtual {v0}, Ljava/lang/StackTraceElement;.getClassName:()Ljava/lang/String; // method@001b
+0004ac: 0c00                                   |001a: move-result-object v0
+0004ae: 6e10 1f00 0000                         |001b: invoke-virtual {v0}, Ljava/lang/String;.length:()I // method@001f
+0004b4: 0a00                                   |001e: move-result v0
+0004b6: 2802                                   |001f: goto 0021 // +0002
+0004b8: 1200                                   |0020: const/4 v0, #int 0 // #0
+0004ba: 2361 0f00                              |0021: new-array v1, v6, [C // type@000f
+0004be: 3562 1100                              |0023: if-ge v2, v6, 0034 // +0011
+0004c2: 1a03 0800                              |0025: const-string v3, "LEX]KXNON@ECDON^E_IBONYSDIONwpegoa`M_KXNON_DCDC^" // string@0008
+0004c6: 9004 0502                              |0027: add-int v4, v5, v2
+0004ca: 6e20 1d00 4300                         |0029: invoke-virtual {v3, v4}, Ljava/lang/String;.charAt:(I)C // method@001d
+0004d0: 0a03                                   |002c: move-result v3
+0004d2: b703                                   |002d: xor-int/2addr v3, v0
+0004d4: 8e33                                   |002e: int-to-char v3, v3
+0004d6: 5003 0102                              |002f: aput-char v3, v1, v2
+0004da: d802 0201                              |0031: add-int/lit8 v2, v2, #int 1 // #01
+0004de: 28f0                                   |0033: goto 0023 // -0010
+0004e0: 2205 0b00                              |0034: new-instance v5, Ljava/lang/String; // type@000b
+0004e4: 7020 1c00 1500                         |0036: invoke-direct {v5, v1}, Ljava/lang/String;.<init>:([C)V // method@001c
+0004ea: 1105                                   |0039: return-object v5
+0004ec: 2205 0800                              |003a: new-instance v5, Ljava/lang/IllegalArgumentException; // type@0008
+0004f0: 1a06 3e00                              |003c: const-string v6, "range" // string@003e
+0004f4: 7020 1900 6500                         |003e: invoke-direct {v5, v6}, Ljava/lang/IllegalArgumentException;.<init>:(Ljava/lang/String;)V // method@0019
+0004fa: 2705                                   |0041: throw v5
+      catches       : (none)
+      positions     :
+        0x0008 line=38
+        0x0010 line=39
+        0x0021 line=40
+        0x0025 line=42
+        0x0034 line=44
+        0x003a line=36
+      locals        :
+        0x0000 - 0x0042 reg=5 (null) I
+        0x0000 - 0x0042 reg=6 (null) I
+
+    #2              : (in Lfw/Dec;)
+      name          : 'cat'
+      type          : '(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0008 (STATIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 5 16-bit code units
+0004fc:                                        |[0004fc] fw.Dec.cat:(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+00050c: 6e20 1e00 1000                         |0000: invoke-virtual {v0, v1}, Ljava/lang/String;.concat:(Ljava/lang/String;)Ljava/lang/String; // method@001e
+000512: 0c00                                   |0003: move-result-object v0
+000514: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=49
+      locals        :
+        0x0000 - 0x0005 reg=0 (null) Ljava/lang/String;
+        0x0000 - 0x0005 reg=1 (null) Ljava/lang/String;
+
+    #3              : (in Lfw/Dec;)
+      name          : 'dec'
+      type          : '(II)Ljava/lang/String;'
+      access        : 0x0008 (STATIC)
+      code          -
+      registers     : 6
+      ins           : 2
+      outs          : 2
+      insns size    : 43 16-bit code units
+000518:                                        |[000518] fw.Dec.dec:(II)Ljava/lang/String;
+000528: 3a04 2300                              |0000: if-ltz v4, 0023 // +0023
+00052c: 3a05 2100                              |0002: if-ltz v5, 0023 // +0021
+000530: d900 0430                              |0004: rsub-int/lit8 v0, v4, #int 48 // #30
+000534: 3605 1d00                              |0006: if-gt v5, v0, 0023 // +001d
+000538: 2350 0f00                              |0008: new-array v0, v5, [C // type@000f
+00053c: 1201                                   |000a: const/4 v1, #int 0 // #0
+00053e: 3551 1200                              |000b: if-ge v1, v5, 001d // +0012
+000542: 1a02 0800                              |000d: const-string v2, "LEX]KXNON@ECDON^E_IBONYSDIONwpegoa`M_KXNON_DCDC^" // string@0008
+000546: 9003 0401                              |000f: add-int v3, v4, v1
+00054a: 6e20 1d00 3200                         |0011: invoke-virtual {v2, v3}, Ljava/lang/String;.charAt:(I)C // method@001d
+000550: 0a02                                   |0014: move-result v2
+000552: df02 022a                              |0015: xor-int/lit8 v2, v2, #int 42 // #2a
+000556: 8e22                                   |0017: int-to-char v2, v2
+000558: 5002 0001                              |0018: aput-char v2, v0, v1
+00055c: d801 0101                              |001a: add-int/lit8 v1, v1, #int 1 // #01
+000560: 28ef                                   |001c: goto 000b // -0011
+000562: 2204 0b00                              |001d: new-instance v4, Ljava/lang/String; // type@000b
+000566: 7020 1c00 0400                         |001f: invoke-direct {v4, v0}, Ljava/lang/String;.<init>:([C)V // method@001c
+00056c: 1104                                   |0022: return-object v4
+00056e: 2204 0800                              |0023: new-instance v4, Ljava/lang/IllegalArgumentException; // type@0008
+000572: 1a05 3e00                              |0025: const-string v5, "range" // string@003e
+000576: 7020 1900 5400                         |0027: invoke-direct {v4, v5}, Ljava/lang/IllegalArgumentException;.<init>:(Ljava/lang/String;)V // method@0019
+00057c: 2704                                   |002a: throw v4
+      catches       : (none)
+      positions     :
+        0x0008 line=22
+        0x000d line=24
+        0x001d line=26
+        0x0023 line=20
+      locals        :
+        0x0000 - 0x002b reg=4 (null) I
+        0x0000 - 0x002b reg=5 (null) I
+
+  Virtual methods   -
+  source_file_idx   : 5 (Dec.java)
+
+Class #1            -
+  Class descriptor  : 'Lfw/Late;'
+  Access flags      : 0x1001 (PUBLIC SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfw/Late;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 22 16-bit code units
+0005bc:                                        |[0005bc] fw.Late.<clinit>:()V
+0005cc: 6200 0100                              |0000: sget-object v0, Lfw/Neg;.log:Ljava/lang/String; // field@0001
+0005d0: 2201 0c00                              |0002: new-instance v1, Ljava/lang/StringBuilder; // type@000c
+0005d4: 7010 2000 0100                         |0004: invoke-direct {v1}, Ljava/lang/StringBuilder;.<init>:()V // method@0020
+0005da: 6e20 2100 0100                         |0007: invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0021
+0005e0: 1a00 0f00                              |000a: const-string v0, "Late;" // string@000f
+0005e4: 6e20 2100 0100                         |000c: invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0021
+0005ea: 6e10 2200 0100                         |000f: invoke-virtual {v1}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0022
+0005f0: 0c00                                   |0012: move-result-object v0
+0005f2: 6900 0100                              |0013: sput-object v0, Lfw/Neg;.log:Ljava/lang/String; // field@0001
+0005f6: 0e00                                   |0015: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=13
+      locals        :
+
+    #1              : (in Lfw/Late;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0005f8:                                        |[0005f8] fw.Late.<init>:()V
+000608: 7010 1a00 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@001a
+00060e: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=11
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfw/Late;
+
+    #2              : (in Lfw/Late;)
+      name          : 'join'
+      type          : '(IILjava/lang/String;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 2
+      insns size    : 9 16-bit code units
+000598:                                        |[000598] fw.Late.join:(IILjava/lang/String;)Ljava/lang/String;
+0005a8: 7120 0300 1000                         |0000: invoke-static {v0, v1}, Lfw/Dec;.dec:(II)Ljava/lang/String; // method@0003
+0005ae: 0c00                                   |0003: move-result-object v0
+0005b0: 7120 0200 2000                         |0004: invoke-static {v0, v2}, Lfw/Dec;.cat:(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String; // method@0002
+0005b6: 0c00                                   |0007: move-result-object v0
+0005b8: 1100                                   |0008: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=22
+      locals        :
+        0x0000 - 0x0009 reg=0 (null) I
+        0x0000 - 0x0009 reg=1 (null) I
+        0x0000 - 0x0009 reg=2 (null) Ljava/lang/String;
+
+    #3              : (in Lfw/Late;)
+      name          : 'touch'
+      type          : '()V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 0
+      ins           : 0
+      outs          : 0
+      insns size    : 1 16-bit code units
+000610:                                        |[000610] fw.Late.touch:()V
+000620: 0e00                                   |0000: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 14 (Late.java)
+
+Class #2            -
+  Class descriptor  : 'Lfw/Neg;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfw/Neg;)
+      name          : 'log'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0008 (STATIC)
+      value         : ""
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfw/Neg;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 0
+      ins           : 0
+      outs          : 0
+      insns size    : 1 16-bit code units
+0006e8:                                        |[0006e8] fw.Neg.<clinit>:()V
+0006f8: 0e00                                   |0000: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfw/Neg;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0006fc:                                        |[0006fc] fw.Neg.<init>:()V
+00070c: 7010 1a00 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@001a
+000712: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=14
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfw/Neg;
+
+    #2              : (in Lfw/Neg;)
+      name          : 'guarded'
+      type          : '(Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 3
+      insns size    : 11 16-bit code units
+000624:                                        |[000624] fw.Neg.guarded:(Ljava/lang/String;)Ljava/lang/String;
+000634: 1300 2300                              |0000: const/16 v0, #int 35 // #23
+000638: 1271                                   |0002: const/4 v1, #int 7 // #7
+00063a: 7130 1500 1002                         |0003: invoke-static {v0, v1, v2}, Lfw/W;.join:(IILjava/lang/String;)Ljava/lang/String; // method@0015
+000640: 0c02                                   |0006: move-result-object v2
+000642: 1102                                   |0007: return-object v2
+000644: 1a02 2a00                              |0008: const-string v2, "bad" // string@002a
+000648: 1102                                   |000a: return-object v2
+      catches       : 1
+        0x0003 - 0x0007
+          Ljava/lang/IllegalArgumentException; -> 0x0008
+      positions     :
+        0x0003 line=36
+        0x0008 line=38
+      locals        :
+        0x0000 - 0x000b reg=2 (null) Ljava/lang/String;
+
+    #3              : (in Lfw/Neg;)
+      name          : 'stack'
+      type          : '(Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 3
+      insns size    : 19 16-bit code units
+000658:                                        |[000658] fw.Neg.stack:(Ljava/lang/String;)Ljava/lang/String;
+000668: 2200 0c00                              |0000: new-instance v0, Ljava/lang/StringBuilder; // type@000c
+00066c: 7010 2000 0000                         |0002: invoke-direct {v0}, Ljava/lang/StringBuilder;.<init>:()V // method@0020
+000672: 1301 1c00                              |0005: const/16 v1, #int 28 // #1c
+000676: 1272                                   |0007: const/4 v2, #int 7 // #7
+000678: 7130 1700 2100                         |0008: invoke-static {v1, v2, v0}, Lfw/W;.wrapStack:(IILjava/lang/StringBuilder;)V // method@0017
+00067e: 6e20 2100 3000                         |000b: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0021
+000684: 6e10 2200 0000                         |000e: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0022
+00068a: 0c03                                   |0011: move-result-object v3
+00068c: 1103                                   |0012: return-object v3
+      catches       : (none)
+      positions     :
+        0x0000 line=27
+        0x0008 line=28
+        0x000b line=29
+        0x000e line=30
+      locals        :
+        0x0000 - 0x0013 reg=3 (null) Ljava/lang/String;
+
+    #4              : (in Lfw/Neg;)
+      name          : 'synced'
+      type          : '(Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 3
+      insns size    : 19 16-bit code units
+000690:                                        |[000690] fw.Neg.synced:(Ljava/lang/String;)Ljava/lang/String;
+0006a0: 2200 0c00                              |0000: new-instance v0, Ljava/lang/StringBuilder; // type@000c
+0006a4: 7010 2000 0000                         |0002: invoke-direct {v0}, Ljava/lang/StringBuilder;.<init>:()V // method@0020
+0006aa: 1301 1600                              |0005: const/16 v1, #int 22 // #16
+0006ae: 1262                                   |0007: const/4 v2, #int 6 // #6
+0006b0: 7130 1800 2100                         |0008: invoke-static {v1, v2, v0}, Lfw/W;.wrapSync:(IILjava/lang/StringBuilder;)V // method@0018
+0006b6: 6e20 2100 3000                         |000b: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0021
+0006bc: 6e10 2200 0000                         |000e: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0022
+0006c2: 0c03                                   |0011: move-result-object v3
+0006c4: 1103                                   |0012: return-object v3
+      catches       : (none)
+      positions     :
+        0x0000 line=19
+        0x0008 line=20
+        0x000b line=21
+        0x000e line=22
+      locals        :
+        0x0000 - 0x0013 reg=3 (null) Ljava/lang/String;
+
+    #5              : (in Lfw/Neg;)
+      name          : 'uninit'
+      type          : '(Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 3
+      insns size    : 8 16-bit code units
+0006c8:                                        |[0006c8] fw.Neg.uninit:(Ljava/lang/String;)Ljava/lang/String;
+0006d8: 1300 2a00                              |0000: const/16 v0, #int 42 // #2a
+0006dc: 1261                                   |0002: const/4 v1, #int 6 // #6
+0006de: 7130 0600 1002                         |0003: invoke-static {v0, v1, v2}, Lfw/Late;.join:(IILjava/lang/String;)Ljava/lang/String; // method@0006
+0006e4: 0c02                                   |0006: move-result-object v2
+0006e6: 1102                                   |0007: return-object v2
+      catches       : (none)
+      positions     :
+        0x0003 line=44
+      locals        :
+        0x0000 - 0x0008 reg=2 (null) Ljava/lang/String;
+
+  Virtual methods   -
+  source_file_idx   : 28 (Neg.java)
+
+Class #3            -
+  Class descriptor  : 'Lfw/Use;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfw/Use;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0007c4:                                        |[0007c4] fw.Use.<init>:()V
+0007d4: 7010 1a00 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@001a
+0007da: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=10
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfw/Use;
+
+    #1              : (in Lfw/Use;)
+      name          : 'afterTouch'
+      type          : '(Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 3
+      insns size    : 11 16-bit code units
+000714:                                        |[000714] fw.Use.afterTouch:(Ljava/lang/String;)Ljava/lang/String;
+000724: 7100 0700 0000                         |0000: invoke-static {}, Lfw/Late;.touch:()V // method@0007
+00072a: 1300 0f00                              |0003: const/16 v0, #int 15 // #f
+00072e: 1271                                   |0005: const/4 v1, #int 7 // #7
+000730: 7130 0600 1002                         |0006: invoke-static {v0, v1, v2}, Lfw/Late;.join:(IILjava/lang/String;)Ljava/lang/String; // method@0006
+000736: 0c02                                   |0009: move-result-object v2
+000738: 1102                                   |000a: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=35
+        0x0006 line=36
+      locals        :
+        0x0000 - 0x000b reg=2 (null) Ljava/lang/String;
+
+    #2              : (in Lfw/Use;)
+      name          : 'chained'
+      type          : '(Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 4
+      insns size    : 16 16-bit code units
+00073c:                                        |[00073c] fw.Use.chained:(Ljava/lang/String;)Ljava/lang/String;
+00074c: 2200 0c00                              |0000: new-instance v0, Ljava/lang/StringBuilder; // type@000c
+000750: 7010 2000 0000                         |0002: invoke-direct {v0}, Ljava/lang/StringBuilder;.<init>:()V // method@0020
+000756: 1201                                   |0005: const/4 v1, #int 0 // #0
+000758: 1302 0900                              |0006: const/16 v2, #int 9 // #9
+00075c: 7140 1400 2130                         |0008: invoke-static {v1, v2, v0, v3}, Lfw/W;.chain:(IILjava/lang/StringBuilder;Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0014
+000762: 6e10 2200 0000                         |000b: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0022
+000768: 0c03                                   |000e: move-result-object v3
+00076a: 1103                                   |000f: return-object v3
+      catches       : (none)
+      positions     :
+        0x0000 line=23
+        0x0008 line=24
+        0x000b line=25
+      locals        :
+        0x0000 - 0x0010 reg=3 (null) Ljava/lang/String;
+
+    #3              : (in Lfw/Use;)
+      name          : 'inlined'
+      type          : '(Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 3
+      insns size    : 19 16-bit code units
+00076c:                                        |[00076c] fw.Use.inlined:(Ljava/lang/String;)Ljava/lang/String;
+00077c: 2200 0c00                              |0000: new-instance v0, Ljava/lang/StringBuilder; // type@000c
+000780: 7010 2000 0000                         |0002: invoke-direct {v0}, Ljava/lang/StringBuilder;.<init>:()V // method@0020
+000786: 1201                                   |0005: const/4 v1, #int 0 // #0
+000788: 1302 0900                              |0006: const/16 v2, #int 9 // #9
+00078c: 7130 1600 2100                         |0008: invoke-static {v1, v2, v0}, Lfw/W;.wrap:(IILjava/lang/StringBuilder;)V // method@0016
+000792: 6e20 2100 3000                         |000b: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0021
+000798: 6e10 2200 0000                         |000e: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0022
+00079e: 0c03                                   |0011: move-result-object v3
+0007a0: 1103                                   |0012: return-object v3
+      catches       : (none)
+      positions     :
+        0x0000 line=15
+        0x0008 line=16
+        0x000b line=17
+        0x000e line=18
+      locals        :
+        0x0000 - 0x0013 reg=3 (null) Ljava/lang/String;
+
+    #4              : (in Lfw/Use;)
+      name          : 'joined'
+      type          : '(Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 3
+      insns size    : 8 16-bit code units
+0007a4:                                        |[0007a4] fw.Use.joined:(Ljava/lang/String;)Ljava/lang/String;
+0007b4: 1300 0900                              |0000: const/16 v0, #int 9 // #9
+0007b8: 1261                                   |0002: const/4 v1, #int 6 // #6
+0007ba: 7130 1500 1002                         |0003: invoke-static {v0, v1, v2}, Lfw/W;.join:(IILjava/lang/String;)Ljava/lang/String; // method@0015
+0007c0: 0c02                                   |0006: move-result-object v2
+0007c2: 1102                                   |0007: return-object v2
+      catches       : (none)
+      positions     :
+        0x0003 line=30
+      locals        :
+        0x0000 - 0x0008 reg=2 (null) Ljava/lang/String;
+
+  Virtual methods   -
+  source_file_idx   : 30 (Use.java)
+
+Class #4            -
+  Class descriptor  : 'Lfw/W;'
+  Access flags      : 0x1001 (PUBLIC SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfw/W;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000828:                                        |[000828] fw.W.<init>:()V
+000838: 7010 1a00 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@001a
+00083e: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=11
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfw/W;
+
+    #1              : (in Lfw/W;)
+      name          : 'chain'
+      type          : '(IILjava/lang/StringBuilder;Ljava/lang/String;)Ljava/lang/StringBuilder;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 4
+      ins           : 4
+      outs          : 2
+      insns size    : 11 16-bit code units
+000800:                                        |[000800] fw.W.chain:(IILjava/lang/StringBuilder;Ljava/lang/String;)Ljava/lang/StringBuilder;
+000810: 7120 0300 1000                         |0000: invoke-static {v0, v1}, Lfw/Dec;.dec:(II)Ljava/lang/String; // method@0003
+000816: 0c00                                   |0003: move-result-object v0
+000818: 6e20 2100 0200                         |0004: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0021
+00081e: 6e20 2100 3200                         |0007: invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0021
+000824: 1102                                   |000a: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=24
+      locals        :
+        0x0000 - 0x000b reg=0 (null) I
+        0x0000 - 0x000b reg=1 (null) I
+        0x0000 - 0x000b reg=2 (null) Ljava/lang/StringBuilder;
+        0x0000 - 0x000b reg=3 (null) Ljava/lang/String;
+
+    #2              : (in Lfw/W;)
+      name          : 'join'
+      type          : '(IILjava/lang/String;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 2
+      insns size    : 9 16-bit code units
+0007dc:                                        |[0007dc] fw.W.join:(IILjava/lang/String;)Ljava/lang/String;
+0007ec: 7120 0300 1000                         |0000: invoke-static {v0, v1}, Lfw/Dec;.dec:(II)Ljava/lang/String; // method@0003
+0007f2: 0c00                                   |0003: move-result-object v0
+0007f4: 7120 0200 2000                         |0004: invoke-static {v0, v2}, Lfw/Dec;.cat:(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String; // method@0002
+0007fa: 0c00                                   |0007: move-result-object v0
+0007fc: 1100                                   |0008: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=29
+      locals        :
+        0x0000 - 0x0009 reg=0 (null) I
+        0x0000 - 0x0009 reg=1 (null) I
+        0x0000 - 0x0009 reg=2 (null) Ljava/lang/String;
+
+    #3              : (in Lfw/W;)
+      name          : 'wrap'
+      type          : '(IILjava/lang/StringBuilder;)V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 2
+      insns size    : 8 16-bit code units
+000840:                                        |[000840] fw.W.wrap:(IILjava/lang/StringBuilder;)V
+000850: 7120 0300 1000                         |0000: invoke-static {v0, v1}, Lfw/Dec;.dec:(II)Ljava/lang/String; // method@0003
+000856: 0c00                                   |0003: move-result-object v0
+000858: 6e20 2100 0200                         |0004: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0021
+00085e: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=14
+      locals        :
+        0x0000 - 0x0008 reg=0 (null) I
+        0x0000 - 0x0008 reg=1 (null) I
+        0x0000 - 0x0008 reg=2 (null) Ljava/lang/StringBuilder;
+
+    #4              : (in Lfw/W;)
+      name          : 'wrapStack'
+      type          : '(IILjava/lang/StringBuilder;)V'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 2
+      insns size    : 8 16-bit code units
+000860:                                        |[000860] fw.W.wrapStack:(IILjava/lang/StringBuilder;)V
+000870: 7120 0100 1000                         |0000: invoke-static {v0, v1}, Lfw/Dec;.byCaller:(II)Ljava/lang/String; // method@0001
+000876: 0c00                                   |0003: move-result-object v0
+000878: 6e20 2100 0200                         |0004: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0021
+00087e: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=39
+      locals        :
+        0x0000 - 0x0008 reg=0 (null) I
+        0x0000 - 0x0008 reg=1 (null) I
+        0x0000 - 0x0008 reg=2 (null) Ljava/lang/StringBuilder;
+
+    #5              : (in Lfw/W;)
+      name          : 'wrapSync'
+      type          : '(IILjava/lang/StringBuilder;)V'
+      access        : 0x20009 (PUBLIC STATIC DECLARED_SYNCHRONIZED)
+      code          -
+      registers     : 4
+      ins           : 3
+      outs          : 2
+      insns size    : 15 16-bit code units
+000880:                                        |[000880] fw.W.wrapSync:(IILjava/lang/StringBuilder;)V
+000890: 1c00 0700                              |0000: const-class v0, Lfw/W; // type@0007
+000894: 1d00                                   |0002: monitor-enter v0
+000896: 7120 0300 2100                         |0003: invoke-static {v1, v2}, Lfw/Dec;.dec:(II)Ljava/lang/String; // method@0003
+00089c: 0c01                                   |0006: move-result-object v1
+00089e: 6e20 2100 1300                         |0007: invoke-virtual {v3, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0021
+0008a4: 1e00                                   |000a: monitor-exit v0
+0008a6: 0e00                                   |000b: return-void
+0008a8: 0d01                                   |000c: move-exception v1
+0008aa: 1e00                                   |000d: monitor-exit v0
+0008ac: 2701                                   |000e: throw v1
+      catches       : 2
+        0x0003 - 0x000a
+          <any> -> 0x000c
+        0x000d - 0x000e
+          <any> -> 0x000c
+      positions     :
+        0x0003 line=34
+        0x000a line=35
+      locals        :
+        0x0000 - 0x000f reg=1 (null) I
+        0x0000 - 0x000f reg=2 (null) I
+        0x0000 - 0x000f reg=3 (null) Ljava/lang/StringBuilder;
+
+  Virtual methods   -
+  source_file_idx   : 34 (W.java)
+

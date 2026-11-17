@@ -16,6 +16,9 @@
 //!   for clean's folds of non-call instructions and for builder replay (§5.4).
 //! - [`Evaluator::run_prefix`] (module `prefix`) runs a straight-line prefix (§4.5) over a
 //!   frame, leniently: what it cannot evaluate becomes unknown instead of refusing.
+//! - [`Evaluator::call_out_param`] evaluates an out-param writer on a fresh array and reads
+//!   back what it stored (§10.1); [`Evaluator::appended_key`] reads a blob as §11.2's
+//!   appended-key decryptor would, through the JVM helper.
 //!
 //! Fuel: one unit per IR instruction and terminator executed, per JDK call §3.3's charge,
 //! one plus the element count per array allocation, the recorded lift cost of every callee
@@ -25,15 +28,19 @@
 //! root call one unit per array element and string code unit of its arguments and of its
 //! returned value.
 
+mod appended;
 pub mod arith;
 mod dispatch;
+mod frozen;
 mod helper;
 mod interp;
+mod outparam;
 mod reflective;
 #[cfg(test)]
 mod reflective_jvm;
 
 pub use helper::{HELPER_CONSTRUCTED, P15_CONFIRMED};
+pub use outparam::OutParamOutcome;
 
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
@@ -222,6 +229,12 @@ pub struct CallOutcome {
     pub effects: Effects,
     /// The fuel the evaluation charged.
     pub fuel: u64,
+    /// For a call of a device-range getter (`docs/DEOBF.md` §11.1, a row of
+    /// [`crate::jdk::ranges::RANGES`]), whose `result` is then
+    /// [`Reason::DeviceRange`]: the getter's range, resting on its row. `None` for every
+    /// other call. It is reported whatever `device-ranges` says: the stage folds what the
+    /// range algebra proves in that mode and counts it otherwise.
+    pub range: Option<crate::jdk::ranges::RangeValue>,
 }
 
 /// The values of one method's IR during an evaluation: an evaluator value per SSA value, or
@@ -398,6 +411,15 @@ pub struct Evaluator<'a, 'p> {
     /// The slots of [`Effects::receivers`] in the order the current evaluation first used them
     /// as receivers, as [`init_log`](Self::init_log) mirrors the classes.
     pub(crate) receiver_log: Vec<u16>,
+    /// The argument [`Evaluator::call_out_param`] reads back, while it evaluates.
+    out_slot: Option<u16>,
+    /// That argument's value in the current evaluation.
+    out_value: Option<EvalValue>,
+    /// What else the caller holds after that evaluation: the other arguments' values and
+    /// the returned value, whose reachable arrays an out-param element must not share.
+    out_visible: Vec<EvalValue>,
+    /// The memo of [`Evaluator::call_out_param`], by call and argument.
+    out_memo: HashMap<(RootCall, u16), OutParamOutcome>,
 }
 
 impl std::fmt::Debug for Evaluator<'_, '_> {
@@ -456,6 +478,10 @@ impl<'a, 'p> Evaluator<'a, 'p> {
             reflect_depth: 0,
             init_log: Vec::new(),
             receiver_log: Vec::new(),
+            out_slot: None,
+            out_value: None,
+            out_visible: Vec::new(),
+            out_memo: HashMap::new(),
         }
     }
 
@@ -530,6 +556,7 @@ impl<'a, 'p> Evaluator<'a, 'p> {
     /// Forgets the memo of root calls (its outcomes depend on the helper, §3.4).
     pub(crate) fn clear_memo(&mut self) {
         self.memo.clear();
+        self.out_memo.clear();
         self.memo_units = 0;
     }
 
@@ -614,6 +641,10 @@ impl<'a, 'p> Evaluator<'a, 'p> {
     /// Evaluates one root call (§5.3), memoised for the life of the evaluator: a hit returns
     /// the recorded outcome and charges the fuel the miss charged.
     ///
+    /// A static call of a device-range getter (§11.1, [`crate::jdk::ranges::RANGES`]) is not
+    /// evaluated: it is refused with [`Reason::DeviceRange`] and its outcome carries the
+    /// getter's range ([`CallOutcome::range`]), for one unit of fuel.
+    ///
     /// The call charges, besides its evaluation, one unit per array element and string
     /// code unit of its arguments (importing them) and of its returned value (exporting
     /// it), as §3.3 charges a JDK call's arguments and result.
@@ -625,8 +656,12 @@ impl<'a, 'p> Evaluator<'a, 'p> {
                     result: Err(Refusal::budget()),
                     effects: Effects::default(),
                     fuel: out.fuel,
+                    range: None,
                 };
             }
+            return out;
+        }
+        if let Some(out) = self.range_call(call, fuel) {
             return out;
         }
         let start = fuel.remaining();
@@ -637,6 +672,7 @@ impl<'a, 'p> Evaluator<'a, 'p> {
             result,
             effects,
             fuel: start - fuel.remaining(),
+            range: None,
         };
         // A refusal for lack of fuel depends on the budget left, not on the call, and a
         // helper failure is not an answer: neither is memoised. Past the memo's bound
@@ -662,6 +698,35 @@ impl<'a, 'p> Evaluator<'a, 'p> {
             }
         }
         out
+    }
+
+    /// A root call of a device-range getter (§11.1): one unit of fuel, the getter's class
+    /// initialisation and API level as a framework static's, and its range; `None` for any
+    /// other call. Not memoised (it costs what a hit would).
+    fn range_call(&mut self, call: &RootCall, fuel: &mut Fuel) -> Option<CallOutcome> {
+        if call.kind != InvokeKind::Static {
+            return None;
+        }
+        let (row, class) = self.range_row(call.method)?;
+        let mut effects = Effects::default();
+        if fuel.consume(1).is_err() {
+            return Some(CallOutcome {
+                result: Err(Refusal::budget()),
+                effects,
+                fuel: 1,
+                range: None,
+            });
+        }
+        if let Some(t) = class {
+            effects.inits.insert(t);
+        }
+        effects.max_api = row.api;
+        Some(CallOutcome {
+            result: Err(Refusal::new(Reason::DeviceRange, row.name)),
+            effects,
+            fuel: 1,
+            range: Some(crate::jdk::ranges::RangeValue::of_row(row)),
+        })
     }
 
     /// One evaluation of `call` from a new start, with its effects.
@@ -735,6 +800,15 @@ impl<'a, 'p> Evaluator<'a, 'p> {
             };
             args.push(self.import(&a.value, origin)?);
         }
+        if let Some(k) = self.out_slot {
+            self.out_value = args.get(usize::from(k)).cloned();
+            self.out_visible = args
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| i != usize::from(k))
+                .map(|(_, a)| a.clone())
+                .collect();
+        }
         let names = self.names(call.method)?;
         if call.kind == InvokeKind::Static {
             if let Some(class) = self.declaring_class(call.method, call.kind) {
@@ -748,6 +822,9 @@ impl<'a, 'p> Evaluator<'a, 'p> {
         let Some(v) = out else {
             return Ok(Returned::Void);
         };
+        if self.out_slot.is_some() {
+            self.out_visible.push(v.clone());
+        }
         let ret = names.ret.clone();
         // Exporting is bounded by the fuel left, and charged per element produced.
         let limit = usize::try_from(self.fuel.remaining()).unwrap_or(usize::MAX);

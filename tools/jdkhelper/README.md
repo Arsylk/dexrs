@@ -74,6 +74,14 @@ resolve, `Class.forName` sees the table's classes only, and nothing calls `setAc
 | `Character` | the table methods outside the Unicode lists, from API 14 | `isUpperCase`, `isLowerCase`, `getNumericValue` (ART reads other properties) |
 | `String` | `toUpperCase(Locale)`, `toLowerCase(Locale)` (language other than tr, az, lt, el; no surrogate, no listed code point, no U+0130 or U+03A3 when lowercasing), `strip*`, `isBlank`, and the regex methods in the subset of `Regex.java` | the no-argument case conversions, `equalsIgnoreCase`, `compareToIgnoreCase` |
 
+The appended-key decryptor of `docs/DEOBF.md` §11.2 (an opt-in assumption mode) needs no member
+of its own: `dexrs-deobf` (`jdk::appended`) sends `Cipher.doFinal([B)[B` on the recipe
+`Cipher.getInstance(<cipher>)`, `init(DECRYPT_MODE, new SecretKeySpec(<the blob's last
+key-tail-len bytes>, <the cipher's algorithm>))`, with the bytes before the key, under the rules
+of the `Cipher` row above; the `dexrs` binary probes `Cipher.getInstance(<cipher>)` once at the
+start of a run with the mode on and reports a refusal on standard error. The self-test decrypts
+one such blob.
+
 Caps (`docs/DEOBF.md` §3.3): strings, arrays and results of at most 2^22 elements; `BigInteger`
 operands of at most 2^16 bits (results 2^17), `modPow` over at most 8192 bits, `BigDecimal`
 scales of at most 20,000; at most 4096 recipe steps per request; regex patterns of 8192

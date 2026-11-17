@@ -2,9 +2,12 @@
 //!
 //! [`scan`](IrStage::scan) and [`merge`](IrStage::merge) delegate to the facts
 //! ([`scan_class`](crate::scan_class), [`merge_scans`](crate::merge_scans)).
-//! [`clean`](IrStage::clean) runs [`clean_method`] on one method:
+//! [`clean`](IrStage::clean) runs [`clean_method_hooked`] on one method:
 //!
-//! 1. **Knowledge** (fold.rs): one pass over the reachable blocks in reverse postorder
+//! 0. **Forwarding wrappers** (inline.rs, §9): calls of obfuscators' forwarding wrappers are
+//!    inlined into a new IR first, which the rest of the stage cleans as if lifted.
+//! 1. **Knowledge** (fold.rs, with outparam.rs for §10.1's out-param decoders and assume.rs for
+//!    §11.1's device ranges): one pass over the reachable blocks in reverse postorder
 //!    proves values constant, in the value form: constants, arithmetic and conversions
 //!    (§6.2 `fold-consts`), constant static and instance reads (§4.6, §4.7), element reads
 //!    of static tables (§4.4) and local arrays (§5.5), calls of program methods and JDK
@@ -21,20 +24,28 @@
 //!    primitive arguments and the re-boxing of a primitive result that something reads; its
 //!    result's reads read the rewrite's. The `Boxed.valueOf(x).xxxValue()` pairs this leaves,
 //!    and any others, collapse to `x`.
-//! 3. **Fold boundary** (§6.1, §6.3, §6.4): a proven value replaces the uses of the original
+//!    Reflective reads of static fields become the field reads (fieldread.rs, rewrite 2 of
+//!    plugin run P5).
+//! 3. **Assumption resolvers and pipelines** (assume.rs, pipelines.rs): §11.2's appended-key
+//!    decryptor (in its mode) and the replacement pipelines of `docs/PLUGINS.md` §4.4, last,
+//!    on the calls the built-ins left alone.
+//! 4. **Fold boundary** (§6.1, §6.3, §6.4): a proven value replaces the uses of the original
 //!    only when it is representable, fits its type, is fresh when it is an array, cannot be
 //!    told apart by identity in the method, and is not a decoy name (`suppress-decoy-lookups`).
-//! 4. **Removals** (sweep.rs, §7): the folded-calls, dead-pure, dead-array and consumed-blob
+//! 5. **Removals** (sweep.rs, §7): the folded-calls, dead-pure, dead-array and consumed-blob
 //!    sweeps in one fixpoint under the removal rule of §7.1, then dead builders, box
 //!    `valueOf`, framework queries and reflective scaffolding (§7.3); stores are kept (§7.2).
 //!    Catch edges that no remaining throwing instruction reaches, and those a de-indirection
 //!    drops, go, and blocks no longer reachable go with them. Use counts are of the cleaned
 //!    IR: a rewritten call reads what it emits, a substituted value's reads its substitute.
-//! 5. **Rebuild** (rebuild.rs): a new [`MethodIr`] built with [`IrBuilder`](dexrs_ir::IrBuilder)
+//! 6. **Rebuild** (rebuild.rs): a new [`MethodIr`] built with [`IrBuilder`](dexrs_ir::IrBuilder)
 //!    from the lifted one; the input IR is never changed (§1.1).
 //!
-//! The records (§12.2) are the method's [`MethodDeobf`]: value folds, then de-indirections
-//! (and collapsed unboxings), then branch folds, then removals, each in `at` order. [`method_notes`] renders the method comment and
+//! The records (§12.2) are the method's [`MethodDeobf`]: the inlined wrappers, then value folds
+//! (assumption and pipeline folds carrying their assumption), then de-indirections (and
+//! collapsed unboxings), then branch folds, then removals, each in `at` order. The record's
+//! refusal map also counts, apart from refusals, the rewrites of plugin run P5
+//! ([`REWRITE_KEYS`]) and §11.2's discards ([`APPENDED_DISCARD_KEY`]). [`method_notes`] renders the method comment and
 //! [`stage_report`] the stage's section of `report.json` (§12.3).
 
 #![allow(
@@ -42,11 +53,16 @@
     reason = "instruction, value, block and symbol-table names as the IR code writes them"
 )]
 
+mod assume;
 mod deindirect;
+mod fieldread;
 mod fold;
 mod handlers;
+mod inline;
 mod local_fast;
 mod notes;
+mod outparam;
+mod pipelines;
 mod rebuild;
 mod report;
 mod slice;
@@ -60,8 +76,9 @@ use std::rc::Rc;
 use dexrs_ir::{BlockId, EdgeKind, Fuel, InstId, MethodIr, ValueId};
 use dexrs_model::{ClassId, CodeUnit, MethodId, Program, TypeId};
 use dexrs_plugin::{
-    ClassScan, FoldKind, FoldRecord, FoldRoot, IrStage, JdkOracle, MemberRef, MethodDeobf,
-    PluginOptions, StageCx, StageFacts, StageMethod, StageOutcome, StageReport, WireValue,
+    ClassScan, FoldKind, FoldRecord, FoldRoot, IrStage, JdkFailure, JdkOracle, MemberRef,
+    MethodDeobf, PipelineHost, PluginOptions, StageCx, StageFacts, StageMethod, StageOutcome,
+    StageReport, WireValue,
 };
 
 use crate::eval::{EvalCx, Evaluator};
@@ -71,6 +88,7 @@ use crate::options::DeobfOptions;
 use crate::refusal::{EvalResult, Reason, Refusal};
 use crate::{Effects, StringDecrypt};
 
+pub use assume::APPENDED_DISCARD_KEY;
 pub use deindirect::MAX_PEEL;
 pub use notes::method_notes;
 pub use report::stage_report;
@@ -90,6 +108,25 @@ pub const TRUST_READ_KEYS: [&str; 3] = [
     "assumes-trust-statics-b",
     "assumes-trust-statics-c",
 ];
+
+/// The refusal-map key under which a method's record counts the unread `Class.forName` calls of
+/// a program class it removed because §7.1 (c) guarantees the class's initialisation at the call
+/// (rewrite 1 of plugin run P5, a §7.3 amendment). Not a refusal: the report lists it among the
+/// rewrites (§12.3).
+pub const FORNAME_KEY: &str = "rewrites-forname";
+
+/// The refusal-map key under which a method's record counts the reflective reads of a static
+/// field it made direct (rewrite 2 of plugin run P5, an amendment of §8.2's last paragraph).
+/// Not a refusal: the report lists it among the rewrites.
+pub const FIELD_READ_KEY: &str = "rewrites-field-read";
+
+/// The refusal-map key under which a method's record counts the out-param decoder calls the
+/// out-param sweep removed with their `new T[n]` (§10.1, §7.3's row). Not a refusal: the report
+/// lists it among the rewrites.
+pub const OUT_PARAM_CALL_KEY: &str = "rewrites-out-param-call";
+
+/// The refusal-map keys that count rewrites rather than refusals, in report order.
+pub const REWRITE_KEYS: [&str; 3] = [FORNAME_KEY, FIELD_READ_KEY, OUT_PARAM_CALL_KEY];
 
 impl IrStage for StringDecrypt {
     fn scan(
@@ -123,7 +160,16 @@ impl IrStage for StringDecrypt {
         let opts = DeobfOptions::from_plugin(cx.opts);
         let empty = EvalFacts::new();
         let facts = facts.as_any().downcast_ref::<EvalFacts>().unwrap_or(&empty);
-        clean_method_with(program, facts, ir, &opts, cx.lift, cx.jdk, fuel)
+        clean_method_hooked(
+            program,
+            facts,
+            ir,
+            &opts,
+            cx.lift,
+            cx.jdk,
+            cx.pipelines,
+            fuel,
+        )
     }
 
     fn notes(&self, record: &MethodDeobf, opts: &PluginOptions) -> Vec<Box<str>> {
@@ -177,18 +223,83 @@ pub fn clean_method_with(
     jdk: Option<&dyn JdkOracle>,
     fuel: &mut Fuel,
 ) -> StageOutcome {
+    clean_method_hooked(program, facts, ir, opts, lift, jdk, None, fuel)
+}
+
+/// Cleans one method's lifted IR as [`clean_method_with`] does, with `pipelines` as the run's
+/// replacement-pipeline host (`StageCx::pipelines`, `docs/PLUGINS.md` §4.4): the stage's last
+/// resolver asks the registered pipelines about the calls the built-ins left alone. `None`, or
+/// a host with no pipeline registered, gives exactly [`clean_method_with`]'s outcome. A
+/// transport failure of the host, or a response that does not decode, is `Fatal`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the stage's inputs, as StageCx carries them"
+)]
+pub fn clean_method_hooked(
+    program: &Program<'_>,
+    facts: &EvalFacts,
+    ir: &MethodIr,
+    opts: &DeobfOptions,
+    lift: &(dyn Fn(MethodId, &mut Fuel) -> Option<MethodIr> + Sync),
+    jdk: Option<&dyn JdkOracle>,
+    pipelines: Option<&dyn PipelineHost>,
+    fuel: &mut Fuel,
+) -> StageOutcome {
     let cx = EvalCx {
         program,
         facts,
         opts,
         lift,
     };
-    let mut cleaner = Cleaner::new(cx, ir, jdk);
+    let mut first = Cleaner::new(cx, ir, jdk);
+    first.pipelines = pipelines;
+    // Forwarding wrappers (§9) are inlined before anything else, so that the constants at
+    // their call sites reach the calls in their bodies; the stage then cleans the new IR.
+    // The pre-pass evaluates nothing: its only refusal is the budget.
+    let Ok(splices) = first.forwarders(fuel) else {
+        let mut record = first.record.without_folds();
+        record.refuse("budget");
+        return StageOutcome::Refused {
+            reason: "budget",
+            record,
+        };
+    };
+    let inlined = if splices.is_empty() {
+        None
+    } else {
+        let Ok(new) = first.inline_ir(&splices, fuel) else {
+            let mut record = first.record.without_folds();
+            record.refuse("budget");
+            return StageOutcome::Refused {
+                reason: "budget",
+                record,
+            };
+        };
+        new
+    };
+    match &inlined {
+        None => finish_clean(first, fuel),
+        Some(new) => {
+            let mut cleaner = Cleaner::new(cx, &new.ir, jdk);
+            cleaner.pipelines = pipelines;
+            cleaner.record = first.record;
+            cleaner.inlined_sites.clone_from(&new.sites);
+            cleaner.inlined_insts.clone_from(&new.insts);
+            finish_clean(cleaner, fuel)
+        }
+    }
+}
+
+/// Runs `cleaner` and turns what it did into the method's outcome.
+fn finish_clean(mut cleaner: Cleaner<'_, '_>, fuel: &mut Fuel) -> StageOutcome {
     let out = cleaner.run(fuel);
     // An infrastructure failure of the helper stops the run (§3.4): it never turns into
-    // "not folded".
+    // "not folded". So does one of the pipeline host (`docs/PLUGINS.md` §4.4).
     if let Some(f) = cleaner.ev.jdk_failure() {
         return StageOutcome::Fatal(f.clone());
+    }
+    if let Some(f) = cleaner.pipeline_failure.take() {
+        return StageOutcome::Fatal(f);
     }
     match out {
         Ok(Some(new)) => StageOutcome::Cleaned {
@@ -277,6 +388,9 @@ pub(crate) struct Folded {
     /// The one instruction that keeps reading the original value (a constructor's receiver,
     /// when the value is the object it constructs).
     pub except: Option<InstId>,
+    /// The assumption the fold rests on (§11, `docs/PLUGINS.md` §4.4), `None` for a sound
+    /// fold.
+    pub assumption: Option<Box<str>>,
 }
 
 /// A call (or a replayed instruction) the evaluator ran to normal completion, with what the
@@ -345,6 +459,9 @@ pub(crate) struct Taken {
     /// What the record holds (§12.2): the condition's truth for an `if`, the key for a
     /// `switch` (a key no case matches included).
     pub decided: Decided,
+    /// The device ranges the decision rests on (§11.1, §7.4's last sentence), `None` for a
+    /// sound one.
+    pub assumption: Option<crate::jdk::ranges::RangeSources>,
 }
 
 /// The constant a folded terminator was decided by.
@@ -384,6 +501,15 @@ pub(crate) enum Callee {
     Extern(dexrs_ir::ExternMethod),
 }
 
+/// The static field an emitted read reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ReadField {
+    /// A field the program's symbols name.
+    Field(dexrs_model::FieldId),
+    /// A framework static field without a `FieldId` (`docs/DEOBF.md` §2.1).
+    Extern(dexrs_ir::ExternField),
+}
+
 /// An instruction a rewrite emits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum EmitOp {
@@ -405,6 +531,13 @@ pub(crate) enum EmitOp {
     },
     /// The constant `null`.
     Null,
+    /// A read of a static field (rewrite 2 of plugin run P5, fieldread.rs).
+    StaticGet {
+        /// The access width.
+        kind: dexrs_ir::ElemKind,
+        /// The field.
+        field: ReadField,
+    },
 }
 
 impl EmitOp {
@@ -413,7 +546,7 @@ impl EmitOp {
         match self {
             Self::Invoke { args, .. } => args.clone(),
             Self::Unary { src, .. } => vec![*src],
-            Self::Null => Vec::new(),
+            Self::Null | Self::StaticGet { .. } => Vec::new(),
         }
     }
 }
@@ -446,6 +579,18 @@ pub(crate) struct Rewrite {
     /// The argument arrays whose slots gave the emitted call its arguments, outermost
     /// first (one per reflective layer).
     pub arrays: Vec<ValueId>,
+    /// What the rewrite makes direct.
+    pub kind: RewriteKind,
+}
+
+/// What a [`Rewrite`] makes direct.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RewriteKind {
+    /// A `Method.invoke` (§8.2).
+    Reflective,
+    /// A `Field` getter of a static field (rewrite 2 of plugin run P5, fieldread.rs): its
+    /// instructions throw nothing checked.
+    FieldRead,
 }
 
 /// The state of one `clean` call.
@@ -526,6 +671,50 @@ pub(crate) struct Cleaner<'a, 'p> {
     /// The initialising instructions of the lifted IR, indexed for §7.1 (c), built when
     /// de-indirection first needs them (§8.2 (6)).
     deind_inits: Option<sweep::InitIndex>,
+    /// The unread `Class.forName` calls of a program class the reflective-scaffolding sweep
+    /// decided to remove (rewrite 1 of plugin run P5), counted under [`FORNAME_KEY`] when they
+    /// reach the plan.
+    pub forname_removals: std::cell::RefCell<BTreeSet<InstId>>,
+    /// The unread `Class.forName` calls rewrite 1 would remove but keeps because their block
+    /// has a catch-all edge, counted under `forname-try` when reachable.
+    pub forname_try: std::cell::RefCell<BTreeSet<InstId>>,
+    /// The run's replacement-pipeline host (`docs/PLUGINS.md` §4.4), `None` without one.
+    pub pipelines: Option<&'a dyn PipelineHost>,
+    /// The first infrastructure failure of the pipeline host, which stops the run.
+    pub pipeline_failure: Option<JdkFailure>,
+    /// The calls a pipeline's `replace` answered: removed whatever their effects (the
+    /// pipeline's assertion).
+    pub pipeline_replaced: BTreeSet<InstId>,
+    /// The array builds a `replace`'s `cleanupArgs` named, which the consumed-blob sweep
+    /// removes once nothing else reads them.
+    pub blob_args: BTreeSet<ValueId>,
+    /// The forwarding-wrapper calls inlined before the stage ran (§9): each call's code unit
+    /// and the block its body went into.
+    pub inlined_sites: Vec<(CodeUnit, BlockId)>,
+    /// The instructions of [`ir`](Self::ir) that come from an inlined wrapper's body: their
+    /// `at` is the call's, so the facts keyed by code unit (§4.6's in-`<clinit>` reads) say
+    /// nothing about them.
+    pub inlined_insts: BTreeSet<InstId>,
+    /// The out-param writer calls evaluated (§10.1), by call: `None` when the evaluation was
+    /// refused.
+    pub out_writers: BTreeMap<InstId, Option<outparam::OutWriter>>,
+    /// The writer call of each array the out-param rule asked about (§10.1), `None` when the
+    /// array has no out-param shape: decided once per array.
+    pub out_shapes: BTreeMap<ValueId, Option<InstId>>,
+    /// The `aget`s of those out arrays that are the only read of their element (a constant
+    /// index no other read of the array may take): where an array the writer stored may
+    /// fold (§10.1, §6.3).
+    pub out_sole_reads: BTreeSet<InstId>,
+    /// The values known as device ranges (§11.1): getters' results and what the range algebra
+    /// computes from them.
+    pub ranges: BTreeMap<ValueId, crate::jdk::ranges::RangeValue>,
+    /// With `device-ranges`, the device ranges each known value rests on (§11).
+    pub taint: Vec<Option<crate::jdk::ranges::RangeSources>>,
+    /// The device ranges the value the knowledge pass is about to fold rests on.
+    pub pending_ranges: Option<crate::jdk::ranges::RangeSources>,
+    /// The calls whose evaluation refused because the original throws there
+    /// ([`Reason::Throws`]): never removed as pure queries.
+    pub threw: BTreeSet<InstId>,
 }
 
 impl<'a, 'p> Cleaner<'a, 'p> {
@@ -588,6 +777,21 @@ impl<'a, 'p> Cleaner<'a, 'p> {
             lookup_memo: std::cell::RefCell::new(BTreeMap::new()),
             rewritten_memo: std::cell::RefCell::new(BTreeMap::new()),
             deind_inits: None,
+            forname_removals: std::cell::RefCell::new(BTreeSet::new()),
+            forname_try: std::cell::RefCell::new(BTreeSet::new()),
+            pipelines: None,
+            pipeline_failure: None,
+            pipeline_replaced: BTreeSet::new(),
+            blob_args: BTreeSet::new(),
+            inlined_sites: Vec::new(),
+            inlined_insts: BTreeSet::new(),
+            out_writers: BTreeMap::new(),
+            out_shapes: BTreeMap::new(),
+            out_sole_reads: BTreeSet::new(),
+            ranges: BTreeMap::new(),
+            taint: vec![None; ir.values.len()],
+            pending_ranges: None,
+            threw: BTreeSet::new(),
         }
     }
 
@@ -620,13 +824,25 @@ impl<'a, 'p> Cleaner<'a, 'p> {
         let rest = fuel.remaining();
         self.phase(fuel, rest / 2, |c, f| {
             c.deindirect(f)?;
+            c.field_reads(f)?;
             c.charge_work(f)
         })?;
         self.collapse_unboxes(fuel)?;
         self.charge_work(fuel)?;
+        // The assumption resolvers and the pipelines share half of what is left, as
+        // de-indirection does: a resolver past its share stops there (`budget-share`) and the
+        // sweeps still run on what the earlier phases proved.
+        let rest = fuel.remaining();
+        self.phase(fuel, rest / 2, |c, f| {
+            c.appended_keys(f)?;
+            c.charge_work(f)?;
+            c.run_pipelines(f)?;
+            c.charge_work(f)
+        })?;
         let plan = self.sweep(fuel)?;
         self.charge_work(fuel)?;
-        if !plan.changed() {
+        self.count_kept_fornames(&plan);
+        if !plan.changed() && self.inlined_sites.is_empty() {
             return Ok(None);
         }
         let ir = self.rebuild(&plan, fuel)?;
@@ -743,6 +959,28 @@ impl<'a, 'p> Cleaner<'a, 'p> {
 
     /// Writes the record's fold records from the plan: the value folds that reach the
     /// output, then the branch folds, then the removals, each in `at` order.
+    /// Counts `forname-try` once per reachable `Class.forName` that rewrite 1 kept because
+    /// its block has a catch-all edge, whether or not the method changes.
+    fn count_kept_fornames(&mut self, plan: &sweep::Plan) {
+        let kept = self
+            .forname_try
+            .borrow()
+            .iter()
+            .filter(|&&i| {
+                !plan.removed.get(i.index()).copied().unwrap_or(false)
+                    && self.ir.inst(i).is_some_and(|x| {
+                        plan.reachable
+                            .get(x.block.index())
+                            .copied()
+                            .unwrap_or(false)
+                    })
+            })
+            .count();
+        for _ in 0..kept {
+            self.record.refuse("forname-try");
+        }
+    }
+
     fn records(&mut self, plan: &sweep::Plan) {
         let mut values: Vec<FoldRecord> = self
             .folds
@@ -753,7 +991,7 @@ impl<'a, 'p> Cleaner<'a, 'p> {
                 kind: f.kind,
                 value: Some(f.value.clone()),
                 root: f.root.clone(),
-                assumption: None,
+                assumption: f.assumption.clone(),
             })
             .collect();
         values.sort_by_key(|r| r.at);
@@ -797,13 +1035,17 @@ impl<'a, 'p> Cleaner<'a, 'p> {
                 let t = (*t)?;
                 Some(FoldRecord {
                     at: block.term_at.unwrap_or(block.start),
-                    kind: FoldKind::Branch,
+                    kind: if t.assumption.is_some() {
+                        FoldKind::Assumption
+                    } else {
+                        FoldKind::Branch
+                    },
                     value: Some(match t.decided {
                         Decided::Condition(holds) => WireValue::Boolean(holds),
                         Decided::Key(k) => WireValue::Int(k),
                     }),
                     root: FoldRoot::Other,
-                    assumption: None,
+                    assumption: t.assumption.map(|s| s.text().into_boxed_str()),
                 })
             })
             .collect();
@@ -821,6 +1063,16 @@ impl<'a, 'p> Cleaner<'a, 'p> {
                     .copied()
                     .unwrap_or(false);
                 // Constants and phis are not statements; their removal is not recorded.
+                // A call a pipeline replaced goes on the pipeline's assertion, which its removal
+                // names too.
+                let assumption = match inst.op {
+                    dexrs_ir::Op::Invoke { dst: Some(d), .. }
+                        if self.pipeline_replaced.contains(&InstId(i as u32)) =>
+                    {
+                        self.folds.get(&d).and_then(|f| f.assumption.clone())
+                    }
+                    _ => None,
+                };
                 (reachable
                     && !matches!(
                         inst.op,
@@ -831,17 +1083,70 @@ impl<'a, 'p> Cleaner<'a, 'p> {
                     kind: FoldKind::Removal,
                     value: None,
                     root: FoldRoot::Other,
-                    assumption: None,
+                    assumption,
                 })
             })
             .collect();
         removals.sort_by_key(|r| r.at);
+        // The wrappers inlined first (§9), where their block is still reached.
+        let mut inlined: Vec<FoldRecord> = self
+            .inlined_sites
+            .iter()
+            .filter(|(_, b)| plan.reachable.get(b.index()).copied().unwrap_or(false))
+            .map(|&(at, _)| FoldRecord {
+                at,
+                kind: FoldKind::InlinedWrapper,
+                value: None,
+                root: FoldRoot::Other,
+                assumption: None,
+            })
+            .collect();
+        inlined.sort_by_key(|r| r.at);
+        self.record.folds.extend(inlined);
         self.record.folds.extend(values);
         self.record.folds.extend(direct);
         self.record.folds.extend(branches);
         self.record.folds.extend(removals);
         for _ in 0..plan.framework_init {
             self.record.refuse(FRAMEWORK_INIT_KEY);
+        }
+        let reached_removed = |i: InstId| {
+            plan.removed.get(i.index()).copied().unwrap_or(false)
+                && self.ir.inst(i).is_some_and(|x| {
+                    plan.reachable
+                        .get(x.block.index())
+                        .copied()
+                        .unwrap_or(false)
+                })
+        };
+        let forname = self
+            .forname_removals
+            .borrow()
+            .iter()
+            .filter(|&&i| reached_removed(i))
+            .count();
+        for _ in 0..forname {
+            self.record.refuse(FORNAME_KEY);
+        }
+        let field_reads = self
+            .rewrites
+            .iter()
+            .filter(|(i, r)| {
+                r.kind == RewriteKind::FieldRead
+                    && reached(**i)
+                    && !plan.removed.get(i.index()).copied().unwrap_or(true)
+            })
+            .count();
+        for _ in 0..field_reads {
+            self.record.refuse(FIELD_READ_KEY);
+        }
+        let out_calls = self
+            .out_writers
+            .iter()
+            .filter(|(i, w)| w.is_some() && reached_removed(**i))
+            .count();
+        for _ in 0..out_calls {
+            self.record.refuse(OUT_PARAM_CALL_KEY);
         }
     }
 }

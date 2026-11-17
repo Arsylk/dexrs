@@ -415,6 +415,21 @@ pub(crate) fn scan(
             all_unscanned(&mut data);
             return data;
         };
+        // §4.8's dataflow and §10.6's escapes, for every method of every class.
+        let Some(junk) = super::junk::scan(program, ir, fuel) else {
+            all_unscanned(&mut data);
+            return data;
+        };
+        ms.junk = junk;
+        let is_static = program
+            .method_def(m)
+            .and_then(|(c, k)| c.methods.get(k))
+            .is_none_or(|md| md.access.is_static());
+        let Some(escape) = super::escape::scan(program, ir, &scanner, is_static, fuel) else {
+            all_unscanned(&mut data);
+            return data;
+        };
+        ms.escape = escape;
         if Some(m) == data.clinit && data.sim.is_some() {
             let Some(stores) = holder_stores(program, cd.ty, ir, &info.clinit_ran, p18, fuel)
             else {
@@ -599,19 +614,36 @@ impl Simulation<'_, '_> {
             helper_stores.insert(h, stores);
         }
         let mut last: BTreeMap<FieldId, (usize, Store)> = BTreeMap::new();
+        // The first store of each own static, with the parity of the value an exact direct
+        // store of an integral constant writes (§4.8: the value a read after it sees in
+        // place of the initial one).
+        let mut first: BTreeMap<FieldId, (usize, Option<bool>)> = BTreeMap::new();
         for (k, &i) in run.ran.iter().enumerate() {
             fuel.consume(1).ok()?;
-            if let Some(Op::StaticPut { field, .. }) = ir.inst(i).map(|x| x.op) {
+            if let Some(Op::StaticPut { field, value, .. }) = ir.inst(i).map(|x| x.op) {
                 if let Some(f) = own_static(program, cd.ty, field) {
                     last.insert(f, (k, Store::Direct(i)));
+                    let parity =
+                        if inexact.contains(&i) || info.clinit_stale.values.contains(&value) {
+                            None
+                        } else {
+                            match frame.get(value) {
+                                Some(EvalValue::I32(v)) => Some(v & 1 != 0),
+                                Some(EvalValue::I64(v)) => Some(v & 1 != 0),
+                                _ => None,
+                            }
+                        };
+                    first.entry(f).or_insert((k, parity));
                 }
             } else if let Some(h) = helper_call(program, cd.ty, ir, i) {
                 for &f in helper_stores.get(&h).into_iter().flatten() {
                     fuel.consume(1).ok()?;
                     last.insert(f, (k, Store::Helper(h, i)));
+                    first.entry(f).or_insert((k, None));
                 }
             }
         }
+        sim.first_stores = first.into_iter().map(|(f, (k, p))| (f, k, p)).collect();
         // The last instruction that may write an array: an array value settles there.
         let array_write = run.ran.iter().rposition(|i| {
             info.clinit_exact.contains(i)
@@ -639,6 +671,30 @@ impl Simulation<'_, '_> {
         self.taint(info, &mut tainted, fuel)?;
         sim.tainted = tainted.into_iter().collect();
         sim.trace = self.trace(&run.ran, &sim, &last, fuel)?;
+        // The singleton candidates (§10.6), against each own static's last prefix store.
+        let lasts: HashMap<FieldId, (usize, Option<InstId>)> = last
+            .iter()
+            .map(|(f, (k, st))| {
+                let i = match st {
+                    Store::Direct(i) => Some(*i),
+                    Store::Helper(..) => None,
+                };
+                (*f, (*k, i))
+            })
+            .collect();
+        sim.singletons = super::singleton::candidates(
+            program,
+            cd,
+            ir,
+            &ev,
+            &frame,
+            &run.ran,
+            &inexact,
+            &info.clinit_stale,
+            &lasts,
+            &run.init_arrays,
+            fuel,
+        )?;
         Some(sim)
     }
 
@@ -713,7 +769,7 @@ impl Simulation<'_, '_> {
             let late = first_write.is_some_and(|w| k > w);
             let (dst, desc, deps) = match inst.op {
                 Op::StaticGet { dst, field, .. } => {
-                    let Some(f) = own_static(program, cd.ty, field) else {
+                    let Some(f) = field.field().and_then(|f| own_static(program, cd.ty, f)) else {
                         continue;
                     };
                     let desc = s.get_field(f).map_or("", |fs| s.type_desc(fs.ty));
@@ -888,7 +944,7 @@ impl Simulation<'_, '_> {
         let Some(inst) = body.inst(i) else { return };
         match inst.op {
             Op::StaticGet { field, .. } => {
-                if let Some(f) = own_static(program, cd.ty, field) {
+                if let Some(f) = field.field().and_then(|f| own_static(program, cd.ty, f)) {
                     out.read(f, at);
                 }
             }
@@ -1338,7 +1394,7 @@ fn own_array(
         let Op::StaticGet { field, .. } = inst.op else {
             return false;
         };
-        let Some(f) = own_static(program, ty, field) else {
+        let Some(f) = field.field().and_then(|f| own_static(program, ty, f)) else {
             return false;
         };
         deps.push(f);
@@ -1447,13 +1503,15 @@ impl PureChain<'_, '_> {
                 ));
             }
             Op::StaticGet { field, .. } => {
-                return Some(match own_static(program, ty, field) {
-                    Some(f) => {
-                        deps.push(f);
-                        true
-                    }
-                    None => false,
-                });
+                return Some(
+                    match field.field().and_then(|f| own_static(program, ty, f)) {
+                        Some(f) => {
+                            deps.push(f);
+                            true
+                        }
+                        None => false,
+                    },
+                );
             }
             Op::ArrayGet { array, index, .. } => {
                 if !own_array(program, ty, ir, array, self.positions, self.inexact, deps) {

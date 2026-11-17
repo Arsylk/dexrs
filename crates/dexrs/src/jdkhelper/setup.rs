@@ -9,7 +9,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dexrs_plugin::PluginOptions;
+use dexrs_plugin::{JdkOracle, JdkReply, JdkRequest, MemberRef, PluginOptions, WireValue};
 use sha2::{Digest, Sha256};
 
 use super::client::{
@@ -91,23 +91,78 @@ pub fn stderr_log() -> HelperLog {
 /// The helper of a run: started when `plugins` enables `string-decrypt` and `choice` is not
 /// [`JdkChoice::Off`], else `None`. A run whose helper cannot be found, built or started has
 /// none either; the reason goes to `log`, and every call that needs the helper is not folded
-/// (`docs/DEOBF.md` §3.4).
+/// (`docs/DEOBF.md` §3.4). With `appended-key-cipher` on, an unavailable `cipher` is
+/// reported to `log` once, here ([`check_appended_key_cipher`], §11.2).
 pub fn start_for_run(
     plugins: &PluginOptions,
     choice: &JdkChoice,
     log: &HelperLog,
 ) -> Option<JdkHelper> {
-    if !plugins.is_enabled(STRING_DECRYPT) || *choice == JdkChoice::Off {
+    if !plugins.is_enabled(STRING_DECRYPT) {
         return None;
     }
-    match start_helper(choice, api_range(plugins), log) {
-        Ok(helper) => Some(helper),
-        Err(e) => {
-            log(&format!(
-                "no JVM helper ({e}); calls that need it are not folded"
-            ));
-            None
+    let helper = if *choice == JdkChoice::Off {
+        None
+    } else {
+        match start_helper(choice, api_range(plugins), log) {
+            Ok(helper) => Some(helper),
+            Err(e) => {
+                log(&format!(
+                    "no JVM helper ({e}); calls that need it are not folded"
+                ));
+                None
+            }
         }
+    };
+    check_appended_key_cipher(plugins, helper.as_ref().map(|h| h as &dyn JdkOracle), log);
+    helper
+}
+
+/// With `string-decrypt.appended-key-cipher` on (`docs/DEOBF.md` §11.2), whether the run can
+/// decrypt with the configured `cipher`: the helper answers `Cipher.getInstance(<cipher>)`
+/// under the run's API range. When it cannot (no helper, or the helper refuses the
+/// transformation: outside its whitelist or Android's tables), one line goes to `log` and
+/// `false` is returned; with the mode off nothing is asked and `true` is returned.
+pub fn check_appended_key_cipher(
+    plugins: &PluginOptions,
+    helper: Option<&dyn JdkOracle>,
+    log: &HelperLog,
+) -> bool {
+    if plugins.bool(STRING_DECRYPT, "appended-key-cipher") != Some(true) {
+        return true;
+    }
+    let cipher = plugins
+        .str(STRING_DECRYPT, "cipher")
+        .unwrap_or("AES/ECB/PKCS5Padding");
+    let why = match helper {
+        None => "no JVM helper in this run".to_owned(),
+        Some(h) => match h.call(&cipher_probe(cipher)) {
+            Ok(JdkReply::Value(_)) => return true,
+            Ok(JdkReply::Refused { reason }) => reason.into_string(),
+            Ok(JdkReply::Threw { class }) => format!("Cipher.getInstance threw {class}"),
+            Ok(JdkReply::Void) => "Cipher.getInstance answered void".to_owned(),
+            Err(failure) => format!("the helper failed: {failure}"),
+        },
+    };
+    log(&format!(
+        "string-decrypt: appended-key-cipher: cipher `{cipher}` is unavailable ({why}); \
+         nothing is decrypted in that mode"
+    ));
+    false
+}
+
+/// `Cipher.getInstance(cipher)`: the request that says whether `cipher` is available (the
+/// same as `dexrs_deobf::jdk::appended::cipher_probe`, built here so that the binary needs no
+/// plugin crate for it).
+fn cipher_probe(cipher: &str) -> JdkRequest {
+    JdkRequest {
+        member: MemberRef::new(
+            "Ljavax/crypto/Cipher;",
+            "getInstance",
+            "(Ljava/lang/String;)Ljavax/crypto/Cipher;",
+        ),
+        receiver: None,
+        args: vec![WireValue::string(cipher)],
     }
 }
 
@@ -569,5 +624,68 @@ mod tests {
         };
         assert_ne!(build_digest(&jdk), build_digest(&other));
         assert_eq!(build_digest(&jdk).len(), 32);
+    }
+
+    /// `docs/DEOBF.md` §11.2: with `appended-key-cipher` on, an unavailable cipher is reported
+    /// once (no helper, or the helper refuses the probe); an available one, or the mode off,
+    /// says nothing.
+    #[cfg(feature = "string-decrypt")]
+    #[test]
+    fn an_unavailable_appended_key_cipher_is_reported_once() {
+        use std::sync::Mutex;
+
+        struct Answer(JdkReply, dexrs_plugin::JdkIdentity, Mutex<Vec<JdkRequest>>);
+        impl JdkOracle for Answer {
+            fn identity(&self) -> &dexrs_plugin::JdkIdentity {
+                &self.1
+            }
+            fn call(&self, req: &JdkRequest) -> Result<JdkReply, dexrs_plugin::JdkFailure> {
+                self.2.lock().unwrap().push(req.clone());
+                Ok(self.0.clone())
+            }
+        }
+        let identity = dexrs_plugin::JdkIdentity {
+            vendor: "fake".into(),
+            version: "0".into(),
+        };
+        let opts = |extra: &[&str]| {
+            let mut settings = vec!["string-decrypt.min-sdk=21".to_owned()];
+            settings.extend(extra.iter().map(|s| (*s).to_owned()));
+            crate::plugins::resolve(&["string-decrypt".to_owned()], &settings).unwrap()
+        };
+        let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+        let sink = Arc::clone(&lines);
+        let log: HelperLog = Arc::new(move |l| sink.lock().unwrap().push(l.to_owned()));
+        let on = opts(&[
+            "string-decrypt.appended-key-cipher=true",
+            "string-decrypt.cipher=RC2/ECB/PKCS5Padding",
+        ]);
+        let refusing = Answer(
+            JdkReply::Refused {
+                reason: "not in Android's Cipher table".into(),
+            },
+            identity.clone(),
+            Mutex::default(),
+        );
+        assert!(!check_appended_key_cipher(&on, Some(&refusing), &log));
+        assert_eq!(refusing.2.lock().unwrap().len(), 1);
+        assert_eq!(&*refusing.2.lock().unwrap()[0].member.name, "getInstance");
+        assert!(!check_appended_key_cipher(&on, None, &log));
+        let got = lines.lock().unwrap().clone();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(
+            got[0]
+                .contains("`RC2/ECB/PKCS5Padding` is unavailable (not in Android's Cipher table)")
+        );
+        assert!(got[1].contains("no JVM helper"));
+        let answering = Answer(
+            JdkReply::Value(WireValue::Null("Ljavax/crypto/Cipher;".into())),
+            identity,
+            Mutex::default(),
+        );
+        assert!(check_appended_key_cipher(&on, Some(&answering), &log));
+        assert!(check_appended_key_cipher(&opts(&[]), Some(&refusing), &log));
+        assert_eq!(refusing.2.lock().unwrap().len(), 1);
+        assert_eq!(lines.lock().unwrap().len(), 2);
     }
 }

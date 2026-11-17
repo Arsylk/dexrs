@@ -7,8 +7,15 @@
 //! process with the same program, options and helper; the in-process export must equal the
 //! binary's, so the records probed are those of the files checked.
 //!
-//! - `manifest_rows_hold_with_the_helper`: every manifest row of stage 3 or P4, helper rows
-//!   included, in every mode such rows name, on the binary's export of every variant.
+//! - `manifest_rows_hold_with_the_helper`: every manifest row (stage 3, P4 and P5), helper
+//!   rows included, in every mode the rows name (`appended-key-cipher` among them), on the
+//!   binary's export of every variant.
+//! - `appended_key_mode_is_reported`: the assumption mode of `docs/DEOBF.md` §11.2 on the
+//!   `appkey` set, whose folds §13.4 reports and does not assert: the fold of the
+//!   appended-key decryptor (a record of category `assumption` naming the mode's scheme), the
+//!   post-XOR decryptor's discard counted in the report, the probes and the execution of the
+//!   recompiled export printed; and, with a cipher the helper does not offer, the one line the
+//!   binary prints at the start of the run, and no fold.
 //! - `probes_and_execution_equivalence_with_the_helper`: probes of every fold record under
 //!   both locales, and execution equivalence of the recompiled export against the originals,
 //!   judged against the export without the plugin; the trust set with `trust-statics` on (the
@@ -139,7 +146,7 @@ fn manifest_rows_hold_with_the_helper() {
     let rows = dexrs_testkit::deobf_manifest().unwrap();
     let required: Vec<&DeobfManifestRow> = rows
         .iter()
-        .filter(|r| r.required("P4", &r.mode, true))
+        .filter(|r| r.required("P5", &r.mode, true))
         .collect();
     let scratch = deobf_common::Scratch::new("deobf-manifest-helper");
     let cache = scratch.join("cache");
@@ -295,11 +302,7 @@ fn probes_and_execution_equivalence_with_the_helper() {
                 &originals.classes,
                 &dir.join(format!("{side}-classes")),
             );
-            let removed_new: Vec<&String> = on
-                .removed
-                .iter()
-                .filter(|u| !off.removed.contains(u))
-                .collect();
+            let removed_new = oracle::units_the_stage_broke(&on, &off);
             if !removed_new.is_empty() {
                 failures.push(format!(
                     "{label}: the stage made units javac rejects: {removed_new:?}"
@@ -352,4 +355,168 @@ fn probes_and_execution_equivalence_with_the_helper() {
         println!("FAILED {f}");
     }
     assert!(failures.is_empty(), "{} oracle failures", failures.len());
+}
+
+/// The discards of `docs/DEOBF.md` §11.2 the report of an export counts (`would_fold`'s
+/// `appended_key_discards`, a number or a count per reason).
+fn appended_key_discards(report: &dexrs_testkit::JsonValue) -> u64 {
+    let Some(d) = report
+        .get("stage")
+        .and_then(|s| s.get("would_fold"))
+        .and_then(|w| w.get("appended_key_discards"))
+    else {
+        return 0;
+    };
+    match d {
+        dexrs_testkit::JsonValue::Object(members) => {
+            members.iter().filter_map(|(_, v)| v.as_u64()).sum()
+        }
+        v => v.as_u64().unwrap_or(0),
+    }
+}
+
+/// The lines of the standard error of the binary's run into `out` that report an unavailable
+/// appended-key cipher (`docs/DEOBF.md` §11.2: "reported once, at the start of the run").
+fn unavailable_cipher_lines(out: &Path) -> Vec<String> {
+    let stderr = std::fs::read_to_string(format!("{}.stderr", out.display())).unwrap_or_default();
+    stderr
+        .lines()
+        .filter(|l| l.contains("appended-key-cipher") && l.contains("unavailable"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn appended_key_mode_is_reported() {
+    let Some((tool, framework)) = setup("appended-key mode") else {
+        return;
+    };
+    let scratch = deobf_common::Scratch::new("deobf-appended-key");
+    let cache = scratch.join("cache");
+    let set = dexrs_testkit::DeobfSet::new("appkey");
+    let dex = set.dex(DeobfVariant::Debug);
+    let mode = DeobfRowMode::AppendedKeyCipher;
+    let (cli, records, skipped) =
+        export_both_ways(tool, &framework, &dex, &mode, &scratch.join("on"), &cache);
+    let use_java = std::fs::read_to_string(deobf_common::class_file(&cli.dir, "ak.Use")).unwrap();
+    println!("appkey in the appended-key-cipher mode:\n{use_java}");
+    let discards = appended_key_discards(&cli.report);
+    let would = cli
+        .report
+        .get("stage")
+        .and_then(|s| s.get("would_fold"))
+        .map(dexrs_testkit::JsonValue::to_json)
+        .unwrap_or_default();
+    println!("would_fold: {would}");
+    let assumption: Vec<&dexrs_testkit::DeobfProbeRecord> =
+        records.iter().filter(|r| r.assumption.is_some()).collect();
+    println!(
+        "§11.2 folds with a probe-able root: {} ({} records covered by execution only)",
+        assumption.len(),
+        skipped
+    );
+    for r in &assumption {
+        println!(
+            "  {} = {} ({})",
+            r.id,
+            r.value.to_json(),
+            r.assumption.as_deref().unwrap_or("")
+        );
+    }
+    // Reported, not asserted (§13.4): the probes of the mode's folds against the decryptors
+    // run on the JVM, and execution equivalence of the recompiled export.
+    if let (Some(jc), Ok(jar)) = (
+        dexrs_testkit::javacheck_or_skip("appended-key probes"),
+        dexrs_testkit::android_jar(),
+    ) {
+        let originals = set
+            .compile(jc.jdk(), &scratch.join("originals"))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let stubs = originals.stubs(DeobfStubs::Aosp);
+        let (probe_failures, probed) = oracle::probe_both_locales(
+            jc,
+            "appkey appended-key-cipher",
+            &records,
+            &originals.classes,
+            &stubs,
+        );
+        println!(
+            "§11.2 (reported only): {probed} probes, {} unequal {probe_failures:?}",
+            probe_failures.len()
+        );
+        let on = oracle::recompile(
+            jc,
+            oracle::java_units(&cli.dir),
+            &jar,
+            &originals.classes,
+            &scratch.join("on-classes"),
+        );
+        let methods = deobf_common::exec_input::dex_methods(&dex);
+        for locale in DeobfLocale::ALL {
+            let r = oracle::exec_side(
+                jc,
+                "d8-debug appended-key-cipher",
+                &set,
+                &originals.classes,
+                &stubs,
+                &methods,
+                &on,
+                locale,
+            );
+            let d = oracle::differences(&r);
+            println!(
+                "§11.2 (reported only) {}: {} differences {:?}",
+                locale.name(),
+                d.len(),
+                d.values().map(|x| x.record.clone()).collect::<Vec<_>>()
+            );
+        }
+    }
+    let mut failures = Vec::new();
+    let secret = dexrs_testkit::deobf_method_source(&use_java, "secret").unwrap_or("");
+    if !secret.contains("return \"appended key secret\";") {
+        failures.push(format!(
+            "the appended-key decryptor did not fold:\n{secret}"
+        ));
+    }
+    let post = dexrs_testkit::deobf_method_source(&use_java, "postXor").unwrap_or("");
+    if !post.contains("return Dec.b(") {
+        failures.push(format!("the post-XOR decryptor folded:\n{post}"));
+    }
+    if discards == 0 {
+        failures.push(format!("no §11.2 discard counted: {would}"));
+    }
+    if !unavailable_cipher_lines(&scratch.join("on").join("cli")).is_empty() {
+        failures.push("the default cipher is reported unavailable".to_owned());
+    }
+    // A cipher the helper does not offer: reported once, at the start, and nothing folds.
+    let settings = deobf_common::mode_settings(&mode, DEOBF_MIN_SDK).map(|mut s| {
+        s.push("string-decrypt.cipher=NOSUCH/ECB/PKCS5Padding".to_owned());
+        s
+    });
+    let bad_out = scratch.join("no-such-cipher");
+    let bad = deobf_common::cli_export(
+        &dex,
+        &bad_out,
+        Some(&framework),
+        settings.as_deref(),
+        Some(&tool.jdk().java),
+        &cache,
+    );
+    let lines = unavailable_cipher_lines(&bad_out);
+    println!("unavailable cipher: {lines:?}");
+    if lines.len() != 1 {
+        failures.push(format!(
+            "an unavailable cipher is reported {} times, not once: {lines:?}",
+            lines.len()
+        ));
+    }
+    let bad_use = std::fs::read_to_string(deobf_common::class_file(&bad.dir, "ak.Use")).unwrap();
+    if bad_use.contains("\"appended key secret\"") {
+        failures.push("a fold with an unavailable cipher".to_owned());
+    }
+    for f in &failures {
+        println!("FAILED {f}");
+    }
+    assert!(failures.is_empty(), "{} failures", failures.len());
 }

@@ -3,7 +3,7 @@
 //! `RANGES` table, which is §11.1's). Each row's citation names the AOSP files and tags the
 //! port was read from (`frameworks/base`); a member without one is not implemented.
 
-use super::{Host, JdkMember, arg, char_seq, int, long, ok_bool, ok_int, ok_long, string};
+use super::{Host, JdkMember, arg, char_seq, float, int, long, ok_bool, ok_int, ok_long, string};
 use crate::refusal::{EvalResult, Reason, refuse};
 use crate::value::EvalValue;
 
@@ -188,12 +188,294 @@ pub(crate) fn android_member(host: &mut dyn Host, m: &JdkMember, args: &[EvalVal
         }
         ("Landroid/media/AudioTrack;", "getMinVolume", _) => ok_int(0f32.to_bits() as i32),
         ("Landroid/media/AudioTrack;", "getMaxVolume", _) => ok_int(1f32.to_bits() as i32),
+        ("Landroid/text/TextUtils;", "getOffsetBefore" | "getOffsetAfter", _) => {
+            offset_before_after(host, m.name == "getOffsetAfter", args)
+        }
+        ("Landroid/graphics/drawable/Drawable;", "resolveOpacity", _) => {
+            ok_int(resolve_opacity(int(args, 0)?, int(args, 1)?))
+        }
+        ("Landroid/util/TypedValue;", "complexToFloat", _) => {
+            ok_int(complex_to_float(int(args, 0)?).to_bits() as i32)
+        }
+        ("Landroid/util/TypedValue;", "complexToFraction", _) => {
+            let data = int(args, 0)?;
+            let (base, pbase) = (float(args, 1)?, float(args, 2)?);
+            let v = match data & COMPLEX_UNIT_MASK {
+                COMPLEX_UNIT_FRACTION => complex_to_float(data) * base,
+                COMPLEX_UNIT_FRACTION_PARENT => complex_to_float(data) * pbase,
+                _ => 0.0,
+            };
+            ok_int(crate::eval::arith::canon_f32(v).to_bits() as i32)
+        }
+        ("Landroid/telephony/cdma/CdmaCellLocation;", "convertQuartSecToDecDegrees", _) => {
+            let q = int(args, 0)?;
+            if !(-2_592_000..=2_592_000).contains(&q) {
+                return refuse(Reason::Throws, "IllegalArgumentException: coordinate");
+            }
+            Ok(Some(EvalValue::double(f64::from(q) / f64::from(3600 * 4))))
+        }
+        ("Landroid/view/KeyEvent;", "getDeadChar", _) => {
+            let (accent, c) = (int(args, 0)?, int(args, 1)?);
+            if accent == 0 {
+                // From android-4.4.4_r1 (API 19): the `c == accent || c == ' '` exit returns
+                // the accent, 0, and sAccentToCombining has no 0, so 0 for every `c`. Below,
+                // the result is `DEAD.get((accent << 16) | c)`, with `c` a full int: every key
+                // of DEAD (1.6_r1, 2.3_r1, 4.0.1_r1) is `<accent> << 16 | <char>` with a
+                // non-zero accent, so `c` hits none of them exactly when its high half is 0
+                // (`getDeadChar(0, 0xB4 << 16 | 'A')` is U+00C1 there).
+                if host.opts().min_sdk < 19 && c >> 16 != 0 {
+                    return refuse(
+                        Reason::Platform,
+                        "KeyEvent.getDeadChar(0, c) with a high half below API 19",
+                    );
+                }
+                return ok_int(0);
+            }
+            if c == accent || c == i32::from(b' ') {
+                // From android-4.4.4_r1 (API 19); below, the DEAD table decides.
+                if host.opts().min_sdk < 19 {
+                    return refuse(Reason::Platform, "KeyEvent.getDeadChar below API 19");
+                }
+                return ok_int(accent);
+            }
+            refuse(Reason::Unmodelled, "dead-key combination")
+        }
+        ("Landroid/view/KeyEvent;", "normalizeMetaState", _) => {
+            if int(args, 0)? != 0 {
+                return refuse(Reason::Unmodelled, "meta state");
+            }
+            ok_int(0)
+        }
+        ("Landroid/view/KeyEvent;", "keyCodeFromString", _) => {
+            // Only the empty name: no symbolic name, label or native label is empty and
+            // `Integer.parseInt("")` throws, so every tag returns KEYCODE_UNKNOWN.
+            if !string(host, args, 0)?.is_empty() {
+                return refuse(Reason::Unmodelled, "key code name");
+            }
+            ok_int(0)
+        }
+        ("Landroid/view/MotionEvent;", "axisFromString", _) => {
+            // Only the empty name, as keyCodeFromString: -1 at every tag.
+            if !string(host, args, 0)?.is_empty() {
+                return refuse(Reason::Unmodelled, "axis name");
+            }
+            ok_int(-1)
+        }
+        ("Landroid/text/AndroidCharacter;", "getMirror", _) => {
+            let c = int(args, 0)? as u16;
+            let mirrored = match c {
+                0x28 => 0x29,
+                0x29 => 0x28,
+                0x3C => 0x3E,
+                0x3E => 0x3C,
+                0x5B => 0x5D,
+                0x5D => 0x5B,
+                0x7B => 0x7D,
+                0x7D => 0x7B,
+                c if c < 0x80 => c,
+                _ => return refuse(Reason::Unmodelled, "getMirror outside ASCII"),
+            };
+            ok_int(i32::from(mirrored))
+        }
         _ => refuse(Reason::Unmodelled, "android member"),
     }
 }
 
-/// `TextUtils.indexOf` and `lastIndexOf` with a `String` haystack, which those methods hand
-/// to `String.indexOf`/`lastIndexOf` (the forms with an end bound are not ported).
+/// `PixelFormat.UNKNOWN`.
+const PF_UNKNOWN: i32 = 0;
+/// `PixelFormat.TRANSLUCENT`.
+const PF_TRANSLUCENT: i32 = -3;
+/// `PixelFormat.TRANSPARENT`.
+const PF_TRANSPARENT: i32 = -2;
+/// `PixelFormat.OPAQUE`.
+const PF_OPAQUE: i32 = -1;
+/// `TypedValue.COMPLEX_UNIT_MASK` (`COMPLEX_UNIT_SHIFT` is 0).
+const COMPLEX_UNIT_MASK: i32 = 0xf;
+/// `TypedValue.COMPLEX_UNIT_FRACTION`.
+const COMPLEX_UNIT_FRACTION: i32 = 0;
+/// `TypedValue.COMPLEX_UNIT_FRACTION_PARENT`.
+const COMPLEX_UNIT_FRACTION_PARENT: i32 = 1;
+
+/// `Drawable.resolveOpacity`.
+fn resolve_opacity(op1: i32, op2: i32) -> i32 {
+    if op1 == op2 {
+        op1
+    } else if op1 == PF_UNKNOWN || op2 == PF_UNKNOWN {
+        PF_UNKNOWN
+    } else if op1 == PF_TRANSLUCENT || op2 == PF_TRANSLUCENT {
+        PF_TRANSLUCENT
+    } else if op1 == PF_TRANSPARENT || op2 == PF_TRANSPARENT {
+        PF_TRANSPARENT
+    } else {
+        PF_OPAQUE
+    }
+}
+
+/// `TypedValue.complexToFloat`: the mantissa bits (`complex & 0xffffff00`) as a `float`, times
+/// `RADIX_MULTS[(complex >> 4) & 3]`. The `int` rounds to `float` and is multiplied by a power
+/// of two (2^-8, 2^-15, 2^-23 or 2^-31, each exact), so the product is exact.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "Java's int-to-float conversion, round to nearest, is the operation ported"
+)]
+fn complex_to_float(complex: i32) -> f32 {
+    const MULTS: [f32; 4] = [
+        1.0 / 256.0,
+        1.0 / 32_768.0,
+        1.0 / 8_388_608.0,
+        1.0 / 2_147_483_648.0,
+    ];
+    let mantissa = complex & (0x00ff_ffff << 8);
+    let radix = ((complex >> 4) & 0x3) as usize;
+    (mantissa as f32) * MULTS.get(radix).copied().unwrap_or(1.0)
+}
+
+/// The code unit at `i` of `s`; out of range throws (`StringIndexOutOfBoundsException`).
+fn char_at(s: &[u16], i: i64) -> EvalResult<u16> {
+    usize::try_from(i)
+        .ok()
+        .and_then(|i| s.get(i).copied())
+        .ok_or(crate::refusal::Refusal::new(
+            Reason::Throws,
+            "charAt out of range",
+        ))
+}
+
+/// `TextUtils.getOffsetBefore` and `getOffsetAfter` on a `String`, which is no `Spanned`,
+/// so that the replacement-span adjustment never applies.
+fn offset_before_after(host: &mut dyn Host, after: bool, args: &[EvalValue]) -> R {
+    let s = string(host, args, 0)?;
+    let off = i64::from(int(args, 1)?);
+    let len = s.len() as i64;
+    let hi = |c: u16| (0xD800..=0xDBFF).contains(&c);
+    let lo = |c: u16| (0xDC00..=0xDFFF).contains(&c);
+    let r = if after {
+        if off == len || off == len - 1 {
+            len
+        } else if hi(char_at(&s, off)?) {
+            if lo(char_at(&s, off + 1)?) {
+                off + 2
+            } else {
+                off + 1
+            }
+        } else {
+            off + 1
+        }
+    } else if off == 0 || off == 1 {
+        0
+    } else if lo(char_at(&s, off - 1)?) {
+        if hi(char_at(&s, off - 2)?) {
+            off - 2
+        } else {
+            off - 1
+        }
+    } else {
+        off - 1
+    };
+    ok_int(
+        i32::try_from(r)
+            .map_err(|_| crate::refusal::Refusal::new(Reason::Throws, "offset out of range"))?,
+    )
+}
+
+/// `String.getChars(begin, end, ..)`'s check, which `TextUtils.getChars` hands a `String`
+/// to: it throws unless `0 <= begin <= end <= length`.
+fn get_chars(len: usize, begin: i32, end: i32) -> EvalResult<(usize, usize)> {
+    match (usize::try_from(begin), usize::try_from(end)) {
+        (Ok(b), Ok(e)) if b <= e && e <= len => Ok((b, e)),
+        _ => refuse(Reason::Throws, "getChars out of range"),
+    }
+}
+
+/// `TextUtils.indexOf(s, ch, start, end)` on a `String`: the segments of 500 code units it
+/// copies with `getChars` (which throws past the string's end) and searches in order.
+fn index_of_bounded(s: &[u16], ch: u16, mut start: i32, end: i32) -> EvalResult<i32> {
+    while start < end {
+        let mut segend = start.wrapping_add(500);
+        if segend > end {
+            segend = end;
+        }
+        let (b, e) = get_chars(s.len(), start, segend)?;
+        if let Some(i) = s
+            .get(b..e)
+            .and_then(|seg| seg.iter().position(|&c| c == ch))
+        {
+            return Ok((b + i) as i32);
+        }
+        start = segend;
+    }
+    Ok(-1)
+}
+
+/// `TextUtils.lastIndexOf(s, ch, start, last)` on a `String`: the segments of 500 code units
+/// from the end, as `index_of_bounded`.
+fn last_index_of_bounded(s: &[u16], ch: u16, start: i32, last: i32) -> EvalResult<i32> {
+    if last < 0 {
+        return Ok(-1);
+    }
+    let len = s.len() as i32;
+    let last = if last >= len { len - 1 } else { last };
+    let mut end = last + 1;
+    while start < end {
+        let mut segstart = end.wrapping_sub(500);
+        if segstart < start {
+            segstart = start;
+        }
+        let (b, e) = get_chars(s.len(), segstart, end)?;
+        if let Some(i) = s
+            .get(b..e)
+            .and_then(|seg| seg.iter().rposition(|&c| c == ch))
+        {
+            return Ok((b + i) as i32);
+        }
+        end = segstart;
+    }
+    Ok(-1)
+}
+
+/// `TextUtils.indexOf(s, needle, start, end)` on two `String`s: `String.indexOf` of the
+/// needle's first unit, then `regionMatches`, whose `getChars` throws past the haystack's end.
+/// Each comparison charges the needle's length, so that the work stays within the fuel.
+fn index_of_needle_bounded(
+    host: &mut dyn Host,
+    s: &[u16],
+    needle: &[u16],
+    mut start: i32,
+    end: i32,
+) -> EvalResult<i32> {
+    let nlen = needle.len() as i32;
+    let Some(&c) = needle.first() else {
+        return Ok(start);
+    };
+    loop {
+        start = string_index_of(s, c, start);
+        if start > end.wrapping_sub(nlen) {
+            return Ok(-1);
+        }
+        if start < 0 {
+            return Ok(-1);
+        }
+        let (b, e) = get_chars(s.len(), start, start.wrapping_add(nlen))?;
+        host.charge(needle.len() as u64)?;
+        if s.get(b..e) == Some(needle) {
+            return Ok(start);
+        }
+        start += 1;
+    }
+}
+
+/// `String.indexOf(ch, from)` for a BMP unit: a negative `from` counts from 0.
+fn string_index_of(s: &[u16], ch: u16, from: i32) -> i32 {
+    let from = usize::try_from(from.max(0)).unwrap_or(0);
+    s.get(from..)
+        .and_then(|t| t.iter().position(|&c| c == ch))
+        .map_or(-1, |i| (from + i) as i32)
+}
+
+/// `TextUtils.indexOf` and `lastIndexOf` with a `String` haystack: the forms without an end
+/// bound hand it to `String.indexOf`/`lastIndexOf`; the forms with one copy it in segments of
+/// 500 code units through `getChars`, ported as they run (a segment past the string's end
+/// throws, after the segments before it were searched).
 fn text_index(host: &mut dyn Host, m: &JdkMember, d: &str, args: &[EvalValue]) -> R {
     let s = string(host, args, 0)?;
     let last = m.name == "lastIndexOf";
@@ -222,6 +504,20 @@ fn text_index(host: &mut dyn Host, m: &JdkMember, d: &str, args: &[EvalValue]) -
                 row,
                 &[recv, EvalValue::I32(ch), EvalValue::I32(from)],
             )
+        }
+        "(Ljava/lang/CharSequence;CII)I" => {
+            let ch = int(args, 1)? as u16;
+            let (a, b) = (int(args, 2)?, int(args, 3)?);
+            ok_int(if last {
+                last_index_of_bounded(&s, ch, a, b)?
+            } else {
+                index_of_bounded(&s, ch, a, b)?
+            })
+        }
+        "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;II)I" if !last => {
+            let needle = string(host, args, 1)?;
+            let (start, end) = (int(args, 2)?, int(args, 3)?);
+            ok_int(index_of_needle_bounded(host, &s, &needle, start, end)?)
         }
         "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)I"
         | "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;I)I"

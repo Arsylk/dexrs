@@ -138,10 +138,18 @@ pub(crate) fn value_desc<'a>(
                 }
                 Op::FilledNewArray { ty, .. } => return Some(Cow::Borrowed(s.type_desc(ty))),
                 Op::ArrayGet { kind, array, .. } => return aget_desc(program, ir, kind, array),
-                Op::InstanceGet { field, .. } | Op::StaticGet { field, .. } => {
+                Op::InstanceGet { field, .. }
+                | Op::StaticGet {
+                    field: dexrs_ir::FieldTarget::Field(field),
+                    ..
+                } => {
                     let f = s.get_field(field)?;
                     return Some(Cow::Borrowed(s.type_desc(f.ty)));
                 }
+                Op::StaticGet {
+                    field: dexrs_ir::FieldTarget::Extern(x),
+                    ..
+                } => return Some(Cow::Owned(ir.extern_field(x)?.descriptor.to_string())),
                 Op::Invoke { target, .. } => {
                     let m = target.method()?;
                     let (_, ret) = method_types(s, m)?;

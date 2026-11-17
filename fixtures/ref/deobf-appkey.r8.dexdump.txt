@@ -1,0 +1,414 @@
+Processing 'fixtures/dex/deobf-appkey.r8.dex'...
+Opened 'fixtures/dex/deobf-appkey.r8.dex', DEX version '035'
+DEX file header:
+magic               : 'dex\n035\0'
+checksum            : bc07033c
+signature           : f7fb...451d
+file_size           : 3148
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 56
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 20
+type_ids_off        : 336 (0x000150)
+proto_ids_size      : 10
+proto_ids_off       : 416 (0x0001a0)
+field_ids_size      : 3
+field_ids_off       : 536 (0x000218)
+method_ids_size     : 21
+method_ids_off      : 560 (0x000230)
+class_defs_size     : 3
+class_defs_off      : 728 (0x0002d8)
+data_size           : 2324
+data_off            : 824 (0x000338)
+
+Class #0            -
+  Class descriptor  : 'Lak/Dec;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lak/Dec;)
+      name          : 'CIPHERS'
+      type          : 'Ljava/util/Map;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lak/Dec;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 8 16-bit code units
+0004b8:                                        |[0004b8] ak.Dec.<clinit>:()V
+0004c8: 2200 0e00                              |0000: new-instance v0, Ljava/util/HashMap; // type@000e
+0004cc: 7010 0e00 0000                         |0002: invoke-direct {v0}, Ljava/util/HashMap;.<init>:()V // method@000e
+0004d2: 6900 0000                              |0005: sput-object v0, Lak/Dec;.CIPHERS:Ljava/util/Map; // field@0000
+0004d6: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=22
+      locals        :
+
+    #1              : (in Lak/Dec;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0004d8:                                        |[0004d8] ak.Dec.<init>:()V
+0004e8: 7010 0c00 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@000c
+0004ee: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=24
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lak/Dec;
+
+    #2              : (in Lak/Dec;)
+      name          : 'a'
+      type          : '([B)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 6
+      ins           : 1
+      outs          : 5
+      insns size    : 42 16-bit code units
+000338:                                        |[000338] ak.Dec.a:([B)Ljava/lang/String;
+000348: 2150                                   |0000: array-length v0, v5
+00034a: 1301 1000                              |0001: const/16 v1, #int 16 // #10
+00034e: b110                                   |0003: sub-int/2addr v0, v1
+000350: 1a02 0400                              |0004: const-string v2, "AES/ECB/PKCS5Padding" // string@0004
+000354: 7110 0400 0200                         |0006: invoke-static {v2}, Lak/Dec;.cipher:(Ljava/lang/String;)Ljavax/crypto/Cipher; // method@0004
+00035a: 0c02                                   |0009: move-result-object v2
+00035c: 1d02                                   |000a: monitor-enter v2
+00035e: 2203 1100                              |000b: new-instance v3, Ljavax/crypto/spec/SecretKeySpec; // type@0011
+000362: 1a04 0300                              |000d: const-string v4, "AES" // string@0003
+000366: 7054 1400 5310                         |000f: invoke-direct {v3, v5, v0, v1, v4}, Ljavax/crypto/spec/SecretKeySpec;.<init>:([BIILjava/lang/String;)V // method@0014
+00036c: 1221                                   |0012: const/4 v1, #int 2 // #2
+00036e: 6e30 1300 1203                         |0013: invoke-virtual {v2, v1, v3}, Ljavax/crypto/Cipher;.init:(ILjava/security/Key;)V // method@0013
+000374: 2201 0900                              |0016: new-instance v1, Ljava/lang/String; // type@0009
+000378: 1203                                   |0018: const/4 v3, #int 0 // #0
+00037a: 6e40 1100 5203                         |0019: invoke-virtual {v2, v5, v3, v0}, Ljavax/crypto/Cipher;.doFinal:([BII)[B // method@0011
+000380: 0c05                                   |001c: move-result-object v5
+000382: 6200 0200                              |001d: sget-object v0, Ljava/nio/charset/StandardCharsets;.UTF_8:Ljava/nio/charset/Charset; // field@0002
+000386: 7030 0d00 5100                         |001f: invoke-direct {v1, v5, v0}, Ljava/lang/String;.<init>:([BLjava/nio/charset/Charset;)V // method@000d
+00038c: 1e02                                   |0022: monitor-exit v2
+00038e: 1101                                   |0023: return-object v1
+000390: 1e02                                   |0024: monitor-exit v2
+000392: 2705                                   |0025: throw v5
+000394: 0d05                                   |0026: move-exception v5
+000396: 28fd                                   |0027: goto 0024 // -0003
+000398: 1205                                   |0028: const/4 v5, #int 0 // #0
+00039a: 1105                                   |0029: return-object v5
+      catches       : 3
+        0x0000 - 0x000b
+          Ljava/security/GeneralSecurityException; -> 0x0028
+          Ljava/lang/RuntimeException; -> 0x0028
+        0x000b - 0x0025
+          <any> -> 0x0026
+        0x0025 - 0x0026
+          Ljava/security/GeneralSecurityException; -> 0x0028
+          Ljava/lang/RuntimeException; -> 0x0028
+      positions     :
+        0x0000 line=45
+        0x0004 line=46
+        0x000a line=47
+        0x000b line=48
+        0x0016 line=49
+        0x0024 line=50
+      locals        :
+        0x0000 - 0x002a reg=5 (null) [B
+
+    #3              : (in Lak/Dec;)
+      name          : 'b'
+      type          : '([B)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 6
+      ins           : 1
+      outs          : 5
+      insns size    : 55 16-bit code units
+0003bc:                                        |[0003bc] ak.Dec.b:([B)Ljava/lang/String;
+0003cc: 2150                                   |0000: array-length v0, v5
+0003ce: 1301 1000                              |0001: const/16 v1, #int 16 // #10
+0003d2: b110                                   |0003: sub-int/2addr v0, v1
+0003d4: 1a02 0400                              |0004: const-string v2, "AES/ECB/PKCS5Padding" // string@0004
+0003d8: 7110 0400 0200                         |0006: invoke-static {v2}, Lak/Dec;.cipher:(Ljava/lang/String;)Ljavax/crypto/Cipher; // method@0004
+0003de: 0c02                                   |0009: move-result-object v2
+0003e0: 1d02                                   |000a: monitor-enter v2
+0003e2: 2203 1100                              |000b: new-instance v3, Ljavax/crypto/spec/SecretKeySpec; // type@0011
+0003e6: 1a04 0300                              |000d: const-string v4, "AES" // string@0003
+0003ea: 7054 1400 5310                         |000f: invoke-direct {v3, v5, v0, v1, v4}, Ljavax/crypto/spec/SecretKeySpec;.<init>:([BIILjava/lang/String;)V // method@0014
+0003f0: 1221                                   |0012: const/4 v1, #int 2 // #2
+0003f2: 6e30 1300 1203                         |0013: invoke-virtual {v2, v1, v3}, Ljavax/crypto/Cipher;.init:(ILjava/security/Key;)V // method@0013
+0003f8: 1201                                   |0016: const/4 v1, #int 0 // #0
+0003fa: 6e40 1100 5201                         |0017: invoke-virtual {v2, v5, v1, v0}, Ljavax/crypto/Cipher;.doFinal:([BII)[B // method@0011
+000400: 0c05                                   |001a: move-result-object v5
+000402: 1e02                                   |001b: monitor-exit v2
+000404: 2150                                   |001c: array-length v0, v5
+000406: 3501 0c00                              |001d: if-ge v1, v0, 0029 // +000c
+00040a: 4800 0501                              |001f: aget-byte v0, v5, v1
+00040e: df00 0060                              |0021: xor-int/lit8 v0, v0, #int 96 // #60
+000412: 8d00                                   |0023: int-to-byte v0, v0
+000414: 4f00 0501                              |0024: aput-byte v0, v5, v1
+000418: d801 0101                              |0026: add-int/lit8 v1, v1, #int 1 // #01
+00041c: 28f4                                   |0028: goto 001c // -000c
+00041e: 2200 0900                              |0029: new-instance v0, Ljava/lang/String; // type@0009
+000422: 6201 0200                              |002b: sget-object v1, Ljava/nio/charset/StandardCharsets;.UTF_8:Ljava/nio/charset/Charset; // field@0002
+000426: 7030 0d00 5001                         |002d: invoke-direct {v0, v5, v1}, Ljava/lang/String;.<init>:([BLjava/nio/charset/Charset;)V // method@000d
+00042c: 1100                                   |0030: return-object v0
+00042e: 1e02                                   |0031: monitor-exit v2
+000430: 2705                                   |0032: throw v5
+000432: 0d05                                   |0033: move-exception v5
+000434: 28fd                                   |0034: goto 0031 // -0003
+000436: 1205                                   |0035: const/4 v5, #int 0 // #0
+000438: 1105                                   |0036: return-object v5
+      catches       : 5
+        0x0000 - 0x000b
+          Ljava/security/GeneralSecurityException; -> 0x0035
+          Ljava/lang/RuntimeException; -> 0x0035
+        0x000b - 0x001c
+          <any> -> 0x0033
+        0x001c - 0x0030
+          Ljava/security/GeneralSecurityException; -> 0x0035
+          Ljava/lang/RuntimeException; -> 0x0035
+        0x0031 - 0x0032
+          <any> -> 0x0033
+        0x0032 - 0x0033
+          Ljava/security/GeneralSecurityException; -> 0x0035
+          Ljava/lang/RuntimeException; -> 0x0035
+      positions     :
+        0x0000 line=63
+        0x0004 line=64
+        0x000a line=66
+        0x000b line=67
+        0x0017 line=68
+        0x001b line=69
+        0x001c line=70
+        0x001f line=71
+        0x0029 line=73
+        0x0031 line=69
+      locals        :
+        0x0000 - 0x0037 reg=5 (null) [B
+
+    #4              : (in Lak/Dec;)
+      name          : 'cipher'
+      type          : '(Ljava/lang/String;)Ljavax/crypto/Cipher;'
+      access        : 0x000a (PRIVATE STATIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 3
+      insns size    : 24 16-bit code units
+00046c:                                        |[00046c] ak.Dec.cipher:(Ljava/lang/String;)Ljavax/crypto/Cipher;
+00047c: 6200 0000                              |0000: sget-object v0, Lak/Dec;.CIPHERS:Ljava/util/Map; // field@0000
+000480: 1d00                                   |0002: monitor-enter v0
+000482: 7220 0f00 2000                         |0003: invoke-interface {v0, v2}, Ljava/util/Map;.get:(Ljava/lang/Object;)Ljava/lang/Object; // method@000f
+000488: 0c01                                   |0006: move-result-object v1
+00048a: 1f01 1000                              |0007: check-cast v1, Ljavax/crypto/Cipher; // type@0010
+00048e: 3901 0900                              |0009: if-nez v1, 0012 // +0009
+000492: 7110 1200 0200                         |000b: invoke-static {v2}, Ljavax/crypto/Cipher;.getInstance:(Ljava/lang/String;)Ljavax/crypto/Cipher; // method@0012
+000498: 0c01                                   |000e: move-result-object v1
+00049a: 7230 1000 2001                         |000f: invoke-interface {v0, v2, v1}, Ljava/util/Map;.put:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object; // method@0010
+0004a0: 1e00                                   |0012: monitor-exit v0
+0004a2: 1101                                   |0013: return-object v1
+0004a4: 1e00                                   |0014: monitor-exit v0
+0004a6: 2702                                   |0015: throw v2
+0004a8: 0d02                                   |0016: move-exception v2
+0004aa: 28fd                                   |0017: goto 0014 // -0003
+      catches       : 1
+        0x0003 - 0x0015
+          <any> -> 0x0016
+      positions     :
+        0x0000 line=29
+        0x0003 line=30
+        0x000b line=32
+        0x000f line=33
+        0x0012 line=35
+        0x0014 line=36
+      locals        :
+        0x0000 - 0x0018 reg=2 (null) Ljava/lang/String;
+
+  Virtual methods   -
+  source_file_idx   : 29 (SourceFile)
+
+Class #1            -
+  Class descriptor  : 'Lak/Pipe;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lak/Pipe;)
+      name          : 'last'
+      type          : '[B'
+      access        : 0x0008 (STATIC)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lak/Pipe;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0005d0:                                        |[0005d0] ak.Pipe.<init>:()V
+0005e0: 7010 0c00 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@000c
+0005e6: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=10
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lak/Pipe;
+
+    #1              : (in Lak/Pipe;)
+      name          : 'again'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 40 16-bit code units
+0004f0:                                        |[0004f0] ak.Pipe.again:()Ljava/lang/String;
+000500: 1300 3000                              |0000: const/16 v0, #int 48 // #30
+000504: 2300 1300                              |0002: new-array v0, v0, [B // type@0013
+000508: 2600 0800 0000                         |0004: fill-array-data v0, 0000000c // +00000008
+00050e: 7110 0200 0000                         |0007: invoke-static {v0}, Lak/Dec;.a:([B)Ljava/lang/String; // method@0002
+000514: 0c00                                   |000a: move-result-object v0
+000516: 1100                                   |000b: return-object v0
+000518: 0003 0100 3000 0000 5c87 4ddd f2ec ... |000c: array-data (28 units)
+      catches       : (none)
+      positions     :
+        0x0002 line=15
+      locals        :
+
+    #2              : (in Lak/Pipe;)
+      name          : 'blobKept'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 1
+      insns size    : 42 16-bit code units
+000550:                                        |[000550] ak.Pipe.blobKept:()Ljava/lang/String;
+000560: 1300 3000                              |0000: const/16 v0, #int 48 // #30
+000564: 2300 1300                              |0002: new-array v0, v0, [B // type@0013
+000568: 2600 0a00 0000                         |0004: fill-array-data v0, 0000000e // +0000000a
+00056e: 7110 0200 0000                         |0007: invoke-static {v0}, Lak/Dec;.a:([B)Ljava/lang/String; // method@0002
+000574: 0c01                                   |000a: move-result-object v1
+000576: 6900 0100                              |000b: sput-object v0, Lak/Pipe;.last:[B // field@0001
+00057a: 1101                                   |000d: return-object v1
+00057c: 0003 0100 3000 0000 5c87 4ddd f2ec ... |000e: array-data (28 units)
+      catches       : (none)
+      positions     :
+        0x0002 line=28
+        0x0007 line=31
+        0x000b line=32
+      locals        :
+
+    #3              : (in Lak/Pipe;)
+      name          : 'fromParam'
+      type          : '([B)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+0005b4:                                        |[0005b4] ak.Pipe.fromParam:([B)Ljava/lang/String;
+0005c4: 7110 0200 0000                         |0000: invoke-static {v0}, Lak/Dec;.a:([B)Ljava/lang/String; // method@0002
+0005ca: 0c00                                   |0003: move-result-object v0
+0005cc: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=38
+      locals        :
+        0x0000 - 0x0005 reg=0 (null) [B
+
+  Virtual methods   -
+  source_file_idx   : 29 (SourceFile)
+
+Class #2            -
+  Class descriptor  : 'Lak/Use;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lak/Use;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+000698:                                        |[000698] ak.Use.<init>:()V
+0006a8: 7010 0c00 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@000c
+0006ae: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=9
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lak/Use;
+
+    #1              : (in Lak/Use;)
+      name          : 'postXor'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 32 16-bit code units
+0005e8:                                        |[0005e8] ak.Use.postXor:()Ljava/lang/String;
+0005f8: 1300 2000                              |0000: const/16 v0, #int 32 // #20
+0005fc: 2300 1300                              |0002: new-array v0, v0, [B // type@0013
+000600: 2600 0800 0000                         |0004: fill-array-data v0, 0000000c // +00000008
+000606: 7110 0300 0000                         |0007: invoke-static {v0}, Lak/Dec;.b:([B)Ljava/lang/String; // method@0003
+00060c: 0c00                                   |000a: move-result-object v0
+00060e: 1100                                   |000b: return-object v0
+000610: 0003 0100 2000 0000 156a d5de ac18 ... |000c: array-data (20 units)
+      catches       : (none)
+      positions     :
+        0x0002 line=24
+      locals        :
+
+    #2              : (in Lak/Use;)
+      name          : 'secret'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 40 16-bit code units
+000638:                                        |[000638] ak.Use.secret:()Ljava/lang/String;
+000648: 1300 3000                              |0000: const/16 v0, #int 48 // #30
+00064c: 2300 1300                              |0002: new-array v0, v0, [B // type@0013
+000650: 2600 0800 0000                         |0004: fill-array-data v0, 0000000c // +00000008
+000656: 7110 0200 0000                         |0007: invoke-static {v0}, Lak/Dec;.a:([B)Ljava/lang/String; // method@0002
+00065c: 0c00                                   |000a: move-result-object v0
+00065e: 1100                                   |000b: return-object v0
+000660: 0003 0100 3000 0000 5c87 4ddd f2ec ... |000c: array-data (28 units)
+      catches       : (none)
+      positions     :
+        0x0002 line=14
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 29 (SourceFile)
+

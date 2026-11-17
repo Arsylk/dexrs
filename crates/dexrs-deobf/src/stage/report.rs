@@ -6,6 +6,11 @@
 //!   rule (a), (b) and (c) the static values the facts recorded, the in-`<clinit>` reads they
 //!   recorded, and the static reads the stage admitted, only because of it;
 //! - `folds`: the fold records by category (constant, helper call, JDK call, ...);
+//! - `rewrites`: the rewrites plugin run P5 added past the jadx plugin, counted apart from the
+//!   fold records whose category they share: the unread `Class.forName` calls of a program class
+//!   whose initialisation §7.1 (c) guarantees (`forname`, removals), the reflective static
+//!   field reads made direct (`field_read`, de-indirections), and the out-param decoder calls
+//!   removed with their out array (`out_param_call`, removals);
 //! - `refusals`: the refusals by reason, every method's together;
 //! - `outcomes`: how many methods the stage cleaned, left unchanged or refused, by reason;
 //! - `facts`: what the facts report about themselves: whether they ran out of fuel, the
@@ -29,7 +34,8 @@ use dexrs_model::{MethodId, Program};
 use dexrs_plugin::json::JsonValue;
 use dexrs_plugin::{FoldKind, MethodOutcome, StageMethod, StageReport};
 
-use super::{FRAMEWORK_INIT_KEY, TRUST_READ_KEYS};
+use super::assume::APPENDED_DISCARD_KEY;
+use super::{FRAMEWORK_INIT_KEY, REWRITE_KEYS, TRUST_READ_KEYS};
 use crate::facts::{EvalFacts, TrustRule};
 use crate::options::DeobfOptions;
 
@@ -61,6 +67,8 @@ pub fn stage_report(
     let mut would_fold: BTreeMap<&str, u64> = BTreeMap::new();
     let mut framework_removals: u64 = 0;
     let mut trust_reads: [u64; 3] = [0; 3];
+    let mut rewrites: [u64; 3] = [0; 3];
+    let mut discards: u64 = 0;
     let mut listed = Vec::new();
     for (m, sm) in methods {
         let r = sm.record;
@@ -76,6 +84,16 @@ pub fn stage_report(
             }
             if let Some(i) = TRUST_READ_KEYS.iter().position(|&t| t == reason) {
                 if let Some(slot) = trust_reads.get_mut(i) {
+                    *slot += u64::from(k);
+                }
+                continue;
+            }
+            if reason == APPENDED_DISCARD_KEY {
+                discards += u64::from(k);
+                continue;
+            }
+            if let Some(i) = REWRITE_KEYS.iter().position(|&t| t == reason) {
+                if let Some(slot) = rewrites.get_mut(i) {
                     *slot += u64::from(k);
                 }
                 continue;
@@ -141,6 +159,15 @@ pub fn stage_report(
             FoldKind::ALL
                 .into_iter()
                 .map(|k| (k.name(), n(folds.get(&k).copied().unwrap_or(0)))),
+        ),
+    );
+    report.set(
+        "rewrites",
+        JsonValue::object(
+            ["forname", "field_read", "out_param_call"]
+                .into_iter()
+                .zip(rewrites)
+                .map(|(k, v)| (k, n(v))),
         ),
     );
     report.set(
@@ -251,7 +278,7 @@ pub fn stage_report(
                 "sites",
                 JsonValue::object(would_fold.iter().map(|(k, v)| (*k, n(*v)))),
             ),
-            ("appended_key_discards", n(0)),
+            ("appended_key_discards", n(discards)),
         ]),
     );
     report.set("methods", JsonValue::Array(listed));

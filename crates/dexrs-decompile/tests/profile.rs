@@ -221,9 +221,26 @@ mod tests {
                         },
                     }
                 }
-                Op::InstanceGet { field, .. } | Op::StaticGet { field, .. } => {
+                Op::InstanceGet { field, .. }
+                | Op::StaticGet {
+                    field: dexrs_ir::FieldTarget::Field(field),
+                    ..
+                } => {
                     out.push(format!("read {}", self.field_text(*field)));
                 }
+                // An extern field as (class, name, descriptor), like an extern call.
+                Op::StaticGet {
+                    field: dexrs_ir::FieldTarget::Extern(x),
+                    ..
+                } => match ir.extern_field(*x) {
+                    Some(e) => out.push(format!(
+                        "read {}->{}:{}",
+                        self.type_text(e.class),
+                        e.name,
+                        e.descriptor
+                    )),
+                    None => out.push("read".to_owned()),
+                },
                 Op::InstancePut { field, .. } | Op::StaticPut { field, .. } => {
                     out.push(format!("write {}", self.field_text(*field)));
                 }

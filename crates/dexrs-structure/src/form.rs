@@ -16,8 +16,8 @@ use dexrs_ast::{
     LabelId, Literal, LocalDecl, LocalId, NameHint, Provenance, Stmt,
 };
 use dexrs_ir::{
-    BinOp, BlockId, CmpOp, Cond as IrCond, ConstValue, Def, ElemKind, InstId, InvokeKind,
-    InvokeTarget, Op, Terminator, UnOp, ValueId,
+    BinOp, BlockId, CmpOp, Cond as IrCond, ConstValue, Def, ElemKind, FieldTarget, InstId,
+    InvokeKind, InvokeTarget, Op, Terminator, UnOp, ValueId,
 };
 use dexrs_model::{Prim, Subtype, TypeId};
 use dexrs_types::{Conversion, Type, UseAt, UseSite};
@@ -1419,7 +1419,25 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
                 obj: Some(Box::new(es.pop().ok_or(bad)?)),
                 field,
             },
-            Op::StaticGet { field, .. } => ExprKind::Field { obj: None, field },
+            Op::StaticGet {
+                field: FieldTarget::Field(field),
+                ..
+            } => ExprKind::Field { obj: None, field },
+            // A framework static field without a `FieldId` (`docs/DEOBF.md` §2.2).
+            Op::StaticGet {
+                field: FieldTarget::Extern(x),
+                ..
+            } => {
+                let e = self.cx.ir.extern_field(x).ok_or(Error::Malformed {
+                    what: "an extern field outside the method",
+                    block: None,
+                })?;
+                ExprKind::ExternField {
+                    class: e.class,
+                    name: e.name.clone(),
+                    descriptor: e.descriptor.clone(),
+                }
+            }
             Op::Invoke { kind, target, .. } => self.call(kind, target, es)?,
             _ => {
                 return Err(Error::Malformed {
@@ -2277,9 +2295,19 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
                     .get_method(m)
                     .and_then(|sym| symbols.get_proto(sym.proto))
                     .map(|pr| pr.ret),
-                Op::InstanceGet { field, .. } | Op::StaticGet { field, .. } => {
-                    symbols.get_field(field).map(|f| f.ty)
-                }
+                Op::InstanceGet { field, .. }
+                | Op::StaticGet {
+                    field: FieldTarget::Field(field),
+                    ..
+                } => symbols.get_field(field).map(|f| f.ty),
+                Op::StaticGet {
+                    field: FieldTarget::Extern(x),
+                    ..
+                } => self
+                    .cx
+                    .ir
+                    .extern_field(x)
+                    .and_then(|e| symbols.lookup_type(&e.descriptor)),
                 Op::Exception { .. } => self.caught_class(self.cx.inst(i)?.block, throwable)?,
                 _ => None,
             };

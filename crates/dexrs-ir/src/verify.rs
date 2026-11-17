@@ -7,12 +7,14 @@ use dexrs_model::{FieldId, FieldSym, MethodId, MethodSym, ProtoId, StringId, Typ
 
 use crate::block::{Block, EdgeKind, Pred, Succ, Terminator, derive_succs};
 use crate::dom::{DomTree, Graph};
-use crate::ids::{ArrayDataId, BlockId, ExternId, InstId, LocalRangeId, SwitchId, TextId, ValueId};
+use crate::ids::{
+    ArrayDataId, BlockId, ExternFieldId, ExternId, InstId, LocalRangeId, SwitchId, TextId, ValueId,
+};
 use crate::method::MethodIr;
 use crate::names::SymbolNames;
 use crate::op::{
-    BinOp, ConstValue, ElemKind, Inst, InvokeKind, InvokeTarget, NumKind, Op, Operands,
-    split_method_descriptor,
+    BinOp, ConstValue, ElemKind, FieldTarget, Inst, InvokeKind, InvokeTarget, NumKind, Op,
+    Operands, split_method_descriptor,
 };
 use crate::value::{Def, RegWidth, TypeHint};
 use crate::work;
@@ -46,9 +48,10 @@ pub enum Invariant {
     /// 8: every local binding names a live value whose width matches its local's declared
     /// type, at a code unit inside the local's range, and the bindings are in order.
     Bindings,
-    /// 9: every `TextId` and `ExternId` an instruction uses indexes its table, and an
-    /// `Extern` entry names a class of the program with a well-formed method descriptor;
-    /// a `Text` constant is a `java.lang.String`.
+    /// 9: every `TextId`, `ExternId` and `ExternFieldId` an instruction uses indexes its
+    /// table, and an `Extern` entry names a class of the program with a well-formed method
+    /// descriptor (an extern field, a well-formed field descriptor); a `Text` constant is a
+    /// `java.lang.String`.
     Tables,
 }
 
@@ -699,6 +702,39 @@ pub enum VerifyError {
         /// descriptor`.
         what: &'static str,
     },
+    /// An extern field read names an entry [`MethodIr::extern_fields`] does not hold.
+    ExternFieldOutOfRange {
+        /// The block.
+        block: BlockId,
+        /// The read.
+        inst: InstId,
+        /// The missing entry.
+        id: ExternFieldId,
+        /// The number of entries.
+        fields: usize,
+    },
+    /// [`verify_with`](crate::verify_with): an entry of [`MethodIr::extern_fields`] whose
+    /// class is not a class type of the symbol table, or whose name or descriptor is
+    /// malformed.
+    BadExternField {
+        /// The entry.
+        id: ExternFieldId,
+        /// What is wrong: `class is not a class type`, `empty name` or `malformed
+        /// descriptor`.
+        what: &'static str,
+    },
+    /// [`verify_with`](crate::verify_with): an extern field read whose kind does not fit
+    /// the entry's descriptor, as for [`FieldKindMismatch`](Self::FieldKindMismatch).
+    ExternFieldKindMismatch {
+        /// The block.
+        block: BlockId,
+        /// The read.
+        inst: InstId,
+        /// The entry.
+        id: ExternFieldId,
+        /// The read's kind.
+        kind: ElemKind,
+    },
     /// [`verify_with`](crate::verify_with): a `Text` constant whose hint is neither
     /// `Exact(Ljava/lang/String;)` nor `Ref` (the hint a `const-string` gets when the
     /// program does not intern `java.lang.String`).
@@ -764,6 +800,7 @@ impl VerifyError {
             | Self::HintWithoutWidth { .. }
             | Self::WidthMismatch { .. }
             | Self::FieldKindMismatch { .. }
+            | Self::ExternFieldKindMismatch { .. }
             | Self::ParamCount { .. }
             | Self::InsMismatch { .. }
             | Self::InvokeArgCount { .. }
@@ -782,6 +819,8 @@ impl VerifyError {
             Self::TextOutOfRange { .. }
             | Self::ExternOutOfRange { .. }
             | Self::BadExtern { .. }
+            | Self::ExternFieldOutOfRange { .. }
+            | Self::BadExternField { .. }
             | Self::TextHint { .. } => Invariant::Tables,
         }
     }
@@ -822,6 +861,7 @@ impl VerifyError {
             | Self::OperandsOutOfPool { block, .. }
             | Self::WidthMismatch { block, .. }
             | Self::FieldKindMismatch { block, .. }
+            | Self::ExternFieldKindMismatch { block, .. }
             | Self::InvokeArgCount { block, .. }
             | Self::ResultOfVoid { block, .. }
             | Self::ReturnMismatch { block, .. }
@@ -832,6 +872,7 @@ impl VerifyError {
             | Self::DuplicateStart { block, .. }
             | Self::TextOutOfRange { block, .. }
             | Self::ExternOutOfRange { block, .. }
+            | Self::ExternFieldOutOfRange { block, .. }
             | Self::TextHint { block, .. }
             | Self::InstNotListed { block, .. } => Some(block),
             Self::InstListedTwice { second, .. } => Some(second),
@@ -855,7 +896,8 @@ impl VerifyError {
             | Self::BindingsUnsorted { .. }
             | Self::BindingWidthMismatch { .. }
             | Self::TooManyLocalsEnded { .. }
-            | Self::BadExtern { .. } => None,
+            | Self::BadExtern { .. }
+            | Self::BadExternField { .. } => None,
         }
     }
 
@@ -881,10 +923,12 @@ impl VerifyError {
             | Self::ExceptionHint { inst, .. }
             | Self::OperandsOutOfPool { inst, .. }
             | Self::FieldKindMismatch { inst, .. }
+            | Self::ExternFieldKindMismatch { inst, .. }
             | Self::InvokeArgCount { inst, .. }
             | Self::ResultOfVoid { inst, .. }
             | Self::TextOutOfRange { inst, .. }
             | Self::ExternOutOfRange { inst, .. }
+            | Self::ExternFieldOutOfRange { inst, .. }
             | Self::TextHint { inst, .. }
             | Self::InstOutOfCode { inst, .. } => Some(inst),
             Self::ValueOutOfRange { inst, .. }
@@ -1421,6 +1465,27 @@ impl fmt::Display for VerifyError {
                 "{inst} in {block} calls {id}, but the method has {externs} externs"
             ),
             Self::BadExtern { id, what } => write!(f, "extern {id}: {what}"),
+            Self::ExternFieldOutOfRange {
+                block,
+                inst,
+                id,
+                fields,
+            } => write!(
+                f,
+                "{inst} in {block} reads {id}, but the method has {fields} extern fields"
+            ),
+            Self::BadExternField { id, what } => write!(f, "extern field {id}: {what}"),
+            Self::ExternFieldKindMismatch {
+                block,
+                inst,
+                id,
+                kind,
+            } => write!(
+                f,
+                "{inst} in {block} reads extern field {id} as {}, which does not fit its \
+                 descriptor",
+                kind.name()
+            ),
             Self::TextHint {
                 block,
                 inst,
@@ -1564,6 +1629,7 @@ impl<'a, S: SymbolNames + ?Sized> Checker<'a, S> {
     fn run(mut self) -> Check {
         self.structure()?;
         self.externs()?;
+        self.extern_fields()?;
         self.definitions()?;
         self.edges()?;
         self.phis_and_handlers()?;
@@ -1800,6 +1866,17 @@ impl<'a, S: SymbolNames + ?Sized> Checker<'a, S> {
                             }
                         }
                     }
+                    Op::StaticGet {
+                        field: FieldTarget::Extern(id),
+                        ..
+                    } if ir.extern_field(id).is_none() => {
+                        return Err(VerifyError::ExternFieldOutOfRange {
+                            block: b,
+                            inst: i,
+                            id,
+                            fields: ir.extern_fields.len(),
+                        });
+                    }
                     Op::Const {
                         value: ConstValue::Text(text),
                         ..
@@ -1853,6 +1930,40 @@ impl<'a, S: SymbolNames + ?Sized> Checker<'a, S> {
             }
             if split_method_descriptor(&e.descriptor).is_none() {
                 return Err(VerifyError::BadExtern {
+                    id,
+                    what: "malformed descriptor",
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// With symbols: every entry of `extern_fields` names a class type, a name and a
+    /// well-formed field descriptor (rule 9; the indices are checked with the structure).
+    fn extern_fields(&self) -> Check {
+        let Some(names) = self.names else {
+            return Ok(());
+        };
+        for (k, e) in self.ir.extern_fields.iter().enumerate() {
+            let id = ExternFieldId(k as u32);
+            let desc = names.type_desc(e.class).ok_or(VerifyError::UnknownSymbol {
+                what: "type",
+                id: e.class.0,
+            })?;
+            if !(desc.len() > 2 && desc.starts_with('L') && desc.ends_with(';')) {
+                return Err(VerifyError::BadExternField {
+                    id,
+                    what: "class is not a class type",
+                });
+            }
+            if e.name.is_empty() {
+                return Err(VerifyError::BadExternField {
+                    id,
+                    what: "empty name",
+                });
+            }
+            if !e.descriptor_is_well_formed() {
+                return Err(VerifyError::BadExternField {
                     id,
                     what: "malformed descriptor",
                 });
@@ -2410,7 +2521,10 @@ impl<'a, S: SymbolNames + ?Sized> Checker<'a, S> {
                 e(value, kind.width(), "value")
             }
             Op::StaticGet { dst, kind, field } => {
-                self.field_kind(b, i, field, kind)?;
+                match field {
+                    FieldTarget::Field(field) => self.field_kind(b, i, field, kind)?,
+                    FieldTarget::Extern(id) => self.extern_field_kind(b, i, id, kind)?,
+                }
                 e(dst, kind.width(), "dst")
             }
             Op::StaticPut { kind, field, value } => {
@@ -2457,6 +2571,34 @@ impl<'a, S: SymbolNames + ?Sized> Checker<'a, S> {
             block: b,
             inst: i,
             field,
+            kind,
+        })
+    }
+
+    /// With symbols: an extern field read's kind fits its entry's descriptor, as
+    /// [`field_kind`](Self::field_kind) checks a field's.
+    fn extern_field_kind(&self, b: BlockId, i: InstId, id: ExternFieldId, kind: ElemKind) -> Check {
+        if self.names.is_none() {
+            return Ok(());
+        }
+        let Some(e) = self.ir.extern_field(id) else {
+            return Ok(());
+        };
+        let fits = match e.descriptor.as_bytes().first() {
+            Some(b'J' | b'D') => kind == ElemKind::Wide,
+            Some(b'L' | b'[') => kind == ElemKind::Object,
+            Some(b'Z' | b'B' | b'S' | b'C' | b'I' | b'F') => {
+                !matches!(kind, ElemKind::Wide | ElemKind::Object)
+            }
+            _ => false,
+        };
+        if fits {
+            return Ok(());
+        }
+        Err(VerifyError::ExternFieldKindMismatch {
+            block: b,
+            inst: i,
+            id,
             kind,
         })
     }

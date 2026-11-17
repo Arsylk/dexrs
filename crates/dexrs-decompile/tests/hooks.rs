@@ -1771,7 +1771,9 @@ mod tests {
                 let mut ir = ir.clone();
                 for inst in &mut ir.insts {
                     match &mut inst.op {
-                        Op::StaticGet { field, .. } if *field == x_g => *field = x_f,
+                        Op::StaticGet { field, .. } if *field == x_g.into() => {
+                            *field = x_f.into();
+                        }
                         Op::Invoke { target, .. } if *target == InvokeTarget::Method(take2) => {
                             *target = InvokeTarget::Method(take);
                         }

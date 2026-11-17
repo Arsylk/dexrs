@@ -1,0 +1,26 @@
+Data of tests/tidy5.rs (the tidy passes of plugin run P5, docs/DECOMPILE.md §8.1: integral
+facts, unused pure expressions, redundant casts, the box-unbox pairs of boxing (widened); and
+legalise's catch clause over a bare `throw null`).
+
+smali/t5/Facts.smali   hand-written shapes modelled on AliCrackme_1's k2015.a1.Check: remainders
+                       by 1 and -1 (int, long), mask comparisons with 0 (int, long, under a
+                       conditional, over a call whose receiver may be null), a floating
+                       remainder, a negative mask and an array read that stay, unused calls
+                       (Boolean.valueOf("4680".equals(s)).booleanValue(), s.hashCode(),
+                       Integer.valueOf(s.length()), System.nanoTime()), a box-unbox pair under
+                       a cast, a cast to another type through Object, and checked catches
+                       (IOException, and IOException | IllegalStateException) over a bare
+                       `throw null`, which javac rejected without legalise's guard.
+hand/t5/Hand.smali     the host of the hand-built bodies; it names the types and members they
+                       use (overloads over(Object)/over(String), the generic <T> T pick(T), a
+                       static field and a volatile static field), so it is never recompiled.
+
+boxes/t5/Boxes.smali   two-way phis of references whose values are boxes of two different numeric
+                       types (Integer and Long, Integer and Character, List<Integer>.get and
+                       List<Long>.get through a signature), which a bare conditional would
+                       unbox (JLS 15.25), beside a phi of one box type and a primitive phi
+                       over unboxed values: legalise's cast of a conditional's first branch.
+
+build.sh assembles smali/ into tidy5.dex, hand/ into tidy5_hand.dex and boxes/ into
+tidy5_boxes.dex with the jadx distribution's smali jar (smali 3.0.10, --api 26). The DEX files
+are committed; the tests read them and do not assemble anything.

@@ -56,7 +56,7 @@ use crate::ids::{BlockId, LocalRangeId, ValueId};
 use crate::meta::VarName;
 use crate::method::MethodIr;
 use crate::names::SymbolNames;
-use crate::op::{ConstValue, Inst, InvokeKind, InvokeTarget, Op};
+use crate::op::{ConstValue, FieldTarget, Inst, InvokeKind, InvokeTarget, Op};
 use crate::value::TypeHint;
 
 /// Renders `ir` in the canonical text of `docs/IR.md` §5, naming symbols through `names`
@@ -615,7 +615,24 @@ impl<S: SymbolNames + ?Sized> Printer<'_, S> {
             }
             Op::StaticGet { kind, field, .. } => {
                 let _ = write!(t, "sget.{} ", kind.name());
-                self.field(t, field);
+                match field {
+                    FieldTarget::Field(f) => self.field(t, f),
+                    FieldTarget::Extern(x) => {
+                        t.push_str("extern ");
+                        match ir.extern_field(x) {
+                            Some(e) => {
+                                self.ty(t, e.class);
+                                t.push_str("->");
+                                push_safe(t, &e.name);
+                                t.push(':');
+                                push_safe(t, &e.descriptor);
+                            }
+                            None => {
+                                let _ = write!(t, "<{x}>");
+                            }
+                        }
+                    }
+                }
             }
             Op::StaticPut { kind, field, value } => {
                 let _ = write!(t, "sput.{} ", kind.name());

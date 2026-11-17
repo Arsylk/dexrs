@@ -1464,7 +1464,15 @@ fn field_accesses_fit_the_field_types() {
     };
     let get = |b: &mut IrBuilder, blk: BlockId, kind: ElemKind, field: FieldId, hint| {
         let dst = b.new_value(hint);
-        b.push_inst(blk, Op::StaticGet { dst, kind, field }, CodeUnit(0));
+        b.push_inst(
+            blk,
+            Op::StaticGet {
+                dst,
+                kind,
+                field: field.into(),
+            },
+            CodeUnit(0),
+        );
         dst
     };
     // Every access fits: verify_with accepts.

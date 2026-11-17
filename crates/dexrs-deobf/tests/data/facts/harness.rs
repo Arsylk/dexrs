@@ -336,6 +336,27 @@ pub fn assert_subset(low: &EvalFacts, full: &EvalFacts, what: &str) {
     for (f, t) in low.instance_strings() {
         assert_eq!(full.instance_string(f), Some(t), "{what}: instance {f:?}");
     }
+    for (f, k) in low.static_kinds() {
+        assert_eq!(full.static_kind(f), Some(k), "{what}: kind of {f:?}");
+    }
+    for (f, decl, class) in low.singletons() {
+        assert_eq!(
+            full.singleton_class(f),
+            Some(class),
+            "{what}: singleton {f:?}"
+        );
+        assert!(
+            full.singletons().any(|(g, d, _)| g == f && d == decl),
+            "{what}: singleton {f:?} of {decl:?}"
+        );
+        for (x, v) in low.frozen_fields(f) {
+            assert_eq!(
+                full.frozen_field(f, x),
+                Some(v),
+                "{what}: frozen {f:?}.{x:?}"
+            );
+        }
+    }
     for (t, c) in low.classes() {
         if c.init_pure {
             assert!(full.init_pure(t), "{what}: init-pure {t:?}");

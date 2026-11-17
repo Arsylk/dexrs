@@ -40,15 +40,19 @@ pub mod expr;
 mod booleans;
 mod catches;
 mod copies;
+pub(crate) mod facts;
 mod guards;
 mod labels;
 mod loops;
 mod negations;
+pub(crate) mod pure;
 mod returns;
 mod tries;
+mod unused;
 mod util;
 
 pub use crate::driver::{pass_list_with, run_idioms_with};
+pub use pure::{PURE_MEMBERS, PureMember};
 
 /// The options of the idiom pipeline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -82,6 +86,7 @@ pub const TIDY_ORDER: &[&str] = &[
     "adjacent try statements",
     "redundant copies",
     "literal casts",
+    "redundant casts",
     "constant locals",
     "labeled blocks",
     "loop conditions",
@@ -92,6 +97,8 @@ pub const TIDY_ORDER: &[&str] = &[
     "negations (if-else)",
     "arithmetic signs",
     "boxing (widened)",
+    "integral facts",
+    "unused pure expressions",
     "array initialisers (widened)",
     "this qualifiers",
     "trailing return",
@@ -115,6 +122,10 @@ static BOOLEAN_STATEMENTS: booleans::BooleanStatements = booleans::BooleanStatem
 static NEGATED_IF_ELSE: negations::NegatedIfElse = negations::NegatedIfElse;
 /// The trailing return pass.
 static TRAILING_RETURN: returns::TrailingReturn = returns::TrailingReturn;
+/// The integral facts pass.
+static INTEGRAL_FACTS: facts::IntegralFacts = facts::IntegralFacts;
+/// The unused pure expressions pass.
+static UNUSED_PURE: unused::UnusedPure = unused::UnusedPure;
 
 /// The control-flow tidy passes of this module.
 fn flow_passes() -> Vec<&'static dyn Pass> {
@@ -128,6 +139,8 @@ fn flow_passes() -> Vec<&'static dyn Pass> {
         &BOOLEAN_STATEMENTS,
         &NEGATED_IF_ELSE,
         &TRAILING_RETURN,
+        &INTEGRAL_FACTS,
+        &UNUSED_PURE,
     ]
 }
 

@@ -67,13 +67,16 @@
 //! dropped.
 
 mod ctor;
+mod escape;
 mod graph;
 mod ir;
+mod junk;
 mod merge;
 mod method;
 mod purity;
 mod refl;
 mod sim;
+mod singleton;
 mod worlds;
 
 /// The modelled reference types no program class can extend (§4.2), which the stage's
@@ -201,6 +204,11 @@ pub(crate) struct MethodScan {
     pub computed_names: bool,
     /// Whether it constructs a class loader or calls `DexFile.loadDex` (§4.1).
     pub loader: bool,
+    /// What the junk-static dataflow recorded of it (§4.8).
+    pub junk: junk::JunkScan,
+    /// Its instance calls and the instance array fields whose contents it may write or leak
+    /// (§10.6).
+    pub escape: escape::EscapeScan,
 }
 
 /// The `<clinit>` simulation of a class (§4.5, §10.4).
@@ -236,6 +244,12 @@ pub(crate) struct SimScan {
     /// exactly, with their values (§4.6's in-`<clinit>` reads), for the merge to keep
     /// those whose fields it trusts.
     pub clinit_reads: Vec<ClinitCandidate>,
+    /// The singleton candidates of the prefix (§10.6), in field order.
+    pub singletons: Vec<singleton::SingletonCandidate>,
+    /// The first store of each own static in the prefix (§4.8): the static, the prefix
+    /// position, and the parity of the integral constant an exact direct store writes
+    /// (`None` for another value or a class-init helper's store). In field order.
+    pub first_stores: Vec<(FieldId, usize, Option<bool>)>,
 }
 
 /// A read of one of the class's own statics in `<clinit>`'s prefix that the simulation
@@ -397,6 +411,8 @@ impl MethodScan {
             const_strings: Vec::new(),
             computed_names: false,
             loader: false,
+            junk: junk::JunkScan::default(),
+            escape: escape::EscapeScan::default(),
         }
     }
 }

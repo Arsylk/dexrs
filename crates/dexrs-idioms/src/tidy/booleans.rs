@@ -132,6 +132,7 @@ fn is_boolean(cx: &Cx<'_>, e: &Expr) -> bool {
             .and_then(|m| symbols.get_proto(m.proto))
             .is_some_and(|p| is_z(p.ret)),
         ExprKind::ExternCall { descriptor, .. } => descriptor.ends_with(")Z"),
+        ExprKind::ExternField { descriptor, .. } => &**descriptor == "Z",
         _ => false,
     }
 }

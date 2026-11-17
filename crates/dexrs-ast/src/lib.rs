@@ -64,7 +64,8 @@
 //! - **Extern calls.** An [`ExprKind::ExternCall`] (a framework method without a
 //!   `MethodId`, `docs/DEOBF.md` §2.2) prints like a call of a class-set method: through
 //!   its receiver, `super.` or `Iface.super.`, or qualified by its class when static, with
-//!   its own name, which the alias table never renames.
+//!   its own name, which the alias table never renames. An [`ExprKind::ExternField`] (a
+//!   framework static field without a `FieldId`) prints `Cls.name` in the same way.
 //! - **Notes.** A method's [`notes`](MethodAst::notes) print as one block comment before
 //!   its declaration, one line per note, each escaped as every comment is (backslashes
 //!   doubled, `*/` written `* /`) with a newline inside a note written `\n`.

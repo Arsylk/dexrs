@@ -109,7 +109,10 @@ mod tests {
                 .filter(|f| {
                     !matches!(
                         f.kind,
-                        FoldKind::Branch | FoldKind::Removal | FoldKind::DeIndirection
+                        FoldKind::Branch
+                            | FoldKind::Removal
+                            | FoldKind::DeIndirection
+                            | FoldKind::InlinedWrapper
                     )
                 })
                 .collect();

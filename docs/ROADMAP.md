@@ -110,7 +110,10 @@ evaluator that rebuilds static key tables, folds opaque constant expressions and
 decrypts strings through emulated JDK calls including `Cipher`/`MessageDigest`/`Mac`/Base64, removes
 reflective indirection and dead feeder code, and runs user-registered replacement pipelines).
 Plugins are compile-time crates behind cargo features registering into hook points; runtime
-pipelines go through an out-of-process JSON protocol (Phase 5's transports). Every change to the
+pipelines go through an out-of-process JSON protocol (Phase 5's transports). Both are ported:
+`smart-naming` at stage 2, and `string-decrypt` completed with stage 4b in plugin run P5
+(below); until Phase 5's transports exist, a pipeline is registered only by an in-process
+host. Every change to the
 pipeline keeps room for these hooks, and none may hard-wire what they need to replace:
 - **Naming**: local and parameter names (§7 of `docs/DECOMPILE.md`) and the alias table (§2) take
   names from a provider, so a plugin can propose base names; a deobfuscation rename of short
@@ -125,7 +128,8 @@ pipeline keeps room for these hooks, and none may hard-wire what they need to re
 
 ### Plugin phase: decisions (2026-11-09)
 
-The plugin phase runs after Phase 3 and before Phase 4 (Kotlin). Its contracts are `docs/PLUGINS.md`
+The plugin phase runs after Phase 3 and before Phase 4 (Kotlin). With stage 4b done in plugin run
+P5 its stages are all built, and Phase 4 (Kotlin) is next. Its contracts are `docs/PLUGINS.md`
 (plugin API, hook points, registration, options, smart naming) and `docs/DEOBF.md` (the constant
 deobfuscator ported from `jadx-string-decrypt`). Fixed before the design round:
 - **Where folding happens.** A deobfuscation stage between lift and infer turns a `MethodIr` into a new,
@@ -249,7 +253,30 @@ separate new modules, and may run in parallel after it.
      `d.d.a.b.a(String)` with a constant argument apart from calls so listed; and on hink and
      mobywatel no plain value is replaced (§6.2). **P5**: §4.8, §9, §10.1, §10.2, §10.3, §10.6, the
      assumption modes of §11, the pipeline hook and its tests, and the stubs-low/stubs-high oracle of
-     §13.4; with P5 the whole of 4b's acceptance above holds.
+     §13.4; with P5 the whole of 4b's acceptance above holds. Built in P5 (this commit), with stage
+     4b and the `string-decrypt` port complete; its gate passed on 2026-11-17
+     (`.orchestration/plugins/reports/P5/stagegate-P5-2.json`, on `scripts/check.sh --apk` run
+     clean on the same tree: 2,536 debug and 365 release tests passed). The manifest's 143
+     rows hold (108 P5 row checks without the helper on every variant, 429 row checks with
+     it); probes and execution equivalence under both locales, with the helper on and off,
+     show no difference but the trust set's pinned violation (60 runs, 24,486 calls, 23,970
+     executed); under stubs-low and stubs-high the six folds per variant that rest on a device
+     range equal both ends, with no execution difference; the mutation test cleans 8,910
+     mutated DEX files without a panic; the 134 fixtures export identically with the plugin
+     crates compiled in and not enabled, and at 1 and 16 threads. On the corpora the stage
+     inlines forwarding wrappers at 691 call sites of hink, 540 of mobywatel, 65 of
+     `gemalto.heavy-obfuscate6` and 3 of `com.mistral.jon`, which keeps 836 `^`; rewrite 1
+     removes 13 `Class.forName` calls in `AliCrackme_1` and 7 in gemalto, rewrite 2 makes 2
+     and 19 reflective field reads direct; no corpus has an out-param writer of §10.1's shape
+     that completes, and `device-ranges` would fold at 3,217 sites of gemalto. On hink and
+     mobywatel no method drops below tier 2 and no plain value is replaced. Left open: the box
+     fold of `docs/DEOBF.md` §6.3 and the in-`<clinit>` reads inside class-init helpers of
+     §4.6 (as at P4c); the test gaps the review of the gate's repair listed (an extern field
+     read refused because the lookup's class is not the declaring class, the `getDeclaredField`
+     route, an extern read above `min-sdk` by the table's own level, a default-suite test that
+     prints an extern field, and multi-catch, lambda and two-clause cases of legalise's
+     `throw (X) null`); and mobywatel with `string-decrypt` exports 7-9% slower than at P4c
+     (§9's inlining, §10.2's ports and the facts).
    - **P4c** follows P4, before P5 (decided 2026-11-13, after P4's gate). It builds the
      class-initialisation condition of §8.2 (3), which P4's stage does not apply; the
      crackme's properties of §13.4, moved from P4, at the `min-sdk` the test states and to the
@@ -299,7 +326,16 @@ separate new modules, and may run in parallel after it.
      adds, on `Check` at min-sdk 21 with the JVM helper: no `Class.forName("k2015.a1.Check")`, no
      `getField(`, no `% 1`, no mask comparison with a constant result, no `(Object)` cast; and on
      the six corpora each new rule's rewrite count, `--no-tidy` output unchanged by rows 3 to 5,
-     and the Phase 3 oracles equal with tidy on and off.
+     and the Phase 3 oracles equal with tidy on and off. Done in P5: row 1 is §7.3's
+     reflective-scaffolding row, row 2 §8.2's last paragraph (a framework field the program never
+     references read through the IR's extern field table, `docs/DEOBF.md` §2.1), rows 3 to 5 the
+     integral facts, unused pure expressions and redundant casts rows of §8.1. At min-sdk 21
+     with the JVM helper `Check` prints 68 lines (98 at P4c, 207 in the jadx golden), with
+     `MathContext mathContext = MathContext.DECIMAL64;`, no `getField(` or `getDeclaredField(`,
+     no `Class.forName("k2015.a1.Check")`, no `% 1`, no mask comparison with a constant
+     result, no `(Object)` cast and no `(String)` cast of a literal, and still no `.invoke(` and
+     no `new BigInteger(`; its unit recompiles. Each rewrite's count over the six corpora is in
+     the gate report.
 - Real applications (apk), at the end of stage 2 with `smart-naming` and `--rename-short`, and at the end
   of stages 3 and 4b with `string-decrypt`: no panic; the methods at tier 1 or 2 with the plugin number at
   least those without it, less 0.5% of the methods with code; every method that drops is listed with its
@@ -317,7 +353,16 @@ are built in plugin run P4, in the Phase 3 crates, beside 4b's first half. Plugi
 the dead checked catches and adjacent try statements and extended arithmetic signs to a
 product, quotient or remainder led by the negative literal (decision D6, whose condition the
 run corrected: an integral product must already have the type of the `+` or `-`, since
-x + (-z) = x - z fails across a widening of a computed `Integer.MIN_VALUE`). Acceptance:
+x + (-z) = x - z fails across a widening of a computed `Integer.MIN_VALUE`). Plugin run P5
+added the integral facts, unused pure expressions and redundant casts, extended boxing
+(widened) to a box call whose value Java unboxes again, and changed two legalise clauses
+(`docs/DECOMPILE.md` §8): a bare `throw null` now counts no checked exception, as for javac,
+and the first one of a try body is printed `throw (X) null` for a checked clause of type `X`
+that needs it (before, such a try statement printed without a guard and did not compile), and
+a reference conditional over two different numeric boxes casts its first branch. These two
+are the only `--no-tidy` differences from the run's base without the plugin: none on the
+fixtures; six lines in five files of `gemalto.heavy-obfuscate6` (`com/facetec/sdk`) and one
+file of mobywatel. Acceptance:
 
 - every pass with the positive and negative tests §8.1 names; the Phase 3 oracles (§13.2
   recompilation, §13.3 execution, §13.4 declarations, §13.7 determinism) at least as high with
@@ -338,5 +383,9 @@ x + (-z) = x - z fails across a widening of a computed `Integer.MIN_VALUE`). Acc
   labeled blocks went down 65.3% over all six and 54.4% on `gemalto.heavy-obfuscate6`, with
   the same leftovers; the `if (false) { throw (X) null; }` guards printed without the plugin
   went from 10,275 at P4 to 1,811 over the six, and each guard left is one the §8.1 rows keep
-  (a call in the try body, a throw of a related type, a multi-catch);
+  (a call in the try body, a throw of a related type, a multi-catch). At P5's gate
+  (2026-11-17) labeled blocks went down 64.3% over all six (43,138 to 15,383), the other
+  targets held as at P4c, the guards printed without the plugin equal the base's on every
+  corpus (gemalto 165, 385 with `--no-tidy`), the Phase 3 oracles are as high with tidy on as
+  off on every variant, and hink has 155 javac files with errors either way;
 - the goldens updated, every changed golden traced to a pass.

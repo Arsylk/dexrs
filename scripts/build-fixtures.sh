@@ -65,6 +65,11 @@
 #                  variant; passed to d8 through the -J prefix of the SDK's d8
 #                  launcher, so a D8 replacement must accept that too)
 #   proguard.cfg   R8 configuration used instead of fixtures/src/<lang>/r8-default.cfg
+#   synthetic      deobfuscation sets only: binary class names, one per line, whose
+#                  class files get ACC_SYNTHETIC after javac and before d8 and R8
+#                  (the obfuscators' synthetic wrapper classes of docs/DEOBF.md
+#                  section 9, which javac cannot write); the oracles run the
+#                  classes as javac wrote them, which behave alike
 #
 # References, for every produced DEX and every DEX entry of a produced APK
 # (the entries dexrs-container loads, see apk_dex_entries; named
@@ -337,13 +342,65 @@ build_java() { # <set>
     record_refs "$name.r8" "$OUT/$name.r8.dex" 0
 }
 
+# Sets ACC_SYNTHETIC (0x1000) in the access flags of the named classes' class
+# files under <classes-dir>, changing no other byte: a single-file Java program
+# (the JDK's source launcher) that walks the constant pool to the class's
+# access_flags. The deobfuscation sets' synthetic file lists the classes.
+mark_synthetic() { # <work-dir> <classes-dir> <binary-name>...
+    local work=$1 classes=$2
+    shift 2
+    [ $# -gt 0 ] || return 0
+    cat > "$work/MarkSynthetic.java" <<'EOF'
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+/** Sets ACC_SYNTHETIC in the access flags of the named classes' class files. */
+public class MarkSynthetic {
+    static int u2(byte[] b, int at) {
+        return ((b[at] & 0xff) << 8) | (b[at + 1] & 0xff);
+    }
+
+    public static void main(String[] args) throws Exception {
+        Path dir = Path.of(args[0]);
+        for (int k = 1; k < args.length; k++) {
+            Path file = dir.resolve(args[k].replace('.', '/') + ".class");
+            byte[] b = Files.readAllBytes(file);
+            if (b.length < 10 || u2(b, 0) != 0xCAFE || u2(b, 2) != 0xBABE) {
+                throw new IllegalArgumentException(file + ": not a class file");
+            }
+            int at = 10;
+            int count = u2(b, 8);
+            for (int i = 1; i < count; i++) {
+                int tag = b[at++] & 0xff;
+                switch (tag) {
+                    case 1 -> at += 2 + u2(b, at);
+                    case 3, 4 -> at += 4;
+                    case 5, 6 -> { at += 8; i++; }
+                    case 7, 8, 16, 19, 20 -> at += 2;
+                    case 9, 10, 11, 12, 17, 18 -> at += 4;
+                    case 15 -> at += 3;
+                    default -> throw new IllegalArgumentException(file + ": constant tag " + tag);
+                }
+            }
+            int flags = u2(b, at) | 0x1000;
+            b[at] = (byte) (flags >> 8);
+            b[at + 1] = (byte) flags;
+            Files.write(file, b);
+        }
+    }
+}
+EOF
+    "$JAVA" "$work/MarkSynthetic.java" "$classes" "$@" || die "cannot mark $* synthetic"
+}
+
 # A deobfuscation set: its stubs/ compiled first (never dexed) and put on the
-# class path of the set's javac, then dexed like a Java set.
+# class path of the set's javac, then dexed like a Java set; the classes its
+# synthetic file names are marked synthetic before dexing.
 build_deobf() { # <set>
     local set=$1
     local name="deobf-$set" src="fixtures/src/deobf/$set"
     local work="$BUILD/$name" cls="$BUILD/$name/classes" stubs="$BUILD/$name/stubs"
-    local api javac_flags d8_flags pg variant cp=()
+    local api javac_flags d8_flags pg variant cp=() synthetic
     api=$(set_api "$src" "$DEOBF_MIN_API")
     mapfile -t javac_flags < <(set_flags "$src" javac.flags)
     mapfile -t d8_flags < <(set_flags "$src" d8.flags)
@@ -363,6 +420,8 @@ build_deobf() { # <set>
     [ -s "$work/sources.txt" ] || die "no .java files in $src"
     "$JAVAC" -g -parameters --release 17 -encoding UTF-8 -Xlint:none "${cp[@]}" "${javac_flags[@]}" \
         -d "$cls" @"$work/sources.txt"
+    mapfile -t synthetic < <(set_flags "$src" synthetic)
+    mark_synthetic "$work" "$cls" "${synthetic[@]}"
     mapfile -t classes < <(sources "$cls" class)
     "$D8" "${D8_JVM_FLAGS[@]}" --debug --min-api "$api" --lib "$PLATFORM_LIB" "${d8_flags[@]}" \
         --output "$work/debug" "${classes[@]}"

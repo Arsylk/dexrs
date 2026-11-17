@@ -158,7 +158,7 @@ pub(crate) fn row_holds(id: &str, min_sdk: u32) -> bool {
 }
 
 /// The box class and unboxing member of primitive descriptor `p`.
-fn box_of(p: &str) -> Option<(&'static str, &'static str)> {
+pub(super) fn box_of(p: &str) -> Option<(&'static str, &'static str)> {
     BOXES.iter().find(|b| b.0 == p).map(|b| (b.1, b.2))
 }
 
@@ -169,7 +169,7 @@ fn prim_of_box(c: &str) -> Option<&'static str> {
 
 /// How a value of one primitive type widens to another (JLS §5.1.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Widen {
+pub(super) enum Widen {
     /// The value needs no instruction (both are 32-bit integers).
     Same,
     /// The value needs this conversion.
@@ -178,7 +178,7 @@ enum Widen {
 
 /// How a value of primitive `from` widens to `to` (`docs/DEOBF.md` §8.2 (4)), `None` when
 /// it does not.
-fn widening(from: &str, to: &str) -> Option<Widen> {
+pub(super) fn widening(from: &str, to: &str) -> Option<Widen> {
     let int_like = |p: &str| matches!(p, "B" | "S" | "C" | "I");
     if from == to {
         return Some(Widen::Same);
@@ -196,7 +196,7 @@ fn widening(from: &str, to: &str) -> Option<Widen> {
 }
 
 /// The hint of a value of descriptor `desc`.
-fn hint_of(s: &dexrs_model::Symbols, desc: &str) -> TypeHint {
+pub(super) fn hint_of(s: &dexrs_model::Symbols, desc: &str) -> TypeHint {
     match desc {
         "Z" => TypeHint::Prim(Prim::Boolean),
         "B" => TypeHint::Prim(Prim::Byte),
@@ -340,7 +340,7 @@ impl Cleaner<'_, '_> {
 
     /// Records rewrite `rw` of instruction `x`: the rewrite, and the reads of `x`'s result
     /// that now read the rewrite's.
-    fn install(&mut self, x: InstId, rw: Rewrite) {
+    pub(super) fn install(&mut self, x: InstId, rw: Rewrite) {
         for k in 0..rw.emits.len() {
             let k = u16::try_from(k).unwrap_or(u16::MAX);
             let next = self.ir.values.len() + self.new_index.len();
@@ -589,11 +589,12 @@ impl Cleaner<'_, '_> {
         )
     }
 
-    /// The constant the knowledge pass proved for what a read of `v` takes.
+    /// The constant the knowledge pass proved for what a read of `v` takes; a value resting
+    /// on a device range (§11.1) is none to a de-indirection.
     fn known_val(&self, v: Val) -> Option<WireValue> {
         match v {
-            Val::Old(u) => self.value_of(u).cloned(),
-            Val::New(..) => None,
+            Val::Old(u) if self.taint_of(u).is_none() => self.value_of(u).cloned(),
+            _ => None,
         }
     }
 
@@ -695,6 +696,12 @@ impl Cleaner<'_, '_> {
                         Some(super::types::prim_desc(op.result()).to_owned())
                     }
                     EmitOp::Null => Some(OBJECT.to_owned()),
+                    EmitOp::StaticGet { field, .. } => match field {
+                        super::ReadField::Field(f) => {
+                            s.get_field(*f).map(|f| s.type_desc(f.ty).to_owned())
+                        }
+                        super::ReadField::Extern(e) => Some(e.descriptor.to_string()),
+                    },
                 }
             }
         }
@@ -849,9 +856,20 @@ impl Cleaner<'_, '_> {
                 e.descriptor.to_string(),
             ),
         };
-        if class != CLASS
-            || desc != "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;"
-        {
+        if class != CLASS {
+            return None;
+        }
+        // A field lookup made direct (rewrite 2 of plugin run P5 reads its field directly):
+        // the lookup's own rule of §7.1's last paragraph.
+        if desc == "(Ljava/lang/String;)Ljava/lang/reflect/Field;" {
+            let scope = match name.as_str() {
+                "getField" => LookupScope::Public,
+                "getDeclaredField" => LookupScope::Declared,
+                _ => return None,
+            };
+            return self.rewritten_field_lookup(x, scope, args);
+        }
+        if desc != "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;" {
             return None;
         }
         let scope = match name.as_str() {
@@ -884,6 +902,46 @@ impl Cleaner<'_, '_> {
             ReflectOrigin::Program => Some(false),
             ReflectOrigin::Framework => matches!(&class, Some(WireValue::Class(c))
                 if self.framework_lookup_goes(c, &m))
+            .then_some(true),
+        });
+        self.rewritten_memo.borrow_mut().insert(x, goes);
+        goes
+    }
+
+    /// [`rewritten_lookup_kind`](Self::rewritten_lookup_kind) for a `getField` or
+    /// `getDeclaredField` (scope `scope`, operands `args`) that rewrite `x` made direct: on a
+    /// class literal or a value folded to a class, with a known name, resolving to a program
+    /// field (`Some(false)`) or to a framework field the API-level table lists, with its class,
+    /// at or below `min-sdk` while §3.6 P19 holds (`Some(true)`).
+    fn rewritten_field_lookup(&self, x: InstId, scope: LookupScope, args: &[Val]) -> Option<bool> {
+        let [Val::Old(c), Val::Old(n)] = args[..] else {
+            return None;
+        };
+        let (Some(WireValue::Class(class)), Some(WireValue::String(name))) =
+            (self.known_val(Val::Old(c)), self.known_val(Val::Old(n)))
+        else {
+            return None;
+        };
+        if let Some(&memo) = self.rewritten_memo.borrow().get(&x) {
+            return memo;
+        }
+        let mut fuel = Fuel::new(1_000_000);
+        let found = reflect::find_field(self.cx.program, &class, &name, scope, &mut fuel).ok();
+        self.tick(usize::try_from(1_000_000 - fuel.remaining()).unwrap_or(usize::MAX));
+        let min_sdk = self.cx.opts.min_sdk;
+        let s = self.cx.program.symbols();
+        let in_table = |c: &str, member: Option<(&str, &str)>| {
+            crate::jdk::class_api(c).is_some_and(|a| u32::from(a) <= min_sdk)
+                && member.is_none_or(|(n, d)| {
+                    crate::jdk::lookup(c, n, d).is_some_and(|r| u32::from(r.api) <= min_sdk)
+                })
+        };
+        let goes = found.and_then(|f| match f.origin {
+            ReflectOrigin::Program => Some(false),
+            ReflectOrigin::Framework => (row_holds("P19", min_sdk)
+                && in_table(&class, None)
+                && (in_table(s.type_desc(f.home), Some((&f.name, &f.ty)))
+                    || in_table(s.type_desc(f.declaring), Some((&f.name, &f.ty)))))
             .then_some(true),
         });
         self.rewritten_memo.borrow_mut().insert(x, goes);
@@ -1146,6 +1204,7 @@ impl Cleaner<'_, '_> {
             result,
             drop_catches,
             arrays: res.arrays.clone(),
+            kind: super::RewriteKind::Reflective,
         }))
     }
 
@@ -1255,7 +1314,7 @@ impl Cleaner<'_, '_> {
 
     /// The `valueOf` factory of box class `boxc` for primitive `p`, when the box class has
     /// a type id.
-    fn box_factory(&self, boxc: &str, p: &str) -> Option<Callee> {
+    pub(super) fn box_factory(&self, boxc: &str, p: &str) -> Option<Callee> {
         self.cx.program.symbols().lookup_type(boxc)?;
         Some(self.member(boxc, "valueOf", &format!("({p}){boxc}")))
     }
@@ -1839,7 +1898,12 @@ impl Cleaner<'_, '_> {
             Op::Const { .. } => true,
             // A read of a framework static that §3.1's table lists (`System.out`): it exists on
             // every release in range, and its class's initialisation rests on §4.1.
-            Op::StaticGet { field, .. } => {
+            // (An extern read is the stage's own; the lifted IR holds none, and it falls to the
+            // last arm.)
+            Op::StaticGet {
+                field: dexrs_ir::FieldTarget::Field(field),
+                ..
+            } => {
                 matches!(
                     program.resolve_field(field),
                     dexrs_model::Resolution::External {

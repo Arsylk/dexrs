@@ -497,9 +497,11 @@ impl Collector<'_> {
                     JRefQualifier::Expr(_) | JRefQualifier::Super => {}
                 }
             }
-            // The class an extern call prints against (`docs/DEOBF.md` §2.2), as a call of
-            // a synthesised method names its class.
-            ExprKind::SynthCall { class, .. } | ExprKind::ExternCall { class, .. } => {
+            // The class an extern call or field read prints against (`docs/DEOBF.md` §2.2),
+            // as a call of a synthesised method names its class.
+            ExprKind::SynthCall { class, .. }
+            | ExprKind::ExternCall { class, .. }
+            | ExprKind::ExternField { class, .. } => {
                 self.out.types.insert(*class);
             }
             _ => {}

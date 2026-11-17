@@ -440,7 +440,7 @@ fn every_op(names: &mut NameTable) -> MethodIr {
         Op::StaticGet {
             dst: d(v),
             kind: ElemKind::Boolean,
-            field: flag,
+            field: flag.into(),
         }
     });
     push(&mut b, 1, None, &|_| Op::StaticPut {

@@ -23,7 +23,7 @@ use crate::expr::overload::OverloadCache;
 use crate::facts::UnitFacts;
 use crate::index::UnitIndex;
 use crate::scope::Scope;
-use crate::typing::{Ctx, Typed, Typer};
+use crate::typing::{Ctx, TypeMemo, Typed, Typer};
 use crate::walk;
 
 /// The work units one typing query may spend at most, so that one query cannot take the
@@ -67,6 +67,9 @@ pub(crate) struct Cx<'a> {
     pub(crate) overloads: &'a RefCell<OverloadCache>,
     fuel: &'a Cell<Fuel>,
     out: &'a Cell<bool>,
+    /// The types the typing queries share while [`with_shared_types`](Self::with_shared_types)
+    /// runs; `None` otherwise.
+    shared_types: RefCell<Option<TypeMemo>>,
 }
 
 impl<'a> Cx<'a> {
@@ -109,6 +112,12 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// Whether the code is the initialiser of a `final` field, which is a constant variable
+    /// when the initialiser is a constant expression (JLS §4.12.4).
+    pub(crate) const fn is_final_field_init(&self) -> bool {
+        matches!(self.owner, Owner::Field(f) if f.access.is_final())
+    }
+
     /// The scope of the code, over the working local table.
     pub(crate) fn scope(&self) -> Scope<'_> {
         let s = match self.owner {
@@ -136,17 +145,46 @@ impl<'a> Cx<'a> {
         self.out.get()
     }
 
-    /// Runs `f` with a typing query over the code's scope, charging what it spent.
+    /// Runs `f` with a typing query over the code's scope, charging what it spent. Inside
+    /// [`with_shared_types`](Self::with_shared_types) the query starts from the types the
+    /// earlier ones decided and leaves its own for the next.
     pub(crate) fn with_typer<R>(&self, f: impl FnOnce(&Typer<'_, '_>) -> R) -> R {
         let scope = self.scope();
         let budget = self.fuel.get().remaining().min(QUERY_CAP);
         let t = Typer::new(&scope, budget);
+        let seed = self.shared_types.borrow_mut().as_mut().map(std::mem::take);
+        if let Some(m) = seed {
+            t.seed(m);
+        }
         let r = f(&t);
         let mut fuel = self.fuel.get();
         if t.settle(&mut fuel).is_err() {
             self.out.set(true);
         }
         self.fuel.set(fuel);
+        if self.shared_types.borrow().is_some() {
+            let m = t.into_memo();
+            if let Some(slot) = self.shared_types.borrow_mut().as_mut() {
+                *slot = m;
+            }
+        }
+        r
+    }
+
+    /// Runs `f`, which must not change any code (nor drop an expression it typed), with
+    /// one memo of types that its typing queries share: a node one query typed is not
+    /// typed again by the next, so that a walk asking for the type of every node of a deep
+    /// expression costs the expression's size once, not once per level. A nested call
+    /// shares the outer one's memo.
+    pub(crate) fn with_shared_types<R>(&self, f: impl FnOnce() -> R) -> R {
+        let outer = self.shared_types.borrow().is_some();
+        if !outer {
+            *self.shared_types.borrow_mut() = Some(TypeMemo::new());
+        }
+        let r = f();
+        if !outer {
+            *self.shared_types.borrow_mut() = None;
+        }
         r
     }
 
@@ -292,6 +330,7 @@ pub(crate) fn rewrite_code(
                     overloads: &overloads,
                     fuel: &fuel_cell,
                     out: &out,
+                    shared_types: RefCell::new(None),
                 };
                 // Copying the body and measuring its nesting before and after is work
                 // beyond the driver's one visit.
@@ -373,6 +412,7 @@ pub(crate) fn rewrite_inits(
                     overloads: &overloads,
                     fuel: &fuel_cell,
                     out: &out,
+                    shared_types: RefCell::new(None),
                 };
                 let mut e = init.clone();
                 if f(&mut cx, &mut e, Some(&fd.ty))
@@ -412,6 +452,7 @@ pub(crate) fn rewrite_inits(
                         overloads: &overloads,
                         fuel: &fuel_cell,
                         out: &out,
+                        shared_types: RefCell::new(None),
                     };
                     let mut e = a.clone();
                     if f(&mut cx, &mut e, target.as_ref())

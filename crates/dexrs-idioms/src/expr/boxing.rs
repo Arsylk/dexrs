@@ -127,13 +127,52 @@ enum Want<'t> {
     Operand,
 }
 
+/// The operand `x` of a box call `B.valueOf(x)` whose value Java unboxes again at once,
+/// when `x` has exactly the box's primitive and is no constant expression: the pair
+/// changes neither the value (`valueOf` never returns `null`, and unboxing returns the
+/// boxed value) nor the type, and `x` alone stays as non-constant as the call was (widened
+/// only).
+fn boxed_operand<'e>(cx: &Cx<'_>, p: dexrs_model::Prim, x: &'e Expr) -> Option<&'e Expr> {
+    (cx.sure_type(x) == Some(JType::Prim(p)) && !crate::tidy::facts::maybe_constant(cx, x, 0))
+        .then_some(x)
+}
+
+/// `B.valueOf(x).pValue()` (`p` the box's primitive, or `Number.pValue()` of an exactly
+/// typed box, widened): `x`, wherever it stands, under [`boxed_operand`]'s condition.
+fn box_unbox_pair(cx: &Cx<'_>, e: &Expr) -> Option<Expr> {
+    let (p, recv) = unbox_call(cx, e, true)?;
+    let (q, x) = box_call(cx, recv)?;
+    if p != q {
+        return None;
+    }
+    boxed_operand(cx, p, x).cloned()
+}
+
 /// Drops the box or unbox call in `slot` when `want` makes Java insert it; `widened` for
 /// the tidy pass.
 fn strip(cx: &Cx<'_>, slot: &mut Expr, want: Want<'_>, widened: bool) -> bool {
     if let Some((p, x)) = box_call(cx, slot) {
         let Want::Type(t) = want else {
+            // Widened: a box call whose value an operand slot unboxes again is its operand.
+            if let Some(x) = widened.then(|| boxed_operand(cx, p, x)).flatten() {
+                let x = x.clone();
+                walk::replace_expr(slot, x);
+                return true;
+            }
             return false;
         };
+        if let JType::Prim(q) = t {
+            // Widened: a box call in a primitive slot is unboxed again and widened to `q`.
+            if let Some(x) = (widened && widens_prim(p, *q))
+                .then(|| boxed_operand(cx, p, x))
+                .flatten()
+            {
+                let x = x.clone();
+                walk::replace_expr(slot, x);
+                return true;
+            }
+            return false;
+        }
         if !t.is_reference() || cx.sure_type(x) != Some(JType::Prim(p)) {
             return false;
         }
@@ -268,6 +307,12 @@ fn compound_operand(cx: &Cx<'_>, op: JBinOp, target: &Expr) -> bool {
 /// Rewrites the operand slots of expression `e` (its operands were rewritten already);
 /// `widened` for the tidy pass's slots.
 fn rewrite_expr(cx: &Cx<'_>, e: &mut Expr, widened: bool) -> bool {
+    if widened {
+        if let Some(x) = box_unbox_pair(cx, e) {
+            walk::replace_expr(e, x);
+            return true;
+        }
+    }
     let mut changed = false;
     let targets = match &e.kind {
         ExprKind::Call { args, .. } | ExprKind::New { args, .. }

@@ -99,6 +99,107 @@ fn i64_of(v: &EvalValue) -> EvalResult<i64> {
     }
 }
 
+/// The parity bit of an integer operand of `kind`'s width: a `Par`'s own, or a constant's
+/// lowest bit; `None` for anything else (an opaque value, a `Par` of unknown parity, a
+/// constant of the other width).
+fn parity_bit(kind: NumKind, v: &EvalValue) -> Option<bool> {
+    match (kind, v) {
+        (_, EvalValue::Par(p)) => *p,
+        (NumKind::Int, EvalValue::I32(x)) => Some(x & 1 != 0),
+        (NumKind::Long, EvalValue::I64(x)) => Some(x & 1 != 0),
+        _ => None,
+    }
+}
+
+/// `lhs op rhs` with at least one `Par` operand (`docs/DEOBF.md` §4.8, §5.1): the plugin's
+/// `PureFold.Par.arith`, the operations whose result parity follows from the operands'
+/// parities whatever the rest of their bits, the transfer `JunkStaticScan`'s proof used.
+/// `add`, `sub`, `xor` give the sum of the parities; `mul` and `and` their product (`x & 1`
+/// is exactly the parity bit); `or` their disjunction; `x % k` of a `Par` by an even constant
+/// `k` keeps `x`'s parity (`x - k * q`), and is exactly `0` for an even `x` when `k` is `2` or
+/// `-2`; `x << s` by a constant is `x` for `s == 0` (after the width's mask) and even
+/// otherwise. Every other operation refuses ([`Reason::Opaque`]): the unknown rest of the
+/// value never reaches a result.
+fn par_binary(op: BinOp, kind: NumKind, lhs: &EvalValue, rhs: &EvalValue) -> EvalResult<EvalValue> {
+    let par = |bit: bool| Ok(EvalValue::Par(Some(bit)));
+    let undetermined = || refuse(Reason::Opaque, "arithmetic on parity value");
+    if !matches!(kind, NumKind::Int | NumKind::Long) {
+        return undetermined();
+    }
+    if matches!(lhs, EvalValue::Par(None)) || matches!(rhs, EvalValue::Par(None)) {
+        // A junk static's value (§4.8): an integer of unknown parity, which the whole-program
+        // proof lets reach only arithmetic and stores into junk or parity-only statics (the
+        // evaluator skips those). Integral arithmetic keeps it unknown; it may not be a
+        // divisor (a division by it may throw), and every other use refuses as a `Par` does.
+        let integral = |v: &EvalValue| match v {
+            EvalValue::Par(_) => true,
+            EvalValue::I32(_) => matches!(kind, NumKind::Int) || op.is_shift(),
+            EvalValue::I64(_) => matches!(kind, NumKind::Long) && !op.is_shift(),
+            _ => false,
+        };
+        if !integral(lhs) || !integral(rhs) {
+            return undetermined();
+        }
+        if matches!(op, BinOp::Div | BinOp::Rem) {
+            match rhs {
+                EvalValue::I32(0) | EvalValue::I64(0) => {
+                    return refuse(Reason::Throws, "division by zero");
+                }
+                EvalValue::I32(_) | EvalValue::I64(_) => {}
+                _ => return undetermined(),
+            }
+        }
+        return Ok(EvalValue::Par(None));
+    }
+    if matches!(op, BinOp::Shl) {
+        let s = match rhs {
+            EvalValue::I32(s) => *s,
+            _ => return undetermined(),
+        };
+        let mask = if matches!(kind, NumKind::Long) {
+            63
+        } else {
+            31
+        };
+        return match lhs {
+            EvalValue::Par(Some(_)) if s & mask == 0 => Ok(lhs.clone()),
+            EvalValue::Par(Some(_)) => par(false),
+            _ => undetermined(),
+        };
+    }
+    let (Some(a), Some(b)) = (parity_bit(kind, lhs), parity_bit(kind, rhs)) else {
+        return undetermined();
+    };
+    let constant = match (kind, rhs) {
+        (NumKind::Int, EvalValue::I32(k)) => Some(i64::from(*k)),
+        (NumKind::Long, EvalValue::I64(k)) => Some(*k),
+        _ => None,
+    };
+    match op {
+        BinOp::Add | BinOp::Sub | BinOp::Xor => par(a ^ b),
+        BinOp::Or => par(a | b),
+        BinOp::And if constant == Some(1) => Ok(match kind {
+            NumKind::Long => EvalValue::I64(i64::from(a)),
+            _ => EvalValue::I32(i32::from(a)),
+        }),
+        BinOp::Mul | BinOp::And => par(a & b),
+        BinOp::Rem => match (lhs, constant) {
+            (EvalValue::Par(Some(_)), Some(k)) if k != 0 && k & 1 == 0 => {
+                if !a && (k == 2 || k == -2) {
+                    Ok(match kind {
+                        NumKind::Long => EvalValue::I64(0),
+                        _ => EvalValue::I32(0),
+                    })
+                } else {
+                    par(a)
+                }
+            }
+            _ => undetermined(),
+        },
+        _ => undetermined(),
+    }
+}
+
 /// `lhs op rhs` over `kind`.
 ///
 /// # Errors
@@ -106,10 +207,8 @@ fn i64_of(v: &EvalValue) -> EvalResult<i64> {
 /// [`Reason::Throws`] for an integer division or remainder by zero, [`Reason::Opaque`] for
 /// an opaque operand, [`Reason::Unmodelled`] for an operand of the wrong width.
 pub fn binary(op: BinOp, kind: NumKind, lhs: &EvalValue, rhs: &EvalValue) -> EvalResult<EvalValue> {
-    if let (EvalValue::Par(p), BinOp::And, NumKind::Int) = (lhs, op, kind) {
-        if let (Some(odd), EvalValue::I32(1)) = (p, rhs) {
-            return Ok(EvalValue::I32(i32::from(*odd)));
-        }
+    if matches!(lhs, EvalValue::Par(_)) || matches!(rhs, EvalValue::Par(_)) {
+        return par_binary(op, kind, lhs, rhs);
     }
     Ok(match kind {
         NumKind::Int => {
@@ -195,6 +294,37 @@ pub fn binary(op: BinOp, kind: NumKind, lhs: &EvalValue, rhs: &EvalValue) -> Eva
 ///
 /// As [`binary`].
 pub fn unary(op: UnOp, src: &EvalValue) -> EvalResult<EvalValue> {
+    if let EvalValue::Par(p) = src {
+        // §4.8: negation keeps the parity, `not` flips it (`~x == -x - 1`), and an integral
+        // conversion keeps bit 0 (the plugin's NEG, NOT and CAST of a `Par`); anything else,
+        // a floating conversion included, refuses.
+        return match (op, p) {
+            (UnOp::NotInt | UnOp::NotLong, Some(odd)) => Ok(EvalValue::Par(Some(!odd))),
+            (
+                UnOp::NegInt
+                | UnOp::NegLong
+                | UnOp::IntToLong
+                | UnOp::LongToInt
+                | UnOp::IntToByte
+                | UnOp::IntToChar
+                | UnOp::IntToShort,
+                Some(_),
+            ) => Ok(src.clone()),
+            (
+                UnOp::NegInt
+                | UnOp::NegLong
+                | UnOp::NotInt
+                | UnOp::NotLong
+                | UnOp::IntToLong
+                | UnOp::LongToInt
+                | UnOp::IntToByte
+                | UnOp::IntToChar
+                | UnOp::IntToShort,
+                None,
+            ) => Ok(EvalValue::Par(None)),
+            _ => refuse(Reason::Opaque, "arithmetic on parity value"),
+        };
+    }
     let f = |b: i32| f32::from_bits(b as u32);
     let d = |b: i64| f64::from_bits(b as u64);
     Ok(match op {
@@ -259,6 +389,120 @@ mod tests {
 
     fn i(v: i32) -> EvalValue {
         EvalValue::I32(v)
+    }
+
+    fn par(odd: bool) -> EvalValue {
+        EvalValue::Par(Some(odd))
+    }
+
+    fn opaque_refusal(r: EvalResult<EvalValue>) -> bool {
+        r.is_err_and(|e| e.reason == Reason::Opaque)
+    }
+
+    /// §4.8: the plugin's `PureFold.Par.arith` transfer, exact whatever the unknown bits.
+    #[test]
+    fn parity_values_follow_the_parity_transfer() {
+        let b = |op, l: &EvalValue, r: &EvalValue| binary(op, NumKind::Int, l, r);
+        // add, sub, xor: the sum of the parities; with a constant or another Par.
+        assert_eq!(b(BinOp::Add, &par(true), &i(63)), Ok(par(false)));
+        assert_eq!(b(BinOp::Add, &i(83), &par(true)), Ok(par(false)));
+        assert_eq!(b(BinOp::Sub, &par(false), &i(1)), Ok(par(true)));
+        assert_eq!(b(BinOp::Xor, &par(true), &par(true)), Ok(par(false)));
+        // mul and and: the product; or: the disjunction.
+        assert_eq!(b(BinOp::Mul, &par(true), &i(3)), Ok(par(true)));
+        assert_eq!(b(BinOp::Mul, &par(true), &i(2)), Ok(par(false)));
+        assert_eq!(b(BinOp::And, &par(true), &i(6)), Ok(par(false)));
+        assert_eq!(b(BinOp::Or, &par(false), &i(5)), Ok(par(true)));
+        // x & 1 is exactly the parity bit, at either width.
+        assert_eq!(b(BinOp::And, &par(true), &i(1)), Ok(i(1)));
+        assert_eq!(
+            binary(BinOp::And, NumKind::Long, &par(false), &EvalValue::I64(1)),
+            Ok(EvalValue::I64(0))
+        );
+        // x % k by an even constant keeps the parity; x % 2 of an even x is exactly 0.
+        assert_eq!(b(BinOp::Rem, &par(true), &i(128)), Ok(par(true)));
+        assert_eq!(b(BinOp::Rem, &par(false), &i(2)), Ok(i(0)));
+        assert_eq!(b(BinOp::Rem, &par(false), &i(-2)), Ok(i(0)));
+        assert_eq!(b(BinOp::Rem, &par(true), &i(2)), Ok(par(true)));
+        // x << s: x itself for a masked zero shift, even otherwise.
+        assert_eq!(b(BinOp::Shl, &par(true), &i(32)), Ok(par(true)));
+        assert_eq!(b(BinOp::Shl, &par(true), &i(3)), Ok(par(false)));
+        assert_eq!(
+            binary(BinOp::Shl, NumKind::Long, &par(true), &i(32)),
+            Ok(par(false))
+        );
+        // Unary: neg keeps, not flips, an integral conversion keeps bit 0.
+        assert_eq!(unary(UnOp::NegInt, &par(true)), Ok(par(true)));
+        assert_eq!(unary(UnOp::NotInt, &par(true)), Ok(par(false)));
+        assert_eq!(unary(UnOp::IntToLong, &par(false)), Ok(par(false)));
+        assert_eq!(unary(UnOp::IntToChar, &par(true)), Ok(par(true)));
+    }
+
+    /// §4.8: a junk value (`Par(None)`) stays unknown through integral arithmetic, never as
+    /// a divisor, and refuses everywhere else.
+    #[test]
+    fn junk_values_stay_unknown_and_never_divide() {
+        let junk = EvalValue::Par(None);
+        let b = |op, l: &EvalValue, r: &EvalValue| binary(op, NumKind::Int, l, r);
+        assert_eq!(b(BinOp::Add, &junk, &i(111)), Ok(junk.clone()));
+        assert_eq!(b(BinOp::Rem, &junk, &i(128)), Ok(junk.clone()));
+        assert_eq!(b(BinOp::Div, &junk, &i(3)), Ok(junk.clone()));
+        assert_eq!(b(BinOp::Xor, &par(true), &junk), Ok(junk.clone()));
+        assert_eq!(b(BinOp::And, &junk, &i(1)), Ok(junk.clone()));
+        assert_eq!(b(BinOp::Shr, &junk, &i(2)), Ok(junk.clone()));
+        assert_eq!(
+            binary(BinOp::Shl, NumKind::Long, &junk, &i(2)),
+            Ok(junk.clone())
+        );
+        assert_eq!(unary(UnOp::IntToLong, &junk), Ok(junk.clone()));
+        assert!(matches!(
+            b(BinOp::Rem, &junk, &i(0)),
+            Err(e) if e.reason == Reason::Throws
+        ));
+        assert!(opaque_refusal(b(BinOp::Rem, &i(7), &junk)));
+        assert!(opaque_refusal(b(BinOp::Div, &par(true), &junk)));
+        assert!(opaque_refusal(b(BinOp::Add, &junk, &EvalValue::I64(1))));
+        assert!(opaque_refusal(binary(
+            BinOp::Add,
+            NumKind::Double,
+            &junk,
+            &EvalValue::I64(1)
+        )));
+        assert!(opaque_refusal(unary(UnOp::IntToFloat, &junk)));
+    }
+
+    /// §4.8 negatives: whatever the parity does not determine refuses, so the unknown rest of
+    /// the value never reaches a result.
+    #[test]
+    fn parity_values_refuse_what_their_parity_does_not_determine() {
+        let b = |op, l: &EvalValue, r: &EvalValue| binary(op, NumKind::Int, l, r);
+        assert!(opaque_refusal(b(BinOp::Rem, &par(true), &i(7))));
+        assert!(opaque_refusal(b(BinOp::Rem, &par(true), &i(0))));
+        assert!(opaque_refusal(b(BinOp::Rem, &i(128), &par(true))));
+        assert!(opaque_refusal(b(BinOp::Shr, &par(true), &i(1))));
+        assert!(opaque_refusal(b(BinOp::Ushr, &par(true), &i(1))));
+        assert!(opaque_refusal(b(BinOp::Div, &par(false), &i(2))));
+        assert!(opaque_refusal(b(BinOp::Shl, &i(1), &par(true))));
+        assert!(opaque_refusal(b(
+            BinOp::Add,
+            &par(true),
+            &EvalValue::Opaque(crate::value::OpaqueId(0))
+        )));
+        assert!(opaque_refusal(binary(
+            BinOp::Add,
+            NumKind::Long,
+            &par(true),
+            &i(1)
+        )));
+        assert!(opaque_refusal(binary(
+            BinOp::Add,
+            NumKind::Float,
+            &par(true),
+            &i(1)
+        )));
+        assert!(opaque_refusal(unary(UnOp::IntToFloat, &par(true))));
+        assert!(opaque_refusal(unary(UnOp::LongToDouble, &par(true))));
+        assert!(compare(CmpOp::CmpLong, &par(true), &EvalValue::I64(0)).is_err());
     }
 
     #[test]

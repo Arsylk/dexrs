@@ -5,9 +5,9 @@ use dexrs_format::{CallSiteIdx, Dex, FieldIdx, MethodHandleIdx, MethodIdx, Proto
 use dexrs_format::{StringIdx, TypeIdx};
 use dexrs_insn::{CodeUnit, FillArrayData, Insn, Opcode, RefKind};
 use dexrs_ir::{
-    ArrayData, BinOp, BlockId, CallSiteId, CmpOp, Cond, ConstValue, EdgeKind, ElemKind, Fuel,
-    InvokeKind, InvokeTarget, IrBuilder, MethodHandleId, MethodIr, MethodMeta, NumKind, Op,
-    SwitchCase, SwitchTable, Terminator, TypeHint, UnOp, ValueId,
+    ArrayData, BinOp, BlockId, CallSiteId, CmpOp, Cond, ConstValue, EdgeKind, ElemKind,
+    FieldTarget, Fuel, InvokeKind, InvokeTarget, IrBuilder, MethodHandleId, MethodIr, MethodMeta,
+    NumKind, Op, SwitchCase, SwitchTable, Terminator, TypeHint, UnOp, ValueId,
 };
 use dexrs_model::TypeKind;
 use dexrs_model::{
@@ -878,7 +878,7 @@ impl Lower<'_, '_, '_, '_> {
                     self.def(id, TypeHint::Exact(ty), at, |dst| Op::StaticGet {
                         dst,
                         kind,
-                        field,
+                        field: FieldTarget::Field(field),
                     })
                 };
                 self.write(va, dst, wide, at)

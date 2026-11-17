@@ -22,7 +22,7 @@ use dexrs_plugin::{WireArray, WireValue};
 
 use super::sweep::Plan;
 use super::types::{CLASS, STRING};
-use super::{Anchor, Callee, Cleaner, EmitOp, Read, Val};
+use super::{Anchor, Callee, Cleaner, EmitOp, Read, ReadField, Val};
 use crate::refusal::{EvalResult, Reason, Refusal};
 
 impl Cleaner<'_, '_> {
@@ -246,6 +246,20 @@ impl Cleaner<'_, '_> {
                             EmitOp::Null => Op::Const {
                                 dst: dst.ok_or(fail("emit result"))?,
                                 value: ConstValue::I32(0),
+                            },
+                            EmitOp::StaticGet { kind, field } => Op::StaticGet {
+                                dst: match dst {
+                                    Some(d) => d,
+                                    // A read whose value nothing reads any more still reads.
+                                    None => b.new_value(e.dst.ok_or(fail("emit result"))?),
+                                },
+                                kind: *kind,
+                                field: match field {
+                                    ReadField::Field(f) => dexrs_ir::FieldTarget::Field(*f),
+                                    ReadField::Extern(x) => {
+                                        dexrs_ir::FieldTarget::Extern(b.add_extern_field(x.clone()))
+                                    }
+                                },
                             },
                         };
                         b.push_inst(nb, op, inst.at);
@@ -577,7 +591,10 @@ fn array_data(a: &WireArray) -> ArrayData {
 
 /// Rewrites the defined value (`f(v, true)`) and every fixed operand (`f(v, false)`) of `op`;
 /// `None` when one has no new value. Pool operands are rewritten by the caller.
-fn remap_op(op: &mut Op, mut f: impl FnMut(ValueId, bool) -> Option<ValueId>) -> Option<()> {
+pub(super) fn remap_op(
+    op: &mut Op,
+    mut f: impl FnMut(ValueId, bool) -> Option<ValueId>,
+) -> Option<()> {
     let mut d = |v: &mut ValueId| -> Option<()> {
         *v = f(*v, true)?;
         Some(())
@@ -662,7 +679,7 @@ fn remap_op(op: &mut Op, mut f: impl FnMut(ValueId, bool) -> Option<ValueId>) ->
 }
 
 /// Points the pool operands of `op` at `ops`.
-fn set_list(op: &mut Op, ops: Operands) {
+pub(super) fn set_list(op: &mut Op, ops: Operands) {
     match op {
         Op::Phi { args, .. } | Op::Invoke { args, .. } => *args = ops,
         Op::FilledNewArray { elems, .. } => *elems = ops,
@@ -671,7 +688,7 @@ fn set_list(op: &mut Op, ops: Operands) {
 }
 
 /// Rewrites the values and blocks of terminator `t`; `None` when one has no new id.
-fn map_term(
+pub(super) fn map_term(
     t: &mut Terminator,
     mut f: impl FnMut(ValueId) -> Option<ValueId>,
     block: &dyn Fn(BlockId) -> Option<BlockId>,

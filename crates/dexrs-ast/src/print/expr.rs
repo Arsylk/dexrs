@@ -236,6 +236,11 @@ impl<'a> Printer<'a> {
                 args,
                 ..
             } => self.extern_call(*class, name, recv.as_deref(), type_args, args),
+            ExprKind::ExternField { class, name, .. } => {
+                // A framework field: never one of the unit's classes, so always qualified.
+                self.static_qualifier(*class, false);
+                self.ident(name);
+            }
             ExprKind::New {
                 outer,
                 ty,

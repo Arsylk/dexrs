@@ -537,7 +537,9 @@ pub(crate) fn expr_classes(facts: &UnitFacts<'_>, e: &Expr, out: &mut Vec<TypeId
         | ExprKind::NewArray { ty, .. } => type_classes(ty, out),
         ExprKind::OuterThis(t) | ExprKind::OuterSuper(t) => out.push(*t),
         ExprKind::Call { target, .. } => member(target.method(), out),
-        ExprKind::ExternCall { class, .. } => out.push(*class),
+        ExprKind::ExternCall { class, .. } | ExprKind::ExternField { class, .. } => {
+            out.push(*class);
+        }
         ExprKind::Field { field, .. } => {
             if let Some(c) = field_class(facts, *field) {
                 out.push(c);

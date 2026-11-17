@@ -788,7 +788,11 @@ impl ArrayFacts {
                         holds.entry(value).or_insert(field);
                     }
                 }
-                Op::StaticGet { dst, field, .. } if constants.contains(&field) => {
+                Op::StaticGet {
+                    dst,
+                    field: dexrs_ir::FieldTarget::Field(field),
+                    ..
+                } if constants.contains(&field) => {
                     holds.insert(dst, field);
                 }
                 Op::ArrayPut {

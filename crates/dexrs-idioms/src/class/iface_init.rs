@@ -334,7 +334,8 @@ pub(crate) fn runs_no_code(facts: &UnitFacts<'_>, stmts: &[&Stmt]) -> Result<(),
                 | ExprKind::CallSite { .. }
                 | ExprKind::MethodHandleConst(_)
                 | ExprKind::MethodTypeConst(_)
-                | ExprKind::Field { obj: None, .. } => bad.set(true),
+                | ExprKind::Field { obj: None, .. }
+                | ExprKind::ExternField { .. } => bad.set(true),
                 ExprKind::Binary {
                     op: JBinOp::Add,
                     l,

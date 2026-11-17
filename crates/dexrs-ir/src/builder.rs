@@ -7,10 +7,12 @@ use dexrs_model::{MethodId, TypeId};
 
 use crate::block::{Block, Catch, EdgeKind, Pred, Succ, Terminator, derive_succs};
 use crate::error::{Error, Result};
-use crate::ids::{ArrayDataId, BlockId, ExternId, InstId, LocalRangeId, SwitchId, TextId, ValueId};
+use crate::ids::{
+    ArrayDataId, BlockId, ExternFieldId, ExternId, InstId, LocalRangeId, SwitchId, TextId, ValueId,
+};
 use crate::meta::MethodMeta;
 use crate::method::{LocalBinding, MethodIr};
-use crate::op::{ArrayData, ExternMethod, Inst, Op, Operands, SwitchTable};
+use crate::op::{ArrayData, ExternField, ExternMethod, Inst, Op, Operands, SwitchTable};
 use crate::value::{Def, TypeHint, Value};
 use crate::work;
 
@@ -111,6 +113,7 @@ pub struct IrBuilder {
     array_data: Vec<ArrayData>,
     texts: Vec<Box<[u16]>>,
     externs: Vec<ExternMethod>,
+    extern_fields: Vec<ExternField>,
     params: Vec<ValueId>,
     bindings: Vec<LocalBinding>,
     locals_ended: u32,
@@ -165,6 +168,7 @@ impl IrBuilder {
             array_data: Vec::new(),
             texts: Vec::new(),
             externs: Vec::new(),
+            extern_fields: Vec::new(),
             params: Vec::new(),
             bindings: Vec::new(),
             locals_ended: 0,
@@ -711,6 +715,19 @@ impl IrBuilder {
         id
     }
 
+    /// Stores a framework static field without a `FieldId` and returns its id for a
+    /// [`FieldTarget::Extern`](crate::FieldTarget::Extern) read (`docs/IR.md` §1).
+    pub fn add_extern_field(&mut self, field: ExternField) -> ExternFieldId {
+        let Some(id) = ExternFieldId::from_index(self.extern_fields.len()) else {
+            self.fail(Error::TooMany {
+                what: "extern fields",
+            });
+            return ExternFieldId(u32::MAX);
+        };
+        self.extern_fields.push(field);
+        id
+    }
+
     // ---- edges ----
 
     /// Ends `block` with `term`, lifted from the instruction at `at`, or `at: None` when
@@ -1055,6 +1072,7 @@ impl IrBuilder {
             locals_ended: self.locals_ended,
             texts: self.texts,
             externs: self.externs,
+            extern_fields: self.extern_fields,
         };
         Ok((
             ir,

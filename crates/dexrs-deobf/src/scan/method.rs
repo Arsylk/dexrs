@@ -440,7 +440,8 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
                 }
             }
             Op::StaticGet { dst, field, .. } => {
-                if let Some((cd, fd)) = self.field_def(field) {
+                // An extern field is a framework field: no program class to record.
+                if let Some((cd, fd)) = field.field().and_then(|f| self.field_def(f)) {
                     if fd.is_static {
                         sc.inits.push(cd.ty);
                         sc.reads.push(fd.id);
@@ -1163,7 +1164,7 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
 
     /// Whether every position of `v` among `args` is an array parameter of a member on the
     /// read-only list (§4.4).
-    fn read_only_call(
+    pub(crate) fn read_only_call(
         &self,
         kind: InvokeKind,
         target: InvokeTarget,

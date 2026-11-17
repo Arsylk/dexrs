@@ -195,7 +195,22 @@ pub(crate) struct Typer<'s, 'a> {
     memo: RefCell<BTreeMap<(usize, bool), Typed>>,
 }
 
+/// The types a query decided, by node address and whether the node was typed standalone
+/// ([`Typer::into_memo`]).
+pub(crate) type TypeMemo = BTreeMap<(usize, bool), Typed>;
+
 impl<'s, 'a> Typer<'s, 'a> {
+    /// Seeds the query with the types an earlier query over the same scope decided, of a
+    /// tree that is still borrowed, unchanged (so that an address still names its node).
+    pub(crate) fn seed(&self, memo: TypeMemo) {
+        *self.memo.borrow_mut() = memo;
+    }
+
+    /// The types the query decided, its seed included.
+    pub(crate) fn into_memo(self) -> TypeMemo {
+        self.memo.into_inner()
+    }
+
     /// A query over `scope` with a budget of `units` work units.
     pub(crate) fn new(scope: &'s Scope<'a>, units: u64) -> Self {
         Self {
@@ -929,6 +944,7 @@ impl<'s, 'a> Typer<'s, 'a> {
             ExprKind::Cond { t, e: f, .. } => self.cond(t, f, d),
             ExprKind::InstanceOf { .. } => Typed::sure(JType::BOOLEAN),
             ExprKind::ClassLit(t) => self.class_literal(e, t),
+            ExprKind::ExternField { descriptor, .. } => self.extern_field(e, descriptor),
             ExprKind::Lambda { .. }
             | ExprKind::MethodRef { .. }
             | ExprKind::CallSite { .. }
@@ -982,6 +998,15 @@ impl<'s, 'a> Typer<'s, 'a> {
             _ => (sig.ret.clone(), true),
         };
         self.scoped(&t, sure && sig.sure)
+    }
+
+    /// The type of a read of a framework static field without a `FieldId`: its descriptor's
+    /// type, sure when the program interns it (the stage creates such a read only then).
+    fn extern_field(&self, e: &Expr, descriptor: &str) -> Typed {
+        match Type::of_descriptor_text(self.program().symbols(), descriptor) {
+            Some(t) => self.scoped(&t, true),
+            None => Typed::unsure(e.ty.clone()),
+        }
     }
 
     /// The type of a call of a synthesised method: its return type, or, when that is one of

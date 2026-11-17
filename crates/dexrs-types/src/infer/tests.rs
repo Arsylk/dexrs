@@ -979,7 +979,7 @@ fn calls_fields_and_allocations_give_exact_types() {
     let st = b.op(e, TypeHint::Exact(ids.ty("Z")), |dst| Op::StaticGet {
         dst,
         kind: ElemKind::Boolean,
-        field: ids.field("Lfx/java/types/Types;->sz:Z"),
+        field: ids.field("Lfx/java/types/Types;->sz:Z").into(),
     });
     let str_ty = ids.ty("Ljava/lang/String;");
     let s = b.konst(

@@ -226,7 +226,11 @@ impl<'a, 'p> Resolver<'a, 'p> {
     fn holder(&self, v: ValueId) -> Option<FieldId> {
         let v = self.origin(v);
         let (_, inst) = def_inst(self.ir, v)?;
-        let Op::StaticGet { field, .. } = inst.op else {
+        let Op::StaticGet {
+            field: dexrs_ir::FieldTarget::Field(field),
+            ..
+        } = inst.op
+        else {
             return None;
         };
         let (cid, k) = self.program.resolve_field_def(field)?;

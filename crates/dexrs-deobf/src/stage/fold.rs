@@ -73,12 +73,21 @@ impl<'a> Cleaner<'a, '_> {
         }
     }
 
+    /// The constant `v` is known to be when it rests on no device range (§11.1): what a
+    /// removal's proof (§7.1 (b)) may take as proven, since a removal carries no assumption.
+    pub(super) fn sound_value_of(&self, v: ValueId) -> Option<&WireValue> {
+        if self.taint_of(v).is_some() {
+            return None;
+        }
+        self.value_of(v)
+    }
+
     /// Whether anything reads `v` in the lifted IR.
     pub(super) fn has_uses(&self, v: ValueId) -> bool {
         self.uses.get(v.index()).is_some_and(|u| !u.is_empty())
     }
 
-    fn set_known(&mut self, v: ValueId, k: Known<'a>) {
+    pub(super) fn set_known(&mut self, v: ValueId, k: Known<'a>) {
         if let Some(slot) = self.known.get_mut(v.index()) {
             *slot = Some(k);
         }
@@ -128,6 +137,22 @@ impl<'a> Cleaner<'a, '_> {
         let Some(inst) = self.ir.inst(i).copied() else {
             return Ok(());
         };
+        // With `device-ranges`, what this instruction folds rests on the ranges its operands
+        // rest on (§11.1).
+        self.pending_ranges = self.operand_taint(i);
+        let out = self.visit_op(i, inst, fuel);
+        if let (Some(t), Some(d)) = (self.pending_ranges.take(), inst.op.dst()) {
+            if !t.is_empty() && self.known.get(d.index()).is_some_and(Option::is_some) {
+                if let Some(slot) = self.taint.get_mut(d.index()) {
+                    *slot = Some(t);
+                }
+            }
+        }
+        out
+    }
+
+    /// One instruction's knowledge (see [`visit`](Self::visit)).
+    fn visit_op(&mut self, i: InstId, inst: dexrs_ir::Inst, fuel: &mut Fuel) -> EvalResult<()> {
         let program = self.cx.program;
         let s = program.symbols();
         match inst.op {
@@ -183,6 +208,8 @@ impl<'a> Cleaner<'a, '_> {
             Op::Unary { dst, op, src } if self.cx.opts.fold_consts => {
                 if let Some(w) = self.value_of(src).and_then(|x| types::fold_unary(op, x)) {
                     self.fold_arith(dst, w, inst.at, i)?;
+                } else {
+                    self.range_unary(i, dst, op, src)?;
                 }
             }
             Op::Binary {
@@ -193,7 +220,7 @@ impl<'a> Cleaner<'a, '_> {
                 rhs,
             } if self.cx.opts.fold_consts => {
                 let (Some(l), Some(r)) = (self.value_of(lhs), self.value_of(rhs)) else {
-                    return Ok(());
+                    return self.range_binary(i, dst, op, kind, lhs, rhs);
                 };
                 if let Some(w) = types::fold_binary(op, kind, l, r) {
                     self.fold_arith(dst, w, inst.at, i)?;
@@ -201,7 +228,7 @@ impl<'a> Cleaner<'a, '_> {
             }
             Op::Compare { dst, op, lhs, rhs } if self.cx.opts.fold_consts => {
                 let (Some(l), Some(r)) = (self.value_of(lhs), self.value_of(rhs)) else {
-                    return Ok(());
+                    return self.range_compare(i, dst, op, lhs, rhs);
                 };
                 if let Some(w) = types::fold_compare(op, l, r) {
                     self.fold_arith(dst, w, inst.at, i)?;
@@ -226,7 +253,9 @@ impl<'a> Cleaner<'a, '_> {
                 }
             }
             Op::NewArray { dst, len, .. } => {
-                if let Some(WireValue::Int(n)) = self.value_of(len) {
+                // `lengths` keeps no assumption: a length resting on a device range stays
+                // unknown.
+                if let Some(WireValue::Int(n)) = self.sound_value_of(len) {
                     if *n >= 0 {
                         self.lengths.insert(dst, *n);
                     }
@@ -254,7 +283,11 @@ impl<'a> Cleaner<'a, '_> {
             Op::ArrayGet {
                 dst, array, index, ..
             } => self.visit_aget(i, dst, array, index, fuel)?,
-            Op::StaticGet { dst, field, .. } => self.visit_sget(i, dst, field)?,
+            Op::StaticGet {
+                dst,
+                field: dexrs_ir::FieldTarget::Field(field),
+                ..
+            } => self.visit_sget(i, dst, field)?,
             Op::InstanceGet { dst, field, .. } => {
                 let Some((class, idx)) = program.resolve_field_def(field) else {
                     return Ok(());
@@ -281,7 +314,7 @@ impl<'a> Cleaner<'a, '_> {
     }
 
     /// An arithmetic or conversion result `w` of instruction `i` (`fold-consts`).
-    fn fold_arith(
+    pub(super) fn fold_arith(
         &mut self,
         dst: ValueId,
         w: WireValue,
@@ -370,7 +403,7 @@ impl<'a> Cleaner<'a, '_> {
         // An element read of one of the class's own static arrays in its `<clinit>` that the
         // facts recorded (§4.6): the value the simulation held at this read, whether or not
         // they recorded the read of the static itself.
-        if let Some(e) = self.cx.facts.clinit_read(self.ir.method, at) {
+        if let Some(e) = self.clinit_read_at(i, at) {
             if !matches!(e, WireValue::Array(_)) && self.reads_own_static(array) {
                 if let Some(rule) = self.cx.facts.clinit_read_trust(self.ir.method, at) {
                     self.trust_read(rule);
@@ -397,7 +430,7 @@ impl<'a> Cleaner<'a, '_> {
             // An element of the class's own static array in its `<clinit>` (§4.6): the value
             // the simulation held at this read, or the array as it was at the static's read
             // when nothing between the two can write it.
-            let elem = match self.cx.facts.clinit_read(self.ir.method, at) {
+            let elem = match self.clinit_read_at(i, at) {
                 Some(e) if !matches!(e, WireValue::Array(_)) => Some(e.clone()),
                 _ => {
                     if self.unwritten_between(read, i) {
@@ -424,6 +457,10 @@ impl<'a> Cleaner<'a, '_> {
                     self.set_known(dst, Known::Value(w));
                 }
             }
+            return Ok(());
+        }
+        // An out-param decoder's array (§10.1): what its single writer stored.
+        if self.has_uses(dst) && self.out_param_read(i, dst, array, k, &desc, fuel)? {
             return Ok(());
         }
         if !self.has_uses(dst) || !is_immutable_type(&desc) {
@@ -507,7 +544,7 @@ impl<'a> Cleaner<'a, '_> {
         let Some(w) = facts.static_value(fd.id, self.ir.method) else {
             // Inside the class's own `<clinit>`: the value the simulation held here.
             let own_clinit = self.is_own_clinit(cd.ty);
-            if let Some(w) = facts.clinit_read(self.ir.method, at) {
+            if let Some(w) = self.clinit_read_at(i, at) {
                 if let Some(rule) = facts.clinit_read_trust(self.ir.method, at) {
                     self.trust_read(rule);
                 }
@@ -569,6 +606,16 @@ impl<'a> Cleaner<'a, '_> {
         Ok(())
     }
 
+    /// The value the `<clinit>` simulation held at the read at `at` of the method (§4.6),
+    /// `None` for an instruction an inlined wrapper's body brought (§9), whose `at` is its
+    /// call's and says nothing of the read.
+    fn clinit_read_at(&self, i: InstId, at: CodeUnit) -> Option<&'a WireValue> {
+        if self.inlined_insts.contains(&i) {
+            return None;
+        }
+        self.cx.facts.clinit_read(self.ir.method, at)
+    }
+
     /// Whether the method is the `<clinit>` of class `ty`.
     fn is_own_clinit(&self, ty: dexrs_model::TypeId) -> bool {
         let s = self.cx.program.symbols();
@@ -589,8 +636,9 @@ impl<'a> Cleaner<'a, '_> {
             match self.ir.inst(i).map(|x| x.op) {
                 Some(Op::CheckCast { obj, .. }) => cur = obj,
                 Some(Op::StaticGet { field, .. }) => {
-                    return program
-                        .resolve_field_def(field)
+                    return field
+                        .field()
+                        .and_then(|field| program.resolve_field_def(field))
                         .and_then(|(c, _)| program.get_class_by_id(c))
                         .is_some_and(|cd| self.is_own_clinit(cd.ty));
                 }
@@ -696,8 +744,12 @@ impl<'a> Cleaner<'a, '_> {
         if live && BUILDERS.contains(&class) && BUILDER_OBSERVERS.contains(&name) {
             let Some(d) = dst else { return Ok(()) };
             let known = &self.known;
+            let taint = &self.taint;
+            // A value resting on a device range is no constant to a builder replay (§11.1).
             let known_fn = |v: ValueId| match known.get(v.index()) {
-                Some(Some(Known::Value(w))) => Some(w.clone()),
+                Some(Some(Known::Value(w))) if taint.get(v.index()).is_none_or(Option::is_none) => {
+                    Some(w.clone())
+                }
                 _ => None,
             };
             match crate::replay::replay_builder(&mut self.ev, &self.flow, i, &known_fn, fuel) {
@@ -820,6 +872,14 @@ impl<'a> Cleaner<'a, '_> {
             args: call_args,
         };
         let out = self.ev.call(&call, fuel);
+        // A device- or clock-dependent getter (§11.1): its range, which the knowledge pass
+        // carries through the caller's arithmetic; never a refusal.
+        if let Some(r) = out.range {
+            if let Some(d) = dst {
+                self.range_result(i, d, r, true)?;
+            }
+            return Ok(());
+        }
         // A call declared to return `Object` or `CharSequence` is left to the fold boundary
         // (`fold-object-invokes` and the uses, §6.2); another reference type has no value
         // form.
@@ -830,6 +890,9 @@ impl<'a> Cleaner<'a, '_> {
         match out.result {
             Err(r) if r.reason == Reason::Budget => Err(r),
             Err(r) => {
+                if r.reason == Reason::Throws {
+                    self.threw.insert(i);
+                }
                 // A value computed from objects the method builds: replayed. A reflective
                 // call declared to return `Object` (`Method.invoke`) is replayed too: its
                 // value may be a string or a box its uses cast it to (§8.1, §6.2's
@@ -1168,6 +1231,12 @@ impl<'a> Cleaner<'a, '_> {
             self.record.refuse("decoy");
             return Ok(());
         }
+        // A value computed from a device range under its assumption (§11.1): an assumption
+        // fold, its record naming the ranges.
+        let (kind, assumption) = match self.pending_ranges {
+            Some(s) if !s.is_empty() => (FoldKind::Assumption, Some(s.text().into_boxed_str())),
+            _ => (kind, None),
+        };
         self.folds.insert(
             v,
             Folded {
@@ -1177,13 +1246,14 @@ impl<'a> Cleaner<'a, '_> {
                 at,
                 anchor,
                 except: None,
+                assumption,
             },
         );
         Ok(())
     }
 
     /// Whether every type a constant of `w` needs has a `TypeId`.
-    fn interned(&self, w: &WireValue) -> bool {
+    pub(super) fn interned(&self, w: &WireValue) -> bool {
         let s = self.cx.program.symbols();
         match w {
             WireValue::Class(d) => s.lookup_type(d).is_some(),
@@ -1199,7 +1269,7 @@ impl<'a> Cleaner<'a, '_> {
     }
 
     /// Whether the block an anchor puts a constant in has catch edges.
-    fn anchor_has_catches(&self, anchor: Anchor) -> bool {
+    pub(super) fn anchor_has_catches(&self, anchor: Anchor) -> bool {
         let b = match anchor {
             Anchor::After(i) => self.ir.inst(i).map(|x| x.block),
             Anchor::BlockStart(b) => Some(b),
@@ -1272,7 +1342,7 @@ impl<'a> Cleaner<'a, '_> {
     /// the value, through phis and casts, reaches a reference comparison with something
     /// other than `null`, a `monitor-enter`, `System.identityHashCode`, or a member of
     /// `IdentityHashMap`, `WeakHashMap` or `java.lang.ref`.
-    fn identity_observed(&self, v: ValueId) -> bool {
+    pub(super) fn identity_observed(&self, v: ValueId) -> bool {
         let s = self.cx.program.symbols();
         let mut seen = BTreeSet::new();
         let mut work = vec![v];
@@ -1547,20 +1617,38 @@ impl<'a> Cleaner<'a, '_> {
                 then_,
                 else_,
             } => {
-                let Some(holds) = self.condition(cond, lhs, rhs) else {
-                    return;
+                // A condition the constants decide, resting on the ranges they rest on; or one
+                // the device ranges decide for every value (§7.4's last sentence).
+                let tainted = self
+                    .taint_of(lhs)
+                    .into_iter()
+                    .chain(rhs.and_then(|r| self.taint_of(r)))
+                    .reduce(crate::jdk::ranges::RangeSources::union);
+                let (holds, assumption) = match self.condition(cond, lhs, rhs) {
+                    Some(h) => (h, tainted),
+                    None => match self.range_condition(cond, lhs, rhs) {
+                        Some((h, s)) if self.cx.opts.device_ranges => (h, Some(s)),
+                        Some(_) => {
+                            let at = block.term_at.unwrap_or(block.start);
+                            self.would_fold_range(at);
+                            return;
+                        }
+                        None => return,
+                    },
                 };
                 if holds {
                     Taken {
                         target: then_,
                         edge: EdgeKind::IfTrue,
                         decided: Decided::Condition(true),
+                        assumption,
                     }
                 } else {
                     Taken {
                         target: else_,
                         edge: EdgeKind::IfFalse,
                         decided: Decided::Condition(false),
+                        assumption,
                     }
                 }
             }
@@ -1569,22 +1657,57 @@ impl<'a> Cleaner<'a, '_> {
                 table,
                 default,
             } => {
-                let Some(WireValue::Int(k)) = self.value_of(key).map(|w| retype(w, "I")) else {
-                    return;
-                };
                 let Some(t) = self.ir.switch_table(table) else {
                     return;
                 };
+                let Some(WireValue::Int(k)) = self.value_of(key).map(|w| retype(w, "I")) else {
+                    // A key the device ranges decide for every value (§7.4's last sentence).
+                    let Some(r) = self.ranges.get(&key).copied() else {
+                        return;
+                    };
+                    let keys: Vec<i32> = t.cases.iter().map(|c| c.key).collect();
+                    let Some(case) = r.switch_case(&keys) else {
+                        return;
+                    };
+                    if r.sources.is_empty() {
+                        return;
+                    }
+                    if !self.cx.opts.device_ranges {
+                        self.would_fold_range(block.term_at.unwrap_or(block.start));
+                        return;
+                    }
+                    let taken = match case.and_then(|k| t.cases.iter().find(|c| c.key == k)) {
+                        Some(c) => Taken {
+                            target: c.target,
+                            edge: EdgeKind::Switch(c.key),
+                            decided: Decided::Key(c.key),
+                            assumption: Some(r.sources),
+                        },
+                        None => Taken {
+                            target: default,
+                            edge: EdgeKind::SwitchDefault,
+                            decided: Decided::Key(i32::try_from(r.lo).unwrap_or(0)),
+                            assumption: Some(r.sources),
+                        },
+                    };
+                    if let Some(slot) = self.taken.get_mut(b.index()) {
+                        *slot = Some(taken);
+                    }
+                    return;
+                };
+                let assumption = self.taint_of(key);
                 match t.cases.iter().find(|c| c.key == k) {
                     Some(c) => Taken {
                         target: c.target,
                         edge: EdgeKind::Switch(k),
                         decided: Decided::Key(k),
+                        assumption,
                     },
                     None => Taken {
                         target: default,
                         edge: EdgeKind::SwitchDefault,
                         decided: Decided::Key(k),
+                        assumption,
                     },
                 }
             }

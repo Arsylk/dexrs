@@ -666,11 +666,22 @@ pub(crate) fn refs_of(program: &Program<'_>, ir: &MethodIr) -> BTreeSet<RefKey> 
                 },
                 Op::InstanceGet { field, .. }
                 | Op::InstancePut { field, .. }
-                | Op::StaticGet { field, .. }
+                | Op::StaticGet {
+                    field: dexrs_ir::FieldTarget::Field(field),
+                    ..
+                }
                 | Op::StaticPut { field, .. } => {
                     out.insert(RefKey::Field(field));
                     if let Some(x) = s.get_field(field) {
                         class(x.class, &mut out);
+                    }
+                }
+                Op::StaticGet {
+                    field: dexrs_ir::FieldTarget::Extern(x),
+                    ..
+                } => {
+                    if let Some(e) = ir.extern_field(x) {
+                        class(e.class, &mut out);
                     }
                 }
                 Op::InstanceOf { ty, .. }

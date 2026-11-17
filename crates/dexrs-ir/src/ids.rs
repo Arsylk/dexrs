@@ -1,10 +1,10 @@
 //! The ids of one method's IR, and the two per-file ids the IR names.
 //!
 //! [`BlockId`], [`InstId`], [`ValueId`], [`SwitchId`], [`ArrayDataId`], [`LoopId`],
-//! [`LocalRangeId`], [`TextId`] and [`ExternId`] are dense `u32` indices into the vectors
+//! [`LocalRangeId`], [`TextId`], [`ExternId`] and [`ExternFieldId`] are dense `u32` indices into the vectors
 //! of one [`MethodIr`](crate::MethodIr) or of a side table computed from it; they mean
 //! nothing outside that method. `Display` and `Debug` print them as the canonical listing
-//! does: `B3`, `i7`, `v12`, `sw0`, `ad0`, `L1`, `l2`, `t0`, `x0`.
+//! does: `B3`, `i7`, `v12`, `sw0`, `ad0`, `L1`, `l2`, `t0`, `x0`, `xf0`.
 //!
 //! [`CallSiteId`] and [`MethodHandleId`], which pair a DEX file with a per-file table
 //! index because call sites and method handles are not interned, are the program model's
@@ -104,6 +104,13 @@ define_id!(
     ExternId,
     "x"
 );
+define_id!(
+    /// A framework static field without a `FieldId`: an index into
+    /// [`MethodIr::extern_fields`](crate::MethodIr::extern_fields), which only the
+    /// deobfuscation stage fills (`docs/IR.md` §1, `docs/DEOBF.md` §2).
+    ExternFieldId,
+    "xf"
+);
 
 #[cfg(test)]
 mod tests {
@@ -122,6 +129,7 @@ mod tests {
         assert_eq!(LocalRangeId(4).to_string(), "l4");
         assert_eq!(TextId(5).to_string(), "t5");
         assert_eq!(ExternId(6).to_string(), "x6");
+        assert_eq!(ExternFieldId(7).to_string(), "xf7");
         let cs = CallSiteId {
             dex: DexId(1),
             index: CallSiteIdx(3),

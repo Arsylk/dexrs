@@ -277,7 +277,12 @@ fn constant_string(program: &Program<'_>, ir: &MethodIr, v: ValueId) -> Option<S
     let Def::Inst(i) = ir.value(v)?.def else {
         return None;
     };
-    let Op::StaticGet { dst, field, .. } = ir.inst(i)?.op else {
+    let Op::StaticGet {
+        dst,
+        field: dexrs_ir::FieldTarget::Field(field),
+        ..
+    } = ir.inst(i)?.op
+    else {
         return None;
     };
     if dst != v {

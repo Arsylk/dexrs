@@ -53,10 +53,13 @@ mod bools;
 mod casts;
 mod constants;
 mod negations;
+mod redundant;
 mod signs;
 
 /// The literal casts pass.
 static LITERAL_CASTS: casts::LiteralCasts = casts::LiteralCasts;
+/// The redundant casts pass.
+static REDUNDANT_CASTS: redundant::RedundantCasts = redundant::RedundantCasts;
 /// The constant locals pass.
 static CONSTANT_LOCALS: constants::ConstantLocals = constants::ConstantLocals;
 /// The boolean values pass (expression forms).
@@ -78,6 +81,7 @@ static WIDENED_ARRAY_INIT: crate::expr::overload::WidenedArrayInit =
 pub fn passes() -> Vec<&'static dyn Pass> {
     vec![
         &LITERAL_CASTS,
+        &REDUNDANT_CASTS,
         &CONSTANT_LOCALS,
         &BOOLEAN_VALUES,
         &NEGATIONS,

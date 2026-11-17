@@ -4,8 +4,9 @@ The fixture sets of `docs/DEOBF.md` §13.1: the Java sources of the
 jadx-string-decrypt plugin's test samples
 (`/opt/github/jadx/jadx-plugins/jadx-string-decrypt/src/test/resources/test-samples`),
 copied unchanged with their package names; the set `trust` of plugin run P4,
-which exercises §4.1's fifth assumption (`trust-statics`) from both sides; and
-the manifest of the plugin's fixture tests and of the trust set. `dexrs-testkit` lists them (`deobf_sets`, `deobf_manifest`) and
+which exercises §4.1's fifth assumption (`trust-statics`) from both sides; the
+sets `forward` (§9) and `appkey` (§11.2) of plugin run P5; and the manifest of
+the plugin's fixture tests and of those sets. `dexrs-testkit` lists them (`deobf_sets`, `deobf_manifest`) and
 drives the oracles over them (`deobf_probe`, `deobf_exec`).
 
 | set | plugin sample | classes | stubs |
@@ -17,6 +18,8 @@ drives the oracles over them (`deobf_probe`, `deobf_exec`).
 | `stringfog` | `stringfog-src` | `com.github.megatronking.stringfog.IStringFog`, `.xor.StringFogImpl`, `com.yausername.youtubedl_android.StringFog`, `sf.fixture.Use` | none |
 | `crypto` | `crypto-decryptor-src/crypto` | `crypto.fixture.Dec`, `Use` | an AOSP port of `android.util.Base64` |
 | `trust` | written for §13.1 (plugin run P4; `ri` in plugin run P4c) | `gs.*`, `pb.*`, `at.*`, `mj.*`, `tp.Tamper`, `ri.*` | none: it runs on the JDK alone |
+| `forward` | written for §9 (plugin run P5), from `Eval.markForwardingWrappers:731` | `fw.Dec`, `W`, `Late`, `Use`, `Neg` | none |
+| `appkey` | written for §11.2 (plugin run P5), from `CryptoDecryptorTest`, `Eval.isDecryptorMethod:1384` and `Eval.tryDecrypt:73` | `ak.Dec`, `Use`, `Pipe` | none |
 
 ## The trust set
 
@@ -112,6 +115,73 @@ The samples' `Gen.java` files (host programs that print the expected values or
 generate the pool) and `README.md` files are not copied: they are not part of
 the samples' DEX files.
 
+## The forward set
+
+Forwarding wrappers (`docs/DEOBF.md` §9): static methods that pass their own
+parameters unchanged to a callee, in classes the obfuscators mark synthetic.
+javac cannot write the flag, so the set's `synthetic` file lists `fw.W` and
+`fw.Late`, and the build sets `ACC_SYNTHETIC` in their class files before
+dexing (`scripts/build-fixtures.sh`, `mark_synthetic`); the oracles run the
+classes as javac wrote them, which behave alike, and which `javacheck exec`
+keeps as subjects. Both are referenced from `Use` and `Neg`, so each is a unit
+of its own (`docs/DECOMPILE.md` §2, rule (2) does not apply).
+
+- `fw.Dec`: `dec(off, len)`, a pure decoder over a string pool (XOR 0x2A);
+  `byCaller(off, len)`, the same keyed on the length of the name of the class
+  two frames up (`Thread.getStackTrace`), `fw.W` through `W.wrapStack`; `cat`.
+- `fw.W` (synthetic, no static initialiser, so init-pure): `wrap`
+  (`sb.append(dec(off, len))`), `chain` (the plugin's own example,
+  `sb.append(dec(a, b)).append(s)`), `join` (`cat(dec(off, len), s)`),
+  `wrapSync` (`synchronized`), `wrapStack` (calls `byCaller`). d8 `--release`
+  and R8 compile `chain` to two appends on `sb` and a return of `sb` (they
+  know that `append` returns its receiver), so `sb` is used three times there
+  and §9's "every parameter used exactly once" holds only in the d8 debug
+  variant: `dexrs-deobf`'s `tests/manifest.rs` pins `fw.Use.chained` per
+  variant (inlined in d8 debug, kept in the other two), and the manifest's
+  rows use the other wrappers, whose shapes are the same in every variant.
+- `fw.Late` (synthetic): a static initialiser that appends to `Neg.log`, so
+  its initialisation is not init-pure; `touch()`, `join`.
+- `fw.Use`, the positives: `inlined` (`W.wrap(0, 9, sb)`: once inlined,
+  `dec(0, 9)` folds to `"forwarded"`, which the call itself, whose builder is
+  not constant, never gives), `chained` (`W.chain`, above), `joined`
+  (`"joined"`), `afterTouch` (`Late.touch()` dominates `Late.join`, so Late's
+  initialisation is guaranteed: `"touched"`).
+- `fw.Neg`, one negative per condition: `synced` (synchronized), `stack` (a
+  callee that observes its caller: inlined, the text would be keyed on
+  `fw.Neg`), `guarded` (the call inside a `try`), `uninit` (`Late.join` with
+  nothing that initialises `Late` before it: inlining would skip the
+  initialiser, which execution equivalence sees in `Neg.log`).
+
+R8 keep-all inlines none of the wrappers (`r8-folded` is `no` on every row).
+
+## The appkey set
+
+Appended-key decryptors (`docs/DEOBF.md` §11.2): static
+`([B)Ljava/lang/String;` methods that call `Cipher.doFinal` on a blob whose
+last 16 bytes are the AES key. Each takes its `Cipher` from a cache in a
+static `HashMap` under a monitor, which the evaluator does not run, so the
+calls are kept in the default mode, with or without the JVM helper, and fold
+only in the `appended-key-cipher` mode, which reads a candidate as the
+configured scheme without running it.
+
+- `ak.Dec.a`: exactly the default scheme (AES/ECB/PKCS5Padding, the last 16
+  bytes the key, UTF-8).
+- `ak.Dec.b`: the scheme, then every byte XOR 0x60: the scheme alone gives
+  control characters, which the mode discards as not printable and counts.
+- `ak.Use.secret` (`"appended key secret"`, key `"dex-rs fixture!!"`) and
+  `postXor` (`"post-xor secret"`, key `"post-xor key 16b"`): the manifest's
+  rows, in the default mode and in the `appended-key-cipher` mode (the latter
+  need the helper).
+- `ak.Pipe`: more calls for the replacement-pipeline tests of
+  `docs/PLUGINS.md` §7 (`dexrs-deobf`'s `tests/pipeline_oracle.rs`): `again`
+  (the blob of `secret`: the same request frame from another site),
+  `blobKept` (the same blob, stored into `Pipe.last` after the call, so its
+  build stays whatever a pipeline's `cleanupArgs` ask) and `fromParam` (an
+  `unknown` operand).
+
+The blobs were made once with AES/ECB/PKCS5Padding on the JDK and their keys
+appended; `Use`'s comments give the keys and the plaintexts.
+
 ## Build
 
 `scripts/build-fixtures.sh` (`ONLY=deobf` or `ONLY=deobf/<set>`) compiles each
@@ -182,10 +252,22 @@ cited by file and tag in its header, or returns a constant:
   `@UnsupportedAppUsage` and `@RavenwoodKeepWholeClass` annotations the host
   lacks.
 
-`stubs-low/` and `stubs-high/` (§13.4, the ends of every modelled device range)
-belong to the assumption-mode checks of stage 4b; the build never compiles
-them, and `DeobfSet::compile` compiles them into their own directories when a
-set has them.
+`stubs-low/` and `stubs-high/` (§13.4) hold the low and the high end of every
+device range (§11.1) the set's DEX calls, and nothing else: the opaque set's
+`android/view/ViewConfiguration.java` (`getTouchSlop()` 0 and 255,
+`getDoubleTapTimeout()` 1 and 65535) and `android/os/SystemClock.java`
+(`uptimeMillis()` 1 and `Long.MAX_VALUE`, a constant, so that values that
+depend on the clock are deterministic there). They are layered over `stubs/`:
+`DeobfSet::compile` compiles each into its own directory with `stubs/` on the
+class path, and `DeobfCompiled::stubs` gives a loader the range set first and
+`stubs/` after it, so the range classes override `stubs/`'s and the other
+stubs stay. The build never compiles them. `dexrs-deobf`'s `tests/stubs.rs`
+checks every member against the stage's table
+(`dexrs_deobf::jdk::ranges::RANGES`): each is a row returning its end, the
+two sets define the same members, every row a fixture's DEX calls is
+defined, the AOSP stubs' constants lie in their ranges, and the compiled
+members return their ends when run; it then runs the `device-ranges` mode's
+oracle against both sets (§13.4).
 
 The original values on the host (JDK 25, `-Dfile.encoding=UTF-8`): `ov.Use`
 `hashMod` -75, `overflow` 1, `shift33` 2, `negMin` `Integer.MIN_VALUE`,
@@ -206,7 +288,13 @@ that no rule may fold); `pool.Use` `qemuProp` `ro.kernel.qemu`, `tag`
 `aes-cbc secret value`; trust: `gs.Use.port` 8443, `host` `cfg.local`,
 `pb.Use.limit` 4096, `window` 512, `at.Use.retries` 1999, `mj.Screen.TITLE`
 `Screen recorder`, `new Screen().hashCode()` 1080, `mj.Upload.TITLE` `Upload
-endpoint`, `tp.Tamper.secret` 1234, `installed` 5678.
+endpoint`, `tp.Tamper.secret` 1234, `installed` 5678; forward:
+`fw.Use.inlined("!")` `forwarded!`, `chained` `forwarded!`, `joined` `joined!`, `afterTouch`
+`touched!`, `fw.Neg.synced` `synced!`, `stack` `stacked!`, `guarded`
+`guarded!`, `uninit` `uninit!` (with `Neg.log` `Late;`); appkey:
+`ak.Use.secret` `appended key secret`, `postXor` `post-xor secret`,
+`ak.Pipe.again` `appended key secret`, `fromParam` of a short or null blob
+`null`.
 
 ## manifest.tsv
 
@@ -216,9 +304,12 @@ One row per assertion of the plugin's six fixture tests (`OverhaulFixtureTest`,
 the mode `device-ranges` for each of the nine assertions on the `opaque` sites
 that read a device range or a clock (the plugin always read ranges), plus four
 rows that pin the read of the out-param slot at the negative sites `notOpaque`
-(in both modes), `observedCounter` and `brokenParity`: 105 rows; and the 20 rows
-of the trust set (`trust-01` to `trust-20`), every reader in both modes: 125
-rows.
+(in both modes), `observedCounter` and `brokenParity`: 105 rows; the 20 rows
+of the trust set (`trust-01` to `trust-20`), every reader in both modes; and
+the rows of plugin run P5's sets, 14 of `forward` (`forward-01` to
+`forward-14`: the positives, the option `inline-forwarders=false`, a negative
+per condition) and 4 of `appkey` (`appkey-01` to `appkey-04`: each call in
+the default mode and in the `appended-key-cipher` mode): 143 rows.
 Tab-separated, `#` lines are comments, the first other line is the header, `-`
 is an empty cell. The columns:
 
@@ -266,10 +357,12 @@ is an empty cell. The columns:
 - `mode`: `default` (the plugin enabled with its defaults), `device-ranges`
   (§11.1), `appended-key-cipher` (§11.2), `disabled` (the plugin not enabled:
   the plugin test that set `string-decrypt.enabled=false`), or
-  `<option>=<value>` (the plugin test that set `fold-helper-calls=false`, and
-  the trust set's `trust-statics=false`).
-- `source`: the plugin's assertion, `<Test>.java:<line>`; for the trust set,
-  the fixture's site, `trust/<file>:<line>`.
+  `<option>=<value>` (the plugin test that set `fold-helper-calls=false`, the
+  trust set's `trust-statics=false`, and the forward set's
+  `inline-forwarders=false`).
+- `source`: the plugin's assertion, `<Test>.java:<line>`; for the sets written
+  for dexrs (`trust`, `forward`, `appkey`), the fixture's site,
+  `<set>/<file>:<line>`.
 - `plugin`, `reason`: for a row that differs from the plugin's expectation, the
   plugin's assertion and why (`docs/DEOBF.md` §13.2); a note otherwise.
 

@@ -192,6 +192,7 @@ impl Subst<'_, '_> {
                 *x == self.local || self.cx.locals.get(x.index()).is_some_and(|l| l.is_final)
             }
             ExprKind::Field { obj, .. } => obj.is_none(),
+            ExprKind::ExternField { .. } => true,
             ExprKind::Unary { op, e: x } => !op.is_increment() && self.maybe_constant(x, d),
             ExprKind::Binary { l, r, .. } => self.maybe_constant(l, d) && self.maybe_constant(r, d),
             ExprKind::Cond { c, t, e: f } => {

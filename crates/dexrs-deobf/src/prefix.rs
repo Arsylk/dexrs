@@ -64,6 +64,12 @@ pub struct PrefixRun {
     /// Whether an instruction that can throw was not evaluated exactly (a class-init helper's
     /// call counts as exact only when this is `false` for its own prefix and it returned).
     pub inexact_throwing: bool,
+    /// For each constructor call of the run's own method (not a class-init helper's) on an
+    /// object a `new-instance` of the same method made: the contents of its array arguments
+    /// just before the call, in the value form, by argument position (the receiver is 0),
+    /// since the constructor may write them (a singleton's arguments, `docs/DEOBF.md`
+    /// §10.6). An argument the value form cannot carry is left out.
+    pub init_arrays: Vec<(InstId, usize, dexrs_plugin::WireValue)>,
 }
 
 /// Whether an instruction can throw (conservatively: everything but constants of primitives
@@ -295,6 +301,7 @@ impl Evaluator<'_, '_> {
             ran: Vec::new(),
             inexact: Vec::new(),
             inexact_throwing: false,
+            init_arrays: Vec::new(),
         };
         // The dominator tree for the loop headers, and (on first need) the handlers that
         // can complete normally, are each one pass over the graph, charged as such.
@@ -337,6 +344,9 @@ impl Evaluator<'_, '_> {
                 if fuel.is_exhausted() {
                     run.stop = PrefixStop::Budget;
                     return run;
+                }
+                if depth == 0 {
+                    self.snapshot_init_arrays(ir, frame, i, &inst.op, fuel, &mut run);
                 }
                 let exact = self.prefix_inst(ir, frame, i, fuel, depth);
                 if fuel.is_exhausted() && !exact {
@@ -410,6 +420,64 @@ impl Evaluator<'_, '_> {
                     return run;
                 }
             }
+        }
+    }
+
+    /// Before a constructor call on an object a `new-instance` of `ir` made, records the
+    /// contents of its array arguments ([`PrefixRun::init_arrays`]), charging one unit per
+    /// element and code unit recorded.
+    fn snapshot_init_arrays(
+        &self,
+        ir: &MethodIr,
+        frame: &Frame,
+        at: InstId,
+        op: &Op,
+        fuel: &mut Fuel,
+        run: &mut PrefixRun,
+    ) {
+        let Op::Invoke {
+            kind: InvokeKind::Direct,
+            target: InvokeTarget::Method(ctor),
+            args,
+            ..
+        } = *op
+        else {
+            return;
+        };
+        let args = ir.operands_of(args);
+        let fresh = args.first().is_some_and(|recv| {
+            matches!(ir.value(*recv).map(|v| v.def), Some(dexrs_ir::Def::Inst(def))
+                if matches!(ir.inst(def).map(|x| x.op), Some(Op::NewInstance { .. })))
+        });
+        let syms = self.cx.program.symbols();
+        let Some(sym) = syms.get_method(ctor) else {
+            return;
+        };
+        if !fresh || syms.get_string(sym.name) != Some("<init>") {
+            return;
+        }
+        let Some(proto) = syms.get_proto(sym.proto) else {
+            return;
+        };
+        for (pos, (&arg, &param)) in args.iter().skip(1).zip(proto.params.iter()).enumerate() {
+            let Some(value) = frame.get(arg) else {
+                continue;
+            };
+            if !matches!(value, EvalValue::Ref(id)
+                if matches!(self.heap.get(*id), Some(crate::value::Obj::Array(_))))
+            {
+                continue;
+            }
+            let Some(wire) = self.heap.export(value, syms.type_desc(param)) else {
+                continue;
+            };
+            if fuel
+                .consume(crate::value::wire_units(&wire) as u64 + 1)
+                .is_err()
+            {
+                return;
+            }
+            run.init_arrays.push((at, pos + 1, wire));
         }
     }
 

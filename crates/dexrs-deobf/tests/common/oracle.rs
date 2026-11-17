@@ -44,6 +44,16 @@ pub struct Recompiled {
     pub removed: Vec<String>,
 }
 
+/// The units javac rejected in the stage-on export `on` that it accepted in the stage-off
+/// export `off`: the stage made them uncompilable, a failure of the oracle (their methods
+/// would otherwise run as the originals and go unchecked).
+pub fn units_the_stage_broke<'a>(on: &'a Recompiled, off: &Recompiled) -> Vec<&'a String> {
+    on.removed
+        .iter()
+        .filter(|u| !off.removed.contains(u))
+        .collect()
+}
+
 /// Every `.java` file under `dir`, by path relative to it.
 pub fn java_units(dir: &Path) -> BTreeMap<String, PathBuf> {
     let mut out = BTreeMap::new();
@@ -301,6 +311,34 @@ pub fn exec_side(
     r: &Recompiled,
     locale: DeobfLocale,
 ) -> JsonValue {
+    exec_side_with(
+        jc,
+        variant,
+        set,
+        originals,
+        stubs,
+        methods,
+        r,
+        locale,
+        set.clock_subjects(),
+    )
+}
+
+/// [`exec_side`] with the subjects `nondeterministic` declared nondeterministic instead of the
+/// set's clock subjects: none under the range stubs of `docs/DEOBF.md` §13.4, whose clock is a
+/// constant.
+#[allow(clippy::too_many_arguments, reason = "the pieces of one exec input")]
+pub fn exec_side_with(
+    jc: &Javacheck,
+    variant: &str,
+    set: &DeobfSet,
+    originals: &Path,
+    stubs: &[PathBuf],
+    methods: &[JsonValue],
+    r: &Recompiled,
+    locale: DeobfLocale,
+    nondeterministic: Vec<JsonValue>,
+) -> JsonValue {
     let exec_set = DeobfExecSet {
         name: set.name().to_owned(),
         original: vec![originals.to_path_buf()],
@@ -308,7 +346,7 @@ pub fn exec_side(
         stubs: stubs.to_vec(),
         methods: methods.to_vec(),
         removed_units: r.removed.clone(),
-        nondeterministic: set.clock_subjects(),
+        nondeterministic,
         ..DeobfExecSet::default()
     };
     let eo = DeobfExecOptions {

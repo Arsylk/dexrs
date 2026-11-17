@@ -209,6 +209,14 @@ impl<'a> Evaluator<'a, '_> {
         lhs: &EvalValue,
         rhs: Option<&EvalValue>,
     ) -> EvalResult<bool> {
+        // §4.8: an odd parity value is never zero, so `if-eqz`/`if-nez` (or `==`/`!=` with the
+        // constant 0) on it is decided; an even one may be zero or not and refuses below (the
+        // plugin's `PureFold` IF of a `Par`).
+        if let (EvalValue::Par(Some(true)), Cond::Eq | Cond::Ne) = (lhs, cond) {
+            if matches!(rhs, None | Some(EvalValue::I32(0))) {
+                return Ok(matches!(cond, Cond::Ne));
+            }
+        }
         let as_int = |v: &EvalValue| -> EvalResult<Option<i32>> {
             match v {
                 EvalValue::I32(x) => Ok(Some(*x)),
@@ -495,11 +503,21 @@ impl<'a> Evaluator<'a, '_> {
                 let (key, ty) = self.instance_field(field)?;
                 self.instance_put(&o, key, ty, v)
             }
-            Op::StaticGet { dst, field, .. } => {
+            Op::StaticGet {
+                dst,
+                field: dexrs_ir::FieldTarget::Field(field),
+                ..
+            } => {
                 let v = self.static_get(site, field)?;
                 write(frame, dst, v);
                 Ok(())
             }
+            // Only the stage's rewrites read a field without an id; the lifted IR the
+            // evaluator runs never holds one.
+            Op::StaticGet {
+                field: dexrs_ir::FieldTarget::Extern(_),
+                ..
+            } => refuse(Reason::Unmodelled, "extern field read"),
             Op::StaticPut { field, value, .. } => {
                 let v = read(frame, value)?;
                 self.static_put(field, v)
@@ -720,7 +738,11 @@ impl<'a> Evaluator<'a, '_> {
                     "iget on an object the evaluation does not own",
                 ),
             },
-            EvalValue::Opaque(_) => refuse(Reason::Opaque, "iget on opaque"),
+            // A read through a frozen singleton (§10.6; facts5's arm, eval/frozen.rs).
+            EvalValue::Opaque(_) => match self.frozen_get(o, key)? {
+                Some(v) => Ok(v),
+                None => refuse(Reason::Opaque, "iget on opaque"),
+            },
             _ => refuse(Reason::Unmodelled, "iget"),
         }
     }
@@ -793,9 +815,18 @@ impl<'a> Evaluator<'a, '_> {
                     }
                 }
                 match self.cx.facts.static_kind(fd.id) {
+                    // An integral junk static is an integer of unknown parity (§4.8): its value
+                    // reaches only arithmetic and skipped stores, so it may flow through them.
+                    Some(StaticKind::Junk) if matches!(ty, "I" | "J" | "S" | "B" | "C") => {
+                        return Ok(EvalValue::Par(None));
+                    }
                     Some(StaticKind::Junk) => return Ok(self.opaque(ty, None)),
                     Some(StaticKind::Parity(odd)) => return Ok(EvalValue::Par(Some(odd))),
                     None => {}
+                }
+                // A frozen singleton (§10.6; facts5's arm, eval/frozen.rs).
+                if let Some(v) = self.frozen_static(fd.id, site) {
+                    return Ok(v);
                 }
                 if let Some(v) = self.statics.get(&fd.id) {
                     return Ok(v.clone());

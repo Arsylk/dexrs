@@ -242,6 +242,7 @@ pub fn expr_parts<'a>(e: &'a Expr, f: &mut impl FnMut(Part<'a>)) {
         | ExprKind::OuterThis(_)
         | ExprKind::OuterSuper(_)
         | ExprKind::ClassLit(_)
+        | ExprKind::ExternField { .. }
         | ExprKind::MethodHandleConst(_)
         | ExprKind::MethodTypeConst(_) => {}
         ExprKind::Field { obj, .. } => {
@@ -325,6 +326,7 @@ pub fn expr_parts_mut(e: &mut Expr, f: &mut impl FnMut(PartMut<'_>)) {
         | ExprKind::OuterThis(_)
         | ExprKind::OuterSuper(_)
         | ExprKind::ClassLit(_)
+        | ExprKind::ExternField { .. }
         | ExprKind::MethodHandleConst(_)
         | ExprKind::MethodTypeConst(_) => {}
         ExprKind::Field { obj, .. } => {

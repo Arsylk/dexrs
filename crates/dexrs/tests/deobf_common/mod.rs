@@ -252,7 +252,8 @@ impl CliExport {
 /// the JVM helper from `--jdk <java>` (or `--no-jdk-helper` when `java` is `None`), and the
 /// helper's build cached under `cache`. Fails the test when the binary does not exit with 0
 /// or runs longer than [`EXPORT_TIMEOUT`] (it is then killed); its outputs are kept beside
-/// `out` (`<out>.stdout`, `<out>.stderr`).
+/// `out` (`<out>.stdout`, `<out>.stderr`). With `DEXRS_EXPORT_THREADS` set, the run gets
+/// `--threads` with its value ([`export_threads`]).
 pub fn cli_export(
     input: &Path,
     out: &Path,
@@ -261,9 +262,46 @@ pub fn cli_export(
     java: Option<&Path>,
     cache: &Path,
 ) -> CliExport {
+    cli_export_with(
+        Path::new(bin()),
+        input,
+        out,
+        framework,
+        settings,
+        java,
+        cache,
+        &[],
+    )
+}
+
+/// The `--threads` of every export these tests run, from `DEXRS_EXPORT_THREADS` (a machine
+/// short of memory runs them on fewer threads); `None` leaves the binary's default.
+pub fn export_threads() -> Option<String> {
+    std::env::var("DEXRS_EXPORT_THREADS")
+        .ok()
+        .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// [`cli_export`] with the binary `bin` (this build's, or another build's to compare with) and
+/// further arguments `extra` (`--no-tidy`).
+#[allow(clippy::too_many_arguments, reason = "the pieces of one command line")]
+pub fn cli_export_with(
+    bin: &Path,
+    input: &Path,
+    out: &Path,
+    framework: Option<&Path>,
+    settings: Option<&[String]>,
+    java: Option<&Path>,
+    cache: &Path,
+    extra: &[&str],
+) -> CliExport {
     let _ = std::fs::remove_dir_all(out);
-    let mut cmd = Command::new(bin());
+    let mut cmd = Command::new(bin);
     cmd.arg("export").arg(input).arg("-o").arg(out);
+    if let Some(t) = export_threads() {
+        cmd.arg("--threads").arg(t);
+    }
+    cmd.args(extra);
     if let Some(f) = framework {
         cmd.arg("--framework").arg(f);
     }
@@ -440,6 +478,144 @@ pub fn code_only(text: &str) -> String {
         }
     }
     out
+}
+
+/// Whether `c` can continue a Java numeric literal or an identifier.
+pub fn word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '$'
+}
+
+/// The integer literal at the start of `s` (decimal or `0x` hex, an optional `L` or `l`), its
+/// value as Java reads it (an `int` literal above `i32::MAX` in hex is negative) and its
+/// length in characters; `None` when `s` does not start with one, or it runs on into a word.
+pub fn int_literal(s: &str) -> Option<(i64, usize)> {
+    let (digits, radix, skip) = match s.get(..2) {
+        Some("0x" | "0X") => (s.get(2..)?, 16, 2),
+        _ => (s, 10, 0),
+    };
+    let n = digits
+        .chars()
+        .take_while(|c| c.is_digit(radix) || *c == '_')
+        .count();
+    let body: String = digits.chars().take(n).filter(|c| *c != '_').collect();
+    if body.is_empty() {
+        return None;
+    }
+    let raw = u64::from_str_radix(&body, radix).ok()?;
+    let rest = digits.get(n..).unwrap_or("");
+    let long = rest.starts_with(['L', 'l']);
+    let len = skip + n + usize::from(long);
+    if s.get(len..)
+        .and_then(|r| r.chars().next())
+        .is_some_and(word_char)
+    {
+        return None;
+    }
+    let value = if long {
+        i64::from_ne_bytes(raw.to_ne_bytes())
+    } else if radix == 16 {
+        i64::from(i32::from_ne_bytes(u32::try_from(raw).ok()?.to_ne_bytes()))
+    } else {
+        i64::try_from(raw).ok()?
+    };
+    Some((value, len))
+}
+
+/// Remainders by the literal 1 or -1 in `code` (`x % 1`, `x % -1L`, `x %= 1`): rewrite 3.
+pub fn remainders_by_one(code: &str) -> usize {
+    let mut n = 0;
+    for (i, _) in code.match_indices('%') {
+        let rest = code.get(i + 1..).unwrap_or("");
+        let rest = rest.strip_prefix('=').unwrap_or(rest).trim_start();
+        let rest = rest.strip_prefix('-').map_or(rest, str::trim_start);
+        if int_literal(rest).is_some_and(|(v, _)| v == 1) {
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Comparisons `(<x> & m) < 0` and `(<x> & m) >= 0` (the zero `0` or `0L`) with a literal mask
+/// `m >= 0` in `code`, whose result is constant (rewrite 3: false and true). The `&` must be
+/// the top-level operator of the parenthesised operand ([`mask_is_the_operand`]): in
+/// `f(a, b & 1) < 0` or `(a | b & 1) < 0` the comparison is not constant. The reversed forms
+/// (`0 > (x & m)`) are not counted: the printer writes the constant on the right.
+pub fn constant_mask_comparisons(code: &str) -> usize {
+    let mut n = 0;
+    for (i, _) in code.match_indices("& ") {
+        if code.get(..i).is_some_and(|b| b.ends_with('&')) || !mask_is_the_operand(code, i) {
+            continue;
+        }
+        let rest = code.get(i + 2..).unwrap_or("");
+        let Some((m, len)) = int_literal(rest) else {
+            continue;
+        };
+        let after = rest.get(len..).unwrap_or("");
+        let compared = [") < 0", ") >= 0"].iter().any(|op| {
+            after.strip_prefix(op).is_some_and(|r| {
+                let r = r.strip_prefix(['L', 'l']).unwrap_or(r);
+                !r.starts_with(|c: char| word_char(c))
+            })
+        });
+        if m >= 0 && compared {
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Whether the `&` at byte `at` of `code` is the top-level operator of the parenthesised
+/// expression it is in. Scanning back to the `(` that encloses it, no operator that binds
+/// looser than `&` occurs at depth 0 (`|`, `^`, `&&`, `?`, `:`, `,`, or an assignment: an `=`
+/// that is not part of `==`, `!=`, `<=` or `>=`), and that `(` opens no call: it does not follow an
+/// identifier, apart from a keyword that takes an expression (`return`, `case`, ...).
+pub fn mask_is_the_operand(code: &str, at: usize) -> bool {
+    let Some(before) = code.get(..at) else {
+        return false;
+    };
+    let chars: Vec<char> = before.chars().collect();
+    let mut depth = 0usize;
+    for (i, &c) in chars.iter().enumerate().rev() {
+        match c {
+            ')' | ']' => depth += 1,
+            '[' | '{' | '}' | ';' | '|' | '^' | '?' | ':' | ',' if depth == 0 => return false,
+            '(' if depth == 0 => {
+                let head: String = chars.iter().take(i).collect();
+                let head = head.trim_end();
+                let start = head
+                    .char_indices()
+                    .rev()
+                    .find(|(_, c)| !word_char(*c))
+                    .map_or(0, |(p, c)| p + c.len_utf8());
+                let word = head.get(start..).unwrap_or("");
+                return word.is_empty()
+                    || matches!(
+                        word,
+                        "return" | "case" | "yield" | "assert" | "throw" | "else" | "do"
+                    );
+            }
+            '(' | '[' => depth = depth.saturating_sub(1),
+            '&' if depth == 0
+                && (i.checked_sub(1).and_then(|p| chars.get(p)) == Some(&'&')
+                    || chars.get(i + 1) == Some(&'&')) =>
+            {
+                return false;
+            }
+            '=' if depth == 0 => {
+                let prev = i
+                    .checked_sub(1)
+                    .and_then(|p| chars.get(p))
+                    .copied()
+                    .unwrap_or(' ');
+                let next = chars.get(i + 1).copied().unwrap_or(' ');
+                if !matches!(prev, '=' | '!' | '<' | '>') && next != '=' {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The `^` operators (`^` and `^=`) of the Java source under `dir` whose path relative to it

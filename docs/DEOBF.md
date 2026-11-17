@@ -60,8 +60,9 @@ section of `report.json` records the outcome (§12.3), and `MethodReport` gains
 `deobf: Option<Box<str>>` with it (`budget`, `verify`, `<reason>`) for callers of
 `decompile_unit`; neither goes into
 `MethodReport::reasons`, whose entries and totals count tier drops. The stage never fails a
-method and never panics on input. `Fatal` carries a JVM helper infrastructure failure (§3.4),
-the one condition that stops a run. Every other outcome carries the method's `MethodDeobf`. An
+method and never panics on input. `Fatal` carries an infrastructure failure of the JVM helper
+(§3.4) or of the pipeline host (a transport error, or a response that does not decode,
+`docs/PLUGINS.md` §4.4), the one condition that stops a run. Every other outcome carries the method's `MethodDeobf`. An
 `Unchanged` or `Refused` record has no fold records but keeps what §12.3 counts for the method:
 its refusals by reason and the sites the assumption modes would fold. A `clean` that runs out
 of fuel returns `Refused { reason: "budget" }` with the record built so far, and a `Cleaned` IR
@@ -110,7 +111,9 @@ When the stage is enabled, `plan()` runs, in this order:
 2. the stage's facts (§4): `scan` over every class in parallel, each under its own
    `Budgets::deobf_plan`, then `merge` once under another. A class whose scan runs out counts
    as having every method unscanned (§4.1). A merge that runs out leaves no field immutable,
-   junk or parity-only and records no table, scalar, pool or singleton; the report says so;
+   junk or parity-only and records no table, scalar, pool or singleton; the report says so.
+   The constructions of §10.6 use at most half of the merge fuel left when they start; past
+   it the candidates not yet built are not frozen and the merge goes on;
 3. the stage over every method with code, in parallel, merged in `MethodId` order, each under
    its per-method budget (§1.5, from `Budgets::deobf`) and its own lift budget, and `notes`
    (§1.1) for every cleaned method; the results form the `StageRun` value (`docs/PLUGINS.md`
@@ -140,7 +143,9 @@ reflection or a wrapper named. The plan adds them to `DeclRefs` before it comput
 aliases, each under its own key and under the key of the class it names. A call or field access
 adds `RefKey::Method(m)` or `RefKey::Field(f)`, and also `RefKey::Class` of that member's class:
 `referring_classes` charges a member's instruction sites to its class's key and never reads a
-member key for a class query, and `units::memberships` asks only for class keys. An inlined
+member key for a class query, and `units::memberships` asks only for class keys. An `Extern`
+call or an extern field read (§2.1), which has no member id, adds `RefKey::Class` of the class
+its entry names. An inlined
 wrapper body (§9) adds, from the caller's class, every class, method and field its instructions
 name. So rule (2) of `docs/DECOMPILE.md` §2, `UnitFacts::all_refs_in_unit`,
 `referring_classes` and every alias decision read the union of instruction references and
@@ -164,7 +169,12 @@ phases have shares, so that a very large method still reaches its sweeps: the kn
 its replays (§5.4) together at most half of it, and de-indirection (§8.2) at most half of what
 the knowledge pass left. A phase past its share stops where it is, keeps what it proved and
 counts `budget-share` (§12.3); a replay past the replays' share is refused as `size`. The
-evaluator's memo of call results lives for one `clean` call only. A hit charges the fuel the
+assumption resolvers of §11.2 and the replacement pipelines together use at most half of what
+de-indirection left; past it they stop and the sweeps run. The rebuild that splices inlined
+wrapper bodies (§9) is charged per instruction, value and block it copies. The pipelines'
+matchers are tried before any operand of a request is built, and an operand of more than
+65,536 array elements or string code units, a constant included, is sent as `unknown`
+(`docs/PLUGINS.md` §4.4). The evaluator's memo of call results lives for one `clean` call only. A hit charges the fuel the
 miss charged, recorded with the entry, so removing the memo changes no result and no fuel
 count. No memo, cache or table is shared between methods except the plan's facts, which are
 immutable once computed, and the per-run reply caches of the helper (§3.4) and of the
@@ -183,7 +193,10 @@ the rest. One `<clinit>` simulation uses at most 20,000,000 units of its class's
 its runs together (at most 8, decisions nested at most 64 deep), uses at most 20,000,000
 (`PURITY_FUEL`; past it the class is not init-pure), and the init-purity decisions together use
 at most half of the merge fuel left when they start, past which the classes not yet decided are
-not init-pure and the merge goes on with what it has recorded. One class's scan keeps at most
+not init-pure and the merge goes on with what it has recorded. One singleton construction
+(§10.6) uses at most 20,000,000 units (`CONSTRUCT_FUEL`), and the constructions together at
+most half of the merge fuel left when they start, past which the candidates not yet built are
+not frozen. §4.8's dataflow bounds each method it analyses. One class's scan keeps at most
 2^24 array elements and string code units of simulated values (`SIM_KEEP`, the evaluator's heap
 limit), a value held by several fields counting once per field; past it the values are unknown.
 A hierarchy walk past its bound (4,096 superclasses or interface steps, 65,536 subtypes) answers
@@ -198,19 +211,34 @@ The cleaned IR needs values the program's tables cannot name: a decrypted string
 the DEX string pool, and the finished `Program` interns nothing (`Symbols::intern_string`
 takes `&mut self`, and `Symbols::string` is lossy for unpaired surrogates). A de-indirected
 call may target a framework method the program names only through a reflection string, which
-has no `MethodId` (`Overridden::Framework` in `docs/MODEL.md` §5 is the same case). `MethodIr`
-therefore gains two per-method tables (`docs/IR.md` §1):
+has no `MethodId` (`Overridden::Framework` in `docs/MODEL.md` §5 is the same case), and a
+reflective field read made direct may read a framework static field the program never
+references, which has no `FieldId`. `MethodIr` therefore gains three per-method tables
+(`docs/IR.md` §1), the third from plugin run P5:
 
 ```rust
 pub texts: Vec<Box<[u16]>>,          // TextId indexes this: UTF-16 code units, lone surrogates kept
 pub externs: Vec<ExternMethod>,      // ExternId indexes this
+pub extern_fields: Vec<ExternField>, // ExternFieldId indexes this (plugin run P5)
 pub struct ExternMethod { pub class: TypeId, pub name: Box<str>, pub descriptor: Box<str> }
+pub struct ExternField  { pub class: TypeId, pub name: Box<str>, pub descriptor: Box<str> }
 // ConstValue::Text(TextId)            a string constant from `texts` (ConstValue stays Copy)
 // InvokeTarget::Extern(ExternId)      a framework method without a MethodId
+// FieldTarget::Extern(ExternFieldId)  a StaticGet of a framework static field without a FieldId
 ```
 
-Only the stage creates them; a lifted IR has both tables empty. `ir::verify` checks every
-`TextId` and `ExternId`, and `verify_with` checks an `Extern` call's argument and result
+The third table serves the reflective static field read the stage makes direct (§8.2's last
+paragraph, `stage/fieldread.rs`) when the program never references the field, as
+`AliCrackme_1`'s `MathContext.class.getField("DECIMAL64")`: the
+entry names the class that declares the field (only when the lookup's result prints against
+that class, a public class, so `Declaring.name` names that very field: a class's own field
+hides every inherited one, JLS §8.3), the field's name and its type descriptor, whose type
+must have a `TypeId`; the field must be listed by §3.1's API-level table at or below
+`min-sdk`, as for a field the program references. `StaticGet` names a `FieldTarget`
+(`Field(FieldId)` or `Extern(ExternFieldId)`); the other field operations keep a `FieldId`.
+
+Only the stage creates them; a lifted IR has the three tables empty. `ir::verify` checks every
+`TextId`, `ExternId` and `ExternFieldId`, and `verify_with` checks an `Extern` call's argument and result
 widths against its descriptor. An `ExternMethod`'s class has a `TypeId` (every class of the
 class set has one after `finish()`, `docs/DECOMPILE.md` §4), and the method resolves from that
 class with that name and descriptor by JVM method resolution over the class set (JVMS
@@ -239,6 +267,14 @@ existing blocks (§9 states when an inlined body fits that rule).
 - `dexrs-types` types a `Text` constant `Exact(java.lang.String)` and an `Extern` call from its
   descriptor and the declaration `resolve_framework_method` finds (generic signature included);
   `docs/TYPES.md` §3 states the rule.
+- An extern field read (plugin run P5) is typed by its descriptor (`dexrs-types` and
+  `java_type`), becomes `ExprKind::ExternField { class, name, descriptor }` in structure,
+  printed `Cls.name` like a static field of another class and never renamed, records its
+  class in `printed_refs` and the unit's references, declares no exception, counts as an
+  effect for the purity and evaluation-order rules (it may initialise its class) and as a
+  possible constant variable where constant expressions matter; the evaluator refuses it
+  (`unmodelled`; the lifted IR it runs never holds one), and the scans treat it as a
+  framework field. `ir::verify_with` checks its kind against its descriptor.
 - `dexrs-structure` turns a `Text` constant into `Literal::Str(JString)`, which already holds
   UTF-16 (`dexrs-ast/src/literal.rs`), and an `Extern` call into a new
   `ExprKind::ExternCall { class, name, descriptor, kind, recv, args, type_args }`
@@ -340,7 +376,10 @@ accesses the sweeps remove when nothing reads them: `System.in`, `out` and `err`
 `InvocationTargetException.getTargetException()` and `getCause()`, and `BigDecimal.add` and
 `divide` with a `MathContext` (listed for their lookups; §3.4 refuses `MathContext`
 operations); and the classes `java.io.InputStream`, `PrintStream`,
-`java.lang.reflect.InvocationTargetException` and `java.math.MathContext`.
+`java.lang.reflect.InvocationTargetException` and `java.math.MathContext`. It also lists,
+with no home and citation `fieldread`, `MathContext.DECIMAL32`, `DECIMAL64`, `DECIMAL128` and
+`UNLIMITED` (API 1), so that a reflective read of one may be made direct (§8.2's last
+paragraph); like the other listed framework statics, an access to one that nothing reads goes.
 
 The bullets below state the rules of the members that need one. Every other Rust member is
 evaluated as its specification says, for instance `Integer.rotateLeft`, `bitCount`, `reverse`,
@@ -460,9 +499,9 @@ evaluated as its specification says, for instance `Integer.rotateLeft`, `bitCoun
   `indexOf`/`lastIndexOf` on a `String`, `View.MeasureSpec` arithmetic,
   `KeyEvent.getModifierMetaStateMask`, `ExpandableListView.getPackedPosition*`,
   `TextUtils.getCapsMode` only on its no-scan early exit, `PixelFormat.getBitsPerPixel` only for
-  `UNKNOWN`, `AndroidCharacter.getMirror` only for ASCII; a member this design does not port is
-  listed in §14 with its reason). An entry without a citation is not implemented. Device and
-  clock getters are §11.
+  `UNKNOWN`, `AndroidCharacter.getMirror` only for ASCII, and the ports §10.2 lists; a member
+  this design does not port is listed in §14 with its reason). An entry without a citation is
+  not implemented. Device and clock getters are §11.
 
 ### 3.3 Bounds
 
@@ -1167,7 +1206,7 @@ from `<clinit>`'s prefix and run again nowhere, that call before the prefix's fi
 memory write, and §4.4's conditions on the arrays its reads go through); and the stage to read
 them in the helper as it does in `<clinit>`. Measured at plugin run P4c's gate, with the plugin,
 the JVM helper and `min-sdk` 21: the package `com/mistral/jon` keeps 836 `^` operators (836 at
-P4).
+P4, and at plugin run P5's gate).
 
 ### 4.7 Instance `String` fields
 
@@ -1204,17 +1243,66 @@ The plugin's `JunkStaticScan` is ported: a forward may-taint dataflow over each 
 (normal and exception edges, states recorded only once converged) tracks which statics a value
 may come from and its parity as a small set of GF(2) forms. A value reaching anything but
 arithmetic, a store into a static, or a parity test (`if-eqz`/`if-nez` on `x % 2` or `x & 1`
-with known forms) observes its statics. Whole-program, a *parity-only* static is a private
-static of a class with no unscanned method, never observed, whose values flow only into other
-parity-only statics, and that has no write other than the `sput`s this dataflow tracks: no
-reflective write, resolvable or unresolvable, including the fields an unresolvable `Field.set*`
-may denote (§4.3), no method-handle write, and no `Unsafe`, `VarHandle` or
-`Atomic*FieldUpdater` write (§4.3's bullets), since such a write stores a value of unknown
-parity. A *junk* static is parity-only and never parity-tested. The parity invariant is the
-greatest fixpoint of "initial parity joined with the parity of every stored form". The evaluator
-reads a junk static as an unknown that no result may depend on, a parity-proven static as `Par`
-(§5.1), and skips its own stores into either while it evaluates. The cleaned IR keeps every
-store (§7.2). Negative sites: `observedCounter`, `brokenParity` (opaque fixture).
+with known forms) observes its statics.
+
+Whole-program, the candidates are the private statics of primary classes that some `sput` of
+the program stores, that no reflective, method-handle, `Unsafe`, `VarHandle` or
+`Atomic*FieldUpdater` write may reach (§4.3's bullets, resolvable or not, including the fields
+an unresolvable `Field.set*` may denote; such a write stores a value of unknown parity), that no
+method handle names, and that no reflective lookup may obtain (§4.4: one resolved to the
+static, or an unresolved one whose set reaches it; the lookup's `Field.get*` observes the
+static where the dataflow cannot see it). With `trust-statics` (§4.1), rule (a) applies (an
+unresolved write reaches no static) and rule (b) extends to these statics (an unresolved lookup
+obtains none of them); `EvalFacts::kind_trust` records the rule a classification rests on. If
+any method is unscanned there is no candidate (§4.1). A *parity-only* static is a candidate
+never observed whose values flow only into other parity-only statics; a *junk* static is
+parity-only, never parity-tested, and its values flow only into other junk statics. The parity
+invariant is the greatest fixpoint, over the parity-only statics of an integral type, of
+"initial parity joined with the parity of every stored form". The initial parity is that of
+the static's encoded value (§10.5), even without one; when the class's `<clinit>`
+straight-line prefix stores an integral constant into the static as its first store there,
+evaluated exactly, before any read of the static and any code that may read the class's
+statics in that prefix (§4.5's read positions), and no method that may run during the class's
+initialisation other than `<clinit>` reads the static (`during(D)` with every edge of §4.2
+followed), the constant's parity replaces it: no read can see the value before the store. (The
+plugin scanned only methods with a static read, so it never saw a `<clinit>` that only stores:
+`private static int $11 = 1;` compiled to a `<clinit>` store kept the default's even parity
+there, and recording that store with the default would leave no invariant.) A static whose
+value the facts record (§4.6) keeps that value and takes no kind; it stays in the fixpoint, so
+the statics its values flow into keep their proofs. The facts record the kinds after
+init-purity is decided (§4.2), so no init-purity run reads one. §4.1's first assumption
+(native code and JNI) covers junk and parity statics too.
+
+The evaluator reads a parity-proven static as `Par` of its parity and an integral junk static
+as `Par` of unknown parity (§5.1), and skips its own stores into either while it evaluates. On
+a `Par` it applies the plugin's transfer (`PureFold.Par.arith`): `add`, `sub` and `xor` give the
+sum of the parities, `mul` and `and` their product (`x & 1` is exactly the parity bit), `or`
+their disjunction; `x % k` of a `Par` by an even non-zero constant `k` keeps its parity, and is
+exactly 0 for an even `x` when `k` is 2 or -2; `x << s` by a constant is `x` when `s` masks to 0
+and even otherwise; negation and the integral conversions keep the parity and `not` flips it. A
+value of unknown parity stays unknown through integral arithmetic and is never a divisor.
+`if-eqz` and `if-nez` (and `==`, `!=` with the constant 0) are decided on an odd `Par`, which is
+never zero. Every other use of a `Par` refuses (division, shifts right, `cmp`, the floating
+kinds, any other branch, a return, a store outside the skipped statics, a JDK argument), so
+the unknown rest of the value reaches no result. The cleaned IR keeps every store (§7.2).
+Negative sites: `observedCounter`, `brokenParity` (opaque fixture).
+
+The dataflow runs on SSA values: a phi joins its arguments (values that flow along exception
+edges reach the handler's phis), an argument not yet computed over a back edge is the join's
+identity, and only the converged values are recorded. A value keeps at most 8 parity forms
+(`JunkStaticScan.MAX_FORMS`), and a form adds at most 64 statics; past either, or through an
+operation that does not keep the low bit (division, shifts right, a shift left by a
+non-constant, a product or bitwise operation of two non-constant forms), its parity is
+unknown. It observes the divisor of an integer division or remainder (it decides whether the
+instruction throws); a store into a field that is no program static observes the value;
+integral negations, widenings and narrowings keep the parity, `not` flips it, a float or
+double operation or conversion keeps the taint and no parity. A method of more than 60,000
+instructions, whose fixpoint takes more than 2,000,000 instruction visits
+(`JunkStaticScan.MAX_INSNS`, `MAX_STEPS`), or one of whose values may come from more than 64
+statics (a chain of sums over many statics would make the fixpoint quadratic) is not
+analysed: every static it reads is observed and every store it makes has an unknown parity.
+The scan charges one unit per instruction and terminator visited in every round of the
+fixpoint (§1.5).
 
 ## 5. The evaluator
 
@@ -1228,7 +1316,8 @@ code units; arrays with an element kind and a length, held by reference within o
 *scratch objects*, instances of a program class the evaluator allocated itself, with their
 fields; boxed primitives, which keep their wrapper type; the JDK objects of §3 (builders,
 `ByteBuffer` views, seeded `Random`, digests, cipher descriptions); `Class` values (a
-`TypeId`); resolved reflective members (§8.1); `Par`, a parity-only value; and *opaque* values.
+`TypeId`); resolved reflective members (§8.1); `Par`, a parity-only value, of a known or an
+unknown parity (§4.8); and *opaque* values.
 
 A `Par` never leaves the evaluator: a return, an `aput` into an `Object[]`, an object
 `filled-new-array` and a JDK argument refuse it.
@@ -1273,8 +1362,9 @@ the original (array index out of bounds, `null` dereference, failing `check-cast
 `aput-object` the array's component type rejects, integer division by zero, negative array
 size, an exception from a JDK call) refuses the evaluation.
 `instance-get` and `instance-put` refuse any receiver that is not a scratch object or a frozen
-singleton (§10.6; reads only). `static-get` reads the facts under §4.6, a junk or parity static
-under §4.8, or a `public static final` field of a framework class §3 models
+singleton (§10.6; reads only). A frozen singleton is held as an opaque value of its exact
+class (§10.6). `static-get` reads the facts under §4.6, a junk or parity static
+under §4.8, the static of a frozen singleton under §10.6, or a `public static final` field of a framework class §3 models
 (`StandardCharsets.*`, the primitive `TYPE` fields, `Locale.ROOT`/`US`/`ENGLISH`), whose value
 it reads (`JdkInterpreter.resolveStaticFinal`), and, with a helper, the `RoundingMode`
 constants and `BigInteger` and `BigDecimal` `ONE`, `TEN` and `ZERO`, which it reads as helper
@@ -1611,8 +1701,8 @@ The plugin's post-fold sweeps run under §7.1 and §7.2, each with its own condi
 | dead builders | `removeDeadBuilders:523` | a `StringBuilder` whose every observer folded or is a `toString()` or `length()` whose result is unread (neither can throw on a builder), whose every mutator dominates an observer, and whose mutator arguments have no effect; an observer that did not fold and may throw (`charAt`, `substring`, `indexOf`, `lastIndexOf`) keeps the builder |
 | dead array builds | `removeDeadArrayBuilds:653`, `cleanup-orphan-arrays` | every write targets the array itself with effect-free index and value, and the array never escapes (opaque `escapingSlot` is the negative) |
 | consumed blob builds | `cleanupArrayBuild:1405` | the array build that fed a folded call, once nothing else reads it |
-| reflective scaffolding | `removeDeadReflectiveScaffold:724`, `cleanup-reflection` | with `deindirect-reflection` on: a lookup (`getMethod`, `getField`, `getConstructor` or a `Declared` form) that satisfies (b) by §7.1's last paragraph (a program member, or under P19 a listed framework member), on a class the stage knows, and that nothing reads but `setAccessible` calls and casts of it to its own reflective class (direct, or reflective calls de-indirection made direct; an invoke de-indirection made direct no longer reads it); those calls go with it when P11 (a program member) or P19 (a framework member) holds (§3.6); an unread `Class.forName` of a constant name of a framework class in §3.1's table at or below `min-sdk` (its initialisation rests on §4.1's assumption and is counted), or of an array class whose element is primitive or such a class (an array class has no initialisation). A `Class.forName` of a program class is never removed, since it initialises the class; the lookup made on its result goes by the lookup's own rule |
-| framework queries | `isUnusedFrameworkQuery` | only members on the pure-query list (`isPureQuery`; `View.generateViewId()` has an effect and is not on it) whose API level (§3.1) is at or below `min-sdk` |
+| reflective scaffolding | `removeDeadReflectiveScaffold:724`, `cleanup-reflection` | with `deindirect-reflection` on: a lookup (`getMethod`, `getField`, `getConstructor` or a `Declared` form) that satisfies (b) by §7.1's last paragraph (a program member, or under P19 a listed framework member), on a class the stage knows, and that nothing reads but `setAccessible` calls and casts of it to its own reflective class (direct, or reflective calls de-indirection made direct; an invoke de-indirection made direct no longer reads it); those calls go with it when P11 (a program member) or P19 (a framework member) holds (§3.6); an unread `Class.forName` of a constant name of a framework class in §3.1's table at or below `min-sdk` (its initialisation rests on §4.1's assumption and is counted), or of an array class whose element is primitive or such a class (an array class has no initialisation). An unread `Class.forName(name)` of a constant naming a program class goes when §7.1 (c) guarantees that class's initialisation at the call: it is the calling method's own class or a superclass of it, an instruction of the lifted IR that initialises it or a subclass dominates the call, or its initialisation is init-pure. Such a call cannot throw: §8.1 resolves the name only to a class of a loadable entry that the class set does not also list, so the caller's loader finds it, and the class is then initialised, or its initialisation is in progress on the current thread (JLS §12.4.2 step 3: the request returns at once), or it is init-pure (it observes nothing and cannot fail). In a static method of C, C's initialisation started before the method ran (an `invoke-static` initialises C first, JLS §12.4.1); in an instance method of C, the receiver is an instance of C or a subclass, whose `new-instance` initialised C; inside C's `<clinit>`, C's initialisation is in progress on this thread. This is the reading §7.1 (c) gives every instruction that initialises the method's own class, with that reading's one caveat: an instance created during C's `<clinit>` and published to another thread, where `forName` would block until C's initialisation completes. Such a call in a block with a catch-all edge (a monitor's or a `finally`'s region) stays (`forname-try`): its removal strips the block of that edge, and the structurer, which reads the region's shape from exactly the blocks it covers, can then lose the Java form the original had (a tier drop, §13); a call under typed handlers only goes (`AliCrackme_1`'s `InvocationTargetException` handlers). Any other `Class.forName` of a program class stays, since it initialises the class; the lookup made on its result goes by the lookup's own rule. The report counts these removals (§12.3, `rewrites.forname`) |
+| framework queries | `isUnusedFrameworkQuery` | only members on the pure-query list (`isPureQuery`; `View.generateViewId()` has an effect and is not on it) whose API level (§3.1) is at or below `min-sdk`; a call whose evaluation refused because the original throws there is no pure query; the device-range getters of §11.1 marked pure (no arguments) go unread at or below `min-sdk`, their class's initialisation resting on §4.1's assumption |
 | box `valueOf` | `isPureBoxValueOf` | `Integer.valueOf` and the other box factories |
 | out-param calls | `removeDeadOutParamCalls:419` | §10.1; never when the callee performs a store §7.2 keeps |
 
@@ -1660,7 +1750,8 @@ lookup rules; it does not execute anything and needs no helper:
 - `Integer.TYPE` and the other primitive `TYPE` fields, class literals, and
   `Class.forName(name)` (the one-argument form) with a constant name resolve to the `TypeId` of
   that class, an array binary name (`[C`, `[Ljava.lang.String;`) to that array type. `forName`
-  of a program class runs its initialiser, so it is never removed (§7.3); a lookup made on its
+  of a program class runs its initialiser, so it stays unless §7.3's row lets an unread one go
+  (its class's initialisation guaranteed at the call); a lookup made on its
   result goes by the lookup's own rule (§7.1's last paragraph). A class that both a DEX entry
   defines and the class set lists is refused (on a
   device the boot class path's wins), and so is a class of an entry ART does not load; a
@@ -1696,7 +1787,8 @@ A framework member then follows §3, and a program method is interpreted under �
 object under §5.2 or a modelled framework object under §3.2 (the crackme's
 `String.class.getConstructor(char[].class).newInstance(c)` is `new String(c)`). `Field.get*`
 applies (1) and (2), reads a static field as `static-get` does (§5.2), and reads an instance
-field only of a scratch object or a frozen singleton. `Field.set*` refuses. The plugin's
+field only of a scratch object (on a frozen singleton, an opaque receiver, it refuses).
+`Field.set*` refuses. The plugin's
 app-method path (`ObjectEvaluator.symbolicMethodInvoke`, which ignores the receiver and access)
 is not ported (§14).
 
@@ -1830,8 +1922,48 @@ is left as it is while the site that reached it is decided (a handler that holds
 keeps the call reflective, condition 6), and the stage's own walk still decides it as a site
 of its own; staying reflective is always allowed. Overhaul `clearVia` becomes
 `sb.setLength(0)` by condition
-6's first case. `Field.get`/`Field.set` and `Constructor.newInstance` are not de-indirected in
-this phase.
+6's first case.
+
+`Field.set`, an instance field's `Field.get` and `Constructor.newInstance` are not
+de-indirected. A `Field.get(obj)` or a typed getter (`getBoolean` to `getDouble`) of a static
+field becomes the field's read (plugin run P5, `stage/fieldread.rs`); the getter may be one of
+the lifted IR or one a de-indirection made direct (the crackme's `Method.invoke` of
+`Field.get`), whose emitted call the read then replaces in place. The conditions: (a) the
+handle is a `getField` or `getDeclaredField` (of the lifted IR or made direct) on a class the
+stage knows, with a name it knows, neither resting on a device range (§11.1), and §8.1
+resolves it to one static field (`deindirect-unresolved`, `deindirect-field-instance`);
+(b) the handle, through casts to `Field`, `AccessibleObject` or `Object`, is used for nothing
+but `setAccessible` calls and getters (`deindirect-field-escapes`); (c) the field is
+accessible from the referring class by §8.2 (2), and `Field.get`'s access check passes:
+either a `setAccessible(true)` on the handle with a constant flag dominates the getter and no
+`setAccessible` on the handle passes a flag not proven `true`, or §3.6 P11 (a program field)
+or P19 (a framework field) holds at `min-sdk` (`deindirect-access`); (d) a field that is a
+compile-time constant in the printed source (`final`, a primitive or `String`) is read only
+when it is a program field whose value at the site the facts record (§4.6, §10.5), because
+javac inlines the printed or stub constant where `Field.get` reads the field
+(`deindirect-constant`); (e) a framework field is listed with its class by §3.1's table at or
+below `min-sdk`, and P19 holds (`api-level`); (f) the read names the home class's field when
+field resolution from the home class (JVMS §5.4.3.2) lands on the field the lookup found,
+otherwise the declaring class's own when §8.2 (2) lets the read name that class, otherwise it
+stays (`deindirect-access`: a field of the same name in between shadows it); a framework field
+the program never references has no `FieldId` and is read as an extern field of its declaring
+class (§2.1) when the lookup's result prints against that class and the field's type has a
+`TypeId`, and is `unrepresentable` otherwise; (g) `get` of a primitive field is boxed by its
+box class's `valueOf`, as ART's `BoxPrimitive` boxes and as this section re-boxes results
+(§6.4's identity rule is unchanged); a typed getter widens by JLS §5.1.2 as `Field.getInt` and
+the others do, and one that throws `IllegalArgumentException` (a reference field, a narrowing)
+stays (`deindirect-field-type`); a typed getter that a de-indirection made direct is read only
+for a field of its own type; (h) in a block that keeps catch edges, a read that needs boxing
+stays (`deindirect-try`, `docs/IR.md` §2). Both forms initialise the field's declaring class
+first (ART's `Field::Get` runs `EnsureInitialized`; `sget` by JLS §12.4.1) and read its
+current value. A static field ignores `Field.get`'s object argument on both runtimes, so once
+the lookup has succeeded, the read throws what the getter throws. The read throws nothing
+checked, so the dead-handler rule (§7.1) may drop handlers of `IllegalAccessException` that
+only the getter reached. The lookup and its `setAccessible` calls go by §7.3's
+reflective-scaffolding row, a field lookup made direct included. The rewrite is recorded as a
+de-indirection, and the report counts it (`rewrites.field_read`). `AliCrackme_1`'s
+`MathContext.class.getField("DECIMAL64")`, `setAccessible(true)` and `get(null)` print
+`MathContext.DECIMAL64`.
 
 ## 9. Forwarding wrappers
 
@@ -1860,6 +1992,45 @@ stage inlines a call to such a wrapper into the caller's new IR when all of thes
   initialises it dominates the call, or its initialisation is init-pure, §4.2, which covers its
   superclasses and its superinterfaces with default methods).
 
+The stage inlines before it cleans. The calls are chosen over the lifted IR (with §7.1 (c)
+decided at the call site of the lifted IR, where an earlier call of the same wrapper class
+counts as a dominating initialiser), and the wrapper's body is spliced into a new IR in place
+of each call: its parameters read as the call's operands, its return value stands for the
+call's result, and its local bindings are dropped. The stage then cleans that IR as if lifted;
+a method whose only change is an inlining is cleaned. Inlining is one level deep: an inlined
+body is not searched again. "At most 32 instructions" does not count the return.
+Accessibility is §8.2 (2) without a receiver type, so a protected instance member is
+accessible only from the same package. The caller-observing condition is decided by a search
+of at most 256 methods over the call edges (`possible_targets`, with callee bodies through the
+stage's lifter) and over the init edges of §4.2 (the `<clinit>`s of the program classes, and of
+their program supertypes, that an instruction may initialise, `Class.forName` of a constant
+name included, which run with the wrapper's frame on the stack; each class looked at once per
+search). The search counts each of these as reaching an observer: a call named `getStackTrace`
+or `getAllStackTraces` of any class; `MethodHandles.lookup`; any member of
+`dalvik.system.VMStack`; an unresolved reflective or method-handle invocation; a
+`Class.forName` whose name is not a constant; a reflective field access (`Field.get*`,
+`Field.set*`, which check access against the calling class and initialise the class they
+reach); `Unsafe.allocateInstance`; `invoke-polymorphic` and `invoke-custom`; a program method
+without a liftable body; a framework call whose receiver or a reference argument has a type a
+program class could extend (§4.2's first bullet), other than §4.2's members that make no
+callback and the receiver of a constructor fresh from a `new-instance` of a framework class;
+and the search's bound. The instructions an inlined body brings do not read the
+in-`<clinit>` facts of §4.6, which are keyed by code unit. A body with an `invoke-super` is
+refused (`inline-access`): the call resolves against the superclass of the class that holds
+it, so from another class it names another method, or none (Kotlin's `access$m$jd` bridges to
+an interface's default method are of this kind). A body with a `monitor-enter` or
+`monitor-exit` has no wrapper's shape. The bodies inlined into one method add at most
+max(8 × its lifted instructions, 4,096) instructions; the calls past that bound, in
+instruction order, stay calls (`inline-size`). Refusals: `inline-synchronized`,
+`inline-recursive`, `inline-access`, `inline-observer`, `inline-try`, `inline-clinit`,
+`inline-size`; a call that is no wrapper's is not counted. The report counts each inlined call
+as a fold of the inlined-wrapper category (§12.3).
+
+The parameter rule reads the bytecode, not the source: d8 `--release` and R8 know that
+`StringBuilder.append` returns its receiver and compile the plugin's own example,
+`return sb.append(dec(a, b)).append(s)`, to two calls on `sb` and `return sb`, which uses `sb`
+three times, so that wrapper is inlined in a d8 `--debug` build only (§13.1, `forward`).
+
 The inlined instructions take the call's `at`. The wrapper stays printed; finish hides nothing
 for it. Option `inline-forwarders`, on by default.
 
@@ -1880,6 +2051,29 @@ argument outlives the call (the method does not use it afterwards, §5.5), and t
 proved the callee performs no store other than into `out` (§7.2); a decoder that updates a
 counter static stays as a call.
 
+`n` is a constant in [0, 4,096] (`MAX_OUT_LEN`), and the call runs at most once per execution
+of its `new T[n]`: every path from the call back to itself passes through the allocation
+(otherwise a second run sees what the first stored). The writer is evaluated once per `clean`
+call as a root call, with `out` passed as a writable array of `n` nulls and read back after
+the call (`Evaluator::call_out_param`): each element in the value form, an element array only
+when the evaluation allocated it and shares it with nothing the caller holds (another slot,
+`out` itself, another argument or the returned value; the read-back walks these once, charged
+per object and reference). The fold's root is the writer call, with the `out` argument recorded
+as `unknown` of the array type. An array value folds only at the one `aget` of its slot (every
+`aget` of `out` with a constant index, no other on that slot) and only when that `aget` runs
+once per allocation: a literal folded at two reads would be two objects where the original has
+one (§6.3). Otherwise the read is refused (`unrepresentable`) and not handed to the replay; a
+writer the evaluator refuses leaves its reads to §5.4's replay, as before. The out-param-calls
+sweep of §7.3 removes the call and its `new T[n]` only when all of these hold: the evaluation
+proved the call completes and stores nothing but into `out` (no skipped junk or parity store,
+no other argument array written; every other store refuses during evaluation, §5.3); the
+call's result is unread and no read of `out` remains; no other array argument is used after
+the call; and §7.1 (b) and (c) hold for the evaluated path (API levels, opaque receivers proven
+non-null, every class initialisation it starts guaranteed at the call). A writer goes by no
+other sweep. A writer whose evaluation uses a `java.lang.Math` transcendental is refused
+(`platform`) rather than run three times (§3.4). The report counts these removals
+(`rewrites.out_param_call`); the six corpora have no writer of this shape that completes.
+
 ### 10.2 Framework queries in arguments
 
 Call-site arguments hidden behind framework queries fold through §3.2's exact ports, and through
@@ -1887,6 +2081,24 @@ device ranges only in the assumption mode (§11.1). Reflective
 `Class.forName("<modelled class>").getMethod(..).invoke(null, ..)` chains into those members fold
 through §8.1 and §3.2. `cmp-long` and `cmpl`/`cmpg` over floats and doubles evaluate as in §3.2.
 Negative site: `notOpaque`.
+
+The ports this adds to §3.2's `android.*` members, read at android-1.6_r1 to android-16.0.0_r1
+and cited in `jdk::CITATIONS` (`android-textutils`, `android-drawable`, `android-typedvalue`,
+`android-cdma`, `android-deadchar`, `android-keynames`, `android-mirror`):
+`TextUtils.getOffsetBefore` and `getOffsetAfter` on a `String` (no `Spanned`), the end-bounded
+`TextUtils.indexOf(CharSequence, char, int, int)`, `indexOf(CharSequence, CharSequence, int,
+int)` and `lastIndexOf(CharSequence, char, int, int)` on `String`s, as they run (segments of
+500 code units through `getChars`, whose range check throws: refused as throwing),
+`Drawable.resolveOpacity`, `TypedValue.complexToFloat` and `complexToFraction`,
+`CdmaCellLocation.convertQuartSecToDecDegrees` (API 17, its tags from 4.4.4_r1; outside
+±2,592,000 it throws), `KeyEvent.getDeadChar` with accent 0 (0 for every character from API 19;
+below it, 0 only for a character whose high 16 bits are zero, since `KeyCharacterMap` looked up
+`(accent << 16) | c`, and refused otherwise), `KeyEvent.normalizeMetaState(0)`,
+`KeyEvent.keyCodeFromString("")` and `MotionEvent.axisFromString("")` (from API 14, the first
+tag that has them), and `AndroidCharacter.getMirror` of an ASCII character (ICU's
+`u_charMirror` from android-2.3_r1 and Unicode's BidiMirroring.txt, 6.0.0 and 16.0.0). A
+device-range getter met inside such an evaluation, or reached through a reflective
+`Class.forName(..).getMethod(..).invoke(null, ..)` chain, is not read as a range (§11.1).
 
 ### 10.3 Junk and parity counters
 
@@ -1914,15 +2126,56 @@ is sound either way. A field that is stored to never falls back to its initial v
 
 ### 10.6 Singletons
 
-`static final T X = new T(<constants>)` in the straight-line prefix of `<clinit>` (§4.5), whose
-object has no other use and whose array arguments are not written afterwards, is built by
-interpreting `T.<init>` (`PureFold.construct`); interpretation refuses every store outside the
-new object, so nothing it holds escaped while being built. Reads through the frozen object
-require the field to have no untrusted write (§4.3) and no `iput` outside a constructor on its
-own `this` and, for an array field, no write or leak of its contents outside a
-construction-only method (an instance method only ever called on `this` from a constructor or
-another such method; `KeyData.resolveConstructionOnly`). A frozen object is never written;
-every read is a copy. Negative site: `op.Leaky` (`leakySingleton`).
+`static final T X = new T(<constants>)` in the straight-line prefix of `<clinit>` (§4.5) is a
+candidate when the `new-instance` value has exactly two uses, the receiver of one `T.<init>`
+call and one `sput` into X, an own `static final` field whose last store in the prefix
+(directly or by a class-init helper) this is; when every argument after the receiver is known
+to the simulation and not stale (§4.5): a primitive, a string, `null`, a class literal, or a
+one-dimensional array of primitives or strings that the prefix allocated, filled there only
+before the call by stores the simulation evaluated exactly (a fill after the prefix's first
+inexact write stores an index and a value that exact instructions computed and that are not
+stale), and that nothing else uses but reads (so no later write changes what the object may
+hold and no other holder makes the array's identity observable), its contents taken just
+before the call; and when the call's prefix position lies before the first read the
+simulation may have made of an own static with an untrusted write (§4.5). X's only untrusted
+store may be that `sput` (a prefix store §4.3 trusts as a writer even when the simulation
+could not evaluate its value, since the value here is the construction's); no class-init
+helper stores X, no method handle names it and no reflective write may reach it. The merge
+builds the object after init-purity and the kinds are decided, over the facts recorded so far,
+by interpreting `new T` and `T.<init>` from a site in D's `<clinit>` (`PureFold.construct`),
+under the bounds of §1.5; interpretation refuses every store outside the new object and the
+arrays the construction allocated, so nothing it holds escaped while being built, and a
+construction that names a framework member above `min-sdk` or outside §3.1's table builds
+nothing (the original's class initialisation would fail there).
+
+A field holding a value the value form cannot carry, an array the construction did not
+allocate (a static table), an array reachable from two fields, or an array nested deeper than
+the field's declared type has dimensions (an array in an `Object`, `Cloneable` or
+`Serializable` field, an `int[]` in an `Object[]`) is not readable. Reads through the frozen
+object require the field to have no untrusted write (§4.3) and no `iput` outside a constructor
+on its own `this` and, for an array field, no write or leak of its contents outside a
+construction-only method on its own `this`, and no reflective lookup that may obtain it
+(`Field.get` leaks it). A *construction-only* method (`KeyData.resolveConstructionOnly`) is an
+instance method of a primary class, not a constructor, that every call which may dispatch to it
+(`possible_targets`) makes on the caller's own `this` from a constructor of its class or from
+another such method, that no method handle or `invoke-custom` reaches, that overrides no
+framework method, and whose class no reflective invocation may denote (§4.2); its write of an
+array it read from another object's field counts as anywhere else's (the plugin let it write
+any object's array). A method in which one value may hold more than 64 array fields
+(`MAX_HOLDS`) is not traced, and every array field it reads counts as leaked. A read of X
+obeys §4.6 rule 2 (`during(D)` is computed for a class with a candidate).
+
+In the evaluator the frozen object is an opaque value of its exact class (§5.1), one per static
+and evaluation: a call on it is interpreted only when dispatch does not depend on the
+receiver, and everything else §5.1 refuses on an opaque value refuses on it, a reflective
+`Field.get` on it included (§8.1); an `iget` on it reads a copy of the facts' value, one per
+field and evaluation (an array as `Origin::Foreign`, never written and never folded, §6.3), so
+that two reads of one field are one array as in the original; an array field that two frozen
+objects share (one declaration) is readable in neither. A frozen object is never written.
+§4.1's first assumption covers the contents of a frozen object's arrays. The facts record no
+`trust-statics` rule per singleton, so §12.3's counts of what rests on `trust-statics` leave
+out the folds made through a frozen object (under the strict rules no corpus singleton
+freezes). Negative site: `op.Leaky` (`leakySingleton`).
 
 ### 10.7 Pools
 
@@ -1945,12 +2198,44 @@ assumption.
 
 `device-ranges`. Device- and clock-dependent getters (`ViewConfiguration` sizes and timeouts,
 `getMaximumDrawingCacheSize`, `SystemClock.uptimeMillis`, `Process.myPid`, the plugin's
-`AndroidApiHandler.RANGES:74-107`) are read as ranges, and a fold happens only when every value in
-the range gives the same result (`Evaluator.singleton`). Each range cites the AOSP source and
-version it was read from, as the curated framework-constructor table of `docs/DECOMPILE.md` §8
-does; an entry without a citation is removed. OEM configuration, user settings and clocks can
-leave these ranges, which is why the mode is off by default. The report counts the sites that
-would fold with it on, so a user sees what enabling it would give.
+`AndroidApiHandler.RANGES:74-107`) are read as closed ranges: `jdk::ranges::RANGES` in
+`dexrs-deobf`, 25 rows, each with the AOSP files and tags its bounds were read from
+(frameworks/base `ViewConfiguration.java`, `KeyEvent.java`, `SystemClock.java`, `Process.java`
+at android-1.6_r1, 2.3_r1, 4.0.1_r1, 4.4.4_r1, 5.0.0_r1, 7.0.0_r1, 9.0.0_r1, 12.0.0_r1,
+14.0.0_r1 and 16.0.0_r1, `core/res/res/values/config.xml` at 16.0.0_r1 for the getters that
+read a resource there, and kernel/common `include/linux/threads.h` for `myPid` and `myTid`),
+and the API level that added it, as the curated framework-constructor table of
+`docs/DECOMPILE.md` §8 cites its sources. An entry without a citation is removed
+(`jdk::ranges::REMOVED`): `ViewConfiguration.getLongPressTimeout`, `getKeyRepeatTimeout` and
+`getKeyRepeatDelay` read a `Settings.Secure` user setting (`getLongPressTimeout` from
+android-4.0.1_r1, the other two at android-16.0.0_r1) that no AOSP source bounds;
+`Process.getElapsedCpuTime` is read from 0, not the plugin's 1 (its sources document elapsed
+time and nothing more). OEM configuration, user settings and clocks can leave these ranges,
+which is why the mode is off by default.
+
+Only a root call of a getter has a range: the evaluator reports it (`CallOutcome::range`) in
+every mode, and an evaluation that meets a getter anywhere else (an interpreted body, a
+`<clinit>` simulation, a replay, a reflective call) is refused (`device-range`), so that no
+evaluator value, fact or memo entry rests on the assumption. The stage carries ranges through
+the caller's IR by the plugin's interval rules (`Evaluator.evalRange`, `rangeOfProducer`,
+`arithRange`, `compareRanges`; `jdk::ranges::RangeValue`): `add` and `sub` (refused where an
+`int` result leaves 32 bits or a `long` overflows), `shr` and `ushr` by a constant (`ushr` only
+of a non-negative range), `and` with a non-negative constant mask of a non-negative range,
+`mul` by the constant 0, `div` of a non-negative range by a positive constant, negation and
+`not`, `int-to-long`, a narrowing conversion only when both ends survive it, and `cmp-long`;
+any other operation gives no range. Every result over-approximates the set of values. A value
+folds only when its interval is one point (`Evaluator.singleton`), and a branch or `switch` is
+decided only when every value takes the same edge (a decided `switch` records the case's key,
+or the range's low end for the default). In the mode, such a value is a known value resting on
+its ranges: each fold computed from it, as an operand, a root call's argument, an out-param
+writer's argument or a replay's leaf, is an assumption fold naming them (§12.2), and so is a
+branch it decides. A builder replay, a pipeline request, a reflective lookup (rewrite 2's
+included, §8.2) and §11.2's blob take such a value as unknown, and so do a local array (§5.5),
+an array length and every removal proof of §7.1 (b) (a divisor, an index, a length, a stored
+value): no removal rests on a range. Out of the mode nothing changes, and the
+report counts one site per instruction where a range of more than one value first collapses
+to a point and one per branch the ranges decide, so a user sees what enabling it would give.
+A getter reached through `Method.invoke` or inside a callee is not read as a range (§14).
 
 ### 11.2 Appended-key decryptor
 
@@ -1960,12 +2245,27 @@ candidate method is read as "decrypt the blob with the configured transformation
 `Eval.tryDecrypt:73`). Candidates are the static methods with descriptor `decryptor-desc` that
 call `Cipher.doFinal`; when `decryptor-class` is set, every method of that class with that
 descriptor is a candidate too, without the `doFinal` test (`StringDecryptPass.isDecryptCall`).
-It goes through the helper. A result is discarded unless it is printable (`Eval.isPrintable`); in
-this mode the printable test is part of the assumption, not evidence (§6.1), and the report
-counts the discards. A decryptor that does anything more (a post-XOR, another charset, an IV)
-gives a wrong string, which is why the mode is off by default; self-contained JCE decryptors
-fold through the evaluator without it (AGENT.md). An unavailable `cipher` is reported once, at
-the start of the run.
+It goes through the helper. It is one request of whitelisted members (`Cipher.doFinal` on the
+recipe `Cipher.getInstance(<cipher>)`, `init(DECRYPT_MODE, new SecretKeySpec(<the last
+key-tail-len bytes>, <the transformation's algorithm>))`, with the bytes before the key), under
+§3.4's algorithm tables and the run's API range; a blob no longer than `key-tail-len` is not
+sent. The plaintext is decoded as UTF-8 under §3.2's rule: malformed bytes are a discard (the
+plugin's `new String(.., UTF_8)` replaced them with U+FFFD, which its printable test accepted).
+A result is discarded unless it is printable (`Eval.isPrintable`, ported); in this mode the
+printable test is part of the assumption, not evidence (§6.1), and the report counts the
+discards by kind: the decryption threw, the blob holds no ciphertext, malformed UTF-8, not
+printable. A candidate's call is read when its callee returns `String`, its first declared
+parameter is a `byte[]` and that argument is one the stage knows (a constant, a static table
+or a §5.5 local array) that the built-ins did not fold; `decryptor-class` names the class by
+its dotted binary name or its descriptor. In the mode, a printable result folds as an
+assumption fold and the call goes, as the plugin replaced it (under the assumption the call is
+that decryption and nothing more); its removal names the assumption. With the mode off, each
+such call is counted as a site the mode would fold, without decrypting it (some would be
+discards). A decryptor that does anything more (a post-XOR, another charset, an IV) gives a
+wrong string, which is why the mode is off by default; self-contained JCE decryptors fold
+through the evaluator without it (AGENT.md). An unavailable `cipher` (the run has no helper,
+or the helper refuses `Cipher.getInstance` of it) is reported once on standard error, when the
+helper starts.
 
 ## 12. Options and output
 
@@ -2024,9 +2324,15 @@ the report still counts its folds. A method at tier 3 or 4 prints its lifted IR 
 none. The comment is `/* dex-rs deobf: <n> folds; strings: "..", ".." */`, `<n>` counting every
 record but removals (branch folds included), the strings in record order, each truncated to 80
 code units with `..`, at most 20 listed, followed by one line per
-assumption the method relies on (`assumes ViewConfiguration.getScrollBarSize() in [0, 255] (AOSP
-frameworks/base core/res/res/values/dimens.xml, android-14.0.0_r1)`, or `pipeline <name>
-<version> replaced <call>`) and one per pipeline note (never truncated, `docs/PLUGINS.md` §4.4). A
+assumption the method relies on (`assumes ViewConfiguration.getTouchSlop() in [0, 255] (AOSP
+frameworks/base core/java/android/view/ViewConfiguration.java, android-1.6_r1 to
+android-16.0.0_r1)`, one line per range when a fold rests on several, whose record joins
+them with `; `; `assumes an appended-key decryptor: <cipher>, the key the blob's last <n>
+bytes`; or `pipeline <name> <version> replaced <raw class>.<name><descriptor>`; a removal's
+assumption is its fold's and prints no line of its own) and one per pipeline note,
+`<pipeline>: <text>` (never truncated, `docs/PLUGINS.md` §4.4). A record of a method the
+stage leaves otherwise unchanged keeps its pipeline notes, which the report shows; the method
+prints from its lifted IR and so without them. A
 folded `byte[]` whose bytes are well-formed UTF-8 text is listed as `bytes as UTF-8: ".."`. The
 text follows the comment rule of `docs/DECOMPILE.md` §7 (backslashes doubled, `*/` written
 `* /`); newlines are written `\n` and a lone surrogate `\uXXXX`. `MethodAst` gains
@@ -2046,18 +2352,24 @@ before, and the first that drops it names it; the facts count the values and in-
 reads they record, and the stage the reads it admits, from `EvalFacts::read_trust` and
 `clinit_read_trust`); per category (constant, helper call, JDK call, reflective chain,
 out-param, builder, branch, de-indirection, inlined wrapper, assumption, pipeline) the fold
-count; refusals by reason (`budget`, `budget-share` of §1.5, `verify`, `unrepresentable`,
+count; the rewrites plugin run P5 added past the jadx plugin, apart from the fold categories
+they share (`rewrites`: `forname` of §7.3, `field_read` of §8.2, `out_param_call` of §10.1);
+refusals by reason (`budget`, `budget-share` of §1.5, `verify`, `unrepresentable`,
 `helper-refused`, `helper-absent`, `locale`, `identity`, `decoy`, `clinit-order`, `mutable`,
-`api-level`, `deindirect-<condition>` for the §8.2 condition a reflective call failed, ...;
-`helper-failure` is never counted, §3.4, and the assumption counters are no refusals); the
+`api-level`, `device-range` of §11.1, `deindirect-<condition>` for the §8.2 condition a
+reflective call or field read failed, `inline-<condition>` of §9, `forname-try` of §7.3,
+`pipeline-fail`, ...; `helper-failure` is never counted, §3.4, and the assumption counters are
+no refusals); the
 unscanned methods; the fields each unresolvable write poisoned, with the write's kind
 (`field-set`, `unsafe`, `updater`, `var-handle`, `method-handle`), each field once per write
 however many of the write's sets reach it (§4.3); the classes whose `during(D)`
 unresolved reflection or a framework-callback edge (§4.2, first bullet) enlarged, with the
 instruction or call and the number of methods it added; the methods that construct class
-loaders or call `loadDex`; the sites the assumption modes would fold, and §11.2's discards; per
+loaders or call `loadDex`; the sites the assumption modes would fold, and §11.2's discards
+(`would_fold`); per
 method the stage did not leave unchanged, its outcome and its `MethodDeobf` counts, refusals
-totalled per method. The helper's identity or absence (§3.4) and
+totalled per method. The facts' junk, parity-only and singleton statics (§4.8, §10.6) are
+not in the section. The helper's identity or absence (§3.4) and
 the plugin's options, `min-sdk` among them, are not in the section: `export` writes them at the top level, with the
 enabled plugins and their versions (`docs/DECOMPILE.md` §12). Everything in the report is
 deterministic.
@@ -2083,7 +2395,8 @@ classes that compile and run the originals and are never dexed: the plugin's
 and an AOSP-exact port of `android.util.Base64` for `crypto` (its `Dec.java` imports it and the
 plugin ships no stub). Each stub is AOSP's implementation, cited by file and tag, or returns a
 constant; the Rust emulation of the same member is checked against the same stub.
-`SystemClock`'s stub returns `System.nanoTime()/1e6+1`; values that depend on it are
+`stubs-low/` and `stubs-high/` hold only the range classes (§13.4) and are layered over
+`stubs/`. `SystemClock`'s stub returns `System.nanoTime()/1e6+1`; values that depend on it are
 nondeterministic and excluded from comparison explicitly: the subjects whose values depend on
 it (`DeobfSet::clock_subjects()`) are `exec`'s `nondeterministic` list (`docs/TESTING.md`), run
 on every side with none of their components compared, since two runs cannot always tell such a
@@ -2126,6 +2439,33 @@ decisions on them, and execution equivalence runs them with the rest of the set
 `Method.invoke` checks a `null` receiver before it initialises the declaring class (measured on
 JDK 25), unlike ART, so `ri.Use.maybeNull` behaves alike in both forms there and only the test
 pins it; the interface case shows.
+
+Plugin run P5 adds two sets. `forward` (§9) holds the forwarding wrappers of
+`Eval.markForwardingWrappers:731` in classes the obfuscators mark synthetic. javac cannot write
+the flag, so the set's `synthetic` file lists `fw.W` and `fw.Late` and
+`scripts/build-fixtures.sh` sets `ACC_SYNTHETIC` in their class files before d8 and R8 run; the
+oracles run the classes as javac wrote them, which behave alike. Its positives are `W.wrap`
+(called by `fw.Use.inlined`: one `append` of the decryptor's result), `W.join` (`joined`: every
+parameter a plain argument) and `Late.join` after `Late.touch()` (`afterTouch`: a class whose
+initialisation is observable, guaranteed by a call that dominates the wrapper's). The plugin's
+own chained example, `sb.append(dec(a, b)).append(s)`, is `W.chain` (`fw.Use.chained`). It is
+not a manifest row, because d8 `--release` and R8 reuse `sb` for `append`'s result, so its
+parameter is used three times there; `dexrs-deobf`'s `tests/manifest.rs` pins it per variant
+(inlined in d8 `--debug`, kept in d8 `--release` and R8). `fw.Neg` has one negative for each of
+four conditions of §9: a `synchronized` wrapper (`synced`), a wrapper whose callee observes its
+caller through `Thread.getStackTrace` (`stack`), a call inside a `try` (`guarded`), and a call
+of `Late.join` with nothing before it that initialises `Late`, whose static initialiser writes
+`Neg.log` (`uninit`). Execution equivalence would observe two of them if the call were
+inlined, the stack-keyed text (`stack`) and `Neg.log` (`uninit`); the manifest's `keeps` rows
+pin all four. The other conditions of §9 have no negative in this set: `dexrs-deobf`'s stage
+tests on smali cover the 32-instruction bound, accessibility (a hidden member,
+`invoke-super`), a parameter used twice, a monitor, recursion and further caller observers.
+`appkey` (§11.2) holds appended-key decryptors (`Eval.isDecryptorMethod:1384`,
+`Eval.tryDecrypt:73`) that take their `Cipher` from a cache in a static map, which the
+evaluator does not run. `ak.Dec.a`, exactly the mode's default scheme, folds in the mode and is
+kept without it. `ak.Dec.b`, the scheme followed by a post-XOR of every byte, is discarded in
+the mode as not printable and counted. `ak.Pipe` holds the targets of the pipeline tests of
+`docs/PLUGINS.md` §7.
 
 Real obfuscated applications that no fixture reproduces are read from outside the repository
 by env-gated tests (`DEXRS_DEOBF_SAMPLES`, `docs/TESTING.md`): `com.mistral.jon`'s
@@ -2221,8 +2561,20 @@ excluded as nondeterministic.
 ### 13.4 Assumption folds and the crackme
 
 Folds under §11.1 run against two stub sets, one returning the low end of every modelled range
-and one the high end, and must equal both; they are reported in their own category and are not
-part of the "no difference" assertion. §11.2 folds and pipeline replacements are reported only.
+and one the high end, and must equal both. They are reported in their own category and are not
+part of the "no difference" assertion. A set's `stubs-low/` and `stubs-high/` hold the classes
+of the range getters its DEX calls, each getter returning that end of its row of the stage's
+table (`jdk::ranges::RANGES`). They are layered over `stubs/`, so a loader gets the range set
+first. A test checks every member against the table: each is a row, the two sets define the
+same members, every row the DEX calls is defined, the AOSP stub's constant lies in the range,
+and each compiled member returns its end when run. The opaque set's range folds are out-param
+folds whose root is the `void` writer, so the check runs both probes and execution
+equivalence: every fold record is probed, and the recompiled `device-ranges` export runs
+against the originals under each set in both locales; each method a `device-ranges`
+`folds-to` row names must show a fold resting on a range (its assumption one or more of the
+table's lines, §12.2) in every variant, and a unit javac rejects in that export but not in the
+stage-off export is a failure. The clock is a constant under both sets, so no subject is
+declared nondeterministic there. §11.2 folds and pipeline replacements are reported only.
 
 The crackme is checked by properties, which require the JVM helper: its class and member names
 are decoded through `BigInteger` (`new String(new BigInteger(b).divide(..).toByteArray(),
@@ -2235,7 +2587,11 @@ comments and the contents of literals left out: no `.invoke(`; outside the bodie
 decoders, no call of either decoder and no key-table arithmetic (no compound assignment of one
 array element from another, no `new BigInteger(`); the `BigDecimal` chain called directly
 (`BigDecimal.valueOf(` present outside the decoders); and the unit recompiles under §13.2 of
-`docs/DECOMPILE.md`. Without a manifest's level Android's default is
+`docs/DECOMPILE.md`. The test also checks the five rewrites of plugin run P5 there
+(`docs/ROADMAP.md`): no `Class.forName("k2015.a1.Check")`, no `getField(` or
+`getDeclaredField(`, no remainder by 1 or -1, no mask comparison with a constant result and no
+`(Object)` cast, the class printing at most the 98 lines it printed before them. Without a
+manifest's level Android's default is
 API 1, at which every §3.6 row and §3.2 group is on its fallback (no AOSP tag below API 4
 exists), so these properties cannot hold there; the test also reports the counts at `min-sdk`
 1 and asserts nothing on them. Without a JDK the test reports how many `.invoke(` calls and
@@ -2267,3 +2623,9 @@ decoder calls are left and asserts nothing else.
 | `Random.nextGaussian` (refused by the helper, §3.2, §3.4) | it needs `StrictMath.log`, fdlibm, which Rust does not carry, and the helper would need a seeded `Random` as a recipe of its seed and every call made on it since, a recipe kind it does not have |
 | `Cipher.getBlockSize` (refused by the helper, §3.4) | provider-specific; Conscrypt's and Bouncy Castle's engines were not read for it |
 | `Cipher.update(byte[])` (refused by the helper, §3.4) | how much output an update returns, and what a decrypting cipher with padding holds back, differs between SunJCE, Conscrypt and Bouncy Castle |
+| `ViewConfiguration.getLongPressTimeout`, `getKeyRepeatTimeout`, `getKeyRepeatDelay` as device ranges | user settings (`Settings.Secure`) that no AOSP source bounds (§11.1) |
+| device-range getters inside a callee, a `<clinit>` simulation or through `Method.invoke` | ranges are read only at a root call of the method being cleaned, so that no evaluator value rests on an assumption (§11.1) |
+| `ViewConfiguration.getScrollFriction` | a resource (`config_scrollFriction`, overlaid by OEMs) at android-16.0.0_r1; a float no range table carries |
+| `PointF.length` | `Math.hypot`, a transcendental refused while §3.6 P15 is on its fallback |
+| `Process.getGidForName` | native `getgrnam` over bionic's group tables, not read |
+| inputs of `KeyEvent.getDeadChar`, `normalizeMetaState`, `keyCodeFromString`, `MotionEvent.axisFromString` beyond the ones §10.2 lists | dead-key tables, `Normalizer` and native label tables, not read |

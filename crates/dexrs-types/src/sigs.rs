@@ -27,7 +27,9 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 
-use dexrs_ir::{ConstValue, ExternMethod, Fuel, InvokeTarget, LocalRange, MethodIr, Op};
+use dexrs_ir::{
+    ConstValue, ExternMethod, FieldTarget, Fuel, InvokeTarget, LocalRange, MethodIr, Op,
+};
 use dexrs_model::{
     AccessFlags, ClassDecl, Enclosing, FieldId, InvokeKind, MethodDecl, MethodId, Prim, Program,
     Subtype, TypeId,
@@ -1633,8 +1635,13 @@ impl SignaturesBuilder<'_, '_> {
                 }
                 Op::InstanceGet { field, .. }
                 | Op::InstancePut { field, .. }
-                | Op::StaticGet { field, .. }
+                | Op::StaticGet {
+                    field: FieldTarget::Field(field),
+                    ..
+                }
                 | Op::StaticPut { field, .. } => self.add_field(field),
+                // An extern field (below) has no generic declaration the unit reads: it is
+                // typed by its descriptor.
                 Op::NewInstance { ty, .. }
                 | Op::CheckCast { ty, .. }
                 | Op::InstanceOf { ty, .. }

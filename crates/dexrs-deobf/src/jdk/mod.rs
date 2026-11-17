@@ -27,6 +27,7 @@
 )]
 
 mod android;
+pub mod appended;
 mod arrays;
 mod base64;
 mod boxes;
@@ -37,6 +38,7 @@ mod math;
 mod nio;
 mod objects;
 mod random;
+pub mod ranges;
 mod strings;
 mod table;
 

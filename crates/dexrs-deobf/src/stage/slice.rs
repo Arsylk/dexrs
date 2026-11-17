@@ -167,6 +167,10 @@ impl<'a> Cleaner<'a, '_> {
                     continue;
                 }
                 charge(fuel, 1)?;
+                // A leaf resting on a device range carries its assumption to the fold (§11.1).
+                if let Some(t) = self.taint_of(v) {
+                    self.add_pending(t);
+                }
                 match self.known.get(v.index()).cloned().flatten() {
                     Some(Known::Value(w)) => {
                         leaves.insert(v, Leaf::Value(w));

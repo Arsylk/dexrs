@@ -10,7 +10,7 @@
 
 use std::fmt::Write as _;
 
-use dexrs_plugin::{FoldKind, MethodDeobf, WireArray, WireValue};
+use dexrs_plugin::{FoldKind, FoldRoot, MethodDeobf, WireArray, WireValue};
 
 use crate::options::DeobfOptions;
 
@@ -34,7 +34,7 @@ pub fn method_notes(record: &MethodDeobf, opts: &DeobfOptions) -> Vec<Box<str>> 
         .filter(|f| f.kind != FoldKind::Removal)
         .count();
     let mut strings: Vec<String> = Vec::new();
-    let mut assumptions: Vec<&str> = Vec::new();
+    let mut assumptions: Vec<String> = Vec::new();
     for f in &record.folds {
         match &f.value {
             Some(WireValue::String(units)) => strings.push(quoted(units)),
@@ -47,9 +47,31 @@ pub fn method_notes(record: &MethodDeobf, opts: &DeobfOptions) -> Vec<Box<str>> 
             }
             _ => {}
         }
-        if let Some(a) = f.assumption.as_deref() {
-            if !assumptions.contains(&a) {
-                assumptions.push(a);
+        // A removal's assumption is its fold's, which names it.
+        if let Some(a) = f
+            .assumption
+            .as_deref()
+            .filter(|_| f.kind != FoldKind::Removal)
+        {
+            // A pipeline's replacement names the call it replaced (§12.2).
+            let line = match (&f.kind, &f.root) {
+                (
+                    FoldKind::Pipeline,
+                    FoldRoot::Call {
+                        class,
+                        name,
+                        descriptor,
+                        ..
+                    },
+                ) => format!("{a} replaced {}.{name}{descriptor}", raw_class(class)),
+                (FoldKind::Pipeline, _) => format!("{a} replaced a call"),
+                _ => a.to_owned(),
+            };
+            // A fold resting on several device ranges names each on its own line.
+            for line in split_assumptions(&line) {
+                if !assumptions.contains(&line) {
+                    assumptions.push(line);
+                }
             }
         }
     }
@@ -70,7 +92,7 @@ pub fn method_notes(record: &MethodDeobf, opts: &DeobfOptions) -> Vec<Box<str>> 
         }
     }
     let mut out: Vec<Box<str>> = vec![first.into()];
-    out.extend(assumptions.into_iter().map(Box::from));
+    out.extend(assumptions.into_iter().map(String::into_boxed_str));
     out.extend(
         record
             .notes
@@ -78,6 +100,31 @@ pub fn method_notes(record: &MethodDeobf, opts: &DeobfOptions) -> Vec<Box<str>> 
             .map(|n| format!("{}: {}", n.pipeline, n.text).into_boxed_str()),
     );
     out
+}
+
+/// The lines of a record's assumption: one per device range of a joined `"; "` list
+/// (`jdk::ranges::RangeSources::text`), the text itself otherwise.
+fn split_assumptions(text: &str) -> Vec<String> {
+    if !text.starts_with("assumes ") {
+        return vec![text.to_owned()];
+    }
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(k) = rest.find("; assumes ") {
+        out.push(rest.get(..k).unwrap_or("").to_owned());
+        rest = rest.get(k + 2..).unwrap_or("");
+    }
+    out.push(rest.to_owned());
+    out
+}
+
+/// The raw class name of type descriptor `class`, as pipeline ids spell it (`La/b/C$D;` is
+/// `a.b.C$D`).
+fn raw_class(class: &str) -> String {
+    class
+        .strip_prefix('L')
+        .and_then(|c| c.strip_suffix(';'))
+        .map_or_else(|| class.to_owned(), |c| c.replace('/', "."))
 }
 
 /// `units` in quotes, truncated to [`MAX_UNITS`] code units with `..`; a lone surrogate as

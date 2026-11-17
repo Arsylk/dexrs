@@ -40,12 +40,17 @@ pub(crate) fn detect(program: &Program<'_>, m: MethodId, ir: &MethodIr) -> Optio
             field,
             setter: false,
         }),
-        (Op::StaticGet { dst, field, .. }, Some(v)) if dst == v && args.is_empty() => {
-            Some(Accessor {
-                field,
-                setter: false,
-            })
-        }
+        (
+            Op::StaticGet {
+                dst,
+                field: dexrs_ir::FieldTarget::Field(field),
+                ..
+            },
+            Some(v),
+        ) if dst == v && args.is_empty() => Some(Accessor {
+            field,
+            setter: false,
+        }),
         (
             Op::InstancePut {
                 obj, field, value, ..

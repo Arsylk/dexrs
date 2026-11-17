@@ -305,10 +305,20 @@ through `dexrs_plugin::json`.
 
 **Hook point.** The last resolver of the deobfuscation stage (`docs/DEOBF.md`), after
 evaluation, folding and de-indirection, on already-resolved arguments (the plugin's
-`ScriptPipelineResolver`, last in `StringDecryptPass:81-98`). One request per call whose target
-a matcher selects and that the built-ins did not fold. Exact-id pipelines run before predicate
-ones, then registration order; the first `replace` wins, and `keep`, `comment` and `fail` pass to
-the next pipeline, as in the plugin.
+`ScriptPipelineResolver`, last in `StringDecryptPass:81-98`): after de-indirection and the
+appended-key resolver of `docs/DEOBF.md` §11.2, before the sweeps. One request per call whose
+target a matcher selects and that the built-ins did not fold: a call of a method other than a
+constructor whose result something reads and that no fold, de-indirection or collapse took, in
+a block the folded branches still reach. The matchers are tried before any operand is built.
+The request's operands are the constants the stage proved (plain values included), static
+tables, and `docs/DEOBF.md` §5.5 local arrays, each of at most 2^16 elements and code units;
+anything else, a larger operand and any value resting on a device range, is `unknown`.
+Exact-id pipelines run before predicate ones, then registration order; the first `replace` that
+passes the value boundary wins, and `keep`, `comment`, `fail` and a refused `replace` pass to
+the next pipeline, as in the plugin. A `fail` counts `pipeline-fail`; notes print as
+`<pipeline>: <text>`. The resolvers' fuel is `docs/DEOBF.md` §1.5's: one unit per code unit of
+each request frame and of its response, on every call, within the share the pipelines and the
+assumption resolvers have together.
 
 **Request** (the frame), one JSON object: `pipeline`, `id` (raw id), `owner`, `name`, `shortId`,
 `returnType` and `targetType` (descriptors), `args` (the declared arguments, each a value or
@@ -327,15 +337,23 @@ root also carries `"receiver": true` when the evaluation used it as a receiver.
 **Response**, one JSON object with `action`: `keep`; `comment` (a note, no replacement); `fail`
 (a message, counted, no replacement); `replace` with `value`, optional `targetType`,
 `cleanupArgs` (argument indices) and `comment`. A replacement passes the same value boundary as
-built-in folds (`docs/DEOBF.md` §6.3, §6.4): a value not representable, or not assignable to the
-call's result type, is refused and the call kept. A `replace` removes the call it answers, as
+built-in folds (`docs/DEOBF.md` §6.3, §6.4): it must be representable, a primitive of the
+result's own kind (an `int` stands for a `boolean`, `byte`, `short` or `char` in range) or a
+reference assignable to the result's type, and assignable to its `targetType` too (which
+narrows, never widens), under §6.3's array rule and §6.4's identity rule; otherwise it is
+refused, counted with its reason, and the next pipeline is asked, and when none replaces it the
+call is kept. A `replace` removes the call it answers, whatever its effects, as
 the plugin's replacement did: the pipeline's author asserts that the call has no effect the
 program relies on. So a replacement is an assumption fold (`docs/DEOBF.md` §11): its record
 carries `assumption: pipeline <name> <version>`, the method comment prints one line naming the
 pipeline (`docs/DEOBF.md` §12.2), the report counts these folds in their own category, and they
-are outside the soundness claim of `docs/DEOBF.md` §13. `cleanupArgs` then lets the consumed-blob
-sweep (`docs/DEOBF.md` §7.3) remove the named argument builds that nothing else reads. A
-transport error is an infrastructure failure; a pipeline's own error answer is `fail`. The
+are outside the soundness claim of `docs/DEOBF.md` §13; the call's removal record names the
+pipeline too. `cleanupArgs` names declared arguments: an array the method builds there
+(`new-array`, `filled-new-array`) goes with its stores once nothing else reads it, through the
+dead-array sweep of `docs/DEOBF.md` §7.3, with `cleanup` on also when `cleanup-orphan-arrays`
+is off; any other index is ignored. A transport error, and a response that does not decode,
+is an infrastructure failure (`StageOutcome::Fatal`); a pipeline's own error answer is
+`fail`. The
 plugin's `replaceInsn` (returning a jadx instruction) has no counterpart: no IR crosses the
 boundary.
 
@@ -502,6 +520,14 @@ once for every unit.
   other supertype, a variable-arity method), `number-duplicates` on and off.
 - **Pipelines.** An in-process `PipelineHost` that encodes every request and decodes every
   response through `dexrs_plugin::json`, covering every response kind, the ordering rule,
-  refusal on a type mismatch, `cleanupArgs`, an `unknown` operand, and the cache (one call per
-  distinct frame).
+  refusal on a type mismatch (the call kept, the next pipeline asked), `cleanupArgs` (a
+  consumed blob's build removed, one stored after the call kept), an `unknown` operand, and the
+  cache: a host without a cache gets one request per call (a frame shared by three sites three
+  times), a caching host as many host calls and the same records and files at 1 and at 16
+  threads, and a host warmed with every frame of a cold run no miss and the same records and
+  files. With no pipeline registered every export of every deobf fixture is byte-identical to
+  the export without a host, and with `script-pipelines=false` the host is never asked. The
+  calls are the appended-key decryptors of the `appkey` fixture set, which the built-ins leave
+  alone (`dexrs-deobf`'s `tests/pipeline_oracle.rs`, and `tests/stage5.rs` for the value
+  boundary); a transport failure is `Fatal`.
 - **Deobfuscation.** `docs/DEOBF.md` §13.

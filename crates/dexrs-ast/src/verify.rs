@@ -149,8 +149,9 @@ pub enum BodyErrorKind {
     /// resolve it against, and structure writes such a call as an
     /// [`ExternCall`](ExprKind::ExternCall) (`docs/DECOMPILE.md` §4).
     ExternTarget,
-    /// An [`ExternCall`](ExprKind::ExternCall) whose name is not a Java identifier: the
-    /// alias table never renames it, so it would print as something javac reads otherwise.
+    /// An [`ExternCall`](ExprKind::ExternCall) or an [`ExternField`](ExprKind::ExternField)
+    /// whose name is not a Java identifier: the alias table never renames it, so it would
+    /// print as something javac reads otherwise.
     ExternName,
 }
 
@@ -800,7 +801,9 @@ impl Checker<'_> {
                 target: dexrs_ir::InvokeTarget::Extern(_),
                 ..
             } => Err(self.fail(BodyErrorKind::ExternTarget)),
-            ExprKind::ExternCall { name, .. } if !crate::alias::is_java_identifier(name) => {
+            ExprKind::ExternCall { name, .. } | ExprKind::ExternField { name, .. }
+                if !crate::alias::is_java_identifier(name) =>
+            {
                 Err(self.fail(BodyErrorKind::ExternName))
             }
             ExprKind::Call {

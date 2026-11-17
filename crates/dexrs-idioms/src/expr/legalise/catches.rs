@@ -2,15 +2,19 @@
 //! cannot throw is a compile-time error (JLS §11.2.3); the clause keeps its type and the
 //! try body gains a first statement `if (false) { throw (E) null; }`, which javac compiles
 //! to nothing but counts as a statement that throws `E` (the `if` makes it reachable, JLS
-//! §14.22).
+//! §14.22). When the body holds a bare `throw null` outside nested `try` statements, that
+//! statement becomes `throw (E) null` instead: it throws the same `NullPointerException`
+//! and javac counts it as a throw of `E`, so no statement is added.
 //!
 //! The statement is added unless the body surely throws a checked exception that is a
 //! subclass or a superclass of `E`: a call or instance creation declaring one (the unit's
 //! methods as they print their `throws`, other program methods as the plan's throws table
 //! has them, framework methods by their declarations, extern calls by the declaration JVM
 //! method resolution finds in the class set), or a `throw` of a value whose type is
-//! decided and is not a variable (a rethrown variable's precise type is javac's to compute),
-//! not caught on the way by a nested catch clause. Adding it where javac would not need it
+//! decided and is not a variable (a rethrown variable's precise type is javac's to compute)
+//! nor the null type (`throw null` throws a `NullPointerException`; javac counts no checked
+//! exception for it, while `throw (T) null` counts as a throw of `T`, JLS §11.2.2), not
+//! caught on the way by a nested catch clause. Adding it where javac would not need it
 //! changes nothing, so every doubt adds it. `Exception`, `Throwable`, and unchecked classes
 //! never need it.
 
@@ -121,7 +125,10 @@ impl Thrown<'_, '_> {
                 Stmt::Throw(e) => {
                     found.extend(self.expr(e));
                     if !matches!(e.kind, ExprKind::Local(_)) {
-                        if let Some(t) = self.cx.sure_type(e) {
+                        // A bare `throw null` throws a `NullPointerException`, and javac
+                        // counts no checked exception for it (its operand has the null
+                        // type): it surely throws nothing a checked clause needs.
+                        if let Some(t) = self.cx.sure_type(e).filter(|t| *t != JType::Null) {
                             found.push(t);
                         }
                     }
@@ -252,11 +259,19 @@ fn fix_try(cx: &Cx<'_>, s: &mut Stmt, exception: Option<TypeId>) -> bool {
         surely.extend(thrown.resource(r));
     }
     let mut markers = Vec::new();
+    let mut changed = false;
     for t in wanted {
         let related = surely
             .iter()
             .any(|x| cx.subtype(x, &t) == Subtype::Yes || cx.subtype(&t, x) == Subtype::Yes);
-        if !related {
+        if related {
+            continue;
+        }
+        if claim_bare_throw(body, &t, 0) {
+            // The body's own `throw null` now counts as a throw of `t`.
+            surely.push(t);
+            changed = true;
+        } else {
             markers.push(Stmt::If {
                 cond: Expr::lit(Literal::Bool(false), JType::BOOLEAN),
                 then: vec![Stmt::Throw(cast(t.clone(), walk::null_of(JType::Null)))],
@@ -265,10 +280,50 @@ fn fix_try(cx: &Cx<'_>, s: &mut Stmt, exception: Option<TypeId>) -> bool {
         }
     }
     if markers.is_empty() {
-        return false;
+        return changed;
     }
     body.splice(0..0, markers);
     true
+}
+
+/// Turns the first bare `throw null` of `stmts` (in source order, outside nested `try`
+/// statements, lambdas and local classes) into `throw (t) null`, and says whether there was
+/// one. Both throw the same `NullPointerException` (a cast of `null` always succeeds), but
+/// javac counts the second as a throw of `t` (JLS §11.2.2), so a clause of the enclosing
+/// try statement for `t` needs no `if (false)` statement. A nested `try` is left alone: its
+/// own clauses could catch the throw, and a `finally` that cannot complete normally would
+/// discard it (JLS §11.2.2).
+fn claim_bare_throw(stmts: &mut [Stmt], t: &JType, depth: usize) -> bool {
+    if depth > walk::WALK_DEPTH {
+        return false;
+    }
+    stmts.iter_mut().any(|s| claim_in(s, t, depth))
+}
+
+/// [`claim_bare_throw`] for one statement.
+fn claim_in(s: &mut Stmt, t: &JType, depth: usize) -> bool {
+    match s {
+        Stmt::Throw(e) if matches!(e.kind, ExprKind::Lit(Literal::Null)) => {
+            let null = std::mem::replace(e, walk::null_of(JType::Null));
+            *e = cast(t.clone(), null);
+            true
+        }
+        Stmt::Try { .. } | Stmt::LocalClass(_) => false,
+        _ => {
+            let mut hit = false;
+            walk::stmt_parts_mut(s, &mut |p| {
+                if hit {
+                    return;
+                }
+                hit = match p {
+                    walk::PartMut::Stmts(list) => claim_bare_throw(list, t, depth + 1),
+                    walk::PartMut::Stmt(x) => claim_in(x, t, depth + 1),
+                    walk::PartMut::Expr(_) => false,
+                };
+            });
+            hit
+        }
+    }
 }
 
 /// Runs the clause over every body of `unit`.

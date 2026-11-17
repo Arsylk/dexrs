@@ -38,5 +38,6 @@ pub use client::{
 pub use frame::MAX_FRAME;
 pub use setup::{
     CLASS_SET_API, HelperJdk, JdkChoice, MIN_HELPER_JDK, api_range, build_digest, build_helper,
-    cache_root, feature_release, launch_for, locate_jdk, start_for_run, start_helper, stderr_log,
+    cache_root, check_appended_key_cipher, feature_release, launch_for, locate_jdk, start_for_run,
+    start_helper, stderr_log,
 };

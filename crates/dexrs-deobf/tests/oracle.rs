@@ -222,11 +222,7 @@ mod tests {
                         on.removed, off.removed
                     );
                 }
-                let removed_new: Vec<&String> = on
-                    .removed
-                    .iter()
-                    .filter(|u| !off.removed.contains(u))
-                    .collect();
+                let removed_new = oracle::units_the_stage_broke(&on, &off);
                 if !removed_new.is_empty() {
                     failures.push(format!(
                         "{label}: the stage made units javac rejects: {removed_new:?}"

@@ -6,9 +6,13 @@ use dexrs_insn::CodeUnit;
 use dexrs_model::{MethodId, Symbols};
 
 use crate::block::Block;
-use crate::ids::{ArrayDataId, BlockId, ExternId, InstId, LocalRangeId, SwitchId, TextId, ValueId};
+use crate::ids::{
+    ArrayDataId, BlockId, ExternFieldId, ExternId, InstId, LocalRangeId, SwitchId, TextId, ValueId,
+};
 use crate::meta::{LocalRange, MethodMeta};
-use crate::op::{ArrayData, ConstValue, ExternMethod, Inst, Op, Operands, SwitchTable};
+use crate::op::{
+    ArrayData, ConstValue, ExternField, ExternMethod, Inst, Op, Operands, SwitchTable,
+};
 use crate::value::{Def, Value};
 
 /// The SSA form of one method: one arena of blocks, instructions, values and operand
@@ -64,6 +68,10 @@ pub struct MethodIr {
     /// [`InvokeTarget::Extern`](crate::InvokeTarget::Extern) calls; an [`ExternId`]
     /// indexes this. Empty unless the deobfuscation stage made the IR.
     pub externs: Vec<ExternMethod>,
+    /// The framework static fields without a `FieldId` that
+    /// [`FieldTarget::Extern`](crate::FieldTarget::Extern) reads; an [`ExternFieldId`]
+    /// indexes this. Empty unless the deobfuscation stage made the IR.
+    pub extern_fields: Vec<ExternField>,
 }
 
 /// A value that a local variable of the debug info holds: local `local` acquires `value`
@@ -148,6 +156,12 @@ impl MethodIr {
     #[must_use]
     pub fn extern_method(&self, id: ExternId) -> Option<&ExternMethod> {
         self.externs.get(id.index())
+    }
+
+    /// Extern field `id`.
+    #[must_use]
+    pub fn extern_field(&self, id: ExternFieldId) -> Option<&ExternField> {
+        self.extern_fields.get(id.index())
     }
 
     /// The UTF-16 code units of value `v` when an instruction of this method defines it as

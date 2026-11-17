@@ -239,6 +239,19 @@ pub enum ExprKind {
         /// Explicit type arguments, usually empty.
         type_args: Vec<JType>,
     },
+    /// A read of a framework static field that has no `FieldId` (`docs/DEOBF.md` §2.2),
+    /// named by the class the read prints against, its name and its descriptor: the
+    /// deobfuscation stage's [`FieldTarget::Extern`](dexrs_ir::FieldTarget::Extern). It
+    /// prints like a static [`Field`](Self::Field) of another class, `Cls.name`, and the
+    /// alias table never renames it.
+    ExternField {
+        /// The class the read names (the field resolves from it over the class set).
+        class: TypeId,
+        /// The field's name.
+        name: Box<str>,
+        /// The field's type descriptor, such as `Ljava/math/MathContext;`.
+        descriptor: Box<str>,
+    },
     /// `new T(args)`, `outer.new Inner(args)` or an anonymous class `new T(args) { .. }`.
     New {
         /// The enclosing instance of an inner class, written `outer.new Inner(..)`.
@@ -407,6 +420,7 @@ impl ExprKind {
             | Self::OuterThis(_)
             | Self::OuterSuper(_)
             | Self::ClassLit(_)
+            | Self::ExternField { .. }
             | Self::MethodHandleConst(_)
             | Self::MethodTypeConst(_) => {}
             Self::Field { obj, .. } => {
@@ -476,6 +490,7 @@ impl ExprKind {
             | Self::OuterThis(_)
             | Self::OuterSuper(_)
             | Self::ClassLit(_)
+            | Self::ExternField { .. }
             | Self::MethodHandleConst(_)
             | Self::MethodTypeConst(_) => {}
             Self::Field { obj, .. } => {

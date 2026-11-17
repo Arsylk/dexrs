@@ -2,10 +2,13 @@
 //! "Plugin phase oracles").
 //!
 //! - The fixture sets under `fixtures/src/deobf/<set>/` ([`deobf_sets`], [`DeobfSet`]): the
-//!   jadx-string-decrypt plugin's samples and the `trust` set of plugin run P4 (§13.1, whose
-//!   deliberate violation [`DeobfSet::trust_violations`] names), their `stubs/` (oracle-only
-//!   `android.*` classes, never dexed) and their three DEX variants ([`DeobfVariant`]), compiled
-//!   for the oracles with [`DeobfSet::compile`].
+//!   jadx-string-decrypt plugin's samples, the `trust` set of plugin run P4 (§13.1, whose
+//!   deliberate violation [`DeobfSet::trust_violations`] names), and the `forward` (§9) and
+//!   `appkey` (§11.2) sets of plugin run P5; their `stubs/` (oracle-only `android.*` classes,
+//!   never dexed) with the `stubs-low/` and `stubs-high/` sets of §13.4 layered over them
+//!   ([`DeobfStubs`]), the classes the build marks synthetic
+//!   ([`DeobfSet::synthetic_classes`]) and their three DEX variants ([`DeobfVariant`]),
+//!   compiled for the oracles with [`DeobfSet::compile`].
 //! - The manifest `fixtures/src/deobf/manifest.tsv` ([`deobf_manifest`], [`DeobfManifestRow`]):
 //!   one row per assertion of the plugin's six fixture tests and of the trust set, with what
 //!   the row needs (helper, stage, mode; stage 4b written as the plugin run, `P4` or `P5`, that
@@ -35,8 +38,10 @@ use crate::{fixtures_dir, workspace_root};
 /// The deobfuscation fixture sets of `docs/DEOBF.md` §13.1, in the order the contract names
 /// them: the plugin's `overhaul-src`, `opaque-src`, `seed-pool-src`, `scratch-object-src`,
 /// `stringfog-src` and `crypto-decryptor-src`, then `trust`, the set of plugin run P4 that
-/// exercises §4.1's fifth assumption (`trust-statics`) from both sides.
-pub const DEOBF_SETS: [&str; 7] = [
+/// exercises §4.1's fifth assumption (`trust-statics`) from both sides, then the sets of plugin
+/// run P5: `forward`, the forwarding wrappers of §9 with a negative per condition, and
+/// `appkey`, the appended-key decryptors of §11.2.
+pub const DEOBF_SETS: [&str; 9] = [
     "overhaul",
     "opaque",
     "seedpool",
@@ -44,6 +49,8 @@ pub const DEOBF_SETS: [&str; 7] = [
     "stringfog",
     "crypto",
     "trust",
+    "forward",
+    "appkey",
 ];
 
 /// The `min-sdk` the deobfuscation tests run the stage with, and the `--min-api` the fixture
@@ -147,14 +154,17 @@ impl DeobfVariant {
     }
 }
 
-/// A stub set of a fixture set (`docs/DEOBF.md` §13.1, §13.4).
+/// A stub set of a fixture set (`docs/DEOBF.md` §13.1, §13.4). The two range sets hold only the
+/// classes whose members are device ranges (§11.1) and are layered over `stubs/`: a loader
+/// gets the range set first and `stubs/` after it ([`DeobfCompiled::stubs`]), so they override
+/// exactly the range members' classes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum DeobfStubs {
     /// `stubs/`: AOSP behaviour, the stubs of every probe and execution.
     Aosp,
-    /// `stubs-low/`: the low end of every modelled device range (§13.4).
+    /// `stubs-low/`: the low end of every modelled device range (§13.4), over `stubs/`.
     Low,
-    /// `stubs-high/`: the high end of every modelled device range (§13.4).
+    /// `stubs-high/`: the high end of every modelled device range (§13.4), over `stubs/`.
     High,
 }
 
@@ -352,6 +362,15 @@ impl DeobfSet {
         java_files(&self.src_dir().join(stubs.dir_name()), &[])
     }
 
+    /// The classes the fixture build marks synthetic in the DEX files (binary names, the set's
+    /// `synthetic` file, one per line, `#` comments and blank lines skipped): the obfuscators'
+    /// synthetic wrapper classes of `docs/DEOBF.md` §9, which javac cannot write.
+    /// [`compile`](Self::compile) leaves them as javac wrote them: the flag changes nothing the
+    /// JVM runs, and `javacheck exec` keeps a non-synthetic class among its subjects.
+    pub fn synthetic_classes(&self) -> Vec<String> {
+        fixture_set_flags("deobf", &self.name, "synthetic")
+    }
+
     /// The javac arguments of the fixture command, without `-cp`, `-d` and the sources: `-g
     /// -parameters --release 17 -encoding UTF-8 -Xlint:none` and the set's `javac.flags`.
     pub fn javac_args(&self) -> Vec<String> {
@@ -372,20 +391,28 @@ impl DeobfSet {
     }
 
     /// Compiles the set for the oracles into `out` (created): each stub set it has into
-    /// `out/<stubs dir>`, then the original classes into `out/classes` with the AOSP stubs on
-    /// the class path, as `scripts/build-fixtures.sh` compiles them. `Err` holds javac's
-    /// output.
+    /// `out/<stubs dir>` (the range sets of §13.4 with the AOSP stubs on their class path),
+    /// then the original classes into `out/classes` with the AOSP stubs on the class path, as
+    /// `scripts/build-fixtures.sh` compiles them. `Err` holds javac's output.
     pub fn compile(&self, jdk: &Jdk, out: &Path) -> Result<DeobfCompiled, String> {
-        let mut stubs = [None, None, None];
-        for (slot, which) in stubs.iter_mut().zip(DeobfStubs::ALL) {
+        let mut stubs: [Option<PathBuf>; 3] = [None, None, None];
+        for (i, which) in DeobfStubs::ALL.into_iter().enumerate() {
             let sources = self.stub_sources(which);
             if sources.is_empty() {
                 continue;
             }
             let dir = out.join(which.dir_name());
-            javac(jdk, &self.javac_args(), &[], &sources, &dir)
+            // DeobfStubs::ALL starts with Aosp, so its directory exists before the range sets.
+            let cp: Vec<PathBuf> = if which == DeobfStubs::Aosp {
+                Vec::new()
+            } else {
+                stubs.first().cloned().flatten().into_iter().collect()
+            };
+            javac(jdk, &self.javac_args(), &cp, &sources, &dir)
                 .map_err(|e| format!("set {} {}: {e}", self.name, which.dir_name()))?;
-            *slot = Some(dir);
+            if let Some(slot) = stubs.get_mut(i) {
+                *slot = Some(dir);
+            }
         }
         let sources = self.sources();
         if sources.is_empty() {
@@ -423,15 +450,30 @@ pub struct DeobfCompiled {
 }
 
 impl DeobfCompiled {
-    /// The class directories of stub set `which` for `javacheck`'s `stubs`: empty when the set
-    /// has none.
+    /// The class directories of stub set `which` for `javacheck`'s `stubs`, in loader order:
+    /// for [`DeobfStubs::Aosp`] the AOSP stubs; for a range set (§13.4) that range set, then
+    /// the AOSP stubs, whose classes it overrides (a loader searches its directories in
+    /// order), or the AOSP stubs alone when the set has no such range set. Empty when the set
+    /// has no stubs.
     pub fn stubs(&self, which: DeobfStubs) -> Vec<PathBuf> {
+        let at = |i: usize| self.stubs.get(i).cloned().flatten();
+        let aosp = at(0);
+        match which {
+            DeobfStubs::Aosp => aosp.into_iter().collect(),
+            DeobfStubs::Low => at(1).into_iter().chain(aosp).collect(),
+            DeobfStubs::High => at(2).into_iter().chain(aosp).collect(),
+        }
+    }
+
+    /// Whether the set has stub set `which` of its own (for a range set: its directory, not
+    /// only the AOSP stubs [`stubs`](Self::stubs) falls back to).
+    pub fn has_stubs(&self, which: DeobfStubs) -> bool {
         let i = match which {
             DeobfStubs::Aosp => 0,
             DeobfStubs::Low => 1,
             DeobfStubs::High => 2,
         };
-        self.stubs.get(i).cloned().flatten().into_iter().collect()
+        self.stubs.get(i).is_some_and(Option::is_some)
     }
 }
 
@@ -2358,7 +2400,9 @@ mod tests {
                 r.id,
                 r.set
             );
-            if r.set != "trust" {
+            // The sets written for dexrs (trust, P5's forward and appkey) cite their own
+            // sources; the others the plugin's tests.
+            if !matches!(r.set.as_str(), "trust" | "forward" | "appkey") {
                 let test = r.source.split(':').next().unwrap();
                 *per_test.entry(test).or_default() += 1;
             }
@@ -2409,7 +2453,17 @@ mod tests {
             20,
             "the trust set's rows"
         );
-        assert_eq!(rows.len(), 125);
+        assert_eq!(
+            rows.iter().filter(|r| r.set == "forward").count(),
+            14,
+            "the forward set's rows"
+        );
+        assert_eq!(
+            rows.iter().filter(|r| r.set == "appkey").count(),
+            4,
+            "the appkey set's rows"
+        );
+        assert_eq!(rows.len(), 143);
         // Every negative out-param site whose plugin assertion names only the kept decoder call
         // has a row that pins the read of its slot, in each mode it is checked in.
         for (method, modes) in [
@@ -2514,6 +2568,100 @@ mod tests {
             r#"{{"subject":{{"class":"tp.Tamper","name":"installed","descriptor":"()I","kind":"method"}},"tuple":0,"arguments":{args},"components":[{{"component":"outcome","original":{{"returned":"{original}"}},"recompiled":{{"returned":"{recompiled}"}},"diff":["outcome.returned: {original} | {recompiled}"]}}]}}"#
         ))
         .unwrap()
+    }
+
+    /// The sets of plugin run P5 (`docs/DEOBF.md` §9 and §11.2): every row is a P5 row on its
+    /// set's own source; §9 has its positives, one negative per condition (synchronized, a
+    /// callee that reads the stack, a call inside a try, a class whose initialisation the call
+    /// starts) and the option off; §11.2 its fold in the mode, the same call kept without it,
+    /// and the post-XOR decryptor kept in the mode.
+    #[test]
+    fn p5_sets_have_their_positives_and_a_negative_per_condition() {
+        let rows = manifest();
+        let off = DeobfRowMode::parse("inline-forwarders=false").unwrap();
+        for set in ["forward", "appkey"] {
+            let section = if set == "forward" { "§9" } else { "§11.2" };
+            for r in rows.iter().filter(|r| r.set == set) {
+                assert_eq!(r.stage, "P5", "{}", r.id);
+                assert!(r.sections.iter().any(|s| s == section), "{}", r.id);
+                assert!(r.source.starts_with(&format!("{set}/")), "{}", r.id);
+                assert!(r.reason.is_some(), "{}: a row of a P5 set says why", r.id);
+                assert_eq!(r.r8_folded, None, "{}", r.id);
+            }
+        }
+        let has = |class: &str, method: &str, kind: DeobfRowKind, mode: &DeobfRowMode| {
+            rows.iter().any(|r| {
+                r.class == class
+                    && r.method.as_deref() == Some(method)
+                    && r.kind == kind
+                    && &r.mode == mode
+            })
+        };
+        let default = DeobfRowMode::Default;
+        for method in ["inlined", "joined", "afterTouch"] {
+            assert!(
+                has("fw.Use", method, DeobfRowKind::FoldsTo, &default),
+                "{method}"
+            );
+            assert!(
+                has("fw.Use", method, DeobfRowKind::DoesNotContain, &default),
+                "{method}"
+            );
+        }
+        for method in ["inlined", "joined"] {
+            assert!(has("fw.Use", method, DeobfRowKind::Keeps, &off), "{method}");
+        }
+        for method in ["synced", "stack", "guarded", "uninit"] {
+            assert!(
+                has("fw.Neg", method, DeobfRowKind::Keeps, &default),
+                "{method}"
+            );
+        }
+        let mode = DeobfRowMode::AppendedKeyCipher;
+        assert!(has("ak.Use", "secret", DeobfRowKind::FoldsTo, &mode));
+        assert!(has("ak.Use", "secret", DeobfRowKind::Keeps, &default));
+        assert!(has("ak.Use", "postXor", DeobfRowKind::Keeps, &mode));
+        assert!(has("ak.Use", "postXor", DeobfRowKind::Keeps, &default));
+        // The mode's rows go through the JVM helper (§11.2); the rows without it hold with and
+        // without one.
+        for r in rows.iter().filter(|r| r.set == "appkey") {
+            assert_eq!(r.helper, r.mode == mode, "{}", r.id);
+        }
+    }
+
+    /// The forward set's wrapper classes are synthetic in every DEX variant (the build marks
+    /// them, `scripts/build-fixtures.sh`), and no other class of any set is; the oracles'
+    /// originals keep javac's flags.
+    #[test]
+    fn the_build_marks_exactly_the_listed_classes_synthetic() {
+        let mut marked = 0;
+        for set in deobf_sets() {
+            let listed = set.synthetic_classes();
+            if set.name() == "forward" {
+                assert_eq!(listed, ["fw.W", "fw.Late"]);
+            } else {
+                assert!(listed.is_empty(), "{}", set.name());
+            }
+            for variant in DeobfVariant::ALL {
+                let artifact = Artifact::open(set.dex(variant)).unwrap();
+                for entry in &artifact.dex_entries().unwrap() {
+                    let dex = entry.open().unwrap();
+                    for def in &dex.class_defs() {
+                        let class = binary_name(&type_desc(&dex, def.class));
+                        // d8 and R8 make no synthetic classes of these sources but for the
+                        // outlines R8 writes (crypto's Dec$0), which carry the flag too.
+                        let synthetic = def.access.bits() & 0x1000 != 0;
+                        if listed.contains(&class) {
+                            assert!(synthetic, "{class} in {}", variant.name());
+                            marked += 1;
+                        } else if !(variant == DeobfVariant::R8 && class.contains('$')) {
+                            assert!(!synthetic, "{class} in {} {}", set.name(), variant.name());
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(marked, 6, "W and Late in three variants");
     }
 
     #[test]

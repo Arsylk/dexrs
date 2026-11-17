@@ -281,6 +281,15 @@ impl Cleaner<'_, '_> {
         // The removals whose framework class initialisation the end of the sweep judges.
         let mut assumed: Vec<(InstId, TypeId)> = Vec::new();
         plan.reachable = self.reach(&plan.pruned);
+        // A call a pipeline's `replace` answered goes, whatever its effects: the pipeline's
+        // assertion (`docs/PLUGINS.md` §4.4, `docs/DEOBF.md` §11), which its record names.
+        if !self.pipeline_replaced.is_empty() {
+            let mut counts = self.counts(&plan);
+            let replaced: Vec<InstId> = self.pipeline_replaced.iter().copied().collect();
+            for x in replaced {
+                self.remove(x, &mut plan, &mut counts);
+            }
+        }
         for _ in 0..MAX_ROUNDS {
             fuel.consume((n_insts + n_blocks) as u64)
                 .map_err(Refusal::from)?;
@@ -317,7 +326,9 @@ impl Cleaner<'_, '_> {
             if self.cx.opts.cleanup {
                 changed |= self.dead_builders(&mut plan, &mut counts, &mut assumed, fuel)?;
             }
-            if self.cx.opts.cleanup_orphan_arrays {
+            if self.cx.opts.cleanup_orphan_arrays
+                || (self.cx.opts.cleanup && !self.blob_args.is_empty())
+            {
                 changed |= self.dead_arrays(&mut plan, &mut counts, fuel)?;
             }
             changed |= self.prune_catches(&mut plan);
@@ -609,7 +620,7 @@ impl Cleaner<'_, '_> {
                     && matches!(kind, NumKind::Int | NumKind::Long);
                 if divides {
                     let nonzero = self
-                        .value_of(rhs)
+                        .sound_value_of(rhs)
                         .and_then(super::types::prim_value)
                         .is_some_and(|v| {
                             v != crate::value::EvalValue::I32(0)
@@ -647,13 +658,17 @@ impl Cleaner<'_, '_> {
                     return None;
                 }
                 let len = self.length_of(array)?;
-                let k = match self.value_of(index) {
+                let k = match self.sound_value_of(index) {
                     Some(WireValue::Int(k)) => *k,
                     _ => return None,
                 };
                 (k >= 0 && k < len).then_some((Vec::new(), Vec::new()))
             }
-            Op::StaticGet { dst, field, .. } => {
+            Op::StaticGet {
+                dst,
+                field: dexrs_ir::FieldTarget::Field(field),
+                ..
+            } => {
                 if !Self::dead(counts, dst) {
                     return None;
                 }
@@ -669,7 +684,7 @@ impl Cleaner<'_, '_> {
         if let Some(Some(Known::Table(t))) = self.known.get(v.index()) {
             return super::fold::array_len(t.value);
         }
-        if let Some(w @ WireValue::Array(_)) = self.value_of(v) {
+        if let Some(w @ WireValue::Array(_)) = self.sound_value_of(v) {
             return super::fold::array_len(w);
         }
         self.lengths.get(&v).copied()
@@ -809,15 +824,21 @@ impl Cleaner<'_, '_> {
         for (i, inst) in self.ir.insts.iter().enumerate() {
             let class = match inst.op {
                 Op::NewInstance { ty, .. } => Some(ty),
-                Op::StaticGet { field, .. } | Op::StaticPut { field, .. } => {
-                    match program.resolve_field(field) {
-                        Resolution::Defined { class, .. }
-                        | Resolution::DefinedInSuper { found: class, .. } => {
-                            program.get_class_by_id(class).map(|c| c.ty)
-                        }
-                        _ => program.resolve_field_decl(field).map(|(t, _)| t),
-                    }
+                Op::StaticGet {
+                    field: dexrs_ir::FieldTarget::Extern(x),
+                    ..
+                } => self.ir.extern_field(x).map(|e| e.class),
+                Op::StaticGet {
+                    field: dexrs_ir::FieldTarget::Field(field),
+                    ..
                 }
+                | Op::StaticPut { field, .. } => match program.resolve_field(field) {
+                    Resolution::Defined { class, .. }
+                    | Resolution::DefinedInSuper { found: class, .. } => {
+                        program.get_class_by_id(class).map(|c| c.ty)
+                    }
+                    _ => program.resolve_field_decl(field).map(|(t, _)| t),
+                },
                 Op::Invoke {
                     kind: InvokeKind::Static,
                     target,
@@ -903,6 +924,10 @@ impl Cleaner<'_, '_> {
         let class = s.type_desc(sym.class);
         let name = s.get_string(sym.name).unwrap_or("");
         let min_sdk = self.cx.opts.min_sdk;
+        // An out-param decoder's writer (§10.1) goes only by the out-param-calls sweep.
+        if matches!(self.out_writers.get(&x), Some(Some(_))) {
+            return self.out_param_removable(x, counts, plan, inits);
+        }
         if class == "Ljava/lang/Class;" {
             match self.lookup_removable(x, name, counts, plan, inits) {
                 Lookup::Remove(r) => return Some(r),
@@ -960,8 +985,23 @@ impl Cleaner<'_, '_> {
             if kind != InvokeKind::Static {
                 return None;
             }
+            // A call whose evaluation refused because the original throws there (an offset out
+            // of range) is no pure query on these arguments (§7.1 (b)).
+            if self.threw.contains(&x) {
+                return None;
+            }
             let desc = s.proto_descriptor(sym.proto);
             let (params, _) = method_types(s, m)?;
+            // A device-range getter (§11.1) of the pure-query list: no arguments, no throw, no
+            // effect (`jdk::ranges`, the plugin's `isPureQuery`).
+            if let Some(r) = crate::jdk::ranges::lookup(class, name, &desc) {
+                if !r.pure || u32::from(r.api) > min_sdk || !params.is_empty() {
+                    return None;
+                }
+                let decl = program.symbols().lookup_type(class)?;
+                let assumed = self.init_ok(decl, x, inits)?;
+                return Some((Vec::new(), assumed.then_some(decl).into_iter().collect()));
+            }
             let row = crate::jdk::lookup(class, name, &desc)?;
             if u32::from(row.api) > min_sdk {
                 return None;
@@ -1103,8 +1143,9 @@ impl Cleaner<'_, '_> {
     /// otherwise only an unread lookup goes). A lookup of a framework member never goes: the
     /// member may be missing on the device and the lookup throws there (§7.1). An unread
     /// `Class.forName(name)` goes only for a framework class of §3.1's API-level table at or
-    /// below `min-sdk`, its initialisation resting on §4.1's assumption; one of a program
-    /// class initialises it and stays.
+    /// below `min-sdk`, its initialisation resting on §4.1's assumption, or for a program
+    /// class whose initialisation §7.1 (c) guarantees at the call (rewrite 1 of plugin run
+    /// P5); any other one of a program class initialises it and stays.
     fn lookup_removable(
         &self,
         x: InstId,
@@ -1169,6 +1210,36 @@ impl Cleaner<'_, '_> {
                 return (!elem.starts_with('L') || listed(elem)).then(|| (Vec::new(), Vec::new()));
             }
             let ty = c.ty?;
+            if c.kind == ReflectClassKind::Program {
+                // Rewrite 1 of plugin run P5 (a §7.3 amendment): `Class.forName` of a program
+                // class whose initialisation §7.1 (c) guarantees at the call (the calling
+                // method's own class or a superclass of it, a dominating instruction that
+                // initialises it, or an init-pure class) cannot throw and initialises nothing
+                // new: the class is found by the caller's loader (`class_for_name` refuses a
+                // class an entry ART does not load and one the class set lists too), and its
+                // initialisation has completed or is in progress on this thread (JLS §12.4.2
+                // step 3), or is init-pure and observes nothing. Never on the framework path's
+                // assumption (`Some(true)`).
+                if self.init_ok(ty, x, inits)? {
+                    return None;
+                }
+                // In a block with a catch-all edge the call stays: a catch-all is a monitor's
+                // or a `finally`'s region, whose shape the structurer reads from exactly the
+                // blocks it covers, and removing the call strips the block of that edge (a
+                // tier drop, gemalto's `zzpq.zza`: a `forName` opening a `try` inside two
+                // `synchronized` blocks). Typed handlers (AliCrackme's
+                // `InvocationTargetException` ones) do not stop it.
+                if self
+                    .ir
+                    .block(inst.block)
+                    .is_some_and(|b| b.catches.iter().any(|c| c.ty.is_none()))
+                {
+                    self.forname_try.borrow_mut().insert(x);
+                    return None;
+                }
+                self.forname_removals.borrow_mut().insert(x);
+                return Some((Vec::new(), Vec::new()));
+            }
             if c.kind != ReflectClassKind::Framework || !listed(&c.desc) {
                 return None;
             }
@@ -1716,8 +1787,15 @@ impl Cleaner<'_, '_> {
                 continue;
             }
             let (v, ty) = match inst.op {
+                // Without `cleanup-orphan-arrays`, only the blobs a pipeline's `cleanupArgs`
+                // named (the consumed-blob sweep, `docs/PLUGINS.md` §4.4).
+                Op::NewArray { dst, .. } | Op::FilledNewArray { dst: Some(dst), .. }
+                    if !self.cx.opts.cleanup_orphan_arrays && !self.blob_args.contains(&dst) =>
+                {
+                    continue;
+                }
                 Op::NewArray { dst, ty, len } => {
-                    match self.value_of(len) {
+                    match self.sound_value_of(len) {
                         Some(WireValue::Int(n)) if *n >= 0 => {}
                         _ => continue,
                     }
@@ -1769,7 +1847,7 @@ impl Cleaner<'_, '_> {
                         value,
                         ..
                     } if array == v && value != v && index != v => {
-                        let k = match self.value_of(index) {
+                        let k = match self.sound_value_of(index) {
                             Some(WireValue::Int(k)) => *k,
                             _ => -1,
                         };
@@ -1777,7 +1855,7 @@ impl Cleaner<'_, '_> {
                             // Any value can be stored into an `Object[]`.
                             true
                         } else if is_reference(&component) {
-                            match self.value_of(value) {
+                            match self.sound_value_of(value) {
                                 Some(WireValue::Null(_) | WireValue::Int(0)) => true,
                                 Some(w) => fits(w, &component),
                                 None => component == super::types::OBJECT,

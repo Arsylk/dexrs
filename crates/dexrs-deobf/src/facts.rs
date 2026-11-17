@@ -26,7 +26,12 @@
 //!   fields only of scratch objects (§5.2).
 //! - [`init_pure`](EvalFacts::init_pure): the class's initialisation is init-pure (§4.2),
 //!   which covers its superclasses and superinterfaces with default methods.
-//! - [`static_kind`](EvalFacts::static_kind): a junk or parity-only static (§4.8, stage 4b).
+//! - [`static_kind`](EvalFacts::static_kind): a junk or parity-only static (§4.8): a private
+//!   static whose values reach nothing but arithmetic, stores into other such statics and,
+//!   for a parity static, parity tests, and whose parity at every read is proven.
+//! - [`singleton`](EvalFacts::singleton) and [`frozen_field`](EvalFacts::frozen_field): a
+//!   `static final` field holding an object its `<clinit>` built with constants (§10.6), and
+//!   the values a read through the frozen object sees.
 //! - [`clinit_read`](EvalFacts::clinit_read): inside `D.<clinit>`, the value a read of one
 //!   of D's own statics (an `sget`, or an `aget` of an array such a static holds) sees at an
 //!   instruction of the straight-line prefix the simulation evaluated exactly (§4.6's
@@ -153,6 +158,18 @@ enum StrictDuring {
 struct ClinitRead {
     value: WireValue,
     rests: Option<TrustRule>,
+}
+
+/// A frozen singleton (§10.6): the class that declares its static, the object's exact class
+/// and the instance fields a read through it may see, with their values.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Singleton {
+    /// The class whose `<clinit>` stores it (rule 2 of §4.6 is checked against it).
+    decl: TypeId,
+    /// The object's class.
+    class: TypeId,
+    /// The readable instance fields (resolved declarations) and their values.
+    fields: BTreeMap<FieldId, WireValue>,
 }
 
 /// Why the facts could not scan a method (`docs/DEOBF.md` §4.1).
@@ -322,13 +339,19 @@ struct FactsDiagnostics {
 ///   fields only of scratch objects (§5.2).
 /// - [`init_pure`](EvalFacts::init_pure): the class's initialisation is init-pure (§4.2),
 ///   which covers its superclasses and superinterfaces with default methods.
-/// - [`static_kind`](EvalFacts::static_kind): a junk or parity-only static (§4.8, stage 4b).
+/// - [`static_kind`](EvalFacts::static_kind): a junk or parity-only static (§4.8).
+/// - [`singleton`](EvalFacts::singleton) and [`frozen_field`](EvalFacts::frozen_field): a
+///   frozen singleton (§10.6) and the fields a read through it sees.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EvalFacts {
     classes: BTreeMap<TypeId, ClassFacts>,
     statics: BTreeMap<FieldId, StaticFact>,
     instance_strings: BTreeMap<FieldId, Box<[u16]>>,
     kinds: BTreeMap<FieldId, StaticKind>,
+    kind_rests: BTreeMap<FieldId, TrustRule>,
+    singletons: BTreeMap<FieldId, Singleton>,
+    /// The statics of `singletons` by the object's class (an index of it).
+    singletons_by_class: BTreeMap<TypeId, BTreeSet<FieldId>>,
     clinit_reads: BTreeMap<(MethodId, CodeUnit), ClinitRead>,
     /// The in-`<clinit>` reads shown to see two different values: never recorded again.
     clinit_conflicts: BTreeSet<(MethodId, CodeUnit)>,
@@ -359,6 +382,7 @@ impl EvalFacts {
             && self.statics.is_empty()
             && self.instance_strings.is_empty()
             && self.kinds.is_empty()
+            && self.singletons.is_empty()
             && self.clinit_reads.is_empty()
     }
 
@@ -437,6 +461,128 @@ impl EvalFacts {
     #[must_use]
     pub fn static_kind(&self, field: FieldId) -> Option<StaticKind> {
         self.kinds.get(&field).copied()
+    }
+
+    /// Every static the junk-static scan classified (§4.8), in `FieldId` order.
+    pub fn static_kinds(&self) -> impl ExactSizeIterator<Item = (FieldId, StaticKind)> + '_ {
+        self.kinds.iter().map(|(f, k)| (*f, *k))
+    }
+
+    /// Records that the classification of `field` (§4.8) rests on `rule` of `trust-statics`
+    /// (the strict facts would not classify it).
+    pub fn set_kind_rests(&mut self, field: FieldId, rule: TrustRule) {
+        self.kind_rests.insert(field, rule);
+    }
+
+    /// Forgets every junk and parity classification (§4.8), keeping the rest of the facts:
+    /// the facts a run without §4.8 would have, for comparisons.
+    pub fn remove_static_kinds(&mut self) {
+        self.kinds.clear();
+        self.kind_rests.clear();
+    }
+
+    /// Forgets every frozen singleton (§10.6), keeping the rest of the facts: the facts a
+    /// run without §10.6 would have, for comparisons.
+    pub fn remove_singletons(&mut self) {
+        self.singletons.clear();
+        self.singletons_by_class.clear();
+    }
+
+    /// The `trust-statics` rule the classification of `field` rests on, `None` when the
+    /// strict facts classify it too or it is not classified.
+    #[must_use]
+    pub fn kind_trust(&self, field: FieldId) -> Option<TrustRule> {
+        self.kinds
+            .contains_key(&field)
+            .then(|| self.kind_rests.get(&field).copied())
+            .flatten()
+    }
+
+    /// Records a frozen singleton (§10.6): static `field` of class `decl` holds an object of
+    /// class `class` that `decl`'s `<clinit>` built, whose readable instance fields (resolved
+    /// declarations) hold `fields`. The caller has checked §10.6's conditions: the static's
+    /// only store is that one, it has no untrusted write, and each listed field has no
+    /// untrusted write and, when it holds an array, no write or leak of its contents outside
+    /// a construction-only method. A second record for `field` replaces the first.
+    pub fn insert_singleton(
+        &mut self,
+        field: FieldId,
+        decl: TypeId,
+        class: TypeId,
+        fields: Vec<(FieldId, WireValue)>,
+    ) {
+        let old = self.singletons.insert(
+            field,
+            Singleton {
+                decl,
+                class,
+                fields: fields.into_iter().collect(),
+            },
+        );
+        if let Some(old) = old {
+            if let Some(set) = self.singletons_by_class.get_mut(&old.class) {
+                set.remove(&field);
+                if set.is_empty() {
+                    self.singletons_by_class.remove(&old.class);
+                }
+            }
+        }
+        self.singletons_by_class
+            .entry(class)
+            .or_default()
+            .insert(field);
+    }
+
+    /// The statics holding a frozen object of exact class `class` (§10.6), in `FieldId`
+    /// order: the evaluator's way back from an object to its static.
+    pub(crate) fn singletons_of(&self, class: TypeId) -> impl Iterator<Item = FieldId> + '_ {
+        self.singletons_by_class
+            .get(&class)
+            .into_iter()
+            .flat_map(|set| set.iter().copied())
+    }
+
+    /// The exact class of the frozen object static `field` holds (§10.6), when a read of
+    /// `field` in method `site` sees it: the facts froze it and `site` cannot run while the
+    /// declaring class is being initialised (§4.6 rule 2), when the static may still be
+    /// `null`.
+    #[must_use]
+    pub fn singleton(&self, field: FieldId, site: MethodId) -> Option<TypeId> {
+        let s = self.singletons.get(&field)?;
+        (!self.may_run_during_init(s.decl, site)).then_some(s.class)
+    }
+
+    /// The exact class of the frozen object static `field` holds (§10.6), whatever the read
+    /// site; [`singleton`](Self::singleton) is the query a read asks.
+    #[must_use]
+    pub fn singleton_class(&self, field: FieldId) -> Option<TypeId> {
+        self.singletons.get(&field).map(|s| s.class)
+    }
+
+    /// The value of instance field `ifield` (its resolved declaration) in the frozen object
+    /// static `field` holds (§10.6), when a read through the object sees it; `None` when the
+    /// facts froze no object there, or the field is not one the object's class has, may be
+    /// written after the construction, holds an array whose contents may be written or
+    /// leaked, or holds a value the value form cannot carry. The value is the facts' own: an
+    /// evaluation reads a copy of it.
+    #[must_use]
+    pub fn frozen_field(&self, field: FieldId, ifield: FieldId) -> Option<&WireValue> {
+        self.singletons.get(&field)?.fields.get(&ifield)
+    }
+
+    /// The frozen singletons (§10.6): the static, the class that declares it and the object's
+    /// class, in `FieldId` order.
+    pub fn singletons(&self) -> impl ExactSizeIterator<Item = (FieldId, TypeId, TypeId)> + '_ {
+        self.singletons.iter().map(|(f, s)| (*f, s.decl, s.class))
+    }
+
+    /// The readable instance fields of the frozen object static `field` holds, with their
+    /// values, in `FieldId` order (empty when the facts froze none).
+    pub fn frozen_fields(&self, field: FieldId) -> impl Iterator<Item = (FieldId, &WireValue)> {
+        self.singletons
+            .get(&field)
+            .into_iter()
+            .flat_map(|s| s.fields.iter().map(|(f, v)| (*f, v)))
     }
 
     /// The recorded static fields, in `FieldId` order.
@@ -745,5 +891,32 @@ mod tests {
         // Another read of the method is unaffected.
         f.insert_clinit_read(m, CodeUnit(8), WireValue::Int(3), None);
         assert_eq!(f.clinit_read(m, CodeUnit(8)), Some(&WireValue::Int(3)));
+    }
+
+    #[test]
+    fn the_singletons_index_by_class_follows_every_record() {
+        let mut facts = EvalFacts::new();
+        let (decl, ca, cb) = (TypeId(1), TypeId(2), TypeId(3));
+        facts.insert_singleton(FieldId(7), decl, ca, vec![]);
+        facts.insert_singleton(FieldId(5), decl, ca, vec![]);
+        facts.insert_singleton(FieldId(6), decl, cb, vec![]);
+        let of = |x: &EvalFacts, class| x.singletons_of(class).collect::<Vec<_>>();
+        assert_eq!(of(&facts, ca), [FieldId(5), FieldId(7)]);
+        assert_eq!(of(&facts, cb), [FieldId(6)]);
+        // A second record moves the static to its new class.
+        facts.insert_singleton(FieldId(7), decl, cb, vec![]);
+        assert_eq!(of(&facts, ca), [FieldId(5)]);
+        assert_eq!(of(&facts, cb), [FieldId(6), FieldId(7)]);
+        facts.insert_singleton(FieldId(5), decl, cb, vec![]);
+        assert!(of(&facts, ca).is_empty());
+        // Equal facts, however they were built, compare equal.
+        let mut other = EvalFacts::new();
+        for x in [5, 6, 7] {
+            other.insert_singleton(FieldId(x), decl, cb, vec![]);
+        }
+        assert_eq!(facts, other);
+        facts.remove_singletons();
+        assert!(of(&facts, cb).is_empty());
+        assert!(facts.is_empty());
     }
 }

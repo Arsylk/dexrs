@@ -102,12 +102,14 @@ mod tests {
             // The field the body reads or writes, whatever the shape.
             let s = p.symbols();
             ir.insts.iter().find_map(|i| match i.op {
-                dexrs_ir::Op::InstanceGet { field, .. } | dexrs_ir::Op::StaticGet { field, .. } => {
-                    Some(Accessor {
-                        field,
-                        setter: false,
-                    })
-                }
+                dexrs_ir::Op::InstanceGet { field, .. }
+                | dexrs_ir::Op::StaticGet {
+                    field: dexrs_ir::FieldTarget::Field(field),
+                    ..
+                } => Some(Accessor {
+                    field,
+                    setter: false,
+                }),
                 dexrs_ir::Op::InstancePut { field, .. } | dexrs_ir::Op::StaticPut { field, .. } => {
                     let _ = s;
                     Some(Accessor {

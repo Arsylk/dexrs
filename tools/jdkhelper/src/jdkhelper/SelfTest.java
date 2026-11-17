@@ -385,6 +385,19 @@ final class SelfTest {
         Map<String, Object> threw = call(doFinal, cipher("AES/CBC/PKCS5Padding", 2, aesKey(KEY), iv(IV)), bytes(CBC1));
         check("threw".equals(threw.get("reply")) && String.valueOf(threw.get("class")).endsWith("BadPaddingException;"),
                 "a bad padding is the exception's class: " + threw);
+        // docs/DEOBF.md section 11.2, the appended-key decryptor: the blob's last 16 bytes are the
+        // key and the bytes before them the ciphertext, decrypted with whitelisted members only
+        // (getInstance, init with a SecretKeySpec of the algorithm, doFinal), as the plugin's
+        // Eval.tryDecrypt does. The blob is "appended-key ok é" under the key
+        // "0123456789abcdef" (AES/ECB/PKCS5Padding, SunJCE), followed by that key.
+        String appendedKey = "30313233343536373839616263646566";
+        Object appended = valueOf(call(doFinal, cipher("AES/ECB/PKCS5Padding", 2, aesKey(appendedKey), null),
+                bytes("2a08f1d5e618072d0c32901345025cd325c71f2e9beb4b23e191a816fc978cd9")));
+        check(Json.write(bytes("617070656e6465642d6b6579206f6b20c3a9")).equals(Json.write(appended)),
+                "an appended-key blob decrypts with its tail as the key: " + appended);
+        check(refused(call("Ljavax/crypto/Cipher;->getInstance(Ljava/lang/String;)Ljavax/crypto/Cipher;",
+                null, str("RC2/ECB/PKCS5Padding")), "Android's Cipher table"),
+                "the appended-key probe of a cipher outside Android's table is refused");
         Map<String, Object> inst = call("Ljavax/crypto/Cipher;->getInstance(Ljava/lang/String;)Ljavax/crypto/Cipher;",
                 null, str("aes/cbc/pkcs5padding"));
         check(Json.write(valueOf(inst)).contains("\"aes/cbc/pkcs5padding\""), "a factory answers with its recipe: " + inst);

@@ -60,6 +60,10 @@ pub enum Reason {
     Unrepresentable,
     /// The method's code could not be lifted under its budget.
     Lift,
+    /// A device- or clock-dependent getter (`docs/DEOBF.md` §11.1): it has no single value.
+    /// A root call of one reports its range (`CallOutcome::range`) for the stage; anywhere
+    /// else (an interpreted body, a simulation, a reflective call) it stops the evaluation.
+    DeviceRange,
 }
 
 impl Reason {
@@ -87,6 +91,7 @@ impl Reason {
             Self::Reflection => "reflection",
             Self::Unrepresentable => "unrepresentable",
             Self::Lift => "lift",
+            Self::DeviceRange => "device-range",
         }
     }
 }

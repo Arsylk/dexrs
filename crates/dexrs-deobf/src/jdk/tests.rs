@@ -2649,3 +2649,329 @@ fn java_base64_folds_below_its_api_level_and_refuses_the_old_mime_skip() {
         assert_eq!(h.heap.export(&v, "[B"), Some(bytes(b"hi")));
     }
 }
+
+/// Plugin run P5 (`docs/DEOBF.md` §10.2): the `AndroidApiHandler` members §3.2 routes to Rust
+/// that P4 left out, each an exact port of the AOSP code its citation names, positive and
+/// negative.
+#[test]
+fn p5_android_ports_fold_exactly_and_refuse_elsewhere() {
+    const TU: &str = "Landroid/text/TextUtils;";
+    let mut h = TestHost::with_sdk(21);
+    let s = h.s("ab\u{1f600}c");
+    // getOffsetBefore / After on a String: 0 and 1, the end, surrogate pairs.
+    let before = "(Ljava/lang/CharSequence;I)I";
+    assert_eq!(
+        ok!(h, TU, "getOffsetBefore", before, [s.clone(), i(0)]),
+        Some(WireValue::Int(0))
+    );
+    assert_eq!(
+        ok!(h, TU, "getOffsetBefore", before, [s.clone(), i(1)]),
+        Some(WireValue::Int(0))
+    );
+    assert_eq!(
+        ok!(h, TU, "getOffsetBefore", before, [s.clone(), i(4)]),
+        Some(WireValue::Int(2))
+    );
+    assert_eq!(
+        ok!(h, TU, "getOffsetBefore", before, [s.clone(), i(3)]),
+        Some(WireValue::Int(2))
+    );
+    assert_eq!(
+        ok!(h, TU, "getOffsetAfter", before, [s.clone(), i(2)]),
+        Some(WireValue::Int(4))
+    );
+    assert_eq!(
+        ok!(h, TU, "getOffsetAfter", before, [s.clone(), i(5)]),
+        Some(WireValue::Int(5))
+    );
+    assert_eq!(
+        ok!(h, TU, "getOffsetAfter", before, [s.clone(), i(4)]),
+        Some(WireValue::Int(5))
+    );
+    // Out of range: charAt throws in the original.
+    assert_eq!(
+        why!(h, TU, "getOffsetBefore", before, [s.clone(), i(9)]),
+        Reason::Throws
+    );
+    assert_eq!(
+        why!(h, TU, "getOffsetAfter", before, [s.clone(), i(-3)]),
+        Reason::Throws
+    );
+    // The end-bounded indexOf / lastIndexOf on a String, as their segments run.
+    let ch4 = "(Ljava/lang/CharSequence;CII)I";
+    let t = h.s("abcabc");
+    assert_eq!(
+        ok!(h, TU, "indexOf", ch4, [t.clone(), i(99), i(1), i(6)]),
+        Some(WireValue::Int(2))
+    );
+    assert_eq!(
+        ok!(h, TU, "indexOf", ch4, [t.clone(), i(97), i(1), i(3)]),
+        Some(WireValue::Int(-1))
+    );
+    assert_eq!(
+        ok!(h, TU, "indexOf", ch4, [t.clone(), i(97), i(5), i(2)]),
+        Some(WireValue::Int(-1))
+    );
+    assert_eq!(
+        ok!(h, TU, "lastIndexOf", ch4, [t.clone(), i(97), i(0), i(99)]),
+        Some(WireValue::Int(3))
+    );
+    assert_eq!(
+        ok!(h, TU, "lastIndexOf", ch4, [t.clone(), i(97), i(1), i(2)]),
+        Some(WireValue::Int(-1))
+    );
+    assert_eq!(
+        ok!(h, TU, "lastIndexOf", ch4, [t.clone(), i(97), i(0), i(-1)]),
+        Some(WireValue::Int(-1))
+    );
+    // An end past the string throws in getChars (the first segment), a negative start too.
+    assert_eq!(
+        why!(h, TU, "indexOf", ch4, [t.clone(), i(97), i(0), i(9)]),
+        Reason::Throws
+    );
+    assert_eq!(
+        why!(h, TU, "indexOf", ch4, [t.clone(), i(97), i(-1), i(3)]),
+        Reason::Throws
+    );
+    assert_eq!(
+        why!(h, TU, "lastIndexOf", ch4, [t.clone(), i(97), i(-1), i(3)]),
+        Reason::Throws
+    );
+    let cs4 = "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;II)I";
+    let bc = h.s("bc");
+    let empty = h.s("");
+    assert_eq!(
+        ok!(h, TU, "indexOf", cs4, [t.clone(), bc.clone(), i(2), i(6)]),
+        Some(WireValue::Int(4))
+    );
+    assert_eq!(
+        ok!(h, TU, "indexOf", cs4, [t.clone(), bc.clone(), i(0), i(2)]),
+        Some(WireValue::Int(-1))
+    );
+    assert_eq!(
+        ok!(h, TU, "indexOf", cs4, [t.clone(), empty, i(7), i(0)]),
+        Some(WireValue::Int(7))
+    );
+    // A candidate whose region runs past the haystack throws in regionMatches' getChars.
+    let cd = h.s("cd");
+    assert_eq!(
+        why!(h, TU, "indexOf", cs4, [t.clone(), cd, i(0), i(99)]),
+        Reason::Throws
+    );
+    // Drawable.resolveOpacity.
+    let dr = "Landroid/graphics/drawable/Drawable;";
+    for (a, b, r) in [
+        (-1, -1, -1),
+        (0, -3, 0),
+        (-1, -3, -3),
+        (-1, -2, -2),
+        (-1, 5, -1),
+    ] {
+        assert_eq!(
+            ok!(h, dr, "resolveOpacity", "(II)I", [i(a), i(b)]),
+            Some(WireValue::Int(r)),
+            "{a} {b}"
+        );
+    }
+    // TypedValue: complexToFloat of radix 23p0 and 0p23, complexToFraction by unit.
+    let tv = "Landroid/util/TypedValue;";
+    let f = |v: f32| Some(WireValue::Float(v.to_bits()));
+    assert_eq!(ok!(h, tv, "complexToFloat", "(I)F", [i(0)]), f(0.0));
+    assert_eq!(
+        ok!(h, tv, "complexToFloat", "(I)F", [i(0x0000_0200)]),
+        f(2.0)
+    );
+    assert_eq!(
+        ok!(h, tv, "complexToFloat", "(I)F", [i(0x8000_0030_u32 as i32)]),
+        f(-1.0)
+    );
+    let frac = "(IFF)F";
+    let fl = |v: f32| EvalValue::float(v);
+    assert_eq!(
+        ok!(
+            h,
+            tv,
+            "complexToFraction",
+            frac,
+            [i(0x200), fl(3.0), fl(5.0)]
+        ),
+        f(6.0)
+    );
+    assert_eq!(
+        ok!(
+            h,
+            tv,
+            "complexToFraction",
+            frac,
+            [i(0x201), fl(3.0), fl(5.0)]
+        ),
+        f(10.0)
+    );
+    assert_eq!(
+        ok!(
+            h,
+            tv,
+            "complexToFraction",
+            frac,
+            [i(0x202), fl(3.0), fl(5.0)]
+        ),
+        f(0.0)
+    );
+    assert_eq!(
+        ok!(h, tv, "complexToFraction", frac, [i(0), fl(-3.0), fl(5.0)]),
+        f(-0.0)
+    );
+    assert_eq!(
+        ok!(
+            h,
+            tv,
+            "complexToFraction",
+            frac,
+            [i(0), fl(f32::NAN), fl(5.0)]
+        ),
+        Some(WireValue::Float(0x7fc0_0000))
+    );
+    // CdmaCellLocation.convertQuartSecToDecDegrees: API 17, refused below it by the table.
+    let cdma = "Landroid/telephony/cdma/CdmaCellLocation;";
+    assert_eq!(
+        ok!(h, cdma, "convertQuartSecToDecDegrees", "(I)D", [i(14400)]),
+        Some(WireValue::Double(1.0f64.to_bits()))
+    );
+    assert_eq!(
+        why!(
+            h,
+            cdma,
+            "convertQuartSecToDecDegrees",
+            "(I)D",
+            [i(2_592_001)]
+        ),
+        Reason::Throws
+    );
+    // KeyEvent: getDeadChar's accent 0 everywhere, a repeat or space from API 19.
+    let ke = "Landroid/view/KeyEvent;";
+    assert_eq!(
+        ok!(h, ke, "getDeadChar", "(II)I", [i(0), i(97)]),
+        Some(WireValue::Int(0))
+    );
+    assert_eq!(
+        ok!(h, ke, "getDeadChar", "(II)I", [i(0x60), i(0x20)]),
+        Some(WireValue::Int(0x60))
+    );
+    assert_eq!(
+        why!(h, ke, "getDeadChar", "(II)I", [i(0x60), i(97)]),
+        Reason::Unmodelled
+    );
+    let mut old = TestHost::with_sdk(18);
+    assert_eq!(
+        why!(old, ke, "getDeadChar", "(II)I", [i(0x60), i(0x60)]),
+        Reason::Platform
+    );
+    // Accent 0 below API 19 is DEAD.get(c): a `c` whose high half holds an accent is a DEAD
+    // key there (`ACUTE | 'A'` gives U+00C1 at 1.6 to 4.0.1), so only a 16-bit `c` folds;
+    // from API 19 every `c` gives 0.
+    let mut ics = TestHost::with_sdk(14);
+    assert_eq!(
+        why!(ics, ke, "getDeadChar", "(II)I", [i(0), i(0x00B4_0041)]),
+        Reason::Platform
+    );
+    assert_eq!(
+        why!(ics, ke, "getDeadChar", "(II)I", [i(0), i(-1)]),
+        Reason::Platform
+    );
+    assert_eq!(
+        ok!(ics, ke, "getDeadChar", "(II)I", [i(0), i(97)]),
+        Some(WireValue::Int(0))
+    );
+    assert_eq!(
+        ok!(ics, ke, "getDeadChar", "(II)I", [i(0), i(0xFFFF)]),
+        Some(WireValue::Int(0))
+    );
+    assert_eq!(
+        ok!(h, ke, "getDeadChar", "(II)I", [i(0), i(0x00B4_0041)]),
+        Some(WireValue::Int(0))
+    );
+    assert_eq!(
+        ok!(h, ke, "normalizeMetaState", "(I)I", [i(0)]),
+        Some(WireValue::Int(0))
+    );
+    assert_eq!(
+        why!(h, ke, "normalizeMetaState", "(I)I", [i(1)]),
+        Reason::Unmodelled
+    );
+    let e = h.s("");
+    let home = h.s("KEYCODE_HOME");
+    assert_eq!(
+        ok!(
+            h,
+            ke,
+            "keyCodeFromString",
+            "(Ljava/lang/String;)I",
+            [e.clone()]
+        ),
+        Some(WireValue::Int(0))
+    );
+    assert_eq!(
+        why!(h, ke, "keyCodeFromString", "(Ljava/lang/String;)I", [home]),
+        Reason::Unmodelled
+    );
+    let me = "Landroid/view/MotionEvent;";
+    assert_eq!(
+        ok!(h, me, "axisFromString", "(Ljava/lang/String;)I", [e]),
+        Some(WireValue::Int(-1))
+    );
+    let x = h.s("AXIS_X");
+    assert_eq!(
+        why!(h, me, "axisFromString", "(Ljava/lang/String;)I", [x]),
+        Reason::Unmodelled
+    );
+    // Below the citations' confirmed levels the rows refuse (§3.6 P2).
+    let mut api13 = TestHost::with_sdk(13);
+    let e13 = api13.s("");
+    assert_eq!(
+        why!(api13, me, "axisFromString", "(Ljava/lang/String;)I", [e13]),
+        Reason::Platform
+    );
+    // AndroidCharacter.getMirror: ASCII only.
+    let ac = "Landroid/text/AndroidCharacter;";
+    for (c, m) in [('(', ')'), (']', '['), ('{', '}'), ('>', '<'), ('a', 'a')] {
+        assert_eq!(
+            ok!(h, ac, "getMirror", "(C)C", [i(c as i32)]),
+            Some(WireValue::Char(m as u16)),
+            "{c}"
+        );
+    }
+    assert_eq!(
+        why!(h, ac, "getMirror", "(C)C", [i(0x2208)]),
+        Reason::Unmodelled
+    );
+}
+
+/// The members §14 leaves unported stay unmodelled (`PointF.length` is `Math.hypot`, §3.6 P15;
+/// `ViewConfiguration.getScrollFriction` reads a resource from android-16.0.0_r1;
+/// `Process.getGidForName` is a native `getgrnam`).
+#[test]
+fn p5_unported_android_members_have_no_row() {
+    for (c, n, d) in [
+        ("Landroid/graphics/PointF;", "length", "(FF)F"),
+        (
+            "Landroid/view/ViewConfiguration;",
+            "getScrollFriction",
+            "()F",
+        ),
+        (
+            "Landroid/os/Process;",
+            "getGidForName",
+            "(Ljava/lang/String;)I",
+        ),
+    ] {
+        assert!(super::lookup(c, n, d).is_none(), "{c}.{n}{d}");
+    }
+    // The device-range getters are §11.1's, not rows of this table.
+    for r in super::ranges::RANGES {
+        assert!(
+            super::lookup(r.class, r.name, r.descriptor).is_none(),
+            "{}",
+            r.name
+        );
+    }
+}

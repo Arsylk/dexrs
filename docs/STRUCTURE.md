@@ -319,6 +319,7 @@ ExprKind ::= Lit(Literal) | Local(LocalId) | This | Super | OuterThis(TypeId) | 
           | Cast { ty, e } | InstanceOf { e, ty } | Lambda { params, body } | MethodRef { .. } | ClassLit(JType)
           | SynthCall { class: TypeId, name, recv, type_args, args }   // a call to a synthesised member (below)
           | ExternCall { class: TypeId, name, descriptor, kind, recv, args, type_args }   // plugin phase: a framework method without a MethodId (docs/DEOBF.md §2.2)
+          | ExternField { class: TypeId, name, descriptor }   // plugin run P5: a framework static field without a FieldId, printed `Cls.name` (docs/DEOBF.md §2.2)
           | raw, no Java form: CallSite { site: CallSiteId, args } | MethodHandleConst(MethodHandleId) | MethodTypeConst(ProtoId)
           | Kotlin only (Phase 4): SafeCall, Elvis, NotNull, StringTemplate, When, IfExpr, TryExpr, Range, In, Is
 Stmt    ::= Expr(Expr) | Declare { local: LocalId, init: Option<Expr> } | If { cond, then, else_ }
@@ -334,8 +335,9 @@ NameHint ::= Dex(StringId) | Proposed(Box<str>)                // plugin phase (
 ```
 
 In the plugin phase (`docs/DEOBF.md` §2.2) structure turns an
-`InvokeTarget::Extern` call into `ExternCall` and a `ConstValue::Text` into
-`Literal::Str`, and `MethodAst` gains `notes: Vec<Box<str>>`, comment lines
+`InvokeTarget::Extern` call into `ExternCall`, a `StaticGet` of a
+`FieldTarget::Extern` into `ExternField` (plugin run P5) and a
+`ConstValue::Text` into `Literal::Str`, and `MethodAst` gains `notes: Vec<Box<str>>`, comment lines
 printed before the method's declaration (`docs/DECOMPILE.md` §4, §7).
 
 Calls and field nodes carry ids; the printers add names through the alias

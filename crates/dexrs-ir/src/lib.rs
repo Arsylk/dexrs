@@ -21,10 +21,11 @@
 //!   [`dexrs_model::Symbols`] implements; [`print_to`] appends it to a buffer.
 //! - [`LocalBinding`]s tie the debug info's local variables to the values they hold
 //!   (§6), and [`Fuel`] is the work budget every stage of a method runs under (§7).
-//! - [`MethodIr::texts`] and [`MethodIr::externs`] hold what only the deobfuscation stage
-//!   creates (`docs/DEOBF.md` §2.1): strings the program's pool does not hold
-//!   ([`ConstValue::Text`]) and framework methods without a `MethodId`
-//!   ([`InvokeTarget::Extern`], [`ExternMethod`]). A lifted method has both empty;
+//! - [`MethodIr::texts`], [`MethodIr::externs`] and [`MethodIr::extern_fields`] hold what
+//!   only the deobfuscation stage creates (`docs/DEOBF.md` §2.1): strings the program's
+//!   pool does not hold ([`ConstValue::Text`]), framework methods without a `MethodId`
+//!   ([`InvokeTarget::Extern`], [`ExternMethod`]) and framework static fields without a
+//!   `FieldId` ([`FieldTarget::Extern`], [`ExternField`]). A lifted method has all three empty;
 //!   [`MethodIr::const_string`] reads a pool string and a text alike.
 //!
 //! Building, the side tables and the verifier take time and space near-linear in the size
@@ -98,16 +99,17 @@ pub use dom::DomTree;
 pub use error::{Error, Result};
 pub use fuel::{Fuel, FuelExhausted};
 pub use ids::{
-    ArrayDataId, BlockId, CallSiteId, ExternId, InstId, LocalRangeId, LoopId, MethodHandleId,
-    SwitchId, TextId, ValueId,
+    ArrayDataId, BlockId, CallSiteId, ExternFieldId, ExternId, InstId, LocalRangeId, LoopId,
+    MethodHandleId, SwitchId, TextId, ValueId,
 };
 pub use loops::{BlockSet, CfgEdge, Loops};
 pub use meta::{LineEntry, LocalRange, MethodMeta, TryHandler, TryRange, VarName};
 pub use method::{LocalBinding, MethodIr};
 pub use names::{NameTable, SymbolNames};
 pub use op::{
-    ArrayData, BinOp, CmpOp, ConstValue, ElemKind, ExternMethod, Inst, InvokeKind, InvokeTarget,
-    NumKind, Op, Operands, SwitchCase, SwitchTable, UnOp, split_method_descriptor,
+    ArrayData, BinOp, CmpOp, ConstValue, ElemKind, ExternField, ExternMethod, FieldTarget, Inst,
+    InvokeKind, InvokeTarget, NumKind, Op, Operands, SwitchCase, SwitchTable, UnOp,
+    split_method_descriptor,
 };
 pub use print::{print, print_to};
 pub use value::{Def, RegWidth, TypeHint, Value};

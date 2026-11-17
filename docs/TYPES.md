@@ -91,6 +91,7 @@ under the primitive widening order or `SubtypeOf` for references;
 | `NewInstance`, `NewArray`, `FilledNewArray`, `Const Class/String/MethodHandle/MethodType` | `Exact` |
 | `Const Text` (plugin phase) | `Exact(java.lang.String)` |
 | `Extern` invoke (plugin phase) | arguments `WidensTo` and result `Exact` of the declaration `dexrs_types::resolve_framework_method` finds for the entry's class, name and descriptor, generic signature included (`docs/DEOBF.md` §2.2) |
+| extern field get (plugin phase, `StaticGet` of a `FieldTarget::Extern`) | `Exact` of the entry's type descriptor, not generically (`docs/DEOBF.md` §2.2) |
 | `CheckCast` | result `Exact(target)`, except erasure casts (§3.2) |
 | `InstanceOf`, `ArrayLength` | result `boolean` / `int`; operand a reference, for `ArrayLength` (and `fill-array-data`) an array (§4, repair 2) |
 | `Phi` | `Join(dst, args…)` |

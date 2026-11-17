@@ -362,7 +362,10 @@ impl<'a, 'p> Merge<'a, 'p> {
                 during_everything: true,
                 clinit: d.clinit,
             };
-            if !cv.values.is_empty() {
+            // during(D) is read for a recorded static (§4.6 rule 2) and for a frozen
+            // singleton (§10.6), so it is computed for a class with a candidate too.
+            let singleton = d.sim.as_ref().is_some_and(|x| !x.singletons.is_empty());
+            if !cv.values.is_empty() || singleton {
                 if let Chain::Nodes(roots) = graph.chain(ty, fuel).ok_or(Out)? {
                     let skip = !run_rules.callbacks;
                     let reach = graph.reach(&roots, &[], &[], &[], skip, fuel).ok_or(Out)?;
@@ -433,6 +436,11 @@ impl<'a, 'p> Merge<'a, 'p> {
             facts.push_clinit_order(r);
         }
         facts.set_framework_init_decisions(purity.framework_decisions());
+        // Junk and parity-only statics (§4.8), after init-purity (whose runs never read a
+        // kind) and before the singletons (whose constructions may skip a junk store).
+        m.junk_kinds(&mut graph, facts, fuel)?;
+        // Frozen singletons (§10.6).
+        m.singletons(cx, facts, fuel)?;
         // Instance strings (§4.7).
         let mut dropped = 0u64;
         m.instance_strings(&mut graph, facts, fuel, &mut dropped)?;
@@ -1338,5 +1346,680 @@ fn wire_units(v: &WireValue) -> u64 {
         }
         WireValue::Array(a) => 1 + wire_len(a) as u64,
         _ => 1,
+    }
+}
+
+/// One frozen singleton the merge decided (§10.6): the static, its class, the object's class
+/// and the readable fields.
+type Frozen = (FieldId, TypeId, TypeId, Vec<(FieldId, WireValue)>);
+
+/// Whether a field's type is integral (a parity static's, §4.8).
+/// The array dimensions of type `desc` (`0` for no array).
+fn array_dims(desc: &str) -> usize {
+    desc.bytes().take_while(|&b| b == b'[').count()
+}
+
+/// How deep arrays nest in `v`: `0` for no array, `1` for an array holding no array, and so
+/// on. Iterative, over every element.
+fn array_depth(v: &WireValue) -> usize {
+    let mut deepest = 0;
+    let mut work: Vec<(&WireValue, usize)> = vec![(v, 0)];
+    while let Some((w, d)) = work.pop() {
+        let WireValue::Array(a) = w else { continue };
+        deepest = deepest.max(d + 1);
+        if let WireArray::Ref { items, .. } = a {
+            work.extend(items.iter().map(|i| (i, d + 1)));
+        }
+    }
+    deepest
+}
+
+fn integral(desc: &str) -> bool {
+    matches!(desc, "I" | "J" | "S" | "B" | "C" | "Z")
+}
+
+impl Merge<'_, '_> {
+    /// Whether a reflective, method-handle, `Unsafe`, `VarHandle` or updater write may reach
+    /// field `info` under `rules` (§4.3; an unresolved one reaching a static only under rule
+    /// (a)), or a method handle names it.
+    fn written_elsewhere(
+        &mut self,
+        info: &FieldInfo<'_>,
+        rules: Rules,
+        fuel: &mut Fuel,
+    ) -> Result<bool, Out> {
+        if self.handle_fields.contains(&info.id) {
+            return Ok(true);
+        }
+        let p = self.program;
+        let offsets = self.refl.static_offsets;
+        let world = if rules.writes {
+            self.strict.as_ref()
+        } else {
+            self.trusting.as_ref()
+        }
+        .ok_or(Out)?;
+        world
+            .writes
+            .reaches_field(p, &mut self.supers, info, rules.writes, offsets, fuel)
+    }
+
+    /// Whether a reflective lookup may obtain field `info` (§4.4): one resolved to it, or,
+    /// for a static only under rule (b) and for an instance field always, an unresolved one
+    /// whose set reaches it.
+    fn obtained(
+        &mut self,
+        info: &FieldInfo<'_>,
+        rules: Rules,
+        fuel: &mut Fuel,
+    ) -> Result<bool, Out> {
+        let p = self.program;
+        let world = if rules.writes {
+            self.strict.as_ref()
+        } else {
+            self.trusting.as_ref()
+        }
+        .ok_or(Out)?;
+        if world.lookups.exact(info.id) {
+            return Ok(true);
+        }
+        if info.is_static && !rules.lookups {
+            return Ok(false);
+        }
+        world
+            .lookups
+            .reaches_field(p, &mut self.supers, info, true, false, fuel)
+    }
+
+    /// The junk and parity-only statics (§4.8) under the run's rules, recorded into `facts`
+    /// with the `trust-statics` rule each rests on. None when a method is unscanned (§4.1).
+    #[allow(
+        clippy::too_many_lines,
+        clippy::many_single_char_names,
+        reason = "§4.8's candidates and initial parities for one program, kept together, in \
+                  the merge's short names"
+    )]
+    fn junk_kinds(
+        &mut self,
+        graph: &mut Graph<'_, '_>,
+        facts: &mut EvalFacts,
+        fuel: &mut Fuel,
+    ) -> Result<(), Out> {
+        if self.unscanned.disqualifies() {
+            return Ok(());
+        }
+        let p = self.program;
+        let s = p.symbols();
+        let mut jf = super::junk::JunkFacts::default();
+        for d in self.data {
+            for ms in &d.methods {
+                jf.add(&ms.junk, fuel).ok_or(Out)?;
+            }
+        }
+        // The methods that read each static.
+        let mut readers: HashMap<FieldId, BTreeSet<MethodId>> = HashMap::new();
+        for d in self.data {
+            for ms in &d.methods {
+                charge(fuel, ms.reads.len() as u64)?;
+                for &f in &ms.reads {
+                    if jf.stores.contains_key(&f) && !jf.observed.contains(&f) {
+                        readers.entry(f).or_default().insert(ms.id);
+                    }
+                }
+            }
+        }
+        let by_ty: HashMap<TypeId, usize> = self
+            .data
+            .iter()
+            .enumerate()
+            .map(|(i, d)| (d.ty, i))
+            .collect();
+        // during(D) with every edge followed, per class asked.
+        let mut during: HashMap<TypeId, Option<BTreeSet<MethodId>>> = HashMap::new();
+        // The private statics of primary classes that some `sput` stores and nothing
+        // observes, with their types and initial parities: the parity of §10.5's value (else
+        // even), or, when the class's `<clinit>` prefix stores an integral constant into it
+        // before any read of it there and no method that may run during the class's
+        // initialisation (other than `<clinit>`) reads it, that constant's parity, since no
+        // read can see the value before it.
+        let mut pre: Vec<(TypeId, dexrs_model::FieldDef)> = Vec::new();
+        let mut decls_of: HashMap<TypeId, Option<Box<[dexrs_model::FieldDecl]>>> = HashMap::new();
+        let mut kinds_of: BTreeSet<FieldId> = BTreeSet::new();
+        let mut initial: BTreeMap<FieldId, bool> = BTreeMap::new();
+        let stored: Vec<FieldId> = jf.stores.keys().copied().collect();
+        for f in stored {
+            charge(fuel, 1)?;
+            if jf.observed.contains(&f) {
+                continue;
+            }
+            let Some((c, k)) = p.resolve_field_def(f) else {
+                continue;
+            };
+            let Some(cd) = p.get_class_by_id(c) else {
+                continue;
+            };
+            let Some(fd) = cd.fields.get(k).copied() else {
+                continue;
+            };
+            if p.role(cd.dex) != Role::Primary || !fd.is_static || !fd.access.is_private() {
+                continue;
+            }
+            let desc = s.get_field(fd.id).map_or("", |fs| s.type_desc(fs.ty));
+            if integral(desc) {
+                kinds_of.insert(fd.id);
+                let decls = decls_of
+                    .entry(cd.ty)
+                    .or_insert_with(|| p.field_decls(cd.ty));
+                let constant = decls
+                    .as_ref()
+                    .and_then(|ds| ds.get(k))
+                    .and_then(|dd| dd.constant.as_ref())
+                    .and_then(|v| super::sim::initial_wire(p, desc, v));
+                let mut odd = match constant {
+                    Some(WireValue::Int(v)) => v & 1 != 0,
+                    Some(WireValue::Long(v)) => v & 1 != 0,
+                    Some(WireValue::Short(v)) => v & 1 != 0,
+                    Some(WireValue::Byte(v)) => v & 1 != 0,
+                    Some(WireValue::Char(v)) => v & 1 != 0,
+                    Some(WireValue::Boolean(v)) => v,
+                    _ => false,
+                };
+                let data = by_ty.get(&cd.ty).and_then(|&i| self.data.get(i));
+                let sim = data.and_then(|d| d.sim.as_ref().map(|x| (x, d.clinit)));
+                if let Some((sim, Some(clinit))) = sim {
+                    let store = sim.first_stores.iter().find(|(g, _, _)| *g == fd.id);
+                    if let Some(&(_, k, Some(par))) = store {
+                        let read_after = sim
+                            .reads
+                            .iter()
+                            .find(|(g, _)| *g == fd.id)
+                            .is_none_or(|(_, r)| *r > k)
+                            && sim.reads_all.is_none_or(|r| r > k);
+                        if read_after {
+                            if let std::collections::hash_map::Entry::Vacant(e) =
+                                during.entry(cd.ty)
+                            {
+                                let set = match graph.chain(cd.ty, fuel).ok_or(Out)? {
+                                    Chain::Nodes(roots) => {
+                                        let r = graph
+                                            .reach(&roots, &[], &[], &[], false, fuel)
+                                            .ok_or(Out)?;
+                                        (!r.everything).then(|| r.methods.into_iter().collect())
+                                    }
+                                    Chain::Truncated => None,
+                                };
+                                e.insert(set);
+                            }
+                            let quiet =
+                                during
+                                    .get(&cd.ty)
+                                    .and_then(Option::as_ref)
+                                    .is_some_and(|set| {
+                                        readers.get(&fd.id).is_none_or(|rs| {
+                                            rs.iter().all(|r| *r == clinit || !set.contains(r))
+                                        })
+                                    });
+                            if quiet {
+                                odd = par;
+                            }
+                        }
+                    }
+                }
+                initial.insert(fd.id, odd);
+            }
+            pre.push((cd.ty, fd));
+        }
+        if pre.is_empty() {
+            return Ok(());
+        }
+        let run = self.rules;
+        let decide = |m: &mut Self, rules: Rules, fuel: &mut Fuel| -> Result<_, Out> {
+            let mut cands = BTreeSet::new();
+            for (ty, fd) in &pre {
+                let info = FieldInfo::of(p, *ty, fd);
+                if !m.written_elsewhere(&info, rules, fuel)? && !m.obtained(&info, rules, fuel)? {
+                    cands.insert(fd.id);
+                }
+            }
+            super::junk::resolve(&cands, &jf, &kinds_of, &initial, fuel).ok_or(Out)
+        };
+        let kinds = decide(self, run, fuel)?;
+        // With trust-statics, the kinds the strict rules would not give, under the first rule
+        // of the ladder that drops them (only (a) and (b) bear on §4.8).
+        let mut rests: BTreeMap<FieldId, TrustRule> = BTreeMap::new();
+        if run == Rules::TRUSTING && !kinds.is_empty() {
+            for (rules, rule) in Rules::LADDER.into_iter().take(2) {
+                let strict = decide(self, rules, fuel)?;
+                for (f, k) in &kinds {
+                    if !rests.contains_key(f) && strict.get(f) != Some(k) {
+                        rests.insert(*f, rule);
+                    }
+                }
+            }
+        }
+        // A static whose value the facts record (§4.6) keeps it: its reads fold to the value,
+        // which a kind would replace by an unknown or a parity. It stays in the fixpoint
+        // above, so the statics its values flow into keep their proofs.
+        for (f, k) in kinds {
+            charge(fuel, 1)?;
+            if facts.static_fact(f).is_none() {
+                facts.insert_static_kind(f, k);
+                if let Some(r) = rests.get(&f) {
+                    facts.set_kind_rests(f, *r);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The construction-only methods (§10.6, `KeyData.resolveConstructionOnly`) among those
+    /// it matters for: the greatest set of instance methods of primary classes, not
+    /// constructors, that every call which may dispatch to them (`possible_targets`) makes on
+    /// its own `this` from a constructor of their class or from another such method of it,
+    /// which no method handle or `invoke-custom` reaches, which override no framework method
+    /// (a framework callback may run them on any object), and of a class no unresolved
+    /// reflective invocation may denote (§4.2). Only the methods that write or leak, from
+    /// their own `this`, an array field of `relevant` are asked about, with the methods that
+    /// call them on `this` (whose own status decides theirs); the call sites examined are
+    /// those whose named method has the name and prototype of one asked about, so that
+    /// `possible_targets` is asked only for them.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the worklist over the call sites and the fixpoint, kept together"
+    )]
+    fn construction_only(
+        &mut self,
+        relevant: &HashSet<FieldId>,
+        fuel: &mut Fuel,
+    ) -> Result<HashSet<MethodId>, Out> {
+        if relevant.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let p = self.program;
+        let syms = p.symbols();
+        let data = self.data;
+        let mut direct: HashSet<MethodId> = HashSet::new();
+        for d in data {
+            for ms in &d.methods {
+                charge(fuel, 1 + ms.direct.len() as u64)?;
+                direct.extend(ms.direct.iter().copied());
+            }
+        }
+        // Whether a method may be construction-only, and its class.
+        let mut reflected: HashMap<TypeId, bool> = HashMap::new();
+        let mut eligible =
+            |m: &mut Self, id: MethodId, fuel: &mut Fuel| -> Result<Option<TypeId>, Out> {
+                charge(fuel, 1)?;
+                let Some(&(ci, mi)) = m.scans.get(&id) else {
+                    return Ok(None);
+                };
+                let Some(d) = data.get(ci) else {
+                    return Ok(None);
+                };
+                let Some(ms) = d.methods.get(mi) else {
+                    return Ok(None);
+                };
+                let is_static = p
+                    .method_def(ms.id)
+                    .and_then(|(c, k)| c.methods.get(k))
+                    .is_none_or(|md| md.access.is_static());
+                if !d.primary
+                    || is_static
+                    || ms.is_ctor
+                    || ms.is_clinit
+                    || ms.overrides_framework
+                    || direct.contains(&ms.id)
+                {
+                    return Ok(None);
+                }
+                let covered = if let Some(&c) = reflected.get(&d.ty) {
+                    c
+                } else {
+                    let c = m.reflect.covers(p, &mut m.supers, d.ty, fuel)?;
+                    reflected.insert(d.ty, c);
+                    c
+                };
+                Ok((!covered).then_some(d.ty))
+            };
+        // The methods asked about, with their classes.
+        let mut cand: HashMap<MethodId, TypeId> = HashMap::new();
+        let mut work: Vec<MethodId> = Vec::new();
+        for d in data {
+            for ms in &d.methods {
+                charge(fuel, ms.escape.escapes.len() as u64)?;
+                if ms
+                    .escape
+                    .escapes
+                    .iter()
+                    .any(|(f, this)| *this && relevant.contains(f))
+                    && !cand.contains_key(&ms.id)
+                {
+                    if let Some(t) = eligible(self, ms.id, fuel)? {
+                        cand.insert(ms.id, t);
+                        work.push(ms.id);
+                    }
+                }
+            }
+        }
+        // Every call that may dispatch to a method of an examined signature, by target
+        // (whether or not the target is asked about yet): caller, its class, whether it is a
+        // constructor, whether the receiver is its `this`. A call can dispatch only to a
+        // method of the name and prototype it names, so once a signature is examined the
+        // list of each of its methods is complete. One pass over the program's call sites
+        // per round of new signatures; each method asked about is then followed once, after
+        // its signature was examined, whatever the round or order that added it.
+        let mut calls: HashMap<MethodId, Vec<(MethodId, TypeId, bool, bool)>> = HashMap::new();
+        let mut targets: HashMap<(MethodId, u8), Vec<MethodId>> = HashMap::new();
+        let mut sigs_done: HashSet<(dexrs_model::StringId, dexrs_model::ProtoId)> = HashSet::new();
+        while !work.is_empty() {
+            let batch: Vec<MethodId> = std::mem::take(&mut work);
+            let mut sigs: HashSet<(dexrs_model::StringId, dexrs_model::ProtoId)> = HashSet::new();
+            for &m in &batch {
+                if let Some(ms) = syms.get_method(m) {
+                    if sigs_done.insert((ms.name, ms.proto)) {
+                        sigs.insert((ms.name, ms.proto));
+                    }
+                }
+            }
+            if !sigs.is_empty() {
+                for d in data {
+                    for ms in &d.methods {
+                        charge(fuel, 1 + ms.escape.calls.len() as u64)?;
+                        for &(n, kind, on_this) in &ms.escape.calls {
+                            let Some(named) = syms.get_method(n) else {
+                                continue;
+                            };
+                            if !sigs.contains(&(named.name, named.proto)) {
+                                continue;
+                            }
+                            // Asked once per named method and kind; every use charged.
+                            let list = targets
+                                .entry((n, kind as u8))
+                                .or_insert_with(|| p.possible_targets(n, kind));
+                            charge(fuel, 1 + list.len() as u64)?;
+                            for &t in list.iter() {
+                                calls
+                                    .entry(t)
+                                    .or_default()
+                                    .push((ms.id, d.ty, ms.is_ctor, on_this));
+                            }
+                        }
+                    }
+                }
+            }
+            // A caller on `this` from the class of a method asked about that is not a
+            // constructor must be construction-only itself.
+            for m in batch {
+                let class = cand.get(&m).copied();
+                let Some(sites) = calls.get(&m) else { continue };
+                charge(fuel, sites.len() as u64)?;
+                for &(c, cc, ctor, this) in sites {
+                    if this && !ctor && Some(cc) == class && !cand.contains_key(&c) {
+                        if let Some(t) = eligible(self, c, fuel)? {
+                            cand.insert(c, t);
+                            work.push(c);
+                        }
+                    }
+                }
+            }
+        }
+        let mut co: HashSet<MethodId> = cand.keys().copied().collect();
+        loop {
+            charge(fuel, co.len() as u64)?;
+            let bad: Vec<MethodId> = co
+                .iter()
+                .copied()
+                .filter(|m| {
+                    let class = cand.get(m).copied();
+                    calls.get(m).is_none_or(|cs| {
+                        cs.is_empty()
+                            || cs.iter().any(|&(c, cc, ctor, this)| {
+                                !(this && Some(cc) == class && (ctor || co.contains(&c)))
+                            })
+                    })
+                })
+                .collect();
+            if bad.is_empty() {
+                break;
+            }
+            for b in bad {
+                co.remove(&b);
+            }
+        }
+        Ok(co)
+    }
+
+    /// The frozen singletons (§10.6), recorded into `facts`: each candidate of a primary
+    /// class's `<clinit>` prefix whose static has no store but that one and no untrusted
+    /// write, settles before any stale read of an own static (§4.5), and whose object the
+    /// evaluator constructs over the facts recorded so far, on at most half of the merge
+    /// fuel left for all the constructions together. A field of the object is readable when
+    /// it has no untrusted write (§4.3: no `iput` outside a constructor on its own `this`,
+    /// no reflective, method-handle, `Unsafe`, `VarHandle` or updater write) and, when it
+    /// holds an array, no write or leak of the contents outside a construction-only method
+    /// on its own `this` and no reflective lookup obtains it; an array is readable only from
+    /// a field whose declared array type covers every level it nests to (the escape scan
+    /// traces only those, so an array in an `Object` field, or an `int[]` held in an
+    /// `Object[]`, may be written through a cast it does not see). An array field two frozen
+    /// objects share (the same field declaration) is readable in neither: the evaluator
+    /// keeps one copy per field and evaluation. None when a method is unscanned (§4.1).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "§10.6's conditions for one candidate, kept together"
+    )]
+    fn singletons(
+        &mut self,
+        cx: &StageCx<'_>,
+        facts: &mut EvalFacts,
+        fuel: &mut Fuel,
+    ) -> Result<(), Out> {
+        let data = self.data;
+        if self.unscanned.disqualifies()
+            || !data
+                .iter()
+                .any(|d| d.primary && d.sim.as_ref().is_some_and(|x| !x.singletons.is_empty()))
+        {
+            return Ok(());
+        }
+        let p = self.program;
+        let rules = self.rules;
+        // The array fields a frozen object may hold: those of the candidates' classes and
+        // their program superclasses.
+        let mut relevant: HashSet<FieldId> = HashSet::new();
+        let classes: BTreeSet<TypeId> = data
+            .iter()
+            .filter_map(|d| d.sim.as_ref())
+            .flat_map(|x| x.singletons.iter().map(|c| c.class))
+            .collect();
+        for class in classes {
+            for t in std::iter::once(class).chain(p.superclass_chain(class).take(HIERARCHY_LIMIT)) {
+                let Some(tc) = p.class(t) else { continue };
+                charge(fuel, 1 + tc.fields.len() as u64)?;
+                for fd in tc.fields.iter().filter(|fd| !fd.is_static) {
+                    if FieldInfo::of(p, t, fd).desc.starts_with('[') {
+                        relevant.insert(fd.id);
+                    }
+                }
+            }
+        }
+        let co = self.construction_only(&relevant, fuel)?;
+        // Contents written or leaked outside a construction-only method on its own `this`.
+        let mut mutable: HashSet<FieldId> = HashSet::new();
+        for d in data {
+            for ms in &d.methods {
+                charge(fuel, ms.escape.escapes.len() as u64)?;
+                for &(f, from_this) in &ms.escape.escapes {
+                    if relevant.contains(&f) && !(from_this && co.contains(&ms.id)) {
+                        mutable.insert(f);
+                    }
+                }
+            }
+        }
+        // The candidates' statics: their untrusted stores and helper stores.
+        let cand_fields: HashSet<FieldId> = data
+            .iter()
+            .filter_map(|d| d.sim.as_ref())
+            .flat_map(|x| x.singletons.iter().map(|c| c.field))
+            .collect();
+        let mut sites: HashMap<FieldId, BTreeSet<(MethodId, dexrs_model::CodeUnit)>> =
+            HashMap::new();
+        let mut helper_written: HashSet<FieldId> = HashSet::new();
+        for d in data {
+            for ms in &d.methods {
+                charge(fuel, (ms.untrusted.len() + ms.helper_writes.len()) as u64)?;
+                for &(f, at) in &ms.untrusted {
+                    if cand_fields.contains(&f) {
+                        sites.entry(f).or_default().insert((ms.id, at));
+                    }
+                }
+                for f in &ms.helper_writes {
+                    if cand_fields.contains(f) {
+                        helper_written.insert(*f);
+                    }
+                }
+            }
+        }
+        let share = fuel.remaining() / 2;
+        let mut cfuel = Fuel::new(share);
+        let mut frozen: Vec<Frozen> = Vec::new();
+        'classes: for d in data.iter().filter(|d| d.primary) {
+            let (Some(sim), Some(clinit)) = (&d.sim, d.clinit) else {
+                continue;
+            };
+            if sim.singletons.is_empty() {
+                continue;
+            }
+            let Some(cd) = p.get_class_by_id(d.class) else {
+                continue;
+            };
+            // The class's own statics that may hold what the simulation did not see: a read
+            // of one makes every value settling at or after it stale (§4.5). A candidate's
+            // static whose only untrusted store is its own `sput` is not one of them.
+            let only_own = |f: FieldId| {
+                sim.singletons.iter().any(|c| {
+                    c.field == f
+                        && sites.get(&f).is_none_or(|ss| {
+                            ss.iter().all(|&(m, at)| m == clinit && at == c.sput_at)
+                        })
+                })
+            };
+            let mut untrusted_own: HashSet<FieldId> = HashSet::new();
+            for fd in cd.fields.iter().filter(|fd| fd.is_static) {
+                charge(fuel, 1)?;
+                let info = FieldInfo::of(p, cd.ty, fd);
+                let stored = self.untrusted.contains(&fd.id) && !only_own(fd.id);
+                if stored
+                    || helper_written.contains(&fd.id)
+                    || self.written_elsewhere(&info, rules, fuel)?
+                {
+                    untrusted_own.insert(fd.id);
+                }
+            }
+            let mut stale_from = sim
+                .reads
+                .iter()
+                .filter(|(f, _)| untrusted_own.contains(f))
+                .map(|(_, k)| *k)
+                .min();
+            if let Some(k) = sim.reads_all {
+                if !untrusted_own.is_empty() {
+                    stale_from = Some(stale_from.map_or(k, |x| x.min(k)));
+                }
+            }
+            for cand in &sim.singletons {
+                charge(fuel, 1)?;
+                if untrusted_own.contains(&cand.field) || stale_from.is_some_and(|k| cand.pos >= k)
+                {
+                    continue;
+                }
+                if !self.freezable(cand.class) {
+                    continue;
+                }
+                let ecx = crate::eval::EvalCx {
+                    program: p,
+                    facts,
+                    opts: self.opts,
+                    lift: cx.lift,
+                };
+                let built = super::singleton::construct(ecx, clinit, cand, &mut cfuel);
+                if cfuel.is_exhausted() {
+                    break 'classes;
+                }
+                let Some(built) = built else {
+                    continue;
+                };
+                let built: HashMap<FieldId, Option<WireValue>> = built.into_iter().collect();
+                // Every instance field of the object's class and its program superclasses.
+                let mut fields = Vec::new();
+                let mut chain = vec![cand.class];
+                chain.extend(
+                    p.superclass_chain(cand.class)
+                        .take(HIERARCHY_LIMIT)
+                        .filter(|t| p.class(*t).is_some()),
+                );
+                for t in chain {
+                    let Some(tc) = p.class(t) else { continue };
+                    for fd in tc.fields.iter().filter(|fd| !fd.is_static) {
+                        charge(fuel, 1)?;
+                        let info = FieldInfo::of(p, t, fd);
+                        let value = match built.get(&fd.id) {
+                            Some(Some(w)) => w.clone(),
+                            Some(None) => continue,
+                            None => super::sim::default_of(info.desc),
+                        };
+                        if self.untrusted.contains(&fd.id) {
+                            continue;
+                        }
+                        if self.written_elsewhere(&info, rules, fuel)? {
+                            continue;
+                        }
+                        let holds_array = matches!(value, WireValue::Array(_));
+                        // One unit per element and code unit: the walks below and the record.
+                        charge(fuel, crate::value::wire_units(&value) as u64)?;
+                        // The write and leak conditions follow an array only through a
+                        // field of array type, and into its elements only while they are
+                        // arrays by that type: an array held where the declared type does
+                        // not cover it (an `Object` field, an `int[]` in an `Object[]`) may
+                        // be written through a cast that nothing traces.
+                        if array_depth(&value) > array_dims(info.desc) {
+                            continue;
+                        }
+                        if holds_array
+                            && (mutable.contains(&fd.id) || self.obtained(&info, rules, fuel)?)
+                        {
+                            continue;
+                        }
+                        fields.push((fd.id, value));
+                    }
+                }
+                frozen.push((cand.field, cd.ty, cand.class, fields));
+            }
+        }
+        charge(fuel, share - cfuel.remaining())?;
+        // An array field two frozen objects hold is readable in neither.
+        let mut arrays: HashMap<FieldId, u32> = HashMap::new();
+        for (_, _, _, fields) in &frozen {
+            for (f, v) in fields {
+                if matches!(v, WireValue::Array(_)) {
+                    *arrays.entry(*f).or_insert(0) += 1;
+                }
+            }
+        }
+        for (field, decl, class, mut fields) in frozen {
+            fields.retain(|(f, v)| {
+                !matches!(v, WireValue::Array(_)) || arrays.get(f).copied() == Some(1)
+            });
+            facts.insert_singleton(field, decl, class, fields);
+        }
+        Ok(())
+    }
+
+    /// Whether the object's class may be frozen: a program class of a primary entry that is
+    /// neither abstract nor an interface (the evaluator's `new-instance` decides the rest).
+    fn freezable(&self, class: TypeId) -> bool {
+        let p = self.program;
+        p.class(class).is_some_and(|c| {
+            p.role(c.dex) == Role::Primary && !c.is_abstract() && !c.is_interface()
+        })
     }
 }
