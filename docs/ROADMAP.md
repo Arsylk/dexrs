@@ -389,3 +389,39 @@ file of mobywatel. Acceptance:
   corpus (gemalto 165, 385 with `--no-tidy`), the Phase 3 oracles are as high with tidy on as
   off on every variant, and hink has 155 javac files with errors either way;
 - the goldens updated, every changed golden traced to a pass.
+
+### Readability run R1 (decided 2026-11-18)
+
+Two readability items the user raised reading dex-rs side by side with other decompilers
+(decisions in `.orchestration/plugins/decisions-R1.md`). Both are core decompiler
+functionality and correctness comes first: a rewrite happens only where the program's meaning
+is unchanged.
+
+- Char literals in char contexts: an int literal compared with a char operand, an operand of
+  `^`, `&` or `|` next to a char operand, a case label of a char switch, the right side of `=`,
+  `^=`, `&=` and `|=` with a char target, and char-typed arguments, returns and conditional arms
+  where overload resolution and the conditional's type stay the same. Every value prints as a
+  char literal: printable characters as themselves, the rest as escapes javac reads back as the
+  same char (`'\n'`, `'\r'`, `'\''`, `'\\'`, `\uXXXX`). `str.charAt(0) == 66` becomes
+  `str.charAt(0) == 'B'`. In those contexts a char literal takes precedence over §8.1's hex
+  forms; hex stays everywhere else (the user, 2026-11-18). On the base,
+  `charAt(..) <op> <number>` occurs 40 times in hink and 183 times in mobywatel.
+- Anonymous classes inlined at their creation site wherever that is exact. These conditions
+  must hold: one creation site; captures that are effectively final locals or enclosing
+  instances, through a chain of `this$N` fields too; constructor-body stores turned into field
+  initialisers only where JLS §12.5's order and exceptions are kept; superclass constructor
+  arguments that are the creation's arguments; nothing else naming the class. A class that is
+  not inlined keeps the local-class form, and its comment gives the reason. Kotlin coroutine
+  machinery (`ContinuationImpl` and `SuspendLambda` subclasses) stays for Phase 4. On the base,
+  hink places 30 anonymous classes as local classes, and mobywatel places 10,904 (8,785 of
+  them coroutine classes).
+
+Acceptance, besides each rule's exactness argument and its positive and negative tests:
+- AliCrackme_1's `k2015.a1.Main` prints `Main$2` and `Main$2$1` inlined, without their
+  `this$0` and `val$` fields, and recompiles.
+- The local-placed classes are counted by reason, before and after, on the six corpora and
+  the fixtures.
+- The `charAt` shapes are counted before and after.
+- P5's results hold: the Phase 3 oracles on every fixture variant, tidy on and off;
+  neutrality; determinism; hink's javac files with errors no higher than the base; the
+  deobf manifest and oracles; `Check` at most 68 lines.
