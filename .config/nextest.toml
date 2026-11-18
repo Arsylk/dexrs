@@ -1,0 +1,73 @@
+# cargo-nextest settings for scripts/check.sh (docs/TESTING.md, "Running").
+#
+# nextest runs every test in a process of its own and the tests of all binaries side by side,
+# where `cargo test` runs the binaries one after another. Per-process setup (the javacheck
+# build check, `javacheck version`, the platform class set) is paid per test; the oracle
+# caches under target-shared/ are shared on disk either way.
+#
+# The version this configuration was written and checked with. An older nextest stops with a
+# clear error (exit status 92) instead of misreading the settings below; check.sh then runs
+# cargo test instead, as it does for any configuration error. DEXRS_NEXTEST=0 forces cargo test.
+nextest-version = { required = "0.9.152" }
+
+[profile.default]
+# The cap on tests run at once. The JVM-heavy tests and the apk tests below are capped
+# further. NEXTEST_TEST_THREADS or `-j` overrides it; scripts/check.sh sets
+# NEXTEST_TEST_THREADS from RUST_TEST_THREADS when only the latter is set, so the memory rule
+# of a shared machine (RUST_TEST_THREADS=4) holds under nextest too.
+test-threads = 8
+# Report a test still running after 5 minutes, and kill it (its whole process group: the
+# test, its javacheck servers and their child JVMs) after 2 hours, which is over four times
+# the longest test seen (dexrs's deobf_oracle, 1,530 s under load). cargo test has no such
+# bound: there a hung test hangs the run.
+slow-timeout = { period = "300s", terminate-after = 24 }
+fail-fast = false
+
+[test-groups]
+# The binaries whose tests start long-lived or several JVMs at once: javacheck (a server of
+# up to about 500 MB, exec's and probe's child JVMs of up to 512 MB, 2 GB when exec re-runs a
+# failure, and DEXRS_ORACLE_JOBS calls at once in the oracle protocols), the JDK helper of
+# dexrs-deobf and dexrs, and smali's round trip through baksmali and smali. Tests that run
+# javac or javap once for a fixture are not in it.
+jvm = { max-threads = 3 }
+# The ignored apk tests (check.sh --apk, nextest profile `apk` below): each loads, decompiles
+# and exports whole APKs with thread pools of its own, and some compile a whole export with
+# javac through a javacheck server.
+apk = { max-threads = 2 }
+
+[[profile.default.overrides]]
+filter = """
+    binary_id(dexrs::deobf_oracle) | binary_id(dexrs-deobf::oracle) | binary_id(dexrs-naming::oracle)
+    | binary_id(dexrs-testkit::javacheck) | binary_id(dexrs-testkit)
+    | binary_id(dexrs-decompile::profile) | binary_id(dexrs-decompile::exec)
+    | binary_id(dexrs-decompile::recompile) | binary_id(dexrs-decompile::hostile)
+    | binary_id(dexrs-decompile::declarations) | binary_id(dexrs-decompile::rename_short)
+    | binary_id(dexrs-decompile::naming_hooks) | binary_id(dexrs-decompile::pipeline)
+    | binary_id(dexrs-decompile::determinism) | binary_id(dexrs-decompile::stubs)
+    | binary_id(dexrs-decompile::apk)
+    | binary_id(dexrs-idioms::tidy5) | binary_id(dexrs-idioms::tidy_flow)
+    | binary_id(dexrs-idioms::tidy_try) | binary_id(dexrs-idioms::backlog)
+    | binary_id(dexrs-structure::plugin_vocab)
+    | binary_id(dexrs-smali::roundtrip)
+    | binary_id(dexrs-deobf::stubs) | binary_id(dexrs-deobf::helper)
+    | binary_id(dexrs-deobf::helper_fix) | binary_id(dexrs-deobf::helper_samples)
+    | binary_id(dexrs::jdkhelper) | binary_id(dexrs::deobf_crackme)
+    | binary_id(dexrs::deobf_p5_counts) | binary_id(dexrs::deobf_samples)
+"""
+test-group = 'jvm'
+
+# Tests that time themselves against a wall-clock bound run alone: with other tests beside them
+# their ratios and budgets measure the machine, not the code (`apk_model_budgets` met 2.3 s
+# against its 1 s budget while three other apk tests ran).
+[[profile.default.overrides]]
+filter = 'test(/linear/) | test(/_within_budget$/) | test(/apk_model_budgets$/)'
+threads-required = "num-test-threads"
+
+# The profile of check.sh's apk step: every test it runs is in the `apk` group, at most 2 at
+# once whatever NEXTEST_TEST_THREADS says. A profile's own overrides come before those of
+# `default`, which it inherits (the timing tests above still run alone).
+[profile.apk]
+
+[[profile.apk.overrides]]
+filter = 'all()'
+test-group = 'apk'

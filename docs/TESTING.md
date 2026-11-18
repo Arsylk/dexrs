@@ -140,6 +140,196 @@ scripts/check.sh --apk      # also the env-gated real-APK tests
 scripts/build-fixtures.sh   # regenerate fixtures and references
 ```
 
+### Test runner
+
+`check.sh` runs the tests under cargo-nextest when `cargo nextest` is installed,
+and under `cargo test` otherwise. `DEXRS_NEXTEST=0` (or `false`, `no`, `off`)
+forces `cargo test`, and so does a nextest that cannot use
+`.config/nextest.toml` (it exits with 96, or 92 when it is older than the
+0.9.152 the file requires, before building anything; `check.sh` says so and
+goes on with `cargo test`). Both runners select the same tests:
+
+- `cargo nextest run --workspace` and then `cargo test --workspace --doc`, since
+  nextest does not run doctests (they run even when nextest failed, so the
+  step's counts are complete). The release step is the same with
+  `--cargo-profile release-test -p dexrs-deobf` (`cargo test --doc --profile
+  release-test -p dexrs-deobf`).
+- The apk step is `cargo nextest run --workspace --profile apk --cargo-profile
+  release-test --run-ignored only -E 'test(apk)'`, the ignored tests whose
+  names contain `apk`, as `cargo test --workspace --profile release-test --
+  --ignored apk` selects them (40 tests either way on 084afe7; no doctest is
+  ignored).
+- Under `cargo test` the release steps are `cargo test --profile release-test
+  -p dexrs-deobf` and the apk command above.
+
+Concurrency, in `.config/nextest.toml`:
+
+- At most 8 tests at once by default. nextest reads `NEXTEST_TEST_THREADS` (or
+  `-j`), not `RUST_TEST_THREADS`; `check.sh` exports
+  `NEXTEST_TEST_THREADS=$RUST_TEST_THREADS` when only the latter is set, so
+  `RUST_TEST_THREADS=4 scripts/check.sh` runs at most 4 tests at once under
+  either runner. `check.sh` takes no `-j`; set the variable instead.
+- At most 3 at once from the binaries whose tests start long-lived or several
+  JVMs (the `jvm` group: the oracle protocols and every binary that calls
+  javacheck, the JDK helper's tests, smali's round trip). Each such test may
+  hold a javacheck server of 150 to about 500 MB (507 MB seen), exec's child
+  JVM of up to 512 MB (2 GB when it re-runs a failure), and
+  `DEXRS_ORACLE_JOBS` calls at once in the oracles. Tests that run javac or
+  javap once for a fixture are not in the group.
+- The apk step runs in nextest's `apk` profile: at most 2 apk tests at once,
+  whatever `NEXTEST_TEST_THREADS` says. Each loads, decompiles and exports
+  whole APKs with its own thread pools, and some compile a whole export with
+  javac.
+- Tests that time themselves against a wall-clock bound (names with `linear`,
+  ending in `_within_budget`, and `apk_model_budgets`) run alone
+  (`threads-required = "num-test-threads"`): beside other tests their ratios
+  and budgets measure the machine, not the code.
+- A test still running after 5 minutes is reported (`SLOW`), and one still
+  running after 2 hours is killed with its process group (its javacheck
+  servers and their child JVMs) and fails (`TIMEOUT`). The longest test seen
+  took 1,530 s. Under `cargo test` a hung test hangs the run.
+
+Other differences:
+
+- nextest runs every test in a process of its own. The per-process setup
+  (`javacheck()` checks its build and runs `javacheck version`, the class sets
+  load, each test starts its own javacheck servers) is paid per test instead of
+  per binary. The oracle results under `target-shared/oracle` are shared on
+  disk either way; two oracle binaries that start at once may both compute a
+  set and variant, and the first to finish keeps its result.
+- `crates/dexrs/tests/jdkhelper_client.rs` has its own harness: it lists its
+  tests for `--list` as libtest does, none for `--list --ignored`, reads
+  libtest's `--exact`, `--skip` and `--ignored`, and ignores the values of
+  `--format`, `--test-threads` and `--color`. Under nextest (which sets
+  `NEXTEST`), a name that matches none of its tests fails the run instead of
+  passing with nothing run; under `cargo test` a filter meant for another
+  binary matches nothing there, and that passes, as in libtest.
+
+On 084afe7 plus these changes (2026-11-18), `check.sh --apk` cold (no
+target dir, no `target-shared`), 8 build jobs, `RUST_TEST_THREADS=4`, `nice -n
+10`, load average about 6 at the start and 14 to 30 during the debug step:
+3,598 s in all, 23,024 s of CPU. fmt 4 s, clippy 27 s, debug tests 2,404 s
+(build 110 s, nextest 2,289 s: 2,526 passed, 47 skipped; 13 doctests), release
+`dexrs-deobf` 426 s (build 57 s, 365 passed, 8 skipped), doc 8 s, neutrality
+87 s, apk tests 642 s (build 132 s, 40 passed). The same commit without the
+changes took 15,693 s and stopped in the apk step (cargo test, one-shot
+javacheck, release builds with LTO), at a load average of 35 to 105, so the
+two runs differ in load as well as in code. The longest single tests bound
+the debug step: `dexrs-deobf`'s `oracle` 468 s, `dexrs-naming`'s `oracle`
+421 s, `dexrs-deobf`'s `neutrality` 404 s.
+
+#### Output
+
+Every test step of `check.sh` ends with one line:
+
+```
+== result (<step>): <P> passed, <F> failed, <S> skipped; <runner>, exit <N>
+```
+
+`<step>` is `test`, `test (release: dexrs-deobf)` or `apk tests`. The counts
+add up nextest's `Summary [...] N tests run: ...` line (failed counts
+`failed`, `exec failed` and `timed out`; skipped counts ignored tests and,
+in the apk step, every test outside the filter) and the `test result:` lines
+of `cargo test` and of the doctests (skipped = ignored + filtered out). When
+the build fails or the runner stops before it counts anything, the line reads
+`no test counts reported (the build or the runner failed)`. A failing step
+stops `check.sh` after its result line with the runner's exit status:
+**100 from nextest, 101 from cargo test** (and 101 for a build failure under
+either). The script prints `== ok` only when every step passed.
+
+Under nextest, a passing test prints one `PASS [ time] (i/n) <binary> <test>`
+line and its output only when it fails (then between `--- STDOUT:` and
+`--- STDERR:` markers, and again in the list after the Summary line). There
+are no per-binary `test result:` lines except the doctests'. To record a run,
+keep the `== result` lines and, for a failure, the `FAIL` / `TIMEOUT` lines
+and the output nextest prints after them.
+
+#### Debugging under nextest
+
+- Run one test again: `cargo nextest run -p <crate> --test <binary> <name>`
+  (`--cargo-profile release-test` for the release steps, `--run-ignored only`
+  for an ignored test). `cargo test -p <crate> --test <binary> <name>` runs the
+  same test under libtest.
+- `--no-capture` shows a passing test's `println!` and `eprintln!` output,
+  `javacheck_or_skip`'s and `jdkhelper_or_skip`'s `skipping ...` lines among
+  them, which nextest otherwise keeps per test and shows only for a failure.
+- `cargo nextest list -p <crate>` lists what would run; `cargo nextest
+  show-config test-groups` shows which tests are in the `jvm` group.
+
+### javacheck processes
+
+The javacheck calls of a test binary go to long-lived `javacheck serve`
+processes (see "Test support in `dexrs-testkit`" below);
+`DEXRS_JAVACHECK_ONESHOT=1` starts one JVM per call instead, as before. On
+2026-11-17 (on afca234), one binary at a time, one-shot against server, back
+to back
+(wall time, CPU of the JVMs the binary started):
+
+| test binary | one-shot | server |
+|---|---|---|
+| `dexrs-deobf` `tests/oracle.rs` | 466 s, 848 s | 381 s, 515 s |
+| `dexrs-decompile` `tests/exec.rs` | 323 s, 824 s | 294 s, 399 s |
+| `dexrs-decompile` `tests/recompile.rs` | 152 s, 533 s | 35 s, 101 s |
+| `dexrs-testkit` `tests/javacheck.rs` | 172 s, 509 s | 131 s, 480 s |
+
+The oracle runs set `DEXRS_ORACLE_FRESH`, so that neither reads the other's
+results. What remains is javac's own work and the child JVMs of `exec` and
+`probe`. `tests/javacheck.rs` changes least: its exec tests are child-JVM
+bound, and its equivalence test runs every request in both modes.
+
+### Profiles
+
+- `cargo test` builds with the default test profile (opt-level 0, debug
+  assertions and overflow checks on). An opt-level 1 test profile was measured
+  (afca234, full debug run at 2 threads: the binaries' own CPU 9,348 s ->
+  1,320 s, wall 9,726 s -> 5,508 s, for about four times the compile CPU) and
+  not kept: many debug tests guard against a regression through the machine
+  rather than an explicit count, and opt-level 1 makes them weaker. Tests run
+  on 2 MiB (and smaller) stacks so that a walk recursing once per statement
+  overflows (`dexrs-idioms` `tidy_flow`, `tidy5`, `tidy_try`, `labels`;
+  `dexrs-structure`, `dexrs-types`, `dexrs-format`, `dexrs-classfile`,
+  `dexrs-kotlin`, `dexrs-lift`, `dexrs-ir`, `dexrs-ast`), and opt-level 1
+  shrinks the frames 4 to 17 times (median 3.8 times over `dexrs-idioms`), so
+  such a walk would fit. Wall-clock bounds sized for opt-level 0
+  (`dexrs-decompile`'s `hostile` 600 s in a debug build, `dexrs`'s `info` 10
+  s, `dexrs-model`'s `hostile` 10 to 60 s, `dexrs-smali`'s `SCALE_BOUND`,
+  `dexrs-json`'s and `dexrs-plugin`'s 60 s, `dexrs-types`' `bounded_work`)
+  time code of every crate the pipeline runs, so exempting single crates
+  would not keep them: every workspace crate is under one of these tests.
+  Keeping a faster test profile needs those tests to assert depths and
+  amounts of work instead of overflows and seconds.
+  (At opt-level 1 `eval::arith::canon_f64`'s select is also folded away and
+  `Math.sqrt(-1.0)` folds to `0xfff8000000000000`: P2's fix still depends on
+  the optimiser.)
+- Optimising only the dependencies (`[profile.test.package."*"] opt-level =
+  3`) changes nothing measurable: the time is in the workspace's own crates
+  (`dexrs-deobf`'s `mutation` 2,431 s of CPU against 2,348 s,
+  `dexrs-format`'s 1,132 s against 1,163 s). It is not set.
+- `cargo test --release` uses the `release` profile (thin LTO, codegen-units
+  4), not `bench`. `check.sh`'s two release test steps (the `dexrs-deobf`
+  tests and the apk tests) use `--profile release-test` instead
+  (`[profile.release-test]` in `Cargo.toml`: `inherits = "release"`, `lto =
+  false`, `codegen-units = 16`; output in `target/release-test/`). Opt-level 3
+  stays, with debug assertions and overflow checks off, so tests still tell a
+  release build by `cfg!(debug_assertions)` and the evaluator's arithmetic is
+  still checked optimised (P2's NaN canonicalisation); the check no longer
+  covers what LTO alone changes. A clean `cargo test -p dexrs-deobf --no-run`
+  at 2 jobs takes 18 min (1,894 s of CPU) in `release` and 5.4 min (525 s) in
+  `release-test`. The neutrality check keeps `cargo build --release`: it
+  checks the shipped binary. The release-only wall-clock budgets (the embedded
+  class set's 50 ms, `apk_model_budgets`) run on code built without LTO,
+  which can only make them stricter.
+- `check.sh --apk` compiles 22 of its release test units twice:
+  `-p dexrs-deobf` builds `dexrs` without its default features (through
+  `dexrs-testkit`'s `classset` feature), and `--workspace` with them, so
+  `dexrs-testkit` and all 21 `dexrs-deobf` test targets are built again.
+  `-p dexrs-deobf -p dexrs` would share them but also run `dexrs`'s tests in
+  release, which costs more than it saves; `--features dexrs/default` is
+  refused for a package that is not selected. Left as it is.
+- Under nextest the debug build of the test binaries runs at most
+  `CARGO_BUILD_JOBS` rustc processes at once as before; the largest
+  (`dexrs_idioms`) peaks at about 1.1 GB.
+
 ## Differential test details
 
 Two independent oracles check the instruction decoder (`dexrs-insn`) and the
@@ -372,7 +562,36 @@ which git ignores. Every command reads one JSON document and writes one;
   line (`command_line()`, `command()`), the JDK and what `javacheck version`
   printed; `run(command, &JsonValue)` runs one command, and
   `run_with_timeout(command, &JsonValue, Duration)` kills it after the
-  timeout so that a test fails instead of hanging. `javacheck_or_skip(test)`
+  timeout so that a test fails instead of hanging. `parse`, `compile`,
+  `exec` and `probe` go to a pool of `javacheck serve` processes
+  (`tools/javacheck/README.md`, "serve"): one long-lived JVM per call in
+  progress (test threads times `DEXRS_ORACLE_JOBS` in the oracles), started on
+  first use, so a test binary pays for JVM startup and javac's warm-up once
+  per server instead of once per call. `exec` and `probe` still start their
+  child JVMs per request. A server that times out is killed, and one that
+  dies, answers anything but a status line or ends with an internal error
+  (exit status 3, javac's own `StackOverflowError` or `OutOfMemoryError`
+  included) is dropped; the call fails with the error a one-shot run that
+  ended that way gives, and the next call starts a fresh server. The pool
+  keeps at most as many idle servers as there are test threads
+  (`RUST_TEST_THREADS`, else the available parallelism) and stops a server
+  idle for 30 s, so a binary whose later tests call no javacheck does not
+  hold the memory. A server holds 150 to about 500 MB while it runs (507 MB
+  seen), at the JVM's default maximum heap, as the one-shot process does, so
+  an input that fits one fits the other. A server reads its requests on
+  standard input and ends when it closes, so none outlives its test binary.
+  Request files (`<tmp>/javacheck-<pid>-<seq>.json`, `.out`, `.err`) are
+  removed after each call; those a killed test process left are removed by
+  the next process that starts javacheck, once they are ten minutes old.
+  `DEXRS_JAVACHECK_ONESHOT=1` runs every call as its own `java ...
+  javacheck.Main <command> <input>` process, as before. `run_text(mode,
+  command, &JsonValue, timeout)` runs in a given `JavacheckMode` and returns
+  the JSON text as printed; `server_stats()` counts the requests servers
+  answered and the servers started, dropped and retired;
+  `with_own_pool()` and `with_own_pool_limits(cap, idle)` give a tool with a
+  pool and counts of its own, and `server_pids()` the pool's servers, for
+  tests that count or kill servers while other tests of the process use
+  javacheck. `javacheck_or_skip(test)`
   prints `skipping <test>: <reason>` and returns `None` when there is no JDK
   17; a JDK that fails to build the tool fails the test.
 - `compile_java_fixture(jdk, set, out)` compiles a Java set's original classes
@@ -462,6 +681,32 @@ Every test skips with its reason when no JDK 17 is present.
   `missing` with one difference each although the domain cannot call them;
   `budget_ms` 1 leaves every subject `unrun` with `budget_exhausted`; and
   `run_with_timeout` kills a run that takes longer than its timeout.
+- `server_and_one_shot_answer_alike`, on a pool of its own: every request
+  below runs one-shot and through a server, and the two answers must be the
+  same bytes once the value of each `elapsed_ms` member is blanked (and the
+  server's output directory read as the one-shot one's): `parse` and
+  `compile` of every Java fixture set (with its `javac.flags`; each mode
+  compiles into a directory of its own, and the class files must be the same
+  bytes) and `parse` of a unit with a syntax error, four threads at a time;
+  one `exec` of every set, the fixture-command classes against those
+  `compile` wrote, at the default deadline, the two modes at once; and a
+  `probe` of five records on the `arith`, `statics` and `strings` classes
+  (equal, different, a static element, a string call, a refusal and a record
+  that cannot run). The test checks that servers answered those requests. A
+  compile with an option javac rejects and an `exec` input without `sets`
+  fail with the same error text in both modes (`exit status: 1`), a 200 ms
+  timeout reads `did not finish within 0.2 s` in both, the server it killed
+  is counted as dropped, and the next request is answered; on Linux, `kill
+  -9` of the pool's busy server fails its call with `signal: 9` and the next
+  request is answered. About 80 s.
+- `javac_ending_abnormally_is_an_internal_error_in_both_modes`: a source
+  nested 100,000 parentheses deep overflows javac's parser, which catches the
+  `StackOverflowError` and fails without reporting an error. `compile` and
+  `parse` of it fail with `exit status: 3` in both modes, and a server warmed
+  by good compiles is retired after it and replaced.
+- `the_server_pool_keeps_at_most_its_cap_and_stops_idle_servers`: with a cap
+  of 1 and a 2 s idle limit, three calls at once leave one idle server, which
+  stops 2 s later; the next call starts a new one.
 - `exec_offers_the_original_only_what_it_can_receive`: java17's `Shapes`
   against the same source without its sealing (what dex-rs prints from a
   min-api 26 DEX), and a scratch set whose original seals a one-method

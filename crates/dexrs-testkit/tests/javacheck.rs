@@ -27,6 +27,16 @@
 //!   like any other outcome: a recompiled constructor that no longer guards
 //!   re-instantiation is a difference in either direction, and the same failure on both
 //!   sides is an executed call without one.
+//! - `javacheck serve` answers `parse` and `compile` of every Java fixture set, `exec` over
+//!   all of them and `probe` records on their classes with the JSON a one-shot process
+//!   prints, byte for byte but for `elapsed_ms`; its input errors and timeouts read as the
+//!   one-shot ones, and a server killed at a timeout is replaced. The classes `compile`
+//!   writes are alike byte for byte in both modes. The test runs on a pool of its own.
+//! - javac ending abnormally (its own `StackOverflowError`, which it catches and reports no
+//!   error for) is an internal error in both modes, and the server it happened in is
+//!   retired.
+//! - the server pool keeps no more idle servers than its cap and stops those idle past its
+//!   limit.
 //!
 //! Every test skips, saying why, when the machine has no JDK 17 or newer.
 
@@ -48,8 +58,8 @@ use dexrs_container::Artifact;
 use dexrs_format::{Dex, EncodedValue, TypeIdx};
 use dexrs_insn::{Format, Payload, RefKind, insns};
 use dexrs_testkit::{
-    Javacheck, JsonValue, ScratchDir, compile_java_fixture, copy_tree, fixtures_dir,
-    java_fixture_sets, java_fixture_sources, javacheck_or_skip,
+    Javacheck, JavacheckMode, JsonValue, ScratchDir, compile_java_fixture, copy_tree,
+    fixture_set_flags, fixtures_dir, java_fixture_sets, java_fixture_sources, javacheck_or_skip,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -1698,4 +1708,659 @@ fn exec_compares_what_the_original_cannot_build() {
     );
     assert_eq!(num(c, "differences"), 6, "{}", c.to_json());
     assert_eq!(num(c, "original_diverges"), 0, "{}", c.to_json());
+}
+
+// ---------------------------------------------------------------------------------------------
+// serve
+
+/// `text` with the value of every `elapsed_ms` member replaced by `_`: the one part of a
+/// result that is a timing. `Json.pretty` puts every member on a line of its own.
+fn without_timings(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_start();
+        if body.starts_with("\"elapsed_ms\": ") {
+            let indent = &line[..line.len() - body.len()];
+            let comma = if body.trim_end().ends_with(',') {
+                ","
+            } else {
+                ""
+            };
+            let newline = if line.ends_with('\n') { "\n" } else { "" };
+            for part in [indent, "\"elapsed_ms\": _", comma, newline] {
+                out.push_str(part);
+            }
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+/// The input of a request's server run when it is not the one-shot run's: a compile that
+/// writes its classes to a directory of its own, so that the two trees can be compared. The
+/// server's answer names `served_output` where the one-shot answer names `output`.
+struct ServedInput {
+    input: JsonValue,
+    output: String,
+    served_output: String,
+}
+
+/// One request of the equivalence test: its label, command and input, and the server run's
+/// own input when it has one.
+type Request = (String, &'static str, JsonValue, Option<ServedInput>);
+
+/// Runs `command` on `input` one-shot and through a server (on `served.input` when given),
+/// one after the other or, when `together`, at once, and returns the first line where the
+/// two answers differ (timings aside, and the server's output directory read as the
+/// one-shot one's), or `None` when they are alike. Both must succeed.
+fn mode_difference_io(
+    tool: &Javacheck,
+    label: &str,
+    command: &str,
+    input: &JsonValue,
+    served: Option<&ServedInput>,
+    secs: u64,
+    together: bool,
+) -> Option<String> {
+    let limit = Some(Duration::from_secs(secs));
+    let run = |mode: JavacheckMode| {
+        let input = match (mode, served) {
+            (JavacheckMode::Server, Some(s)) => &s.input,
+            _ => input,
+        };
+        tool.run_text(mode, command, input, limit)
+            .unwrap_or_else(|e| panic!("{label}, {mode:?}: {e}"))
+    };
+    let (one, mut served_text) = if together {
+        std::thread::scope(|s| {
+            let served = s.spawn(|| run(JavacheckMode::Server));
+            let one = run(JavacheckMode::OneShot);
+            (one, served.join().unwrap())
+        })
+    } else {
+        (run(JavacheckMode::OneShot), run(JavacheckMode::Server))
+    };
+    if let Some(s) = served {
+        let quoted = |p: &str| JsonValue::str(p).to_json();
+        served_text = served_text.replace(&quoted(&s.served_output), &quoted(&s.output));
+    }
+    let (a, b) = (without_timings(&one), without_timings(&served_text));
+    if a == b {
+        return None;
+    }
+    let at = a
+        .lines()
+        .zip(b.lines())
+        .position(|(x, y)| x != y)
+        .unwrap_or(a.lines().count().min(b.lines().count()));
+    Some(format!(
+        "{label}: line {}: one-shot {:?}, server {:?}",
+        at + 1,
+        a.lines().nth(at),
+        b.lines().nth(at)
+    ))
+}
+
+/// [`mode_difference_io`] on one input.
+fn mode_difference_with(
+    tool: &Javacheck,
+    label: &str,
+    command: &str,
+    input: &JsonValue,
+    secs: u64,
+    together: bool,
+) -> Option<String> {
+    mode_difference_io(tool, label, command, input, None, secs, together)
+}
+
+/// [`mode_difference_with`], one mode after the other.
+fn mode_difference(
+    tool: &Javacheck,
+    label: &str,
+    command: &str,
+    input: &JsonValue,
+    secs: u64,
+) -> Option<String> {
+    mode_difference_with(tool, label, command, input, secs, false)
+}
+
+/// The files under `dir`, by path relative to it, with their bytes.
+fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for e in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else {
+                let bytes = std::fs::read(&path).unwrap();
+                out.insert(path.strip_prefix(root).unwrap().to_path_buf(), bytes);
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(dir, dir, &mut out);
+    out
+}
+
+/// How the class files under `a` and `b` differ, or `None` when the trees are byte for byte
+/// alike.
+fn tree_difference(label: &str, a: &Path, b: &Path) -> Option<String> {
+    let (ta, tb) = (tree(a), tree(b));
+    if ta.is_empty() {
+        return Some(format!("{label}: no classes in {}", a.display()));
+    }
+    let only_a: Vec<&PathBuf> = ta.keys().filter(|k| !tb.contains_key(*k)).collect();
+    let only_b: Vec<&PathBuf> = tb.keys().filter(|k| !ta.contains_key(*k)).collect();
+    let changed: Vec<&PathBuf> = ta
+        .iter()
+        .filter(|(k, v)| tb.get(*k).is_some_and(|w| w != *v))
+        .map(|(k, _)| k)
+        .collect();
+    (!only_a.is_empty() || !only_b.is_empty() || !changed.is_empty()).then(|| {
+        format!(
+            "{label}: class files differ: one-shot only {only_a:?}, server only {only_b:?}, \
+             different bytes {changed:?}"
+        )
+    })
+}
+
+#[test]
+fn server_and_one_shot_answer_alike() {
+    let Some(shared) = javacheck_or_skip("server_and_one_shot_answer_alike") else {
+        return;
+    };
+    // A pool of its own: the counts below, and the server killed at the end, are this
+    // test's, though other tests of the process call javacheck at the same time (cargo test
+    // runs a binary's tests as threads of one process).
+    let own = shared.with_own_pool();
+    let tool = &own;
+    let before = tool.server_stats();
+    let dir = ScratchDir::new("javacheck-modes");
+    let sets = java_fixture_sets();
+    assert!(sets.len() >= 20, "{sets:?}");
+    compile_all(tool, dir.path(), &sets);
+
+    // parse and compile of every set (compile into a directory per mode, whose class files
+    // must be alike; the output path is part of the answer), and parse of a unit with a
+    // syntax error.
+    let broken = write(
+        &dir.join("broken/P.java"),
+        "class P {\n  String s = \"\u{1F600}\";\n  void f( { }\n}\n",
+    );
+    let mut requests: Vec<Request> = vec![(
+        "parse broken".to_string(),
+        "parse",
+        JsonValue::object([("sources", JsonValue::strs([path_str(&broken)]))]),
+        None,
+    )];
+    for set in &sets {
+        let sources: Vec<String> = java_fixture_sources(set)
+            .iter()
+            .map(|p| path_str(p))
+            .collect();
+        let flags = fixture_set_flags("java", set, "javac.flags");
+        requests.push((
+            format!("parse {set}"),
+            "parse",
+            JsonValue::object([
+                ("sources", JsonValue::strs(&sources)),
+                ("flags", JsonValue::strs(&flags)),
+            ]),
+            None,
+        ));
+        let compile = |output: &str| {
+            JsonValue::object([
+                ("sources", JsonValue::strs(&sources)),
+                ("flags", JsonValue::strs(&flags)),
+                ("output", JsonValue::str(output)),
+            ])
+        };
+        let output = path_str(&dir.join(set).join("rec"));
+        let served_output = path_str(&dir.join(set).join("rec-served"));
+        requests.push((
+            format!("compile {set}"),
+            "compile",
+            compile(&output),
+            Some(ServedInput {
+                input: compile(&served_output),
+                output,
+                served_output,
+            }),
+        ));
+    }
+    let n_quick = requests.len();
+    let chunks: Vec<&[Request]> = requests.chunks(requests.len().div_ceil(4)).collect();
+    let mut differences: Vec<String> = std::thread::scope(|s| {
+        let handles: Vec<_> = chunks
+            .into_iter()
+            .map(|chunk| {
+                s.spawn(move || {
+                    chunk
+                        .iter()
+                        .filter_map(|(label, command, input, served)| {
+                            mode_difference_io(
+                                tool,
+                                label,
+                                command,
+                                input,
+                                served.as_ref(),
+                                600,
+                                false,
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect()
+    });
+
+    for set in &sets {
+        differences.extend(tree_difference(
+            &format!("compile {set}"),
+            &dir.join(set).join("rec"),
+            &dir.join(set).join("rec-served"),
+        ));
+    }
+
+    // exec over every set, original classes against the classes compile wrote, at the
+    // default deadline (2 s), which the calls that never end (loops to Integer.MAX_VALUE,
+    // Synchronize.waitNotify) reach under any load and the others do not.
+    let exec_sets: Vec<JsonValue> = sets
+        .iter()
+        .map(|set| {
+            JsonValue::object([
+                ("name", JsonValue::str(set)),
+                (
+                    "original",
+                    JsonValue::strs([path_str(&dir.join(set).join("orig"))]),
+                ),
+                (
+                    "recompiled",
+                    JsonValue::strs([path_str(&dir.join(set).join("rec"))]),
+                ),
+                (
+                    "methods",
+                    JsonValue::Array(dex_methods(&fixtures_dir().join(format!("java-{set}.dex")))),
+                ),
+            ])
+        })
+        .collect();
+    let exec = JsonValue::object([
+        ("variant", JsonValue::str("modes")),
+        ("sets", JsonValue::Array(exec_sets)),
+    ]);
+    differences.extend(mode_difference_with(
+        tool, "exec", "exec", &exec, 3600, true,
+    ));
+
+    // probe: an equal record, a different one, a static element, a string call, a refusal
+    // and a record that cannot run.
+    let int = |v: i64| JsonValue::object([("t", JsonValue::str("int")), ("v", JsonValue::int(v))]);
+    let string =
+        |v: &str| JsonValue::object([("t", JsonValue::str("string")), ("v", JsonValue::str(v))]);
+    let call = |class: &str, name: &str, descriptor: &str, args: Vec<JsonValue>| {
+        JsonValue::object([
+            ("kind", JsonValue::str("call")),
+            ("class", JsonValue::str(class)),
+            ("name", JsonValue::str(name)),
+            ("descriptor", JsonValue::str(descriptor)),
+            ("receiver", JsonValue::Null),
+            ("args", JsonValue::Array(args)),
+        ])
+    };
+    let record = |id: &str, root: JsonValue, value: JsonValue| {
+        JsonValue::object([("id", JsonValue::str(id)), ("root", root), ("value", value)])
+    };
+    let arith = "Lfx/java/arith/Arith;";
+    let records = vec![
+        record(
+            "binary",
+            call(arith, "intBinary", "(II)I", vec![int(7), int(3)]),
+            int(0),
+        ),
+        record(
+            "element",
+            JsonValue::object([
+                ("kind", JsonValue::str("static-element")),
+                (
+                    "field",
+                    JsonValue::object([
+                        ("class", JsonValue::str("Lfx/java/statics/Statics;")),
+                        ("name", JsonValue::str("ARRAY")),
+                        ("descriptor", JsonValue::str("[I")),
+                    ]),
+                ),
+                ("indices", JsonValue::Array(vec![JsonValue::int(1)])),
+            ]),
+            int(2),
+        ),
+        record(
+            "repeat",
+            call(
+                "Lfx/java/strings/Strings;",
+                "repeat",
+                "(Ljava/lang/String;I)Ljava/lang/String;",
+                vec![string("ab"), int(3)],
+            ),
+            string("ababab"),
+        ),
+        record(
+            "other",
+            JsonValue::object([("kind", JsonValue::str("other"))]),
+            int(1),
+        ),
+        record(
+            "missing",
+            call("Lno/such/Class;", "f", "()I", Vec::new()),
+            int(1),
+        ),
+    ];
+    let probe = JsonValue::object([
+        ("deadline_ms", JsonValue::int(10_000)),
+        (
+            "classes",
+            JsonValue::strs(
+                ["arith", "statics", "strings"].map(|set| path_str(&dir.join(set).join("orig"))),
+            ),
+        ),
+        ("records", JsonValue::Array(records)),
+    ]);
+    differences.extend(mode_difference(tool, "probe", "probe", &probe, 600));
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+
+    // Every request above had a server answer it: the comparison was not one-shot twice.
+    let after = tool.server_stats();
+    assert!(
+        after.served - before.served >= n_quick as u64 + 2,
+        "{before:?} -> {after:?}"
+    );
+
+    // Failures read alike: an option javac rejects, an input of the wrong shape.
+    let bad_compile = JsonValue::object([
+        ("sources", JsonValue::strs([path_str(&broken)])),
+        ("flags", JsonValue::strs(["--no-such-javac-option"])),
+        ("output", JsonValue::str(&path_str(&dir.join("bad-out")))),
+    ]);
+    let no_sets = JsonValue::object([("variant", JsonValue::str("no sets"))]);
+    for (command, input) in [("compile", &bad_compile), ("exec", &no_sets)] {
+        let one = tool
+            .run_text(JavacheckMode::OneShot, command, input, None)
+            .unwrap_err();
+        let served = tool
+            .run_text(JavacheckMode::Server, command, input, None)
+            .unwrap_err();
+        assert!(one.contains("exit status: 1"), "{one}");
+        assert_eq!(one, served);
+    }
+
+    // A timeout kills the server running the request, and the next request gets a new one.
+    let (slow_orig, slow_rec) = (dir.join("slow-orig"), dir.join("slow-rec"));
+    for (side, out) in [("so", &slow_orig), ("sr", &slow_rec)] {
+        javac(
+            tool,
+            &["--release", "17"],
+            &[write(&dir.join(format!("{side}/q/Slow.java")), SLOW)],
+            out,
+        );
+    }
+    let slow = JsonValue::object([
+        ("variant", JsonValue::str("modes-slow")),
+        (
+            "sets",
+            JsonValue::Array(vec![JsonValue::object([
+                ("name", JsonValue::str("q")),
+                ("original", JsonValue::strs([path_str(&slow_orig)])),
+                ("recompiled", JsonValue::strs([path_str(&slow_rec)])),
+            ])]),
+        ),
+    ]);
+    for mode in [JavacheckMode::OneShot, JavacheckMode::Server] {
+        let err = tool
+            .run_text(mode, "exec", &slow, Some(Duration::from_millis(200)))
+            .unwrap_err();
+        assert!(
+            err.contains("did not finish within 0.2 s"),
+            "{mode:?}: {err}"
+        );
+    }
+    let parse = &requests[0].2;
+    assert!(mode_difference(tool, "parse after a timeout", "parse", parse, 600).is_none());
+    let last = tool.server_stats();
+    assert!(last.dropped > after.dropped, "{after:?} -> {last:?}");
+    assert!(last.served > after.served, "{after:?} -> {last:?}");
+
+    // A server that dies in the middle of a request fails the call as a one-shot process
+    // killed the same way would, and is replaced.
+    #[cfg(target_os = "linux")]
+    {
+        let killed = std::thread::scope(|s| {
+            let call = s.spawn(|| {
+                tool.run_text(
+                    JavacheckMode::Server,
+                    "exec",
+                    &slow,
+                    Some(Duration::from_secs(600)),
+                )
+            });
+            // The busy server is the one with a child JVM: kill it once it has one.
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(300) {
+                if let Some(pid) = busy_server(&tool.server_pids()) {
+                    let _ = std::process::Command::new("kill")
+                        .args(["-9", &pid.to_string()])
+                        .status();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            call.join().unwrap()
+        });
+        let err = killed.unwrap_err();
+        assert!(
+            err.starts_with("javacheck exec failed (signal: 9 (SIGKILL))"),
+            "{err}"
+        );
+        let before_parse = tool.server_stats();
+        assert!(mode_difference(tool, "parse after a death", "parse", parse, 600).is_none());
+        let end = tool.server_stats();
+        assert!(end.dropped > last.dropped, "{last:?} -> {end:?}");
+        assert!(
+            end.served > before_parse.served,
+            "{before_parse:?} -> {end:?}"
+        );
+    }
+}
+
+/// One of the `javacheck serve` processes `pids` (a pool's) that has a child process of its
+/// own (an `exec` child JVM), from `/proc`.
+#[cfg(target_os = "linux")]
+fn busy_server(pids: &[u32]) -> Option<u32> {
+    let me = std::process::id();
+    let mut parent_of = Vec::new();
+    for e in std::fs::read_dir("/proc").ok()?.flatten() {
+        let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(e.path().join("stat")) else {
+            continue;
+        };
+        // The parent pid is the second field after the parenthesised command name.
+        let ppid = stat
+            .rsplit_once(") ")
+            .and_then(|(_, rest)| rest.split(' ').nth(1))
+            .and_then(|p| p.parse::<u32>().ok());
+        if let Some(ppid) = ppid {
+            parent_of.push((pid, ppid));
+        }
+    }
+    parent_of
+        .iter()
+        .filter(|(pid, ppid)| *ppid == me && pids.contains(pid))
+        .map(|(pid, _)| *pid)
+        .find(|pid| {
+            let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+            let serve = cmdline.split(|b| *b == 0).any(|arg| arg == b"serve");
+            serve && parent_of.iter().any(|(_, ppid)| ppid == pid)
+        })
+}
+
+/// A source nested so deep that javac's parser overflows its stack in any JVM, warm or cold.
+fn too_deep_for_javac(dir: &Path) -> PathBuf {
+    let depth = 100_000;
+    let body = format!("{}x{}", "(".repeat(depth), ")".repeat(depth));
+    write(
+        &dir.join("deep/Deep.java"),
+        &format!("class Deep {{\n  int f(int x) {{\n    return {body};\n  }}\n}}\n"),
+    )
+}
+
+#[test]
+fn javac_ending_abnormally_is_an_internal_error_in_both_modes() {
+    let Some(shared) =
+        javacheck_or_skip("javac_ending_abnormally_is_an_internal_error_in_both_modes")
+    else {
+        return;
+    };
+    // A pool of its own, so that the counts are this test's.
+    let own = shared.with_own_pool();
+    let tool = &own;
+    let dir = ScratchDir::new("javacheck-abnormal");
+    let deep = too_deep_for_javac(dir.path());
+    let good = write(
+        &dir.join("good/Good.java"),
+        "class Good {\n  int f(int x) {\n    return x + 1;\n  }\n}\n",
+    );
+    let compile = |source: &Path, out: &str| {
+        JsonValue::object([
+            ("sources", JsonValue::strs([path_str(source)])),
+            ("output", JsonValue::str(&path_str(&dir.join(out)))),
+        ])
+    };
+    let parse = JsonValue::object([("sources", JsonValue::strs([path_str(&deep)]))]);
+
+    // javac's compile catches its own StackOverflowError, prints its "An exception has
+    // occurred in the compiler" banner and fails without reporting an error. That is no
+    // result: the call fails with javacheck's internal error, exit status 3, in both modes,
+    // so that an oracle cannot read it as sources that compiled. (parse either rethrows the
+    // error, or returns fewer trees than sources, which javacheck reports the same way.)
+    for mode in [JavacheckMode::OneShot, JavacheckMode::Server] {
+        for (command, input) in [
+            ("compile", compile(&deep, "deep-out")),
+            ("parse", parse.clone()),
+        ] {
+            let err = tool.run_text(mode, command, &input, None).unwrap_err();
+            assert!(
+                err.starts_with(&format!("javacheck {command} failed (exit status: 3)")),
+                "{mode:?} {command}: {err}"
+            );
+            assert!(
+                err.contains("StackOverflowError"),
+                "{mode:?} {command}: {err}"
+            );
+            // javac's parse rethrows the error on recent JDKs; its compile never does.
+            if command == "compile" {
+                assert!(
+                    err.contains("ended abnormally"),
+                    "{mode:?} {command}: {err}"
+                );
+            }
+        }
+    }
+
+    // A server warmed by good compiles meets the same input: it answers status 3, exits
+    // and is retired, and the next request goes to a new server.
+    for _ in 0..3 {
+        let ok = tool
+            .run_text(
+                JavacheckMode::Server,
+                "compile",
+                &compile(&good, "good-out"),
+                None,
+            )
+            .unwrap();
+        assert!(ok.contains("\"success\": true"), "{ok}");
+    }
+    let warm = tool.server_stats();
+    let err = tool
+        .run_text(
+            JavacheckMode::Server,
+            "compile",
+            &compile(&deep, "deep-out"),
+            None,
+        )
+        .unwrap_err();
+    assert!(err.contains("exit status: 3"), "{err}");
+    let after = tool.server_stats();
+    assert_eq!(after.dropped, warm.dropped + 1, "{warm:?} -> {after:?}");
+    assert_eq!(after.started, warm.started, "{warm:?} -> {after:?}");
+    let ok = tool
+        .run_text(
+            JavacheckMode::Server,
+            "compile",
+            &compile(&good, "good-out"),
+            None,
+        )
+        .unwrap();
+    assert!(ok.contains("\"success\": true"), "{ok}");
+    let end = tool.server_stats();
+    assert_eq!(end.started, after.started + 1, "{after:?} -> {end:?}");
+    assert_eq!(end.served, after.served + 1, "{after:?} -> {end:?}");
+}
+
+#[test]
+fn the_server_pool_keeps_at_most_its_cap_and_stops_idle_servers() {
+    let Some(shared) =
+        javacheck_or_skip("the_server_pool_keeps_at_most_its_cap_and_stops_idle_servers")
+    else {
+        return;
+    };
+    // At most one idle server, stopped after 2 s idle (the defaults: the test threads, 30 s).
+    let own = shared.with_own_pool_limits(1, Duration::from_secs(2));
+    let tool = &own;
+    let dir = ScratchDir::new("javacheck-pool");
+    let good = write(
+        &dir.join("good/Good.java"),
+        "class Good {\n  int f(int x) {\n    return x + 1;\n  }\n}\n",
+    );
+    let parse = JsonValue::object([("sources", JsonValue::strs([path_str(&good)]))]);
+
+    // Calls at once each get a server of their own; only one of them stays in the pool.
+    std::thread::scope(|s| {
+        for _ in 0..3 {
+            s.spawn(|| {
+                tool.run_text(JavacheckMode::Server, "parse", &parse, None)
+                    .unwrap()
+            });
+        }
+    });
+    let busy = tool.server_stats();
+    assert!(busy.started >= 2, "{busy:?}");
+    assert_eq!(busy.retired, busy.started - 1, "{busy:?}");
+    assert_eq!(busy.dropped, 0, "{busy:?}");
+
+    // The one left stops once it has been idle for its limit.
+    let start = Instant::now();
+    while tool.server_stats().retired < busy.started && start.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let idle = tool.server_stats();
+    assert_eq!(idle.retired, idle.started, "{idle:?}");
+    #[cfg(target_os = "linux")]
+    for pid in tool.server_pids() {
+        assert!(
+            !Path::new(&format!("/proc/{pid}")).exists(),
+            "server {pid} still runs"
+        );
+    }
+
+    // The next call starts a server again.
+    tool.run_text(JavacheckMode::Server, "parse", &parse, None)
+        .unwrap();
+    let end = tool.server_stats();
+    assert_eq!(end.started, idle.started + 1, "{idle:?} -> {end:?}");
 }

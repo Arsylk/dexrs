@@ -49,9 +49,10 @@ pub use deobf::{
     deobf_strip_comments, parse_deobf_manifest,
 };
 pub use javacheck::{
-    Javacheck, Jdk, MIN_JDK_FEATURE, ScratchDir, compile_java_fixture, copy_tree,
-    fixture_set_flags, fixture_src_dir, java_fixture_harness_sources, java_fixture_javac_args,
-    java_fixture_sets, java_fixture_sources, javacheck, javacheck_or_skip, jdk, jdk_feature,
+    Javacheck, JavacheckMode, Jdk, MIN_JDK_FEATURE, ScratchDir, ServerStats, compile_java_fixture,
+    copy_tree, fixture_set_flags, fixture_src_dir, java_fixture_harness_sources,
+    java_fixture_javac_args, java_fixture_sets, java_fixture_sources, javacheck, javacheck_or_skip,
+    jdk, jdk_feature,
 };
 pub use jdkhelper::{
     JdkHelperBuild, jdkhelper, jdkhelper_dir, jdkhelper_or_skip, jdkhelper_sources,

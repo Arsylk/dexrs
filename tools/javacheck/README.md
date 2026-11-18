@@ -19,6 +19,7 @@ java -cp tools/javacheck/build/classes javacheck.Main exec    input.json [-o out
 java -cp tools/javacheck/build/classes javacheck.Main probe   input.json [-o output.json]
 java -cp tools/javacheck/build/classes javacheck.Main version
 java -cp tools/javacheck/build/classes javacheck.Main self-test
+java -cp tools/javacheck/build/classes javacheck.Main serve
 ```
 
 `build.sh` uses the `javac` on `PATH` (or `$JAVAC`) and takes the output
@@ -46,6 +47,9 @@ projection of scalars, collections, cycles, lambdas, throwables and JDK text,
 message sanitising, the recognition of the fallback (in the cause chain,
 during the projection, through failed class initialisation), the signature
 reader and the diff, and prints `javacheck self-test: N of N checks passed`.
+
+`serve` runs `parse`, `compile`, `exec` and `probe` requests in one
+long-lived JVM; see [serve](#serve).
 
 ## parse
 
@@ -107,6 +111,16 @@ unreachable-code, exception and capture errors (`compiler.err.var.might.not.have
 `unreachable.stmt`, `missing.ret.stmt`, `unreported.exception.need.to.catch.or.throw`, ...)
 alongside attribution errors such as `cant.resolve.location`, and writes no
 class file when there is any error. `diagnostics` are in javac's order.
+
+javac fails a round without reporting an error only when it ended abnormally:
+it caught an error of its own (a `StackOverflowError` on deeply nested
+source, an `OutOfMemoryError`, a broken class initialiser), printed its "An
+exception has occurred in the compiler" banner on standard error and
+returned. That is no result, so `compile` then fails as an internal error
+(exit status 3, "javac compile ended abnormally"), never `"success": false`
+with no error. `parse` does the same when javac returns fewer trees than
+sources (recent JDKs rethrow the error from `parse`, which is an internal
+error too).
 
 A diagnostic, in both commands:
 
@@ -694,3 +708,58 @@ or with a negative one.
 fold is checked under each environment of `docs/DEOBF.md` §13.3 by one run
 per environment (`jvm_options` with each locale); a folded constant must
 equal every result.
+
+## serve
+
+One JVM that runs `parse`, `compile`, `exec` and `probe` requests one after
+another, so that a caller with many requests pays for JVM startup and javac's
+warm-up once. `dexrs_testkit` keeps a pool of them (`docs/TESTING.md`).
+
+It first writes `{"ready":true}` on standard output. Then it reads one
+request per line on standard input:
+
+```json
+{"command": "compile", "input": "/abs/in.json", "stdout": "/abs/out", "stderr": "/abs/err"}
+```
+
+and runs `javacheck <command> <input>` as the one-shot command would, with
+its standard output written to the file `stdout` (truncated first) and its
+standard error appended to the file `stderr`; the child JVMs of `exec` and
+`probe` append their standard error to the same file, as they would write it
+to the one-shot process's standard error. Once both files are complete it
+answers one line, `{"status": N}`, N being the exit status the one-shot
+command would have had. A request it cannot read, or one for another command
+or for input `-`, is answered `{"error": ".."}`. Nothing else goes to its
+standard output.
+
+The end of standard input ends the process at once, in the middle of a
+request too, so that a server never outlives its caller; a child JVM still
+running stops by itself when its own standard input closes. The thread that
+reads standard input halts the process however it ends, an error of its own
+included. After an internal error (status 3), javac ending abnormally among
+them, the server answers and exits: the error may have left state behind
+(a class whose initialiser failed) that no later request should meet.
+
+Each request runs with state of its own, as a fresh process would:
+
+- `parse` and `compile` make a new compiler task, diagnostic collector and
+  standard file manager, and close the file manager after the result is
+  built. javac's process-wide caches (the `ct.sym` file system of
+  `--release`, the `jrt:` file system, name tables) hold JDK data only.
+- `exec` and `probe` start their child JVMs per request, as before, and kill
+  them before answering; each run has its own temporary directory. The
+  parent side never loads the classes under test.
+- `System.out` and `System.err` are set to the request's files for the
+  request and reset after it; standard input is an empty stream. No command
+  sets a system property, and none can change the working directory or the
+  environment, which are those the server started with.
+- A pending interrupt of the request thread is cleared before each request.
+- The static fields of the parent side are constants (`List.of` lists,
+  compiled patterns, `Domain.NULL`, `Consts.NONE`), except
+  `Main.childStderr`, which each request sets and resets. The mutable
+  statics of `Child` are only written in a child JVM.
+
+The results are those of the one-shot command but for `elapsed_ms` and what
+depends on time (`budget_ms`, a call that meets its deadline on one run and
+not the other); the stack trace of an internal error has the frames of
+`serve` beneath those of the command.

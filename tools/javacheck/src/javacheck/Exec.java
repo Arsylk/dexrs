@@ -249,7 +249,7 @@ final class Exec {
             cmd.add(System.getProperty("java.class.path"));
             cmd.add("javacheck.Child");
             ProcessBuilder pb = new ProcessBuilder(cmd);
-            pb.redirectError(ProcessBuilder.Redirect.INHERIT);
+            pb.redirectError(Main.childStderr);
             process = pb.start();
             stdin = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
             InputStream out = process.getInputStream();

@@ -2,11 +2,11 @@
 //! fixture sets compiled the way `scripts/build-fixtures.sh` compiles them.
 
 use std::ffi::OsString;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{OnceLock, mpsc};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use crate::json::JsonValue;
@@ -103,13 +103,278 @@ pub fn jdk_feature(version: &str) -> Option<u32> {
     }
 }
 
-/// `tools/javacheck`, built for this test process: the command line that runs it and what
-/// `javacheck version` reported.
+/// How [`Javacheck::run`] and [`Javacheck::run_with_timeout`] run a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JavacheckMode {
+    /// A fresh `java -cp <classes> javacheck.Main <command> <input>` per call: what
+    /// `DEXRS_JAVACHECK_ONESHOT=1` selects.
+    OneShot,
+    /// A request to a long-lived `javacheck serve` process of the tool's pool (the default for
+    /// `parse`, `compile`, `exec` and `probe`; any other command runs one-shot).
+    Server,
+}
+
+impl JavacheckMode {
+    /// The mode of this process: [`OneShot`](Self::OneShot) when `DEXRS_JAVACHECK_ONESHOT`
+    /// is `1`, else [`Server`](Self::Server). Read once.
+    pub fn from_env() -> Self {
+        static MODE: OnceLock<JavacheckMode> = OnceLock::new();
+        *MODE.get_or_init(|| {
+            if std::env::var_os("DEXRS_JAVACHECK_ONESHOT").is_some_and(|v| v == "1") {
+                Self::OneShot
+            } else {
+                Self::Server
+            }
+        })
+    }
+}
+
+/// The commands `javacheck serve` runs.
+const SERVED: [&str; 4] = ["parse", "compile", "exec", "probe"];
+
+/// The most of a server's own standard error kept for a failure report: what the JVM writes
+/// outside any request (its requests' standard error goes to a file per request).
+const SERVER_STDERR_TAIL: usize = 64 * 1024;
+
+/// One `javacheck serve` process: its standard input for requests, a thread that reads its
+/// answer lines, and one that keeps the tail of its own standard error.
+#[derive(Debug)]
+struct Server {
+    child: Child,
+    stdin: ChildStdin,
+    lines: mpsc::Receiver<String>,
+    stderr: Arc<Mutex<Vec<u8>>>,
+    /// Set by the standard error reader once the pipe is closed.
+    stderr_closed: Arc<AtomicBool>,
+    ready: bool,
+}
+
+impl Server {
+    /// Kills the process and waits for it, returning its exit status.
+    fn kill(mut self) -> Option<ExitStatus> {
+        let _ = self.child.kill();
+        self.child.wait().ok()
+    }
+
+    /// Waits for a process that is exiting by itself, killing it after `grace`, and returns
+    /// its exit status.
+    fn wait_exit(&mut self, grace: Duration) -> Option<ExitStatus> {
+        let start = Instant::now();
+        while start.elapsed() < grace {
+            match self.child.try_wait() {
+                Ok(Some(status)) => return Some(status),
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Err(_) => break,
+            }
+        }
+        let _ = self.child.kill();
+        self.child.wait().ok()
+    }
+
+    /// [`wait_exit`](Self::wait_exit) for a server given up on.
+    fn reap(mut self, grace: Duration) -> Option<ExitStatus> {
+        self.wait_exit(grace)
+    }
+
+    /// [`reap`](Self::reap), with the tail of standard error once the pipe has closed.
+    fn reap_with_tail(mut self, grace: Duration) -> (Option<ExitStatus>, Vec<u8>) {
+        let status = self.wait_exit(grace);
+        (status, self.stderr_tail())
+    }
+
+    /// What the process wrote to its own standard error since the last request began. For a
+    /// process that has ended, waits a moment for the reader to see the end of the pipe.
+    fn stderr_tail(&self) -> Vec<u8> {
+        let start = Instant::now();
+        while !self.stderr_closed.load(Ordering::Acquire)
+            && start.elapsed() < Duration::from_secs(2)
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.stderr.lock().map(|b| b.clone()).unwrap_or_default()
+    }
+}
+
+/// The exit status a process ends with when it calls `exit(code)`.
+#[cfg(unix)]
+fn exit_status(code: i64) -> ExitStatus {
+    use std::os::unix::process::ExitStatusExt;
+    ExitStatus::from_raw(((code & 0xff) as i32) << 8)
+}
+
+/// The exit status a process ends with when it calls `exit(code)`.
+#[cfg(windows)]
+fn exit_status(code: i64) -> ExitStatus {
+    use std::os::windows::process::ExitStatusExt;
+    ExitStatus::from_raw(code as u32)
+}
+
+/// What a call reads back: the exit status, standard output and standard error of the
+/// command, as a one-shot process would have left them.
+type Outcome = (ExitStatus, Vec<u8>, Vec<u8>);
+
+/// `tools/javacheck`, built for this test process: the command line that runs it, what
+/// `javacheck version` reported, and the pool of `javacheck serve` processes that
+/// [`run`](Self::run) uses.
 #[derive(Debug)]
 pub struct Javacheck {
     jdk: &'static Jdk,
     classes: PathBuf,
     version: JsonValue,
+    pool: Arc<Pool>,
+}
+
+/// How long a server may stay idle in its pool before it is stopped. A server keeps the heap
+/// of the largest request it ran; one that no call needs gives it back this way.
+const IDLE_LIMIT: Duration = Duration::from_secs(30);
+
+/// How often a pool looks for servers idle past [`IDLE_LIMIT`].
+const REAP_EVERY: Duration = Duration::from_secs(5);
+
+/// The `javacheck serve` processes of a [`Javacheck`], and what they have done.
+#[derive(Debug)]
+struct Pool {
+    /// The most idle servers kept: [`pool_cap`] unless a test chose another.
+    cap: usize,
+    /// How long a server may stay idle: [`IDLE_LIMIT`] unless a test chose another.
+    idle_limit: Duration,
+    /// Idle servers, each with the moment it went idle. A call takes one (or starts one) and
+    /// puts it back after a clean answer, unless the pool already holds `cap` idle ones; a
+    /// server idle for `idle_limit` is stopped.
+    idle: Mutex<Vec<(Server, Instant)>>,
+    /// The process id of every server started.
+    pids: Mutex<Vec<u32>>,
+    /// Requests answered by a server.
+    served: AtomicU64,
+    /// Servers started.
+    started: AtomicU64,
+    /// Servers given up on: timed out, dead, answering garbage, or ended by an internal error.
+    dropped: AtomicU64,
+    /// Healthy servers stopped: idle for `idle_limit`, or one more than `cap`.
+    retired: AtomicU64,
+    /// Set once the thread that stops idle servers runs.
+    reaper: OnceLock<()>,
+}
+
+impl Pool {
+    fn new(cap: usize, idle_limit: Duration) -> Self {
+        Pool {
+            cap: cap.max(1),
+            idle_limit,
+            idle: Mutex::new(Vec::new()),
+            pids: Mutex::new(Vec::new()),
+            served: AtomicU64::new(0),
+            started: AtomicU64::new(0),
+            dropped: AtomicU64::new(0),
+            retired: AtomicU64::new(0),
+            reaper: OnceLock::new(),
+        }
+    }
+
+    /// An idle server that is still running, or `None`. Servers that ended while idle are
+    /// reaped and counted dropped.
+    fn take(&self) -> Option<Server> {
+        loop {
+            let (mut server, _) = self.idle.lock().ok()?.pop()?;
+            if matches!(server.child.try_wait(), Ok(None)) {
+                return Some(server);
+            }
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+            let _ = server.kill();
+        }
+    }
+
+    /// Puts a server that answered cleanly back, or stops it when the pool already holds
+    /// `cap` idle servers.
+    fn put_back(self: &Arc<Self>, server: Server) {
+        let surplus = match self.idle.lock() {
+            Ok(mut idle) if idle.len() < self.cap => {
+                idle.push((server, Instant::now()));
+                None
+            }
+            _ => Some(server),
+        };
+        if let Some(server) = surplus {
+            self.retired.fetch_add(1, Ordering::Relaxed);
+            let _ = server.kill();
+        }
+        self.reaper.get_or_init(|| {
+            let pool = Arc::downgrade(self);
+            let every = REAP_EVERY.min(self.idle_limit / 2);
+            // Without the thread, idle servers stay until the process ends, as they would
+            // under a pool with no idle limit.
+            let _ = std::thread::Builder::new()
+                .name("javacheck-pool-reaper".to_string())
+                .spawn(move || {
+                    loop {
+                        std::thread::sleep(every);
+                        let Some(live) = pool.upgrade() else { break };
+                        live.stop_idle();
+                    }
+                });
+        });
+    }
+
+    /// Stops the servers idle for `idle_limit` or longer.
+    fn stop_idle(&self) {
+        let expired: Vec<(Server, Instant)> = match self.idle.lock() {
+            Ok(mut idle) => {
+                let (expired, kept) = idle
+                    .drain(..)
+                    .partition(|(_, since)| since.elapsed() >= self.idle_limit);
+                *idle = kept;
+                expired
+            }
+            Err(_) => Vec::new(),
+        };
+        for (server, _) in expired {
+            self.retired.fetch_add(1, Ordering::Relaxed);
+            let _ = server.kill();
+        }
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        if let Ok(idle) = self.idle.get_mut() {
+            for (server, _) in idle.drain(..) {
+                let _ = server.kill();
+            }
+        }
+    }
+}
+
+/// The most idle servers a pool keeps: the number of test threads, `RUST_TEST_THREADS` or
+/// else libtest's default, the available parallelism.
+fn pool_cap() -> usize {
+    static CAP: OnceLock<usize> = OnceLock::new();
+    *CAP.get_or_init(|| {
+        std::env::var("RUST_TEST_THREADS")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .or_else(|| {
+                std::thread::available_parallelism()
+                    .ok()
+                    .map(std::num::NonZeroUsize::get)
+            })
+            .unwrap_or(1)
+    })
+}
+
+/// What the `javacheck serve` pool of a [`Javacheck`] has done in this process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServerStats {
+    /// Requests a server answered.
+    pub served: u64,
+    /// Servers started.
+    pub started: u64,
+    /// Servers given up on: killed at a timeout, found dead, answering garbage, or ended by
+    /// an internal error. The next call that finds no idle server starts a new one.
+    pub dropped: u64,
+    /// Healthy servers stopped: idle for 30 s, or put back to a pool that already held as
+    /// many idle servers as there are test threads.
+    pub retired: u64,
 }
 
 impl Javacheck {
@@ -147,19 +412,61 @@ impl Javacheck {
         &self.version
     }
 
+    /// What the pool of `javacheck serve` processes has done in this process.
+    pub fn server_stats(&self) -> ServerStats {
+        ServerStats {
+            served: self.pool.served.load(Ordering::Relaxed),
+            started: self.pool.started.load(Ordering::Relaxed),
+            dropped: self.pool.dropped.load(Ordering::Relaxed),
+            retired: self.pool.retired.load(Ordering::Relaxed),
+        }
+    }
+
+    /// This tool with a pool of servers and counters of its own, for a test that counts what
+    /// the pool does or kills its servers while other tests of the process use the pool of
+    /// [`javacheck`]. Its idle servers stop when it is dropped.
+    #[must_use]
+    pub fn with_own_pool(&self) -> Javacheck {
+        self.with_own_pool_limits(pool_cap(), IDLE_LIMIT)
+    }
+
+    /// [`with_own_pool`](Self::with_own_pool) that keeps at most `cap` idle servers (at
+    /// least one) and stops a server idle for `idle_limit`, for a test of those limits.
+    #[must_use]
+    pub fn with_own_pool_limits(&self, cap: usize, idle_limit: Duration) -> Javacheck {
+        Javacheck {
+            jdk: self.jdk,
+            classes: self.classes.clone(),
+            version: self.version.clone(),
+            pool: Arc::new(Pool::new(cap, idle_limit)),
+        }
+    }
+
+    /// The process ids of the servers this tool's pool has started, running or not.
+    pub fn server_pids(&self) -> Vec<u32> {
+        self.pool.pids.lock().map(|p| p.clone()).unwrap_or_default()
+    }
+
+    /// Kills a server given up on, counting it.
+    fn drop_server(&self, server: Server) -> Option<ExitStatus> {
+        self.pool.dropped.fetch_add(1, Ordering::Relaxed);
+        server.kill()
+    }
+
     /// Runs `javacheck <command>` on `input` (written to a temporary file) and reads the
     /// JSON it prints. `Err` holds the exit status and standard error when it fails, or the
     /// reason its output does not parse. Standard error of a successful run is dropped.
     /// Waits as long as the command runs; [`run_with_timeout`](Self::run_with_timeout)
-    /// bounds the wait.
+    /// bounds the wait. The command runs in the mode of [`JavacheckMode::from_env`].
     pub fn run(&self, command: &str, input: &JsonValue) -> Result<JsonValue, String> {
         self.run_bounded(command, input, None)
     }
 
-    /// [`run`](Self::run) that gives up after `timeout`: javacheck is killed and `Err` says
-    /// so, with what it had written to standard error, so that a test fails instead of
-    /// hanging. javacheck's child JVM stops by itself at its next answer once javacheck is
-    /// gone. For `exec`, its `budget_ms` input ends the run with a partial result instead.
+    /// [`run`](Self::run) that gives up after `timeout`: javacheck (the one-shot process, or
+    /// the server running the request) is killed and `Err` says so, with what it had written
+    /// to standard error, so that a test fails instead of hanging. javacheck's child JVM
+    /// stops by itself at its next answer once javacheck is gone. For `exec`, its
+    /// `budget_ms` input ends the run with a partial result instead.
     pub fn run_with_timeout(
         &self,
         command: &str,
@@ -175,6 +482,20 @@ impl Javacheck {
         input: &JsonValue,
         timeout: Option<Duration>,
     ) -> Result<JsonValue, String> {
+        let text = self.run_text(JavacheckMode::from_env(), command, input, timeout)?;
+        JsonValue::parse(&text).map_err(|e| format!("javacheck {command} printed bad JSON: {e}"))
+    }
+
+    /// [`run`](Self::run) in the given mode, bounded by `timeout` when there is one, and
+    /// returning the JSON text exactly as javacheck printed it. The errors are those of
+    /// `run`, but for one that does not parse.
+    pub fn run_text(
+        &self,
+        mode: JavacheckMode,
+        command: &str,
+        input: &JsonValue,
+        timeout: Option<Duration>,
+    ) -> Result<String, String> {
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let file = std::env::temp_dir().join(format!(
             "javacheck-{}-{}.json",
@@ -183,7 +504,12 @@ impl Javacheck {
         ));
         std::fs::write(&file, input.to_json())
             .map_err(|e| format!("write {}: {e}", file.display()))?;
-        let result = self.run_file(command, &file, timeout);
+        let served = mode == JavacheckMode::Server && SERVED.contains(&command);
+        let result = if served {
+            self.serve_file(command, &file, timeout)
+        } else {
+            self.run_file(command, &file, timeout)
+        };
         let _ = std::fs::remove_file(&file);
         let (status, stdout, stderr) = result?;
         if !status.success() {
@@ -192,9 +518,8 @@ impl Javacheck {
                 String::from_utf8_lossy(&stderr)
             ));
         }
-        let text = String::from_utf8(stdout)
-            .map_err(|e| format!("javacheck {command} printed invalid UTF-8: {e}"))?;
-        JsonValue::parse(&text).map_err(|e| format!("javacheck {command} printed bad JSON: {e}"))
+        String::from_utf8(stdout)
+            .map_err(|e| format!("javacheck {command} printed invalid UTF-8: {e}"))
     }
 
     /// Runs `javacheck <command> <file>` and collects its exit status, standard output and
@@ -204,7 +529,7 @@ impl Javacheck {
         command: &str,
         file: &Path,
         timeout: Option<Duration>,
-    ) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), String> {
+    ) -> Result<Outcome, String> {
         let mut child = self
             .command()
             .arg(command)
@@ -259,11 +584,7 @@ impl Javacheck {
                     let err = stderr
                         .recv_timeout(Duration::from_secs(5))
                         .unwrap_or_default();
-                    return Err(format!(
-                        "javacheck {command} did not finish within {:.1} s and was killed: {}",
-                        limit.as_secs_f64(),
-                        String::from_utf8_lossy(&err)
-                    ));
+                    return Err(timed_out(command, limit, &err));
                 }
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -276,6 +597,260 @@ impl Javacheck {
             .map_err(|_| format!("javacheck {command}: standard output stayed open"))?;
         let err = stderr.recv_timeout(grace).unwrap_or_default();
         Ok((status, out, err))
+    }
+
+    /// Starts a `javacheck serve` process.
+    fn spawn_server(&self) -> std::io::Result<Server> {
+        let mut child = self
+            .command()
+            .arg("serve")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        self.pool.started.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut pids) = self.pool.pids.lock() {
+            pids.push(child.id());
+        }
+        let (Some(stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::other("no pipes to javacheck serve"));
+        };
+        let (tx, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let tail = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&tail);
+        let closed = Arc::new(AtomicBool::new(false));
+        let closed_flag = Arc::clone(&closed);
+        std::thread::spawn(move || {
+            let mut stderr = stderr;
+            let mut buf = [0u8; 8192];
+            while let Ok(n) = stderr.read(&mut buf) {
+                let Some(bytes) = buf.get(..n).filter(|b| !b.is_empty()) else {
+                    break;
+                };
+                if let Ok(mut t) = sink.lock() {
+                    t.extend_from_slice(bytes);
+                    let excess = t.len().saturating_sub(SERVER_STDERR_TAIL);
+                    t.drain(..excess);
+                }
+            }
+            closed_flag.store(true, Ordering::Release);
+        });
+        Ok(Server {
+            child,
+            stdin,
+            lines,
+            stderr: tail,
+            stderr_closed: closed,
+            ready: false,
+        })
+    }
+
+    /// Runs `javacheck <command> <file>` as a request to a server and collects what the
+    /// one-shot process would have left: its exit status, standard output and standard
+    /// error. A server that times out, dies or answers anything but a status line is killed
+    /// (the next call starts a fresh one) and the call fails as a one-shot run that ended
+    /// that way fails.
+    fn serve_file(
+        &self,
+        command: &str,
+        file: &Path,
+        timeout: Option<Duration>,
+    ) -> Result<Outcome, String> {
+        let out_file = file.with_extension("out");
+        let err_file = file.with_extension("err");
+        let (Some(input), Some(stdout), Some(stderr)) =
+            (file.to_str(), out_file.to_str(), err_file.to_str())
+        else {
+            // A request names its files in JSON, which needs UTF-8 paths.
+            return self.run_file(command, file, timeout);
+        };
+        let mut request = JsonValue::object([
+            ("command", JsonValue::str(command)),
+            ("input", JsonValue::str(input)),
+            ("stdout", JsonValue::str(stdout)),
+            ("stderr", JsonValue::str(stderr)),
+        ])
+        .to_json();
+        request.push('\n');
+        // The server appends to the file (its child JVMs too): start it empty, so that no
+        // earlier process's leftover reaches this call's error.
+        if let Err(e) = std::fs::File::create(&err_file) {
+            return Err(format!("create {}: {e}", err_file.display()));
+        }
+        let result = self.serve_request(command, &request, &out_file, &err_file, timeout);
+        let _ = std::fs::remove_file(&out_file);
+        let _ = std::fs::remove_file(&err_file);
+        result
+    }
+
+    /// Writes `request` to an idle server, or to a new one when there is none. A request that
+    /// cannot be written reached no server, so it goes to a fresh one, once.
+    fn send(&self, command: &str, request: &str) -> Result<Server, String> {
+        let mut pooled = self.pool.take();
+        for _ in 0..2 {
+            let mut server = match pooled.take() {
+                Some(s) => s,
+                None => self
+                    .spawn_server()
+                    .map_err(|e| format!("run javacheck {command}: {e}"))?,
+            };
+            if let Ok(mut t) = server.stderr.lock() {
+                t.clear();
+            }
+            let sent = server
+                .stdin
+                .write_all(request.as_bytes())
+                .and_then(|()| server.stdin.flush());
+            if sent.is_ok() {
+                return Ok(server);
+            }
+            let _ = self.drop_server(server);
+        }
+        Err(format!(
+            "run javacheck {command}: cannot write a request to javacheck serve"
+        ))
+    }
+
+    fn serve_request(
+        &self,
+        command: &str,
+        request: &str,
+        out_file: &Path,
+        err_file: &Path,
+        timeout: Option<Duration>,
+    ) -> Result<Outcome, String> {
+        let start = Instant::now();
+        let read_err = || std::fs::read(err_file).unwrap_or_default();
+        let mut server = self.send(command, request)?;
+        loop {
+            let wait = match timeout {
+                Some(limit) => {
+                    let Some(left) = limit.checked_sub(start.elapsed()) else {
+                        let _ = self.drop_server(server);
+                        return Err(timed_out(command, limit, &read_err()));
+                    };
+                    left
+                }
+                None => Duration::from_secs(24 * 3600),
+            };
+            let line = match server.lines.recv_timeout(wait) {
+                Ok(line) => line,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    // The server died in the middle of the request: the call fails with the
+                    // status it ended with, as a one-shot run that died would.
+                    self.pool.dropped.fetch_add(1, Ordering::Relaxed);
+                    let mut err = read_err();
+                    let (status, tail) = server.reap_with_tail(Duration::from_secs(5));
+                    err.extend(tail);
+                    return Ok(died(status, &err));
+                }
+            };
+            if !server.ready && line == r#"{"ready":true}"# {
+                server.ready = true;
+                continue;
+            }
+            let code = JsonValue::parse(&line)
+                .ok()
+                .and_then(|v| v.get("status").and_then(JsonValue::as_i64))
+                .filter(|_| server.ready);
+            let Some(code) = code else {
+                let mut err = format!("javacheck serve answered {line:?}\n").into_bytes();
+                err.extend(read_err());
+                self.pool.dropped.fetch_add(1, Ordering::Relaxed);
+                let (status, tail) = server.reap_with_tail(Duration::ZERO);
+                err.extend(tail);
+                return Ok(died(status, &err));
+            };
+            self.pool.served.fetch_add(1, Ordering::Relaxed);
+            // A failed run's standard output is not read, as for a one-shot run.
+            let out = match std::fs::read(out_file) {
+                Ok(bytes) => Ok(bytes),
+                Err(_) if code != 0 => Ok(Vec::new()),
+                Err(e) => Err(format!(
+                    "javacheck {command}: read {}: {e}",
+                    out_file.display()
+                )),
+            };
+            let err = read_err();
+            if code == 3 {
+                // After an internal error the server exits by itself: whatever went wrong
+                // (javac's own StackOverflowError or OutOfMemoryError among them) may have
+                // left state behind that no later request should meet.
+                self.pool.dropped.fetch_add(1, Ordering::Relaxed);
+                let _ = server.reap(Duration::from_secs(30));
+            } else {
+                self.pool.put_back(server);
+            }
+            return Ok((exit_status(code), out?, err));
+        }
+    }
+}
+
+/// The error of a call that ran past its timeout, with the standard error it had written.
+fn timed_out(command: &str, limit: Duration, stderr: &[u8]) -> String {
+    format!(
+        "javacheck {command} did not finish within {:.1} s and was killed: {}",
+        limit.as_secs_f64(),
+        String::from_utf8_lossy(stderr)
+    )
+}
+
+/// The outcome of a call whose server died or answered garbage: the status it ended with
+/// (a failure even when it ended with 0, since it gave no answer) and the standard error.
+fn died(status: Option<ExitStatus>, stderr: &[u8]) -> Outcome {
+    let status = status.filter(|s| !s.success()).unwrap_or(exit_status(3));
+    (status, Vec::new(), stderr.to_vec())
+}
+
+/// Removes the request files (`javacheck-<pid>-<seq>.json`, `.out`, `.err` in the temporary
+/// directory) that a test process left when it was killed in the middle of a call: those of
+/// a process that no longer runs, untouched for ten minutes. Linux only, since it asks
+/// `/proc` whether the process runs.
+fn sweep_stale_requests() {
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let name = e.file_name();
+            let Some((pid, seq, ext)) = name
+                .to_str()
+                .and_then(|n| n.strip_prefix("javacheck-"))
+                .and_then(|n| n.rsplit_once('.'))
+                .and_then(|(stem, ext)| stem.split_once('-').map(|(p, s)| (p, s, ext)))
+            else {
+                continue;
+            };
+            let ours = matches!(ext, "json" | "out" | "err")
+                && pid.parse::<u32>().is_ok()
+                && seq.parse::<u64>().is_ok();
+            if !ours || Path::new("/proc").join(pid).exists() {
+                continue;
+            }
+            let stale = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age >= Duration::from_secs(600));
+            if stale {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
     }
 }
 
@@ -293,7 +868,9 @@ pub fn javacheck() -> Result<&'static Javacheck, &'static str> {
             jdk,
             classes,
             version: JsonValue::Null,
+            pool: Arc::new(Pool::new(pool_cap(), IDLE_LIMIT)),
         };
+        sweep_stale_requests();
         let out = tool
             .command()
             .arg("version")

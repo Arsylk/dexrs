@@ -107,17 +107,51 @@ fn main() {
             the_jvm_option_variables_never_reach_the_helper,
         ),
     ];
+    // libtest's listing, as cargo-nextest reads it: `--list --format terse` names every test,
+    // and the same with `--ignored` names none, since none is ignored.
     if args.iter().any(|a| a == "--list") {
-        for (name, _) in tests {
-            println!("{name}: test");
+        if !args.iter().any(|a| a == "--ignored") {
+            for (name, _) in tests {
+                println!("{name}: test");
+            }
         }
         return;
     }
-    let filters: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
+    // libtest's flags and their values are not filters. `--exact` matches names exactly, else
+    // a filter (or a `--skip` value) matches the names that contain it. `--ignored` runs the
+    // ignored tests, and there are none.
+    let mut filters: Vec<&String> = Vec::new();
+    let mut skips: Vec<&String> = Vec::new();
+    let mut args_left = args.iter();
+    while let Some(a) = args_left.next() {
+        if a == "--skip" {
+            skips.extend(args_left.next());
+        } else if a == "--format" || a == "--test-threads" || a == "--color" {
+            args_left.next();
+        } else if !a.starts_with('-') {
+            filters.push(a);
+        }
+    }
+    let exact = args.iter().any(|a| a == "--exact");
+    let ignored_only = args.iter().any(|a| a == "--ignored");
+    let matches = |name: &str, f: &str| if exact { name == f } else { name.contains(f) };
     let chosen: Vec<&(&str, fn())> = tests
         .iter()
-        .filter(|(name, _)| filters.is_empty() || filters.iter().any(|f| name.contains(f.as_str())))
+        .filter(|_| !ignored_only)
+        .filter(|(name, _)| filters.is_empty() || filters.iter().any(|f| matches(name, f)))
+        .filter(|(name, _)| !skips.iter().any(|f| matches(name, f)))
         .collect();
+    // cargo-nextest runs one test per process and names it: when nothing here has that
+    // name, the test did not run, which must not read as a pass. (Under cargo test a filter
+    // meant for another binary matches nothing here, and libtest passes that.)
+    if chosen.is_empty()
+        && !filters.is_empty()
+        && !ignored_only
+        && std::env::var_os("NEXTEST").is_some()
+    {
+        println!("no test of this harness matches {filters:?} (exact: {exact})");
+        std::process::exit(101);
+    }
     println!("\nrunning {} tests", chosen.len());
     let mut failed = Vec::new();
     for (name, test) in chosen.iter().copied() {
