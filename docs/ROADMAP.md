@@ -777,3 +777,77 @@ Acceptance, besides each rule's exactness argument and its positive and negative
 - P5's results hold: the Phase 3 oracles on every fixture variant, tidy on and off;
   neutrality; determinism; hink's javac files with errors no higher than the base; the
   deobf manifest and oracles; `Check` at most 68 lines.
+
+Built in R1 (this commit); its gate passed on 2026-11-19
+(`.orchestration/plugins/reports/R1/stagegate-R1-1.json`, on `scripts/check.sh --apk` run clean:
+2,567 debug, 365 release and 40 apk tests passed). The char literals are `docs/DECOMPILE.md`
+§8.1's char literals row, the last tidy pass, and §7's spelling, which javac reads back for
+each of the 65,536 values. The anonymous classes are §8's anonymous-classes and inner-classes
+rows with seven lifts, each with its exactness argument and its negatives: L1, a read of an
+outer instance through a chain of `this$N` fields (`this.this$1.this$0`); L2, a fresh copy of a
+captured variable that is not effectively final, right before the statement creating the
+class; L3, a captured enclosing instance (`val$this$0`) read as `T.this`; L4, locals of the
+anonymous class's type, retyped to the type written after `new`; L5, any member reached
+through the creation itself; L6, constructor stores after `super(..)` as field initialisers;
+L7, a constructor parameter nothing reads, dropped with its pure argument. §9 gives the
+placement comment its reason. Measured against the base CLI, tidy on (the gate's figures, and
+the units' where the gate cites them):
+- `charAt(..) <op> <number>`: none left on the six corpora or the fixtures, hink 44 to 0 lines
+  and mobywatel 229 to 0 (the unit's count, which finds more than the survey above; the
+  gate's, allowing nested parentheses in the argument, finds none left either), while
+  `charAt(..) <op> 'c'` went from 7 to 51 lines in hink and from 9 to 238 in mobywatel. On hink
+  every hex literal that changed stood beside a `char` operand.
+- Anonymous classes placed as local classes: hink 30 to 5, `AliCrackme_1` 2 to 0,
+  `com.mistral.jon` 57 to 21, CrackMe_OLLVM 44 to 7, gemalto 324 to 298 (74 of them coroutine
+  machinery), mobywatel 11,124 to 10,816, of which those that are not coroutine machinery went
+  from 2,757 to 2,443 (the survey's 10,904 and 8,785 used another count); the fixtures 37 to
+  36, 34 of them coroutine machinery. Placed as members: hink 171 to 165, mobywatel 3,612 to
+  3,504. `k2015.a1.Main` prints `Main$2` as `new View.OnClickListener() { .. }` and `Main$2$1`
+  as `new Thread() { .. }.start()` inside it, with no `this$0` or `val$`, and its unit
+  recompiles (javac reports only `Check.java`'s "code too large", as at the base).
+- hink's javac (javac 25 `--release 17`, android-37's `android.jar`, all 2,651 files): 150
+  files with errors (504 errors) at the base, 149 (503) after, no file with errors that had
+  none at the base; `apk.rs`'s count, the P5 criterion, 154 with tidy on and off against the
+  base's 155.
+- P5's results hold. The Phase 3 oracles, tidy on and off, equal P5's gate figures on every
+  variant: §13.2 565/565, 568/568 and 616/616 recompiled; §13.3 execution coverage 709/710,
+  709/710 and 706/707 with no difference; §13.4 no difference; §13.5 556, 560 and 606 equal;
+  §13.7 2,902 files identical at 1 and 16 threads. The 134 fixtures export identically with the
+  plugin crates compiled in and not enabled. The deobf manifest holds its 225, 63 and 108 row
+  checks, 429 with the helper, and its oracle runs 252 probes, 306 with the helper. `Check`
+  prints 68 lines at min-sdk 21 with `string-decrypt`, its only changes `arr[i] ^= 't'` and
+  `arr[i] ^= 'g'`, and recompiles. Export walls are within 10% of the base on five corpora;
+  gemalto's are bimodal for both CLIs, read as the scheduler's mode on the loaded machine.
+
+Left open:
+- The refusals left. On hink, 5 local classes: superclass and interfaces 3
+  (`androidx.lifecycle.x$a`, `t6/c`, `g7/h`), a constructor store reading a variable 1 (`f1/b`),
+  a field with an initialiser already 1 (`f7/a`); of its 165 member placements, 114 are "a
+  declaration has its type" (R8 strengthens field, parameter and return types to the class, and
+  retyping them would change the signatures §13.4 compares) and 27 "named by another unit".
+  On mobywatel, of the 2,443 that are not coroutine machinery: read as `C.this` by a class
+  nested in it 953 (Kotlin Flow collectors whose nested emit continuation reads them, Phase
+  4's), not created at one site 524, superclass and interfaces 521, a superclass argument that
+  is no parameter 242, captures kept because a captured value is not a variable 50, a
+  constructor store reading a variable 32, and fewer than 30 each for the other reasons.
+- `androidx.lifecycle.x$a` and the other classes that extend a class and implement an
+  interface (a Kotlin `Lambda` subclass implementing `Function0`): no anonymous form exists.
+  `new Lambda(0) { .. }` is typed `Lambda`, which `r6.d(Function0)` does not accept, and a Java
+  lambda would change the runtime class (`Lambda.toString`, `getArity`).
+- Lifts not built: a constructor store reading a captured, effectively final local as a field
+  initialiser (`private T f = x;`); a constructor that does more than its stores as an instance
+  initializer block; a plain Java class nested in an anonymous class reading its instance
+  through unqualified member access; a generic anonymous class held in a local of the
+  parameterised type (2 in mobywatel); Kotlin function-reference singletons (2 fixture
+  classes).
+- Char literals: masks beside a `char` print as `char` literals (`c & '?'`, `'＀' & c2`),
+  as decided, though they read worse than hex; unassigned code points such as U+FF00 count as
+  printable (dexrs-ast's `is_printable`) and print as themselves; arguments of synthesised
+  helpers, extern calls, variable-arity calls and incomplete overload sets stay `int`.
+- The review minors not fixed: no test isolates the cost of finish's `outer_instance_needed`,
+  since an older, roughly cubic term of finish's placement of the classes no pass placed
+  dominates (106 s for 8,000 such classes in one unit, as at the base); weakening
+  `enclosing_field`'s write-count or creation-argument check fails no test, because the
+  inner-classes pass keeps the intermediate class's `this$0` first on those shapes; tidy5's
+  order test does not assert that every registered tidy pass is in `TIDY_ORDER`; no test
+  assigns a char literal to a `char` field as a statement target.

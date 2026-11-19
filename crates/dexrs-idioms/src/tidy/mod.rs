@@ -102,6 +102,7 @@ pub const TIDY_ORDER: &[&str] = &[
     "array initialisers (widened)",
     "this qualifiers",
     "trailing return",
+    "char literals",
 ];
 
 /// The dead checked catches pass.

@@ -173,6 +173,109 @@ pub(crate) fn outer_class(facts: &UnitFacts<'_>, ty: TypeId) -> Option<TypeId> {
     }
 }
 
+/// Whether class `ty` is Kotlin coroutine machinery: a subclass, through any number of
+/// superclasses, of `kotlin.coroutines.jvm.internal.BaseContinuationImpl` (the runtime parent
+/// of `ContinuationImpl`, `SuspendLambda` and their restricted forms), by its name or, renamed
+/// (R8), by its shape ([`is_base_continuation`]). Phase 4 (Kotlin) reconstructs those classes
+/// as suspend functions and lambdas; the anonymous-classes pass leaves them to it. Bounded by
+/// 64 superclasses.
+pub(crate) fn is_coroutine_machinery(facts: &UnitFacts<'_>, ty: TypeId) -> bool {
+    let mut cur = facts.program.class(ty).and_then(|d| d.superclass);
+    for _ in 0..64 {
+        let Some(s) = cur else {
+            return false;
+        };
+        if desc(facts, s).starts_with("Lkotlin/coroutines/jvm/internal/") {
+            return true;
+        }
+        let Some(def) = facts.program.class(s) else {
+            return false;
+        };
+        if is_base_continuation(facts, def) {
+            return true;
+        }
+        cur = def.superclass;
+    }
+    false
+}
+
+/// Whether program class `def` has the shape of Kotlin's `BaseContinuationImpl` whatever its
+/// name: an abstract class implementing `java.io.Serializable` and an interface that its one
+/// constructor parameter has (the completion `Continuation`), declaring an abstract method
+/// `Object m(Object)` (`invokeSuspend`).
+fn is_base_continuation(facts: &UnitFacts<'_>, def: &dexrs_model::ClassDef) -> bool {
+    if !def.is_abstract() || def.is_interface() {
+        return false;
+    }
+    let Some(ser) = lookup_type(facts, "Ljava/io/Serializable;") else {
+        return false;
+    };
+    if !def.interfaces.contains(&ser) {
+        return false;
+    }
+    let object = facts.program.object_type();
+    let invoke_suspend = def.methods.iter().any(|m| {
+        m.access.is_abstract()
+            && param_types(facts, m.id) == [object]
+            && return_type(facts, m.id) == Some(object)
+    });
+    let completion = def.methods.iter().any(|m| {
+        is_ctor(facts, m.id)
+            && matches!(param_types(facts, m.id), [p] if *p != ser && def.interfaces.contains(p))
+    });
+    invoke_suspend && completion
+}
+
+/// Whether class `from` or one of its supertypes declares a public instance method `name`
+/// with descriptor `proto` (`(..)..`), on the program's and the class set's hierarchy: a
+/// method of that signature that a subclass declares overrides it, so a call of it through
+/// an expression of type `from` dispatches to the subclass's. Bounded by 64 classes; an
+/// unknown supertype answers `false`.
+pub(crate) fn inherits_public_method(
+    facts: &UnitFacts<'_>,
+    from: TypeId,
+    name: &str,
+    proto: &str,
+) -> bool {
+    let symbols = facts.symbols();
+    let mut todo = vec![from];
+    let mut seen: BTreeSet<TypeId> = BTreeSet::new();
+    while let Some(t) = todo.pop() {
+        if !seen.insert(t) || seen.len() > 64 {
+            continue;
+        }
+        let public = |a: AccessFlags| a.is_public() && !a.is_static();
+        if let Some(def) = facts.program.class(t) {
+            let found = def.methods.iter().any(|m| {
+                public(m.access)
+                    && symbols.get_method(m.id).is_some_and(|s| {
+                        symbols.get_string(s.name) == Some(name)
+                            && symbols.proto_descriptor(s.proto) == proto
+                    })
+            });
+            if found {
+                return true;
+            }
+            todo.extend(def.superclass);
+            todo.extend(def.interfaces.iter().copied());
+            continue;
+        }
+        if facts
+            .program
+            .framework_methods(t, name)
+            .iter()
+            .any(|m| &*m.descriptor == proto && public(m.decl.access))
+        {
+            return true;
+        }
+        if let Some(d) = facts.program.class_decl(t) {
+            todo.extend(d.superclass);
+            todo.extend(d.interfaces.iter().copied());
+        }
+    }
+    false
+}
+
 /// The descriptor of type `ty`.
 pub(crate) fn desc<'p>(facts: &UnitFacts<'p>, ty: TypeId) -> &'p str {
     facts.symbols().type_desc(ty)
@@ -589,8 +692,22 @@ pub(crate) fn news_by_type(unit: &UnitAst) -> (News, bool) {
 pub(crate) struct TypeUses {
     exprs: BTreeMap<TypeId, Vec<(usize, Owner)>>,
     decls: BTreeMap<TypeId, Vec<usize>>,
+    /// The declarations naming each class: class position and where in that class.
+    decl_at: BTreeMap<TypeId, Vec<(usize, DeclAt)>>,
     /// Whether every walk was complete.
     pub(crate) complete: bool,
+    /// Whether every declared type was shallow enough to list the classes it names (at most
+    /// 64 levels of type arguments, arrays and bounds).
+    pub(crate) decls_complete: bool,
+}
+
+/// Where in a class a declaration names another class ([`TypeUses::decl_at`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum DeclAt {
+    /// Its superclass or interfaces.
+    Supertypes,
+    /// The member at this position: a field's type, a method's return type or local table.
+    Member(usize),
 }
 
 impl TypeUses {
@@ -598,6 +715,7 @@ impl TypeUses {
     pub(crate) fn new(unit: &UnitAst, facts: &UnitFacts<'_>) -> Self {
         let mut u = Self {
             complete: true,
+            decls_complete: true,
             ..Self::default()
         };
         let mut buf = Vec::new();
@@ -610,22 +728,37 @@ impl TypeUses {
                 u.exprs.entry(*t).or_default().push((ci, owner));
             }
         });
+        let mut part = Vec::new();
         for (ci, k) in unit.classes.iter().enumerate() {
             buf.clear();
+            let mut record = |at: DeclAt, part: &mut Vec<TypeId>, buf: &mut Vec<TypeId>| {
+                part.sort_unstable();
+                part.dedup();
+                for t in part.iter() {
+                    u.decl_at.entry(*t).or_default().push((ci, at));
+                }
+                buf.append(part);
+            };
+            part.clear();
             for t in k.superclass.iter().chain(&k.interfaces) {
-                type_classes(t, &mut buf);
+                u.decls_complete &= type_classes_listed(t, &mut part);
             }
-            for m in &k.members {
+            record(DeclAt::Supertypes, &mut part, &mut buf);
+            for (mi, m) in k.members.iter().enumerate() {
+                part.clear();
                 match m {
                     MemberAst::Method(m) => {
-                        type_classes(&m.ret, &mut buf);
+                        u.decls_complete &= type_classes_listed(&m.ret, &mut part);
                         for d in &m.body.locals {
-                            type_classes(&d.ty, &mut buf);
+                            u.decls_complete &= type_classes_listed(&d.ty, &mut part);
                         }
                     }
-                    MemberAst::Field(f) => type_classes(&f.ty, &mut buf),
+                    MemberAst::Field(f) => {
+                        u.decls_complete &= type_classes_listed(&f.ty, &mut part);
+                    }
                     MemberAst::Class(_) | MemberAst::Synth(_) => {}
                 }
+                record(DeclAt::Member(mi), &mut part, &mut buf);
             }
             buf.sort_unstable();
             buf.dedup();
@@ -636,9 +769,20 @@ impl TypeUses {
         u
     }
 
+    /// The declarations naming `ty`: class position and where in it, in unit order.
+    pub(crate) fn decl_at(&self, ty: TypeId) -> &[(usize, DeclAt)] {
+        self.decl_at.get(&ty).map_or(&[], Vec::as_slice)
+    }
+
     /// The expressions naming `ty`: class position and owner of each.
     pub(crate) fn exprs(&self, ty: TypeId) -> &[(usize, Owner)] {
         self.exprs.get(&ty).map_or(&[], Vec::as_slice)
+    }
+
+    /// The positions of the classes whose declarations (supertypes, fields, return types,
+    /// local tables) name `ty`.
+    pub(crate) fn decl_classes(&self, ty: TypeId) -> &[usize] {
+        self.decls.get(&ty).map_or(&[], Vec::as_slice)
     }
 
     /// Whether a declaration outside class `ci` of the unit, or of another class of the
@@ -1107,6 +1251,30 @@ pub(crate) fn is_pure_value(known: &KnownTypes, e: &Expr) -> bool {
         }
     }
     go(known, e, 0)
+}
+
+/// Adds the classes `ty` names to `out`, as [`type_classes`] does; returns whether `ty` was
+/// shallow enough to list them all (at most 64 levels, where [`type_mentions`] answers
+/// `true` for any class beyond).
+pub(crate) fn type_classes_listed(ty: &JType, out: &mut Vec<TypeId>) -> bool {
+    fn deep(t: &JType, depth: usize) -> bool {
+        if depth > 64 {
+            return true;
+        }
+        match t {
+            JType::Class { args, outer, .. } => {
+                args.iter()
+                    .any(|a| a.ty().is_some_and(|x| deep(x, depth + 1)))
+                    || outer.as_deref().is_some_and(|o| deep(o, depth + 1))
+            }
+            JType::Array(x) => deep(x, depth + 1),
+            JType::Wildcard(a) => a.ty().is_some_and(|x| deep(x, depth + 1)),
+            JType::Intersection(parts) => parts.iter().any(|p| deep(p, depth + 1)),
+            JType::Prim(_) | JType::TypeVar { .. } | JType::Null => false,
+        }
+    }
+    type_classes(ty, out);
+    !deep(ty, 0)
 }
 
 /// Whether `ty` names class `c` anywhere (type arguments, arrays, bounds included).

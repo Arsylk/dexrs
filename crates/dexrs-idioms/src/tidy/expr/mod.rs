@@ -51,6 +51,7 @@ use crate::driver::Pass;
 
 mod bools;
 mod casts;
+mod chars;
 mod constants;
 mod negations;
 mod redundant;
@@ -88,5 +89,7 @@ pub fn passes() -> Vec<&'static dyn Pass> {
         &ARITHMETIC_SIGNS,
         &WIDENED_BOXING,
         &WIDENED_ARRAY_INIT,
+        // Last in tidy::TIDY_ORDER: it runs after every other tidy pass.
+        &chars::CharLiterals,
     ]
 }

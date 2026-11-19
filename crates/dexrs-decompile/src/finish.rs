@@ -1060,9 +1060,7 @@ fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
         } else {
             match info.declared {
                 ClassNesting::Local => (info.outer, "local class placed as a member by dex-rs"),
-                ClassNesting::Anonymous => {
-                    (info.outer, "anonymous class placed as a member by dex-rs")
-                }
+                ClassNesting::Anonymous => (info.outer, ANONYMOUS_AS_MEMBER),
                 ClassNesting::Member | ClassNesting::TopLevel => (info.outer, ""),
             }
         };
@@ -1099,6 +1097,20 @@ fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
         }
         moves.push((id, outer, note));
     }
+    // The class each class of the unit is nested in, for the reads of enclosing instances.
+    let parents: BTreeMap<dexrs_model::TypeId, dexrs_model::TypeId> = ast
+        .classes
+        .iter()
+        .filter_map(|c| {
+            let outer = match cx.program.class_decl(c.ty).map(|d| d.enclosing) {
+                Some(Enclosing::Class(o)) => Some(o),
+                Some(Enclosing::Method(m)) => cx.program.symbols().get_method(m).map(|s| s.class),
+                _ => None,
+            };
+            outer.map(|o| (c.ty, o))
+        })
+        .collect();
+    let needs_outer = outer_instance_needed(&parents, ast);
     let mut move_member =
         |ast: &mut UnitAst, id: ClassId, outer: dexrs_model::TypeId, note: &str| {
             // A class whose code a pass gave `Outer.this` (the inner-classes pass removed its
@@ -1106,7 +1118,7 @@ fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
             let inner = by_id
                 .get(&id)
                 .and_then(|&i| ast.classes.get(i))
-                .is_some_and(needs_outer_instance);
+                .is_some_and(|c| needs_outer.contains(&c.ty));
             if let Some(c) = by_id.get(&id).and_then(|&i| ast.classes.get_mut(i)) {
                 c.access = c.access.without(AccessFlags::PRIVATE);
                 c.access = if inner {
@@ -1115,7 +1127,12 @@ fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
                     c.access.with(AccessFlags::STATIC)
                 };
                 if !note.is_empty() {
-                    c.comments.push(note.into());
+                    let text = if note == ANONYMOUS_AS_MEMBER {
+                        dexrs_idioms::class::anonymous_comment(c, note)
+                    } else {
+                        note.to_owned()
+                    };
+                    c.comments.push(text.into());
                 }
             }
             if let Some(&o) = by_type.get(&outer) {
@@ -1200,17 +1217,29 @@ fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
         if let Some(c) = ast.class_mut(id) {
             c.access = c.access.without(AccessFlags::STATIC);
             c.comments
-                .retain(|t| !t.ends_with("placed as a member by dex-rs"));
+                .retain(|t| !t.contains("placed as a member by dex-rs"));
             if cx
                 .info(id)
                 .is_some_and(|i| i.nesting == ClassNesting::Anonymous)
             {
-                c.comments
-                    .push("anonymous class placed as a local class by dex-rs".into());
+                let text = dexrs_idioms::class::anonymous_comment(
+                    c,
+                    dexrs_idioms::class::ANONYMOUS_AS_LOCAL,
+                );
+                c.comments.push(text.into());
             }
         }
     }
+    // The anonymous-classes pass's notes have served: a placement comment the inner-classes
+    // pass gave takes its reason, and the notes go.
+    for c in &mut ast.classes {
+        dexrs_idioms::class::strip_anonymous_notes(c);
+    }
 }
+
+/// The comment of an anonymous class finish places as a member class (followed by the
+/// anonymous-classes pass's reason for not inlining it, `docs/DECOMPILE.md` §9).
+const ANONYMOUS_AS_MEMBER: &str = "anonymous class placed as a member by dex-rs";
 
 /// The reason a constructor drops for when a pass placed its class in a method although
 /// the class is named outside its enclosing class.
@@ -1348,13 +1377,57 @@ fn renamed_constants(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
     }
 }
 
-/// Whether the code of class `c` (its methods, synthesised methods and field initialisers)
-/// reads an enclosing instance (`Outer.this`, `Outer.super`).
-fn needs_outer_instance(c: &dexrs_ast::ClassAst) -> bool {
-    let mut hit = false;
+/// The classes of the unit whose code (their methods, synthesised methods and field
+/// initialisers) reads an enclosing instance (`Outer.this`, `Outer.super`), or the code of a
+/// class nested in which (which prints inside it: an anonymous class at a creation site in its
+/// code, a local class of one of its methods, a member class) reads one of a class enclosing
+/// it: the inner-classes pass reads `this.this$1.this$0` of a nested class as `Outer.this`,
+/// which only an inner class has. One walk of every class's code, then, for each instance a
+/// class reads, its at most 64 enclosing classes by `parents` that the instance's class lies
+/// outside of (it is neither one of them nor nested in it).
+fn outer_instance_needed(
+    parents: &BTreeMap<dexrs_model::TypeId, dexrs_model::TypeId>,
+    ast: &UnitAst,
+) -> BTreeSet<dexrs_model::TypeId> {
+    let mut out = BTreeSet::new();
+    for k in &ast.classes {
+        let reads = outer_instances_read(k);
+        if reads.is_empty() {
+            continue;
+        }
+        out.insert(k.ty);
+        for t in reads {
+            // `t` and the classes it is nested in, which do not lie outside it.
+            let mut around: BTreeSet<dexrs_model::TypeId> = BTreeSet::from([t]);
+            let mut cur = t;
+            for _ in 0..64 {
+                let Some(next) = parents.get(&cur).copied() else {
+                    break;
+                };
+                around.insert(next);
+                cur = next;
+            }
+            let mut cur = k.ty;
+            for _ in 0..64 {
+                let Some(next) = parents.get(&cur).copied() else {
+                    break;
+                };
+                if !around.contains(&next) {
+                    out.insert(next);
+                }
+                cur = next;
+            }
+        }
+    }
+    out
+}
+
+/// The enclosing instances `T.this` (or `T.super`) the code of class `c` reads: their `T`.
+fn outer_instances_read(c: &dexrs_ast::ClassAst) -> BTreeSet<dexrs_model::TypeId> {
+    let mut out = BTreeSet::new();
     let mut look = |e: &dexrs_ast::Expr| {
-        if matches!(e.kind, ExprKind::OuterThis(_) | ExprKind::OuterSuper(_)) {
-            hit = true;
+        if let ExprKind::OuterThis(t) | ExprKind::OuterSuper(t) = e.kind {
+            out.insert(t);
         }
     };
     for m in &c.members {
@@ -1373,7 +1446,7 @@ fn needs_outer_instance(c: &dexrs_ast::ClassAst) -> bool {
             MemberAst::Class(_) => {}
         }
     }
-    hit
+    out
 }
 
 /// Whether method `m` prints with a body and is the only printed code naming class `id`

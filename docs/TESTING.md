@@ -286,14 +286,16 @@ bound, and its equivalence test runs every request in both modes.
   not kept: many debug tests guard against a regression through the machine
   rather than an explicit count, and opt-level 1 makes them weaker. Tests run
   on 2 MiB (and smaller) stacks so that a walk recursing once per statement
-  overflows (`dexrs-idioms` `tidy_flow`, `tidy5`, `tidy_try`, `labels`;
+  overflows (`dexrs-idioms` `tidy_flow`, `tidy5`, `tidy_try`, `labels`,
+  `tidy_charlit`;
   `dexrs-structure`, `dexrs-types`, `dexrs-format`, `dexrs-classfile`,
   `dexrs-kotlin`, `dexrs-lift`, `dexrs-ir`, `dexrs-ast`), and opt-level 1
   shrinks the frames 4 to 17 times (median 3.8 times over `dexrs-idioms`), so
   such a walk would fit. Wall-clock bounds sized for opt-level 0
   (`dexrs-decompile`'s `hostile` 600 s in a debug build, `dexrs`'s `info` 10
   s, `dexrs-model`'s `hostile` 10 to 60 s, `dexrs-smali`'s `SCALE_BOUND`,
-  `dexrs-json`'s and `dexrs-plugin`'s 60 s, `dexrs-types`' `bounded_work`)
+  `dexrs-json`'s and `dexrs-plugin`'s 60 s, `dexrs-types`' `bounded_work`,
+  `dexrs-idioms`' `anon_scale` 60 s and 30 s)
   time code of every crate the pipeline runs, so exempting single crates
   would not keep them: every workspace crate is under one of these tests.
   Keeping a faster test profile needs those tests to assert depths and
@@ -867,7 +869,37 @@ tests. The pieces:
   its negatives, hostile sizes and a fuel sweep, over hand-built bodies and
   the committed `tests/data/tidy5/` DEX files `tidy5.dex`, `tidy5_hand.dex`
   and `tidy5_boxes.dex`, assembled the same way; exports with tidy on and
-  off are recompiled and run). `dexrs`: `tests/jdkhelper.rs` and
+  off are recompiled and run); and, from readability run R1,
+  `tests/tidy_charlit.rs` (the char literals row of `docs/DECOMPILE.md`
+  §8.1: per context a positive and the negatives its condition excludes on
+  hand-built bodies over the host class of `tests/data/tidy_charlit/hand`,
+  among them a `return` in a lambda, an enum constant's argument, an
+  argument whose rewrite would select another overload and a call whose
+  overload set is incomplete (`build.sh` leaves the superclass `cl.Gone` out
+  of `tidy_charlit_hand.dex`); hostile bodies on a 2 MiB stack within 40 fuel
+  units per node; that the pass is the last of `TIDY_ORDER`; and the whole
+  pipeline over `tidy_charlit.dex` (d8 release) and `tidy_charlit.debug.dex`
+  (d8 debug), built from `tests/data/tidy_charlit/src` by `build.sh` there,
+  with tidy on and off, recompiled and run against the original, whose
+  `cl.Chars.main` classifies a char of every escape class),
+  `tests/tidy_charlit_escapes.rs` (each of the 65,536 char literals as §7
+  spells it, compiled by javac into a class that compares it with its
+  value, and run), `tests/anon.rs` (the anonymous-classes and inner-classes
+  rows of §8: the positives of the lifts L1 to L6 in `tests/data/anon/src`,
+  compiled by `build.sh` there to `anon.dex` (d8 debug), `anon.release.dex`
+  (d8 release) and `anon.r8.dex` (R8 keeping every class and member), each
+  printed inline with tidy on and off; the negatives in
+  `tests/data/anon/smali`, assembled to `anon_neg.dex`, each a local class
+  whose comment gives its reason (those of L1 and L4 and the R8-renamed
+  `BaseContinuationImpl` shape among them; L3's negative is inlined with its
+  capture kept a variable), beside L7's positive; the
+  output of both programs recompiled and run, printing what the program
+  prints) and
+  `tests/anon_scale.rs` (8,000 anonymous classes held in variables of their
+  own types, and 32,000 chain reads of a class created 32,000 times,
+  assembled with smali at test time, each decompiled within a time bound
+  that linear work meets and the quadratic work it replaced did not).
+  `dexrs`: `tests/jdkhelper.rs` and
   `tests/jdkhelper_client.rs` (above); the helper-backed oracles,
   `tests/deobf_oracle.rs` (every manifest row, helper and
   `appended-key-cipher` rows included, probes and execution equivalence with

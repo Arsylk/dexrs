@@ -91,6 +91,81 @@ pub fn passes() -> Vec<&'static dyn Pass> {
     ]
 }
 
+/// The start of the note the anonymous-classes pass leaves on an anonymous class it did not
+/// inline, followed by the reason (`docs/DECOMPILE.md` §9, "Nesting"). Finish turns it into
+/// the comment of the place it gives the class ([`anonymous_comment`]) and removes it
+/// ([`strip_anonymous_notes`]); a unit printed without finish shows it as it is.
+pub const ANONYMOUS_NOTE: &str = "dex-rs: not inlined at its creation: ";
+
+/// The start of the note the inner-classes pass leaves on an anonymous class whose outer
+/// instance and captures it could not drop, followed by the reason: the anonymous-classes
+/// pass gives that reason for the class, since it is why its constructor still stores them.
+pub(crate) const CAPTURES_NOTE: &str = "dex-rs: captures kept: ";
+
+/// The comment of an anonymous class placed as a local class (by the inner-classes pass, or
+/// by finish).
+pub const ANONYMOUS_AS_LOCAL: &str = inner::ANONYMOUS_AS_LOCAL;
+
+/// Replaces the note of `c` that starts with `prefix` by `prefix` followed by `why`.
+pub(crate) fn set_note(c: &mut dexrs_ast::ClassAst, prefix: &str, why: &str) {
+    let text = format!("{prefix}{why}");
+    if c.comments.iter().any(|t| **t == *text) {
+        return;
+    }
+    c.comments.retain(|t| !t.starts_with(prefix));
+    c.comments.push(text.into());
+}
+
+/// Removes the note of `c` that starts with `prefix`.
+pub(crate) fn clear_note(c: &mut dexrs_ast::ClassAst, prefix: &str) {
+    c.comments.retain(|t| !t.starts_with(prefix));
+}
+
+/// The reason of the note of `c` that starts with `prefix`.
+pub(crate) fn note<'c>(c: &'c dexrs_ast::ClassAst, prefix: &str) -> Option<&'c str> {
+    c.comments.iter().find_map(|t| t.strip_prefix(prefix))
+}
+
+/// Why the anonymous-classes pass did not inline `c`, when it left a note.
+#[must_use]
+pub fn anonymous_reason(c: &dexrs_ast::ClassAst) -> Option<&str> {
+    note(c, ANONYMOUS_NOTE)
+}
+
+/// The comment of an anonymous class placed as `base` describes (a local class, a member):
+/// `base`, followed by the reason the anonymous-classes pass gave when it left one.
+#[must_use]
+pub fn anonymous_comment(c: &dexrs_ast::ClassAst, base: &str) -> String {
+    match anonymous_reason(c) {
+        Some(why) => format!("{base}: {why}"),
+        None => base.to_owned(),
+    }
+}
+
+/// Finishes the notes of `c`: a placement comment of an anonymous class (one starting with
+/// `anonymous class placed as`) without a reason gains the note's reason, and the notes go.
+pub fn strip_anonymous_notes(c: &mut dexrs_ast::ClassAst) {
+    if !c
+        .comments
+        .iter()
+        .any(|t| t.starts_with(ANONYMOUS_NOTE) || t.starts_with(CAPTURES_NOTE))
+    {
+        return;
+    }
+    let with = anonymous_comment(c, "");
+    let why = with.strip_prefix(": ").unwrap_or("").to_owned();
+    for t in &mut c.comments {
+        if !why.is_empty()
+            && t.starts_with("anonymous class placed as ")
+            && t.ends_with(" by dex-rs")
+        {
+            *t = format!("{t}: {why}").into();
+        }
+    }
+    c.comments
+        .retain(|t| !t.starts_with(ANONYMOUS_NOTE) && !t.starts_with(CAPTURES_NOTE));
+}
+
 /// One decision of a class pass about one candidate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClassVerdict {
