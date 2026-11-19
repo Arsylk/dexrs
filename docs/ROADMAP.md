@@ -86,13 +86,365 @@ variant (d8 debug, d8 release, R8) separately:
 
 ## Phase 4: Kotlin
 
-Crates: `dexrs-kotlin` passes, Kotlin printer, `dexrs-verify`.
+Crates: the `dexrs-kotlin` passes, the Kotlin printer in `dexrs-ast`, `dexrs-verify`. The
+contracts are `docs/KOTLIN.md` (selection, Kotlin facts, the recovery passes, the printer, the
+fallback tiers, the plugins under the Kotlin target, the oracles) and `docs/VERIFY.md` (the
+re-lowering verifier for both targets). The measurements are
+`docs/notes/kotlin-survey-2026-11-18.md`; the compiler shapes and the jadx linearizer are in
+`docs/notes/kotlin-prior-art-2026-11-18.md`. The design was verified on 2026-11-18
+(`.orchestration/kotlin/verify-arch.md`, `verify-exact.md`), revised against both, verified
+again (`verify-2.md`) and revised against that, and its large fixes were spot-checked with the
+user's round-2 decisions applied (`.orchestration/kotlin/revision.md`, rounds 1 to 3).
 
-Acceptance:
-- Kotlin fixture corpus (debug and R8 release): decompile to Kotlin, recompile
-  with `kotlinc`; report the pass rate. Target: 70%.
-- Verifier accepts every method that the pipeline marks as expression tier on
-  the fixture corpora; rejection rate reported for (apk).
+### Phase 4: decisions (design round, 2026-11-18)
+
+Fixed by the design, each argued in the contract:
+- **Selection per unit, by metadata** (`docs/KOTLIN.md` §1.2). Under `--target kotlin` a unit
+  prints as Kotlin when its top-level class has decodable `kotlin.Metadata`; every other unit,
+  and a Kotlin unit with a class that has no Kotlin form, prints exactly as `--target java`
+  prints it, with the Kotlin-target alias table's names. Unit languages, the Java fallbacks
+  included, are plan facts decided before any unit prints. Units of one `.kt` source file are
+  written into one file.
+- **Java output does not change.** `--target java` is the default and its output, at the
+  verifier's Java default (`off`), is byte-identical to the Phase 4 base on every fixture
+  variant and both applications, `report.json` included; no stage of this phase has a
+  Java-target rule. Checked at every stage gate (`docs/KOTLIN.md` §10.5).
+- **Recognised by structure.** The Kotlin runtime is found member by member by shape and
+  surviving strings (the runtime map, `docs/KOTLIN.md` §2.2), or by its fixed name where the
+  program only references a runtime it does not contain; names the program defines confirm at
+  most. Every recogniser is checked against R8's mapping file on the new obfuscated fixture
+  variants.
+- **Library metadata.** Class-path jars named with `--kotlin-lib` give the metadata of the
+  library callees the program references (`docs/KOTLIN.md` §2.1); the oracles pass the
+  variant's jars.
+- **Kotlin facts in `dexrs-types` vocabulary**: the existing `KotlinDecl` of `KotlinSlot`s,
+  with `flexible` added, and nullability as `infer`'s existing per-value fact, extended into a
+  dataflow for Kotlin methods only; `dexrs-types` never names `dexrs-kotlin`.
+- **Coroutine inversion is an IR step** (`kir_of`, `docs/KOTLIN.md` §3.1), after the IR stage
+  and before infer, because it deletes CFG edges; it renumbers the IR, and a Kotlin unit's AST
+  indexes `kir_of`; it handles loops and try ranges (prior art §2.4), and the verifier checks
+  its deletions against `ir_of` independently (`docs/VERIFY.md` §6.1).
+- **Compose is elided by default** (the `@Composable` source form, recompiled with the
+  Compose plugin, verified by canonicalisation and marked); `--compose-plain` sends every unit
+  that declares or calls a composable to Java.
+- **The verifier is one crate for both targets**, with its own contract; it compares by the
+  simulation of `docs/VERIFY.md` §4, which is a bijection where nothing was duplicated. What
+  the printed text binds to is the printer's rule (`docs/KOTLIN.md` §5.6), tested per rule.
+- **Plugins.** Both keep working without depending on `dexrs-kotlin`: smart naming through
+  the alias table and the local name provider (Kotlin locals and parameters, lambda
+  parameters included, with the IR their values index), string-decrypt through `ir_of`, which
+  the Kotlin IR step runs on. The plugin API gains only `Pass::targets` over `IdiomTarget`
+  (`docs/KOTLIN.md` §7).
+- The dependency allowlist, `#![forbid(unsafe_code)]` and MSRV 1.85 hold; no new external
+  dependency.
+
+Decided by the user on 2026-11-18 (`docs/KOTLIN.md` §11): D1 per unit, gated on
+`kotlin.Metadata`; D2 code without metadata never prints as Kotlin in Phase 4; D3 the full
+exact coroutine scope with no kotlinx builders, a machine that cannot be inverted sending its
+unit to Java; D4 coroutines unchanged under the Java target; D5 Compose elided by default,
+`--compose-plain` sending units that declare or call composables to Java; D6 parameter checks
+R8 removed accepted and counted; D7 `@Metadata` kept in Java output; D8 the verifier enforcing
+on Kotlin and off by default for Java (`--verify report` turns the Java report on), the
+oracles and stage gates always running it in report mode; D9 simulation-based isomorphism.
+Decided on 2026-11-19: D10 an intrinsic `remember` mapped back to its parameter keys and
+printed `remember(p) { .. }`, under VERIFY's `RememberKeys` canonical check; D11 stage gates
+defer an instance whose unit is Java only for a stage not yet merged, and K5 reports every rate
+again with nothing deferred; D12 `key(..) { }` an AST form (`Stmt::ComposeKey`) that K1 adds
+and K3 recognises.
+
+K1 also updates the shared documents to match: `docs/ARCHITECTURE.md` §4.8 (the structurer
+makes no Kotlin forms; `OutputTarget`'s doc comment likewise) and `docs/DECOMPILE.md` §8
+(`IdiomTarget::Kotlin`, `PassSets` per target, `run_legalise_with`, `Pass::targets`), §10 (the
+Kotlin legalise and verifier calls in finish) and §12 (the new options, `--target`,
+`--kotlin-lib`, `--compose-plain`, `--verify`, and the `kotlin` and `verify` sections of
+`report.json`), and `docs/PLUGINS.md` §4.3 (the IR a `LocalNameProvider` gets is the one the
+local's values index, `kir_of` in a Kotlin unit, and a Kotlin unit's hint test is a Kotlin
+identifier that is not a hard keyword, `docs/KOTLIN.md` §7). `docs/ARCHITECTURE.md` §4.9,
+§4.10 and `docs/TYPES.md` §5 were updated by the design's revision.
+
+### Phase 4: stages and acceptance
+
+K0 and K1 run in parallel; K2a, K2b, K3 and V1 run in parallel after both; K4 follows K3 (it
+may start with K2a to K3, but its suspend lambdas print through K3's creation-site fold, so
+its gate follows K3's, and its gate also follows K2a's and K2b's, so that nothing is deferred
+at it, `docs/KOTLIN.md` §11, D11); V2 follows V1 and the four K stages; K5 is the phase gate.
+
+K1 lands every change that more than one later stage needs, so that the parallel stages own
+disjoint files:
+- the pass registry (`crates/dexrs-kotlin/src/pass/mod.rs`) and every pass module the later
+  stages own (`pass/{metadata,properties,objects,data,delegated,intrinsics,defaults,when_,
+  templates,nullsafe,exprs,lambdas,compose,r8}.rs` and `coroutines/mod.rs`), each holding its
+  rows as no-op passes under their final names, scopes and order keys (the class-lambda and
+  suspend-lambda rows placed before `COMMON`'s anonymous classes, `docs/KOTLIN.md` §3.2);
+- the plan-side seams, which `dexrs_kotlin::languages` calls (`docs/KOTLIN.md` §1.2, §6.2),
+  each `fn(cx: &PlanCx<'_>, x) -> Option<Refusal>`: `coroutines::plan_check(cx, class)`,
+  `compose::plan_check(cx, m)` with `compose::elision(cx, m, ir) -> Result<ComposeElision,
+  Refusal>`, `compose::holder_plan_check(cx, holder)`, and `pass/objects.rs`'s `pub(crate) fn
+  clinit_plan_check(cx, class)`. `PlanCx`
+  (the program, the `KotlinProgram`, the provisional languages, `lift_other` under the plan's
+  fuel) and `Refusal` (a `Box<str>` newtype holding the reason's text after `kotlin: java
+  fallback: `) are K1's. In K1 they are stubs: the first refuses every state-machine class
+  (`coroutine: stub`), the second every composable and composable call (`compose: stub`,
+  which `elision` returns too), the third every singleton holder (`compose: stub`), the
+  fourth every `<clinit>` with an instruction other than its `return` (`clinit: stub`); so in
+  K1 a unit with a machine, a composable, a holder or such a `<clinit>` is Java. K4, K3 and
+  K2a fill them. Likewise `pass/lambdas.rs`'s `pub(crate) fn
+  fold_at_site` with its final signature, a stub that folds nothing, which K3 fills and K4's
+  suspend-lambda row calls;
+- the whole runtime map, the AST additions of `docs/KOTLIN.md` §8 complete (with the fold
+  records on the Java nodes, filled by the `COMMON` passes, Java output unchanged) with their
+  printing and their `verify` checks, the printer's binding rules (§5.6) and the
+  `kotlin_log` the report reads;
+- the finish call into `dexrs-verify` (a stub that answers `unverified`).
+
+The parallel stages then fill only the modules they own (a new file is a submodule of one of
+them), their test files and fixtures; none edits the registry, the printer, the AST or another
+stage's module. Kotlin golden outputs are regenerated by each stage gate after a merge and are
+owned by no stage. Each stage is committed with its acceptance green and its gate report
+under `.orchestration/phase4/reports/`. Every gate runs the verifier in `report` mode
+(`docs/KOTLIN.md` §11, D8) and the Java-unchanged check of `docs/KOTLIN.md` §10.5.
+
+**Measurement.** A percentage "on mobywatel's candidate units" is taken over the instances of
+a construct that lie in the *candidate units*: the units whose top-level class passes
+`docs/KOTLIN.md` §1.2's metadata test, before any fallback of §6.2. K1's census
+(`docs/KOTLIN.md` §6.3, the `census` of `report.json`'s `kotlin` section) counts them per
+construct. It is computed in the plan from the metadata, the runtime map, `xrefs` and the
+plan's facts, with no pass, so its candidate counts are the same at every gate on the same
+input, and K1's baseline report fixes them; a later report that differs is a bug. A count in
+parentheses is the survey's program-wide volume, for scale only. An instance counts as
+rewritten by its census row's test. An instance in a candidate unit that prints as Java (any
+fallback of §6.2) counts as not rewritten, with one exception at the K2a, K2b and K3 gates
+(`docs/KOTLIN.md` §11, D11): an instance whose unit's owner set (`docs/KOTLIN.md` §6.3) holds
+only stages whose code the gated tree lacks is *deferred*. The stage under test counts as
+present, so its own refusals always count. A deferred instance is left out of that gate's
+denominator and reported apart, by owner set (at K2a's gate, a unit that is Java only for a
+machine K4 has not yet inverted, owner set `K4`). So at those gates a rate is `rewritten /
+(candidate − deferred)`, read from the census's `rewritten`, `candidate` and `java` counts and
+the list of stages present, which the gate report records. K1's gate has no threshold, and
+K4's runs after K2a, K2b and K3 have merged, so no owner set is then deferrable (deferred is
+0 and the formulas below that subtract it are unchanged).
+The refusals that kept an instance in a Kotlin unit are the per-pass refusal counts of the
+`kotlin` section. K5 reports every stage's rates again with nothing deferred, without a
+threshold. On the fixtures, the same census is read on each variant, and the d8 and `.r8`
+variants are exported with their `--kotlin-lib` jars (`docs/KOTLIN.md` §10.1).
+
+0. **K0. Fixtures and tools.** Owns `fixtures/src/kotlin/` (new sets only), the Kotlin parts
+   of `scripts/build-fixtures.sh`, `fixtures/README.md`, `tools/ktcheck/`, and a new
+   `dexrs-testkit` module for ktcheck.
+   - New sets: `coroutinesx` (kotlinx.coroutines 1.10.2: `launch`, `async`, `withContext`,
+     `delay`, `flow { }`, `StateFlow`, channels, `suspendCancellableCoroutine`, driven by
+     `runBlocking`); `compose` (Compose runtime 1.7.6 and the bundled compiler plugin:
+     composables with defaults, `remember` with explicit keys and intrinsic `remember`,
+     `key`, composable lambdas, `ComposableSingletons`, an early return, a conditional
+     composable call, a `remember` keyed on a stable parameter (the intrinsic form), a public
+     class without composables (its `$stable`); for the round-2 decisions
+     (`docs/KOTLIN.md` §11, D10, D12) and the facts of §9 that K3 settles: intrinsic
+     `remember` keyed on a parameter of a member composable, on the receiver of an extension
+     composable, on a parameter of a member extension composable, and on the twelfth
+     parameter of a composable with twelve (a slot of `$changed1`); `remember(p, k)` mixing a
+     stable parameter and a local; `remember(p)` with `p` a defaulted parameter (refused when
+     the plugin emits the intrinsic test for it); `key(i)` with an `Int` key, `key(a, b)`, `key(a, b, c)`, a `key` block inside a
+     `for` loop, and one whose block returns from the composable (the refused case); a call of
+     a composable that omits a defaulted argument; two composable lambdas that capture nothing,
+     in two composables of one file (the file's singleton holder, one getter each), and one
+     that captures;
+     and an `Activity`-like non-composable method passing a composable lambda; compiling with the plugin and the runtime's
+     `classes.jar` works with kotlinc 2.4.21, checked in the design round, with the CLI
+     compiler, which ktcheck embeds, `docs/KOTLIN.md` §10.2); `objects` (data objects, sealed hierarchies of data objects and data classes,
+     companions with `@JvmStatic`, `const` and moved fields, named companions, objects with
+     `init`); `multifile` (one `@file:JvmMultifileClass` facade over two files,
+     `@file:JvmName`); `jvmdefault` (`-jvm-default=no-compatibility`, the shape of
+     mobywatel's 266 interfaces) and `jvmdisable` (`-jvm-default=disable`, the `DefaultImpls`
+     form), through each set's `kotlinc.flags`; `concat18` (`-jvm-target 1.8`, string
+     templates with effectful operands, the inline concat mode); `runtime` (`use { }`,
+     `runCatching` and `Result`, `buildList`, lateinit, nullable value classes, reified
+     functions, inline suspend functions with their `$$forInline` copies, `coroutineContext`,
+     suspend lambdas using a parameter after a suspension point, casts to non-null types);
+     `legacy` (`-language-version 1.9 -api-version 1.9 -Xlambdas=class
+     -Xsam-conversions=class`, the older shapes, with its metadata version recorded). The
+     build gains a per-set class path (`classpath` file: kotlinx, the Compose runtime) given
+     to kotlinc, d8 and R8, and records it beside each built file
+     (`fixtures/ref/kotlin-<set>.classpath`) so that the tests pass the same jars as
+     `--kotlin-lib`, the stdlib always among them.
+   - The d8 and `.r8` variants keep the stdlib and the class-path libraries on the class path
+     only, as today (`docs/KOTLIN.md` §10.1): the existing sets' references do not change, and
+     the runtime map resolves those roles from references.
+   - The obfuscating variants for every Kotlin set, old and new (`docs/KOTLIN.md` §10.1):
+     `kotlin-<set>.r8o.dex` (stdlib, and the set's class-path libraries, as program input,
+     obfuscated, a per-set `keep.cfg` of the harness's entry points, `-keepkotlinmetadata`,
+     the mapping file kept) and `kotlin-<set>.r8s.dex` (the same without metadata), with
+     `kotlin-<set>.r8o.jar` from R8's class-file mode under `-applymapping`.
+   - `tools/ktcheck`, built and run against `/usr/share/kotlin/lib/kotlin-compiler.jar`, not
+     `kotlin-compiler-embeddable` (`docs/KOTLIN.md` §10.2): `serve`, `parse`, `compile` (with
+     `-Xplugin` and `-Xstring-concat` passed through), `version`, `self-test` (one case
+     compiles a `@Composable` function with the plugin).
+   - Acceptance: every set builds in its four variants and the build is byte-reproducible; the
+     references (dexdump, baksmali, refmodel, kmdump) exist for every new fixture file, and
+     the references of the existing sets' d8 and `.r8` files are unchanged; the Phase 2
+     metadata oracle (decoded structures equal kmdump's JSON) passes on every new file,
+     k = 4 and k = 5 classes and the `legacy` set's metadata version included; ktcheck's
+     self-test passes and one `serve` session compiles the original sources of all sets with
+     no error (the `compose` set with the plugin), its wall time per call recorded; the facts
+     of `docs/KOTLIN.md` §9 that K0 owns (R8 class-file mode with `-applymapping` reproducing
+     the renaming; whether R8 9.5.28 merges continuation classes) recorded in
+     `fixtures/README.md` with the files that show them, and the facts the design's
+     verification settled (§9's last paragraph) confirmed on the corpus.
+1. **K1. Foundation.** Owns `DecompileOptions::target` and `--target`, `kotlin_libraries` and
+   `--kotlin-lib`, `compose_plain` and `--compose-plain`, `verify` and `--verify`;
+   `dexrs_kotlin::plan` and `dexrs_kotlin::languages` (the metadata index with the library
+   metadata, the runtime map with roles resolved from references, unit languages with the
+   fallback repetition, file groups, the program-wide pass facts, the candidate units with
+   every unit's reasons and their owners, and the census with its judgement at the end of
+   finish and the `concat` count, `docs/KOTLIN.md` §6.3); `PlanCx`, `Refusal` and the plan
+   checks' stubs; `KotlinPlan` on `Plan`;
+   `KotlinSlot::flexible`, `SignaturesBuilder::{kotlin_methods, kotlin_fields, null_checks}`
+   and the nullability dataflow in `dexrs-types`; the Kotlin IR step's plumbing (`kir_of`,
+   the `Inversion` record with its `Remap`, no inversion yet); the AST additions and the
+   Kotlin printer (`docs/KOTLIN.md` §5, §8); Kotlin legalise (with `!!` at a dereference) and
+   `check_kotlin` (§3.3); `IdiomTarget::Kotlin`, `PassSets` for both targets and
+   `run_legalise_with` (§3.2); the registry of every row with its `PassScope` and order key,
+   and the stub modules and seams listed above; the fallback tiers and the per-unit Java
+   fallback (§6); export of `.kt` files and file groups; the `kotlin` section of
+   `report.json`; `Pass::targets`; the stub finish call into `dexrs-verify` and `VerifyMode`;
+   the shared-document updates above. Depends on nothing in this phase (the recompile
+   oracle's driver needs K0's ktcheck to run, so K1's gate runs after K0's).
+   Acceptance:
+   - Java unchanged (`docs/KOTLIN.md` §10.5), and the plugin neutrality and determinism tests
+     of `docs/PLUGINS.md` §7, for both targets;
+   - `--target kotlin` exports every Kotlin fixture variant and both applications with no
+     panic, deterministically at 1 and 16 threads; hink has no candidate unit, and
+     mobywatel's candidate units, Kotlin units, Java fallbacks by reason and by owner set,
+     tier distribution and census are reported (the baseline of the measurement rule above);
+     each census row's `program` count is printed beside the survey's volume for that
+     construct (§4's volumes), and a difference above 5% is explained in the gate report;
+   - the runtime map on every `.r8o` variant names no member the mapping file does not name
+     for the role, and resolves every role the mapping shows present apart from those listed
+     with their reason; on the d8 and `.r8` variants it resolves, by name, every role the
+     program references; on mobywatel the `kotlin` section reports the `areEqual` role at
+     37,654 call sites, the state-machine bases of 11,263 classes (8,186 suspend lambdas,
+     3,039 continuations) and the Composer; on hink the null-check roles at the call counts
+     of survey §3.3 (205, 121, 70, 50 and 11, 11 and 3);
+   - every printer rule of `docs/KOTLIN.md` §5.1, §5.5 and §5.6 (each entry of the mapped-
+     builtins table among them) has a test whose output ktcheck compiles and, for §5.6, binds
+     to the AST's member (the escaping cases checked in the design round among them); the
+     comment rule with a nested `/*`; the Compose forms the printer owns (a `@Composable`
+     declaration and lambda, `remember(p) { .. }` with a parameter key, and `Stmt::ComposeKey`
+     as `key(a, b) { .. }`), built by hand in the AST, print text that ktcheck compiles with
+     the plugin;
+   - the kotlinc recompile oracle (§10.2) runs end to end on the d8 and `.r8` variants and
+     reports its rate and the Kotlin coverage, without a threshold: this is the baseline the
+     later stages are measured against.
+2. **K2a. Declarations.** Owns `pass/{metadata,properties,objects,data,delegated}.rs`
+   (`docs/KOTLIN.md` §4.1, with `$ENTRIES` and `$$forInline`, §4.9 to §4.12, and
+   `clinit_plan_check`, §6.2) and their tests. Depends on K1 and K0. Acceptance, on
+   mobywatel's candidate units: no `@Metadata` printed in a Kotlin unit (56,808 in its Java);
+   at least 95% of the data classes (12,428), data objects (6,836), objects (1,009) and
+   companions (1,783) in candidate units rewritten (census `data_class`, `data_object`,
+   `object`, `companion`), every other one classified by the refusal or the fallback reason
+   that kept it; no `areEqual` call printed inside the `equals` of a hidden data class; at
+   least 90% of the delegated properties in candidate units (826) print `by` (census
+   `delegated_property`); property folding counts reported; on the fixtures the
+   recompile rate of no set of the d8 and `.r8` variants below K1's, and the execution
+   oracle with no difference.
+3. **K2b. Expressions.** Owns `pass/{intrinsics,defaults,when_,templates,nullsafe,exprs}.rs`
+   (§4.5 to §4.8, §4.13, §4.14). Depends on K1 and K0. Acceptance, on mobywatel's candidate
+   units: at least 90% of the `$default` bridges (1,778) and `$default` constructors (1,472)
+   in candidate units rewritten (census `default_stub`, `default_ctor`), with their calls
+   printed with defaults; at least 95% of the mapping classes with metadata (1,062) in
+   candidate units rewritten (census `when_mapping`) with their switches printed `when`; no
+   `Intrinsics.areEqual` call printed in a Kotlin unit but those listed with their refusal
+   (7,067 outside generated `equals` program-wide); the `+` chains not rewritten at most 5%
+   of the `concat` count in candidate units (79,364 literal `+` concatenations program-wide),
+   the rest templates; on the fixtures, every `checkNotNullParameter` (140 in the d8
+   variants), `checkNotNullExpressionValue` (17) and non-null-cast `checkNotNull` rewritten
+   (census `param_check`, `expression_check`, `non_null_cast`) or listed with its refusal, and the recompile and
+   execution conditions of K2a.
+4. **K3. Lambdas and Compose.** Owns `pass/{lambdas,compose}.rs` (§4.3, its creation-site
+   fold `fold_at_site` included, without the suspend-lambda row, which is K4's; and §4.4 with
+   `compose::plan_check`, `compose::holder_plan_check` and `compose::elision`, §6.2: among
+   its rows the intrinsic `remember` mapped back to its parameters, the movable-group row
+   building K1's `Stmt::ComposeKey`, and the singleton-holder row, `docs/KOTLIN.md` §11, D10,
+   D12) and the §9 facts on Compose slots, `joinKey`, omitted composable arguments and
+   holders, settled on K0's `compose` set. Depends on K1 and K0. Acceptance, on
+   mobywatel's candidate units: at least 85% of the d8 and R8 lambda classes in candidate
+   units (24,103 program-wide) rewritten (census `lambda.d8`), at least 90% of the `Lambda`
+   subclasses (628) and of the function references (278) in candidate units (census
+   `lambda.kotlin_class`, `function_reference`); in the default (elided) Compose form, at
+   least 80% of the restart groups (3,025) and 90% of the trace blocks (8,928) in candidate
+   units rewritten (census `compose.restart_group`, `compose.trace`), every elided method
+   reported and marked, every unit that falls back for Compose listed by refusal; on the `compose` set, the d8 variant recompiles
+   with the plugin (§10.2) at least 70%, every elided method of it is accepted (canonical)
+   by `docs/VERIFY.md` §6.3 once V2 has landed (reported before that), and with
+   `--compose-plain` every unit that declares or calls a composable prints as Java (reason
+   `compose`) and the rest recompile without the plugin; on the `compose` set's d8 variant,
+   every `remember` prints with its keys (the intrinsic ones as their parameters), every
+   `key` call as `key(..) { }`, every capture-less composable lambda at its site with its
+   holder hidden, and each refused fixture of K0's list is Java with its `compose: ..`
+   reason; on mobywatel the units that fall back for `compose: remember: ..`, `compose: key:
+   ..` and `compose: singletons` are counted; the recompile and execution conditions of
+   K2a.
+5. **K4. Coroutines and R8 inversions.** Owns `crates/dexrs-kotlin/src/coroutines/` (the
+   inversion, `plan_check`, the suspend-lambda and restricted-lambda rows, `suspendCoroutine`,
+   merged continuations) and `pass/r8.rs` (§4.15). Depends on K1, K0 and K3: the suspend-lambda
+   row prints through K3's `fold_at_site`. Its named-function inversion and `pass/r8.rs` may be
+   built while K3 is open; its gate runs after the merges of K3, K2a and K2b (the last two so
+   that no instance is deferred at it, the measurement rule). Acceptance: on the `coroutines` and
+   `coroutinesx` sets, at least 90% of the state machines of the d8 and `.r8` variants
+   inverted (exported with their `--kotlin-lib` jars, so library suspend callees have
+   metadata) and every other listed with its refusal, the `.r8o` count reported, and the
+   execution oracle (suspend functions driven, §10.3) with no difference; on mobywatel's
+   candidate units, at least 80% of the state machines in candidate units (11,263
+   program-wide) rewritten (census `machine.continuation` and `machine.suspend_lambda`
+   together), refusals by reason; of the resume-before-invoke throws (11,252 program-wide)
+   and the `throwOnFailure` calls (22,727), the instances not rewritten (census
+   `resume_before_invoke`, `throw_on_failure`: `candidate − deferred − rewritten`, every
+   instance still printed in a candidate unit of either language) at most `(1 − i/n + 0.05)`
+   times `candidate − deferred`, `i` being the machines rewritten and `n` the machines' count
+   `candidate − deferred`; the facts of `docs/KOTLIN.md` §9 owned by K4 settled.
+6. **V1. Verifier for Java.** Owns `crates/dexrs-verify/` except `src/kotlin/`: the Java
+   lowering (with its own SSA construction), the canonicalisation, the simulation, the modes
+   and the report (`docs/VERIFY.md` §2.1, §3 to §5, §7 to §9). Depends on K1. Acceptance: in
+   `report` mode on every Java fixture variant (d8 debug, d8 release, R8) and on the Kotlin
+   fixtures under `--target java`, every tier-1 method accepted (no rejection, no unverified
+   method), and the tier-2 results reported; the mutation-sensitivity test; on both
+   applications the Java rejection rate per tier and the time the verifier adds reported; at
+   the Java default (`off`) the Java output unchanged, `report.json` included; with `report`
+   every exported file but `report.json` equal to `off`'s and `report.json` differing only by
+   its `verify` section; with `enforce` the fixture exports equal to `off`'s apart from
+   `report.json`.
+7. **V2. Verifier for Kotlin.** Owns `crates/dexrs-verify/src/kotlin/` (the Kotlin lowering,
+   the regeneration of hidden members, the coroutine and Compose checks of §6). Depends on
+   V1, K2a, K2b, K3 and K4. Acceptance: in `report` mode on the d8 and `.r8` variants of
+   every Kotlin set under `--target kotlin`, every tier-1 method of the Kotlin units accepted
+   (an elided composable as accepted (canonical)), with no unverified method; the `.r8o`
+   results reported; the negative coroutine and Compose tests of `docs/VERIFY.md` §9; on both
+   applications the Kotlin rejection rate per tier, by kind and by pass reported, with the
+   coroutine checks' failures listed; at the Kotlin default (`enforce`) the fixture exports
+   equal to the `report` exports except that each method `report` rejected is printed one or
+   more tiers lower, with reason `relower: <kind>`.
+8. **K5. Phase gate.** No new code beyond fixes the measurements call for. Acceptance (the
+   phase's, below); the rates of every stage are reported again over the candidate units
+   with nothing deferred (the measurement rule, `docs/KOTLIN.md` §11, D11), each beside the
+   rate its own gate reported, without a threshold.
+
+Phase 4 acceptance:
+- Kotlin fixture corpus, d8 debug and R8 release (`.r8`), exported with their `--kotlin-lib`
+  jars: decompile to Kotlin, recompile with kotlinc 2.4.21 (`docs/KOTLIN.md` §10.2, the
+  `compose` set with the plugin); at least 70% of the denominator recompiles in each of the
+  two variants over all Kotlin sets, at least 40% in every set; the `.r8o` rate reported.
+- Verifier, in `report` mode: every method the pipeline prints at the expression tier on the
+  fixture corpora (every Java variant, both targets; the Kotlin sets' d8 and `.r8` variants)
+  is accepted, an elided composable as accepted (canonical), with no unverified method; on
+  hink and mobywatel the rejection rate is reported for each target and tier, by kind and by
+  pass (`docs/VERIFY.md` §8).
+- Execution equivalence with no difference, the declarations, reference-profile and
+  determinism results of `docs/KOTLIN.md` §10.3 and §10.4 at their thresholds.
+- Java unchanged (§10.5); every Phase 3 item, the plugin phase's and the readability runs'
+  results still hold.
+- Real applications (apk), `--target kotlin`: no panic; at least 90% of the methods with code
+  in Kotlin units at tier 1 or 2; mobywatel exports in under 90 s on 16 threads with
+  `--verify off`, the time at the Kotlin default reported; the report of
+  `docs/KOTLIN.md` §10.6.
 
 ## Phase 5: daemon and performance
 

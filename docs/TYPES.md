@@ -238,11 +238,22 @@ pub fn infer(ir: &MethodIr, program: &Program<'_>, decl: &DeclaredTypes, sigs: &
 
 `DeclaredTypes` holds only facts of the method itself, in `dexrs-types`
 vocabulary: its own prototype taken generically, the local bindings with their declared types, and, in Phase 4,
-`kotlin: Option<KotlinDecl { params, ret, receiver, fields }>` with
-nullability, which `dexrs-kotlin` fills (this crate never names a
-`dexrs-kotlin` type). Callee, field and enclosing-class signatures come from
+`kotlin: Option<KotlinDecl { params, ret, receiver, fields }>` of
+`KotlinSlot { ty: Option<Type>, nullability: Nullability, flexible: bool }`
+(`params` aligned with `DeclaredTypes::params`, `this` first; a synthetic
+slot is `KotlinSlot::default()`; `fields` the property backing fields the
+method reads; `flexible` marks a platform type in metadata), which
+`dexrs-kotlin` fills (this crate never names a `dexrs-kotlin` type,
+`docs/KOTLIN.md` §2.3). Callee, field and enclosing-class signatures come from
 `UnitSignatures`, built once per unit through the declarations view before
-the unit's methods are inferred and read-only afterwards. The pass is pure
+the unit's methods are inferred and read-only afterwards. In Phase 4 the
+builder also takes the Kotlin facts of callees and fields
+(`SignaturesBuilder::kotlin_methods`, `kotlin_fields`, closures over the
+Kotlin plan) and `null_checks: Vec<MethodId>`, the members the runtime map
+resolved to a null-check role. For a method whose `DeclaredTypes::kotlin` is
+set, `infer` extends `TypeTable::nullability` into the forward dataflow of
+`docs/KOTLIN.md` §2.3 after the type fixpoint, without changing a type
+constraint; every other method keeps the current nullability rules exactly. The pass is pure
 and deterministic;
 running it twice on the same input gives the same table, and the tests check
 that. Building `UnitSignatures` is charged too

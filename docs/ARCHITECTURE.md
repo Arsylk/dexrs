@@ -335,20 +335,28 @@ keeps its provenance so navigation and source maps are free. The contract is
 
 A hand-written protobuf wire decoder over the Kotlin metadata schema (class,
 function, property, type, type parameter, value parameter, versions, JVM
-extensions), then recovery passes: intrinsics removal, property folding,
-string templates, lambda and SAM recovery, `when`, safe calls and elvis, smart
-casts, coroutine state-machine inversion, elision of generated members,
-Compose boilerplate, R8 inversions (outlines, merged classes, enum unboxing).
+extensions); the Kotlin plan (the metadata index, library metadata read from
+class-path jars through `dexrs-classfile`, the runtime map, unit languages and
+file groups); the Kotlin IR step, which inverts coroutine state machines into
+`kir_of` (an IR step, because it deletes CFG edges); then recovery passes:
+intrinsics removal, property folding, string templates, lambda and SAM
+recovery, `when`, safe calls and elvis, smart casts, elision of generated
+members, Compose boilerplate, R8 inversions (outlines, merged classes, enum
+unboxing); and Kotlin legalise with its checker. The contract is
+`docs/KOTLIN.md`.
 
 ### 4.10 `dexrs-verify` and `dexrs-decompile`
 
 The verifier re-lowers a whole unit (field initialisers back into
 constructors and `<clinit>`, lambda and anonymous bodies back into their
 methods) and checks, for each original `MethodId`, that the re-lowered IR is
-isomorphic (modulo names) to the IR the method was structured from (`ir_of`:
-the lifted IR unless an IR stage cleaned it, `docs/DEOBF.md` §1.2) after the
-same canonicalisation,
-grouping AST nodes by the method their provenance names. The driver computes
+isomorphic (modulo names) to `ir_of` (the lifted IR unless an IR stage cleaned
+it, `docs/DEOBF.md` §1.2) after the same canonicalisation, grouping AST nodes
+by the method their provenance names. For a method of a Java unit `ir_of` is
+the IR the method was structured from; a method of a Kotlin unit is
+structured from `kir_of`, and the verifier checks the coroutine inversion
+against `ir_of` as `docs/VERIFY.md` §6.1 says. It is off by default for Java
+output, on (`enforce`) for Kotlin output; the contract is `docs/VERIFY.md`. The driver computes
 the program plan once, runs the pipeline per unit (a top-level class and
 everything printed inside it) in parallel, and per method inside a unit,
 applies fallback tiers per method (expression, statement, IR listing,
