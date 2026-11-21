@@ -452,41 +452,49 @@ Export data that editors need to navigate an export exactly. The user's Neovim p
 (`/opt/github/dexrs.nvim`) is the first consumer. Today it rebuilds the program's id
 interning itself, so a change in dex-rs breaks it silently. It also attributes references
 that the source map does not cover to a nearby range, marked `[approx]`. N1 runs after K01,
-whose units own the export and decompile crates. The rules, for Java and Kotlin output alike:
+whose units own the export and decompile crates.
 
-- The export adds a cross-reference file beside `report.json` (`xrefs`, versioned). It holds:
-  - the input's SHA-256 and the file format version;
-  - an id-to-descriptor table for every class, field and method the maps name, defined or
-    referenced;
-  - for every printed reference, the resolved target and the exact range of its printed
-    identifier, not of the whole expression. References are calls, field reads and writes,
-    `new`, casts, `instanceof`, class literals, catch types, type uses in declarations and
-    bodies, imports and generic arguments.
-  
-  The format is documented in `docs/DECOMPILE.md`. It is deterministic at 1 and 16 threads
-  and byte-identical across runs.
-- `report.json` gives every method its tier, not only the fallback methods.
-- Declarations carry rename provenance in the map: the original name whenever the alias
-  table, `--rename-short` or smart-naming printed another one.
-- Every string-decrypt fold carries its range and its fold record in the map: the original
-  call, the folded value and the assumptions, so an editor can show how a string was
-  decrypted.
-- `dexrs disasm` can tag each line with its code-unit offset (`--offsets`), so a smali view
-  maps to the source map's provenance `(MethodId, CodeUnit)` exactly.
-- `dexrs export --progress=json` writes machine-readable progress on stderr: the phase, and
-  units done out of the total.
+**Standing rule (the user, 2026-11-21): dex-rs is first a decompiler.** Editor support is
+an addition and never costs the decompiler anything. It does not change what the default
+export writes, how long it takes, or how much memory it uses. So everything in N1 is opt-in,
+behind one flag, `dexrs export --nav`. Without the flag, every output byte and the export's
+time and peak memory are unchanged. The data is collected only when the flag is given. It
+comes from what the pipeline already holds at print time: the AST's ids, the source map's
+ranges, the plan's alias table and the stage's fold records. No pass, analysis or extra
+lifting runs for it.
 
-None of this changes the printed `.java` or `.kt` text. Writing `xrefs` and the new map
-fields is the default. Neutrality, determinism and the source-map tests extend to them.
+With `--nav`, the export adds one versioned file beside `report.json` (`nav`), for Java and
+Kotlin output alike. It holds:
+- the input's SHA-256 and the file format version;
+- an id-to-descriptor table for every class, field and method the maps name, defined or
+  referenced;
+- for every printed reference, the resolved target and the exact range of its printed
+  identifier. References are calls, field reads and writes, `new`, casts, `instanceof`,
+  class literals, catch types, type uses in declarations and bodies, imports and generic
+  arguments;
+- every method's tier;
+- the rename provenance of declarations: the original name wherever the alias table,
+  `--rename-short` or smart-naming printed another one;
+- every string-decrypt fold's range and record: the original call, the folded value and
+  the assumptions.
+
+The format is documented in `docs/DECOMPILE.md`. It is deterministic at 1 and 16 threads
+and byte-identical across runs. Also opt-in, and outside the export path:
+- `dexrs disasm --offsets` tags each smali line with its code-unit offset;
+- `dexrs export --progress=json` writes machine-readable progress on stderr: the phase,
+  and units done out of the total.
 
 Acceptance:
-- On hink, mobywatel and the fixtures, every reference the plugin's current index finds is in
-  `xrefs` with the same target, and the plugin's `[approx]` hits are 0 when it reads
-  `xrefs`.
-- `--offsets` lines match the instruction count of every method.
-- The new fields stay within 15% of the export's time and size.
-- The Neovim plugin moves to reading `xrefs` and drops its own interning. That change is
-  made in the plugin's repository after N1 lands.
+- **Without the flags, nothing changes.** Every export of the fixtures, hink and mobywatel
+  is byte-identical to the base, and export time and peak memory are within measurement
+  noise of the base. The gate measures them back to back on the same machine.
+- **With `--nav`:**
+  - every reference the plugin's current index finds is in `nav` with the same target, and
+    the plugin's `[approx]` hits are 0 when it reads `nav`;
+  - the added export time is stated, and stays under 10% on mobywatel.
+- `--offsets` lines match each method's instruction count.
+- The Neovim plugin moves to reading `nav` and drops its own interning, in its own
+  repository, after N1 lands.
 
 ## Phase 5: daemon and performance
 
@@ -494,22 +502,31 @@ Acceptance:
   (`cargo bench`) against the budgets in `docs/ARCHITECTURE.md`.
 - The per-method budget of `docs/DECOMPILE.md` §13.8 (no method over 200 ms,
   own time plus its share of its unit's work), deferred from Phase 3.
-- **Editor requirements (2026-11-21, from the Neovim integration):**
+- **Editor requirements (2026-11-21, from the Neovim integration).** These are an
+  addition, under the standing rule of N1: dex-rs is first a decompiler.
+  - **Separate crates.** The daemon, its cache, LSP and MCP live in crates above
+    `dexrs-decompile`, and the decompiler crates never depend on them.
+  - **Nothing slower.** The batch export path, its per-method work and its output stay as
+    they are; the daemon reuses the pipeline and adds nothing to it. The Phase 5 benchmarks
+    measure the batch export with the daemon crates present and absent, and they must be
+    equal.
   - **On demand.** The daemon opens an APK or DEX by planning once, decompiles units on
     demand as an editor opens them, and caches them by the content key of
     `docs/ARCHITECTURE.md` §4.10. Opening an application costs the plan, not a whole
     export.
-  - **LSP.** The LSP transport serves the navigation N1 exports, backed by the same
-    `xrefs` data: `textDocument/definition`, `references`, `implementation`, `hover`
-    (descriptor, tier, renames, fold records), `documentSymbol`, `workspace/symbol`, and a
-    custom request for the smali of a method at a position.
-  - **User edits that persist.** Renames of classes, fields, methods and locals, and
-    comments, made from an editor through LSP `rename` and code actions. They are stored in
-    a project file beside the input, never in the input itself. They are applied by the
-    alias table and the naming hooks on every later decompile, and they rank above every
-    derived name and smart-naming's proposals (`docs/PLUGINS.md` §4.3). This is a design
-    step of Phase 5, not an export flag.
-  
+  - **LSP.** The LSP transport serves the navigation of N1 from the same `nav` data:
+    `textDocument/definition`, `references`, `implementation`, `hover` (descriptor, tier,
+    renames, fold records), `documentSymbol`, `workspace/symbol`, and a custom request for
+    the smali of a method at a position.
+  - **User edits that persist.**
+    - Renames of classes, fields, methods and locals, and comments, made from an editor
+      through LSP `rename` and code actions.
+    - Stored in a project file beside the input, never in the input itself.
+    - Applied on every later decompile through the existing alias table and naming hooks,
+      with no cost when no project file exists. They rank above every derived name and
+      smart-naming's proposals (`docs/PLUGINS.md` §4.3).
+    - This is a design step of Phase 5, not an export flag.
+
   With these, the Neovim plugin reduces to an LSP client setup, the APK-open prompt and the
   smali view.
 
