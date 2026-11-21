@@ -446,12 +446,72 @@ Phase 4 acceptance:
   `--verify off`, the time at the Kotlin default reported; the report of
   `docs/KOTLIN.md` §10.6.
 
+### Navigation data run N1 (planned 2026-11-21, after K01)
+
+Export data that editors need to navigate an export exactly. The user's Neovim plugin
+(`/opt/github/dexrs.nvim`) is the first consumer. Today it rebuilds the program's id
+interning itself, so a change in dex-rs breaks it silently. It also attributes references
+that the source map does not cover to a nearby range, marked `[approx]`. N1 runs after K01,
+whose units own the export and decompile crates. The rules, for Java and Kotlin output alike:
+
+- The export adds a cross-reference file beside `report.json` (`xrefs`, versioned). It holds:
+  - the input's SHA-256 and the file format version;
+  - an id-to-descriptor table for every class, field and method the maps name, defined or
+    referenced;
+  - for every printed reference, the resolved target and the exact range of its printed
+    identifier, not of the whole expression. References are calls, field reads and writes,
+    `new`, casts, `instanceof`, class literals, catch types, type uses in declarations and
+    bodies, imports and generic arguments.
+  
+  The format is documented in `docs/DECOMPILE.md`. It is deterministic at 1 and 16 threads
+  and byte-identical across runs.
+- `report.json` gives every method its tier, not only the fallback methods.
+- Declarations carry rename provenance in the map: the original name whenever the alias
+  table, `--rename-short` or smart-naming printed another one.
+- Every string-decrypt fold carries its range and its fold record in the map: the original
+  call, the folded value and the assumptions, so an editor can show how a string was
+  decrypted.
+- `dexrs disasm` can tag each line with its code-unit offset (`--offsets`), so a smali view
+  maps to the source map's provenance `(MethodId, CodeUnit)` exactly.
+- `dexrs export --progress=json` writes machine-readable progress on stderr: the phase, and
+  units done out of the total.
+
+None of this changes the printed `.java` or `.kt` text. Writing `xrefs` and the new map
+fields is the default. Neutrality, determinism and the source-map tests extend to them.
+
+Acceptance:
+- On hink, mobywatel and the fixtures, every reference the plugin's current index finds is in
+  `xrefs` with the same target, and the plugin's `[approx]` hits are 0 when it reads
+  `xrefs`.
+- `--offsets` lines match the instruction count of every method.
+- The new fields stay within 15% of the export's time and size.
+- The Neovim plugin moves to reading `xrefs` and drops its own interning. That change is
+  made in the plugin's repository after N1 lands.
+
 ## Phase 5: daemon and performance
 
 - Persistent cache, LSP and MCP transports on one daemon, benchmarks
   (`cargo bench`) against the budgets in `docs/ARCHITECTURE.md`.
 - The per-method budget of `docs/DECOMPILE.md` §13.8 (no method over 200 ms,
   own time plus its share of its unit's work), deferred from Phase 3.
+- **Editor requirements (2026-11-21, from the Neovim integration):**
+  - **On demand.** The daemon opens an APK or DEX by planning once, decompiles units on
+    demand as an editor opens them, and caches them by the content key of
+    `docs/ARCHITECTURE.md` §4.10. Opening an application costs the plan, not a whole
+    export.
+  - **LSP.** The LSP transport serves the navigation N1 exports, backed by the same
+    `xrefs` data: `textDocument/definition`, `references`, `implementation`, `hover`
+    (descriptor, tier, renames, fold records), `documentSymbol`, `workspace/symbol`, and a
+    custom request for the smali of a method at a position.
+  - **User edits that persist.** Renames of classes, fields, methods and locals, and
+    comments, made from an editor through LSP `rename` and code actions. They are stored in
+    a project file beside the input, never in the input itself. They are applied by the
+    alias table and the naming hooks on every later decompile, and they rank above every
+    derived name and smart-naming's proposals (`docs/PLUGINS.md` §4.3). This is a design
+    step of Phase 5, not an export flag.
+  
+  With these, the Neovim plugin reduces to an LSP client setup, the APK-open prompt and the
+  smali view.
 
 ## Plugins (planned; a standing design constraint now)
 
