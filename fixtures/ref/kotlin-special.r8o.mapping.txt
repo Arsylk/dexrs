@@ -1,0 +1,99 @@
+# compiler: R8
+# compiler_version: 9.5.28
+# min_api: 26
+# common_typos_disable
+# {"id":"com.android.tools.r8.mapping","version":"2.2"}
+# pg_map_id: 40c95b71497aebd5f809a840ca452a0fc7774895a3c4c4948580a67e687786b4
+# pg_map_hash: SHA-256 40c95b71497aebd5f809a840ca452a0fc7774895a3c4c4948580a67e687786b4
+fx.kotlin.special.Greeter -> b:
+# {"id":"sourceFile","fileName":"Special.kt"}
+    java.lang.String greeting -> a
+    1:8:void <init>(java.lang.String,int):69:69 -> <init>
+    1:8:void <init>(java.lang.String,int,int,kotlin.jvm.internal.DefaultConstructorMarker):69 -> <init>
+      # {"id":"com.android.tools.r8.residualsignature","signature":"()V"}
+    1:1:java.lang.String greet(java.lang.String,java.lang.String,boolean):72:72 -> a
+    1:1:java.lang.String greet$default(fx.kotlin.special.Greeter,java.lang.String,java.lang.String,boolean,int,java.lang.Object):71 -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Lb;Ljava/lang/String;I)Ljava/lang/String;"}
+    2:2:java.lang.String kotlin.text.StringsKt__StringsJVMKt.repeat(java.lang.CharSequence,int):868:868 -> a
+    2:2:java.lang.String greet(java.lang.String,java.lang.String,boolean):72 -> a
+    2:2:java.lang.String greet$default(fx.kotlin.special.Greeter,java.lang.String,java.lang.String,boolean,int,java.lang.Object):71 -> a
+    3:3:java.lang.String greet(java.lang.String,java.lang.String,boolean):73:73 -> a
+    3:3:java.lang.String greet$default(fx.kotlin.special.Greeter,java.lang.String,java.lang.String,boolean,int,java.lang.Object):71 -> a
+fx.kotlin.special.Meters -> d:
+# {"id":"sourceFile","fileName":"Special.kt"}
+    1:8:boolean equals-impl(double,java.lang.Object):0:0 -> equals
+    1:8:boolean equals(java.lang.Object):0 -> equals
+    1:2:int hashCode-impl(double):0:0 -> hashCode
+    1:2:int hashCode():0 -> hashCode
+    1:3:java.lang.String toString-impl(double):20:20 -> toString
+    1:3:java.lang.String toString():20 -> toString
+fx.kotlin.special.SpecialKt -> fx.kotlin.special.SpecialKt:
+# {"id":"sourceFile","fileName":"Special.kt"}
+    3:4:fx.kotlin.special.Meters fx.kotlin.special.Meters.box-impl(double):0:0 -> boxed-yOFYIDM
+    3:4:java.lang.Object boxed-yOFYIDM(fx.kotlin.special.Meters):25 -> boxed-yOFYIDM
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Ld;)Ljava/lang/Object;"}
+    5:8:void fx.kotlin.special.Meters.<init>(double):17:17 -> boxed-yOFYIDM
+    5:8:fx.kotlin.special.Meters fx.kotlin.special.Meters.box-impl(double):0 -> boxed-yOFYIDM
+    5:8:java.lang.Object boxed-yOFYIDM(fx.kotlin.special.Meters):25 -> boxed-yOFYIDM
+    1:2:double fx.kotlin.special.Meters.plus-JkkyS9M(double,double):18:18 -> distance-QCXbPjQ
+    1:2:double distance-QCXbPjQ(double,double):23 -> distance-QCXbPjQ
+    4:9:java.lang.Void fail(java.lang.String):90:90 -> fail
+    4:13:java.lang.String interop(java.lang.StringBuilder):105:105 -> interop
+    4:9:void log(java.lang.String):95:95 -> log
+    1:8:void main():121:121 -> main
+    9:9:void main(java.lang.String[]):0:0 -> main
+    4:10:int positive(int):92:92 -> positive
+    11:13:void kotlin.KotlinNothingValueException.<init>():121:121 -> positive
+    11:13:int positive(int):92 -> positive
+    14:14:int positive(int):92:92 -> positive
+    4:11:void risky(boolean):86:86 -> risky
+    4:28:double kotlin.collections.CollectionsKt___CollectionsKt.sumOfDouble(java.lang.Iterable):4125:4125 -> sumDoubles
+    4:28:double sumDoubles(java.util.List):82 -> sumDoubles
+    4:27:int kotlin.collections.CollectionsKt___CollectionsKt.sumOfInt(java.lang.Iterable):4089:4089 -> sumInts
+    4:27:int sumInts(java.util.List):79 -> sumInts
+    1:3:java.lang.Object unitValue():97:97 -> unitValue
+    1:3:java.lang.String useAll():111:113 -> useAll
+    4:4:java.lang.String useAll():115:115 -> useAll
+    5:5:java.util.List kotlin.collections.CollectionsKt__CollectionsJVMKt.listOf(java.lang.Object):21:21 -> useAll
+    5:5:java.lang.String useAll():115 -> useAll
+    6:6:java.lang.String useAll():115:115 -> useAll
+    7:7:java.util.List kotlin.collections.CollectionsKt__CollectionsJVMKt.listOf(java.lang.Object):21:21 -> useAll
+    7:7:java.lang.String useAll():115 -> useAll
+    8:9:java.lang.String useAll():115:116 -> useAll
+    10:10:java.util.Map kotlin.collections.MapsKt__MapsJVMKt.mapOf(kotlin.Pair):30:30 -> useAll
+    10:10:java.lang.String useAll():116 -> useAll
+    11:11:java.lang.String useAll():116:116 -> useAll
+    12:12:java.lang.String fx.kotlin.special.Meters.toString-impl(double):20:20 -> useAll
+    12:12:java.lang.String useAll():114 -> useAll
+    13:13:java.lang.String useAll():117:117 -> useAll
+    1:2:int useCallback(kotlin.jvm.functions.Function1,java.util.Map):100:101 -> useCallback
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(La;Ljava/util/Map;)I"}
+fx.kotlin.special.SpecialKt$0 -> e:
+# {"id":"sourceFile","fileName":"R8$$SyntheticClass"}
+# {"id":"com.android.tools.r8.synthesized"}
+    5:22:kotlin.Unit fx.kotlin.special.SpecialKt.useAll$lambda$0(int):116:116 -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Ljava/lang/Integer;)V"}
+kotlin.KotlinNothingValueException -> c:
+# {"id":"sourceFile","fileName":"ExceptionsH.kt"}
+kotlin.Metadata -> kotlin.Metadata:
+# {"id":"sourceFile","fileName":"Metadata.kt"}
+kotlin.Unit -> f:
+# {"id":"sourceFile","fileName":"Unit.kt"}
+    kotlin.Unit INSTANCE -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Lf;"}
+    3:5:void <init>():13:13 -> <clinit>
+    3:5:void <clinit>():0 -> <clinit>
+    6:8:void <clinit>():0:0 -> <clinit>
+    1:3:java.lang.String toString():14:14 -> toString
+kotlin.collections.CollectionsKt__CollectionsJVMKt -> R8$$REMOVED$$CLASS$$0:
+# {"id":"sourceFile","fileName":"CollectionsJVM.kt"}
+kotlin.collections.CollectionsKt___CollectionsKt -> R8$$REMOVED$$CLASS$$1:
+# {"id":"sourceFile","fileName":"_Collections.kt"}
+kotlin.collections.MapsKt__MapsJVMKt -> R8$$REMOVED$$CLASS$$2:
+# {"id":"sourceFile","fileName":"MapsJVM.kt"}
+kotlin.jvm.functions.Function1 -> a:
+# {"id":"sourceFile","fileName":"Functions.kt"}
+    java.lang.Object invoke(java.lang.Object) -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Ljava/lang/Integer;)V"}
+kotlin.text.StringsKt__StringsJVMKt -> R8$$REMOVED$$CLASS$$3:
+# {"id":"sourceFile","fileName":"StringsJVM.kt"}

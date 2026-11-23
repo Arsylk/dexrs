@@ -327,12 +327,26 @@ impl Subst<'_, '_> {
                 body: LambdaBody::Block(stmts),
                 ..
             } => self.stmts(stmts, true, false, d),
+            ExprKind::KLambda(kl) => {
+                self.stmts(&mut kl.body.stmts, true, false, d)?;
+                if let Some(v) = &mut kl.body.value {
+                    self.expr(v, Slot::Plain, d)?;
+                }
+                Ok(())
+            }
             _ => {
                 let mut r = Ok(());
-                e.for_each_child_mut(|x| {
-                    if r.is_ok() {
-                        r = self.expr(x, Slot::Plain, d);
+                walk::expr_parts_mut(e, &mut |p| {
+                    if r.is_err() {
+                        return;
                     }
+                    r = match p {
+                        PartMut::Expr(x) => self.expr(x, Slot::Plain, d),
+                        PartMut::Stmts(inner) => self.stmts(inner, true, true, d),
+                        PartMut::Stmt(inner) => {
+                            self.stmts(std::slice::from_mut(inner), true, true, d)
+                        }
+                    };
                 });
                 r
             }
@@ -509,7 +523,11 @@ fn candidates(cx: &Cx<'_>, stmts: &[Stmt], uses: &[LocalUses]) -> BTreeSet<Local
 const fn is_loop(s: &Stmt) -> bool {
     matches!(
         s,
-        Stmt::While { .. } | Stmt::DoWhile { .. } | Stmt::For { .. } | Stmt::ForEach { .. }
+        Stmt::While { .. }
+            | Stmt::DoWhile { .. }
+            | Stmt::For { .. }
+            | Stmt::ForEach { .. }
+            | Stmt::ForIn { .. }
     )
 }
 
@@ -543,24 +561,29 @@ fn loop_writes_list(
         walk::stmt_parts(s, &mut |p| {
             complete &= match p {
                 Part::Stmts(list) => loop_writes_list(list, inner, depth + 1, out),
-                Part::Expr(e) => loop_writes_expr(e, depth + 1, out),
+                Part::Expr(e) => loop_writes_expr(e, in_loop, depth + 1, out),
             };
         });
     }
     complete
 }
 
-/// [`written_in_loops`] over the block lambdas of `e`; whether the walk saw everything.
-fn loop_writes_expr(e: &Expr, depth: usize, out: &mut BTreeSet<LocalId>) -> bool {
+/// [`written_in_loops`] over `e` (lambdas start a fresh scope; Kotlin block expressions keep
+/// `in_loop`); whether the walk saw everything.
+fn loop_writes_expr(e: &Expr, in_loop: bool, depth: usize, out: &mut BTreeSet<LocalId>) -> bool {
     if depth > walk::WALK_DEPTH {
         return false;
     }
+    let inner_loop = if matches!(e.kind, ExprKind::Lambda { .. } | ExprKind::KLambda(_)) {
+        false
+    } else {
+        in_loop
+    };
     let mut complete = true;
     walk::expr_parts(e, &mut |p| {
         complete &= match p {
-            Part::Expr(x) => loop_writes_expr(x, depth + 1, out),
-            // A block lambda's body: code of its own.
-            Part::Stmts(list) => loop_writes_list(list, false, depth + 1, out),
+            Part::Expr(x) => loop_writes_expr(x, inner_loop, depth + 1, out),
+            Part::Stmts(list) => loop_writes_list(list, inner_loop, depth + 1, out),
         };
     });
     complete
@@ -722,5 +745,46 @@ mod tests {
             convert_prim(&Literal::Bool(true), Prim::Boolean),
             Some(Literal::Bool(true))
         );
+    }
+
+    #[test]
+    fn written_in_loops_sees_for_in_and_kotlin_blocks() {
+        use super::{Expr, ExprKind, JType, LocalId, Stmt, written_in_loops};
+        use dexrs_ast::KBlock;
+
+        let assign_x = Stmt::Expr(Expr::synth(
+            ExprKind::Assign {
+                target: Box::new(Expr::local(LocalId(0), JType::INT)),
+                op: None,
+                value: Box::new(Expr::lit(Literal::Int(1), JType::INT)),
+            },
+            JType::INT,
+        ));
+        let assign_y = Stmt::Expr(Expr::synth(
+            ExprKind::Assign {
+                target: Box::new(Expr::local(LocalId(1), JType::INT)),
+                op: None,
+                value: Box::new(Expr::lit(Literal::Int(2), JType::INT)),
+            },
+            JType::INT,
+        ));
+        let stmts = vec![Stmt::ForIn {
+            var: LocalId(2),
+            range: Expr::lit(Literal::Int(10), JType::INT),
+            body: vec![
+                assign_x,
+                Stmt::Expr(Expr::synth(
+                    ExprKind::Run(Box::new(KBlock {
+                        stmts: vec![assign_y],
+                        value: None,
+                    })),
+                    JType::VOID,
+                )),
+            ],
+            label: None,
+        }];
+        let looped = written_in_loops(&stmts).expect("complete");
+        assert!(looped.contains(&LocalId(0)));
+        assert!(looped.contains(&LocalId(1)));
     }
 }

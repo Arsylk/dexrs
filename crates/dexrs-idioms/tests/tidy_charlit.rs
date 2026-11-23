@@ -562,6 +562,7 @@ fn returns_inside_a_lambda_keep_their_int_literals() {
                 params: Vec::new(),
                 typed_params: false,
                 body: LambdaBody::Block(vec![ret(int(66))]),
+                origin: dexrs_ast::LambdaOrigin::Impl(dexrs_model::MethodId(0)),
             },
             supplier.clone(),
         );
@@ -650,10 +651,7 @@ fn field_initialisers_take_char_literals_and_enum_arguments_stay() {
                 annotations: Vec::new(),
             });
             class.members.push(MemberAst::Method(ctor));
-            let mut unit = UnitAst {
-                top: h.top,
-                classes: vec![class],
-            };
+            let mut unit = UnitAst::new(h.top, vec![class]);
             assert!(tidy(&mut unit, &h));
             assert!(!tidy(&mut unit, &h), "a second run changes nothing");
             let class = &unit.classes[0];

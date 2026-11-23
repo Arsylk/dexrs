@@ -1,10 +1,14 @@
 //! What a caller can ask of the decompiler.
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 use dexrs_ast::PrintOptions;
+use dexrs_idioms::IdiomTarget;
 use dexrs_model::{ClassId, MethodId};
 use dexrs_plugin::PluginOptions;
+use dexrs_structure::OutputTarget;
+use dexrs_verify::VerifyMode;
 
 /// The deterministic work budgets of the stages of one method or unit, in the work units
 /// of [`dexrs_ir::Fuel`] (`docs/DECOMPILE.md` §1). A stage that runs out drops the method
@@ -35,6 +39,15 @@ pub struct Budgets {
     /// An IR stage's whole-program facts: each class's scan, and the merge of the scans,
     /// each on a budget of this size (`docs/DEOBF.md` §1.3).
     pub deobf_plan: u64,
+    /// The Kotlin plan's two calls under `--target kotlin` (`docs/KOTLIN.md` §2.1), charged
+    /// per unit in `UnitId` order: `KotlinBudgets::plan`.
+    pub kotlin_plan: u64,
+    /// The Kotlin IR step and the plan checks a Kotlin unit repeats, per method
+    /// (`docs/KOTLIN.md` §3.1, §6.2): `KotlinBudgets::method`.
+    pub kotlin: u64,
+    /// The verifier's lowering, canonicalisation and simulation of one method
+    /// (`docs/VERIFY.md` §7).
+    pub verify: u64,
 }
 
 impl Budgets {
@@ -50,6 +63,9 @@ impl Budgets {
         throws: 50_000_000,
         deobf: 50_000_000,
         deobf_plan: 500_000_000,
+        kotlin_plan: 4_000_000_000,
+        kotlin: 50_000_000,
+        verify: 20_000_000,
     };
 
     /// How many instructions and blocks of a method's lifted IR add one more
@@ -123,6 +139,40 @@ pub struct DecompileOptions {
     /// (`--no-tidy`) gives the Phase 3 output. Passed to the idiom passes' tidy flag and to
     /// the printer's tidy switch.
     pub tidy: bool,
+    /// The output target (`--target java|kotlin`, `docs/KOTLIN.md` §1.1): Java by default.
+    /// Under Kotlin the plan runs the Kotlin plan and marks the units that print as Kotlin;
+    /// every other unit prints as under Java.
+    pub target: OutputTarget,
+    /// Class-path jars whose `kotlin.Metadata` the Kotlin plan reads for the library classes
+    /// the program references (`--kotlin-lib`, repeatable, `docs/KOTLIN.md` §2.1). Read only
+    /// under `--target kotlin`.
+    pub kotlin_libraries: Vec<PathBuf>,
+    /// Send every unit that declares or calls a composable to Java instead of eliding its
+    /// composables (`--compose-plain`, `docs/KOTLIN.md` §4.4, §11 D5). Read only under
+    /// `--target kotlin`.
+    pub compose_plain: bool,
+    /// The verifier's mode (`--verify off|report|enforce`, `docs/VERIFY.md` §7); `None` is
+    /// the target's default ([`verify_mode`](Self::verify_mode)).
+    pub verify: Option<VerifyMode>,
+}
+
+impl DecompileOptions {
+    /// The idiom target of [`target`](Self::target) (`docs/KOTLIN.md` §3.2).
+    #[must_use]
+    pub const fn idiom_target(&self) -> IdiomTarget {
+        match self.target {
+            OutputTarget::Java => IdiomTarget::Java,
+            OutputTarget::Kotlin => IdiomTarget::Kotlin,
+        }
+    }
+
+    /// The verifier's mode: [`verify`](Self::verify), else the target's default (`Off` for
+    /// Java, `Enforce` for Kotlin, `docs/KOTLIN.md` §11, D8).
+    #[must_use]
+    pub fn verify_mode(&self) -> VerifyMode {
+        self.verify
+            .unwrap_or_else(|| VerifyMode::default_for(self.idiom_target()))
+    }
 }
 
 impl Default for DecompileOptions {
@@ -137,6 +187,10 @@ impl Default for DecompileOptions {
             rename_short: false,
             keep_stage_irs: 0,
             tidy: true,
+            target: OutputTarget::Java,
+            kotlin_libraries: Vec::new(),
+            compose_plain: false,
+            verify: None,
         }
     }
 }

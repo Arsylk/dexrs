@@ -1,0 +1,90 @@
+.class public final synthetic Lp0;
+.super Ljava/lang/Object;
+.source "r8-map-id-cfa12b1cfa6a89a702474cfdabc2d0b684279175217082a2835bd280ff9faaa4"
+
+# interfaces
+.implements Lu1;
+
+
+# instance fields
+.field public final synthetic a:I
+
+.field public final synthetic b:I
+
+.field public final synthetic c:I
+
+
+# direct methods
+.method public synthetic constructor <init>(III)V
+    .registers 4
+
+    .line 1
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+
+    .line 2
+    .line 3
+    .line 4
+    iput p1, p0, Lp0;->a:I
+
+    .line 5
+    .line 6
+    iput p2, p0, Lp0;->b:I
+
+    .line 7
+    .line 8
+    iput p3, p0, Lp0;->c:I
+
+    .line 9
+    .line 10
+    return-void
+.end method
+
+
+# virtual methods
+.method public final f(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+    .registers 4
+
+    .line 1
+    check-cast p1, Lu0;
+
+    .line 2
+    .line 3
+    check-cast p2, Ljava/lang/Integer;
+
+    .line 4
+    .line 5
+    iget p2, p0, Lp0;->b:I
+
+    .line 6
+    .line 7
+    or-int/lit8 p2, p2, 0x1
+
+    .line 8
+    .line 9
+    invoke-static {p2}, Lk7;->j(I)I
+
+    .line 10
+    .line 11
+    .line 12
+    move-result p2
+
+    .line 13
+    iget v0, p0, Lp0;->a:I
+
+    .line 14
+    .line 15
+    iget p0, p0, Lp0;->c:I
+
+    .line 16
+    .line 17
+    invoke-static {v0, p1, p2, p0}, Lfx/kotlin/compose/ComposeKt;->Defaulted(ILu0;II)V
+
+    .line 18
+    .line 19
+    .line 20
+    sget-object p0, Ld1;->k:Ld1;
+
+    .line 21
+    .line 22
+    return-object p0
+.end method

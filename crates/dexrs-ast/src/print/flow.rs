@@ -565,7 +565,9 @@ fn stmt_flow(s: &Stmt, consts: &mut ConstLocals, pending: &[LabelId], depth: usi
         | Stmt::LocalClass(_)
         | Stmt::Comment(_)
         | Stmt::Assert { .. }
-        | Stmt::Monitor { .. } => Flow::normal(),
+        | Stmt::Monitor { .. }
+        | Stmt::ForIn { .. }
+        | Stmt::ComposeKey { .. } => Flow::normal(),
     }
 }
 

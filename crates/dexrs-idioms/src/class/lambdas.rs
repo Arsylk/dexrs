@@ -84,8 +84,8 @@ use std::collections::BTreeMap;
 
 use dexrs_ast::{
     Body, CaseLabel, ClassAst, Expr, ExprKind, HiddenReason, HideKind, JRefQualifier, JType,
-    LambdaBody, Literal, LocalDecl, LocalId, LocalRole, MemberAst, MemberKey, MethodAst, Stmt,
-    UnitAst,
+    LambdaBody, LambdaOrigin, Literal, LocalDecl, LocalId, LocalRole, MemberAst, MemberKey,
+    MethodAst, Stmt, UnitAst,
 };
 use dexrs_ir::{CallSiteId, Fuel, InvokeKind, InvokeTarget};
 use dexrs_model::{
@@ -1640,6 +1640,7 @@ impl Cx<'_, '_> {
             | ExprKind::New { args, .. } => args,
             _ => return None,
         };
+        let origin = lambda_origin(inner, spec);
         let subject = self
             .owner
             .map_or(MemberKey::Class(ClassId(0)), MemberKey::Method);
@@ -1702,7 +1703,9 @@ impl Cx<'_, '_> {
                         method_ref(JRefQualifier::Expr(Box::new(v.clone())), *method, &iface_ty)
                     }
                     Receiver::Final => {
-                        let Some(l) = self.call_lambda(v, *method, *kind, &iface_ty, locals) else {
+                        let Some(l) =
+                            self.call_lambda(v, *method, *kind, &iface_ty, origin, locals)
+                        else {
                             self.log.skipped(
                                 Lambdas::NAME,
                                 subject,
@@ -1768,6 +1771,7 @@ impl Cx<'_, '_> {
                         params,
                         typed_params: false,
                         body,
+                        origin,
                     },
                     iface_ty.clone(),
                 )
@@ -1801,6 +1805,7 @@ impl Cx<'_, '_> {
                         params,
                         typed_params: false,
                         body,
+                        origin,
                     },
                     iface_ty.clone(),
                 )
@@ -1878,6 +1883,7 @@ impl Cx<'_, '_> {
         method: MethodId,
         kind: InvokeKind,
         iface_ty: &JType,
+        origin: LambdaOrigin,
         locals: &mut Vec<LocalDecl>,
     ) -> Option<Expr> {
         let types = self.param_slots(method);
@@ -1915,9 +1921,32 @@ impl Cx<'_, '_> {
                 params,
                 typed_params: false,
                 body: LambdaBody::Expr(Box::new(call)),
+                origin,
             },
             iface_ty.clone(),
         ))
+    }
+}
+
+/// The fold record of a lambda built for the creation `site` (`docs/KOTLIN.md` §8, read by
+/// the verifier and the Kotlin passes; Java output does not read it): the `invokedynamic`
+/// call site, else the d8 lambda class with the forwarder its creation goes through, else
+/// the implementation method.
+fn lambda_origin(site: &Expr, spec: &Spec) -> LambdaOrigin {
+    if let ExprKind::CallSite { site, .. } = &site.kind {
+        return LambdaOrigin::InvokeCustom(*site);
+    }
+    if let Some(class) = spec.class {
+        return LambdaOrigin::D8Class {
+            class,
+            forwarder: spec.forwarders.first().copied(),
+        };
+    }
+    match spec.target {
+        Target::Inline { imp, .. }
+        | Target::Body { imp: Some(imp), .. }
+        | Target::Ref { method: imp, .. } => LambdaOrigin::Impl(imp),
+        Target::Body { sam, imp: None } => LambdaOrigin::Impl(sam),
     }
 }
 

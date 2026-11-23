@@ -156,10 +156,7 @@ impl<'p> Hand<'p> {
         body.stmts = stmts;
         m.body = body;
         class.members.push(MemberAst::Method(m));
-        UnitAst {
-            top: self.top,
-            classes: vec![class],
-        }
+        UnitAst::new(self.top, vec![class])
     }
 
     /// The Java of `unit`.

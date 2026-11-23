@@ -132,8 +132,19 @@ fn render_dex(dex: &Dex<'_>) -> Vec<OracleClass> {
                     let code = dex.code(off).unwrap();
                     if let Some(debug_off) = code.debug_info_off {
                         let info = dex.debug_info(debug_off).unwrap();
+                        // dexdump stops emitting positions once the address passes the last
+                        // instruction's start offset, which R8's shared pc2pc debug_info
+                        // items rely on when shorter methods share a longer table.
+                        let last_start = dexrs_insn::insns(code.insns)
+                            .take_while(Result::is_ok)
+                            .filter_map(Result::ok)
+                            .last()
+                            .map_or_else(|| code.insns_size(), |i| i.at().0);
                         for p in info.positions() {
                             let p = p.unwrap();
+                            if p.address.0 > last_start {
+                                break;
+                            }
                             m.positions
                                 .push(format!("{:#06x} line={}", p.address.0, p.line as i32));
                         }

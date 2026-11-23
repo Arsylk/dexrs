@@ -1,0 +1,1739 @@
+# compiler: R8
+# compiler_version: 9.5.28
+# min_api: 26
+# common_typos_disable
+# {"id":"com.android.tools.r8.mapping","version":"2.2"}
+# pg_map_id: 10151859955b8e2b978276bdf59e0d2629aeda561c94ff16f8ebf0e8acba6381
+# pg_map_hash: SHA-256 10151859955b8e2b978276bdf59e0d2629aeda561c94ff16f8ebf0e8acba6381
+fx.kotlin.collections.CollectionsKt -> fx.kotlin.collections.CollectionsKt:
+# {"id":"sourceFile","fileName":"Collections.kt"}
+    4:8:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):777:777 -> chains
+    4:8:java.lang.String chains(java.util.List):30 -> chains
+    9:25:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):873:873 -> chains
+    9:25:java.lang.String chains(java.util.List):30 -> chains
+    26:31:int fx.kotlin.collections.Person.getAge():3:3 -> chains
+    26:31:java.lang.String chains(java.util.List):30 -> chains
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(1)"]}
+    32:35:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):873:873 -> chains
+    32:35:java.lang.String chains(java.util.List):30 -> chains
+    36:37:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1227:1227 -> chains
+    36:37:java.lang.String chains(java.util.List):31 -> chains
+    38:40:void fx.kotlin.collections.CollectionsKt$chains$$inlined$sortedBy$1.<init>():0:0 -> chains
+    38:40:java.lang.String chains(java.util.List):134 -> chains
+    41:53:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.sortedWith(java.lang.Iterable,java.util.Comparator):1258:1258 -> chains
+    41:53:java.lang.String chains(java.util.List):134 -> chains
+    54:59:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.sortedWith(java.lang.Iterable,java.util.Comparator):4167:4167 -> chains
+    54:59:java.lang.String chains(java.util.List):134 -> chains
+    60:62:void kotlin.collections.ArraysKt___ArraysJvmKt.sortWith(java.lang.Object[],java.util.Comparator):0:0 -> chains
+    60:62:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.sortedWith(java.lang.Iterable,java.util.Comparator):1260 -> chains
+    60:62:java.lang.String chains(java.util.List):134 -> chains
+    63:68:void kotlin.collections.ArraysKt___ArraysJvmKt.sortWith(java.lang.Object[],java.util.Comparator):2206:2206 -> chains
+    63:68:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.sortedWith(java.lang.Iterable,java.util.Comparator):1260 -> chains
+    63:68:java.lang.String chains(java.util.List):134 -> chains
+    69:72:int factories():13:13 -> chains
+    69:72:java.util.List kotlin.collections.ArraysUtilJVM.asList(java.lang.Object[]):13 -> chains
+    69:72:java.util.List kotlin.collections.ArraysKt___ArraysJvmKt.asList(java.lang.Object[]):134 -> chains
+    69:72:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.sortedWith(java.lang.Iterable,java.util.Comparator):1260 -> chains
+    69:72:java.lang.String chains(java.util.List):134 -> chains
+    73:75:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1227:1227 -> chains
+    73:75:java.util.List kotlin.collections.ArraysKt___ArraysJvmKt.asList(java.lang.Object[]):31 -> chains
+    73:75:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.sortedWith(java.lang.Iterable,java.util.Comparator):1260 -> chains
+    73:75:java.lang.String chains(java.util.List):134 -> chains
+    76:77:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1745:1745 -> chains
+    76:77:java.lang.String chains(java.util.List):32 -> chains
+    78:81:int factories():39:39 -> chains
+    78:81:int kotlin.collections.CollectionsKt__IterablesKt.collectionSizeOrDefault(java.lang.Iterable,int):39 -> chains
+    78:81:java.lang.String chains(java.util.List):135 -> chains
+    82:84:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1745:1745 -> chains
+    82:84:java.lang.String chains(java.util.List):32 -> chains
+    85:98:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1820:1820 -> chains
+    85:98:java.lang.String chains(java.util.List):32 -> chains
+    99:100:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1821:1821 -> chains
+    99:100:java.lang.String chains(java.util.List):32 -> chains
+    101:102:java.lang.String fx.kotlin.collections.Person.getName():3:3 -> chains
+    101:102:java.lang.String chains(java.util.List):32 -> chains
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(1)"]}
+    103:111:int factories():32:32 -> chains
+    103:111:java.lang.String chains(java.util.List):32 -> chains
+    112:115:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1821:1821 -> chains
+    112:115:java.lang.String chains(java.util.List):32 -> chains
+    116:120:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1671:1671 -> chains
+    116:120:java.lang.String chains(java.util.List):33 -> chains
+    121:134:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1697:1697 -> chains
+    121:134:java.lang.String chains(java.util.List):33 -> chains
+    135:137:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1698:1698 -> chains
+    135:137:java.lang.String chains(java.util.List):33 -> chains
+    138:139:java.lang.String fx.kotlin.collections.Person.getCity():3:3 -> chains
+    138:139:java.lang.String chains(java.util.List):33 -> chains
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(1)"]}
+    140:145:java.util.Map kotlin.collections.MapsKt__MapsKt.mutableMapOf(kotlin.Pair[]):460:460 -> chains
+    140:145:java.lang.String chains(java.util.List):33 -> chains
+    146:150:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1699:1699 -> chains
+    146:150:java.lang.String chains(java.util.List):33 -> chains
+    151:153:java.util.Map kotlin.collections.MapsKt__MapsKt.mutableMapOf(kotlin.Pair[]):463:463 -> chains
+    151:153:java.lang.String chains(java.util.List):33 -> chains
+    154:155:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1699:1699 -> chains
+    154:155:java.lang.String chains(java.util.List):33 -> chains
+    156:159:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1700:1700 -> chains
+    156:159:java.lang.String chains(java.util.List):33 -> chains
+    160:176:int factories():34:34 -> chains
+    160:176:java.lang.String chains(java.util.List):34 -> chains
+    177:180:int fx.kotlin.collections.Person.getAge():3:3 -> chains
+    177:180:java.lang.String chains(java.util.List):34 -> chains
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(1)"]}
+    181:184:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):2329:2329 -> chains
+    181:184:java.lang.String chains(java.util.List):35 -> chains
+    185:192:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):2330:2330 -> chains
+    185:192:java.lang.String chains(java.util.List):35 -> chains
+    193:196:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):2331:2331 -> chains
+    193:196:java.lang.String chains(java.util.List):35 -> chains
+    197:202:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):2332:2332 -> chains
+    197:202:java.lang.String chains(java.util.List):35 -> chains
+    203:205:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):2333:2333 -> chains
+    203:205:java.lang.String chains(java.util.List):35 -> chains
+    206:207:int fx.kotlin.collections.Person.getAge():3:3 -> chains
+    206:207:java.lang.String chains(java.util.List):35 -> chains
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(1)"]}
+    208:211:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):2335:2335 -> chains
+    208:211:java.lang.String chains(java.util.List):35 -> chains
+    212:214:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):2336:2336 -> chains
+    212:214:java.lang.String chains(java.util.List):35 -> chains
+    215:220:int fx.kotlin.collections.Person.getAge():3:3 -> chains
+    215:220:java.lang.String chains(java.util.List):35 -> chains
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(1)"]}
+    221:227:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):2341:2341 -> chains
+    221:227:java.lang.String chains(java.util.List):35 -> chains
+    228:229:int factories():35:35 -> chains
+    228:229:java.lang.String chains(java.util.List):35 -> chains
+    230:234:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1550:1550 -> chains
+    230:234:java.lang.String chains(java.util.List):36 -> chains
+    235:250:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1639:1639 -> chains
+    235:250:java.lang.String chains(java.util.List):36 -> chains
+    251:252:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1640:1640 -> chains
+    251:252:java.lang.String chains(java.util.List):36 -> chains
+    253:254:java.lang.String fx.kotlin.collections.Person.getName():3:3 -> chains
+    253:254:java.lang.String chains(java.util.List):36 -> chains
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(1)"]}
+    255:262:java.util.List kotlin.text.StringsKt___StringsKt.toList(java.lang.CharSequence):829:829 -> chains
+    255:262:java.lang.String chains(java.util.List):36 -> chains
+    263:272:java.util.List kotlin.text.StringsKt___StringsKt.toMutableList(java.lang.CharSequence):840:840 -> chains
+    263:272:java.util.List kotlin.text.StringsKt___StringsKt.toList(java.lang.CharSequence):832 -> chains
+    263:272:java.lang.String chains(java.util.List):36 -> chains
+    273:282:java.util.Collection kotlin.text.StringsKt___StringsKt.toCollection(java.lang.CharSequence,java.util.Collection):812:812 -> chains
+    273:282:java.util.List kotlin.text.StringsKt___StringsKt.toMutableList(java.lang.CharSequence):840 -> chains
+    273:282:java.util.List kotlin.text.StringsKt___StringsKt.toList(java.lang.CharSequence):832 -> chains
+    273:282:java.lang.String chains(java.util.List):36 -> chains
+    283:292:java.util.Collection kotlin.text.StringsKt___StringsKt.toCollection(java.lang.CharSequence,java.util.Collection):813:813 -> chains
+    283:292:java.util.List kotlin.text.StringsKt___StringsKt.toMutableList(java.lang.CharSequence):840 -> chains
+    283:292:java.util.List kotlin.text.StringsKt___StringsKt.toList(java.lang.CharSequence):832 -> chains
+    283:292:java.lang.String chains(java.util.List):36 -> chains
+    293:300:java.util.List kotlin.text.StringsKt___StringsKt.toList(java.lang.CharSequence):831:831 -> chains
+    293:300:java.lang.String chains(java.util.List):36 -> chains
+    301:307:int factories():21:21 -> chains
+    301:307:java.util.List kotlin.collections.CollectionsKt__CollectionsJVMKt.listOf(java.lang.Object):21 -> chains
+    301:307:java.util.List kotlin.text.StringsKt___StringsKt.toList(java.lang.CharSequence):831 -> chains
+    301:307:java.lang.String chains(java.util.List):36 -> chains
+    308:311:int factories():118:118 -> chains
+    308:311:boolean kotlin.collections.CollectionsKt__MutableCollectionsKt.addAll(java.util.Collection,java.lang.Iterable):118 -> chains
+    308:311:java.lang.String chains(java.util.List):171 -> chains
+    312:316:java.util.Set kotlin.collections.CollectionsKt___CollectionsKt.toMutableSet(java.lang.Iterable):1912:1912 -> chains
+    312:316:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.distinct(java.lang.Iterable):1842 -> chains
+    312:316:java.lang.String chains(java.util.List):36 -> chains
+    317:320:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.distinct(java.lang.Iterable):1842:1842 -> chains
+    317:320:java.lang.String chains(java.util.List):36 -> chains
+    321:332:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.take(java.lang.Iterable,int):909:909 -> chains
+    321:332:java.lang.String chains(java.util.List):36 -> chains
+    333:337:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.take(java.lang.Iterable,int):913:913 -> chains
+    333:337:java.lang.String chains(java.util.List):36 -> chains
+    338:352:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.take(java.lang.Iterable,int):914:914 -> chains
+    338:352:java.lang.String chains(java.util.List):36 -> chains
+    353:358:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.take(java.lang.Iterable,int):915:915 -> chains
+    353:358:java.lang.String chains(java.util.List):36 -> chains
+    359:368:java.util.List kotlin.collections.CollectionsKt__CollectionsKt.optimizeReadOnlyList(java.util.List):309:309 -> chains
+    359:368:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.take(java.lang.Iterable,int):919 -> chains
+    359:368:java.lang.String chains(java.util.List):36 -> chains
+    369:372:java.util.List kotlin.collections.CollectionsKt__CollectionsKt.optimizeReadOnlyList(java.util.List):311:311 -> chains
+    369:372:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.take(java.lang.Iterable,int):919 -> chains
+    369:372:java.lang.String chains(java.util.List):36 -> chains
+    373:380:int factories():21:21 -> chains
+    373:380:java.util.List kotlin.collections.CollectionsKt__CollectionsJVMKt.listOf(java.lang.Object):21 -> chains
+    373:380:java.util.List kotlin.collections.CollectionsKt__CollectionsKt.optimizeReadOnlyList(java.util.List):311 -> chains
+    373:380:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.take(java.lang.Iterable,int):919 -> chains
+    373:380:java.lang.String chains(java.util.List):36 -> chains
+    381:397:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):2134:2134 -> chains
+    381:397:java.lang.String chains(java.util.List):37 -> chains
+    398:399:java.lang.String fx.kotlin.collections.Person.getName():3:3 -> chains
+    398:399:java.lang.String chains(java.util.List):37 -> chains
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(1)"]}
+    400:405:int factories():37:37 -> chains
+    400:405:java.lang.String chains(java.util.List):37 -> chains
+    406:411:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):2091:2091 -> chains
+    406:411:java.lang.String chains(java.util.List):38 -> chains
+    412:427:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):2092:2092 -> chains
+    412:427:java.lang.String chains(java.util.List):38 -> chains
+    428:429:java.lang.String fx.kotlin.collections.Person.getCity():3:3 -> chains
+    428:429:java.lang.String chains(java.util.List):38 -> chains
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(1)"]}
+    430:431:int factories():38:38 -> chains
+    430:431:java.lang.String chains(java.util.List):38 -> chains
+    432:437:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1639:1639 -> chains
+    432:437:boolean kotlin.jvm.internal.Intrinsics.areEqual(java.lang.Object,java.lang.Object):36 -> chains
+    432:437:java.lang.String chains(java.util.List):38 -> chains
+    438:443:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1945:1945 -> chains
+    438:443:java.lang.String chains(java.util.List):38 -> chains
+    444:459:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1946:1946 -> chains
+    444:459:java.lang.String chains(java.util.List):38 -> chains
+    460:464:int fx.kotlin.collections.Person.getAge():3:3 -> chains
+    460:464:java.lang.String chains(java.util.List):38 -> chains
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(1)"]}
+    465:470:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):3076:3076 -> chains
+    465:470:java.lang.String chains(java.util.List):38 -> chains
+    471:486:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):3077:3077 -> chains
+    471:486:java.lang.String chains(java.util.List):38 -> chains
+    487:488:java.lang.String fx.kotlin.collections.Person.getName():3:3 -> chains
+    487:488:java.lang.String chains(java.util.List):38 -> chains
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(1)"]}
+    489:498:int factories():38:38 -> chains
+    489:498:java.lang.String chains(java.util.List):38 -> chains
+    499:503:int factories():39:39 -> chains
+    499:503:java.lang.String chains(java.util.List):39 -> chains
+    504:508:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3955:3955 -> chains
+    504:508:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString$default(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1,int,java.lang.Object):3954 -> chains
+    504:508:java.lang.String chains(java.util.List):39 -> chains
+    509:513:java.lang.Appendable kotlin.collections.CollectionsKt___CollectionsKt.joinTo(java.lang.Iterable,java.lang.Appendable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3931:3931 -> chains
+    509:513:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3955 -> chains
+    509:513:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString$default(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1,int,java.lang.Object):3954 -> chains
+    509:513:java.lang.String chains(java.util.List):39 -> chains
+    514:531:java.lang.Appendable kotlin.collections.CollectionsKt___CollectionsKt.joinTo(java.lang.Iterable,java.lang.Appendable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3933:3933 -> chains
+    514:531:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3955 -> chains
+    514:531:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString$default(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1,int,java.lang.Object):3954 -> chains
+    514:531:java.lang.String chains(java.util.List):39 -> chains
+    532:536:java.lang.Appendable kotlin.collections.CollectionsKt___CollectionsKt.joinTo(java.lang.Iterable,java.lang.Appendable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3934:3934 -> chains
+    532:536:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3955 -> chains
+    532:536:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString$default(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1,int,java.lang.Object):3954 -> chains
+    532:536:java.lang.String chains(java.util.List):39 -> chains
+    537:546:int factories():92:92 -> chains
+    537:546:void kotlin.text.StringsKt__AppendableKt.appendElement(java.lang.Appendable,java.lang.Object,kotlin.jvm.functions.Function1):92 -> chains
+    537:546:java.lang.Appendable kotlin.collections.CollectionsKt___CollectionsKt.joinTo(java.lang.Iterable,java.lang.Appendable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3936 -> chains
+    537:546:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3955 -> chains
+    537:546:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString$default(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1,int,java.lang.Object):3954 -> chains
+    537:546:java.lang.String chains(java.util.List):39 -> chains
+    547:551:java.lang.Appendable kotlin.collections.CollectionsKt___CollectionsKt.joinTo(java.lang.Iterable,java.lang.Appendable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3940:3940 -> chains
+    547:551:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3955 -> chains
+    547:551:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString$default(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1,int,java.lang.Object):3954 -> chains
+    547:551:java.lang.String chains(java.util.List):39 -> chains
+    552:555:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3955:3955 -> chains
+    552:555:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString$default(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1,int,java.lang.Object):3954 -> chains
+    552:555:java.lang.String chains(java.util.List):39 -> chains
+    556:560:int factories():40:40 -> chains
+    556:560:java.lang.String chains(java.util.List):40 -> chains
+    561:592:java.util.List kotlin.collections.MapsKt___MapsKt.flatMap(java.util.Map,kotlin.jvm.functions.Function1):221:221 -> chains
+    561:592:java.lang.String chains(java.util.List):41 -> chains
+    593:603:int factories():41:41 -> chains
+    593:603:java.lang.String chains(java.util.List):41 -> chains
+    604:622:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):2209:2209 -> chains
+    604:622:java.lang.String chains(java.util.List):42 -> chains
+    623:630:int factories():42:42 -> chains
+    623:630:java.lang.String chains(java.util.List):42 -> chains
+    631:638:void kotlin.collections.CollectionsKt__CollectionsKt.throwIndexOverflow():483:483 -> chains
+    631:638:java.lang.String chains(java.util.List):189 -> chains
+    639:675:int factories():43:43 -> chains
+    639:675:java.lang.String chains(java.util.List):43 -> chains
+    8:13:int factories():48:48 -> destructuring
+    8:13:int destructuring(java.util.List,java.util.Map):48 -> destructuring
+    14:15:java.lang.String fx.kotlin.collections.Person.component1():0:0 -> destructuring
+    14:15:int destructuring(java.util.List,java.util.Map):48 -> destructuring
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(1)"]}
+    16:17:int fx.kotlin.collections.Person.component2():0:0 -> destructuring
+    16:17:int destructuring(java.util.List,java.util.Map):48 -> destructuring
+    18:21:java.lang.String fx.kotlin.collections.Person.component3():0:0 -> destructuring
+    18:21:int destructuring(java.util.List,java.util.Map):48 -> destructuring
+    22:60:int factories():52:52 -> destructuring
+    22:60:int destructuring(java.util.List,java.util.Map):52 -> destructuring
+    61:80:int factories():53:53 -> destructuring
+    61:80:int destructuring(java.util.List,java.util.Map):53 -> destructuring
+    81:123:int factories():54:54 -> destructuring
+    81:123:int destructuring(java.util.List,java.util.Map):54 -> destructuring
+    124:127:int factories():55:55 -> destructuring
+    124:127:int destructuring(java.util.List,java.util.Map):55 -> destructuring
+    128:159:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):2199:2199 -> destructuring
+    128:159:int destructuring(java.util.List,java.util.Map):55 -> destructuring
+    160:167:int factories():55:55 -> destructuring
+    160:167:int destructuring(java.util.List,java.util.Map):55 -> destructuring
+    168:172:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):3631:3631 -> destructuring
+    168:172:int destructuring(java.util.List,java.util.Map):56 -> destructuring
+    173:177:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):3632:3632 -> destructuring
+    173:177:int destructuring(java.util.List,java.util.Map):56 -> destructuring
+    178:182:int factories():106:106 -> destructuring
+    178:182:kotlin.collections.IntIterator kotlin.ranges.IntProgression.iterator():106 -> destructuring
+    178:182:java.util.Iterator kotlin.ranges.IntProgression.iterator():79 -> destructuring
+    178:182:int destructuring(java.util.List,java.util.Map):195 -> destructuring
+    183:186:int factories():45:45 -> destructuring
+    183:186:boolean kotlin.ranges.IntProgressionIterator.hasNext():45 -> destructuring
+    183:186:int destructuring(java.util.List,java.util.Map):195 -> destructuring
+    187:190:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):3633:3633 -> destructuring
+    187:190:int destructuring(java.util.List,java.util.Map):56 -> destructuring
+    191:197:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):3634:3634 -> destructuring
+    191:197:int destructuring(java.util.List,java.util.Map):56 -> destructuring
+    198:201:int factories():56:56 -> destructuring
+    198:201:int destructuring(java.util.List,java.util.Map):56 -> destructuring
+    202:205:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):3635:3635 -> destructuring
+    202:205:int destructuring(java.util.List,java.util.Map):56 -> destructuring
+    206:209:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):3637:3637 -> destructuring
+    206:209:int destructuring(java.util.List,java.util.Map):56 -> destructuring
+    210:220:int factories():57:57 -> destructuring
+    210:220:int destructuring(java.util.List,java.util.Map):57 -> destructuring
+    2:11:int factories():7:7 -> factories
+    12:15:int factories():55:55 -> factories
+    12:15:java.util.Map kotlin.collections.MapsKt__MapsKt.mapOf(kotlin.Pair[]):55 -> factories
+    12:15:int factories():11 -> factories
+    16:27:int factories():7:7 -> factories
+    28:35:int factories():9:9 -> factories
+    36:37:int factories():121:121 -> factories
+    36:37:java.util.List kotlin.collections.CollectionsKt__CollectionsKt.mutableListOf(java.lang.Object[]):121 -> factories
+    36:37:int factories():9 -> factories
+    38:42:int factories():59:59 -> factories
+    38:42:java.util.Collection kotlin.collections.CollectionsKt__CollectionsKt.asCollection(java.lang.Object[],boolean):59 -> factories
+    38:42:java.util.List kotlin.collections.CollectionsKt__CollectionsKt.mutableListOf(java.lang.Object[]):121 -> factories
+    38:42:int factories():9 -> factories
+    43:45:int factories():121:121 -> factories
+    43:45:java.util.List kotlin.collections.CollectionsKt__CollectionsKt.mutableListOf(java.lang.Object[]):121 -> factories
+    43:45:int factories():9 -> factories
+    46:49:int factories():10:10 -> factories
+    50:62:java.util.Set kotlin.collections.ArraysKt___ArraysKt.toSet(java.lang.Object[]):11605:11605 -> factories
+    50:62:java.util.Set kotlin.collections.SetsKt__SetsKt.setOf(java.lang.Object[]):44 -> factories
+    50:62:int factories():10 -> factories
+    63:76:int factories():44:44 -> factories
+    63:76:kotlin.Pair kotlin.TuplesKt.to(java.lang.Object,java.lang.Object):44 -> factories
+    63:76:int factories():11 -> factories
+    77:80:int factories():11:11 -> factories
+    81:85:int factories():55:55 -> factories
+    81:85:java.util.Map kotlin.collections.MapsKt__MapsKt.mapOf(kotlin.Pair[]):55 -> factories
+    81:85:int factories():11 -> factories
+    86:88:java.util.Map kotlin.collections.MapsKt__MapsKt.toMap(kotlin.Pair[],java.util.Map):754:754 -> factories
+    86:88:java.util.Map kotlin.collections.MapsKt__MapsKt.mapOf(kotlin.Pair[]):55 -> factories
+    86:88:int factories():11 -> factories
+    89:93:int factories():12:12 -> factories
+    94:98:int factories():44:44 -> factories
+    94:98:kotlin.Pair kotlin.TuplesKt.to(java.lang.Object,java.lang.Object):44 -> factories
+    94:98:int factories():16 -> factories
+    99:102:int factories():16:16 -> factories
+    103:114:int factories():116:116 -> factories
+    103:114:java.util.HashMap kotlin.collections.MapsKt__MapsKt.hashMapOf(kotlin.Pair[]):116 -> factories
+    103:114:int factories():16 -> factories
+    115:118:int factories():17:17 -> factories
+    119:126:int factories():101:101 -> factories
+    119:126:java.util.LinkedHashSet kotlin.collections.SetsKt__SetsKt.linkedSetOf(java.lang.Object[]):101 -> factories
+    119:126:int factories():17 -> factories
+    127:130:int factories():18:18 -> factories
+    131:132:java.util.Map kotlin.collections.MapsKt__MapsKt.mutableMapOf(kotlin.Pair[]):464:464 -> factories
+    131:132:java.util.ArrayList kotlin.collections.CollectionsKt__CollectionsKt.arrayListOf(java.lang.Object[]):22 -> factories
+    131:132:int factories():18 -> factories
+    133:137:int factories():59:59 -> factories
+    133:137:java.util.Collection kotlin.collections.CollectionsKt__CollectionsKt.asCollection(java.lang.Object[],boolean):59 -> factories
+    133:137:java.util.ArrayList kotlin.collections.CollectionsKt__CollectionsKt.arrayListOf(java.lang.Object[]):128 -> factories
+    133:137:int factories():18 -> factories
+    138:140:java.util.Map kotlin.collections.MapsKt__MapsKt.mutableMapOf(kotlin.Pair[]):464:464 -> factories
+    138:140:java.util.ArrayList kotlin.collections.CollectionsKt__CollectionsKt.arrayListOf(java.lang.Object[]):22 -> factories
+    138:140:int factories():18 -> factories
+    141:145:int factories():19:19 -> factories
+    146:150:int factories():20:20 -> factories
+    151:155:int factories():21:21 -> factories
+    156:163:java.util.Map kotlin.collections.MapsKt__MapsKt.mutableMapOf(kotlin.Pair[]):460:460 -> factories
+    156:163:int factories():22 -> factories
+    164:166:java.util.Map kotlin.collections.MapsKt__MapsKt.mutableMapOf(kotlin.Pair[]):463:463 -> factories
+    164:166:int factories():22 -> factories
+    167:192:int factories():23:23 -> factories
+    193:208:int factories():24:24 -> factories
+    1:10:int factories():121:121 -> main
+    1:10:void main():121 -> main
+    11:11:void main(java.lang.String[]):0:0 -> main
+    2:6:int factories():97:97 -> mutation
+    2:6:int mutation():97 -> mutation
+    7:16:int factories():85:85 -> mutation
+    7:16:int mutation():85 -> mutation
+    17:20:int factories():99:99 -> mutation
+    17:20:java.util.Map kotlin.collections.MapsKt__MapsKt.mutableMapOf(kotlin.Pair[]):99 -> mutation
+    17:20:int mutation():95 -> mutation
+    21:28:int factories():85:85 -> mutation
+    21:28:int mutation():85 -> mutation
+    29:30:int factories():121:121 -> mutation
+    29:30:java.util.List kotlin.collections.CollectionsKt__CollectionsKt.mutableListOf(java.lang.Object[]):121 -> mutation
+    29:30:int mutation():85 -> mutation
+    31:35:int factories():59:59 -> mutation
+    31:35:java.util.Collection kotlin.collections.CollectionsKt__CollectionsKt.asCollection(java.lang.Object[],boolean):59 -> mutation
+    31:35:java.util.List kotlin.collections.CollectionsKt__CollectionsKt.mutableListOf(java.lang.Object[]):121 -> mutation
+    31:35:int mutation():85 -> mutation
+    36:38:int factories():121:121 -> mutation
+    36:38:java.util.List kotlin.collections.CollectionsKt__CollectionsKt.mutableListOf(java.lang.Object[]):121 -> mutation
+    36:38:int mutation():85 -> mutation
+    39:48:int factories():31:31 -> mutation
+    39:48:void kotlin.collections.CollectionsKt__MutableCollectionsJVMKt.sort(java.util.List):31 -> mutation
+    39:48:int mutation():86 -> mutation
+    49:53:int factories():87:87 -> mutation
+    49:53:int mutation():87 -> mutation
+    54:60:int factories():88:88 -> mutation
+    54:60:int mutation():88 -> mutation
+    61:64:int factories():89:89 -> mutation
+    61:64:int mutation():89 -> mutation
+    65:70:int factories():91:91 -> mutation
+    65:70:int mutation():91 -> mutation
+    71:82:int factories():92:92 -> mutation
+    71:82:int mutation():92 -> mutation
+    83:88:int factories():93:93 -> mutation
+    83:88:int mutation():93 -> mutation
+    89:95:int factories():44:44 -> mutation
+    89:95:kotlin.Pair kotlin.TuplesKt.to(java.lang.Object,java.lang.Object):44 -> mutation
+    89:95:int mutation():95 -> mutation
+    96:99:int factories():95:95 -> mutation
+    96:99:int mutation():95 -> mutation
+    100:107:int factories():99:99 -> mutation
+    100:107:java.util.Map kotlin.collections.MapsKt__MapsKt.mutableMapOf(kotlin.Pair[]):99 -> mutation
+    100:107:int mutation():95 -> mutation
+    108:110:int factories():96:96 -> mutation
+    108:110:int mutation():96 -> mutation
+    111:112:int factories():97:97 -> mutation
+    111:112:int mutation():97 -> mutation
+    113:119:int factories():30:30 -> mutation
+    113:119:java.util.Map kotlin.collections.MapsKt__MapsJVMKt.mapOf(kotlin.Pair):30 -> mutation
+    113:119:int mutation():97 -> mutation
+    120:122:int factories():97:97 -> mutation
+    120:122:int mutation():97 -> mutation
+    123:126:int factories():98:98 -> mutation
+    123:126:int mutation():98 -> mutation
+    127:134:int factories():78:78 -> mutation
+    127:134:java.util.Set kotlin.collections.SetsKt__SetsKt.mutableSetOf(java.lang.Object[]):78 -> mutation
+    127:134:int mutation():98 -> mutation
+    135:145:int factories():99:99 -> mutation
+    135:145:int mutation():99 -> mutation
+    146:152:int factories():20:20 -> mutation
+    146:152:java.util.Set kotlin.collections.SetsKt__SetsJVMKt.setOf(java.lang.Object):20 -> mutation
+    146:152:int mutation():100 -> mutation
+    153:155:int factories():100:100 -> mutation
+    153:155:int mutation():100 -> mutation
+    156:171:int factories():101:101 -> mutation
+    156:171:int mutation():101 -> mutation
+    7:11:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.filterNotNull(java.lang.Iterable):841:841 -> nulls
+    7:11:int nulls(java.util.List,java.util.Map):106 -> nulls
+    12:31:java.util.Collection kotlin.collections.CollectionsKt___CollectionsKt.filterNotNullTo(java.lang.Iterable,java.util.Collection):851:851 -> nulls
+    12:31:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.filterNotNull(java.lang.Iterable):841 -> nulls
+    12:31:int nulls(java.util.List,java.util.Map):106 -> nulls
+    32:45:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.firstOrNull(java.util.List):289:289 -> nulls
+    32:45:int nulls(java.util.List,java.util.Map):107 -> nulls
+    46:55:int factories():107:107 -> nulls
+    46:55:int nulls(java.util.List,java.util.Map):107 -> nulls
+    56:87:int factories():108:108 -> nulls
+    56:87:int nulls(java.util.List,java.util.Map):108 -> nulls
+    88:110:int factories():109:109 -> nulls
+    88:110:int nulls(java.util.List,java.util.Map):109 -> nulls
+    111:127:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.lastOrNull(java.util.List):522:522 -> nulls
+    111:127:int nulls(java.util.List,java.util.Map):110 -> nulls
+    128:136:int factories():110:110 -> nulls
+    128:136:int nulls(java.util.List,java.util.Map):110 -> nulls
+    137:150:int factories():111:111 -> nulls
+    137:150:int nulls(java.util.List,java.util.Map):111 -> nulls
+    1:13:int factories():62:62 -> pairs
+    1:13:java.lang.String pairs():62 -> pairs
+    14:17:int factories():63:63 -> pairs
+    14:17:java.lang.String pairs():63 -> pairs
+    18:22:kotlin.Pair kotlin.Pair.copy(java.lang.Object,java.lang.Object):0:0 -> pairs
+    18:22:kotlin.Pair kotlin.Pair.copy$default(kotlin.Pair,java.lang.Object,java.lang.Object,int,java.lang.Object):0 -> pairs
+    18:22:java.lang.String pairs():63 -> pairs
+    23:30:int factories():64:64 -> pairs
+    23:30:java.lang.String pairs():64 -> pairs
+    31:33:int factories():67:67 -> pairs
+    31:33:void kotlin.Triple.<init>(java.lang.Object,java.lang.Object,java.lang.Object):67 -> pairs
+    31:33:java.lang.String pairs():64 -> pairs
+    34:38:int factories():44:44 -> pairs
+    34:38:kotlin.Pair kotlin.TuplesKt.to(java.lang.Object,java.lang.Object):44 -> pairs
+    34:38:java.lang.String pairs():65 -> pairs
+    39:46:int factories():50:50 -> pairs
+    39:46:java.util.List kotlin.TuplesKt.toList(kotlin.Pair):50 -> pairs
+    39:46:java.lang.String pairs():66 -> pairs
+    47:54:int factories():84:84 -> pairs
+    47:54:java.util.List kotlin.TuplesKt.toList(kotlin.Triple):84 -> pairs
+    47:54:java.lang.String pairs():66 -> pairs
+    55:68:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.plus(java.util.Collection,java.lang.Iterable):3701:3701 -> pairs
+    55:68:java.lang.String pairs():66 -> pairs
+    69:71:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.plus(java.util.Collection,java.lang.Iterable):3702:3702 -> pairs
+    69:71:java.lang.String pairs():66 -> pairs
+    72:74:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.plus(java.util.Collection,java.lang.Iterable):3703:3703 -> pairs
+    72:74:java.lang.String pairs():66 -> pairs
+    75:94:int factories():67:67 -> pairs
+    75:94:java.lang.String pairs():67 -> pairs
+    95:98:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.zip(java.lang.Iterable,java.lang.Iterable):4304:4304 -> pairs
+    95:98:java.lang.String pairs():67 -> pairs
+    99:102:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.zip(java.lang.Iterable,java.lang.Iterable):4305:4305 -> pairs
+    99:102:java.lang.String pairs():67 -> pairs
+    103:104:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.zip(java.lang.Iterable,java.lang.Iterable):4306:4306 -> pairs
+    103:104:java.lang.String pairs():67 -> pairs
+    105:112:int factories():39:39 -> pairs
+    105:112:int kotlin.collections.CollectionsKt__IterablesKt.collectionSizeOrDefault(java.lang.Iterable,int):39 -> pairs
+    105:112:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.zip(java.lang.Iterable,java.lang.Iterable):4306 -> pairs
+    105:112:java.lang.String pairs():67 -> pairs
+    113:119:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.zip(java.lang.Iterable,java.lang.Iterable):4306:4306 -> pairs
+    113:119:java.lang.String pairs():67 -> pairs
+    120:131:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.zip(java.lang.Iterable,java.lang.Iterable):4307:4307 -> pairs
+    120:131:java.lang.String pairs():67 -> pairs
+    132:139:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.zip(java.lang.Iterable,java.lang.Iterable):4308:4308 -> pairs
+    132:139:java.lang.String pairs():67 -> pairs
+    140:144:int factories():44:44 -> pairs
+    140:144:kotlin.Pair kotlin.TuplesKt.to(java.lang.Object,java.lang.Object):44 -> pairs
+    140:144:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.zip(java.lang.Iterable,java.lang.Iterable):3863 -> pairs
+    140:144:java.lang.String pairs():67 -> pairs
+    145:148:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.zip(java.lang.Iterable,java.lang.Iterable):4308:4308 -> pairs
+    145:148:java.lang.String pairs():67 -> pairs
+    149:152:int factories():39:39 -> pairs
+    149:152:int kotlin.collections.CollectionsKt__IterablesKt.collectionSizeOrDefault(java.lang.Iterable,int):39 -> pairs
+    149:152:kotlin.Pair kotlin.collections.CollectionsKt__IterablesKt.unzip(java.lang.Iterable):61 -> pairs
+    149:152:java.lang.String pairs():68 -> pairs
+    153:157:int factories():62:62 -> pairs
+    153:157:kotlin.Pair kotlin.collections.CollectionsKt__IterablesKt.unzip(java.lang.Iterable):62 -> pairs
+    153:157:java.lang.String pairs():68 -> pairs
+    158:162:int factories():63:63 -> pairs
+    158:162:kotlin.Pair kotlin.collections.CollectionsKt__IterablesKt.unzip(java.lang.Iterable):63 -> pairs
+    158:162:java.lang.String pairs():68 -> pairs
+    163:178:int factories():64:64 -> pairs
+    163:178:kotlin.Pair kotlin.collections.CollectionsKt__IterablesKt.unzip(java.lang.Iterable):64 -> pairs
+    163:178:java.lang.String pairs():68 -> pairs
+    179:180:int factories():28:28 -> pairs
+    179:180:java.lang.Object kotlin.Pair.getFirst():28 -> pairs
+    179:180:kotlin.Pair kotlin.collections.CollectionsKt__IterablesKt.unzip(java.lang.Iterable):65 -> pairs
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(2)"]}
+    179:180:java.lang.String pairs():68 -> pairs
+    181:183:int factories():65:65 -> pairs
+    181:183:kotlin.Pair kotlin.collections.CollectionsKt__IterablesKt.unzip(java.lang.Iterable):65 -> pairs
+    181:183:java.lang.String pairs():68 -> pairs
+    184:185:int factories():29:29 -> pairs
+    184:185:java.lang.Object kotlin.Pair.getSecond():29 -> pairs
+    184:185:kotlin.Pair kotlin.collections.CollectionsKt__IterablesKt.unzip(java.lang.Iterable):66 -> pairs
+    184:185:java.lang.String pairs():68 -> pairs
+    186:189:int factories():66:66 -> pairs
+    186:189:kotlin.Pair kotlin.collections.CollectionsKt__IterablesKt.unzip(java.lang.Iterable):66 -> pairs
+    186:189:java.lang.String pairs():68 -> pairs
+    190:194:int factories():44:44 -> pairs
+    190:194:kotlin.Pair kotlin.TuplesKt.to(java.lang.Object,java.lang.Object):44 -> pairs
+    190:194:kotlin.Pair kotlin.collections.CollectionsKt__IterablesKt.unzip(java.lang.Iterable):68 -> pairs
+    190:194:java.lang.String pairs():68 -> pairs
+    195:204:int factories():69:69 -> pairs
+    195:204:java.lang.String pairs():69 -> pairs
+    205:208:int factories():39:39 -> pairs
+    205:208:int kotlin.collections.CollectionsKt__IterablesKt.collectionSizeOrDefault(java.lang.Iterable,int):39 -> pairs
+    205:208:java.lang.String pairs():203 -> pairs
+    209:217:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1364:1364 -> pairs
+    209:217:java.lang.String pairs():69 -> pairs
+    218:222:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1365:1365 -> pairs
+    218:222:java.lang.String pairs():69 -> pairs
+    223:236:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1441:1441 -> pairs
+    223:236:java.lang.String pairs():69 -> pairs
+    237:238:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1442:1442 -> pairs
+    237:238:java.lang.String pairs():69 -> pairs
+    239:246:int factories():69:69 -> pairs
+    239:246:java.lang.String pairs():69 -> pairs
+    247:250:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1442:1442 -> pairs
+    247:250:java.lang.String pairs():69 -> pairs
+    251:252:int factories():70:70 -> pairs
+    251:252:java.lang.String pairs():70 -> pairs
+    253:259:int factories():21:21 -> pairs
+    253:259:java.util.List kotlin.collections.CollectionsKt__CollectionsJVMKt.listOf(java.lang.Object):21 -> pairs
+    253:259:java.lang.String pairs():70 -> pairs
+    260:261:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1755:1755 -> pairs
+    260:261:java.lang.String pairs():70 -> pairs
+    262:265:int factories():39:39 -> pairs
+    262:265:int kotlin.collections.CollectionsKt__IterablesKt.collectionSizeOrDefault(java.lang.Iterable,int):39 -> pairs
+    262:265:java.lang.String pairs():209 -> pairs
+    266:268:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1755:1755 -> pairs
+    266:268:java.lang.String pairs():70 -> pairs
+    269:286:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1789:1789 -> pairs
+    269:286:java.lang.String pairs():70 -> pairs
+    287:288:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1790:1790 -> pairs
+    287:288:java.lang.String pairs():70 -> pairs
+    289:292:int factories():70:70 -> pairs
+    289:292:java.lang.String pairs():70 -> pairs
+    293:297:int factories():44:44 -> pairs
+    293:297:kotlin.Pair kotlin.TuplesKt.to(java.lang.Object,java.lang.Object):44 -> pairs
+    293:297:java.lang.String pairs():70 -> pairs
+    298:302:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1790:1790 -> pairs
+    298:302:java.lang.String pairs():70 -> pairs
+    303:310:void kotlin.collections.CollectionsKt__CollectionsKt.throwIndexOverflow():483:483 -> pairs
+    303:310:java.lang.String pairs():212 -> pairs
+    311:347:int factories():71:71 -> pairs
+    311:347:java.lang.String pairs():71 -> pairs
+    1:6:int factories():76:76 -> sequences
+    1:6:int sequences(int):76 -> sequences
+    7:21:kotlin.sequences.Sequence kotlin.sequences.SequencesKt__SequencesKt.generateSequence(java.lang.Object,kotlin.jvm.functions.Function1):713:713 -> sequences
+    7:21:int sequences(int):76 -> sequences
+    22:24:kotlin.sequences.Sequence kotlin.sequences.SequencesKt___SequencesKt.take(kotlin.sequences.Sequence,int):568:568 -> sequences
+    22:24:int sequences(int):76 -> sequences
+    25:35:kotlin.sequences.Sequence kotlin.sequences.SequencesKt___SequencesKt.take(kotlin.sequences.Sequence,int):570:570 -> sequences
+    25:35:int sequences(int):76 -> sequences
+    36:40:kotlin.sequences.Sequence kotlin.sequences.SequencesKt___SequencesKt.take(kotlin.sequences.Sequence,int):571:571 -> sequences
+    36:40:int sequences(int):76 -> sequences
+    41:44:java.util.List kotlin.sequences.SequencesKt___SequencesKt.toList(kotlin.sequences.Sequence):996:996 -> sequences
+    41:44:int sequences(int):76 -> sequences
+    45:50:java.util.List kotlin.sequences.SequencesKt___SequencesKt.toList(kotlin.sequences.Sequence):997:997 -> sequences
+    45:50:int sequences(int):76 -> sequences
+    51:53:java.util.List kotlin.sequences.SequencesKt___SequencesKt.toList(kotlin.sequences.Sequence):998:998 -> sequences
+    51:53:int sequences(int):76 -> sequences
+    54:57:java.util.List kotlin.sequences.SequencesKt___SequencesKt.toList(kotlin.sequences.Sequence):999:999 -> sequences
+    54:57:int sequences(int):76 -> sequences
+    58:63:java.util.List kotlin.sequences.SequencesKt___SequencesKt.toList(kotlin.sequences.Sequence):1000:1000 -> sequences
+    58:63:int sequences(int):76 -> sequences
+    64:71:int factories():21:21 -> sequences
+    64:71:java.util.List kotlin.collections.CollectionsKt__CollectionsJVMKt.listOf(java.lang.Object):21 -> sequences
+    64:71:java.util.List kotlin.sequences.SequencesKt___SequencesKt.toList(kotlin.sequences.Sequence):1001 -> sequences
+    64:71:int sequences(int):76 -> sequences
+    72:76:java.util.List kotlin.sequences.SequencesKt___SequencesKt.toList(kotlin.sequences.Sequence):1002:1002 -> sequences
+    72:76:int sequences(int):76 -> sequences
+    77:79:java.util.List kotlin.sequences.SequencesKt___SequencesKt.toList(kotlin.sequences.Sequence):1003:1003 -> sequences
+    77:79:int sequences(int):76 -> sequences
+    80:94:java.util.List kotlin.sequences.SequencesKt___SequencesKt.toList(kotlin.sequences.Sequence):1004:1004 -> sequences
+    80:94:int sequences(int):76 -> sequences
+    95:96:int factories():77:77 -> sequences
+    95:96:int sequences(int):77 -> sequences
+    97:101:int factories():54:54 -> sequences
+    97:101:void kotlin.ranges.IntRange.<init>(int,int):54 -> sequences
+    97:101:int sequences(int):77 -> sequences
+    102:105:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.windowed$default(java.lang.Iterable,int,int,boolean,int,java.lang.Object):3764:3764 -> sequences
+    102:105:int sequences(int):77 -> sequences
+    106:109:int factories():77:77 -> sequences
+    106:109:int sequences(int):77 -> sequences
+    110:111:int factories():78:78 -> sequences
+    110:111:int sequences(int):78 -> sequences
+    112:115:int factories():54:54 -> sequences
+    112:115:void kotlin.ranges.IntRange.<init>(int,int):54 -> sequences
+    112:115:int sequences(int):78 -> sequences
+    116:119:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.chunked(java.lang.Iterable,int):3556:3556 -> sequences
+    116:119:int sequences(int):78 -> sequences
+    120:123:int factories():78:78 -> sequences
+    120:123:int sequences(int):78 -> sequences
+    124:125:int factories():79:79 -> sequences
+    124:125:int sequences(int):79 -> sequences
+    126:128:int factories():54:54 -> sequences
+    126:128:void kotlin.ranges.IntRange.<init>(int,int):54 -> sequences
+    126:128:int sequences(int):79 -> sequences
+    129:133:kotlin.sequences.Sequence kotlin.collections.CollectionsKt___CollectionsKt.asSequence(java.lang.Iterable):3972:3972 -> sequences
+    129:133:int sequences(int):79 -> sequences
+    134:138:int factories():79:79 -> sequences
+    134:138:int sequences(int):79 -> sequences
+    139:143:kotlin.sequences.Sequence kotlin.sequences.SequencesKt___SequencesKt.map(kotlin.sequences.Sequence,kotlin.jvm.functions.Function1):1264:1264 -> sequences
+    139:143:int sequences(int):79 -> sequences
+    144:148:int factories():79:79 -> sequences
+    144:148:int sequences(int):79 -> sequences
+    149:153:kotlin.sequences.Sequence kotlin.sequences.SequencesKt___SequencesKt.filter(kotlin.sequences.Sequence,kotlin.jvm.functions.Function1):436:436 -> sequences
+    149:153:int sequences(int):79 -> sequences
+    154:159:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):3634:3634 -> sequences
+    154:159:java.util.Iterator kotlin.sequences.FilteringSequence.iterator():56 -> sequences
+    154:159:int kotlin.sequences.SequencesKt___SequencesKt.sumOfInt(kotlin.sequences.Sequence):3500 -> sequences
+    154:159:int sequences(int):79 -> sequences
+    160:177:int kotlin.sequences.SequencesKt___SequencesKt.sumOfInt(kotlin.sequences.Sequence):3500:3500 -> sequences
+    160:177:int sequences(int):79 -> sequences
+    178:203:int kotlin.collections.CollectionsKt___CollectionsKt.sumOfInt(java.lang.Iterable):4089:4089 -> sequences
+    178:203:int sequences(int):80 -> sequences
+    204:232:kotlin.sequences.Sequence kotlin.sequences.SequencesKt___SequencesKt.take(kotlin.sequences.Sequence,int):567:567 -> sequences
+    204:232:int sequences(int):76 -> sequences
+    1:30:int factories():115:115 -> useAll
+    1:30:java.lang.String useAll():115 -> useAll
+    31:43:int factories():116:116 -> useAll
+    31:43:java.lang.String useAll():116 -> useAll
+    44:52:int factories():30:30 -> useAll
+    44:52:java.util.Map kotlin.collections.MapsKt__MapsJVMKt.mapOf(kotlin.Pair):30 -> useAll
+    44:52:java.lang.String useAll():116 -> useAll
+    53:65:int factories():116:116 -> useAll
+    53:65:java.lang.String useAll():116 -> useAll
+    66:83:int factories():117:117 -> useAll
+    66:83:java.lang.String useAll():117 -> useAll
+    84:92:int factories():30:30 -> useAll
+    84:92:java.util.Map kotlin.collections.MapsKt__MapsJVMKt.mapOf(kotlin.Pair):30 -> useAll
+    84:92:java.lang.String useAll():117 -> useAll
+    93:127:int factories():117:117 -> useAll
+    93:127:java.lang.String useAll():117 -> useAll
+fx.kotlin.collections.CollectionsKt$0 -> h:
+# {"id":"sourceFile","fileName":"R8$$SyntheticClass"}
+# {"id":"com.android.tools.r8.synthesized"}
+    byte CollectionsKt$0.$r8$classId -> a
+      # {"id":"com.android.tools.r8.synthesized"}
+    1:6:void CollectionsKt$0.<init>(byte):0:0 -> <init>
+      # {"id":"com.android.tools.r8.synthesized"}
+    8:10:java.lang.CharSequence fx.kotlin.collections.CollectionsKt.chains$lambda$11(fx.kotlin.collections.Person):0:0 -> a
+    8:10:java.lang.Object CollectionsKt$0.invoke(java.lang.Object):0 -> a
+      # {"id":"com.android.tools.r8.synthesized"}
+    11:12:java.lang.String fx.kotlin.collections.Person.getName():3:3 -> a
+    11:12:java.lang.CharSequence fx.kotlin.collections.CollectionsKt.chains$lambda$11(fx.kotlin.collections.Person):39 -> a
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(1)"]}
+    11:12:java.lang.Object CollectionsKt$0.invoke(java.lang.Object):0 -> a
+    13:14:int fx.kotlin.collections.Person.getAge():3:3 -> a
+    13:14:java.lang.CharSequence fx.kotlin.collections.CollectionsKt.chains$lambda$11(fx.kotlin.collections.Person):39 -> a
+    13:14:java.lang.Object CollectionsKt$0.invoke(java.lang.Object):0 -> a
+    15:32:java.lang.CharSequence fx.kotlin.collections.CollectionsKt.chains$lambda$11(fx.kotlin.collections.Person):39:39 -> a
+    15:32:java.lang.Object CollectionsKt$0.invoke(java.lang.Object):0 -> a
+    33:38:java.lang.Object CollectionsKt$0.invoke(java.lang.Object):0:0 -> a
+    39:44:boolean fx.kotlin.collections.CollectionsKt.sequences$lambda$2(int):79:79 -> a
+    39:44:java.lang.Object CollectionsKt$0.invoke(java.lang.Object):0 -> a
+    45:69:java.lang.Object CollectionsKt$0.invoke(java.lang.Object):0:0 -> a
+    70:74:java.lang.Integer fx.kotlin.collections.CollectionsKt.sequences$lambda$0(int):76:76 -> a
+    70:74:java.lang.Object CollectionsKt$0.invoke(java.lang.Object):0 -> a
+    1:1:void CollectionsKt$0.m(java.lang.String,int,java.lang.Object,int):0:0 -> b
+      # {"id":"com.android.tools.r8.synthesized"}
+fx.kotlin.collections.CollectionsKt$chains$$inlined$sortedBy$1 -> i:
+# {"id":"sourceFile","fileName":"Comparisons.kt"}
+    1:2:int compare(java.lang.Object,java.lang.Object):101:101 -> compare
+    3:4:int fx.kotlin.collections.Person.getAge():3:3 -> compare
+    3:4:int compare(java.lang.Object,java.lang.Object):326 -> compare
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(1)"]}
+    5:8:int compare(java.lang.Object,java.lang.Object):326:326 -> compare
+    9:10:int compare(java.lang.Object,java.lang.Object):101:101 -> compare
+    11:12:int fx.kotlin.collections.Person.getAge():3:3 -> compare
+    11:12:int compare(java.lang.Object,java.lang.Object):326 -> compare
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(1)"]}
+    13:16:int compare(java.lang.Object,java.lang.Object):326:326 -> compare
+    17:21:int kotlin.comparisons.ComparisonsKt__ComparisonsKt.compareValues(java.lang.Comparable,java.lang.Comparable):77:77 -> compare
+    17:21:int compare(java.lang.Object,java.lang.Object):101 -> compare
+fx.kotlin.collections.Person -> f0:
+# {"id":"sourceFile","fileName":"Collections.kt"}
+    java.lang.String name -> a
+    int age -> b
+      # {"id":"com.android.tools.r8.residualsignature","signature":"B"}
+    java.lang.String city -> c
+    1:10:void <init>(java.lang.String,int,java.lang.String):3:3 -> <init>
+    13:18:boolean kotlin.jvm.internal.Intrinsics.areEqual(java.lang.Object,java.lang.Object):169:169 -> equals
+    13:18:boolean equals(java.lang.Object):0 -> equals
+    19:28:boolean equals(java.lang.Object):0:0 -> equals
+    29:38:boolean kotlin.jvm.internal.Intrinsics.areEqual(java.lang.Object,java.lang.Object):169:169 -> equals
+    29:38:boolean equals(java.lang.Object):0 -> equals
+    1:25:int hashCode():0:0 -> hashCode
+    1:42:java.lang.String toString():0:0 -> toString
+kotlin.Metadata -> kotlin.Metadata:
+# {"id":"sourceFile","fileName":"Metadata.kt"}
+kotlin.Pair -> e0:
+# {"id":"sourceFile","fileName":"Tuples.kt"}
+    java.lang.Object first -> a
+    java.lang.Object second -> b
+    1:3:void <init>(java.lang.Object,java.lang.Object):26:26 -> <init>
+    4:5:void <init>(java.lang.Object,java.lang.Object):28:28 -> <init>
+    6:8:void <init>(java.lang.Object,java.lang.Object):29:29 -> <init>
+    5:35:boolean equals(java.lang.Object):0:0 -> equals
+    2:23:int hashCode():0:0 -> hashCode
+    1:32:java.lang.String toString():35:35 -> toString
+kotlin.Result$Failure -> g0:
+# {"id":"sourceFile","fileName":"Result.kt"}
+    java.lang.Throwable exception -> a
+    1:3:void <init>(java.lang.Throwable):105:105 -> <init>
+    4:6:void <init>(java.lang.Throwable):106:106 -> <init>
+    1:8:boolean equals(java.lang.Object):109:109 -> equals
+    9:20:boolean kotlin.jvm.internal.Intrinsics.areEqual(java.lang.Object,java.lang.Object):169:169 -> equals
+    9:20:boolean equals(java.lang.Object):109 -> equals
+    1:7:int hashCode():110:110 -> hashCode
+    1:22:java.lang.String toString():111:111 -> toString
+kotlin.Triple -> o0:
+# {"id":"sourceFile","fileName":"Tuples.kt"}
+    3:10:boolean equals(java.lang.Object):0:0 -> equals
+    1:11:int hashCode():0:0 -> hashCode
+    1:39:java.lang.String toString():77:77 -> toString
+kotlin.TuplesKt -> R8$$REMOVED$$CLASS$$0:
+# {"id":"sourceFile","fileName":"Tuples.kt"}
+kotlin.Unit -> p0:
+# {"id":"sourceFile","fileName":"Unit.kt"}
+    kotlin.Unit INSTANCE -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Lp0;"}
+    3:5:void <init>():13:13 -> <clinit>
+    3:5:void <clinit>():0 -> <clinit>
+    6:8:void <clinit>():0:0 -> <clinit>
+    1:3:java.lang.String toString():14:14 -> toString
+kotlin.collections.AbstractIterator -> R8$$REMOVED$$CLASS$$1:
+# {"id":"sourceFile","fileName":"AbstractIterator.kt"}
+kotlin.collections.AbstractList -> d:
+# {"id":"sourceFile","fileName":"AbstractList.kt"}
+    int kotlin.collections.AbstractCollection.getSize() -> a
+    1:8:void add(int,java.lang.Object):0:0 -> add
+    9:9:boolean kotlin.collections.AbstractCollection.add(java.lang.Object):0:0 -> add
+    1:8:boolean addAll(int,java.util.Collection):0:0 -> addAll
+    9:9:boolean kotlin.collections.AbstractCollection.addAll(java.util.Collection):0:0 -> addAll
+    1:8:void kotlin.collections.AbstractCollection.clear():0:0 -> clear
+    1:8:boolean kotlin.collections.AbstractCollection.contains(java.lang.Object):51:51 -> contains
+    9:22:boolean kotlin.collections.AbstractCollection.contains(java.lang.Object):52:52 -> contains
+    23:31:boolean kotlin.collections.AbstractCollection.contains(java.lang.Object):19:19 -> contains
+    4:9:boolean kotlin.collections.AbstractCollection.containsAll(java.util.Collection):54:54 -> containsAll
+    10:23:boolean kotlin.collections.AbstractCollection.containsAll(java.util.Collection):55:55 -> containsAll
+    24:33:boolean kotlin.collections.AbstractCollection.containsAll(java.util.Collection):22:22 -> containsAll
+    5:10:boolean equals(java.lang.Object):71:71 -> equals
+    11:12:boolean equals(java.lang.Object):73:73 -> equals
+    13:22:boolean kotlin.collections.AbstractList$Companion.orderedEquals$kotlin_stdlib(java.util.Collection,java.util.Collection):168:168 -> equals
+    13:22:boolean equals(java.lang.Object):73 -> equals
+    23:26:boolean kotlin.collections.AbstractList$Companion.orderedEquals$kotlin_stdlib(java.util.Collection,java.util.Collection):170:170 -> equals
+    23:26:boolean equals(java.lang.Object):73 -> equals
+    27:40:boolean kotlin.collections.AbstractList$Companion.orderedEquals$kotlin_stdlib(java.util.Collection,java.util.Collection):171:171 -> equals
+    27:40:boolean equals(java.lang.Object):73 -> equals
+    41:44:boolean kotlin.collections.AbstractList$Companion.orderedEquals$kotlin_stdlib(java.util.Collection,java.util.Collection):172:172 -> equals
+    41:44:boolean equals(java.lang.Object):73 -> equals
+    45:52:boolean kotlin.collections.AbstractList$Companion.orderedEquals$kotlin_stdlib(java.util.Collection,java.util.Collection):173:173 -> equals
+    45:52:boolean equals(java.lang.Object):73 -> equals
+    1:19:int kotlin.collections.AbstractList$Companion.orderedHashCode$kotlin_stdlib(java.util.Collection):161:161 -> hashCode
+    1:19:int hashCode():79 -> hashCode
+    20:28:int kotlin.collections.AbstractList$Companion.orderedHashCode$kotlin_stdlib(java.util.Collection):162:162 -> hashCode
+    20:28:int hashCode():79 -> hashCode
+    1:15:int indexOf(java.lang.Object):183:183 -> indexOf
+    16:27:int indexOf(java.lang.Object):27:27 -> indexOf
+    1:10:int kotlin.collections.AbstractCollection.size():14:14 -> isEmpty
+    1:10:boolean kotlin.collections.AbstractCollection.isEmpty():24 -> isEmpty
+    1:7:java.util.Iterator iterator():25:25 -> iterator
+    1:8:int lastIndexOf(java.lang.Object):189:189 -> lastIndexOf
+    9:14:int lastIndexOf(java.lang.Object):190:190 -> lastIndexOf
+    15:18:int lastIndexOf(java.lang.Object):191:191 -> lastIndexOf
+    19:24:int lastIndexOf(java.lang.Object):29:29 -> lastIndexOf
+    25:31:int lastIndexOf(java.lang.Object):192:192 -> lastIndexOf
+    1:7:java.util.ListIterator listIterator():31:31 -> listIterator
+    8:8:java.util.ListIterator listIterator(int):33:33 -> listIterator
+    1:8:java.lang.Object remove(int):0:0 -> remove
+    9:9:boolean kotlin.collections.AbstractCollection.remove(java.lang.Object):0:0 -> remove
+    1:8:boolean kotlin.collections.AbstractCollection.removeAll(java.util.Collection):0:0 -> removeAll
+    1:8:boolean kotlin.collections.AbstractCollection.retainAll(java.util.Collection):0:0 -> retainAll
+    1:8:java.lang.Object set(int,java.lang.Object):0:0 -> set
+    1:5:int kotlin.collections.AbstractCollection.size():14:14 -> size
+    1:6:java.util.List subList(int,int):35:35 -> subList
+    4:8:java.lang.Object[] kotlin.collections.AbstractCollection.toArray(java.lang.Object[]):48:48 -> toArray
+    9:9:java.lang.Object[] kotlin.collections.AbstractCollection.toArray():34:34 -> toArray
+    1:5:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3955:3955 -> toString
+    1:5:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString$default(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1,int,java.lang.Object):3954 -> toString
+    1:5:java.lang.String kotlin.collections.AbstractCollection.toString():26 -> toString
+    6:10:java.lang.Appendable kotlin.collections.CollectionsKt___CollectionsKt.joinTo(java.lang.Iterable,java.lang.Appendable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3931:3931 -> toString
+    6:10:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3955 -> toString
+    6:10:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString$default(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1,int,java.lang.Object):3954 -> toString
+    6:10:java.lang.String kotlin.collections.AbstractCollection.toString():26 -> toString
+    11:29:java.lang.Appendable kotlin.collections.CollectionsKt___CollectionsKt.joinTo(java.lang.Iterable,java.lang.Appendable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3933:3933 -> toString
+    11:29:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3955 -> toString
+    11:29:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString$default(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1,int,java.lang.Object):3954 -> toString
+    11:29:java.lang.String kotlin.collections.AbstractCollection.toString():26 -> toString
+    30:36:java.lang.Appendable kotlin.collections.CollectionsKt___CollectionsKt.joinTo(java.lang.Iterable,java.lang.Appendable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3934:3934 -> toString
+    30:36:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3955 -> toString
+    30:36:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString$default(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1,int,java.lang.Object):3954 -> toString
+    30:36:java.lang.String kotlin.collections.AbstractCollection.toString():26 -> toString
+    37:39:void kotlin.text.StringsKt__AppendableKt.appendElement(java.lang.Appendable,java.lang.Object,kotlin.jvm.functions.Function1):92:92 -> toString
+    37:39:java.lang.Appendable kotlin.collections.CollectionsKt___CollectionsKt.joinTo(java.lang.Iterable,java.lang.Appendable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3936 -> toString
+    37:39:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3955 -> toString
+    37:39:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString$default(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1,int,java.lang.Object):3954 -> toString
+    37:39:java.lang.String kotlin.collections.AbstractCollection.toString():26 -> toString
+    40:43:java.lang.CharSequence kotlin.collections.AbstractCollection.toString$lambda$0(kotlin.collections.AbstractCollection,java.lang.Object):27:27 -> toString
+    40:43:void kotlin.text.StringsKt__AppendableKt.appendElement(java.lang.Appendable,java.lang.Object,kotlin.jvm.functions.Function1):92 -> toString
+    40:43:java.lang.Appendable kotlin.collections.CollectionsKt___CollectionsKt.joinTo(java.lang.Iterable,java.lang.Appendable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3936 -> toString
+    40:43:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3955 -> toString
+    40:43:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString$default(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1,int,java.lang.Object):3954 -> toString
+    40:43:java.lang.String kotlin.collections.AbstractCollection.toString():26 -> toString
+    44:47:void kotlin.text.StringsKt__AppendableKt.appendElement(java.lang.Appendable,java.lang.Object,kotlin.jvm.functions.Function1):92:92 -> toString
+    44:47:java.lang.Appendable kotlin.collections.CollectionsKt___CollectionsKt.joinTo(java.lang.Iterable,java.lang.Appendable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3936 -> toString
+    44:47:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3955 -> toString
+    44:47:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString$default(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1,int,java.lang.Object):3954 -> toString
+    44:47:java.lang.String kotlin.collections.AbstractCollection.toString():26 -> toString
+    48:52:java.lang.Appendable kotlin.collections.CollectionsKt___CollectionsKt.joinTo(java.lang.Iterable,java.lang.Appendable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3940:3940 -> toString
+    48:52:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3955 -> toString
+    48:52:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString$default(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1,int,java.lang.Object):3954 -> toString
+    48:52:java.lang.String kotlin.collections.AbstractCollection.toString():26 -> toString
+    53:57:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3955:3955 -> toString
+    53:57:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString$default(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1,int,java.lang.Object):3954 -> toString
+    53:57:java.lang.String kotlin.collections.AbstractCollection.toString():26 -> toString
+kotlin.collections.AbstractList$IteratorImpl -> a:
+# {"id":"sourceFile","fileName":"AbstractList.kt"}
+    byte AbstractList$IteratorImpl.$r8$classId -> a
+      # {"id":"com.android.tools.r8.synthesized"}
+    int index -> b
+    kotlin.collections.AbstractList this$0 -> c
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Ljava/lang/Object;"}
+    4:6:void kotlin.sequences.TakeSequence$iterator$1.<init>(kotlin.sequences.TakeSequence):460:460 -> <init>
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Lm0;)V"}
+    7:8:int kotlin.sequences.TakeSequence.access$getCount$p(kotlin.sequences.TakeSequence):448:448 -> <init>
+    7:8:void kotlin.sequences.TakeSequence$iterator$1.<init>(kotlin.sequences.TakeSequence):461 -> <init>
+    9:10:void kotlin.sequences.TakeSequence$iterator$1.<init>(kotlin.sequences.TakeSequence):461:461 -> <init>
+    11:12:kotlin.sequences.Sequence kotlin.sequences.TakeSequence.access$getSequence$p(kotlin.sequences.TakeSequence):448:448 -> <init>
+    11:12:void kotlin.sequences.TakeSequence$iterator$1.<init>(kotlin.sequences.TakeSequence):462 -> <init>
+    13:17:java.util.Iterator kotlin.sequences.GeneratorSequence.iterator():637:637 -> <init>
+    13:17:void kotlin.sequences.TakeSequence$iterator$1.<init>(kotlin.sequences.TakeSequence):462 -> <init>
+    18:20:void kotlin.sequences.TakeSequence$iterator$1.<init>(kotlin.sequences.TakeSequence):462:462 -> <init>
+    21:21:void AbstractList$IteratorImpl.<init>(java.lang.Object,byte):0:0 -> <init>
+      # {"id":"com.android.tools.r8.synthesized"}
+    10:23:boolean kotlin.sequences.TakeSequence$iterator$1.hasNext():472:472 -> hasNext
+    24:32:boolean kotlin.jvm.internal.ArrayIterator.hasNext():10:10 -> hasNext
+    33:36:boolean hasNext():85:85 -> hasNext
+    37:44:int kotlin.collections.AbstractCollection.size():14:14 -> hasNext
+    37:44:boolean hasNext():85 -> hasNext
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(1)"]}
+    8:13:java.lang.Object kotlin.sequences.TakeSequence$iterator$1.next():465:465 -> next
+    14:15:java.lang.Object kotlin.sequences.TakeSequence$iterator$1.next():467:467 -> next
+    16:22:java.lang.Object kotlin.sequences.TakeSequence$iterator$1.next():468:468 -> next
+    23:28:java.lang.Object kotlin.sequences.TakeSequence$iterator$1.next():466:466 -> next
+    29:56:java.lang.Object kotlin.jvm.internal.ArrayIterator.next():11:11 -> next
+    57:62:java.lang.Object next():88:88 -> next
+    63:75:java.lang.Object next():89:89 -> next
+    76:82:java.lang.Object next():88:88 -> next
+    6:13:void kotlin.sequences.TakeSequence$iterator$1.remove():0:0 -> remove
+    14:21:void kotlin.jvm.internal.ArrayIterator.remove():0:0 -> remove
+    22:30:void remove():0:0 -> remove
+kotlin.collections.AbstractList$ListIteratorImpl -> b:
+# {"id":"sourceFile","fileName":"AbstractList.kt"}
+    kotlin.collections.AbstractList this$0 -> d
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Ld;"}
+    1:6:void <init>(kotlin.collections.AbstractList,int):96:96 -> <init>
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Ld;I)V"}
+    7:14:int kotlin.collections.AbstractCollection.size():14:14 -> <init>
+    7:14:void <init>(kotlin.collections.AbstractList,int):99 -> <init>
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(1)"]}
+    15:17:void kotlin.collections.AbstractList$IteratorImpl.setIndex(int):83:83 -> <init>
+    15:17:void <init>(kotlin.collections.AbstractList,int):100 -> <init>
+    18:26:void kotlin.collections.AbstractList$Companion.checkPositionIndex$kotlin_stdlib(int,int):124:124 -> <init>
+    18:26:void <init>(kotlin.collections.AbstractList,int):99 -> <init>
+    1:8:void add(java.lang.Object):0:0 -> add
+    1:8:int kotlin.collections.AbstractList$IteratorImpl.getIndex():83:83 -> hasPrevious
+    1:8:boolean hasPrevious():103 -> hasPrevious
+    1:3:int kotlin.collections.AbstractList$IteratorImpl.getIndex():83:83 -> nextIndex
+    1:3:int nextIndex():105 -> nextIndex
+    1:6:java.lang.Object previous():108:108 -> previous
+    7:10:int kotlin.collections.AbstractList$IteratorImpl.getIndex():83:83 -> previous
+    7:10:java.lang.Object previous():109 -> previous
+    11:12:void kotlin.collections.AbstractList$IteratorImpl.setIndex(int):83:83 -> previous
+    11:12:java.lang.Object previous():109 -> previous
+    13:19:java.lang.Object previous():109:109 -> previous
+    20:25:java.lang.Object previous():108:108 -> previous
+    1:5:int kotlin.collections.AbstractList$IteratorImpl.getIndex():83:83 -> previousIndex
+    1:5:int previousIndex():112 -> previousIndex
+    1:8:void set(java.lang.Object):0:0 -> set
+kotlin.collections.AbstractList$SubList -> c:
+# {"id":"sourceFile","fileName":"AbstractList.kt"}
+    kotlin.collections.AbstractList list -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Ld;"}
+    int fromIndex -> b
+    int _size -> c
+    1:3:void kotlin.collections.AbstractCollection.<init>():14:14 -> <init>
+    1:3:void kotlin.collections.AbstractList.<init>():20 -> <init>
+    1:3:void <init>(kotlin.collections.AbstractList,int,int):37 -> <init>
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Ld;II)V"}
+    4:7:void <init>(kotlin.collections.AbstractList,int,int):37:37 -> <init>
+    8:11:int kotlin.collections.AbstractCollection.size():14:14 -> <init>
+    8:11:void <init>(kotlin.collections.AbstractList,int,int):41 -> <init>
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(1)"]}
+    12:15:void <init>(kotlin.collections.AbstractList,int,int):41:41 -> <init>
+    16:18:void <init>(kotlin.collections.AbstractList,int,int):42:42 -> <init>
+    1:3:int getSize():51:51 -> a
+    1:6:void kotlin.collections.AbstractList$Companion.checkElementIndex$kotlin_stdlib(int,int):117:117 -> get
+    1:6:java.lang.Object get(int):46 -> get
+    7:16:java.lang.Object get(int):48:48 -> get
+    17:25:void kotlin.collections.AbstractList$Companion.checkElementIndex$kotlin_stdlib(int,int):118:118 -> get
+    17:25:java.lang.Object get(int):46 -> get
+    1:5:java.util.List subList(int,int):54:54 -> subList
+    6:17:java.util.List subList(int,int):55:55 -> subList
+kotlin.collections.ArrayAsCollection -> e:
+# {"id":"sourceFile","fileName":"Collections.kt"}
+    java.lang.Object[] values -> a
+    1:6:void <init>(java.lang.Object[],boolean):61:61 -> <init>
+      # {"id":"com.android.tools.r8.residualsignature","signature":"([Ljava/lang/Object;)V"}
+    1:8:boolean add(java.lang.Object):0:0 -> add
+    1:8:boolean addAll(java.util.Collection):0:0 -> addAll
+    1:8:void clear():0:0 -> clear
+    1:5:int kotlin.collections.ArraysKt___ArraysKt.indexOf(java.lang.Object[],java.lang.Object):1671:1671 -> contains
+    1:5:boolean kotlin.collections.ArraysKt___ArraysKt.contains(java.lang.Object[],java.lang.Object):611 -> contains
+    1:5:boolean contains(java.lang.Object):64 -> contains
+    6:9:int kotlin.collections.ArraysKt___ArraysKt.indexOf(java.lang.Object[],java.lang.Object):1672:1672 -> contains
+    6:9:boolean kotlin.collections.ArraysKt___ArraysKt.contains(java.lang.Object[],java.lang.Object):611 -> contains
+    6:9:boolean contains(java.lang.Object):64 -> contains
+    10:16:int kotlin.collections.ArraysKt___ArraysKt.indexOf(java.lang.Object[],java.lang.Object):1673:1673 -> contains
+    10:16:boolean kotlin.collections.ArraysKt___ArraysKt.contains(java.lang.Object[],java.lang.Object):611 -> contains
+    10:16:boolean contains(java.lang.Object):64 -> contains
+    17:20:int kotlin.collections.ArraysKt___ArraysKt.indexOf(java.lang.Object[],java.lang.Object):1678:1678 -> contains
+    17:20:boolean kotlin.collections.ArraysKt___ArraysKt.contains(java.lang.Object[],java.lang.Object):611 -> contains
+    17:20:boolean contains(java.lang.Object):64 -> contains
+    21:22:int kotlin.collections.ArraysKt___ArraysKt.indexOf(java.lang.Object[],java.lang.Object):1679:1679 -> contains
+    21:22:boolean kotlin.collections.ArraysKt___ArraysKt.contains(java.lang.Object[],java.lang.Object):611 -> contains
+    21:22:boolean contains(java.lang.Object):64 -> contains
+    23:39:boolean kotlin.jvm.internal.Intrinsics.areEqual(java.lang.Object,java.lang.Object):169:169 -> contains
+    23:39:int kotlin.collections.ArraysKt___ArraysKt.indexOf(java.lang.Object[],java.lang.Object):1679 -> contains
+    23:39:boolean kotlin.collections.ArraysKt___ArraysKt.contains(java.lang.Object[],java.lang.Object):611 -> contains
+    23:39:boolean contains(java.lang.Object):64 -> contains
+    4:11:boolean containsAll(java.util.Collection):530:530 -> containsAll
+    12:25:boolean containsAll(java.util.Collection):531:531 -> containsAll
+    26:34:boolean containsAll(java.util.Collection):65:65 -> containsAll
+    1:9:boolean isEmpty():63:63 -> isEmpty
+    1:9:java.util.Iterator kotlin.jvm.internal.ArrayIteratorKt.iterator(java.lang.Object[]):14:14 -> iterator
+    1:9:java.util.Iterator iterator():66 -> iterator
+    1:8:boolean remove(java.lang.Object):0:0 -> remove
+    1:8:boolean removeAll(java.util.Collection):0:0 -> removeAll
+    1:8:boolean retainAll(java.util.Collection):0:0 -> retainAll
+    1:4:int getSize():62:62 -> size
+    1:4:int size():61 -> size
+    1:6:java.lang.Object[] kotlin.collections.CollectionsKt__CollectionsJVMKt.copyToArrayOfAny(java.lang.Object[],boolean):105:105 -> toArray
+    1:6:java.lang.Object[] toArray():68 -> toArray
+    7:15:boolean kotlin.jvm.internal.Intrinsics.areEqual(java.lang.Object,java.lang.Object):169:169 -> toArray
+    7:15:java.lang.Object[] kotlin.collections.CollectionsKt__CollectionsJVMKt.copyToArrayOfAny(java.lang.Object[],boolean):105 -> toArray
+    7:15:java.lang.Object[] toArray():68 -> toArray
+    16:24:java.lang.Object[] kotlin.collections.CollectionsKt__CollectionsJVMKt.copyToArrayOfAny(java.lang.Object[],boolean):109:109 -> toArray
+    16:24:java.lang.Object[] toArray():68 -> toArray
+    25:25:java.lang.Object[] toArray(java.lang.Object[]):0:0 -> toArray
+kotlin.collections.ArraysKt -> f:
+    1:6:java.util.Collection kotlin.collections.ArraysKt___ArraysKt.toCollection(java.lang.Object[],java.util.Collection):11261:11261 -> f
+      # {"id":"com.android.tools.r8.residualsignature","signature":"([Ljava/lang/Object;Ljava/util/LinkedHashSet;)V"}
+    7:13:java.util.Collection kotlin.collections.ArraysKt___ArraysKt.toCollection(java.lang.Object[],java.util.Collection):11262:11262 -> f
+kotlin.collections.ArraysKt___ArraysKt -> R8$$REMOVED$$CLASS$$2:
+# {"id":"sourceFile","fileName":"_Arrays.kt"}
+kotlin.collections.ArraysUtilJVM -> R8$$REMOVED$$CLASS$$3:
+# {"id":"sourceFile","fileName":"ArraysUtilJVM.java"}
+kotlin.collections.CollectionsKt -> j:
+    1:12:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.toList(java.lang.Iterable):1503:1503 -> g
+    13:18:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.toMutableList(java.util.Collection):1525:1525 -> g
+    13:18:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.toList(java.lang.Iterable):1506 -> g
+    19:38:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.toList(java.lang.Iterable):1505:1505 -> g
+    39:46:java.util.List kotlin.collections.CollectionsKt__CollectionsJVMKt.listOf(java.lang.Object):21:21 -> g
+    39:46:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.toList(java.lang.Iterable):1505 -> g
+    47:49:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.toList(java.lang.Iterable):1504:1504 -> g
+    1:4:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.windowed(java.lang.Iterable,int,int,boolean):3766:3769 -> h
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Lb0;IIZ)Ljava/util/ArrayList;"}
+    5:5:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.windowed(java.lang.Iterable,int,int,boolean):3774:3774 -> h
+    6:7:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.windowed(java.lang.Iterable,int,int,boolean):3779:3780 -> h
+    8:8:java.util.Iterator kotlin.collections.SlidingWindowKt.windowedIterator(java.util.Iterator,int,int,boolean,boolean):23:23 -> h
+    8:8:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.windowed(java.lang.Iterable,int,int,boolean):3780 -> h
+    9:9:boolean kotlin.ranges.IntProgressionIterator.hasNext():45:45 -> h
+    9:9:java.util.Iterator kotlin.collections.SlidingWindowKt.windowedIterator(java.util.Iterator,int,int,boolean,boolean):23 -> h
+    9:9:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.windowed(java.lang.Iterable,int,int,boolean):3780 -> h
+    10:10:java.util.Iterator kotlin.collections.SlidingWindowKt.windowedIterator(java.util.Iterator,int,int,boolean,boolean):23:23 -> h
+    10:10:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.windowed(java.lang.Iterable,int,int,boolean):3780 -> h
+    11:11:java.util.Iterator kotlin.sequences.SequencesKt__SequenceBuilderKt.iterator(kotlin.jvm.functions.Function2):73:73 -> h
+    11:11:java.util.Iterator kotlin.collections.SlidingWindowKt.windowedIterator(java.util.Iterator,int,int,boolean,boolean):24 -> h
+    11:11:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.windowed(java.lang.Iterable,int,int,boolean):3780 -> h
+    12:12:void kotlin.sequences.SequenceScope.<init>():87:87 -> h
+    12:12:void kotlin.sequences.SequenceBuilderIterator.<init>():140 -> h
+    12:12:java.util.Iterator kotlin.sequences.SequencesKt__SequenceBuilderKt.iterator(kotlin.jvm.functions.Function2):73 -> h
+    12:12:java.util.Iterator kotlin.collections.SlidingWindowKt.windowedIterator(java.util.Iterator,int,int,boolean,boolean):24 -> h
+    12:12:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.windowed(java.lang.Iterable,int,int,boolean):3780 -> h
+    13:13:kotlin.coroutines.Continuation kotlin.collections.SlidingWindowKt$windowedIterator$1.create(java.lang.Object,kotlin.coroutines.Continuation):0:0 -> h
+    13:13:kotlin.coroutines.Continuation kotlin.coroutines.intrinsics.IntrinsicsKt__IntrinsicsJvmKt.createCoroutineUnintercepted(kotlin.jvm.functions.Function2,java.lang.Object,kotlin.coroutines.Continuation):163 -> h
+    13:13:java.util.Iterator kotlin.sequences.SequencesKt__SequenceBuilderKt.iterator(kotlin.jvm.functions.Function2):74 -> h
+    13:13:java.util.Iterator kotlin.collections.SlidingWindowKt.windowedIterator(java.util.Iterator,int,int,boolean,boolean):24 -> h
+    13:13:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.windowed(java.lang.Iterable,int,int,boolean):3780 -> h
+    14:14:void kotlin.sequences.SequenceBuilderIterator.setNextStep(kotlin.coroutines.Continuation):144:144 -> h
+    14:14:java.util.Iterator kotlin.sequences.SequencesKt__SequenceBuilderKt.iterator(kotlin.jvm.functions.Function2):74 -> h
+    14:14:java.util.Iterator kotlin.collections.SlidingWindowKt.windowedIterator(java.util.Iterator,int,int,boolean,boolean):24 -> h
+    14:14:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.windowed(java.lang.Iterable,int,int,boolean):3780 -> h
+    15:15:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.windowed(java.lang.Iterable,int,int,boolean):4292:4292 -> h
+    16:16:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.windowed(java.lang.Iterable,int,int,boolean):3781:3781 -> h
+    17:18:void kotlin.collections.SlidingWindowKt.checkWindowSizeStep(int,int):10:11 -> h
+    17:18:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.windowed(java.lang.Iterable,int,int,boolean):3765 -> h
+    19:19:void kotlin.collections.SlidingWindowKt.checkWindowSizeStep(int,int):13:13 -> h
+    19:19:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.windowed(java.lang.Iterable,int,int,boolean):3765 -> h
+    20:20:void kotlin.collections.SlidingWindowKt.checkWindowSizeStep(int,int):9:9 -> h
+    20:20:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.windowed(java.lang.Iterable,int,int,boolean):3765 -> h
+kotlin.collections.CollectionsKt__CollectionsKt -> k:
+# {"id":"sourceFile","fileName":"Collections.kt"}
+    1:3:java.util.List listOf(java.lang.Object[]):81:81 -> f
+    4:7:java.util.List kotlin.collections.ArraysUtilJVM.asList(java.lang.Object[]):13:13 -> f
+    4:7:java.util.List kotlin.collections.ArraysKt___ArraysJvmKt.asList(java.lang.Object[]):134 -> f
+    4:7:java.util.List listOf(java.lang.Object[]):81 -> f
+    8:11:java.util.List kotlin.collections.ArraysKt___ArraysJvmKt.asList(java.lang.Object[]):134:134 -> f
+    8:11:java.util.List listOf(java.lang.Object[]):81 -> f
+    12:14:java.util.List listOf(java.lang.Object[]):81:81 -> f
+kotlin.collections.CollectionsKt__IterablesKt -> l:
+# {"id":"sourceFile","fileName":"Iterables.kt"}
+kotlin.collections.CollectionsKt__IteratorsJVMKt -> m:
+# {"id":"sourceFile","fileName":"IteratorsJVM.kt"}
+kotlin.collections.CollectionsKt__IteratorsKt -> n:
+# {"id":"sourceFile","fileName":"Iterators.kt"}
+kotlin.collections.CollectionsKt__MutableCollectionsJVMKt -> o:
+# {"id":"sourceFile","fileName":"MutableCollectionsJVM.kt"}
+kotlin.collections.CollectionsKt__MutableCollectionsKt -> p:
+# {"id":"sourceFile","fileName":"MutableCollections.kt"}
+kotlin.collections.CollectionsKt___CollectionsKt -> R8$$REMOVED$$CLASS$$4:
+# {"id":"sourceFile","fileName":"_Collections.kt"}
+kotlin.collections.CollectionsKt___CollectionsKt$asSequence$$inlined$Sequence$1 -> q:
+# {"id":"sourceFile","fileName":"Sequences.kt"}
+    byte CollectionsKt___CollectionsKt$asSequence$$inlined$Sequence$1.$r8$classId -> a
+      # {"id":"com.android.tools.r8.synthesized"}
+    java.lang.Iterable $this_asSequence$inlined -> b
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Ljava/lang/Object;"}
+    4:6:void <init>(java.lang.Iterable):22:22 -> <init>
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Lb0;)V"}
+    7:9:void <init>(java.lang.Iterable):0:0 -> <init>
+    10:10:void kotlin.sequences.GeneratorSequence.<init>(kotlin.jvm.functions.Function0,kotlin.jvm.functions.Function1):636:636 -> <init>
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Lh;Lh;)V"}
+    6:11:java.util.Iterator kotlin.sequences.GeneratorSequence.iterator():637:637 -> iterator
+    12:20:java.util.Iterator iterator():731:731 -> iterator
+kotlin.collections.EmptyIterator -> u:
+# {"id":"sourceFile","fileName":"Collections.kt"}
+    kotlin.collections.EmptyIterator INSTANCE -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Lu;"}
+    3:5:void <init>():16:16 -> <clinit>
+    3:5:void <clinit>():0 -> <clinit>
+    6:8:void <clinit>():0:0 -> <clinit>
+    1:8:void add(java.lang.Object):0:0 -> add
+    1:2:boolean hasNext():17:17 -> hasNext
+    1:2:boolean hasPrevious():18:18 -> hasPrevious
+    1:6:java.lang.Void next():21:21 -> next
+    1:6:java.lang.Object next():16 -> next
+    1:2:int nextIndex():19:19 -> nextIndex
+    1:6:java.lang.Void previous():22:22 -> previous
+    1:6:java.lang.Object previous():16 -> previous
+    1:2:int previousIndex():20:20 -> previousIndex
+    1:8:void remove():0:0 -> remove
+    1:8:void set(java.lang.Object):0:0 -> set
+kotlin.collections.EmptyList -> v:
+# {"id":"sourceFile","fileName":"Collections.kt"}
+    kotlin.collections.EmptyList INSTANCE -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Lv;"}
+    3:5:void <init>():25:25 -> <clinit>
+    3:5:void <clinit>():0 -> <clinit>
+    6:8:void <clinit>():0:0 -> <clinit>
+    1:8:void add(int,java.lang.Object):0:0 -> add
+    9:9:boolean add(java.lang.Object):0:0 -> add
+    1:8:boolean addAll(int,java.util.Collection):0:0 -> addAll
+    9:9:boolean addAll(java.util.Collection):0:0 -> addAll
+    1:8:void clear():0:0 -> clear
+    1:2:boolean contains(java.lang.Object):25:25 -> contains
+    4:8:boolean containsAll(java.util.Collection):35:35 -> containsAll
+    1:16:boolean equals(java.lang.Object):28:28 -> equals
+    1:25:java.lang.Void get(int):37:37 -> get
+    1:25:java.lang.Object get(int):25 -> get
+    1:2:int hashCode():29:29 -> hashCode
+    1:2:int indexOf(java.lang.Object):25:25 -> indexOf
+    1:2:boolean isEmpty():33:33 -> isEmpty
+    1:3:java.util.Iterator iterator():41:41 -> iterator
+    1:2:int lastIndexOf(java.lang.Object):25:25 -> lastIndexOf
+    3:5:java.util.ListIterator listIterator(int):45:45 -> listIterator
+    6:25:java.util.ListIterator listIterator(int):44:44 -> listIterator
+    26:26:java.util.ListIterator listIterator():42:42 -> listIterator
+    1:8:java.lang.Object remove(int):0:0 -> remove
+    9:9:boolean remove(java.lang.Object):0:0 -> remove
+    1:8:boolean removeAll(java.util.Collection):0:0 -> removeAll
+    1:8:boolean retainAll(java.util.Collection):0:0 -> retainAll
+    1:8:java.lang.Object set(int,java.lang.Object):0:0 -> set
+    1:2:int getSize():32:32 -> size
+    1:2:int size():25 -> size
+    6:14:java.util.List subList(int,int):50:50 -> subList
+    1:8:java.lang.Object[] toArray(java.lang.Object[]):0:0 -> toArray
+    9:9:java.lang.Object[] toArray():0:0 -> toArray
+    1:3:java.lang.String toString():30:30 -> toString
+kotlin.collections.IntIterator -> R8$$REMOVED$$CLASS$$5:
+# {"id":"sourceFile","fileName":"PrimitiveIterators.kt"}
+kotlin.collections.MapsKt__MapsKt -> c0:
+# {"id":"sourceFile","fileName":"Maps.kt"}
+    1:26:int kotlin.collections.MapsKt__MapsJVMKt.mapCapacity(int):302:302 -> f
+    1:6:void putAll(java.util.Map,kotlin.Pair[]):578:578 -> g
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Ljava/util/HashMap;[Le0;)V"}
+    7:8:java.lang.Object kotlin.Pair.component1():0:0 -> g
+    7:8:void putAll(java.util.Map,kotlin.Pair[]):578 -> g
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(1)"]}
+    9:10:java.lang.Object kotlin.Pair.component2():0:0 -> g
+    9:10:void putAll(java.util.Map,kotlin.Pair[]):578 -> g
+    11:17:void putAll(java.util.Map,kotlin.Pair[]):579:579 -> g
+kotlin.collections.MapsKt___MapsKt -> R8$$REMOVED$$CLASS$$6:
+# {"id":"sourceFile","fileName":"_Maps.kt"}
+kotlin.collections.RingBuffer -> i0:
+# {"id":"sourceFile","fileName":"SlidingWindow.kt"}
+    java.lang.Object[] buffer -> a
+    int capacity -> b
+    int startIndex -> c
+    int size -> d
+    1:3:void kotlin.collections.AbstractCollection.<init>():14:14 -> <init>
+    1:3:void kotlin.collections.AbstractList.<init>():20 -> <init>
+    1:3:void <init>(java.lang.Object[],int):89 -> <init>
+    4:7:void <init>(java.lang.Object[],int):89:89 -> <init>
+    8:10:void <init>(java.lang.Object[],int):92:92 -> <init>
+    11:13:void <init>(java.lang.Object[],int):97:97 -> <init>
+    14:16:void <init>(java.lang.Object[],int):100:100 -> <init>
+    17:49:void <init>(java.lang.Object[],int):92:92 -> <init>
+    50:73:void <init>(java.lang.Object[],int):91:91 -> <init>
+    1:3:int getSize():100:100 -> a
+    3:8:int getSize():100:100 -> b
+    3:8:int kotlin.collections.AbstractCollection.size():14 -> b
+    3:8:void removeFirst(int):184 -> b
+    9:12:void removeFirst(int):187:187 -> b
+    13:16:void removeFirst(int):210:210 -> b
+    17:20:void removeFirst(int):190:190 -> b
+    21:24:void kotlin.collections.ArraysKt___ArraysJvmKt.fill(java.lang.Object[],java.lang.Object,int,int):1563:1563 -> b
+    21:24:void removeFirst(int):191 -> b
+    25:28:void kotlin.collections.ArraysKt___ArraysJvmKt.fill(java.lang.Object[],java.lang.Object,int,int):1563:1563 -> b
+    25:28:void removeFirst(int):192 -> b
+    29:31:void kotlin.collections.ArraysKt___ArraysJvmKt.fill(java.lang.Object[],java.lang.Object,int,int):1563:1563 -> b
+    29:31:void removeFirst(int):194 -> b
+    32:33:void removeFirst(int):197:197 -> b
+    34:36:int getSize():100:100 -> b
+    34:36:int kotlin.collections.AbstractCollection.size():14 -> b
+    34:36:void removeFirst(int):198 -> b
+    37:39:void removeFirst(int):198:198 -> b
+    40:41:int getSize():100:100 -> b
+    40:41:int kotlin.collections.AbstractCollection.size():14 -> b
+    40:41:void removeFirst(int):184 -> b
+    42:73:void removeFirst(int):184:184 -> b
+    74:97:void removeFirst(int):183:183 -> b
+    1:6:int getSize():100:100 -> get
+    1:6:int kotlin.collections.AbstractCollection.size():14 -> get
+    1:6:java.lang.Object get(int):104 -> get
+    7:9:java.lang.Object get(int):106:106 -> get
+    10:11:int access$getCapacity$p(kotlin.collections.RingBuffer):89:89 -> get
+    10:11:java.lang.Object get(int):208 -> get
+    12:17:java.lang.Object get(int):208:208 -> get
+    18:26:void kotlin.collections.AbstractList$Companion.checkElementIndex$kotlin_stdlib(int,int):118:118 -> get
+    18:26:java.lang.Object get(int):104 -> get
+    1:6:java.util.Iterator iterator():111:111 -> iterator
+    4:4:java.lang.Object[] toArray(java.lang.Object[]):130:130 -> toArray
+    5:8:int getSize():100:100 -> toArray
+    5:8:int kotlin.collections.AbstractCollection.size():14 -> toArray
+    5:8:java.lang.Object[] toArray(java.lang.Object[]):130 -> toArray
+    9:12:java.lang.Object[] toArray(java.lang.Object[]):130:130 -> toArray
+    13:14:int getSize():100:100 -> toArray
+    13:14:int kotlin.collections.AbstractCollection.size():14 -> toArray
+    13:14:java.lang.Object[] toArray(java.lang.Object[]):132 -> toArray
+    15:18:java.lang.Object[] toArray(java.lang.Object[]):135:135 -> toArray
+    19:26:java.lang.Object[] toArray(java.lang.Object[]):137:137 -> toArray
+    27:37:java.lang.Object[] toArray(java.lang.Object[]):138:138 -> toArray
+    38:46:java.lang.Object[] toArray(java.lang.Object[]):145:145 -> toArray
+    47:50:java.lang.Object[] kotlin.collections.CollectionsKt__CollectionsJVMKt.terminateCollectionToArray(int,java.lang.Object[]):96:96 -> toArray
+    47:50:java.lang.Object[] toArray(java.lang.Object[]):150 -> toArray
+    51:53:java.lang.Object[] kotlin.collections.CollectionsKt__CollectionsJVMKt.terminateCollectionToArray(int,java.lang.Object[]):98:98 -> toArray
+    51:53:java.lang.Object[] toArray(java.lang.Object[]):150 -> toArray
+    54:54:int kotlin.collections.AbstractCollection.size():14:14 -> toArray
+    54:54:java.lang.Object[] toArray():154 -> toArray
+    55:55:java.lang.Object[] toArray():154:154 -> toArray
+kotlin.collections.RingBuffer$iterator$1 -> h0:
+# {"id":"sourceFile","fileName":"SlidingWindow.kt"}
+    int kotlin.collections.AbstractIterator.state -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"B"}
+    java.lang.Object kotlin.collections.AbstractIterator.nextValue -> b
+    int count -> c
+    int index -> d
+    kotlin.collections.RingBuffer this$0 -> e
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Li0;"}
+    1:3:void kotlin.collections.AbstractIterator.<init>():26:26 -> <init>
+    1:3:void <init>(kotlin.collections.RingBuffer):111 -> <init>
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Li0;)V"}
+    4:5:void <init>(kotlin.collections.RingBuffer):0:0 -> <init>
+    6:7:int kotlin.collections.RingBuffer.getSize():100:100 -> <init>
+    6:7:int kotlin.collections.AbstractCollection.size():14 -> <init>
+    6:7:void <init>(kotlin.collections.RingBuffer):112 -> <init>
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(2)"]}
+    8:9:void <init>(kotlin.collections.RingBuffer):112:112 -> <init>
+    10:11:int kotlin.collections.RingBuffer.access$getStartIndex$p(kotlin.collections.RingBuffer):89:89 -> <init>
+    10:11:void <init>(kotlin.collections.RingBuffer):113 -> <init>
+    12:14:void <init>(kotlin.collections.RingBuffer):113:113 -> <init>
+    2:3:boolean kotlin.collections.AbstractIterator.tryToComputeNext():54:54 -> a
+    4:8:void computeNext():116:116 -> a
+    4:8:boolean kotlin.collections.AbstractIterator.tryToComputeNext():55 -> a
+    9:12:void kotlin.collections.AbstractIterator.done():83:83 -> a
+    9:12:void computeNext():117 -> a
+    9:12:boolean kotlin.collections.AbstractIterator.tryToComputeNext():55 -> a
+    13:16:java.lang.Object[] kotlin.collections.RingBuffer.access$getBuffer$p(kotlin.collections.RingBuffer):89:89 -> a
+    13:16:void computeNext():120 -> a
+    13:16:boolean kotlin.collections.AbstractIterator.tryToComputeNext():55 -> a
+    17:20:void computeNext():120:120 -> a
+    17:20:boolean kotlin.collections.AbstractIterator.tryToComputeNext():55 -> a
+    21:23:void kotlin.collections.AbstractIterator.setNext(java.lang.Object):75:75 -> a
+    21:23:void computeNext():120 -> a
+    21:23:boolean kotlin.collections.AbstractIterator.tryToComputeNext():55 -> a
+    24:26:void kotlin.collections.AbstractIterator.setNext(java.lang.Object):76:76 -> a
+    24:26:void computeNext():120 -> a
+    24:26:boolean kotlin.collections.AbstractIterator.tryToComputeNext():55 -> a
+    27:28:int kotlin.collections.RingBuffer.access$getCapacity$p(kotlin.collections.RingBuffer):89:89 -> a
+    27:28:void computeNext():207 -> a
+    27:28:boolean kotlin.collections.AbstractIterator.tryToComputeNext():55 -> a
+    29:29:void computeNext():207:207 -> a
+    29:29:boolean kotlin.collections.AbstractIterator.tryToComputeNext():55 -> a
+    30:33:void computeNext():121:121 -> a
+    30:33:boolean kotlin.collections.AbstractIterator.tryToComputeNext():55 -> a
+    34:36:void computeNext():122:122 -> a
+    34:36:boolean kotlin.collections.AbstractIterator.tryToComputeNext():55 -> a
+    1:12:boolean kotlin.collections.AbstractIterator.hasNext():31:31 -> hasNext
+    13:21:boolean kotlin.collections.AbstractIterator.hasNext():35:35 -> hasNext
+    22:26:boolean kotlin.collections.AbstractIterator.hasNext():34:34 -> hasNext
+    1:6:java.lang.Object kotlin.collections.AbstractIterator.next():40:40 -> next
+    7:8:java.lang.Object kotlin.collections.AbstractIterator.next():41:41 -> next
+    9:14:java.lang.Object kotlin.collections.AbstractIterator.next():43:43 -> next
+    15:20:java.lang.Object kotlin.collections.AbstractIterator.next():45:45 -> next
+    21:22:java.lang.Object kotlin.collections.AbstractIterator.next():48:48 -> next
+    23:25:java.lang.Object kotlin.collections.AbstractIterator.next():50:50 -> next
+    26:31:java.lang.Object kotlin.collections.AbstractIterator.next():46:46 -> next
+    1:8:void kotlin.collections.AbstractIterator.remove():0:0 -> remove
+kotlin.collections.SetsKt__SetsJVMKt -> R8$$REMOVED$$CLASS$$7:
+# {"id":"sourceFile","fileName":"SetsJVM.kt"}
+kotlin.collections.SetsKt__SetsKt -> R8$$REMOVED$$CLASS$$8:
+# {"id":"sourceFile","fileName":"Sets.kt"}
+kotlin.collections.SlidingWindowKt -> R8$$REMOVED$$CLASS$$9:
+# {"id":"sourceFile","fileName":"SlidingWindow.kt"}
+kotlin.collections.SlidingWindowKt$windowedIterator$1 -> l0:
+# {"id":"sourceFile","fileName":"SlidingWindow.kt"}
+    kotlin.coroutines.Continuation kotlin.coroutines.jvm.internal.BaseContinuationImpl.completion -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Lk0;"}
+    java.lang.Object L$1 -> b
+    java.lang.Object L$2 -> c
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Ljava/util/Iterator;"}
+    int I$0 -> d
+    int I$1 -> e
+    int label -> f
+      # {"id":"com.android.tools.r8.residualsignature","signature":"B"}
+    java.lang.Object L$0 -> g
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Lk0;"}
+    int $size -> h
+      # {"id":"com.android.tools.r8.residualsignature","signature":"B"}
+    int $step -> i
+      # {"id":"com.android.tools.r8.residualsignature","signature":"B"}
+    java.util.Iterator $iterator -> j
+    boolean $partialWindows -> k
+    1:1:void kotlin.coroutines.jvm.internal.BaseContinuationImpl.<init>(kotlin.coroutines.Continuation):14:14 -> <init>
+    1:1:void kotlin.coroutines.jvm.internal.RestrictedContinuationImpl.<init>(kotlin.coroutines.Continuation):80 -> <init>
+    1:1:void kotlin.coroutines.jvm.internal.RestrictedSuspendLambda.<init>(int,kotlin.coroutines.Continuation):140 -> <init>
+    1:1:void <init>(int,int,java.util.Iterator,boolean,boolean,kotlin.coroutines.Continuation):0 -> <init>
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(IILjava/util/Iterator;ZLk0;)V"}
+    2:2:void kotlin.coroutines.jvm.internal.BaseContinuationImpl.<init>(kotlin.coroutines.Continuation):19:19 -> <init>
+    2:2:void kotlin.coroutines.jvm.internal.RestrictedContinuationImpl.<init>(kotlin.coroutines.Continuation):80 -> <init>
+    2:2:void kotlin.coroutines.jvm.internal.RestrictedSuspendLambda.<init>(int,kotlin.coroutines.Continuation):140 -> <init>
+    2:2:void <init>(int,int,java.util.Iterator,boolean,boolean,kotlin.coroutines.Continuation):0 -> <init>
+    5:60:java.lang.Object invokeSuspend(java.lang.Object):24:24 -> a
+    61:65:java.lang.Object invokeSuspend(java.lang.Object):56:56 -> a
+    66:78:java.lang.Object invokeSuspend(java.lang.Object):24:24 -> a
+    79:85:java.lang.Object invokeSuspend(java.lang.Object):50:50 -> a
+    86:103:java.lang.Object invokeSuspend(java.lang.Object):24:24 -> a
+    104:110:java.lang.Object invokeSuspend(java.lang.Object):35:35 -> a
+    111:120:java.lang.Object invokeSuspend(java.lang.Object):24:24 -> a
+    121:125:java.lang.Object invokeSuspend(java.lang.Object):27:27 -> a
+    126:133:java.lang.Object invokeSuspend(java.lang.Object):28:28 -> a
+    134:148:java.lang.Object invokeSuspend(java.lang.Object):30:30 -> a
+    149:151:java.lang.Object invokeSuspend(java.lang.Object):32:32 -> a
+    152:157:java.lang.Object invokeSuspend(java.lang.Object):33:33 -> a
+    158:173:java.lang.Object invokeSuspend(java.lang.Object):34:34 -> a
+    174:181:java.lang.Object invokeSuspend(java.lang.Object):39:39 -> a
+    182:203:java.lang.Object invokeSuspend(java.lang.Object):40:40 -> a
+    204:207:java.lang.Object invokeSuspend(java.lang.Object):43:43 -> a
+    208:219:void kotlin.collections.RingBuffer.<init>(int):95:95 -> a
+    208:219:java.lang.Object invokeSuspend(java.lang.Object):43 -> a
+    220:233:java.lang.Object invokeSuspend(java.lang.Object):44:44 -> a
+    234:239:int kotlin.collections.AbstractCollection.size():14:14 -> a
+    234:239:boolean kotlin.collections.RingBuffer.isFull():109 -> a
+    234:239:void kotlin.collections.RingBuffer.add(java.lang.Object):171 -> a
+    234:239:java.lang.Object invokeSuspend(java.lang.Object):45 -> a
+    240:241:void kotlin.collections.RingBuffer.add(java.lang.Object):175:175 -> a
+    240:241:java.lang.Object invokeSuspend(java.lang.Object):45 -> a
+    242:244:int kotlin.collections.RingBuffer.getSize():100:100 -> a
+    242:244:int kotlin.collections.AbstractCollection.size():14 -> a
+    242:244:void kotlin.collections.RingBuffer.add(java.lang.Object):175 -> a
+    242:244:java.lang.Object invokeSuspend(java.lang.Object):45 -> a
+    245:245:void kotlin.collections.RingBuffer.add(java.lang.Object):209:209 -> a
+    245:245:java.lang.Object invokeSuspend(java.lang.Object):45 -> a
+    246:249:void kotlin.collections.RingBuffer.add(java.lang.Object):175:175 -> a
+    246:249:java.lang.Object invokeSuspend(java.lang.Object):45 -> a
+    250:251:void kotlin.collections.RingBuffer.add(java.lang.Object):176:176 -> a
+    250:251:java.lang.Object invokeSuspend(java.lang.Object):45 -> a
+    252:257:int kotlin.collections.AbstractCollection.size():14:14 -> a
+    252:257:boolean kotlin.collections.RingBuffer.isFull():109 -> a
+    252:257:java.lang.Object invokeSuspend(java.lang.Object):46 -> a
+    258:269:int kotlin.collections.RingBuffer.getSize():100:100 -> a
+    258:269:int kotlin.collections.AbstractCollection.size():14 -> a
+    258:269:java.lang.Object invokeSuspend(java.lang.Object):47 -> a
+    270:284:kotlin.collections.RingBuffer kotlin.collections.RingBuffer.expanded(int):163:163 -> a
+    270:284:java.lang.Object invokeSuspend(java.lang.Object):47 -> a
+    285:286:kotlin.collections.RingBuffer kotlin.collections.RingBuffer.expanded(int):164:164 -> a
+    285:286:java.lang.Object invokeSuspend(java.lang.Object):47 -> a
+    287:288:int kotlin.collections.RingBuffer.getSize():100:100 -> a
+    287:288:int kotlin.collections.AbstractCollection.size():14 -> a
+    287:288:kotlin.collections.RingBuffer kotlin.collections.RingBuffer.expanded(int):164 -> a
+    287:288:java.lang.Object invokeSuspend(java.lang.Object):47 -> a
+    289:293:kotlin.collections.RingBuffer kotlin.collections.RingBuffer.expanded(int):164:164 -> a
+    289:293:java.lang.Object invokeSuspend(java.lang.Object):47 -> a
+    294:314:java.lang.Object invokeSuspend(java.lang.Object):49:49 -> a
+    315:326:void kotlin.collections.RingBuffer.add(java.lang.Object):172:172 -> a
+    315:326:java.lang.Object invokeSuspend(java.lang.Object):45 -> a
+    327:330:int kotlin.collections.RingBuffer.getSize():100:100 -> a
+    327:330:int kotlin.collections.AbstractCollection.size():14 -> a
+    327:330:java.lang.Object invokeSuspend(java.lang.Object):54 -> a
+    331:352:java.lang.Object invokeSuspend(java.lang.Object):55:55 -> a
+    353:375:java.lang.Object invokeSuspend(java.lang.Object):58:58 -> a
+    376:378:java.lang.Object invokeSuspend(java.lang.Object):61:61 -> a
+    1:7:java.lang.String kotlin.coroutines.jvm.internal.BaseContinuationImpl.toString():69:69 -> b
+    8:22:kotlin.coroutines.jvm.internal.DebugMetadata kotlin.coroutines.jvm.internal.DebugMetadataKt.getDebugMetadataAnnotation(kotlin.coroutines.jvm.internal.BaseContinuationImpl):96:96 -> b
+    8:22:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.DebugMetadataKt.getStackTraceElement(kotlin.coroutines.jvm.internal.BaseContinuationImpl):48 -> b
+    8:22:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.BaseContinuationImpl.getStackTraceElement():77 -> b
+    8:22:java.lang.String kotlin.coroutines.jvm.internal.BaseContinuationImpl.toString():69 -> b
+    23:30:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.DebugMetadataKt.getStackTraceElement(kotlin.coroutines.jvm.internal.BaseContinuationImpl):49:49 -> b
+    23:30:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.BaseContinuationImpl.getStackTraceElement():77 -> b
+    23:30:java.lang.String kotlin.coroutines.jvm.internal.BaseContinuationImpl.toString():69 -> b
+    31:40:int kotlin.coroutines.jvm.internal.DebugMetadataKt.getLabel(kotlin.coroutines.jvm.internal.BaseContinuationImpl):101:101 -> b
+    31:40:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.DebugMetadataKt.getStackTraceElement(kotlin.coroutines.jvm.internal.BaseContinuationImpl):50 -> b
+    31:40:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.BaseContinuationImpl.getStackTraceElement():77 -> b
+    31:40:java.lang.String kotlin.coroutines.jvm.internal.BaseContinuationImpl.toString():69 -> b
+    41:43:int kotlin.coroutines.jvm.internal.DebugMetadataKt.getLabel(kotlin.coroutines.jvm.internal.BaseContinuationImpl):102:102 -> b
+    41:43:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.DebugMetadataKt.getStackTraceElement(kotlin.coroutines.jvm.internal.BaseContinuationImpl):50 -> b
+    41:43:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.BaseContinuationImpl.getStackTraceElement():77 -> b
+    41:43:java.lang.String kotlin.coroutines.jvm.internal.BaseContinuationImpl.toString():69 -> b
+    44:68:int kotlin.coroutines.jvm.internal.DebugMetadataKt.getLabel(kotlin.coroutines.jvm.internal.BaseContinuationImpl):103:103 -> b
+    44:68:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.DebugMetadataKt.getStackTraceElement(kotlin.coroutines.jvm.internal.BaseContinuationImpl):50 -> b
+    44:68:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.BaseContinuationImpl.getStackTraceElement():77 -> b
+    44:68:java.lang.String kotlin.coroutines.jvm.internal.BaseContinuationImpl.toString():69 -> b
+    69:74:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.DebugMetadataKt.getStackTraceElement(kotlin.coroutines.jvm.internal.BaseContinuationImpl):51:51 -> b
+    69:74:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.BaseContinuationImpl.getStackTraceElement():77 -> b
+    69:74:java.lang.String kotlin.coroutines.jvm.internal.BaseContinuationImpl.toString():69 -> b
+    75:76:java.lang.String kotlin.coroutines.jvm.internal.ModuleNameRetriever.getModuleName(kotlin.coroutines.Continuation):0:0 -> b
+    75:76:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.DebugMetadataKt.getStackTraceElement(kotlin.coroutines.jvm.internal.BaseContinuationImpl):52 -> b
+    75:76:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.BaseContinuationImpl.getStackTraceElement():77 -> b
+    75:76:java.lang.String kotlin.coroutines.jvm.internal.BaseContinuationImpl.toString():69 -> b
+    77:80:java.lang.String kotlin.coroutines.jvm.internal.ModuleNameRetriever.getModuleName(kotlin.coroutines.Continuation):72:72 -> b
+    77:80:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.DebugMetadataKt.getStackTraceElement(kotlin.coroutines.jvm.internal.BaseContinuationImpl):52 -> b
+    77:80:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.BaseContinuationImpl.getStackTraceElement():77 -> b
+    77:80:java.lang.String kotlin.coroutines.jvm.internal.BaseContinuationImpl.toString():69 -> b
+    81:88:kotlin.coroutines.jvm.internal.ModuleNameRetriever$Cache kotlin.coroutines.jvm.internal.ModuleNameRetriever.buildCache(kotlin.coroutines.Continuation):83:83 -> b
+    81:88:java.lang.String kotlin.coroutines.jvm.internal.ModuleNameRetriever.getModuleName(kotlin.coroutines.Continuation):72 -> b
+    81:88:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.DebugMetadataKt.getStackTraceElement(kotlin.coroutines.jvm.internal.BaseContinuationImpl):52 -> b
+    81:88:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.BaseContinuationImpl.getStackTraceElement():77 -> b
+    81:88:java.lang.String kotlin.coroutines.jvm.internal.BaseContinuationImpl.toString():69 -> b
+    89:102:kotlin.coroutines.jvm.internal.ModuleNameRetriever$Cache kotlin.coroutines.jvm.internal.ModuleNameRetriever.buildCache(kotlin.coroutines.Continuation):84:84 -> b
+    89:102:java.lang.String kotlin.coroutines.jvm.internal.ModuleNameRetriever.getModuleName(kotlin.coroutines.Continuation):72 -> b
+    89:102:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.DebugMetadataKt.getStackTraceElement(kotlin.coroutines.jvm.internal.BaseContinuationImpl):52 -> b
+    89:102:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.BaseContinuationImpl.getStackTraceElement():77 -> b
+    89:102:java.lang.String kotlin.coroutines.jvm.internal.BaseContinuationImpl.toString():69 -> b
+    103:108:kotlin.coroutines.jvm.internal.ModuleNameRetriever$Cache kotlin.coroutines.jvm.internal.ModuleNameRetriever.buildCache(kotlin.coroutines.Continuation):85:85 -> b
+    103:108:java.lang.String kotlin.coroutines.jvm.internal.ModuleNameRetriever.getModuleName(kotlin.coroutines.Continuation):72 -> b
+    103:108:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.DebugMetadataKt.getStackTraceElement(kotlin.coroutines.jvm.internal.BaseContinuationImpl):52 -> b
+    103:108:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.BaseContinuationImpl.getStackTraceElement():77 -> b
+    103:108:java.lang.String kotlin.coroutines.jvm.internal.BaseContinuationImpl.toString():69 -> b
+    109:122:kotlin.coroutines.jvm.internal.ModuleNameRetriever$Cache kotlin.coroutines.jvm.internal.ModuleNameRetriever.buildCache(kotlin.coroutines.Continuation):86:86 -> b
+    109:122:java.lang.String kotlin.coroutines.jvm.internal.ModuleNameRetriever.getModuleName(kotlin.coroutines.Continuation):72 -> b
+    109:122:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.DebugMetadataKt.getStackTraceElement(kotlin.coroutines.jvm.internal.BaseContinuationImpl):52 -> b
+    109:122:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.BaseContinuationImpl.getStackTraceElement():77 -> b
+    109:122:java.lang.String kotlin.coroutines.jvm.internal.BaseContinuationImpl.toString():69 -> b
+    123:128:kotlin.coroutines.jvm.internal.ModuleNameRetriever$Cache kotlin.coroutines.jvm.internal.ModuleNameRetriever.buildCache(kotlin.coroutines.Continuation):87:87 -> b
+    123:128:java.lang.String kotlin.coroutines.jvm.internal.ModuleNameRetriever.getModuleName(kotlin.coroutines.Continuation):72 -> b
+    123:128:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.DebugMetadataKt.getStackTraceElement(kotlin.coroutines.jvm.internal.BaseContinuationImpl):52 -> b
+    123:128:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.BaseContinuationImpl.getStackTraceElement():77 -> b
+    123:128:java.lang.String kotlin.coroutines.jvm.internal.BaseContinuationImpl.toString():69 -> b
+    129:137:kotlin.coroutines.jvm.internal.ModuleNameRetriever$Cache kotlin.coroutines.jvm.internal.ModuleNameRetriever.buildCache(kotlin.coroutines.Continuation):88:88 -> b
+    129:137:java.lang.String kotlin.coroutines.jvm.internal.ModuleNameRetriever.getModuleName(kotlin.coroutines.Continuation):72 -> b
+    129:137:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.DebugMetadataKt.getStackTraceElement(kotlin.coroutines.jvm.internal.BaseContinuationImpl):52 -> b
+    129:137:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.BaseContinuationImpl.getStackTraceElement():77 -> b
+    129:137:java.lang.String kotlin.coroutines.jvm.internal.BaseContinuationImpl.toString():69 -> b
+    138:142:kotlin.coroutines.jvm.internal.ModuleNameRetriever$Cache kotlin.coroutines.jvm.internal.ModuleNameRetriever.buildCache(kotlin.coroutines.Continuation):90:90 -> b
+    138:142:java.lang.String kotlin.coroutines.jvm.internal.ModuleNameRetriever.getModuleName(kotlin.coroutines.Continuation):72 -> b
+    138:142:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.DebugMetadataKt.getStackTraceElement(kotlin.coroutines.jvm.internal.BaseContinuationImpl):52 -> b
+    138:142:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.BaseContinuationImpl.getStackTraceElement():77 -> b
+    138:142:java.lang.String kotlin.coroutines.jvm.internal.BaseContinuationImpl.toString():69 -> b
+    143:156:java.lang.String kotlin.coroutines.jvm.internal.ModuleNameRetriever.getModuleName(kotlin.coroutines.Continuation):76:76 -> b
+    143:156:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.DebugMetadataKt.getStackTraceElement(kotlin.coroutines.jvm.internal.BaseContinuationImpl):52 -> b
+    143:156:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.BaseContinuationImpl.getStackTraceElement():77 -> b
+    143:156:java.lang.String kotlin.coroutines.jvm.internal.BaseContinuationImpl.toString():69 -> b
+    157:166:java.lang.String kotlin.coroutines.jvm.internal.ModuleNameRetriever.getModuleName(kotlin.coroutines.Continuation):77:77 -> b
+    157:166:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.DebugMetadataKt.getStackTraceElement(kotlin.coroutines.jvm.internal.BaseContinuationImpl):52 -> b
+    157:166:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.BaseContinuationImpl.getStackTraceElement():77 -> b
+    157:166:java.lang.String kotlin.coroutines.jvm.internal.BaseContinuationImpl.toString():69 -> b
+    167:185:java.lang.String kotlin.coroutines.jvm.internal.ModuleNameRetriever.getModuleName(kotlin.coroutines.Continuation):78:78 -> b
+    167:185:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.DebugMetadataKt.getStackTraceElement(kotlin.coroutines.jvm.internal.BaseContinuationImpl):52 -> b
+    167:185:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.BaseContinuationImpl.getStackTraceElement():77 -> b
+    167:185:java.lang.String kotlin.coroutines.jvm.internal.BaseContinuationImpl.toString():69 -> b
+    186:211:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.DebugMetadataKt.getStackTraceElement(kotlin.coroutines.jvm.internal.BaseContinuationImpl):53:53 -> b
+    186:211:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.BaseContinuationImpl.getStackTraceElement():77 -> b
+    186:211:java.lang.String kotlin.coroutines.jvm.internal.BaseContinuationImpl.toString():69 -> b
+    212:227:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.DebugMetadataKt.getStackTraceElement(kotlin.coroutines.jvm.internal.BaseContinuationImpl):54:54 -> b
+    212:227:java.lang.StackTraceElement kotlin.coroutines.jvm.internal.BaseContinuationImpl.getStackTraceElement():77 -> b
+    212:227:java.lang.String kotlin.coroutines.jvm.internal.BaseContinuationImpl.toString():69 -> b
+    228:243:java.lang.String kotlin.coroutines.jvm.internal.BaseContinuationImpl.toString():69:69 -> b
+    1:5:java.lang.String kotlin.coroutines.jvm.internal.RestrictedSuspendLambda.toString():152:152 -> toString
+kotlin.comparisons.ComparisonsKt__ComparisonsKt -> R8$$REMOVED$$CLASS$$10:
+# {"id":"sourceFile","fileName":"Comparisons.kt"}
+kotlin.coroutines.intrinsics.CoroutineSingletons -> r:
+# {"id":"sourceFile","fileName":"Intrinsics.kt"}
+    kotlin.coroutines.intrinsics.CoroutineSingletons COROUTINE_SUSPENDED -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Lr;"}
+    1:5:void <clinit>():64:64 -> <clinit>
+    6:8:void <init>(java.lang.String,int):62:62 -> <clinit>
+    6:8:void <clinit>():64 -> <clinit>
+    9:11:void <clinit>():64:64 -> <clinit>
+kotlin.coroutines.intrinsics.IntrinsicsKt__IntrinsicsJvmKt -> R8$$REMOVED$$CLASS$$11:
+# {"id":"sourceFile","fileName":"IntrinsicsJvm.kt"}
+kotlin.coroutines.intrinsics.IntrinsicsKt__IntrinsicsKt -> R8$$REMOVED$$CLASS$$12:
+# {"id":"sourceFile","fileName":"Intrinsics.kt"}
+kotlin.coroutines.jvm.internal.DebugMetadata -> s:
+# {"id":"sourceFile","fileName":"DebugMetadata.kt"}
+    java.lang.String c() -> c
+    java.lang.String f() -> f
+    int[] l() -> l
+    java.lang.String m() -> m
+    int v() -> v
+kotlin.coroutines.jvm.internal.DebugMetadataKt -> R8$$REMOVED$$CLASS$$13:
+# {"id":"sourceFile","fileName":"DebugMetadata.kt"}
+kotlin.coroutines.jvm.internal.ModuleNameRetriever$Cache -> d0:
+# {"id":"sourceFile","fileName":"DebugMetadata.kt"}
+    java.lang.reflect.Method getModuleMethod -> a
+    java.lang.reflect.Method getDescriptorMethod -> b
+    java.lang.reflect.Method nameMethod -> c
+    1:3:void <init>(java.lang.reflect.Method,java.lang.reflect.Method,java.lang.reflect.Method):58:58 -> <init>
+    4:5:void <init>(java.lang.reflect.Method,java.lang.reflect.Method,java.lang.reflect.Method):59:59 -> <init>
+    6:7:void <init>(java.lang.reflect.Method,java.lang.reflect.Method,java.lang.reflect.Method):61:61 -> <init>
+    8:10:void <init>(java.lang.reflect.Method,java.lang.reflect.Method,java.lang.reflect.Method):63:63 -> <init>
+kotlin.coroutines.jvm.internal.RestrictedSuspendLambda -> R8$$REMOVED$$CLASS$$14:
+# {"id":"sourceFile","fileName":"ContinuationImpl.kt"}
+kotlin.jvm.internal.ArrayIteratorKt -> R8$$REMOVED$$CLASS$$15:
+# {"id":"sourceFile","fileName":"ArrayIterator.kt"}
+kotlin.jvm.internal.CollectionToArray -> g:
+# {"id":"sourceFile","fileName":"CollectionToArray.kt"}
+    java.lang.Object[] EMPTY -> a
+    kotlin.coroutines.jvm.internal.ModuleNameRetriever$Cache kotlin.coroutines.jvm.internal.ModuleNameRetriever.notOnJava9 -> b
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Ld0;"}
+    kotlin.coroutines.jvm.internal.ModuleNameRetriever$Cache kotlin.coroutines.jvm.internal.ModuleNameRetriever.cache -> c
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Ld0;"}
+    2:5:void <clinit>():14:14 -> <clinit>
+    6:14:void kotlin.coroutines.jvm.internal.ModuleNameRetriever.<clinit>():67:67 -> <clinit>
+    9:13:boolean kotlin.jvm.internal.Intrinsics.areEqual(java.lang.Object,java.lang.Object):169:169 -> a
+    1:1:void kotlin.collections.AbstractList$Companion.checkRangeIndexes$kotlin_stdlib(int,int,int):129:129 -> b
+    2:2:void kotlin.collections.AbstractList$Companion.checkRangeIndexes$kotlin_stdlib(int,int,int):133:133 -> b
+    3:3:void kotlin.collections.AbstractList$Companion.checkRangeIndexes$kotlin_stdlib(int,int,int):130:130 -> b
+    1:10:void kotlin.ResultKt.throwOnFailure(java.lang.Object):132:132 -> c
+    1:6:java.lang.Object[] toArray(java.util.Collection):89:89 -> d
+    7:10:java.lang.Object[] toArray(java.util.Collection):91:91 -> d
+    11:16:java.lang.Object[] toArray(java.util.Collection):92:92 -> d
+    17:19:java.lang.Object[] toArray(java.util.Collection):27:27 -> d
+    20:24:java.lang.Object[] toArray(java.util.Collection):25:25 -> d
+    25:30:java.lang.Object[] toArray(java.util.Collection):97:97 -> d
+    31:33:java.lang.Object[] toArray(java.util.Collection):98:98 -> d
+    34:53:java.lang.Object[] toArray(java.util.Collection):99:99 -> d
+    54:59:java.lang.Object[] toArray(java.util.Collection):105:105 -> d
+    60:65:java.lang.Object[] toArray(java.util.Collection):108:108 -> d
+    66:71:java.lang.Object[] toArray(java.util.Collection):110:110 -> d
+    72:76:java.lang.Object[] toArray(java.util.Collection):26:26 -> d
+    1:8:java.lang.Object[] toArray(java.util.Collection,java.lang.Object[]):111:111 -> e
+    9:14:java.lang.Object[] toArray(java.util.Collection,java.lang.Object[]):40:40 -> e
+    15:18:java.lang.Object[] toArray(java.util.Collection,java.lang.Object[]):113:113 -> e
+    19:24:java.lang.Object[] toArray(java.util.Collection,java.lang.Object[]):114:114 -> e
+    25:30:java.lang.Object[] toArray(java.util.Collection,java.lang.Object[]):40:40 -> e
+    31:54:java.lang.Object[] toArray(java.util.Collection,java.lang.Object[]):45:45 -> e
+    55:60:java.lang.Object[] toArray(java.util.Collection,java.lang.Object[]):119:119 -> e
+    61:63:java.lang.Object[] toArray(java.util.Collection,java.lang.Object[]):120:120 -> e
+    64:83:java.lang.Object[] toArray(java.util.Collection,java.lang.Object[]):121:121 -> e
+    84:89:java.lang.Object[] toArray(java.util.Collection,java.lang.Object[]):127:127 -> e
+    90:95:java.lang.Object[] toArray(java.util.Collection,java.lang.Object[]):130:130 -> e
+    96:103:java.lang.Object[] toArray(java.util.Collection,java.lang.Object[]):132:132 -> e
+    104:106:java.lang.Object[] toArray(java.util.Collection,java.lang.Object[]):49:49 -> e
+    107:111:java.lang.Object[] toArray(java.util.Collection,java.lang.Object[]):52:52 -> e
+kotlin.ranges.IntProgressionIterator -> a0:
+# {"id":"sourceFile","fileName":"ProgressionIterators.kt"}
+    int finalElement -> a
+    boolean hasNext -> b
+    int next -> c
+    1:3:void kotlin.collections.IntIterator.<init>():169:169 -> <init>
+    1:3:void <init>(int,int,int):40 -> <init>
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(I)V"}
+    4:11:void <init>(int,int,int):41:41 -> <init>
+    12:16:void <init>(int,int,int):42:42 -> <init>
+    17:19:void <init>(int,int,int):43:43 -> <init>
+    1:3:boolean hasNext():45:45 -> hasNext
+    1:2:int nextInt():48:48 -> next
+    1:2:java.lang.Object kotlin.collections.IntIterator.next():169 -> next
+    3:6:int nextInt():49:49 -> next
+    3:6:java.lang.Object kotlin.collections.IntIterator.next():169 -> next
+    7:11:int nextInt():50:50 -> next
+    7:11:java.lang.Object kotlin.collections.IntIterator.next():169 -> next
+    12:14:int nextInt():51:51 -> next
+    12:14:java.lang.Object kotlin.collections.IntIterator.next():169 -> next
+    15:22:int nextInt():50:50 -> next
+    15:22:java.lang.Object kotlin.collections.IntIterator.next():169 -> next
+    23:24:int nextInt():54:54 -> next
+    23:24:java.lang.Object kotlin.collections.IntIterator.next():169 -> next
+    25:29:java.lang.Object kotlin.collections.IntIterator.next():169:169 -> next
+    1:8:void kotlin.collections.IntIterator.remove():0:0 -> remove
+kotlin.ranges.IntRange -> b0:
+# {"id":"sourceFile","fileName":"PrimitiveRanges.kt"}
+    int kotlin.ranges.IntProgression.last -> a
+    1:8:void kotlin.ranges.IntProgression.<init>(int,int,int):79:79 -> <init>
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(I)V"}
+    9:11:void kotlin.ranges.IntProgression.<init>(int,int,int):99:99 -> <init>
+    1:5:boolean equals(java.lang.Object):76:76 -> equals
+    6:9:boolean isEmpty():73:73 -> equals
+    6:9:boolean equals(java.lang.Object):76 -> equals
+    10:12:boolean equals(java.lang.Object):76:76 -> equals
+    13:16:int kotlin.ranges.IntProgression.getLast():99:99 -> equals
+    13:16:boolean isEmpty():73 -> equals
+    13:16:boolean equals(java.lang.Object):76 -> equals
+    17:18:boolean equals(java.lang.Object):77:77 -> equals
+    19:25:int kotlin.ranges.IntProgression.getLast():99:99 -> equals
+    19:25:boolean equals(java.lang.Object):77 -> equals
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(1)"]}
+    2:11:boolean isEmpty():73:73 -> hashCode
+    2:11:int hashCode():80 -> hashCode
+    1:8:kotlin.collections.IntIterator kotlin.ranges.IntProgression.iterator():106:106 -> iterator
+    1:8:java.util.Iterator kotlin.ranges.IntProgression.iterator():79 -> iterator
+    1:7:java.lang.String toString():82:82 -> toString
+    8:9:int kotlin.ranges.IntProgression.getLast():99:99 -> toString
+    8:9:java.lang.String toString():82 -> toString
+    10:17:java.lang.String toString():82:82 -> toString
+kotlin.sequences.DropTakeSequence -> t:
+# {"id":"sourceFile","fileName":"Sequences.kt"}
+    kotlin.sequences.Sequence take(int) -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(I)Lj0;"}
+kotlin.sequences.EmptySequence -> w:
+# {"id":"sourceFile","fileName":"Sequences.kt"}
+    kotlin.sequences.EmptySequence INSTANCE -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Lw;"}
+    3:5:void <init>():77:77 -> <clinit>
+    3:5:void <clinit>():0 -> <clinit>
+    6:8:void <clinit>():0:0 -> <clinit>
+    1:3:kotlin.sequences.EmptySequence take(int):80:80 -> a
+    1:3:kotlin.sequences.Sequence take(int):77 -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(I)Lj0;"}
+    1:3:java.util.Iterator iterator():78:78 -> iterator
+kotlin.sequences.FilteringSequence -> y:
+# {"id":"sourceFile","fileName":"Sequences.kt"}
+    byte FilteringSequence.$r8$classId -> a
+      # {"id":"com.android.tools.r8.synthesized"}
+    kotlin.sequences.Sequence sequence -> b
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Lj0;"}
+    kotlin.jvm.functions.Function1 predicate -> c
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Lh;"}
+    1:10:void FilteringSequence.<init>(Sequence,CollectionsKt$0,byte):0:0 -> <init>
+      # {"id":"com.android.tools.r8.synthesized"}
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Lj0;Lh;B)V"}
+    6:11:java.util.Iterator kotlin.sequences.TransformingSequence.iterator():240:240 -> iterator
+    12:18:java.util.Iterator iterator():196:196 -> iterator
+kotlin.sequences.FilteringSequence$iterator$1 -> x:
+# {"id":"sourceFile","fileName":"Sequences.kt"}
+    java.util.Iterator iterator -> a
+    int nextState -> b
+    java.lang.Object nextItem -> c
+    kotlin.sequences.FilteringSequence this$0 -> d
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Ly;"}
+    1:3:void <init>(kotlin.sequences.FilteringSequence):196:196 -> <init>
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Ly;)V"}
+    4:5:void <init>(kotlin.sequences.FilteringSequence):0:0 -> <init>
+    6:9:kotlin.sequences.Sequence kotlin.sequences.FilteringSequence.access$getSequence$p(kotlin.sequences.FilteringSequence):190:190 -> <init>
+    6:9:void <init>(kotlin.sequences.FilteringSequence):197 -> <init>
+    10:14:java.util.Iterator kotlin.sequences.TransformingSequence.iterator():240:240 -> <init>
+    10:14:void <init>(kotlin.sequences.FilteringSequence):197 -> <init>
+    15:17:void <init>(kotlin.sequences.FilteringSequence):197:197 -> <init>
+    18:20:void <init>(kotlin.sequences.FilteringSequence):198:198 -> <init>
+    1:8:void calcNext():202:202 -> a
+    9:12:void calcNext():203:203 -> a
+    13:16:kotlin.jvm.functions.Function1 kotlin.sequences.FilteringSequence.access$getPredicate$p(kotlin.sequences.FilteringSequence):190:190 -> a
+    13:16:void calcNext():204 -> a
+    17:29:void calcNext():204:204 -> a
+    30:31:void calcNext():205:205 -> a
+    32:35:void calcNext():206:206 -> a
+    36:38:void calcNext():210:210 -> a
+    1:5:boolean hasNext():226:226 -> hasNext
+    6:8:boolean hasNext():227:227 -> hasNext
+    9:16:boolean hasNext():228:228 -> hasNext
+    1:5:java.lang.Object next():214:214 -> next
+    6:8:java.lang.Object next():215:215 -> next
+    9:12:java.lang.Object next():216:216 -> next
+    13:15:java.lang.Object next():218:218 -> next
+    16:17:java.lang.Object next():219:219 -> next
+    18:20:java.lang.Object next():220:220 -> next
+    21:26:java.lang.Object next():217:217 -> next
+    1:8:void remove():0:0 -> remove
+kotlin.sequences.GeneratorSequence$iterator$1 -> z:
+# {"id":"sourceFile","fileName":"Sequences.kt"}
+    java.lang.Object nextItem -> a
+    int nextState -> b
+    kotlin.sequences.GeneratorSequence this$0 -> c
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Lq;"}
+    1:3:void <init>(kotlin.sequences.GeneratorSequence):637:637 -> <init>
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Lq;)V"}
+    4:6:void <init>(kotlin.sequences.GeneratorSequence):0:0 -> <init>
+    7:9:void <init>(kotlin.sequences.GeneratorSequence):639:639 -> <init>
+    1:11:void calcNext():642:642 -> a
+    12:17:kotlin.jvm.functions.Function1 kotlin.sequences.GeneratorSequence.access$getGetNextValue$p(kotlin.sequences.GeneratorSequence):636:636 -> a
+    12:17:void calcNext():642 -> a
+    18:29:void calcNext():642:642 -> a
+    30:32:void calcNext():643:643 -> a
+    1:4:boolean hasNext():659:659 -> hasNext
+    5:7:boolean hasNext():660:660 -> hasNext
+    8:15:boolean hasNext():661:661 -> hasNext
+    1:4:java.lang.Object next():647:647 -> next
+    5:7:java.lang.Object next():648:648 -> next
+    8:11:java.lang.Object next():650:650 -> next
+    12:17:java.lang.Object next():652:652 -> next
+    18:20:java.lang.Object next():654:654 -> next
+    21:26:java.lang.Object next():651:651 -> next
+    1:8:void remove():0:0 -> remove
+kotlin.sequences.Sequence -> j0:
+# {"id":"sourceFile","fileName":"Sequence.kt"}
+    java.util.Iterator iterator() -> iterator
+kotlin.sequences.SequenceBuilderIterator -> k0:
+# {"id":"sourceFile","fileName":"SequenceBuilder.kt"}
+    int state -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"B"}
+    java.lang.Object nextValue -> b
+    kotlin.coroutines.Continuation nextStep -> c
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Ll0;"}
+    1:8:java.lang.Throwable exceptionalState():191:191 -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"()Ljava/lang/RuntimeException;"}
+    9:30:java.lang.Throwable exceptionalState():194:194 -> a
+    31:38:java.lang.Throwable exceptionalState():193:193 -> a
+    39:44:java.lang.Throwable exceptionalState():192:192 -> a
+    1:3:java.lang.Object yield(java.lang.Object,kotlin.coroutines.Continuation):199:199 -> b
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Ljava/lang/Object;Ll0;)V"}
+    4:5:java.lang.Object yield(java.lang.Object,kotlin.coroutines.Continuation):200:200 -> b
+    6:8:java.lang.Object yield(java.lang.Object,kotlin.coroutines.Continuation):202:202 -> b
+    1:19:boolean hasNext():148:148 -> hasNext
+    20:25:boolean hasNext():159:159 -> hasNext
+    26:27:boolean hasNext():151:151 -> hasNext
+    28:29:boolean hasNext():162:162 -> hasNext
+    30:34:boolean hasNext():163:163 -> hasNext
+    35:36:boolean hasNext():164:164 -> hasNext
+    37:38:void kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(java.lang.Object):25:25 -> hasNext
+    37:38:boolean hasNext():165 -> hasNext
+    39:40:void kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(java.lang.Object):31:31 -> hasNext
+    39:40:boolean hasNext():165 -> hasNext
+    41:44:void kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(java.lang.Object):34:34 -> hasNext
+    41:44:boolean hasNext():165 -> hasNext
+    45:50:java.lang.Object kotlin.coroutines.intrinsics.IntrinsicsKt__IntrinsicsKt.getCOROUTINE_SUSPENDED():57:57 -> hasNext
+    45:50:void kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(java.lang.Object):35 -> hasNext
+    45:50:boolean hasNext():165 -> hasNext
+    51:56:java.lang.Object kotlin.ResultKt.createFailure(java.lang.Throwable):122:122 -> hasNext
+    51:56:void kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(java.lang.Object):38 -> hasNext
+    51:56:boolean hasNext():165 -> hasNext
+    57:59:void resumeWith(java.lang.Object):219:219 -> hasNext
+    57:59:void kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(java.lang.Object):47 -> hasNext
+    57:59:boolean hasNext():165 -> hasNext
+    60:62:void resumeWith(java.lang.Object):220:220 -> hasNext
+    60:62:void kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(java.lang.Object):47 -> hasNext
+    60:62:boolean hasNext():165 -> hasNext
+    1:15:java.lang.Object next():170:170 -> next
+    16:17:java.lang.Object next():177:177 -> next
+    18:19:java.lang.Object next():179:179 -> next
+    20:22:java.lang.Object next():180:180 -> next
+    23:27:java.lang.Object next():183:183 -> next
+    28:29:java.lang.Object next():173:173 -> next
+    30:30:java.lang.Object next():174:174 -> next
+    31:47:java.lang.Object nextNotReady():188:188 -> next
+    31:47:java.lang.Object next():171 -> next
+    1:8:void remove():0:0 -> remove
+kotlin.sequences.SequenceScope -> R8$$REMOVED$$CLASS$$16:
+# {"id":"sourceFile","fileName":"SequenceBuilder.kt"}
+kotlin.sequences.SequencesKt__SequenceBuilderKt -> R8$$REMOVED$$CLASS$$17:
+# {"id":"sourceFile","fileName":"SequenceBuilder.kt"}
+kotlin.sequences.SequencesKt__SequencesKt -> R8$$REMOVED$$CLASS$$18:
+# {"id":"sourceFile","fileName":"Sequences.kt"}
+kotlin.sequences.SequencesKt___SequencesKt -> R8$$REMOVED$$CLASS$$19:
+# {"id":"sourceFile","fileName":"_Sequences.kt"}
+kotlin.sequences.TakeSequence -> m0:
+# {"id":"sourceFile","fileName":"Sequences.kt"}
+    kotlin.sequences.Sequence sequence -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Lq;"}
+    int count -> b
+    1:3:void <init>(kotlin.sequences.Sequence,int):448:448 -> <init>
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Lq;I)V"}
+    4:5:void <init>(kotlin.sequences.Sequence,int):449:449 -> <init>
+    6:10:void <init>(kotlin.sequences.Sequence,int):450:450 -> <init>
+    11:39:void <init>(kotlin.sequences.Sequence,int):454:454 -> <init>
+    1:13:kotlin.sequences.Sequence take(int):458:458 -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(I)Lj0;"}
+    1:6:java.util.Iterator iterator():460:460 -> iterator
+kotlin.sequences.TransformingSequence$iterator$1 -> n0:
+# {"id":"sourceFile","fileName":"Sequences.kt"}
+    java.util.Iterator iterator -> a
+    kotlin.sequences.TransformingSequence this$0 -> b
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Ly;"}
+    1:3:void <init>(kotlin.sequences.TransformingSequence):240:240 -> <init>
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Ly;)V"}
+    4:5:void <init>(kotlin.sequences.TransformingSequence):0:0 -> <init>
+    6:9:kotlin.sequences.Sequence kotlin.sequences.TransformingSequence.access$getSequence$p(kotlin.sequences.TransformingSequence):238:238 -> <init>
+    6:9:void <init>(kotlin.sequences.TransformingSequence):241 -> <init>
+    10:17:java.util.Iterator kotlin.collections.CollectionsKt___CollectionsKt$asSequence$$inlined$Sequence$1.iterator():731:731 -> <init>
+    10:17:void <init>(kotlin.sequences.TransformingSequence):241 -> <init>
+    18:20:void <init>(kotlin.sequences.TransformingSequence):241:241 -> <init>
+    1:7:boolean hasNext():247:247 -> hasNext
+    1:2:java.lang.Object next():243:243 -> next
+    3:4:kotlin.jvm.functions.Function1 kotlin.sequences.TransformingSequence.access$getTransformer$p(kotlin.sequences.TransformingSequence):238:238 -> next
+    3:4:java.lang.Object next():243 -> next
+    5:15:java.lang.Object next():243:243 -> next
+    1:8:void remove():0:0 -> remove
+kotlin.text.StringsKt__AppendableKt -> R8$$REMOVED$$CLASS$$20:
+# {"id":"sourceFile","fileName":"Appendable.kt"}
+kotlin.text.StringsKt___StringsKt -> R8$$REMOVED$$CLASS$$21:
+# {"id":"sourceFile","fileName":"_Strings.kt"}

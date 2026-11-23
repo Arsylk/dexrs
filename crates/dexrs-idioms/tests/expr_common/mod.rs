@@ -373,7 +373,7 @@ fn build_unit(program: &Program<'_>, id: UnitId, top: ClassId, classes: &[ClassI
     }
     BuiltUnit {
         id,
-        unit: UnitAst { top, classes: asts },
+        unit: UnitAst::new(top, asts),
         sigs,
         methods: facts,
     }

@@ -31,6 +31,7 @@ fn unit_with(w: &mut World, f: impl FnOnce(&mut World, &mut Mb)) -> UnitAst {
     UnitAst {
         top: c.id,
         classes: vec![c],
+        kotlin: None,
     }
 }
 
@@ -162,6 +163,7 @@ fn numbering_on_counts_parameters_and_catch_free_locals_alike() {
     let u = UnitAst {
         top: c.id,
         classes: vec![c],
+        kotlin: None,
     };
     let text = w.print(&u).text;
     assert!(text.contains("static void m(int i1, int i2) {"), "{text}");
@@ -327,6 +329,7 @@ fn an_extern_super_call_names_its_interface() {
     let u = UnitAst {
         top: c.id,
         classes: vec![c],
+        kotlin: None,
     };
     let text = w.print(&u).text;
     assert!(
@@ -453,6 +456,7 @@ fn notes_print_as_one_block_comment_before_the_declaration() {
     let u = UnitAst {
         top: c.id,
         classes: vec![c],
+        kotlin: None,
     };
     let text = w.print(&u).text;
     let want = "    /*\n     * dex-rs: 2 strings decrypted\n     * folded \"a* /b\" from \
@@ -467,6 +471,7 @@ fn notes_print_as_one_block_comment_before_the_declaration() {
     let u = UnitAst {
         top: c.id,
         classes: vec![c],
+        kotlin: None,
     };
     assert!(!w.print(&u).text.contains("/*"));
 }

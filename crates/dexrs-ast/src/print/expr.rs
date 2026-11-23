@@ -391,6 +391,7 @@ impl<'a> Printer<'a> {
                 params,
                 typed_params,
                 body,
+                ..
             } => {
                 if !typed_params && params.len() == 1 {
                     if let Some(p) = params.first() {
@@ -472,6 +473,31 @@ impl<'a> Printer<'a> {
             }
             ExprKind::MethodTypeConst(p) => {
                 self.comment_inline(&format!("const-method-type proto {}", p.0));
+                self.out.w("dexrs$raw()");
+            }
+            ExprKind::SafeCall { .. }
+            | ExprKind::Elvis { .. }
+            | ExprKind::NotNull(_)
+            | ExprKind::StringTemplate(_)
+            | ExprKind::When(_)
+            | ExprKind::IfExpr { .. }
+            | ExprKind::TryExpr { .. }
+            | ExprKind::Run(_)
+            | ExprKind::Range { .. }
+            | ExprKind::In { .. }
+            | ExprKind::SafeCast { .. }
+            | ExprKind::KCall(_)
+            | ExprKind::KLambda(_)
+            | ExprKind::CallableRef { .. }
+            | ExprKind::PropertyRead { .. }
+            | ExprKind::ObjectRef(_)
+            | ExprKind::CoroutineContext
+            | ExprKind::Remember { .. } => {
+                // A Kotlin expression has no Java form: a marker javac rejects.
+                self.comment_inline(&format!(
+                    "no Java form: {}",
+                    e.kind.kotlin_name().unwrap_or("kotlin")
+                ));
                 self.out.w("dexrs$raw()");
             }
         }

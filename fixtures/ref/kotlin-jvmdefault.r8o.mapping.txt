@@ -1,0 +1,139 @@
+# compiler: R8
+# compiler_version: 9.5.28
+# min_api: 26
+# common_typos_disable
+# {"id":"com.android.tools.r8.mapping","version":"2.2"}
+# pg_map_id: 3762d81cff02a3e3298225f6b0da586982ce1a860e6807518b5eaeaaea53a226
+# pg_map_hash: SHA-256 3762d81cff02a3e3298225f6b0da586982ce1a860e6807518b5eaeaaea53a226
+fx.kotlin.jvmdefault.Counter -> R8$$REMOVED$$CLASS$$0:
+# {"id":"sourceFile","fileName":"Defaults.kt"}
+fx.kotlin.jvmdefault.DefaultsKt -> fx.kotlin.jvmdefault.DefaultsKt:
+# {"id":"sourceFile","fileName":"Defaults.kt"}
+    1:10:void main():98:98 -> main
+    11:11:void main(java.lang.String[]):0:0 -> main
+    1:1:java.lang.String useAll():83:83 -> useAll
+    2:2:void fx.kotlin.jvmdefault.Person.<init>(java.lang.String):57:57 -> useAll
+    2:2:java.lang.String useAll():83 -> useAll
+    3:3:java.lang.String useAll():84:84 -> useAll
+    4:4:java.lang.String fx.kotlin.jvmdefault.Named.shout():11:11 -> useAll
+    4:4:java.lang.String useAll():84 -> useAll
+    5:5:java.lang.String useAll():84:84 -> useAll
+    6:7:java.util.List fx.kotlin.jvmdefault.Source.take(int):19:20 -> useAll
+    6:7:java.lang.String useAll():85 -> useAll
+    8:8:java.lang.Integer fx.kotlin.jvmdefault.Counter.next():60:60 -> useAll
+    8:8:java.lang.Object fx.kotlin.jvmdefault.Counter.next():59 -> useAll
+    8:8:java.util.List fx.kotlin.jvmdefault.Source.take(int):21 -> useAll
+    8:8:java.lang.String useAll():85 -> useAll
+    9:9:java.util.List fx.kotlin.jvmdefault.Source.take(int):22:22 -> useAll
+    9:9:java.lang.String useAll():85 -> useAll
+    10:11:java.util.List fx.kotlin.jvmdefault.Source.take(int):19:20 -> useAll
+    10:11:java.lang.String useAll():85 -> useAll
+    12:12:java.lang.Integer fx.kotlin.jvmdefault.Counter.next():60:60 -> useAll
+    12:12:java.lang.Object fx.kotlin.jvmdefault.Counter.next():59 -> useAll
+    12:12:java.util.List fx.kotlin.jvmdefault.Source.take(int):21 -> useAll
+    12:12:java.lang.String useAll():85 -> useAll
+    13:13:java.util.List fx.kotlin.jvmdefault.Source.take(int):22:22 -> useAll
+    13:13:java.lang.String useAll():85 -> useAll
+    14:14:java.lang.String useAll():85:85 -> useAll
+    15:15:java.lang.String useAll():91:91 -> useAll
+    16:16:java.lang.String fx.kotlin.jvmdefault.Named.greet(java.lang.String):9:9 -> useAll
+    16:16:java.lang.String useAll():93 -> useAll
+    17:18:java.lang.String useAll():93:94 -> useAll
+fx.kotlin.jvmdefault.Formatter -> R8$$REMOVED$$CLASS$$1:
+# {"id":"sourceFile","fileName":"Defaults.kt"}
+fx.kotlin.jvmdefault.Loud -> R8$$REMOVED$$CLASS$$2:
+# {"id":"sourceFile","fileName":"Defaults.kt"}
+fx.kotlin.jvmdefault.Person -> c:
+# {"id":"sourceFile","fileName":"Defaults.kt"}
+    1:17:java.lang.String fx.kotlin.jvmdefault.Named.getTitle():7:7 -> a
+    1:26:java.lang.String fx.kotlin.jvmdefault.Named.greet(java.lang.String):9:9 -> b
+    1:26:java.lang.String fx.kotlin.jvmdefault.Loud.greet(java.lang.String):40 -> b
+    27:33:java.lang.String fx.kotlin.jvmdefault.Loud.greet(java.lang.String):40:40 -> b
+fx.kotlin.jvmdefault.Plain -> d:
+# {"id":"sourceFile","fileName":"Defaults.kt"}
+    1:1:java.lang.String fx.kotlin.jvmdefault.Formatter.render(int,int):54:54 -> a
+    1:1:java.lang.String fx.kotlin.jvmdefault.Formatter.format(int,int,java.lang.String):52 -> a
+    2:2:java.lang.String fx.kotlin.jvmdefault.Formatter.format(int,int,java.lang.String):52:52 -> a
+    3:3:int kotlin.text.CharsKt__CharJVMKt.checkRadix(int):312:312 -> a
+    3:3:java.lang.String fx.kotlin.jvmdefault.Formatter.render(int,int):54 -> a
+    3:3:java.lang.String fx.kotlin.jvmdefault.Formatter.format(int,int,java.lang.String):52 -> a
+    4:4:void kotlin.ranges.IntRange.<init>(int,int):54:54 -> a
+    4:4:int kotlin.text.CharsKt__CharJVMKt.checkRadix(int):312 -> a
+    4:4:java.lang.String fx.kotlin.jvmdefault.Formatter.render(int,int):54 -> a
+    4:4:java.lang.String fx.kotlin.jvmdefault.Formatter.format(int,int,java.lang.String):52 -> a
+    5:5:int kotlin.text.CharsKt__CharJVMKt.checkRadix(int):312:312 -> a
+    5:5:java.lang.String fx.kotlin.jvmdefault.Formatter.render(int,int):54 -> a
+    5:5:java.lang.String fx.kotlin.jvmdefault.Formatter.format(int,int,java.lang.String):52 -> a
+    10:18:java.lang.String fx.kotlin.jvmdefault.Formatter.format$default(fx.kotlin.jvmdefault.Formatter,int,int,java.lang.String,int,java.lang.Object):52:52 -> b
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(I)Ljava/lang/String;"}
+fx.kotlin.jvmdefault.Source -> R8$$REMOVED$$CLASS$$3:
+# {"id":"sourceFile","fileName":"Defaults.kt"}
+kotlin.Metadata -> kotlin.Metadata:
+# {"id":"sourceFile","fileName":"Metadata.kt"}
+kotlin.collections.IntIterator -> R8$$REMOVED$$CLASS$$4:
+# {"id":"sourceFile","fileName":"PrimitiveIterators.kt"}
+kotlin.ranges.IntProgressionIterator -> a:
+# {"id":"sourceFile","fileName":"ProgressionIterators.kt"}
+    int finalElement -> a
+    boolean hasNext -> b
+    int next -> c
+    1:3:void kotlin.collections.IntIterator.<init>():169:169 -> <init>
+    1:3:void <init>(int,int,int):40 -> <init>
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(II)V"}
+    4:10:void <init>(int,int,int):41:41 -> <init>
+    11:15:void <init>(int,int,int):42:42 -> <init>
+    16:18:void <init>(int,int,int):43:43 -> <init>
+    1:3:boolean hasNext():45:45 -> hasNext
+    1:2:int nextInt():48:48 -> next
+    1:2:java.lang.Object kotlin.collections.IntIterator.next():169 -> next
+    3:6:int nextInt():49:49 -> next
+    3:6:java.lang.Object kotlin.collections.IntIterator.next():169 -> next
+    7:11:int nextInt():50:50 -> next
+    7:11:java.lang.Object kotlin.collections.IntIterator.next():169 -> next
+    12:14:int nextInt():51:51 -> next
+    12:14:java.lang.Object kotlin.collections.IntIterator.next():169 -> next
+    15:22:int nextInt():50:50 -> next
+    15:22:java.lang.Object kotlin.collections.IntIterator.next():169 -> next
+    23:24:int nextInt():54:54 -> next
+    23:24:java.lang.Object kotlin.collections.IntIterator.next():169 -> next
+    25:29:java.lang.Object kotlin.collections.IntIterator.next():169:169 -> next
+    1:8:void kotlin.collections.IntIterator.remove():0:0 -> remove
+kotlin.ranges.IntRange -> b:
+# {"id":"sourceFile","fileName":"PrimitiveRanges.kt"}
+    int kotlin.ranges.IntProgression.first -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"B"}
+    int kotlin.ranges.IntProgression.last -> b
+    1:3:void kotlin.ranges.IntProgression.<init>(int,int,int):79:79 -> <init>
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(II)V"}
+    4:9:void kotlin.ranges.IntProgression.<init>(int,int,int):94:94 -> <init>
+    10:12:void kotlin.ranges.IntProgression.<init>(int,int,int):99:99 -> <init>
+    1:4:boolean equals(java.lang.Object):76:76 -> equals
+    5:10:boolean isEmpty():73:73 -> equals
+    5:10:boolean equals(java.lang.Object):76 -> equals
+    11:13:boolean equals(java.lang.Object):76:76 -> equals
+    14:15:int kotlin.ranges.IntProgression.getFirst():94:94 -> equals
+    14:15:boolean isEmpty():73 -> equals
+    14:15:boolean equals(java.lang.Object):76 -> equals
+    16:19:int kotlin.ranges.IntProgression.getLast():99:99 -> equals
+    16:19:boolean isEmpty():73 -> equals
+    16:19:boolean equals(java.lang.Object):76 -> equals
+    20:21:boolean equals(java.lang.Object):77:77 -> equals
+    22:25:int kotlin.ranges.IntProgression.getFirst():94:94 -> equals
+    22:25:boolean equals(java.lang.Object):77 -> equals
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(1)"]}
+    26:33:int kotlin.ranges.IntProgression.getLast():99:99 -> equals
+    26:33:boolean equals(java.lang.Object):77 -> equals
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(1)"]}
+    1:12:boolean isEmpty():73:73 -> hashCode
+    1:12:int hashCode():80 -> hashCode
+    1:10:kotlin.collections.IntIterator kotlin.ranges.IntProgression.iterator():106:106 -> iterator
+    1:10:java.util.Iterator kotlin.ranges.IntProgression.iterator():79 -> iterator
+    1:5:java.lang.String toString():82:82 -> toString
+    6:7:int kotlin.ranges.IntProgression.getFirst():94:94 -> toString
+    6:7:java.lang.String toString():82 -> toString
+    8:15:java.lang.String toString():82:82 -> toString
+    16:17:int kotlin.ranges.IntProgression.getLast():99:99 -> toString
+    16:17:java.lang.String toString():82 -> toString
+    18:25:java.lang.String toString():82:82 -> toString
+kotlin.text.CharsKt__CharJVMKt -> R8$$REMOVED$$CLASS$$5:
+# {"id":"sourceFile","fileName":"CharJVM.kt"}

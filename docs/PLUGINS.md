@@ -169,15 +169,21 @@ references they add must reach the plan, which an AST pass of one unit cannot do
 The idiom registries accept passes from outside `dexrs-idioms` as a caller-supplied list,
 `Hooks::passes`. Each entry declares a `PassScope`: `Body` for a pass whose rewrite of a body
 depends on that body alone, `Class` for one that changes declarations or more than one member.
-`dexrs-decompile` merges the list with `pass_list(target)` wherever finish runs the fixpoint:
-the whole-unit round (`finish::whole`) and the incremental rebuild (`finish::rebuild`, `Body`
-passes only). `PassSets` adds the names of `Class` passes to its class set, so a method such a
-pass changed is rebuilt in a whole-unit round. A plugin pass's name must not equal a
-`COMMON_ORDER` or `JAVA_ORDER` row, `legalise`, or another plugin pass's name; plugin passes
-run after the known rows in name order, as `ordered()` already does for unknown names. They run
-under the driver's fuel charges, and their output meets the same guard as every pass: finish's
-`verify_method` and `check_types`, with tier drops on failure (`docs/DECOMPILE.md` §10). The two
-ports need no idiom pass (§4.1); the hook is tested with a test-only pass (§7).
+`dexrs-decompile` merges the list with each target's pass list in `PassSets`
+wherever finish runs the fixpoint: the whole-unit round (`finish::whole`) and
+the incremental rebuild (`finish::rebuild`, `Body` passes only), filtering each
+plugin pass by `Pass::targets()` (default `&[IdiomTarget::Java]`, so a plugin
+pass runs in a Kotlin unit only when it lists `IdiomTarget::Kotlin`,
+`docs/KOTLIN.md` §7). `PassSets` adds the names of `Class` passes to its class
+set, so a method such a pass changed is rebuilt in a whole-unit round. A plugin
+pass's name must not equal a `COMMON_ORDER` or `JAVA_ORDER` row, `legalise`, or
+another plugin pass's name; plugin passes run after the known rows in name
+order, as `ordered()` already does for unknown names. They run under the
+driver's fuel charges, and their output meets the same guard as every pass:
+finish's `verify_method` and `check_types` (or `verify_kotlin_*` and
+`check_kotlin_*` in a Kotlin unit), with tier drops on failure
+(`docs/DECOMPILE.md` §10). The two ports need no idiom pass (§4.1); the hook is
+tested with a test-only pass (§7).
 
 ### 4.3 Naming
 
@@ -236,11 +242,15 @@ subtype can come to implement or override their methods, a default method includ
 Variable-arity methods matter because an existing call resolved to `m(T...)` would resolve to a
 renamed fixed-arity `m` (JLS §15.12.2, phase 1 before phase 3). Legalise checks overloads and
 field hiding by printed name (`docs/DECOMPILE.md` §8), so a renamed member is judged by the name
-javac sees.
+javac sees. Under `--target kotlin`, `NameProvider::accessor` skips methods named by a
+`KmProperty` so Kotlin property accessors keep their JVM names for property folding
+(`docs/KOTLIN.md` §7).
 
-**Locals.** `LocalDecl::name_hint` becomes `Option<NameHint>` with
-`NameHint::{Dex(StringId), Proposed(Box<str>)}`: debug info, `MethodParameters` and the idioms
-set `Dex`; a `LocalNameProvider` sets `Proposed`. `LocalDecl` also gains
+**Locals.** `LocalDecl::name_hint` is `Option<NameHint>` with
+`NameHint::{Dex(StringId), Proposed(Box<str>), Metadata(Box<str>), DebugMetadata(Box<str>),
+Intrinsic(Box<str>), ToString(Box<str>)}`: debug info, `MethodParameters` and the idioms set
+`Dex`; Kotlin's `docs/KOTLIN.md` §2.4 sources 2, 4, 5 and 6 set the four Kotlin variants; a
+`LocalNameProvider` sets `Proposed`. `LocalDecl` also carries
 `origin: Option<MethodId>`, set by every idiom that moves locals from another method's body into
 this one (the lambda inliner, `dexrs-idioms/src/class/lambdas.rs`, which copies the
 implementation method's `LocalDecl`s) and `None` for the method's own locals.
@@ -253,14 +263,20 @@ pub trait LocalNameProvider: Send + Sync {
 ```
 
 Finish asks it immediately before every print of a round (a round may print, find a method too
-deep, and rebuild), for every local and parameter other than `this` whose hint is not a `Dex`
-hint the printer takes (a Java identifier that is not a restricted identifier) and not already
+deep, and rebuild), for every local and parameter other than `this` whose hint is not a higher-
+ranking hint the printer takes (for Java, a `Dex` hint that is a Java identifier and not a
+restricted identifier; for Kotlin, any of `docs/KOTLIN.md` §2.4 sources 2–6 — `Metadata`,
+`Dex`, `DebugMetadata`, `Intrinsic`, `ToString` — accepted as a base name) and not already
 `Proposed` (the plugin also renamed invalid debug-info names, `SmartVarNamingPass.shouldName`),
-with the plan's alias table as `names` and with the `ir_of` of the method whose IR defines the
-local's values: `origin` when it is set, else the method being printed. Asking again gives the
-same answer. The printer's namer (`dexrs-ast/src/print/names.rs`, `Namer::base`) takes a
-`Proposed` hint as the base name before its type table; a proposal that is not a Java
-identifier, or is a restricted identifier, is ignored there too. Uniqueness, field shadowing
+with the plan's alias table as `names` and with the IR the local's values index: `ir_of` for
+Java units, and `kir_of` for Kotlin units (`origin` when it is set, else the method being
+printed, including `KotlinClassDecl::locals` and `PropertyAst::{get_body, set_body}`). Asking
+again gives the same answer. The printer's namer (`dexrs-ast/src/print/names.rs`, `Namer::base`
+for Java; `dexrs-ast/src/print/kotlin/names.rs` for Kotlin) takes a `Proposed` hint as the base
+name before its type table (ranking after `docs/KOTLIN.md` §2.4 sources 2–6 in Kotlin units); a
+proposal that is not a valid bare identifier for the unit's language (in Java, not a Java
+identifier or a restricted identifier; in Kotlin, not a bare Kotlin identifier or a hard
+keyword — proposals are never backticked) is ignored there too. Uniqueness, field shadowing
 and the avoidance of type and root-package names (`docs/DECOMPILE.md` §7) apply to every
 proposal after the provider has answered.
 

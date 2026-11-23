@@ -226,6 +226,7 @@ fn literals_locals_and_simple_forms() {
                 params: vec![],
                 typed_params: false,
                 body: LambdaBody::Expr(Box::new(int(1))),
+                origin: dexrs_ast::LambdaOrigin::Impl(dexrs_model::MethodId(0)),
             },
             fun.clone(),
         );
@@ -771,10 +772,7 @@ fn an_interface_super_call_sees_the_interface_through_the_class() {
         let leaf = w.ty("Lfx/java/generics/Generics$Leaf;");
         let mut class = dexrs_ast::ClassAst::new(ClassId(0), leaf, AccessFlags::PUBLIC);
         class.interfaces = vec![w.generic(visitor, vec![arg(w.string())])];
-        let unit = dexrs_ast::UnitAst {
-            top: ClassId(0),
-            classes: vec![class],
-        };
+        let unit = dexrs_ast::UnitAst::new(ClassId(0), vec![class]);
         let scope = Scope::new(&facts, leaf).with_unit(&unit);
         let visit_all = w.method(&format!(
             "{visitor}->visitAll(Ljava/util/List;)Ljava/util/List;"

@@ -17,16 +17,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use dexrs_ast::{ClassAst, PrintContext, Tier, UnitAst, print_java};
+use dexrs_ast::{
+    ClassAst, GroupId, PrintContext, SourceMap, Tier, UnitAst, kotlin_name, print_java,
+};
 use dexrs_idioms::{FrameworkInfo, Plan, UnitId};
 use dexrs_model::{ClassId, Program};
 use dexrs_plugin::{Hooks, StageReport};
+use dexrs_verify::{UnitVerdicts, VerifyReport};
 use rayon::prelude::*;
 
-use crate::driver::decompile_checked;
+use crate::driver::{KotlinUnitOutput, UnitOutput, decompile_checked};
 use crate::error::{DecompileError, Error};
 use crate::finish::FinishRounds;
 use crate::json::Writer;
+use crate::kotlin_plan;
+use crate::kotlin_report::{KotlinReport, KotlinUnitSummary};
 use crate::options::DecompileOptions;
 use crate::report::{ClassReport, MethodReport, TierCounts};
 use crate::stage::{HooksRecord, StageRun};
@@ -58,6 +63,11 @@ pub struct UnitSummary {
     /// The classes its printer could not name somewhere (`UnitOutput::obscured`): the
     /// unit does not compile.
     pub obscured: Vec<String>,
+    /// The verifier's verdicts of the unit (`docs/VERIFY.md` §8), `None` when the mode is
+    /// `Off`.
+    pub verify: Option<UnitVerdicts>,
+    /// Per-unit Kotlin accounting (`docs/KOTLIN.md` §6.2, §6.3), `None` under `--target java`.
+    pub kotlin_unit: Option<KotlinUnitSummary>,
     /// The time the unit took (excluded from comparisons).
     pub time: Duration,
 }
@@ -99,6 +109,12 @@ pub struct ExportReport {
     pub hooks: Option<HooksRecord>,
     /// The IR stage's section (`docs/DEOBF.md` §12.3), when an IR stage ran.
     pub stage: Option<StageReport>,
+    /// The Kotlin section (`docs/KOTLIN.md` §6.2, §6.3), written under `--target kotlin`
+    /// only, after `stage` and before `verify` and `timings`.
+    pub kotlin: Option<KotlinReport>,
+    /// The verifier's section (`docs/VERIFY.md` §8), the units' verdicts summed in unit
+    /// order; `None` when the mode is `Off`, so a Java run at its default is unchanged.
+    pub verify: Option<VerifyReport>,
     /// Why the export did not run, when it did not (`docs/PLUGINS.md` §3.2): the hooks
     /// differ from the plan's, or a JVM helper failure stopped the run. It is also the
     /// first of [`errors`](Self::errors).
@@ -286,6 +302,16 @@ impl ExportReport {
         if let Some(stage) = &self.stage {
             w.raw(Some("stage"), &stage.to_json().to_pretty());
         }
+        // The Kotlin section (`docs/KOTLIN.md` §6.2, §6.3), after `stage` and before `verify`
+        // and `timings`; absent under `--target java`.
+        if let Some(kotlin) = &self.kotlin {
+            w.raw(Some("kotlin"), &kotlin.to_json().to_pretty());
+        }
+        // The verifier's section (`docs/VERIFY.md` §8), after the `kotlin` section and
+        // before the timings; absent under `--verify off`.
+        if let Some(v) = &self.verify {
+            w.raw(Some("verify"), &v.to_json().to_pretty());
+        }
         if timings {
             w.open_object(Some("timings"));
             w.millis(Some("total_ms"), self.timings.total);
@@ -457,6 +483,24 @@ pub fn export(
         errors.insert(0, (out_dir.to_path_buf(), e.to_string()));
     }
     report.stopped = stopped;
+    if let Some(planned) = kotlin_plan::of(plan) {
+        let per_unit: Vec<(UnitId, Option<&KotlinUnitSummary>)> = units
+            .iter()
+            .map(|u| (u.unit, u.kotlin_unit.as_ref()))
+            .collect();
+        report.kotlin = Some(KotlinReport::build(program, planned, &per_unit));
+    }
+    let mode = opts.verify_mode();
+    if mode.is_on() {
+        let mut v = VerifyReport::new(mode);
+        let symbols = program.symbols();
+        for u in &units {
+            if let Some(verdicts) = &u.verify {
+                v.add(verdicts, &|m| symbols.method_descriptor(m));
+            }
+        }
+        report.verify = Some(v);
+    }
     let mut slowest: Vec<(String, Duration)> = Vec::new();
     for u in &units {
         for b in &u.budgets_hit {
@@ -532,6 +576,9 @@ fn export_units(
     opts: &DecompileOptions,
     hooks: &Hooks<'_>,
 ) -> Exported {
+    if plan.kotlin().is_some() {
+        return export_units_kotlin(program, plan, out_dir, opts, hooks);
+    }
     let ids: Vec<UnitId> = plan.unit_ids().collect();
     let mut errors = Vec::new();
     if let Err(e) = std::fs::create_dir_all(out_dir) {
@@ -566,6 +613,8 @@ fn export_units(
                 budgets_hit: out.budgets_hit.into_iter().collect(),
                 rounds: out.rounds,
                 obscured: out.obscured,
+                verify: out.verify,
+                kotlin_unit: out.kotlin_unit,
                 time: start.elapsed(),
             };
             Ok((summary, errors))
@@ -587,16 +636,546 @@ fn export_units(
     (units, errors, stopped)
 }
 
+/// Maximum number of Kotlin units one parallel batch compiles before writing to disk
+/// (`export_units_kotlin`), keeping peak memory bounded by unit count rather than group count
+/// while assigning paths strictly in deterministic `UnitId` order.
+const KOTLIN_UNIT_BATCH: usize = 256;
+
+/// Slim per-unit output retained across a Kotlin export batch: drops `UnitOutput::ast` and
+/// avoids duplicating standalone `text`/`source_map` alongside `kotlin_output`.
+struct ExportedKotlinUnit {
+    unit: UnitId,
+    top: ClassId,
+    path: String,
+    /// Printed simple name of `top` when the unit is a `FacadeKind::File`, used to inject
+    /// `@file:JvmName` whenever the final `.kt` stem (merged group or `$unitN.kt` collision
+    /// rename) does not default to this class name under kotlinc.
+    facade_simple: Option<String>,
+    kotlin_output: Option<KotlinUnitOutput>,
+    /// Populated only when `kotlin_output` is `None` (defensive fallback).
+    fallback_text: Option<(String, SourceMap)>,
+    methods: Vec<crate::report::MethodReport>,
+    classes: Vec<crate::report::ClassReport>,
+    budgets_hit: Vec<&'static str>,
+    rounds: FinishRounds,
+    obscured: Vec<String>,
+    verify: Option<dexrs_verify::UnitVerdicts>,
+    kotlin_unit: Option<KotlinUnitSummary>,
+    time: Duration,
+}
+
+impl ExportedKotlinUnit {
+    fn from_output(program: &Program<'_>, plan: &Plan, out: UnitOutput, time: Duration) -> Self {
+        let facade_simple = out
+            .ast
+            .kotlin
+            .as_ref()
+            .and_then(|ku| {
+                let f = ku.facade.as_ref()?;
+                matches!(f.kind, dexrs_ast::FacadeKind::File).then(|| {
+                    program
+                        .get_class_by_id(f.class)
+                        .map(|d| {
+                            plan.aliases()
+                                .class_name(program.symbols(), d.ty)
+                                .simple
+                                .into_owned()
+                        })
+                        .unwrap_or_default()
+                })
+            })
+            .filter(|s| !s.is_empty());
+        let fallback_text = out
+            .kotlin_output
+            .is_none()
+            .then_some((out.text, out.source_map));
+        // `out.ast` is dropped here (and standalone `text`/`source_map` when `kotlin_output`
+        // is present) before collecting across the parallel batch.
+        Self {
+            unit: out.unit,
+            top: out.top,
+            path: out.path,
+            facade_simple,
+            kotlin_output: out.kotlin_output,
+            fallback_text,
+            methods: out.methods,
+            classes: out.classes,
+            budgets_hit: out.budgets_hit.into_iter().collect(),
+            rounds: out.rounds,
+            obscured: out.obscured,
+            verify: out.verify,
+            kotlin_unit: out.kotlin_unit,
+            time,
+        }
+    }
+
+    fn into_summary(self, path: String) -> UnitSummary {
+        UnitSummary {
+            unit: self.unit,
+            top: self.top,
+            path,
+            methods: self.methods,
+            classes: self.classes,
+            budgets_hit: self.budgets_hit,
+            rounds: self.rounds,
+            obscured: self.obscured,
+            verify: self.verify,
+            kotlin_unit: self.kotlin_unit,
+            time: self.time,
+        }
+    }
+}
+
+/// Export under `--target kotlin` (`docs/KOTLIN.md` §1.3): Java units write `.java` and
+/// `.java.map` immediately in parallel; Kotlin units are grouped by [`KotlinPlan::file_group`],
+/// decompiled in parallel chunks, assembled (or split when imports or `qualified` conflict)
+/// with offset `.kt.map` source maps, and written with deterministic path deduplication.
+fn export_units_kotlin(
+    program: &Program<'_>,
+    plan: &Plan,
+    out_dir: &Path,
+    opts: &DecompileOptions,
+    hooks: &Hooks<'_>,
+) -> Exported {
+    let ids: Vec<UnitId> = plan.unit_ids().collect();
+    let mut errors = Vec::new();
+    if let Err(e) = std::fs::create_dir_all(out_dir) {
+        errors.push((out_dir.to_path_buf(), e.to_string()));
+    }
+    let fold = !case_sensitive(out_dir);
+    let Some(kplan) = plan.kotlin() else {
+        return (Vec::new(), errors, None);
+    };
+
+    let mut java_ids: Vec<UnitId> = Vec::new();
+    let mut groups: BTreeMap<GroupId, Vec<UnitId>> = BTreeMap::new();
+    for &id in &ids {
+        if kplan.is_kotlin_unit(id) {
+            groups.entry(kplan.file_group(id)).or_default().push(id);
+        } else {
+            java_ids.push(id);
+        }
+    }
+
+    // 1. Java units: pre-assigned `.java` paths, written immediately in parallel.
+    let mut by_unit: BTreeMap<UnitId, UnitSummary> = BTreeMap::new();
+    let mut stopped: Option<DecompileError> = None;
+    if !java_ids.is_empty() {
+        let planned: Vec<String> = java_ids
+            .par_iter()
+            .map(|&id| unit_path(program, plan, id, opts))
+            .collect();
+        let paths = assign_paths(&java_ids, &planned, fold);
+        let results: Vec<UnitResult> = java_ids
+            .par_iter()
+            .zip(&paths)
+            .map(|(&id, path)| {
+                let start = Instant::now();
+                let out = decompile_checked(program, plan, id, opts, hooks)?;
+                let mut errs = Vec::new();
+                write_unit(
+                    out_dir,
+                    path,
+                    &out.text,
+                    &out.source_map.to_text(),
+                    &mut errs,
+                );
+                let summary = UnitSummary {
+                    unit: id,
+                    top: out.top,
+                    path: path.clone(),
+                    methods: out.methods,
+                    classes: out.classes,
+                    budgets_hit: out.budgets_hit.into_iter().collect(),
+                    rounds: out.rounds,
+                    obscured: out.obscured,
+                    verify: out.verify,
+                    kotlin_unit: out.kotlin_unit,
+                    time: start.elapsed(),
+                };
+                Ok((summary, errs))
+            })
+            .collect();
+        for r in results {
+            match r {
+                Ok((u, e)) => {
+                    by_unit.insert(u.unit, u);
+                    errors.extend(e);
+                }
+                Err(e) => {
+                    stopped.get_or_insert(e);
+                }
+            }
+        }
+    }
+
+    // 2. Kotlin file groups, in deterministic `GroupId` (least `UnitId`) order, chunked so
+    //    peak memory stays small while decompilation runs across all threads.
+    let group_list: Vec<(GroupId, Vec<UnitId>)> = groups.into_iter().collect();
+    let mut taken_kt: BTreeSet<String> = BTreeSet::new();
+    let key = |p: &str| if fold { p.to_lowercase() } else { p.to_owned() };
+    let mut claim_kt = |planned: &str, id: UnitId| -> String {
+        if planned.is_empty() {
+            return String::new();
+        }
+        if taken_kt.insert(key(planned)) {
+            return planned.to_owned();
+        }
+        let stem = planned.strip_suffix(".kt").unwrap_or(planned);
+        let base = format!("{stem}$unit{}", id.0);
+        let mut candidate = format!("{base}.kt");
+        let mut k = 0u32;
+        while !taken_kt.insert(key(&candidate)) {
+            k = k.saturating_add(1);
+            candidate = format!("{base}_{k}.kt");
+        }
+        candidate
+    };
+
+    let mut batch_start = 0usize;
+    while batch_start < group_list.len() {
+        let mut batch_end = batch_start;
+        let mut batch_units = 0usize;
+        while let Some((_, members)) = group_list.get(batch_end) {
+            let group_len = members.len();
+            if batch_end > batch_start && batch_units.saturating_add(group_len) > KOTLIN_UNIT_BATCH
+            {
+                break;
+            }
+            batch_units = batch_units.saturating_add(group_len);
+            batch_end += 1;
+            if batch_units >= KOTLIN_UNIT_BATCH {
+                break;
+            }
+        }
+        let chunk = group_list.get(batch_start..batch_end).unwrap_or(&[]);
+        batch_start = batch_end;
+
+        let flat: Vec<UnitId> = chunk
+            .iter()
+            .flat_map(|(_, members)| members.iter().copied())
+            .collect();
+        let mut chunk_outputs: BTreeMap<UnitId, ExportedKotlinUnit> = BTreeMap::new();
+        for sub in flat.chunks(KOTLIN_UNIT_BATCH) {
+            let compiled: Vec<Result<ExportedKotlinUnit, DecompileError>> = sub
+                .par_iter()
+                .map(|&id| {
+                    let start = Instant::now();
+                    let out = decompile_checked(program, plan, id, opts, hooks)?;
+                    Ok(ExportedKotlinUnit::from_output(
+                        program,
+                        plan,
+                        out,
+                        start.elapsed(),
+                    ))
+                })
+                .collect();
+            for r in compiled {
+                match r {
+                    Ok(u) => {
+                        chunk_outputs.insert(u.unit, u);
+                    }
+                    Err(e) => {
+                        stopped.get_or_insert(e);
+                    }
+                }
+            }
+        }
+        for (_, members) in chunk {
+            let mut outs: Vec<ExportedKotlinUnit> = Vec::with_capacity(members.len());
+            for &id in members {
+                if let Some(entry) = chunk_outputs.remove(&id) {
+                    outs.push(entry);
+                }
+            }
+            if outs.is_empty() {
+                continue;
+            }
+            if outs.len() > 1 && can_merge_group(&outs) {
+                let has_non_empty = outs.iter().any(|u| {
+                    u.kotlin_output
+                        .as_ref()
+                        .is_some_and(|k| !k.body.trim().is_empty())
+                });
+                let final_path = if has_non_empty {
+                    let first_id = outs.first().map_or(UnitId(0), |o| o.unit);
+                    let planned_path = group_file_path(program, plan, &outs);
+                    let p = claim_kt(&planned_path, first_id);
+                    let stem = crate::kotlin_plan::kt_file_stem(&p);
+                    let (text, map) = assemble_group(&outs, stem);
+                    write_unit(out_dir, &p, &text, &map.to_text(), &mut errors);
+                    p
+                } else {
+                    String::new()
+                };
+                for out in outs {
+                    let unit_id = out.unit;
+                    by_unit.insert(unit_id, out.into_summary(final_path.clone()));
+                }
+            } else {
+                for out in outs {
+                    let unit_id = out.unit;
+                    let empty = out
+                        .kotlin_output
+                        .as_ref()
+                        .is_some_and(|k| k.body.trim().is_empty());
+                    let final_path = if empty {
+                        String::new()
+                    } else {
+                        let p = claim_kt(&out.path, unit_id);
+                        if out.kotlin_output.is_some() {
+                            let stem = crate::kotlin_plan::kt_file_stem(&p);
+                            let (text, map) = assemble_group(std::slice::from_ref(&out), stem);
+                            write_unit(out_dir, &p, &text, &map.to_text(), &mut errors);
+                        } else if let Some((ref text, ref map)) = out.fallback_text {
+                            write_unit(out_dir, &p, text, &map.to_text(), &mut errors);
+                        }
+                        p
+                    };
+                    by_unit.insert(unit_id, out.into_summary(final_path));
+                }
+            }
+        }
+    }
+
+    let units = by_unit.into_values().collect();
+    (units, errors, stopped)
+}
+
+/// Whether the Kotlin units of a multi-unit group can print into one `.kt` file
+/// (`docs/KOTLIN.md` §1.3): same package, at most one `@file:JvmName` / file facade, no two
+/// imports binding different types to one simple name, and no unit's `qualified` simple name
+/// imported by another unit (without that unit itself importing the same path).
+fn can_merge_group(outs: &[ExportedKotlinUnit]) -> bool {
+    let mut package: Option<&str> = None;
+    let mut jvm_name: Option<String> = None;
+    let mut imported_by_simple: BTreeMap<String, (&str, BTreeSet<UnitId>)> = BTreeMap::new();
+    for out in outs {
+        let Some(ko) = &out.kotlin_output else {
+            return false;
+        };
+        if ko.body.trim().is_empty() {
+            continue;
+        }
+        match package {
+            None => package = Some(&ko.package),
+            Some(p) if p != ko.package => return false,
+            Some(_) => {}
+        }
+        if let Some(simple) = &out.facade_simple {
+            let ann = crate::kotlin_plan::file_jvm_name_annotation(simple);
+            match &jvm_name {
+                None => jvm_name = Some(ann),
+                Some(prev) if *prev != ann => return false,
+                Some(_) => {}
+            }
+        }
+        for a in &ko.file_annotations {
+            if a.starts_with("@file:JvmName(") {
+                match &jvm_name {
+                    None => jvm_name = Some(a.clone()),
+                    Some(prev) if prev != a => return false,
+                    Some(_) => {}
+                }
+            }
+        }
+        for imp in &ko.imports {
+            let simple = import_simple_name(imp);
+            if let Some((prev, units)) = imported_by_simple.get_mut(&simple) {
+                if *prev != imp.as_str() {
+                    return false;
+                }
+                units.insert(out.unit);
+            } else {
+                let mut units = BTreeSet::new();
+                units.insert(out.unit);
+                imported_by_simple.insert(simple, (imp.as_str(), units));
+            }
+        }
+    }
+    for out in outs {
+        let Some(ko) = &out.kotlin_output else {
+            return false;
+        };
+        if ko.body.trim().is_empty() {
+            continue;
+        }
+        for q in &ko.qualified {
+            if let Some((_, importers)) = imported_by_simple.get(q.as_str()) {
+                // Split only when another unit introduces an import of `q` that this unit
+                // itself did not already import.
+                if !importers.contains(&out.unit) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// The simple name an import line introduces (the alias after ` as `, else the last segment
+/// after `.`), stripped of enclosing backticks so it matches `KotlinOutput::qualified`.
+fn import_simple_name(imp: &str) -> String {
+    let raw = imp
+        .rsplit_once(" as ")
+        .map_or_else(|| imp.rsplit('.').next().unwrap_or(imp), |(_, alias)| alias);
+    raw.trim()
+        .strip_prefix('`')
+        .and_then(|s| s.strip_suffix('`'))
+        .unwrap_or(raw.trim())
+        .to_owned()
+}
+
+/// Whether a DEX `SourceFile` string is a safe, bounded single-component `.kt` filename.
+fn is_safe_kt_filename(s: &str) -> bool {
+    s.len() > 3
+        && s.len() <= 200
+        && Path::new(s)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("kt"))
+        && !s.contains("..")
+        && s.chars().all(|c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\0' | '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
+                )
+                && dexrs_ast::is_printable(c)
+        })
+}
+
+/// The planned file path of a merged Kotlin group (`docs/KOTLIN.md` §1.3): `<pkg>/<SourceFile>`
+/// when the top-level class carries a safe `.kt` `SourceFile`, else the first unit's path.
+fn group_file_path(program: &Program<'_>, plan: &Plan, outs: &[ExportedKotlinUnit]) -> String {
+    let Some(first) = outs.first() else {
+        return String::new();
+    };
+    let source = program
+        .get_class_by_id(first.top)
+        .and_then(|d| d.source_file)
+        .and_then(|sid| program.symbols().get_string(sid))
+        .filter(|s| is_safe_kt_filename(s));
+    let Some(file) = source else {
+        return first.path.clone();
+    };
+    let pkg = program
+        .get_class_by_id(first.top)
+        .map(|d| {
+            plan.aliases()
+                .class_name(program.symbols(), d.ty)
+                .package
+                .into_owned()
+        })
+        .unwrap_or_default();
+    if pkg.is_empty() {
+        file.to_owned()
+    } else {
+        format!("{}/{file}", pkg.replace('.', "/"))
+    }
+}
+
+/// Assembles one or more Kotlin units into a single `.kt` file text and combined `.kt.map`,
+/// injecting `@file:JvmName` when a file facade's class name differs from kotlinc's default
+/// for `final_stem`, and offsetting each unit's `body`-relative source map in O(total bytes)
+/// (`docs/KOTLIN.md` §1.3).
+fn assemble_group(outs: &[ExportedKotlinUnit], final_stem: &str) -> (String, SourceMap) {
+    let parts: Vec<(&ExportedKotlinUnit, &KotlinUnitOutput)> = outs
+        .iter()
+        .filter_map(|u| {
+            let ko = u.kotlin_output.as_ref()?;
+            (!ko.body.trim().is_empty()).then_some((u, ko))
+        })
+        .collect();
+    let Some(&(_, first)) = parts.first() else {
+        return (String::new(), SourceMap::default());
+    };
+    let mut annotations: BTreeSet<String> = BTreeSet::new();
+    let mut imports: BTreeSet<&str> = BTreeSet::new();
+    let package = first.package.as_str();
+    for &(u, k) in &parts {
+        for a in &k.file_annotations {
+            annotations.insert(a.clone());
+        }
+        if let Some(simple) = &u.facade_simple {
+            if crate::kotlin_plan::default_facade_class_name(final_stem) != *simple {
+                annotations.insert(crate::kotlin_plan::file_jvm_name_annotation(simple));
+            }
+        }
+        for i in &k.imports {
+            imports.insert(i.as_str());
+        }
+    }
+    let mut text = String::new();
+    for a in &annotations {
+        text.push_str(a);
+        text.push('\n');
+    }
+    if !annotations.is_empty() {
+        text.push('\n');
+    }
+    if !package.is_empty() {
+        text.push_str("package ");
+        for (i, seg) in package.split('.').enumerate() {
+            if i > 0 {
+                text.push('.');
+            }
+            if let Some(esc) = kotlin_name(seg) {
+                text.push_str(&esc);
+            } else {
+                text.push_str("`dexrs$unprintable`");
+            }
+        }
+        text.push_str("\n\n");
+    }
+    for i in &imports {
+        text.push_str("import ");
+        text.push_str(i);
+        text.push('\n');
+    }
+    if !imports.is_empty() {
+        text.push('\n');
+    }
+    let mut utf16_len = text.encode_utf16().count();
+    let mut map = SourceMap::default();
+    for (idx, &(_, k)) in parts.iter().enumerate() {
+        if idx > 0 {
+            if !text.ends_with('\n') {
+                text.push('\n');
+                utf16_len = utf16_len.saturating_add(1);
+            }
+            text.push('\n');
+            utf16_len = utf16_len.saturating_add(1);
+        }
+        let shift = u32::try_from(utf16_len).unwrap_or(u32::MAX);
+        text.push_str(&k.body);
+        utf16_len = utf16_len.saturating_add(k.body.encode_utf16().count());
+        for s in &k.body_source_map.spans {
+            let mut shifted = *s;
+            shifted.start = shifted.start.saturating_add(shift);
+            shifted.end = shifted.end.saturating_add(shift);
+            map.spans.push(shifted);
+        }
+        for s in &k.body_source_map.synthesised {
+            let mut shifted = *s;
+            shifted.start = shifted.start.saturating_add(shift);
+            shifted.end = shifted.end.saturating_add(shift);
+            map.synthesised.push(shifted);
+        }
+        for &(hidden, owner) in &k.body_source_map.absorbed {
+            map.absorbed.push((hidden, owner));
+        }
+    }
+    map.normalize();
+    (text, map)
+}
+
 /// The file the printer gives unit `id`: the package path and name of its top-level class
 /// (an empty unit holding only that class prints it).
 fn unit_path(program: &Program<'_>, plan: &Plan, id: UnitId, opts: &DecompileOptions) -> String {
     let Some(def) = plan.unit(id).and_then(|u| program.get_class_by_id(u.top())) else {
         return String::new();
     };
-    let unit = UnitAst {
-        top: def.id,
-        classes: vec![ClassAst::new(def.id, def.ty, def.access)],
-    };
+    let unit = UnitAst::new(def.id, vec![ClassAst::new(def.id, def.ty, def.access)]);
     let ctx = PrintContext {
         symbols: program.symbols(),
         aliases: plan.aliases(),
@@ -706,5 +1285,141 @@ mod tests {
             assign_paths(&ids, &planned, true),
             ["p/a.java", "p/a$unit1.java", "p/a$unit1_1.java"]
         );
+    }
+
+    fn fake_kotlin_unit(
+        id: u32,
+        pkg: &str,
+        imports: &[&str],
+        qualified: &[&str],
+        body: &str,
+        span_end: u32,
+        facade_simple: Option<&str>,
+    ) -> ExportedKotlinUnit {
+        let mut map = SourceMap::default();
+        if span_end > 0 {
+            map.spans.push(dexrs_ast::SourceSpan {
+                start: 0,
+                end: span_end,
+                id: dexrs_ast::SpanId::Class(ClassId(id)),
+            });
+        }
+        ExportedKotlinUnit {
+            unit: UnitId(id),
+            top: ClassId(id),
+            path: format!("p/C{id}.kt"),
+            facade_simple: facade_simple.map(str::to_owned),
+            kotlin_output: Some(KotlinUnitOutput {
+                file_annotations: Vec::new(),
+                package: pkg.to_owned(),
+                imports: imports.iter().map(|s| (*s).to_owned()).collect(),
+                body: body.to_owned(),
+                body_source_map: map,
+                qualified: qualified.iter().map(|s| (*s).to_owned()).collect(),
+            }),
+            fallback_text: None,
+            methods: Vec::new(),
+            classes: Vec::new(),
+            budgets_hit: Vec::new(),
+            rounds: FinishRounds::default(),
+            obscured: Vec::new(),
+            verify: None,
+            kotlin_unit: None,
+            time: Duration::ZERO,
+        }
+    }
+
+    #[test]
+    fn kotlin_file_group_merges_and_offsets_source_maps() {
+        let a = fake_kotlin_unit(
+            0,
+            "com.example",
+            &["java.io.File"],
+            &[],
+            "class A // 😀\n",
+            7,
+            None,
+        );
+        let b = fake_kotlin_unit(
+            1,
+            "com.example",
+            &["java.util.List"],
+            &[],
+            "class B\n",
+            7,
+            None,
+        );
+        let outs = vec![a, b];
+        assert!(can_merge_group(&outs));
+        let (text, map) = assemble_group(&outs, "Combined");
+        assert!(text.contains("package com.example\n\n"));
+        assert!(text.contains("import java.io.File\nimport java.util.List\n\n"));
+        assert!(text.ends_with("class A // 😀\n\nclass B\n"));
+        assert_eq!(map.spans.len(), 2);
+        let a_utf16 = text[..text.find("class A").unwrap()].encode_utf16().count() as u32;
+        let b_utf16 = text[..text.find("class B").unwrap()].encode_utf16().count() as u32;
+        assert_eq!(map.spans[0].start, a_utf16);
+        assert_eq!(map.spans[0].end, a_utf16 + 7);
+        assert_eq!(map.spans[1].start, b_utf16);
+        assert_eq!(map.spans[1].end, b_utf16 + 7);
+    }
+
+    #[test]
+    fn kotlin_file_group_splits_on_import_or_qualified_conflict() {
+        // Two units importing different types with the same simple name.
+        let a = fake_kotlin_unit(0, "p", &["java.util.Date"], &[], "class A\n", 7, None);
+        let b = fake_kotlin_unit(1, "p", &["java.sql.Date"], &[], "class B\n", 7, None);
+        assert!(!can_merge_group(&[a, b]));
+        // One unit printing `List` qualified while another unit imports `java.util.List`.
+        let c = fake_kotlin_unit(2, "p", &["java.util.List"], &[], "class C\n", 7, None);
+        let d = fake_kotlin_unit(3, "p", &[], &["List"], "class D\n", 7, None);
+        assert!(!can_merge_group(&[c, d]));
+        // Self-import matching own `qualified` must NOT split the group (docs/KOTLIN.md §1.3).
+        let self_imp =
+            fake_kotlin_unit(4, "p", &["java.util.List"], &["List"], "class E\n", 7, None);
+        let facade = fake_kotlin_unit(5, "p", &[], &[], "fun helper() {}\n", 15, Some("UtilsKt"));
+        assert!(can_merge_group(&[self_imp, facade]));
+        // Backticked and aliased import simple names.
+        assert_eq!(import_simple_name("a.b.`in`"), "in");
+        assert_eq!(import_simple_name("a.b.Foo as Bar"), "Bar");
+    }
+
+    #[test]
+    fn assemble_group_injects_file_jvm_name_for_merged_and_collision_stems() {
+        // Merged group `MyFile.kt` containing class A + facade `BarKt` must get @file:JvmName("BarKt").
+        let cls = fake_kotlin_unit(0, "p", &[], &[], "class A\n", 7, None);
+        let fac = fake_kotlin_unit(1, "p", &[], &[], "fun helper() {}\n", 15, Some("BarKt"));
+        let (merged, _) = assemble_group(&[cls, fac], "MyFile");
+        assert!(
+            merged.starts_with("@file:JvmName(\"BarKt\")\n\n"),
+            "expected @file:JvmName(\"BarKt\") in:\n{merged}"
+        );
+
+        // Collision-renamed lone facade `Foo$unit1.kt` for `FooKt` must get @file:JvmName("FooKt").
+        let lone = fake_kotlin_unit(2, "p", &[], &[], "fun f() {}\n", 10, Some("FooKt"));
+        let (renamed, _) = assemble_group(std::slice::from_ref(&lone), "Foo$unit1");
+        assert!(
+            renamed.starts_with("@file:JvmName(\"FooKt\")\n\n"),
+            "expected @file:JvmName(\"FooKt\") in:\n{renamed}"
+        );
+
+        // Matching lone stem `Foo.kt` for `FooKt` omits @file:JvmName.
+        let (normal, _) = assemble_group(std::slice::from_ref(&lone), "Foo");
+        assert!(
+            !normal.contains("@file:JvmName"),
+            "unexpected @file:JvmName in:\n{normal}"
+        );
+    }
+
+    #[test]
+    fn hostile_source_file_names_are_rejected() {
+        assert!(is_safe_kt_filename("Main.kt"));
+        assert!(!is_safe_kt_filename("evil\0name.kt"));
+        assert!(!is_safe_kt_filename("a\nb.kt"));
+        assert!(!is_safe_kt_filename("a:b.kt"));
+        assert!(!is_safe_kt_filename("../escape.kt"));
+        assert!(!is_safe_kt_filename("a/b.kt"));
+        assert!(!is_safe_kt_filename(&format!("{}.kt", "a".repeat(250))));
+        assert!(!is_safe_kt_filename(".kt"));
     }
 }

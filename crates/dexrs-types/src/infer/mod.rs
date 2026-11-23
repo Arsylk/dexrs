@@ -12,6 +12,7 @@
 //! a repair (a conversion at the use or at the merge) or, when none applies, `Bottom`.
 //! Defaults then decide what is still open.
 
+mod nullness;
 mod refs;
 mod solver;
 
@@ -68,6 +69,16 @@ fn desc_prim(d: &str) -> Option<Prim> {
 /// not decided yet stays a hole, the table records the reason `budget`
 /// ([`TypeTable::budget_exhausted`]) and `fuel` is empty. Inference never fails and never
 /// panics on malformed IR; it is deterministic.
+///
+/// For a method of a Kotlin unit (`decl.kotlin` is `Some`), the nullability of every
+/// value and of every use ([`TypeTable::nullability`], [`TypeTable::nullability_at`]) is
+/// then computed by the forward dataflow of `docs/KOTLIN.md` §2.3 over `ir` (the driver
+/// passes `kir_of`), with the callee and field facts and the null-check members of
+/// `sigs`; it changes no type. Every other method keeps the per-value rules: `this`,
+/// allocations, constants and a caught exception are `NotNull`, the `null` constant is
+/// `Nullable`, everything else is `Unknown`. The dataflow is charged to `fuel` after
+/// the types; when what is left runs out, only its own facts are cut short
+/// ([`TypeTable::nullability_exhausted`]), never the types.
 pub fn infer(
     ir: &MethodIr,
     program: &Program<'_>,
@@ -82,6 +93,20 @@ pub fn infer(
     if exhausted || fuel.consume(used).is_err() {
         table.budget_exhausted = true;
         let _ = fuel.consume(fuel.remaining().saturating_add(1));
+        if decl.kotlin.is_some() {
+            // Nothing is left for the dataflow: the definitions' facts only.
+            let _ = nullness::run(ir, program, decl, sigs, &mut table, 0);
+            table.nullability_exhausted = true;
+        }
+        return table;
+    }
+    if decl.kotlin.is_some() {
+        // The dataflow takes what the type fixpoint left of the budget, and running out
+        // marks only its own facts: nullability never changes a type or a tier.
+        let left = fuel.remaining().min(HARD_LIMIT.saturating_sub(used));
+        let (work, out) = nullness::run(ir, program, decl, sigs, &mut table, left);
+        let _ = fuel.consume(work.min(left));
+        table.nullability_exhausted = out;
     }
     table
 }
@@ -1838,8 +1863,10 @@ impl<'c, 'a> Cx<'c, 'a> {
             if let Some(slot) = table.marks.get_mut(v) {
                 *slot = marks;
             }
-            if let Some(slot) = table.nullability.get_mut(v) {
-                *slot = self.nullability(value);
+            if self.decl.kotlin.is_none() {
+                if let Some(slot) = table.nullability.get_mut(v) {
+                    *slot = self.nullability(value);
+                }
             }
             if let Some(slot) = table.owners.get_mut(v) {
                 *slot = self.owners.get(v).and_then(|o| o.as_ref().map(|(l, _)| *l));
@@ -2026,12 +2053,6 @@ impl<'c, 'a> Cx<'c, 'a> {
     }
 
     fn nullability(&self, v: ValueId) -> Nullability {
-        if let Some(k) = self.decl.kotlin.as_ref().and_then(|k| {
-            let idx = self.ir.params.iter().position(|&p| p == v)?;
-            k.params.get(idx)
-        }) {
-            return k.nullability;
-        }
         match self.def_op(v) {
             Some((
                 _,

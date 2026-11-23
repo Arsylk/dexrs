@@ -45,6 +45,7 @@ fn chain_unit(w: &mut World, n: usize, chained: bool) -> UnitAst {
     let u = UnitAst {
         top: c.id,
         classes: vec![c],
+        kotlin: None,
     };
     w.opts.qualify_all.insert(u.top);
     u

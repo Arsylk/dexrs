@@ -1813,6 +1813,7 @@ fn legalise_copies_a_captured_variable_assigned_twice() {
                     vec![local(0, JType::INT)],
                     JType::INT,
                 ))),
+                origin: dexrs_ast::LambdaOrigin::Impl(dexrs_model::MethodId(0)),
             },
             runnable.clone(),
         );

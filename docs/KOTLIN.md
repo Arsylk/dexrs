@@ -173,15 +173,18 @@ of threads. A unit whose checks the exhausted plan budget cannot finish is Java,
 The first call reads every class's metadata once, in parallel over classes, merged in
 `ClassId` order, and computes:
 
-- **The metadata index.** Per class, the decoded `KotlinClassMetadata`, or the decode error
-  (counted in the report by kind; such a class counts as having no metadata). Per method and
-  field, the metadata declaration that names it: a `KmFunction`, `KmConstructor` or property
-  accessor whose `JvmMethodSignature` (name and descriptor) equals the method's own, a
-  `KmProperty` whose field signature equals the field's own, looked up in the declaring
-  class's metadata (and, for a facade part, in its own). A metadata declaration whose JVM
-  signature resolves to no member (R8 removed it, survey §3.3: `component1` and `copy$default`
-  survive in only 138 classes) is kept as a *declaration without code* (§4.11). Two metadata
-  declarations naming one member make both unusable for that member (reported).
+- **The metadata index** (`MetadataIndex`). Per class, the decoded
+  `KotlinClassMetadata`, or the decode error (counted in the report by kind;
+  such a class counts as having no metadata). Per method and field, the
+  metadata declaration (`MemberDecl`, classified by `MemberDeclKind`) that
+  names it: a `KmFunction`, `KmConstructor` or property accessor whose
+  `JvmMethodSignature` (name and descriptor) equals the method's own, a
+  `KmProperty` whose field signature equals the field's own, looked up in the
+  declaring class's metadata (and, for a facade part, in its own). A metadata
+  declaration whose JVM signature resolves to no member (R8 removed it, survey
+  §3.3: `component1` and `copy$default` survive in only 138 classes) is kept
+  as a *declaration without code* (§4.11). Two metadata declarations naming
+  one member make both unusable for that member (reported).
 - **Library metadata.** `DecompileOptions::kotlin_libraries: Vec<PathBuf>` (CLI
   `--kotlin-lib <jar>`, repeatable) names class-path jars whose `kotlin.Metadata` the plan
   reads through `dexrs-classfile` (which decodes `RuntimeVisibleAnnotations`) and
@@ -217,11 +220,14 @@ pass list (§3.2), `file_group` in `export`, and the candidate units and the cen
 
 ### 2.2 The runtime map
 
-Every role is resolved by name first when the program defines the member under its runtime
-name (`kotlin.*`, or `androidx.compose.runtime.*` for the Compose roles), or references it
-under that name: a `MethodId`, `FieldId` or `TypeId` of the runtime that no program class
-defines, which is how a build that does not shrink the stdlib calls it (the d8 and `.r8`
-fixture variants, which have the stdlib on the class path only, §10.1). A reference must
+`RuntimeMap` maps each `RuntimeRole` (56 roles; workspace-unique name for the
+role enum, since `dexrs_model::Role` exists) to its resolved member(s). Every
+role is resolved by name first when the program defines the member under its
+runtime name (`kotlin.*`, or `androidx.compose.runtime.*` for the Compose
+roles), or references it under that name: a `MethodId`, `FieldId` or `TypeId`
+of the runtime that no program class defines, which is how a build that does
+not shrink the stdlib calls it (the d8 and `.r8` fixture variants, which have
+the stdlib on the class path only, §10.1). A reference must
 have the role's descriptor, and when a `--kotlin-lib` jar (§2.1) declares the class, the jar
 must declare the member with it. Otherwise a role is resolved by the shape below, one method
 or class at a time, never by assuming that the members of one runtime class stay together
@@ -424,8 +430,9 @@ run is `dexrs-decompile`'s `PassSets` (`finish.rs`), not `dexrs_idioms::pass_lis
 as today. The Kotlin list is, in order: `COMMON`'s rows of `docs/DECOMPILE.md` §8 as the table
 below changes them (a row it replaces is left out); then the plugin passes whose `targets()`
 lists `Kotlin`, by name, as Java's list places plugin passes after `COMMON`; then
-`dexrs_kotlin::passes()`, each a `dexrs_idioms::Pass` with its `PassScope`, in the order of
-§4's sections; then the tidy passes (`docs/DECOMPILE.md` §8.1 rows apply unchanged in meaning, with the
+`dexrs_kotlin::passes()`, each a `KotlinRow` wrapping a `dexrs_idioms::Pass`
+with its `RowScope` (`Body` or `Class`; workspace-unique name beside
+`dexrs_plugin::PassScope`), in the order of §4's sections; then the tidy passes (`docs/DECOMPILE.md` §8.1 rows apply unchanged in meaning, with the
 exceptions listed). Two `KOTLIN` rows run earlier, before `COMMON`'s "anonymous classes" row
 in each round, because that row would otherwise fold a Kotlin lambda class into an object
 expression (in mobywatel 11,124 of the 11,263 state-machine classes are anonymous, survey
@@ -464,9 +471,14 @@ whole-unit round and the incremental rebuild), and `run_legalise` stays Java's.
 
 ### 3.3 Kotlin legalise and the checker
 
-`dexrs_kotlin::check_kotlin(body, scope) -> Result<(), TypeError>` replaces
-`dexrs_idioms::check_types` for a Kotlin unit: assignment and argument compatibility under
-`kotlin_type`, the Kotlin typing of a printed expression (no implicit widening of primitives,
+`dexrs_kotlin::check_kotlin(body, scope) -> Result<(), KotlinTypeError>` (and
+fuel-charged `check_kotlin_with_fuel`, plus `check_kotlin_expr` for standalone
+initialisers/arguments; `KotlinTypeError::fallback_reason() -> &'static str`
+carries the Kotlin fallback reasons `kotlin: overload`, `kotlin: platform value
+needs a type`, `kotlin: conditional assignment`, `no Kotlin form: ..`, `budget`
+that `dexrs_idioms::TypeError` does not model) replaces
+`dexrs_idioms::check_types` for a Kotlin unit: assignment and argument
+compatibility under `kotlin_type`, the Kotlin typing of a printed expression (no implicit widening of primitives,
 `Char` not a number, `==` as `equals`, smart casts by §4.13's stability rule, nullability by
 §2.3 with platform types assignable both ways, the result types of `if`, `when` and `try`
 expressions, overload resolution by Kotlin's rules for the subset §5 prints, with §5.6's
@@ -527,9 +539,10 @@ needs:
   qualified: `this.f`, `Outer.f`, the class name for a Java static, the facade's package for
   a top-level function.
 
-Finish runs `dexrs_ast::verify_method` (with the Kotlin structural rules of §8), then
-`check_kotlin`, then the verifier when it is on (`docs/VERIFY.md` §7); a failure drops a
-tier exactly as `docs/DECOMPILE.md` §10 says for Java.
+Finish runs `dexrs_ast::verify_kotlin_method` / `verify_kotlin_class` (with the
+Kotlin structural rules of §8), then `check_kotlin_with_fuel` /
+`check_kotlin_expr`, then the verifier when it is on (`docs/VERIFY.md` §7); a
+failure drops a tier exactly as `docs/DECOMPILE.md` §10 says for Java.
 
 ## 4. The recovery passes
 
@@ -762,7 +775,7 @@ unit is Java from the start, and a Kotlin unit that calls a composable of a Java
 back with it.
 
 The elision of a method is computed at the IR level by one function, `compose::elision(cx, m,
-ir) -> Result<ComposeElision, Refusal>` in `pass/compose.rs`, a pure function of `ir_of(m)`,
+ir) -> Result<ComposeElision, KotlinRefusal>` in `pass/compose.rs`, a pure function of `ir_of(m)`,
 the runtime map, the plan facts and the languages `cx` gives. Its result is the method's
 `ComposeElision` record (§8): the deleted edges `E_d`, blocks `B_d` and instructions `I_d` of
 `ir_of(m)`, each instruction with its role, and the restart tails. `compose::plan_check` calls
@@ -858,7 +871,9 @@ the Java pipeline already folds 92% of the `StringBuilder` chains (survey §3.3)
 
 Verifier: regenerate (d8's desugared chain in the unit's mode, with the R8 variant's
 first-constant fold as a canonical form, and a `stringPlus` role call equal to the chain of its
-two operands, `docs/VERIFY.md` §3).
+two operands, `docs/VERIFY.md` §3). In stage K1 `plan/languages.rs` defaults every unit's
+`ConcatMode` to `ConcatMode::Indy`; stage K2b's template pass refines per-unit `Indy` vs
+`Inline` detection from effectful concat chains.
 
 ### 4.8 Intrinsics
 
@@ -1219,13 +1234,14 @@ failing one as a reason of the unit. It evaluates them before any unit is struct
 conditions on Kotlin forms, JVM names and multi-file facades are plan facts already (§1.3,
 §5.1, §5.2). The coroutine, `<clinit>` and Compose conditions are pure functions of `ir_of`
 (read through `lift_other`), the plan's facts and the provisional languages of §1.2's
-repetition, each `fn(cx: &PlanCx<'_>, x) -> Option<Refusal>`.
+repetition, each `fn(cx: &PlanCx<'_>, x) -> Option<KotlinRefusal>`.
 `PlanCx` (`dexrs-kotlin`, K1) gives the program, the `KotlinProgram`, the provisional
 languages and `lift_other` under the plan's fuel. A unit's row that calls one of these
 functions again (`compose::elision`, §4.4) builds a `PlanCx` over the final languages, with
 `lift_other` charged to the method's `Budgets::kotlin` fuel; an answer that differs from the
-plan's, an exhausted method budget included, is the `plan mismatch` below. `Refusal` is a `dexrs-kotlin` newtype of
-`Box<str>` holding the reason's text after `kotlin: java fallback: `.
+plan's, an exhausted method budget included, is the `plan mismatch` below. `KotlinRefusal` is
+a `dexrs-kotlin` newtype of `Box<str>` (workspace-unique name beside `dexrs_deobf::Refusal`,
+paired with `FALLBACK_PREFIX`) holding the reason's text after `kotlin: java fallback: `.
 
 - **Coroutines.** `coroutines::plan_check(cx, class)` for every state-machine class of the
   unit (§4.2) runs the coroutine step itself (§3.1) on the machine's function or
@@ -1304,10 +1320,11 @@ A **candidate unit** is a unit whose top-level class passes §1.2's metadata tes
 fallback of §6.2: every Kotlin unit, and every unit that falls back to Java. The candidates
 depend on no pass and no plan check, so every stage counts the same candidates on the same
 input. `dexrs_kotlin::languages` records, per candidate unit in `UnitId` order,
-`UnitLanguage { kotlin: bool, reasons: Vec<Refusal> }`, `reasons` holding every failing test
+`UnitLanguage { kotlin: bool, reasons: Vec<KotlinRefusal> }`, `reasons` holding every failing test
 of §6.2 in that list's order (empty for a Kotlin unit).
 
-Each reason has an **owner**, the stage whose code decides it (`docs/ROADMAP.md` Phase 4):
+Each reason has an **owner**, a `KotlinStage` (`K1`, `K2a`, `K2b`, `K3`, `K4`), the stage whose
+code decides it (`docs/ROADMAP.md` Phase 4):
 
 | reason | owner |
 |---|---|
@@ -1480,6 +1497,7 @@ ExprKind += SafeCall { recv, call }                                  // a?.f(..)
           | PropertyRead { recv: Option<Expr>, prop: PropRef }   // a write is Assign to it
           | ObjectRef(TypeId)                           // X for X.INSTANCE, Outer for Outer.Companion
           | CoroutineContext                            // coroutineContext (§4.2 (E7))
+          | Remember { keys: [Expr], calc: KBlock }     // remember(k_1, ..) { .. } (§4.4, §11 D10)
 PropRef      ::= Kotlin(PropertyId) | JavaGetter { get: MethodId, set: Option<MethodId> }
 LambdaOrigin ::= D8Class { class: ClassId, forwarder: Option<MethodId> } | KotlinClass(ClassId)
                | SuspendClass(ClassId) | Impl(MethodId) | InvokeCustom(CallSiteId)
@@ -1505,7 +1523,9 @@ ClassAst += kotlin: Option<KotlinClassDecl {
                 modifiers: KModifiers, type_params: [KTypeParam { name, variance, reified: bool, bounds: [KType] }],
                 supertypes: [KType], primary: Option<PrimaryCtor>, properties: [PropertyAst],
                 init_order: [KInit::{Property(u32), Block(Body)}],   // source order of initialisers and init blocks
-                companion: Option<ClassId> }>
+                companion: Option<ClassId>,
+                locals: [LocalDecl] }>                               // single local table for primary ctor params,
+                                                                     // property inits/delegates, init blocks & delegation
          ,  kotlin_log: [(&'static str /* pass */, KLog::{Rewrite, Refused(Box<str>)})]
          ,  folds: [JavaFold::{CtorParams { ctor: MethodId, dropped: [u32], stores: [FieldId] },
                                FieldInit { field: FieldId, into: [MethodId] },
@@ -1524,9 +1544,10 @@ PrimaryCtor { ctor: MethodId, visibility: KVisibility, params: [KParam],
 PropertyAst { name, ty: KType, mutable: bool, field: Option<FieldId>, getter: Option<MethodId>,
               setter: Option<MethodId>, setter_access: Option<KVisibility>, lateinit: bool,
               constant: bool, jvm_field: bool, init: Option<Expr>, delegate: Option<Expr>,
-              get_body: Option<Body>, set_body: Option<Body>, annotations }
+              get_body: Option<Body>, set_body: Option<Body>, annotations, modifiers: KModifiers }
 MethodAst += kotlin: Option<KotlinFunDecl { name, modifiers: KModifiers, type_params,
-                                            receiver: Option<KType>, params: [KParam], ret: KType }>
+                                            receiver: Option<KType>, receiver_local: Option<LocalId>,
+                                            params: [KParam], ret: KType }>
           ,  kotlin_log: [(&'static str, KLog)]
           ,  compose: Option<ComposeElision>               // §4.4, docs/VERIFY.md §6.3
 ComposeElision { deleted_edges: [(BlockId, EdgeKind)],      // ids of ir_of(m); an edge is its block and kind
@@ -1567,12 +1588,14 @@ answer to "changed" and the fixpoint's rounds are as today. `MethodAst::compose`
 deterministic); the report aggregates it per pass and reason (§6.2), and the Java printer
 ignores it.
 
-`dexrs_ast::verify` gains the structural checks of the new nodes (`break@L` labels, an `Elvis`
-default that jumps only inside a body, a `KLambda` with `suspend` only inside a suspend
-context, a `KCall`'s `args` naming distinct parameters of `target` in order, a `suspend` call
-only inside a suspend body, a `ComposeKey` only inside a composable's body or a `@Composable`
-lambda, with no `return`, `break` or `continue` leaving its body). The Java printer rejects every new node as a raw node (`no Java
-form: <node>`), so a Kotlin node cannot reach Java output.
+`dexrs_ast::verify_kotlin`, `verify_kotlin_method` and `verify_kotlin_class(class, facade: bool, symbols)`
+check the new nodes (`break@L` labels, an `Elvis` default that jumps only inside a body, a
+`KLambda` with `suspend` only inside a suspend context, a `KCall`'s `args` naming distinct
+parameters of `target` in order, a `suspend` call only inside a suspend body, a `ComposeKey`
+only inside a composable's body or a `@Composable` lambda, with no `return`, `break` or
+`continue` leaving its body; `facade: bool` checks facade top-level initialisers as static code
+and class initialisers as instance code). The Java printer rejects every new node as a raw node
+(`no Java form: <node>`), so a Kotlin node cannot reach Java output.
 
 ## 9. Facts to confirm
 
@@ -1584,8 +1607,8 @@ a row is exact or absent.
 | fact | where | stage |
 |---|---|---|
 | the `SafeContinuation`, `intercepted` and probe roles under renaming | §4.2 | K4, on `.r8o` |
-| merged continuations (`CoroutineStateMachineMergeCandidates`, R8 2026) in the R8 the corpus uses (not seen in one small `.r8o` program, weak evidence) | §4.15 | K0 records whether 9.5.28 merges them; K4 |
-| R8 `--classfile` with `-applymapping` reproducing the DEX variant's renaming | §10.1 | K0 |
+| merged continuations (`CoroutineStateMachineMergeCandidates`, R8 2026) in the R8 the corpus uses | §4.15 | **Confirmed in K0** (`fixtures/README.md`): R8 9.5.28 horizontally merges `SuspendLambda` subclasses via synthetic `byte $r8$classId` (renamed `e`) in `coroutines.r8o`, `coroutinesx.r8o` and `runtime.r8o` (no `ContinuationImpl` merged); K4 |
+| R8 `--classfile` with `-applymapping` reproducing the DEX variant's renaming | §10.1 | **Confirmed in K0** (`fixtures/README.md`): reproduces DEX renaming on 863/864 shared classes (1 exception: `kotlin.Pair` in `multifile`), 19/20 entry-class and `main()` parity |
 | the `$changed` slot order of receivers (value parameters, context receivers first, then the extension receiver, then the dispatch receiver), and the intrinsic `remember` test's form for a receiver and for a slot of `$changed1` | §4.4, slots and `remember` row | K3, on K0's `compose` set |
 | `key` with several keys passes a tree of `joinKey` calls whose leaves are the keys in order; a primitive key is boxed | §4.4 movable-group row | K3, on K0's `compose` set |
 | a composable call that omits a defaulted argument passes its JVM type's zero value with the `$default` bit set | §4.4 composable-call row | K3, on K0's `compose` set |
@@ -1609,7 +1632,9 @@ to the intrinsic form; a conditional composable call is bracketed by replace gro
 a movable group, an early return repeats the restart tail with its own lambda; a constant
 default needs no defaults group; a composable lambda's block method has no restart group; a
 `@Composable` function type is a type annotation in the metadata, and invoking such a value
-passes the Composer and a boxed mask (§4.4). K0's corpus confirms each again on its own files.
+passes the Composer and a boxed mask (§4.4). K0's corpus confirmed each of these on its own
+files (`fixtures/README.md`), also noting that `ComposableSingletons$LambdasKt` carries
+metadata kind `k = 3` (`SyntheticClass`) rather than `k = 1` (`Class`).
 
 ## 10. Oracles and acceptance
 
@@ -1618,8 +1643,10 @@ Every oracle runs with `Hooks::none()` unless it says otherwise.
 
 ### 10.1 Corpus and variants
 
-The Kotlin fixture sets (`fixtures/src/kotlin/<set>`, the 11 of survey §2 and the new sets of
-`docs/ROADMAP.md` Phase 4, K0) are built in four variants:
+The Kotlin fixture sets (`fixtures/src/kotlin/<set>`, the 11 of survey §2 and the 9 new sets of
+`docs/ROADMAP.md` Phase 4, K0 — 20 sets in all; `legacy` compiles with `-language-version 2.0
+-api-version 2.0 -Xlambdas=class -Xsam-conversions=class`, writing metadata version `2.0.0`,
+because kotlinc 2.4.21 rejects `-language-version 1.9`) are built in four variants:
 
 - `kotlin-<set>.dex`: d8 `--debug`, as today;
 - `kotlin-<set>.r8.dex`: R8 keep-all, `-dontobfuscate`, `-keepkotlinmetadata`, the stdlib on

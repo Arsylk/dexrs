@@ -177,12 +177,12 @@ disjoint files:
   rows as no-op passes under their final names, scopes and order keys (the class-lambda and
   suspend-lambda rows placed before `COMMON`'s anonymous classes, `docs/KOTLIN.md` §3.2);
 - the plan-side seams, which `dexrs_kotlin::languages` calls (`docs/KOTLIN.md` §1.2, §6.2),
-  each `fn(cx: &PlanCx<'_>, x) -> Option<Refusal>`: `coroutines::plan_check(cx, class)`,
+  each `fn(cx: &PlanCx<'_>, x) -> Option<KotlinRefusal>`: `coroutines::plan_check(cx, class)`,
   `compose::plan_check(cx, m)` with `compose::elision(cx, m, ir) -> Result<ComposeElision,
-  Refusal>`, `compose::holder_plan_check(cx, holder)`, and `pass/objects.rs`'s `pub(crate) fn
+  KotlinRefusal>`, `compose::holder_plan_check(cx, holder)`, and `pass/objects.rs`'s `pub(crate) fn
   clinit_plan_check(cx, class)`. `PlanCx`
   (the program, the `KotlinProgram`, the provisional languages, `lift_other` under the plan's
-  fuel) and `Refusal` (a `Box<str>` newtype holding the reason's text after `kotlin: java
+  fuel) and `KotlinRefusal` (a `Box<str>` newtype holding the reason's text after `kotlin: java
   fallback: `) are K1's. In K1 they are stubs: the first refuses every state-machine class
   (`coroutine: stub`), the second every composable and composable call (`compose: stub`,
   which `elision` returns too), the third every singleton holder (`compose: stub`), the
@@ -260,9 +260,9 @@ variants are exported with their `--kotlin-lib` jars (`docs/KOTLIN.md` §10.1).
      `runCatching` and `Result`, `buildList`, lateinit, nullable value classes, reified
      functions, inline suspend functions with their `$$forInline` copies, `coroutineContext`,
      suspend lambdas using a parameter after a suspension point, casts to non-null types);
-     `legacy` (`-language-version 1.9 -api-version 1.9 -Xlambdas=class
-     -Xsam-conversions=class`, the older shapes, with its metadata version recorded). The
-     build gains a per-set class path (`classpath` file: kotlinx, the Compose runtime) given
+     `legacy` (`-language-version 2.0 -api-version 2.0 -Xlambdas=class
+     -Xsam-conversions=class`, writing metadata version `2.0.0`, because kotlinc 2.4.21 rejects
+     1.9). The build gains a per-set class path (`classpath` file: kotlinx, the Compose runtime) given
      to kotlinc, d8 and R8, and records it beside each built file
      (`fixtures/ref/kotlin-<set>.classpath`) so that the tests pass the same jars as
      `--kotlin-lib`, the stdlib always among them.
@@ -289,20 +289,35 @@ variants are exported with their `--kotlin-lib` jars (`docs/KOTLIN.md` §10.1).
      the renaming; whether R8 9.5.28 merges continuation classes) recorded in
      `fixtures/README.md` with the files that show them, and the facts the design's
      verification settled (§9's last paragraph) confirmed on the corpus.
+   - **Done (2026-11-23, run K01; gate report
+     `.orchestration/phase4/reports/K01/stagegate-K01-1.json`).** All 20 Kotlin sets (11
+     existing + 9 new: `compose`, `concat18`, `coroutinesx`, `jvmdefault`, `jvmdisable`,
+     `legacy`, `multifile`, `objects`, `runtime`) build byte-reproducibly across 4 DEX variants
+     each (80 Kotlin DEX files, 20 `.r8o.jar`, 20 `.r8o.mapping.txt`, 20 `.classpath`;
+     `scripts/build-fixtures.sh --self-test` 22/22; double-build 0 SHA-256 diffs across 2,969
+     files; existing sets unchanged). Phase 2 metadata oracle compares 192 fixtures and 577
+     Kotlin metadata classes (49 `mv 2.0.0` in `legacy`, 528 `mv 2.4.0`; all 20 `.r8s` = `{}`)
+     with 0 differences. `tools/ktcheck` passes 52/52 self-test checks and compiles all 20
+     Kotlin sets' original sources cleanly in one `serve` session in 17.6 s (`compose` with
+     `compose-compiler-plugin.jar`). §9 facts recorded in `fixtures/README.md`: R8 9.5.28
+     `--classfile -applymapping` reproduces DEX renaming on 863/864 shared classes (19/20
+     entry-class and `main()` parity); R8 9.5.28 horizontally merges `SuspendLambda` subclasses
+     via synthetic `byte $r8$classId` (no `ContinuationImpl` merged);
+     `ComposableSingletons$LambdasKt` carries `k = 3` `SyntheticClass` metadata.
 1. **K1. Foundation.** Owns `DecompileOptions::target` and `--target`, `kotlin_libraries` and
    `--kotlin-lib`, `compose_plain` and `--compose-plain`, `verify` and `--verify`;
    `dexrs_kotlin::plan` and `dexrs_kotlin::languages` (the metadata index with the library
    metadata, the runtime map with roles resolved from references, unit languages with the
    fallback repetition, file groups, the program-wide pass facts, the candidate units with
    every unit's reasons and their owners, and the census with its judgement at the end of
-   finish and the `concat` count, `docs/KOTLIN.md` §6.3); `PlanCx`, `Refusal` and the plan
+   finish and the `concat` count, `docs/KOTLIN.md` §6.3); `PlanCx`, `KotlinRefusal` and the plan
    checks' stubs; `KotlinPlan` on `Plan`;
    `KotlinSlot::flexible`, `SignaturesBuilder::{kotlin_methods, kotlin_fields, null_checks}`
    and the nullability dataflow in `dexrs-types`; the Kotlin IR step's plumbing (`kir_of`,
    the `Inversion` record with its `Remap`, no inversion yet); the AST additions and the
    Kotlin printer (`docs/KOTLIN.md` §5, §8); Kotlin legalise (with `!!` at a dereference) and
    `check_kotlin` (§3.3); `IdiomTarget::Kotlin`, `PassSets` for both targets and
-   `run_legalise_with` (§3.2); the registry of every row with its `PassScope` and order key,
+   `run_legalise_with` (§3.2); the registry of every row with its `RowScope` and order key,
    and the stub modules and seams listed above; the fallback tiers and the per-unit Java
    fallback (§6); export of `.kt` files and file groups; the `kotlin` section of
    `report.json`; `Pass::targets`; the stub finish call into `dexrs-verify` and `VerifyMode`;
@@ -334,6 +349,37 @@ variants are exported with their `--kotlin-lib` jars (`docs/KOTLIN.md` §10.1).
    - the kotlinc recompile oracle (§10.2) runs end to end on the d8 and `.r8` variants and
      reports its rate and the Kotlin coverage, without a threshold: this is the baseline the
      later stages are measured against.
+   - **Done (2026-11-23, run K01; gate report
+     `.orchestration/phase4/reports/K01/stagegate-K01-1.json`, on `scripts/check.sh --apk` run
+     clean: 2,720 debug, 365 release `dexrs-deobf` and 43 apk tests passed, 0 failed).** Java
+     output is byte-identical to base `16a1791` across all 192 fixtures (default, `--verify
+     report`, `--no-tidy`, `smart-naming`, `string-decrypt`), hink (5,303 files) and mobywatel
+     (90,759 files); plugin neutrality holds on 192 Java + 80 Kotlin DEX fixtures, and 1 vs 16
+     thread determinism holds on all 80 Kotlin fixture variants, hink and mobywatel with 0
+     panics. Baselines under `--target kotlin --verify report`:
+     - hink: 0 candidate units, 0 Kotlin units, 2,651 Java units; tiers 19,988 / 0 / 44 / 12
+       (2,006 hidden); null-check roles on `Lq5/m;` match survey §3.3 exactly (205, 121, 70,
+       50, 11, 11, 3).
+     - mobywatel: 45,379 units (10,724 Kotlin, 34,655 Java), 23,620 candidate units (10,724
+       Kotlin, 12,896 Java candidate fallbacks: `clinit: stub` 6,328, unproducible JVM name
+       3,235, `compose: stub` 1,304, `coroutine: stub` 1,293, static field 367, package-private
+       member 223, multi-file facade 78, coroutine callee in Java unit 37, non-suspend callee
+       18, static method 10, inaccessible/synthetic supertype 2, library callee without
+       metadata 1); tiers 439,428 / 31 / 11,244 / 7,597 (65,473 hidden); runtime map resolves
+       `areEqual` (37,654 sites), `Composer` `Lm2/r;` (8,611 sites; `startRestartGroup` 3,025,
+       `traceEventStart` 9,057, `rememberedValue` 4,575, `rememberComposableLambda` 2,656,
+       `composableLambdaInstance` 2,176), `throwOnFailure` (22,795), `Continuation` (8,268) and
+       11,263 state-machine bases (8,186 suspend lambdas, 3,039 continuations, 36 restricted
+       lambdas, 2 restricted continuations), with 0 wrong members across all 20 `.r8o` fixture
+       mappings; census matches survey §3.3 within 5% except the three explained rows
+       (`function_reference` 330 vs 278 `FunctionReference` / 332 all `CallableReference`;
+       `default_ctor` 1,308 vs 1,472 due to 164 R8-inlined target constructors; `concat` 22,950
+       maximal AST `+` chains vs 79,364 individual append pieces).
+     - K1 recompile baseline (`tests/kotlin_recompile.rs`): d8 29/432 methods recompile (6.7%,
+       Kotlin coverage 432/1,244 = 34.7%), `.r8` 62/443 (14.0%, Kotlin coverage 443/1,198 =
+       37.0%), `compose --compose-plain` d8 0/16 (kt-cov 16/130 = 12.3%) and `.r8` 0/19 (kt-cov
+       19/105 = 18.1%).
+     - Next stages: K2a, K2b, K3 and V1 in parallel, plus navigation run N1 below.
 2. **K2a. Declarations.** Owns `pass/{metadata,properties,objects,data,delegated}.rs`
    (`docs/KOTLIN.md` §4.1, with `$ENTRIES` and `$$forInline`, §4.9 to §4.12, and
    `clinit_plan_check`, §6.2) and their tests. Depends on K1 and K0. Acceptance, on

@@ -8,6 +8,9 @@ use crate::expr::{Expr, LocalId};
 use crate::index::UnitAstIndex;
 #[cfg(doc)]
 use crate::index::UnitSlots;
+use crate::kotlin::{
+    ComposeElision, JavaFold, KLog, KotlinClassDecl, KotlinFunDecl, KotlinHide, KotlinUnit,
+};
 use crate::literal::Literal;
 use crate::stmt::{Body, LocalDecl};
 use crate::ty::JType;
@@ -23,9 +26,22 @@ pub struct UnitAst {
     /// [`MemberAst::Class`], local classes by [`Stmt::LocalClass`](crate::Stmt::LocalClass),
     /// anonymous classes by the `body` of a `New` expression or of an enum constant.
     pub classes: Vec<ClassAst>,
+    /// The unit's Kotlin facts when it prints as Kotlin (`docs/KOTLIN.md` §8); `None` for a
+    /// Java unit. The Java printer ignores it.
+    pub kotlin: Option<KotlinUnit>,
 }
 
 impl UnitAst {
+    /// A Java unit with top-level class `top` and classes `classes`.
+    #[must_use]
+    pub const fn new(top: ClassId, classes: Vec<ClassAst>) -> Self {
+        Self {
+            top,
+            classes,
+            kotlin: None,
+        }
+    }
+
     /// The classes and members of the unit by id, for many lookups while the unit is held
     /// immutably: [`UnitAstIndex`] answers [`class`](Self::class),
     /// [`method`](Self::method) and [`field`](Self::field) in constant time, where these
@@ -167,6 +183,15 @@ pub struct ClassAst {
     pub hidden: Option<HiddenReason>,
     /// Comments printed before the declaration.
     pub comments: Vec<Box<str>>,
+    /// Its Kotlin declaration, from metadata (`docs/KOTLIN.md` §5.2, §8); `None` for a class
+    /// printed from its JVM declarations. The Java printer ignores it.
+    pub kotlin: Option<Box<KotlinClassDecl>>,
+    /// What the Kotlin passes did here, in the order they ran (`docs/KOTLIN.md` §8). The
+    /// Java printer ignores it.
+    pub kotlin_log: Vec<(&'static str, KLog)>,
+    /// What the `COMMON` inner-classes, field-initialiser and enum passes removed, for the
+    /// verifier's Java lowering (`docs/VERIFY.md` §2.1). The Java printer ignores it.
+    pub folds: Vec<JavaFold>,
 }
 
 impl ClassAst {
@@ -190,6 +215,9 @@ impl ClassAst {
             members: Vec::new(),
             hidden: None,
             comments: Vec::new(),
+            kotlin: None,
+            kotlin_log: Vec::new(),
+            folds: Vec::new(),
         }
     }
 
@@ -557,6 +585,14 @@ pub struct MethodAst {
     /// inside a line written `\n` (`docs/DECOMPILE.md` §7). Empty unless a plugin's stage
     /// cleaned the method.
     pub notes: Vec<Box<str>>,
+    /// Its Kotlin declaration, from metadata (`docs/KOTLIN.md` §8); `None` for a method
+    /// printed from its JVM declaration. The Java printer ignores it.
+    pub kotlin: Option<Box<KotlinFunDecl>>,
+    /// What the Kotlin passes did here, in the order they ran. The Java printer ignores it.
+    pub kotlin_log: Vec<(&'static str, KLog)>,
+    /// What the Compose elision deleted, on every method it changed (`docs/KOTLIN.md` §4.4,
+    /// `docs/VERIFY.md` §6.3); the Kotlin printer marks such a method.
+    pub compose: Option<Box<ComposeElision>>,
 }
 
 impl MethodAst {
@@ -579,6 +615,9 @@ impl MethodAst {
             hidden: None,
             comments: Vec::new(),
             notes: Vec::new(),
+            kotlin: None,
+            kotlin_log: Vec::new(),
+            compose: None,
         }
     }
 
@@ -985,10 +1024,16 @@ pub enum HideKind {
     DeserializeLambda,
     /// Another reason, named by the pass that hid it.
     Pass(&'static str),
+    /// A member a Kotlin pass hid, with the rule that regenerates or absorbs it
+    /// (`docs/KOTLIN.md` §8).
+    Kotlin(KotlinHide),
 }
 
 impl fmt::Display for HideKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Self::Kotlin(k) = self {
+            return write!(f, "{k}");
+        }
         f.write_str(match self {
             Self::Bridge => "bridge",
             Self::DefaultConstructor => "default constructor",
@@ -1002,6 +1047,7 @@ impl fmt::Display for HideKind {
             Self::AssertionsDisabled => "$assertionsDisabled",
             Self::DeserializeLambda => "$deserializeLambda$",
             Self::Pass(p) => p,
+            Self::Kotlin(_) => "kotlin",
         })
     }
 }

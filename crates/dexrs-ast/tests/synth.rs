@@ -117,6 +117,7 @@ fn unit(w: &mut World, broken: bool) -> (UnitAst, MethodId) {
         UnitAst {
             top: c.id,
             classes: vec![c, inner],
+            kotlin: None,
         },
         run,
     )
@@ -316,6 +317,7 @@ fn ctor_unit(w: &mut World, broken: bool) -> UnitAst {
     UnitAst {
         top: c.id,
         classes: vec![c],
+        kotlin: None,
     }
 }
 

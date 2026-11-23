@@ -44,7 +44,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use dexrs_model::TypeId;
+use dexrs_model::{MethodId, TypeId};
+
+use crate::kotlin::{KType, PropertyId};
 
 /// The most types a query's walk over a class and its supertypes visits, the class
 /// included; a name recorded only past it is not found.
@@ -60,6 +62,20 @@ pub struct NameEnv {
     method_members: BTreeMap<TypeId, BTreeSet<Box<str>>>,
     supertypes: BTreeMap<TypeId, Vec<TypeId>>,
     interfaces: BTreeSet<TypeId>,
+    /// Kotlin printer facts ([`NameEnv::add_type_param_count`] and the others).
+    kotlin: KotlinEnv,
+}
+
+/// The facts only the Kotlin printer reads (`docs/KOTLIN.md` §5); unset, every query
+/// answers as for a Java class.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct KotlinEnv {
+    type_params: BTreeMap<TypeId, u16>,
+    overrides: BTreeSet<MethodId>,
+    override_rets: BTreeMap<MethodId, KType>,
+    facades: BTreeSet<TypeId>,
+    properties: BTreeMap<PropertyId, Box<str>>,
+    property_owners: BTreeMap<PropertyId, TypeId>,
 }
 
 impl NameEnv {
@@ -74,7 +90,95 @@ impl NameEnv {
             method_members: BTreeMap::new(),
             supertypes: BTreeMap::new(),
             interfaces: BTreeSet::new(),
+            kotlin: KotlinEnv {
+                type_params: BTreeMap::new(),
+                overrides: BTreeSet::new(),
+                override_rets: BTreeMap::new(),
+                facades: BTreeSet::new(),
+                properties: BTreeMap::new(),
+                property_owners: BTreeMap::new(),
+            },
         }
+    }
+
+    /// Kotlin: records that class `ty` declares `n` type parameters, so that a raw use of
+    /// it prints with `n` star projections (`List<*>`) and a raw creation with `n` `Any?`
+    /// arguments (`docs/KOTLIN.md` §5.3). The unit's own classes and the mapped JDK types
+    /// need no record; a generic type without one prints raw, which kotlinc rejects.
+    pub fn add_type_param_count(&mut self, ty: TypeId, n: u16) {
+        self.kotlin.type_params.insert(ty, n);
+    }
+
+    /// The number of type parameters recorded for `ty` ([`NameEnv::add_type_param_count`]).
+    #[must_use]
+    pub fn type_param_count(&self, ty: TypeId) -> Option<u16> {
+        self.kotlin.type_params.get(&ty).copied()
+    }
+
+    /// Kotlin: records that method `m` overrides or implements a method of a supertype
+    /// (framework ones included), so that its JVM-faithful declaration prints `override`
+    /// (`docs/KOTLIN.md` §5.2, which kotlinc requires). A method with a Kotlin declaration
+    /// takes it from [`KFlags::OVERRIDE`](crate::KFlags::OVERRIDE) instead.
+    pub fn add_override(&mut self, m: MethodId) {
+        self.kotlin.overrides.insert(m);
+    }
+
+    /// Whether `m` was recorded as overriding ([`NameEnv::add_override`]).
+    #[must_use]
+    pub fn is_override(&self, m: MethodId) -> bool {
+        self.kotlin.overrides.contains(&m)
+    }
+
+    /// Kotlin: records the overridden Kotlin return type of JVM-faithful method `m`
+    /// (`docs/KOTLIN.md` §5.3), so that its declaration prints that return type instead of
+    /// a nullable reference type.
+    pub fn add_override_ret(&mut self, m: MethodId, ty: KType) {
+        self.kotlin.override_rets.insert(m, ty);
+    }
+
+    /// The overridden Kotlin return type recorded for `m` ([`NameEnv::add_override_ret`]).
+    #[must_use]
+    pub fn override_ret(&self, m: MethodId) -> Option<&KType> {
+        self.kotlin.override_rets.get(&m)
+    }
+
+    /// Kotlin: records class `ty` as a file facade or multi-file part printed as Kotlin,
+    /// so that a call of one of its static methods prints as a call of the top-level
+    /// function (`f(..)`, the function imported) rather than `FacadeKt.f(..)`.
+    pub fn add_kotlin_facade(&mut self, ty: TypeId) {
+        self.kotlin.facades.insert(ty);
+    }
+
+    /// Whether `ty` was recorded as a Kotlin facade ([`NameEnv::add_kotlin_facade`]).
+    #[must_use]
+    pub fn is_kotlin_facade(&self, ty: TypeId) -> bool {
+        self.kotlin.facades.contains(&ty)
+    }
+
+    /// Kotlin: records the printed name of property `p` of another unit, for a
+    /// [`PropRef::Kotlin`](crate::PropRef::Kotlin) naming it (a property of the unit being
+    /// printed is named by its declaration).
+    pub fn add_kotlin_property(&mut self, p: PropertyId, name: &str) {
+        self.kotlin.properties.insert(p, name.into());
+    }
+
+    /// The name recorded for property `p` ([`NameEnv::add_kotlin_property`]).
+    #[must_use]
+    pub fn kotlin_property(&self, p: PropertyId) -> Option<&str> {
+        self.kotlin.properties.get(&p).map(|s| &**s)
+    }
+
+    /// Kotlin: records the owning class or facade type of cross-unit property `p`, so that
+    /// an unqualified [`PropRef::Kotlin`](crate::PropRef::Kotlin) can import or qualify it.
+    pub fn add_kotlin_property_owner(&mut self, p: PropertyId, owner: TypeId) {
+        self.kotlin.property_owners.insert(p, owner);
+    }
+
+    /// The owning type recorded for cross-unit property `p`
+    /// ([`NameEnv::add_kotlin_property_owner`]).
+    #[must_use]
+    pub fn kotlin_property_owner(&self, p: PropertyId) -> Option<TypeId> {
+        self.kotlin.property_owners.get(&p).copied()
     }
 
     /// Records `ty` as an interface (an annotation type included).
@@ -108,7 +212,7 @@ impl NameEnv {
 
     /// Whether a type of `class`'s supertype walk, `class` first, satisfies `f`. A class
     /// without recorded supertypes costs one call of `f` and no allocation.
-    fn any_in_walk(&self, class: TypeId, mut f: impl FnMut(TypeId) -> bool) -> bool {
+    pub(crate) fn any_in_walk(&self, class: TypeId, mut f: impl FnMut(TypeId) -> bool) -> bool {
         if f(class) {
             return true;
         }

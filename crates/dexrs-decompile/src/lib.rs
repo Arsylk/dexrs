@@ -52,6 +52,9 @@ mod export;
 mod finish;
 mod init_helper;
 mod json;
+mod kotlin_passes;
+mod kotlin_plan;
+mod kotlin_report;
 mod names;
 mod options;
 mod plan;
@@ -62,13 +65,15 @@ mod stage;
 mod stubs;
 mod supertypes;
 mod values;
+mod verifier;
 
-pub use driver::{UnitOutput, decompile_unit};
+pub use driver::{KotlinUnitOutput, UnitOutput, decompile_unit};
 pub use error::{DecompileError, Error, Result};
 pub use export::{
     ExportReport, ExportTimings, REPORT_FILE, UnitSummary, decompile_units, export, with_threads,
 };
 pub use finish::FinishRounds;
+pub use kotlin_report::{CensusRowReport, KotlinReport, KotlinUnitSummary, PassLogSummary};
 pub use options::{Budgets, DecompileOptions};
 pub use plan::{plan, plan_units};
 pub use report::{ClassReport, MethodReport, TierCounts};
@@ -79,6 +84,14 @@ pub use stage::{HooksRecord, LiftFailure, StageRun, ir_of, stage_records};
 /// Phase 3 pipeline. Re-exported so that a caller without plugins needs no dependency on
 /// `dexrs-plugin`.
 pub use dexrs_plugin::Hooks;
+
+/// The output target of [`DecompileOptions::target`] (`docs/KOTLIN.md` §1.1), re-exported so
+/// that a caller needs no dependency on `dexrs-structure`.
+pub use dexrs_structure::OutputTarget;
+
+/// The verifier's mode of [`DecompileOptions::verify`] (`docs/VERIFY.md` §7), re-exported so
+/// that a caller needs no dependency on `dexrs-verify`.
+pub use dexrs_verify::VerifyMode;
 
 use dexrs_model::classset::ClassSet;
 

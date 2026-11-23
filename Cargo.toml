@@ -17,6 +17,7 @@ members = [
     "crates/dexrs-structure",
     "crates/dexrs-idioms",
     "crates/dexrs-plugin",
+    "crates/dexrs-verify",
     "crates/dexrs-decompile",
     "crates/dexrs-naming",
     "crates/dexrs-deobf",
@@ -54,6 +55,7 @@ dexrs-types = { path = "crates/dexrs-types" }
 dexrs-structure = { path = "crates/dexrs-structure" }
 dexrs-idioms = { path = "crates/dexrs-idioms" }
 dexrs-plugin = { path = "crates/dexrs-plugin" }
+dexrs-verify = { path = "crates/dexrs-verify" }
 dexrs-decompile = { path = "crates/dexrs-decompile" }
 dexrs-naming = { path = "crates/dexrs-naming" }
 dexrs-deobf = { path = "crates/dexrs-deobf" }

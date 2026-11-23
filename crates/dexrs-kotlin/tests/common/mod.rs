@@ -8,6 +8,7 @@ pub mod dexbuild;
 pub mod json;
 pub mod kmjson;
 pub mod kmtext;
+pub mod plan_util;
 
 use std::fmt::Write as _;
 use std::path::Path;

@@ -22,7 +22,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dexrs_ast::{
     Body, ClassAst, Expr, ExprKind, FieldAst, JAnnotation, JElementValue, JParam, JRefQualifier,
-    JType, JTypeArg, MemberAst, MemberKey, MethodAst, Stmt, UnitAst,
+    JType, JTypeArg, JvmAnnotation, KInit, KType, KTypeArg, KTypeParam, MemberAst, MemberKey,
+    MethodAst, PropRef, RefTarget, Stmt, UnitAst, WhenCond,
 };
 use dexrs_ir::InvokeTarget;
 use dexrs_model::{ClassId, FieldId, MethodId, Program, Site, Symbols, TypeId};
@@ -169,6 +170,13 @@ fn printed_classes_with(
                 }
                 MemberAst::Method(x) if x.hidden.is_none() && shown(MemberKey::Method(x.id)) => {
                     placed_in_body(&x.body, &mut queue);
+                    if let Some(kf) = &x.kotlin {
+                        for p in &kf.params {
+                            if let Some(d) = &p.default {
+                                placed_in_expr(d, &mut queue);
+                            }
+                        }
+                    }
                 }
                 MemberAst::Synth(s) => placed_in_body(&s.body, &mut queue),
                 MemberAst::Field(f) if f.hidden.is_none() && shown(MemberKey::Field(f.id)) => {
@@ -187,28 +195,81 @@ fn printed_classes_with(
                 placed_in_expr(a, &mut queue);
             }
         }
+        if let Some(kd) = &c.kotlin {
+            if let Some(comp) = kd.companion {
+                if by_id.get(&comp).is_some_and(|k| k.hidden.is_none()) {
+                    queue.push(comp);
+                }
+            }
+            if let Some(primary) = &kd.primary {
+                for p in &primary.params {
+                    if let Some(d) = &p.default {
+                        placed_in_expr(d, &mut queue);
+                    }
+                }
+                if let Some(deleg) = &primary.delegation {
+                    for e in deleg {
+                        placed_in_expr(e, &mut queue);
+                    }
+                }
+            }
+            for prop in &kd.properties {
+                if let Some(e) = &prop.init {
+                    placed_in_expr(e, &mut queue);
+                }
+                if let Some(e) = &prop.delegate {
+                    placed_in_expr(e, &mut queue);
+                }
+                if let Some(b) = &prop.get_body {
+                    placed_in_body(b, &mut queue);
+                }
+                if let Some(b) = &prop.set_body {
+                    placed_in_body(b, &mut queue);
+                }
+            }
+            for init in &kd.init_order {
+                if let KInit::Block(stmts) = init {
+                    placed_in_stmts(stmts, 0, &mut queue);
+                }
+            }
+        }
     }
     out.into_iter().collect()
 }
 
 fn placed_in_body(body: &Body, out: &mut Vec<ClassId>) {
-    walk::for_each_stmt(&body.stmts, &mut |s| {
+    placed_in_stmts(&body.stmts, 0, out);
+}
+
+fn placed_in_stmts(stmts: &[Stmt], depth: usize, out: &mut Vec<ClassId>) {
+    if depth > WALK_DEPTH {
+        return;
+    }
+    for s in stmts {
         if let Stmt::LocalClass(c) = s {
             out.push(*c);
         }
-    });
-    walk::for_each_expr(&body.stmts, &mut |e| {
-        if let ExprKind::New { body: Some(c), .. } = &e.kind {
-            out.push(*c);
-        }
-    });
+        walk::stmt_parts(s, &mut |p| match p {
+            walk::Part::Stmts(list) => placed_in_stmts(list, depth + 1, out),
+            walk::Part::Expr(e) => placed_in_expr_at(e, depth + 1, out),
+        });
+    }
 }
 
 fn placed_in_expr(e: &Expr, out: &mut Vec<ClassId>) {
-    walk::for_each_expr_in(e, &mut |x| {
-        if let ExprKind::New { body: Some(c), .. } = &x.kind {
-            out.push(*c);
-        }
+    placed_in_expr_at(e, 0, out);
+}
+
+fn placed_in_expr_at(e: &Expr, depth: usize, out: &mut Vec<ClassId>) {
+    if depth > WALK_DEPTH {
+        return;
+    }
+    if let ExprKind::New { body: Some(c), .. } = &e.kind {
+        out.push(*c);
+    }
+    walk::expr_parts(e, &mut |p| match p {
+        walk::Part::Expr(x) => placed_in_expr_at(x, depth + 1, out),
+        walk::Part::Stmts(list) => placed_in_stmts(list, depth + 1, out),
     });
 }
 
@@ -349,6 +410,54 @@ impl Collector<'_> {
             self.ty(&rc.ty, 0);
             self.annotations(&rc.annotations);
         }
+        if let Some(kd) = &c.kotlin {
+            self.jvm_annotations(&kd.modifiers.jvm);
+            self.ktype_params(&kd.type_params);
+            for s in &kd.supertypes {
+                self.ktype(s, 0);
+            }
+            for d in &kd.locals {
+                self.ty(&d.ty, 0);
+                if let Some(kl) = &d.kotlin {
+                    self.ktype(&kl.ty, 0);
+                }
+            }
+            if let Some(primary) = &kd.primary {
+                for p in &primary.params {
+                    self.ktype(&p.ty, 0);
+                    if let Some(def) = &p.default {
+                        self.expr(def);
+                    }
+                }
+                if let Some(deleg) = &primary.delegation {
+                    for e in deleg {
+                        self.expr(e);
+                    }
+                }
+            }
+            for prop in &kd.properties {
+                self.ktype(&prop.ty, 0);
+                self.annotations(&prop.annotations);
+                self.jvm_annotations(&prop.modifiers.jvm);
+                if let Some(e) = &prop.init {
+                    self.expr(e);
+                }
+                if let Some(e) = &prop.delegate {
+                    self.expr(e);
+                }
+                if let Some(b) = &prop.get_body {
+                    self.body(b);
+                }
+                if let Some(b) = &prop.set_body {
+                    self.body(b);
+                }
+            }
+            for init in &kd.init_order {
+                if let KInit::Block(stmts) = init {
+                    self.stmts(stmts);
+                }
+            }
+        }
         for m in &c.members {
             match m {
                 MemberAst::Field(f) if f.hidden.is_none() && self.shown(MemberKey::Field(f.id)) => {
@@ -399,6 +508,20 @@ impl Collector<'_> {
         if let Some(v) = &m.default_value {
             self.element(v, 0);
         }
+        if let Some(kf) = &m.kotlin {
+            self.jvm_annotations(&kf.modifiers.jvm);
+            self.ktype_params(&kf.type_params);
+            if let Some(r) = &kf.receiver {
+                self.ktype(r, 0);
+            }
+            for p in &kf.params {
+                self.ktype(&p.ty, 0);
+                if let Some(def) = &p.default {
+                    self.expr(def);
+                }
+            }
+            self.ktype(&kf.ret, 0);
+        }
         self.params(&m.params, &m.body);
         if !m.has_no_body() {
             self.body(&m.body);
@@ -408,11 +531,23 @@ impl Collector<'_> {
     fn body(&mut self, body: &Body) {
         for d in &body.locals {
             self.ty(&d.ty, 0);
+            if let Some(kl) = &d.kotlin {
+                self.ktype(&kl.ty, 0);
+            }
         }
-        let mut stmts: Vec<&Stmt> = Vec::new();
-        let w = walk::for_each_stmt(&body.stmts, &mut |s| stmts.push(s));
-        self.out.truncated |= w.truncated;
-        for s in stmts {
+        self.stmts(&body.stmts);
+    }
+
+    fn stmts(&mut self, list: &[Stmt]) {
+        self.walk_stmts(list, 0);
+    }
+
+    fn walk_stmts(&mut self, list: &[Stmt], depth: usize) {
+        if depth > WALK_DEPTH {
+            self.out.truncated = true;
+            return;
+        }
+        for s in list {
             match s {
                 Stmt::CtorCall { ctor: Some(m), .. } => self.method_ref(*m),
                 Stmt::Switch { cases, .. } => {
@@ -437,23 +572,28 @@ impl Collector<'_> {
                 }
                 _ => {}
             }
-        }
-        let mut exprs: Vec<&Expr> = Vec::new();
-        let w = walk::for_each_expr(&body.stmts, &mut |e| exprs.push(e));
-        self.out.truncated |= w.truncated;
-        for e in exprs {
-            self.node(e);
+            walk::stmt_parts(s, &mut |p| match p {
+                walk::Part::Stmts(inner) => self.walk_stmts(inner, depth + 1),
+                walk::Part::Expr(e) => self.walk_expr(e, depth + 1),
+            });
         }
     }
 
-    /// Every expression inside `e`, `e` included.
+    /// Every expression and nested statement inside `e`, `e` included.
     fn expr(&mut self, e: &Expr) {
-        let mut exprs: Vec<&Expr> = Vec::new();
-        let w = walk::for_each_expr_in(e, &mut |x| exprs.push(x));
-        self.out.truncated |= w.truncated;
-        for x in exprs {
-            self.node(x);
+        self.walk_expr(e, 0);
+    }
+
+    fn walk_expr(&mut self, e: &Expr, depth: usize) {
+        if depth > WALK_DEPTH {
+            self.out.truncated = true;
+            return;
         }
+        self.node(e);
+        walk::expr_parts(e, &mut |p| match p {
+            walk::Part::Expr(x) => self.walk_expr(x, depth + 1),
+            walk::Part::Stmts(inner) => self.walk_stmts(inner, depth + 1),
+        });
     }
 
     /// The references of one expression node (not of its children).
@@ -501,10 +641,92 @@ impl Collector<'_> {
             // as a call of a synthesised method names its class.
             ExprKind::SynthCall { class, .. }
             | ExprKind::ExternCall { class, .. }
-            | ExprKind::ExternField { class, .. } => {
+            | ExprKind::ExternField { class, .. }
+            | ExprKind::ObjectRef(class) => {
                 self.out.types.insert(*class);
             }
+            ExprKind::KCall(kc) => self.method_ref(kc.target),
+            ExprKind::SafeCast { ty, .. } => self.ktype(ty, 0),
+            ExprKind::When(wx) => {
+                for arm in &wx.arms {
+                    for cond in &arm.conds {
+                        if let WhenCond::Is { ty, .. } = cond {
+                            self.ktype(ty, 0);
+                        }
+                    }
+                }
+            }
+            ExprKind::TryExpr { catches, .. } => {
+                for c in catches {
+                    self.ty(&c.ty, 0);
+                }
+            }
+            ExprKind::KLambda(kl) => {
+                if let Some(r) = &kl.receiver {
+                    self.ktype(r, 0);
+                }
+                if let Some(sam) = kl.sam_ctor {
+                    self.out.types.insert(sam);
+                }
+            }
+            ExprKind::CallableRef { target, .. } => match target {
+                RefTarget::Method(m) | RefTarget::Ctor(m) => self.method_ref(*m),
+                RefTarget::Property(prop) => self.prop_ref(prop),
+            },
+            ExprKind::PropertyRead { prop, .. } => self.prop_ref(prop),
             _ => {}
+        }
+    }
+
+    fn prop_ref(&mut self, prop: &PropRef) {
+        if let PropRef::JavaGetter { get, set } = prop {
+            self.method_ref(*get);
+            if let Some(s) = set {
+                self.method_ref(*s);
+            }
+        }
+    }
+
+    fn jvm_annotations(&mut self, list: &[JvmAnnotation]) {
+        for a in list {
+            if let JvmAnnotation::Throws(ts) = a {
+                for t in ts {
+                    self.out.types.insert(*t);
+                }
+            }
+        }
+    }
+
+    fn ktype_params(&mut self, list: &[KTypeParam]) {
+        for tp in list {
+            for b in &tp.bounds {
+                self.ktype(b, 0);
+            }
+        }
+    }
+
+    fn ktype(&mut self, t: &KType, depth: usize) {
+        if depth > WALK_DEPTH {
+            self.out.truncated = true;
+            return;
+        }
+        self.ty(&t.ty, depth);
+        for a in &t.args {
+            match a {
+                KTypeArg::Type(x) | KTypeArg::In(x) | KTypeArg::Out(x) => {
+                    self.ktype(x, depth + 1);
+                }
+                KTypeArg::Star => {}
+            }
+        }
+        if let Some(ft) = &t.fun_type {
+            if let Some(r) = &ft.receiver {
+                self.ktype(r, depth + 1);
+            }
+            for p in &ft.params {
+                self.ktype(p, depth + 1);
+            }
+            self.ktype(&ft.ret, depth + 1);
         }
     }
 
@@ -541,5 +763,222 @@ impl Collector<'_> {
             }
             JType::Prim(_) | JType::TypeVar { .. } | JType::Null => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dexrs_ast::{
+        ClassAst, KBlock, KCall, KClassKind, KInit, KLambda, KModifiers, KParam, KType,
+        KotlinClassDecl, KotlinFunDecl, LambdaOrigin, MemberAst, MethodAst, PropertyAst, UnitAst,
+        WhenArm, WhenExpr, WhenOrigin,
+    };
+    use dexrs_ir::InvokeKind;
+    use dexrs_model::{ClassId, MethodId, Symbols, TypeId};
+
+    #[test]
+    fn printed_refs_and_classes_cover_kotlin_ast_nodes() {
+        let top_id = ClassId(0);
+        let placed_anon = ClassId(1);
+        let placed_local = ClassId(2);
+        let top_ty = TypeId(0);
+        let obj_ty = TypeId(10);
+        let cast_ty = TypeId(11);
+        let is_ty = TypeId(12);
+        let sam_ty = TypeId(13);
+        let super_ty = TypeId(14);
+        let throws_ty = TypeId(15);
+        let prop_ty = TypeId(16);
+        let ret_ty = TypeId(17);
+
+        let kcall_m = MethodId(100);
+        let ref_m = MethodId(101);
+        let getter_m = MethodId(102);
+
+        let anon_expr = Expr::synth(
+            ExprKind::New {
+                outer: None,
+                ty: JType::class(obj_ty),
+                ctor: None,
+                args: vec![],
+                body: Some(placed_anon),
+            },
+            JType::class(obj_ty),
+        );
+
+        let mut body = Body::new();
+        body.stmts = vec![
+            Stmt::Expr(Expr::synth(
+                ExprKind::KCall(Box::new(KCall {
+                    recv: None,
+                    target: kcall_m,
+                    kind: InvokeKind::Static,
+                    args: vec![],
+                    suspend: false,
+                    composable: false,
+                    default: None,
+                })),
+                JType::VOID,
+            )),
+            Stmt::Expr(Expr::synth(
+                ExprKind::ObjectRef(obj_ty),
+                JType::class(obj_ty),
+            )),
+            Stmt::Expr(Expr::synth(
+                ExprKind::SafeCast {
+                    e: Box::new(Expr::lit(dexrs_ast::Literal::Null, JType::Null)),
+                    ty: Box::new(KType::not_null(JType::class(cast_ty))),
+                },
+                JType::class(cast_ty),
+            )),
+            Stmt::Expr(Expr::synth(
+                ExprKind::When(Box::new(WhenExpr {
+                    subject: None,
+                    arms: vec![WhenArm {
+                        conds: vec![WhenCond::Is {
+                            ty: KType::not_null(JType::class(is_ty)),
+                            negated: false,
+                        }],
+                        body: KBlock {
+                            stmts: vec![],
+                            value: None,
+                        },
+                    }],
+                    else_: None,
+                    origin: WhenOrigin::Chain,
+                    exhaustive: None,
+                })),
+                JType::VOID,
+            )),
+            Stmt::Expr(Expr::synth(
+                ExprKind::KLambda(Box::new(KLambda {
+                    params: vec![],
+                    body: KBlock {
+                        stmts: vec![],
+                        value: None,
+                    },
+                    suspend: false,
+                    composable: false,
+                    receiver: None,
+                    sam_ctor: Some(sam_ty),
+                    origin: LambdaOrigin::Impl(kcall_m),
+                })),
+                JType::Null,
+            )),
+            Stmt::Expr(Expr::synth(
+                ExprKind::CallableRef {
+                    recv: None,
+                    target: RefTarget::Method(ref_m),
+                    origin: None,
+                },
+                JType::Null,
+            )),
+            Stmt::Expr(Expr::synth(
+                ExprKind::PropertyRead {
+                    recv: None,
+                    prop: PropRef::JavaGetter {
+                        get: getter_m,
+                        set: None,
+                    },
+                },
+                JType::INT,
+            )),
+        ];
+
+        let mut method = MethodAst::new(
+            MethodId(1),
+            dexrs_ast::MethodKind::Instance,
+            dexrs_model::AccessFlags::PUBLIC,
+            JType::VOID,
+        );
+        method.body = body;
+        method.kotlin = Some(Box::new(KotlinFunDecl {
+            name: "f".into(),
+            modifiers: KModifiers {
+                visibility: dexrs_ast::KVisibility::Public,
+                modality: dexrs_ast::Modality::Final,
+                flags: dexrs_ast::KFlags::default(),
+                jvm: vec![JvmAnnotation::Throws(vec![throws_ty])],
+            },
+            type_params: vec![],
+            receiver: None,
+            receiver_local: None,
+            params: vec![KParam {
+                local: dexrs_ast::LocalId(0),
+                name: "x".into(),
+                ty: KType::not_null(JType::INT),
+                default: None,
+                vararg: false,
+            }],
+            ret: KType::not_null(JType::class(ret_ty)),
+        }));
+
+        let mut top = ClassAst::new(top_id, top_ty, dexrs_model::AccessFlags::PUBLIC);
+        top.members.push(MemberAst::Method(method));
+        top.kotlin = Some(Box::new(KotlinClassDecl {
+            kind: KClassKind::Class,
+            modifiers: KModifiers {
+                visibility: dexrs_ast::KVisibility::Public,
+                modality: dexrs_ast::Modality::Final,
+                flags: dexrs_ast::KFlags::default(),
+                jvm: vec![],
+            },
+            type_params: vec![],
+            supertypes: vec![KType::not_null(JType::class(super_ty))],
+            primary: None,
+            properties: vec![PropertyAst {
+                name: "p".into(),
+                ty: KType::not_null(JType::class(prop_ty)),
+                mutable: false,
+                field: None,
+                getter: None,
+                setter: None,
+                setter_access: None,
+                lateinit: false,
+                constant: false,
+                jvm_field: false,
+                init: Some(anon_expr),
+                delegate: None,
+                get_body: None,
+                set_body: None,
+                annotations: vec![],
+                modifiers: KModifiers {
+                    visibility: dexrs_ast::KVisibility::Public,
+                    modality: dexrs_ast::Modality::Final,
+                    flags: dexrs_ast::KFlags::default(),
+                    jvm: vec![],
+                },
+            }],
+            init_order: vec![KInit::Block(vec![Stmt::LocalClass(placed_local)])],
+            companion: None,
+            locals: vec![],
+        }));
+
+        let mut anon_cls = ClassAst::new(placed_anon, TypeId(20), dexrs_model::AccessFlags::PUBLIC);
+        anon_cls.hidden = Some(dexrs_ast::HiddenReason::new(dexrs_ast::HideKind::Anonymous));
+        let mut local_cls =
+            ClassAst::new(placed_local, TypeId(21), dexrs_model::AccessFlags::PUBLIC);
+        local_cls.hidden = Some(dexrs_ast::HiddenReason::new(dexrs_ast::HideKind::Anonymous));
+
+        let unit = UnitAst::new(top_id, vec![top, anon_cls, local_cls]);
+
+        let placed = printed_classes(&unit);
+        assert!(placed.contains(&top_id));
+        assert!(placed.contains(&placed_anon));
+        assert!(placed.contains(&placed_local));
+
+        let symbols = Symbols::default();
+        let refs = printed_refs(&unit, &symbols);
+        assert!(refs.methods.contains(&kcall_m));
+        assert!(refs.methods.contains(&ref_m));
+        assert!(refs.methods.contains(&getter_m));
+        for t in [
+            obj_ty, cast_ty, is_ty, sam_ty, super_ty, throws_ty, prop_ty, ret_ty,
+        ] {
+            assert!(refs.types.contains(&t), "missing type {t:?}");
+        }
+        assert!(refs.placed.contains(&placed_anon));
+        assert!(refs.placed.contains(&placed_local));
     }
 }

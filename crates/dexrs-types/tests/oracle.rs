@@ -304,12 +304,40 @@ fn line_measured(name: &str, c: &Counts) -> String {
     )
 }
 
+fn set_for<'a>(
+    fixture_name: &str,
+    base: Option<&'a dexrs_model::ClassSet>,
+    kotlin_sets: &'a mut BTreeMap<Vec<std::path::PathBuf>, dexrs_model::ClassSet>,
+) -> Option<&'a dexrs_model::ClassSet> {
+    let Some(rest) = fixture_name.strip_prefix("kotlin-") else {
+        return base;
+    };
+    let set_name = rest.split('.').next().unwrap_or(rest);
+    let Ok(jars) = dexrs_testkit::kotlin_fixture_classpath(set_name) else {
+        return base;
+    };
+    if jars.is_empty() {
+        return base;
+    }
+    if !kotlin_sets.contains_key(&jars) {
+        let Some(cs) = common::class_set_with_jars(&jars) else {
+            return base;
+        };
+        kotlin_sets.insert(jars.clone(), cs);
+    }
+    kotlin_sets.get(&jars)
+}
+
 #[test]
 fn types_oracle_on_the_debug_builds() {
     let set = common::android_set();
     if set.is_none() {
         println!("running without a framework class set");
     }
+    // Kotlin d8 and .r8 fixtures keep kotlin-stdlib and their set-specific libraries
+    // (kotlinx-coroutines, Compose runtime) on the classpath only; include those jars in
+    // their framework class set, cached per distinct classpath.
+    let mut kotlin_sets: BTreeMap<Vec<std::path::PathBuf>, dexrs_model::ClassSet> = BTreeMap::new();
     let t = Instant::now();
     let mut measured = Counts::default();
     let mut reported = Counts::default();
@@ -321,7 +349,8 @@ fn types_oracle_on_the_debug_builds() {
         if !debug {
             continue;
         }
-        let (c, misses) = run_fixture(&f.path, set);
+        let fset = set_for(&f.name, set, &mut kotlin_sets);
+        let (c, misses) = run_fixture(&f.path, fset);
         println!("{}", line(&f.name, &c));
         measured += c;
         for m in misses {
@@ -336,7 +365,8 @@ fn types_oracle_on_the_debug_builds() {
         if !other {
             continue;
         }
-        let (c, _) = run_fixture(&f.path, set);
+        let fset = set_for(&f.name, set, &mut kotlin_sets);
+        let (c, _) = run_fixture(&f.path, fset);
         println!("{}", line(&f.name, &c));
         reported += c;
     }

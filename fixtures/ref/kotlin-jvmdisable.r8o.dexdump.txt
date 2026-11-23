@@ -1,0 +1,776 @@
+Processing 'fixtures/dex/kotlin-jvmdisable.r8o.dex'...
+Opened 'fixtures/dex/kotlin-jvmdisable.r8o.dex', DEX version '038'
+DEX file header:
+magic               : 'dex\n038\0'
+checksum            : e35d5951
+signature           : 9219...1cc4
+file_size           : 6488
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 133
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 31
+type_ids_off        : 644 (0x000284)
+proto_ids_size      : 23
+proto_ids_off       : 768 (0x000300)
+field_ids_size      : 9
+field_ids_off       : 1044 (0x000414)
+method_ids_size     : 41
+method_ids_off      : 1116 (0x00045c)
+class_defs_size     : 5
+class_defs_off      : 1444 (0x0005a4)
+data_size           : 4884
+data_off            : 1604 (0x000644)
+
+Class #0            -
+  Class descriptor  : 'La;'
+  Access flags      : 0x0401 (PUBLIC ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in La;)
+      name          : 'a'
+      type          : '(IILjava/lang/String;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 5
+      ins           : 3
+      outs          : 3
+      insns size    : 54 16-bit code units
+000678:                                        |[000678] a.a:(IILjava/lang/String;)Ljava/lang/String;
+000688: 1220                                   |0000: const/4 v0, #int 2 // #2
+00068a: 3630 1200                              |0001: if-gt v0, v3, 0013 // +0012
+00068e: 1301 2500                              |0003: const/16 v1, #int 37 // #25
+000692: 3513 0e00                              |0005: if-ge v3, v1, 0013 // +000e
+000696: 7120 1000 3200                         |0007: invoke-static {v2, v3}, Ljava/lang/Integer;.toString:(II)Ljava/lang/String; // method@0010
+00069c: 0c02                                   |000a: move-result-object v2
+00069e: 6e10 1300 0200                         |000b: invoke-virtual {v2}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0013
+0006a4: 6e20 1400 2400                         |000e: invoke-virtual {v4, v2}, Ljava/lang/String;.concat:(Ljava/lang/String;)Ljava/lang/String; // method@0014
+0006aa: 0c02                                   |0011: move-result-object v2
+0006ac: 1102                                   |0012: return-object v2
+0006ae: 2202 0900                              |0013: new-instance v2, Ljava/lang/IllegalArgumentException; // type@0009
+0006b2: 2204 0400                              |0015: new-instance v4, Lc; // type@0004
+0006b6: 1301 2400                              |0017: const/16 v1, #int 36 // #24
+0006ba: 7030 0600 0401                         |0019: invoke-direct {v4, v0, v1}, Lc;.<init>:(II)V // method@0006
+0006c0: 2200 0e00                              |001c: new-instance v0, Ljava/lang/StringBuilder; // type@000e
+0006c4: 1a01 7700                              |001e: const-string v1, "radix " // string@0077
+0006c8: 7020 1700 1000                         |0020: invoke-direct {v0, v1}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0017
+0006ce: 6e20 1800 3000                         |0023: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0018
+0006d4: 1a03 0700                              |0026: const-string v3, " was not in valid range " // string@0007
+0006d8: 6e20 1a00 3000                         |0028: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001a
+0006de: 6e20 1900 4000                         |002b: invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0019
+0006e4: 6e10 1b00 0000                         |002e: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@001b
+0006ea: 0c03                                   |0031: move-result-object v3
+0006ec: 7020 0f00 3200                         |0032: invoke-direct {v2, v3}, Ljava/lang/IllegalArgumentException;.<init>:(Ljava/lang/String;)V // method@000f
+0006f2: 2702                                   |0035: throw v2
+      catches       : (none)
+      positions     :
+        0x0007 line=1
+        0x000e line=2
+        0x0013 line=3
+        0x0019 line=4
+        0x001c line=5
+      locals        :
+        0x0000 - 0x0036 reg=2 (null) I
+        0x0000 - 0x0036 reg=3 (null) I
+        0x0000 - 0x0036 reg=4 (null) Ljava/lang/String;
+
+    #1              : (in La;)
+      name          : 'b'
+      type          : '(I)Ljava/lang/String;'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 3
+      insns size    : 18 16-bit code units
+000644:                                        |[000644] a.b:(I)Ljava/lang/String;
+000654: dd02 0202                              |0000: and-int/lit8 v2, v2, #int 2 // #02
+000658: 3802 0500                              |0002: if-eqz v2, 0007 // +0005
+00065c: 1302 0a00                              |0004: const/16 v2, #int 10 // #a
+000660: 2803                                   |0006: goto 0009 // +0003
+000662: 1302 1000                              |0007: const/16 v2, #int 16 // #10
+000666: 1a00 0000                              |0009: const-string v0, "" // string@0000
+00066a: 1301 ff00                              |000b: const/16 v1, #int 255 // #ff
+00066e: 7130 0000 2100                         |000d: invoke-static {v1, v2, v0}, La;.a:(IILjava/lang/String;)Ljava/lang/String; // method@0000
+000674: 0c02                                   |0010: move-result-object v2
+000676: 1102                                   |0011: return-object v2
+      catches       : (none)
+      positions     :
+        0x0009 line=1
+      locals        :
+        0x0000 - 0x0012 reg=2 (null) I
+
+  Virtual methods   -
+  source_file_idx   : 118 (r8-map-id-d4c60d40a0f8f7db78727a2451e063115177b7121f75acec34c6cf494ac0a104)
+
+Class #1            -
+  Class descriptor  : 'Lb;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/util/Iterator;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lb;)
+      name          : 'a'
+      type          : 'I'
+      access        : 0x0011 (PUBLIC FINAL)
+    #1              : (in Lb;)
+      name          : 'b'
+      type          : 'Z'
+      access        : 0x0001 (PUBLIC)
+    #2              : (in Lb;)
+      name          : 'c'
+      type          : 'I'
+      access        : 0x0001 (PUBLIC)
+  Direct methods    -
+    #0              : (in Lb;)
+      name          : '<init>'
+      type          : '(II)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 4
+      ins           : 3
+      outs          : 1
+      insns size    : 18 16-bit code units
+000758:                                        |[000758] b.<init>:(II)V
+000768: 7010 1200 0100                         |0000: invoke-direct {v1}, Ljava/lang/Object;.<init>:()V // method@0012
+00076e: 5913 0000                              |0003: iput v3, v1, Lb;.a:I // field@0000
+000772: 3632 0400                              |0005: if-gt v2, v3, 0009 // +0004
+000776: 1210                                   |0007: const/4 v0, #int 1 // #1
+000778: 2802                                   |0008: goto 000a // +0002
+00077a: 1200                                   |0009: const/4 v0, #int 0 // #0
+00077c: 5c10 0100                              |000a: iput-boolean v0, v1, Lb;.b:Z // field@0001
+000780: 3900 0300                              |000c: if-nez v0, 000f // +0003
+000784: 0132                                   |000e: move v2, v3
+000786: 5912 0200                              |000f: iput v2, v1, Lb;.c:I // field@0002
+00078a: 0e00                                   |0011: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+        0x0001 line=2
+        0x0002 line=3
+        0x0003 line=4
+        0x0004 line=5
+        0x0005 line=6
+        0x0006 line=7
+        0x0007 line=8
+        0x0008 line=9
+        0x0009 line=10
+        0x000a line=11
+        0x000b line=12
+        0x000c line=13
+        0x000d line=14
+        0x000e line=15
+        0x000f line=16
+        0x0010 line=17
+        0x0011 line=18
+      locals        :
+        0x0000 - 0x0012 reg=1 this Lb;
+        0x0000 - 0x0012 reg=2 (null) I
+        0x0000 - 0x0012 reg=3 (null) I
+
+  Virtual methods   -
+    #0              : (in Lb;)
+      name          : 'hasNext'
+      type          : '()Z'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0006f4:                                        |[0006f4] b.hasNext:()Z
+000704: 5500 0100                              |0000: iget-boolean v0, v0, Lb;.b:Z // field@0001
+000708: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+        0x0001 line=2
+        0x0002 line=3
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lb;
+
+    #1              : (in Lb;)
+      name          : 'next'
+      type          : '()Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 1
+      insns size    : 29 16-bit code units
+00070c:                                        |[00070c] b.next:()Ljava/lang/Object;
+00071c: 5220 0200                              |0000: iget v0, v2, Lb;.c:I // field@0002
+000720: 5221 0000                              |0002: iget v1, v2, Lb;.a:I // field@0000
+000724: 3310 1000                              |0004: if-ne v0, v1, 0014 // +0010
+000728: 5521 0100                              |0006: iget-boolean v1, v2, Lb;.b:Z // field@0001
+00072c: 3801 0600                              |0008: if-eqz v1, 000e // +0006
+000730: 1201                                   |000a: const/4 v1, #int 0 // #0
+000732: 5c21 0100                              |000b: iput-boolean v1, v2, Lb;.b:Z // field@0001
+000736: 280b                                   |000d: goto 0018 // +000b
+000738: 2202 1900                              |000e: new-instance v2, Ljava/util/NoSuchElementException; // type@0019
+00073c: 7010 2000 0200                         |0010: invoke-direct {v2}, Ljava/util/NoSuchElementException;.<init>:()V // method@0020
+000742: 2702                                   |0013: throw v2
+000744: d801 0001                              |0014: add-int/lit8 v1, v0, #int 1 // #01
+000748: 5921 0200                              |0016: iput v1, v2, Lb;.c:I // field@0002
+00074c: 7110 1100 0000                         |0018: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@0011
+000752: 0c02                                   |001b: move-result-object v2
+000754: 1102                                   |001c: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+        0x0001 line=2
+        0x0002 line=3
+        0x0003 line=4
+        0x0004 line=5
+        0x0005 line=6
+        0x0006 line=7
+        0x0007 line=8
+        0x0008 line=9
+        0x0009 line=10
+        0x000a line=11
+        0x000b line=12
+        0x000c line=13
+        0x000d line=14
+        0x000e line=15
+        0x000f line=16
+        0x0010 line=17
+        0x0011 line=18
+        0x0012 line=19
+        0x0013 line=20
+        0x0014 line=21
+        0x0015 line=22
+        0x0016 line=23
+        0x0017 line=24
+        0x0018 line=25
+        0x0019 line=26
+        0x001a line=27
+        0x001b line=28
+        0x001c line=29
+      locals        :
+        0x0000 - 0x001d reg=2 this Lb;
+
+    #2              : (in Lb;)
+      name          : 'remove'
+      type          : '()V'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 8 16-bit code units
+00078c:                                        |[00078c] b.remove:()V
+00079c: 2201 1000                              |0000: new-instance v1, Ljava/lang/UnsupportedOperationException; // type@0010
+0007a0: 1a00 4400                              |0002: const-string v0, "Operation is not supported for read-only collection" // string@0044
+0007a4: 7020 1c00 0100                         |0004: invoke-direct {v1, v0}, Ljava/lang/UnsupportedOperationException;.<init>:(Ljava/lang/String;)V // method@001c
+0007aa: 2701                                   |0007: throw v1
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+        0x0001 line=2
+        0x0002 line=3
+        0x0003 line=4
+        0x0004 line=5
+        0x0005 line=6
+        0x0006 line=7
+        0x0007 line=8
+      locals        :
+        0x0000 - 0x0008 reg=1 this Lb;
+
+  source_file_idx   : 118 (r8-map-id-d4c60d40a0f8f7db78727a2451e063115177b7121f75acec34c6cf494ac0a104)
+
+Class #2            -
+  Class descriptor  : 'Lc;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/Iterable;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lc;)
+      name          : 'a'
+      type          : 'B'
+      access        : 0x0011 (PUBLIC FINAL)
+    #1              : (in Lc;)
+      name          : 'b'
+      type          : 'I'
+      access        : 0x0011 (PUBLIC FINAL)
+  Direct methods    -
+    #0              : (in Lc;)
+      name          : '<init>'
+      type          : '(II)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 1
+      insns size    : 12 16-bit code units
+000890:                                        |[000890] c.<init>:(II)V
+0008a0: 7010 1200 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0012
+0008a6: 5d01 0300                              |0003: iput-byte v1, v0, Lc;.a:B // field@0003
+0008aa: 3521 0400                              |0005: if-ge v1, v2, 0009 // +0004
+0008ae: d802 0200                              |0007: add-int/lit8 v2, v2, #int 0 // #00
+0008b2: 5902 0400                              |0009: iput v2, v0, Lc;.b:I // field@0004
+0008b6: 0e00                                   |000b: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+        0x0001 line=2
+        0x0002 line=3
+        0x0003 line=4
+        0x0004 line=5
+        0x0005 line=6
+        0x0006 line=7
+        0x0007 line=8
+        0x0008 line=9
+        0x0009 line=10
+        0x000a line=11
+        0x000b line=12
+      locals        :
+        0x0000 - 0x000c reg=0 this Lc;
+        0x0000 - 0x000c reg=1 (null) I
+        0x0000 - 0x000c reg=2 (null) I
+
+  Virtual methods   -
+    #0              : (in Lc;)
+      name          : 'equals'
+      type          : '(Ljava/lang/Object;)Z'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 5
+      ins           : 2
+      outs          : 0
+      insns size    : 33 16-bit code units
+0007ac:                                        |[0007ac] c.equals:(Ljava/lang/Object;)Z
+0007bc: 2040 0400                              |0000: instance-of v0, v4, Lc; // type@0004
+0007c0: 3800 1d00                              |0002: if-eqz v0, 001f // +001d
+0007c4: 5630 0300                              |0004: iget-byte v0, v3, Lc;.a:B // field@0003
+0007c8: 5233 0400                              |0006: iget v3, v3, Lc;.b:I // field@0004
+0007cc: 3730 0b00                              |0008: if-le v0, v3, 0013 // +000b
+0007d0: 0741                                   |000a: move-object v1, v4
+0007d2: 1f01 0400                              |000b: check-cast v1, Lc; // type@0004
+0007d6: 5612 0300                              |000d: iget-byte v2, v1, Lc;.a:B // field@0003
+0007da: 5211 0400                              |000f: iget v1, v1, Lc;.b:I // field@0004
+0007de: 3612 0c00                              |0011: if-gt v2, v1, 001d // +000c
+0007e2: 1f04 0400                              |0013: check-cast v4, Lc; // type@0004
+0007e6: 5641 0300                              |0015: iget-byte v1, v4, Lc;.a:B // field@0003
+0007ea: 3310 0800                              |0017: if-ne v0, v1, 001f // +0008
+0007ee: 5244 0400                              |0019: iget v4, v4, Lc;.b:I // field@0004
+0007f2: 3343 0400                              |001b: if-ne v3, v4, 001f // +0004
+0007f6: 1213                                   |001d: const/4 v3, #int 1 // #1
+0007f8: 0f03                                   |001e: return v3
+0007fa: 1203                                   |001f: const/4 v3, #int 0 // #0
+0007fc: 0f03                                   |0020: return v3
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+        0x0004 line=2
+        0x000a line=3
+        0x000d line=4
+        0x000f line=5
+        0x0013 line=6
+        0x0015 line=7
+        0x0019 line=8
+      locals        :
+        0x0000 - 0x0021 reg=3 this Lc;
+        0x0000 - 0x0021 reg=4 (null) Ljava/lang/Object;
+
+    #1              : (in Lc;)
+      name          : 'hashCode'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 12 16-bit code units
+000800:                                        |[000800] c.hashCode:()I
+000810: 5610 0300                              |0000: iget-byte v0, v1, Lc;.a:B // field@0003
+000814: 5211 0400                              |0002: iget v1, v1, Lc;.b:I // field@0004
+000818: 3710 0400                              |0004: if-le v0, v1, 0008 // +0004
+00081c: 12f1                                   |0006: const/4 v1, #int -1 // #ff
+00081e: 0f01                                   |0007: return v1
+000820: da00 001f                              |0008: mul-int/lit8 v0, v0, #int 31 // #1f
+000824: b010                                   |000a: add-int/2addr v0, v1
+000826: 0f00                                   |000b: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+        0x0001 line=2
+        0x0002 line=3
+        0x0003 line=4
+        0x0004 line=5
+        0x0005 line=6
+        0x0006 line=7
+        0x0007 line=8
+        0x0008 line=9
+        0x0009 line=10
+        0x000a line=11
+        0x000b line=12
+      locals        :
+        0x0000 - 0x000c reg=1 this Lc;
+
+    #2              : (in Lc;)
+      name          : 'iterator'
+      type          : '()Ljava/util/Iterator;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 3
+      insns size    : 10 16-bit code units
+00086c:                                        |[00086c] c.iterator:()Ljava/util/Iterator;
+00087c: 2200 0300                              |0000: new-instance v0, Lb; // type@0003
+000880: 5621 0300                              |0002: iget-byte v1, v2, Lc;.a:B // field@0003
+000884: 5222 0400                              |0004: iget v2, v2, Lc;.b:I // field@0004
+000888: 7030 0200 1002                         |0006: invoke-direct {v0, v1, v2}, Lb;.<init>:(II)V // method@0002
+00088e: 1100                                   |0009: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+        0x0001 line=2
+        0x0002 line=3
+        0x0003 line=4
+        0x0004 line=5
+        0x0005 line=6
+        0x0006 line=7
+        0x0007 line=8
+        0x0008 line=9
+        0x0009 line=10
+      locals        :
+        0x0000 - 0x000a reg=2 this Lc;
+
+    #3              : (in Lc;)
+      name          : 'toString'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 25 16-bit code units
+000828:                                        |[000828] c.toString:()Ljava/lang/String;
+000838: 2200 0e00                              |0000: new-instance v0, Ljava/lang/StringBuilder; // type@000e
+00083c: 7010 1600 0000                         |0002: invoke-direct {v0}, Ljava/lang/StringBuilder;.<init>:()V // method@0016
+000842: 5621 0300                              |0005: iget-byte v1, v2, Lc;.a:B // field@0003
+000846: 6e20 1800 1000                         |0007: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0018
+00084c: 1a01 1100                              |000a: const-string v1, ".." // string@0011
+000850: 6e20 1a00 1000                         |000c: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001a
+000856: 5222 0400                              |000f: iget v2, v2, Lc;.b:I // field@0004
+00085a: 6e20 1800 2000                         |0011: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0018
+000860: 6e10 1b00 0000                         |0014: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@001b
+000866: 0c02                                   |0017: move-result-object v2
+000868: 1102                                   |0018: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+        0x0001 line=2
+        0x0002 line=3
+        0x0003 line=4
+        0x0004 line=5
+        0x0005 line=6
+        0x0006 line=7
+        0x0007 line=8
+        0x0008 line=9
+        0x0009 line=10
+        0x000a line=11
+        0x000b line=12
+        0x000c line=13
+        0x000d line=14
+        0x000e line=15
+        0x000f line=16
+        0x0010 line=17
+        0x0011 line=18
+        0x0012 line=19
+        0x0013 line=20
+        0x0014 line=21
+        0x0015 line=22
+        0x0016 line=23
+        0x0017 line=24
+        0x0018 line=25
+      locals        :
+        0x0000 - 0x0019 reg=2 this Lc;
+
+  source_file_idx   : 118 (r8-map-id-d4c60d40a0f8f7db78727a2451e063115177b7121f75acec34c6cf494ac0a104)
+
+Class #3            -
+  Class descriptor  : 'Lfx/kotlin/jvmdisable/DefaultsKt;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/jvmdisable/DefaultsKt;)
+      name          : 'main'
+      type          : '()V'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 10 16-bit code units
+000ae0:                                        |[000ae0] fx.kotlin.jvmdisable.DefaultsKt.main:()V
+000af0: 7100 0d00 0000                         |0000: invoke-static {}, Lfx/kotlin/jvmdisable/DefaultsKt;.useAll:()Ljava/lang/String; // method@000d
+000af6: 0c00                                   |0003: move-result-object v0
+000af8: 6201 0500                              |0004: sget-object v1, Ljava/lang/System;.out:Ljava/io/PrintStream; // field@0005
+000afc: 6e20 0e00 0100                         |0006: invoke-virtual {v1, v0}, Ljava/io/PrintStream;.println:(Ljava/lang/Object;)V // method@000e
+000b02: 0e00                                   |0009: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+        0x0001 line=2
+        0x0002 line=3
+        0x0003 line=4
+        0x0004 line=5
+        0x0005 line=6
+        0x0006 line=7
+        0x0007 line=8
+        0x0008 line=9
+        0x0009 line=10
+      locals        :
+
+    #1              : (in Lfx/kotlin/jvmdisable/DefaultsKt;)
+      name          : 'main'
+      type          : '([Ljava/lang/String;)V'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 4 16-bit code units
+000b04:                                        |[000b04] fx.kotlin.jvmdisable.DefaultsKt.main:([Ljava/lang/String;)V
+000b14: 7100 0b00 0000                         |0000: invoke-static {}, Lfx/kotlin/jvmdisable/DefaultsKt;.main:()V // method@000b
+000b1a: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=11
+      locals        :
+        0x0000 - 0x0004 reg=0 (null) [Ljava/lang/String;
+
+    #2              : (in Lfx/kotlin/jvmdisable/DefaultsKt;)
+      name          : 'useAll'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 11
+      ins           : 0
+      outs          : 3
+      insns size    : 268 16-bit code units
+0008b8:                                        |[0008b8] fx.kotlin.jvmdisable.DefaultsKt.useAll:()Ljava/lang/String;
+0008c8: 2200 0e00                              |0000: new-instance v0, Ljava/lang/StringBuilder; // type@000e
+0008cc: 1a01 6500                              |0002: const-string v1, "hi " // string@0065
+0008d0: 7020 1700 1000                         |0004: invoke-direct {v0, v1}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0017
+0008d6: 1a02 1800                              |0007: const-string v2, "Bob" // string@0018
+0008da: 6e20 1a00 2000                         |0009: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001a
+0008e0: 1a02 1000                              |000c: const-string v2, ", I am " // string@0010
+0008e4: 6e20 1a00 2000                         |000e: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001a
+0008ea: 1a03 1b00                              |0011: const-string v3, "Dr. Ada" // string@001b
+0008ee: 6e20 1a00 3000                         |0013: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001a
+0008f4: 6e10 1b00 0000                         |0016: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@001b
+0008fa: 0c00                                   |0019: move-result-object v0
+0008fc: 1a04 0800                              |001a: const-string v4, "!" // string@0008
+000900: 6e20 1400 4000                         |001c: invoke-virtual {v0, v4}, Ljava/lang/String;.concat:(Ljava/lang/String;)Ljava/lang/String; // method@0014
+000906: 0c00                                   |001f: move-result-object v0
+000908: 2205 0e00                              |0020: new-instance v5, Ljava/lang/StringBuilder; // type@000e
+00090c: 7020 1700 1500                         |0022: invoke-direct {v5, v1}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0017
+000912: 1a06 5200                              |0025: const-string v6, "all" // string@0052
+000916: 6e20 1a00 6500                         |0027: invoke-virtual {v5, v6}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001a
+00091c: 6e20 1a00 2500                         |002a: invoke-virtual {v5, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001a
+000922: 6e20 1a00 3500                         |002d: invoke-virtual {v5, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001a
+000928: 6e10 1b00 0500                         |0030: invoke-virtual {v5}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@001b
+00092e: 0c03                                   |0033: move-result-object v3
+000930: 6e20 1400 4300                         |0034: invoke-virtual {v3, v4}, Ljava/lang/String;.concat:(Ljava/lang/String;)Ljava/lang/String; // method@0014
+000936: 0c03                                   |0037: move-result-object v3
+000938: 6204 0800                              |0038: sget-object v4, Ljava/util/Locale;.ROOT:Ljava/util/Locale; // field@0008
+00093c: 6e20 1500 4300                         |003a: invoke-virtual {v3, v4}, Ljava/lang/String;.toUpperCase:(Ljava/util/Locale;)Ljava/lang/String; // method@0015
+000942: 0c03                                   |003d: move-result-object v3
+000944: 6e10 1300 0300                         |003e: invoke-virtual {v3}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0013
+00094a: 2204 0e00                              |0041: new-instance v4, Ljava/lang/StringBuilder; // type@000e
+00094e: 1a05 1c00                              |0043: const-string v5, "Dr. Ada " // string@001c
+000952: 7020 1700 5400                         |0045: invoke-direct {v4, v5}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0017
+000958: 6e20 1a00 0400                         |0048: invoke-virtual {v4, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001a
+00095e: 1a00 0500                              |004b: const-string v0, " " // string@0005
+000962: 6e20 1a00 0400                         |004d: invoke-virtual {v4, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001a
+000968: 6e20 1a00 3400                         |0050: invoke-virtual {v4, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001a
+00096e: 6e10 1b00 0400                         |0053: invoke-virtual {v4}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@001b
+000974: 0c03                                   |0056: move-result-object v3
+000976: 2204 1600                              |0057: new-instance v4, Ljava/util/ArrayList; // type@0016
+00097a: 7010 1d00 0400                         |0059: invoke-direct {v4}, Ljava/util/ArrayList;.<init>:()V // method@001d
+000980: 1255                                   |005c: const/4 v5, #int 5 // #5
+000982: 0156                                   |005d: move v6, v5
+000984: 6e10 1f00 0400                         |005e: invoke-virtual {v4}, Ljava/util/ArrayList;.size:()I // method@001f
+00098a: 0a07                                   |0061: move-result v7
+00098c: 1208                                   |0062: const/4 v8, #int 0 // #0
+00098e: 1239                                   |0063: const/4 v9, #int 3 // #3
+000990: 3597 1400                              |0064: if-ge v7, v9, 0078 // +0014
+000994: 3d06 0900                              |0066: if-lez v6, 006f // +0009
+000998: d807 06ff                              |0068: add-int/lit8 v7, v6, #int -1 // #ff
+00099c: 7110 1100 0600                         |006a: invoke-static {v6}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@0011
+0009a2: 0c06                                   |006d: move-result-object v6
+0009a4: 2803                                   |006e: goto 0071 // +0003
+0009a6: 0167                                   |006f: move v7, v6
+0009a8: 0786                                   |0070: move-object v6, v8
+0009aa: 3806 0700                              |0071: if-eqz v6, 0078 // +0007
+0009ae: 6e20 1e00 6400                         |0073: invoke-virtual {v4, v6}, Ljava/util/ArrayList;.add:(Ljava/lang/Object;)Z // method@001e
+0009b4: 0176                                   |0076: move v6, v7
+0009b6: 28e7                                   |0077: goto 005e // -0019
+0009b8: 2206 1600                              |0078: new-instance v6, Ljava/util/ArrayList; // type@0016
+0009bc: 7010 1d00 0600                         |007a: invoke-direct {v6}, Ljava/util/ArrayList;.<init>:()V // method@001d
+0009c2: 1227                                   |007d: const/4 v7, #int 2 // #2
+0009c4: 0179                                   |007e: move v9, v7
+0009c6: 6e10 1f00 0600                         |007f: invoke-virtual {v6}, Ljava/util/ArrayList;.size:()I // method@001f
+0009cc: 0a0a                                   |0082: move-result v10
+0009ce: 355a 1400                              |0083: if-ge v10, v5, 0097 // +0014
+0009d2: 3d09 0900                              |0085: if-lez v9, 008e // +0009
+0009d6: d80a 09ff                              |0087: add-int/lit8 v10, v9, #int -1 // #ff
+0009da: 7110 1100 0900                         |0089: invoke-static {v9}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@0011
+0009e0: 0c09                                   |008c: move-result-object v9
+0009e2: 2803                                   |008d: goto 0090 // +0003
+0009e4: 019a                                   |008e: move v10, v9
+0009e6: 0789                                   |008f: move-object v9, v8
+0009e8: 3809 0700                              |0090: if-eqz v9, 0097 // +0007
+0009ec: 6e20 1e00 9600                         |0092: invoke-virtual {v6, v9}, Ljava/util/ArrayList;.add:(Ljava/lang/Object;)Z // method@001e
+0009f2: 01a9                                   |0095: move v9, v10
+0009f4: 28e9                                   |0096: goto 007f // -0017
+0009f6: 2208 0e00                              |0097: new-instance v8, Ljava/lang/StringBuilder; // type@000e
+0009fa: 7010 1600 0800                         |0099: invoke-direct {v8}, Ljava/lang/StringBuilder;.<init>:()V // method@0016
+000a00: 6e20 1900 4800                         |009c: invoke-virtual {v8, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0019
+000a06: 6e20 1900 6800                         |009f: invoke-virtual {v8, v6}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0019
+000a0c: 6e10 1b00 0800                         |00a2: invoke-virtual {v8}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@001b
+000a12: 0c04                                   |00a5: move-result-object v4
+000a14: 1266                                   |00a6: const/4 v6, #int 6 // #6
+000a16: 7110 0100 0600                         |00a7: invoke-static {v6}, La;.b:(I)Ljava/lang/String; // method@0001
+000a1c: 0c06                                   |00aa: move-result-object v6
+000a1e: 1248                                   |00ab: const/4 v8, #int 4 // #4
+000a20: 7110 0100 0800                         |00ac: invoke-static {v8}, La;.b:(I)Ljava/lang/String; // method@0001
+000a26: 0c08                                   |00af: move-result-object v8
+000a28: 1a09 1200                              |00b0: const-string v9, "0b" // string@0012
+000a2c: 7130 0000 7509                         |00b2: invoke-static {v5, v7, v9}, La;.a:(IILjava/lang/String;)Ljava/lang/String; // method@0000
+000a32: 0c05                                   |00b5: move-result-object v5
+000a34: 2207 0e00                              |00b6: new-instance v7, Ljava/lang/StringBuilder; // type@000e
+000a38: 7020 1700 6700                         |00b8: invoke-direct {v7, v6}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0017
+000a3e: 6e20 1a00 0700                         |00bb: invoke-virtual {v7, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001a
+000a44: 6e20 1a00 8700                         |00be: invoke-virtual {v7, v8}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001a
+000a4a: 6e20 1a00 0700                         |00c1: invoke-virtual {v7, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001a
+000a50: 6e20 1a00 5700                         |00c4: invoke-virtual {v7, v5}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001a
+000a56: 1a00 0600                              |00c7: const-string v0, " left" // string@0006
+000a5a: 6e20 1a00 0700                         |00c9: invoke-virtual {v7, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001a
+000a60: 6e10 1b00 0700                         |00cc: invoke-virtual {v7}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@001b
+000a66: 0c00                                   |00cf: move-result-object v0
+000a68: 2205 0e00                              |00d0: new-instance v5, Ljava/lang/StringBuilder; // type@000e
+000a6c: 7020 1700 1500                         |00d2: invoke-direct {v5, v1}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0017
+000a72: 1a01 8000                              |00d5: const-string v1, "x" // string@0080
+000a76: 6e20 1a00 1500                         |00d7: invoke-virtual {v5, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001a
+000a7c: 6e20 1a00 2500                         |00da: invoke-virtual {v5, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001a
+000a82: 1a01 0900                              |00dd: const-string v1, "#3 abc" // string@0009
+000a86: 6e20 1a00 1500                         |00df: invoke-virtual {v5, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001a
+000a8c: 6e10 1b00 0500                         |00e2: invoke-virtual {v5}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@001b
+000a92: 0c01                                   |00e5: move-result-object v1
+000a94: 1a02 0a00                              |00e6: const-string v2, "#3 abc " // string@000a
+000a98: 6e20 1400 1200                         |00e8: invoke-virtual {v2, v1}, Ljava/lang/String;.concat:(Ljava/lang/String;)Ljava/lang/String; // method@0014
+000a9e: 0c01                                   |00eb: move-result-object v1
+000aa0: 2202 0e00                              |00ec: new-instance v2, Ljava/lang/StringBuilder; // type@000e
+000aa4: 7020 1700 3200                         |00ee: invoke-direct {v2, v3}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@0017
+000aaa: 1a03 0300                              |00f1: const-string v3, "\n" // string@0003
+000aae: 6e20 1a00 3200                         |00f3: invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001a
+000ab4: 6e20 1a00 4200                         |00f6: invoke-virtual {v2, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001a
+000aba: 1a04 0400                              |00f9: const-string v4, "\nleft+right 1\n6 18\n" // string@0004
+000abe: 6e20 1a00 4200                         |00fb: invoke-virtual {v2, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001a
+000ac4: 6e20 1a00 0200                         |00fe: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001a
+000aca: 6e20 1a00 3200                         |0101: invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001a
+000ad0: 6e20 1a00 1200                         |0104: invoke-virtual {v2, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@001a
+000ad6: 6e10 1b00 0200                         |0107: invoke-virtual {v2}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@001b
+000adc: 0c00                                   |010a: move-result-object v0
+000ade: 1100                                   |010b: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+        0x001a line=2
+        0x0020 line=3
+        0x0034 line=4
+        0x0038 line=5
+        0x0041 line=6
+        0x0057 line=7
+        0x005e line=8
+        0x006a line=9
+        0x0073 line=10
+        0x0078 line=11
+        0x007f line=12
+        0x0089 line=13
+        0x0092 line=14
+        0x0097 line=15
+        0x00a7 line=16
+        0x00d0 line=17
+        0x00e6 line=18
+        0x00ec line=19
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 118 (r8-map-id-d4c60d40a0f8f7db78727a2451e063115177b7121f75acec34c6cf494ac0a104)
+
+Class #4            -
+  Class descriptor  : 'Lkotlin/Metadata;'
+  Access flags      : 0x2601 (PUBLIC INTERFACE ABSTRACT ANNOTATION)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/annotation/Annotation;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lkotlin/Metadata;)
+      name          : 'bv'
+      type          : '()[I'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #1              : (in Lkotlin/Metadata;)
+      name          : 'd1'
+      type          : '()[Ljava/lang/String;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #2              : (in Lkotlin/Metadata;)
+      name          : 'd2'
+      type          : '()[Ljava/lang/String;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #3              : (in Lkotlin/Metadata;)
+      name          : 'k'
+      type          : '()I'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #4              : (in Lkotlin/Metadata;)
+      name          : 'mv'
+      type          : '()[I'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #5              : (in Lkotlin/Metadata;)
+      name          : 'pn'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #6              : (in Lkotlin/Metadata;)
+      name          : 'xi'
+      type          : '()I'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+    #7              : (in Lkotlin/Metadata;)
+      name          : 'xs'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+  source_file_idx   : 118 (r8-map-id-d4c60d40a0f8f7db78727a2451e063115177b7121f75acec34c6cf494ac0a104)
+

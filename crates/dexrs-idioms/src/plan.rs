@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use dexrs_ast::{AliasTable, NameEnv};
+use dexrs_ast::{AliasTable, GroupId, NameEnv};
 use dexrs_ir::MethodIr;
 use dexrs_model::{ClassId, FieldId, MethodId, Prim, Program, Symbols, TypeId};
 
@@ -354,6 +354,29 @@ pub trait StagePlan: Send + Sync + fmt::Debug {
     fn as_any(&self) -> &dyn Any;
 }
 
+/// The plan's view of the Kotlin plan (`docs/KOTLIN.md` §2.1), present under
+/// `--target kotlin` only: which units print as Kotlin and the file group of each.
+///
+/// It is data only, on the pattern of [`StagePlan`]: `dexrs-kotlin` implements it for its
+/// own plan value, which this crate cannot name, and the Kotlin passes reach that value
+/// through [`as_any`](Self::as_any). `dexrs-decompile` reads
+/// [`is_kotlin_unit`](Self::is_kotlin_unit) to choose a unit's pass list,
+/// [`file_group`](Self::file_group) in `export`, and the rest through `as_any`.
+pub trait KotlinPlan: Send + Sync + fmt::Debug {
+    /// Whether unit `unit` prints as Kotlin: its final language, after every Java fallback
+    /// of `docs/KOTLIN.md` §6.2. The only place that decides (§1.2).
+    fn is_kotlin_unit(&self, unit: UnitId) -> bool;
+
+    /// The file group of unit `unit` (`docs/KOTLIN.md` §1.3): the units of one group print
+    /// into one `.kt` file. A Java unit, and a Kotlin unit alone in its file, is its own
+    /// group.
+    fn file_group(&self, unit: UnitId) -> GroupId;
+
+    /// The implementation as [`Any`], so that the Kotlin passes and `dexrs-decompile` can
+    /// reach it.
+    fn as_any(&self) -> &dyn Any;
+}
+
 /// The parts of a plan, computed by `dexrs-decompile`'s `plan()`.
 #[derive(Clone, Debug, Default)]
 pub struct PlanParts {
@@ -387,6 +410,7 @@ pub struct Plan {
     inner: Option<InnerTable>,
     this_keeping: ThisKeepingCtors,
     stage: Option<Arc<dyn StagePlan>>,
+    kotlin: Option<Arc<dyn KotlinPlan>>,
     /// The `throws` clause of the constructor `docs/DECOMPILE.md` §9 synthesises for each
     /// class that gets one, `None` when the plan holds no such table.
     synthesised_ctors: Option<BTreeMap<ClassId, Box<[TypeId]>>>,
@@ -486,6 +510,7 @@ impl Plan {
             inner: None,
             this_keeping: ThisKeepingCtors::builtin(),
             stage: None,
+            kotlin: None,
             synthesised_ctors: None,
         })
     }
@@ -502,6 +527,20 @@ impl Plan {
     #[must_use]
     pub fn stage(&self) -> Option<&dyn StagePlan> {
         self.stage.as_deref()
+    }
+
+    /// The plan with the Kotlin plan (`docs/KOTLIN.md` §2.1), under `--target kotlin`;
+    /// without it (the default, and always under `--target java`) every unit is Java.
+    #[must_use]
+    pub fn with_kotlin(mut self, kotlin: Arc<dyn KotlinPlan>) -> Self {
+        self.kotlin = Some(kotlin);
+        self
+    }
+
+    /// The Kotlin plan, `None` under `--target java`.
+    #[must_use]
+    pub fn kotlin(&self) -> Option<&dyn KotlinPlan> {
+        self.kotlin.as_deref()
     }
 
     /// The plan with the program's inner-class decisions ([`inner_table()`]); without them

@@ -1,0 +1,9 @@
+# The older shapes: lambdas and SAM conversions compiled to classes, at the oldest language and
+# API version kotlinc 2.4.21 accepts. ROADMAP K0 asked for 1.9, which 2.4.21 refuses ("language
+# version 1.9 is no longer supported; use version 2.0 or greater"); the metadata version is 2.0.0.
+-language-version
+2.0
+-api-version
+2.0
+-Xlambdas=class
+-Xsam-conversions=class

@@ -79,7 +79,10 @@ pub(crate) struct Cx<'a, 'p> {
     pub program: &'a Program<'p>,
     pub conv: Conv<'a>,
     pub tier: Tier,
-    #[allow(dead_code, reason = "Kotlin structuring arrives in Phase 4")]
+    #[allow(
+        dead_code,
+        reason = "stored for the cache key; both targets structure alike (docs/KOTLIN.md §1.1)"
+    )]
     pub target: OutputTarget,
     pub fuel: &'a mut Fuel,
     pub info: MethodInfo,

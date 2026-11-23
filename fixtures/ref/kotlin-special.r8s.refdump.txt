@@ -1,0 +1,245 @@
+dex kotlin-special.r8s.dex
+class 0 La;
+class 1 Lb;
+method 1 Lb;-><init>()V 1824 2 1 1 8 0
+0 70 3 1 1 32
+3 1a 2 0 104
+5 5b 2 0 1 0
+7 0e 1
+method 2 Lb;->a(Lb;Ljava/lang/String;I)Ljava/lang/String; 1712 4 3 2 47 0
+0 dd 2 3 3 4
+2 38 2 3 4
+4 12 1 3 0
+5 28 1 2
+6 12 1 3 1
+7 54 2 1 1 0
+9 22 2 0 21
+11 70 3 2 0 1 38
+14 1a 2 1 0
+16 6e 3 2 0 1 42
+19 6e 3 2 0 2 42
+22 1a 2 1 1
+24 6e 3 2 0 1 42
+27 6e 3 1 0 43
+30 0c 1 1
+31 6e 3 1 1 34
+34 0c 1 1
+35 38 2 3 11
+37 62 2 2 5
+39 6e 3 2 1 2 36
+42 0c 1 1
+43 6e 3 1 1 33
+46 11 1 1
+class 2 Lc;
+class 3 Ld;
+method 3 Ld;->equals(Ljava/lang/Object;)Z 1856 2 2 0 8 0
+0 20 2 0 1 5
+2 39 2 0 4
+4 12 1 0 0
+5 0f 1 0
+6 12 1 0 1
+7 0f 1 0
+method 4 Ld;->hashCode()I 1888 1 1 0 2 0
+0 12 1 0 0
+1 0f 1 0
+method 5 Ld;->toString()Ljava/lang/String; 1908 1 1 0 3 0
+0 1a 2 0 3
+2 11 1 0
+class 4 Le;
+method 6 Le;->a(Ljava/lang/Integer;)V 1932 3 2 2 22 0
+0 6e 3 1 2 27
+3 0a 1 1
+4 22 2 2 21
+6 1a 2 0 64
+8 70 3 2 2 0 38
+11 6e 3 2 2 1 40
+14 6e 3 1 2 43
+17 0c 1 1
+18 71 3 1 1 13
+21 0e 1
+class 5 Lf;
+method 7 Lf;-><clinit>()V 2016 1 0 1 8 0
+0 22 2 0 8
+2 70 3 1 0 32
+5 69 2 0 1
+7 0e 1
+method 8 Lf;->toString()Ljava/lang/String; 1992 1 1 0 3 0
+0 1a 2 0 78
+2 11 1 0
+class 6 Lfx/kotlin/special/SpecialKt;
+method 9 Lfx/kotlin/special/SpecialKt;->boxed-yOFYIDM(Ld;)Ljava/lang/Object; 2316 1 1 1 8 0
+0 39 2 0 7
+2 22 2 0 5
+4 70 3 1 0 32
+7 11 1 0
+method 10 Lfx/kotlin/special/SpecialKt;->distance-QCXbPjQ(DD)D 2048 4 4 0 2 0
+0 cb 1 0 2
+1 10 1 0
+method 11 Lfx/kotlin/special/SpecialKt;->fail(Ljava/lang/String;)Ljava/lang/Void; 2796 2 1 2 9 0
+0 6e 3 1 1 33
+3 22 2 0 14
+5 70 3 2 0 1 26
+8 27 1 0
+method 12 Lfx/kotlin/special/SpecialKt;->interop(Ljava/lang/StringBuilder;)Ljava/lang/String; 2372 2 1 2 13 0
+0 6e 3 1 1 33
+3 1a 2 0 92
+5 6e 3 2 1 0 42
+8 6e 3 1 1 43
+11 0c 1 1
+12 11 1 1
+method 13 Lfx/kotlin/special/SpecialKt;->log(Ljava/lang/String;)V 2832 2 1 2 9 0
+0 6e 3 1 1 33
+3 62 2 0 4
+5 6e 3 2 0 1 24
+8 0e 1
+method 14 Lfx/kotlin/special/SpecialKt;->main()V 2868 1 0 1 8 0
+0 71 3 0 21
+3 0c 1 0
+4 71 3 1 0 13
+7 0e 1
+method 15 Lfx/kotlin/special/SpecialKt;->main([Ljava/lang/String;)V 2900 1 1 0 4 0
+0 71 3 0 14
+3 0e 1
+method 16 Lfx/kotlin/special/SpecialKt;->positive(I)I 2140 1 1 1 14 0
+0 3d 2 0 3
+2 0f 1 0
+3 1a 2 0 83
+5 71 3 1 0 11
+8 22 2 0 4
+10 70 3 1 0 35
+13 27 1 0
+method 17 Lfx/kotlin/special/SpecialKt;->risky(Z)V 2924 2 1 2 11 0
+0 39 2 1 3
+2 0e 1
+3 22 2 1 10
+5 1a 2 0 76
+7 70 3 2 1 0 23
+10 27 1 1
+method 18 Lfx/kotlin/special/SpecialKt;->sumDoubles(Ljava/util/List;)D 2068 5 1 1 28 0
+0 6e 3 1 4 33
+3 72 3 1 4 29
+6 0c 1 4
+7 16 2 0 0
+9 72 3 1 4 46
+12 0a 1 2
+13 38 2 2 14
+15 72 3 1 4 47
+18 0c 1 2
+19 1f 2 2 17
+21 6e 3 1 2 30
+24 0b 1 2
+25 cb 1 0 2
+26 28 1 -17
+27 10 1 0
+method 19 Lfx/kotlin/special/SpecialKt;->sumInts(Ljava/util/List;)I 2184 3 1 1 27 0
+0 6e 3 1 2 33
+3 72 3 1 2 29
+6 0c 1 2
+7 12 1 0 0
+8 72 3 1 2 46
+11 0a 1 1
+12 38 2 1 14
+14 72 3 1 2 47
+17 0c 1 1
+18 1f 2 1 17
+20 6e 3 1 1 31
+23 0a 1 1
+24 b0 1 0 1
+25 28 1 -17
+26 0f 1 0
+method 20 Lfx/kotlin/special/SpecialKt;->unitValue()Ljava/lang/Object; 2348 1 0 0 3 0
+0 62 2 0 1
+2 11 1 0
+method 21 Lfx/kotlin/special/SpecialKt;->useAll()Ljava/lang/String; 2416 15 0 4 182 0
+0 22 2 0 3
+2 70 3 1 0 1
+5 19 2 1 4611686018427387904
+7 19 2 3 4607182418800017408
+9 71 3 4 3 4 1 2 10
+12 0b 1 1
+13 12 1 5 0
+14 71 3 1 5 17
+17 1a 2 5 102
+19 12 1 6 6
+20 71 3 3 0 5 6 2
+23 0c 1 5
+24 1a 2 6 103
+26 12 1 7 2
+27 71 3 3 0 6 7 2
+30 0c 1 0
+31 12 1 6 1
+32 71 3 1 6 28
+35 0c 1 7
+36 71 3 1 7 44
+39 0c 1 7
+40 6e 3 1 7 33
+43 71 3 1 7 19
+46 0a 1 7
+47 71 3 2 3 4 25
+50 0c 1 3
+51 71 3 1 3 44
+54 0c 1 3
+55 6e 3 1 3 33
+58 71 3 1 3 18
+61 0b 1 3
+62 71 3 1 6 16
+65 0a 1 6
+66 71 3 0 20
+69 0c 1 8
+70 22 2 9 7
+72 70 3 1 9 32
+75 1a 2 10 60
+77 1a 2 11 62
+79 71 3 2 10 11 45
+82 0c 1 10
+83 6e 3 1 10 33
+86 71 3 2 9 10 22
+89 0a 1 9
+90 22 2 10 21
+92 70 3 1 10 37
+95 71 3 1 10 12
+98 0c 1 10
+99 18 5 11 4614570213700748517
+104 cd 1 11 1
+105 22 2 13 21
+107 70 3 1 13 37
+110 6e 3 3 13 1 2 39
+113 1a 2 1 80
+115 6e 3 2 13 1 42
+118 6e 3 1 13 43
+121 0c 1 1
+122 12 1 2 0
+123 71 3 1 2 9
+126 0c 1 2
+127 22 2 13 21
+129 1a 2 14 65
+131 70 3 2 13 14 38
+134 6e 3 2 13 5 42
+137 6e 3 2 13 0 42
+140 1a 2 0 73
+142 6e 3 2 13 0 42
+145 6e 3 2 13 7 40
+148 6e 3 3 13 3 4 39
+151 6e 3 2 13 6 40
+154 6e 3 2 13 8 41
+157 6e 3 2 13 9 40
+160 6e 3 2 13 10 42
+163 6e 3 3 13 11 12 39
+166 6e 3 2 13 1 42
+169 6e 3 2 13 2 41
+172 1a 2 0 4
+174 6e 3 2 13 0 42
+177 6e 3 1 13 43
+180 0c 1 0
+181 11 1 0
+method 22 Lfx/kotlin/special/SpecialKt;->useCallback(La;Ljava/util/Map;)I 2256 3 2 2 22 0
+0 6e 3 1 1 33
+3 6e 3 1 2 33
+6 72 3 1 2 48
+9 0a 1 0
+10 71 3 1 0 28
+13 0c 1 0
+14 72 3 2 1 0 0
+17 72 3 1 2 48
+20 0a 1 1
+21 0f 1 1

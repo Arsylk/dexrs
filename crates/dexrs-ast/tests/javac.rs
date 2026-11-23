@@ -263,6 +263,7 @@ fn what_verify_rejects_javac_rejects() {
     let returns = UnitAst {
         top: c.id,
         classes: vec![c],
+        kotlin: None,
     };
     let cls = "Lcom/example/Unlabeled;";
     let mut c = w.class(cls, PUB);
@@ -282,6 +283,7 @@ fn what_verify_rejects_javac_rejects() {
     let unlabeled = UnitAst {
         top: c.id,
         classes: vec![c],
+        kotlin: None,
     };
     assert_eq!(
         verify(&clinit_body, MethodKind::StaticInit).map_err(|e| e.kind),
@@ -402,6 +404,7 @@ fn holder(w: &mut World, desc: &str, name: &str, value: Option<i32>) -> UnitAst 
     UnitAst {
         top: c.id,
         classes: vec![c],
+        kotlin: None,
     }
 }
 
@@ -429,6 +432,7 @@ fn interface_holder(w: &mut World, desc: &str, method: &str, value: i32) -> Unit
     UnitAst {
         top: c.id,
         classes: vec![c],
+        kotlin: None,
     }
 }
 
@@ -468,6 +472,7 @@ fn obscured_packages_compile_to_the_types_they_mean() {
     units.push(UnitAst {
         top: vd.id,
         classes: vec![vd],
+        kotlin: None,
     });
     // p.k extends k.d { p.d f; int g; int run() { .. } }
     let mut k = w.class("Lp/k;", PUB);
@@ -508,6 +513,7 @@ fn obscured_packages_compile_to_the_types_they_mean() {
     units.push(UnitAst {
         top: k.id,
         classes: vec![k],
+        kotlin: None,
     });
     // com.t.T { int v; int read() { return v.d.T; } }
     let mut tc = w.class("Lcom/t/T;", PUB);
@@ -522,6 +528,7 @@ fn obscured_packages_compile_to_the_types_they_mean() {
     units.push(UnitAst {
         top: tc.id,
         classes: vec![tc],
+        kotlin: None,
     });
     for qualified in [false, true] {
         if qualified {
@@ -609,6 +616,7 @@ fn obscured_names_print_as_markers_javac_rejects() {
     units.push(UnitAst {
         top: wc.id,
         classes: vec![wc],
+        kotlin: None,
     });
     // a.a { public static x.W e; }
     let mut ac = w.class("La/a;", PUB);
@@ -618,6 +626,7 @@ fn obscured_names_print_as_markers_javac_rejects() {
     units.push(UnitAst {
         top: ac.id,
         classes: vec![ac],
+        kotlin: None,
     });
     // a.k { static class e {} static int run() { return a.e.m(); } }
     w.nest("La/k$e;", "La/k;", "e");
@@ -632,6 +641,7 @@ fn obscured_names_print_as_markers_javac_rejects() {
     units.push(UnitAst {
         top: k.id,
         classes: vec![k, ke],
+        kotlin: None,
     });
     // p.k { int g; static int call() { return q.g.b(); } }, `q` a class of package `p`.
     let mut pk = w.class("Lp/k;", PUB);
@@ -646,6 +656,7 @@ fn obscured_names_print_as_markers_javac_rejects() {
     units.push(UnitAst {
         top: pk.id,
         classes: vec![pk],
+        kotlin: None,
     });
     let outputs: Vec<JavaOutput> = units.iter().map(|u| w.print(u)).collect();
     let ak = &outputs[5];
@@ -732,6 +743,7 @@ fn qualify_all_compiles_where_the_own_class_names_its_package() {
         UnitAst {
             top: c.id,
             classes: vec![c, bc],
+            kotlin: None,
         },
     ];
     for u in &units {

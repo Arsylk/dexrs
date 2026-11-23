@@ -1,0 +1,857 @@
+dex kotlin-multifile.r8s.dex
+class 0 La;
+method 0 La;-><clinit>()V 3844 1 0 1 8 0
+0 22 2 0 2
+2 70 3 1 0 93
+5 69 2 0 0
+7 0e 1
+method 1 La;->add(Ljava/lang/Object;)V 3876 2 2 2 8 0
+0 22 2 0 37
+2 1a 2 1 102
+4 70 3 2 0 1 121
+7 27 1 0
+method 2 La;->hasNext()Z 3708 1 1 0 2 0
+0 12 1 0 0
+1 0f 1 0
+method 3 La;->hasPrevious()Z 3728 1 1 0 2 0
+0 12 1 0 0
+1 0f 1 0
+method 4 La;->next()Ljava/lang/Object; 3788 1 1 1 6 0
+0 22 2 0 46
+2 70 3 1 0 134
+5 27 1 0
+method 5 La;->nextIndex()I 3748 1 1 0 2 0
+0 12 1 0 0
+1 0f 1 0
+method 6 La;->previous()Ljava/lang/Object; 3816 1 1 1 6 0
+0 22 2 0 46
+2 70 3 1 0 134
+5 27 1 0
+method 7 La;->previousIndex()I 3768 1 1 0 2 0
+0 12 1 0 -1
+1 0f 1 0
+method 8 La;->remove()V 3908 2 1 2 8 0
+0 22 2 1 37
+2 1a 2 0 102
+4 70 3 2 1 0 121
+7 27 1 1
+method 9 La;->set(Ljava/lang/Object;)V 3940 2 2 2 8 0
+0 22 2 0 37
+2 1a 2 1 102
+4 70 3 2 0 1 121
+7 27 1 0
+class 1 Lb;
+method 10 Lb;-><clinit>()V 4784 1 0 1 8 0
+0 22 2 0 3
+2 70 3 1 0 93
+5 69 2 0 1
+7 0e 1
+method 11 Lb;->add(ILjava/lang/Object;)V 4816 3 3 2 8 0
+0 22 2 0 37
+2 1a 2 1 102
+4 70 3 2 0 1 121
+7 27 1 0
+method 12 Lb;->add(Ljava/lang/Object;)Z 3972 2 2 2 8 0
+0 22 2 0 37
+2 1a 2 1 102
+4 70 3 2 0 1 121
+7 27 1 0
+method 13 Lb;->addAll(ILjava/util/Collection;)Z 4004 3 3 2 8 0
+0 22 2 0 37
+2 1a 2 1 102
+4 70 3 2 0 1 121
+7 27 1 0
+method 14 Lb;->addAll(Ljava/util/Collection;)Z 4036 2 2 2 8 0
+0 22 2 0 37
+2 1a 2 1 102
+4 70 3 2 0 1 121
+7 27 1 0
+method 15 Lb;->clear()V 4848 2 1 2 8 0
+0 22 2 1 37
+2 1a 2 0 102
+4 70 3 2 1 0 121
+7 27 1 1
+method 16 Lb;->contains(Ljava/lang/Object;)Z 4068 2 2 0 2 0
+0 12 1 0 0
+1 0f 1 0
+method 17 Lb;->containsAll(Ljava/util/Collection;)Z 4088 2 2 1 8 0
+0 6e 3 1 1 95
+3 72 3 1 1 129
+6 0a 1 0
+7 0f 1 0
+method 18 Lb;->equals(Ljava/lang/Object;)Z 4120 2 2 1 16 0
+0 20 2 0 1 43
+2 38 2 0 12
+4 1f 2 1 43
+6 72 3 1 1 133
+9 0a 1 0
+10 38 2 0 4
+12 12 1 0 1
+13 0f 1 0
+14 12 1 0 0
+15 0f 1 0
+method 19 Lb;->get(I)Ljava/lang/Object; 4364 4 2 2 25 0
+0 22 2 2 26
+2 22 2 0 34
+4 1a 2 1 30
+6 70 3 2 0 1 111
+9 6e 3 2 0 3 114
+12 13 2 3 46
+14 6e 3 2 0 3 113
+17 6e 3 1 0 118
+20 0c 1 3
+21 70 3 2 2 3 89
+24 27 1 2
+method 20 Lb;->hashCode()I 4284 1 1 0 2 0
+0 12 1 0 1
+1 0f 1 0
+method 21 Lb;->indexOf(Ljava/lang/Object;)I 4304 2 2 0 2 0
+0 12 1 0 -1
+1 0f 1 0
+method 22 Lb;->isEmpty()Z 4168 1 1 0 2 0
+0 12 1 0 1
+1 0f 1 0
+method 23 Lb;->iterator()Ljava/util/Iterator; 4584 1 1 0 3 0
+0 62 2 0 0
+2 11 1 0
+method 24 Lb;->lastIndexOf(Ljava/lang/Object;)I 4324 2 2 0 2 0
+0 12 1 0 -1
+1 0f 1 0
+method 25 Lb;->listIterator()Ljava/util/ListIterator; 4692 1 1 0 3 0
+0 62 2 0 0
+2 11 1 0
+method 26 Lb;->listIterator(I)Ljava/util/ListIterator; 4716 4 2 2 25 0
+0 39 2 3 5
+2 62 2 2 0
+4 11 1 2
+5 22 2 2 26
+7 22 2 0 34
+9 1a 2 1 35
+11 70 3 2 0 1 111
+14 6e 3 2 0 3 114
+17 6e 3 1 0 118
+20 0c 1 3
+21 70 3 2 2 3 89
+24 27 1 2
+method 27 Lb;->remove(I)Ljava/lang/Object; 4432 2 2 2 8 0
+0 22 2 0 37
+2 1a 2 1 102
+4 70 3 2 0 1 121
+7 27 1 0
+method 28 Lb;->remove(Ljava/lang/Object;)Z 4188 2 2 2 8 0
+0 22 2 0 37
+2 1a 2 1 102
+4 70 3 2 0 1 121
+7 27 1 0
+method 29 Lb;->removeAll(Ljava/util/Collection;)Z 4220 2 2 2 8 0
+0 22 2 0 37
+2 1a 2 1 102
+4 70 3 2 0 1 121
+7 27 1 0
+method 30 Lb;->retainAll(Ljava/util/Collection;)Z 4252 2 2 2 8 0
+0 22 2 0 37
+2 1a 2 1 102
+4 70 3 2 0 1 121
+7 27 1 0
+method 31 Lb;->set(ILjava/lang/Object;)Ljava/lang/Object; 4464 3 3 2 8 0
+0 22 2 0 37
+2 1a 2 1 102
+4 70 3 2 0 1 121
+7 27 1 0
+method 32 Lb;->size()I 4344 1 1 0 2 0
+0 12 1 0 0
+1 0f 1 0
+method 33 Lb;->subList(II)Ljava/util/List; 4608 5 3 2 33 0
+0 39 2 3 5
+2 39 2 4 3
+4 11 1 2
+5 22 2 2 26
+7 22 2 0 34
+9 1a 2 1 138
+11 70 3 2 0 1 111
+14 6e 3 2 0 3 114
+17 1a 2 3 10
+19 6e 3 2 0 3 117
+22 6e 3 2 0 4 114
+25 6e 3 1 0 118
+28 0c 1 3
+29 70 3 2 2 3 89
+32 27 1 2
+method 34 Lb;->toArray()[Ljava/lang/Object; 4496 1 1 0 3 0
+0 62 2 0 2
+2 11 1 0
+method 35 Lb;->toArray([Ljava/lang/Object;)[Ljava/lang/Object; 4520 3 2 1 11 0
+0 6e 3 1 2 95
+3 21 1 1 2
+4 3d 2 1 6
+6 12 1 1 0
+7 12 1 0 0
+8 4d 2 0 2 1
+10 11 1 2
+method 36 Lb;->toString()Ljava/lang/String; 4560 1 1 0 3 0
+0 1a 2 0 119
+2 11 1 0
+class 2 Lc;
+class 3 Ld;
+method 37 Ld;-><clinit>()V 4880 1 0 0 6 0
+0 12 1 0 0
+1 23 2 0 0 57
+3 69 2 0 2
+5 0e 1
+class 4 Le;
+method 38 Le;-><init>(Ljava/lang/Object;Ljava/lang/Integer;)V 5116 3 3 1 8 0
+0 70 3 1 0 93
+3 5b 2 1 0 3
+5 5b 2 2 0 4
+7 0e 1
+method 39 Le;->equals(Ljava/lang/Object;)Z 4908 4 2 2 32 0
+0 32 2 2 3 30
+2 20 2 0 3 7
+4 38 2 0 24
+6 1f 2 3 7
+8 54 2 0 2 3
+10 54 2 1 3 3
+12 6e 3 2 0 1 94
+15 0a 1 0
+16 38 2 0 12
+18 54 2 2 2 4
+20 54 2 3 3 4
+22 6e 3 2 2 3 94
+25 0a 1 2
+26 39 2 2 4
+28 12 1 2 0
+29 0f 1 2
+30 12 1 2 1
+31 0f 1 2
+method 40 Le;->hashCode()I 4988 2 1 1 16 0
+0 54 2 0 1 3
+2 6e 3 1 0 96
+5 0a 1 0
+6 da 2 0 0 31
+8 54 2 1 1 4
+10 6e 3 1 1 96
+13 0a 1 1
+14 b0 1 1 0
+15 0f 1 1
+method 41 Le;->toString()Ljava/lang/String; 5036 3 1 2 32 0
+0 22 2 0 34
+2 1a 2 1 6
+4 70 3 2 0 1 111
+7 54 2 1 2 3
+9 6e 3 2 0 1 116
+12 1a 2 1 9
+14 6e 3 2 0 1 117
+17 54 2 2 2 4
+19 6e 3 2 0 2 116
+22 13 2 2 41
+24 6e 3 2 0 2 113
+27 6e 3 1 0 118
+30 0c 1 2
+31 11 1 2
+class 5 Lf;
+class 6 Lfx/kotlin/multifile/MainKt;
+method 42 Lfx/kotlin/multifile/MainKt;->main()V 6080 2 0 2 10 0
+0 71 3 0 44
+3 0c 1 0
+4 62 2 1 10
+6 6e 3 2 1 0 85
+9 0e 1
+method 43 Lfx/kotlin/multifile/MainKt;->main([Ljava/lang/String;)V 6116 1 1 0 4 0
+0 71 3 0 42
+3 0e 1
+method 44 Lfx/kotlin/multifile/MainKt;->useAll()Ljava/lang/String; 5368 13 0 5 348 0
+0 1a 2 0 199
+2 71 3 1 0 62
+5 0c 1 0
+6 1a 2 1 200
+8 71 3 1 1 62
+11 0c 1 1
+12 22 2 2 34
+14 70 3 1 2 109
+17 6e 3 2 2 0 117
+20 6e 3 2 2 1 117
+23 6e 3 1 2 118
+26 0c 1 0
+27 1a 2 1 121
+29 12 1 2 0
+30 12 1 3 6
+31 12 1 4 0
+32 71 3 5 1 2 2 3 4 56
+35 0c 1 1
+36 1a 2 5 128
+38 12 1 6 3
+39 12 1 7 4
+40 71 3 5 5 6 2 7 4 56
+43 0c 1 2
+44 1a 2 5 136
+46 13 2 8 45
+48 71 3 3 5 7 8 55
+51 0c 1 5
+52 22 2 8 34
+54 70 3 1 8 109
+57 6e 3 2 8 1 117
+60 6e 3 2 8 2 117
+63 6e 3 2 8 5 117
+66 6e 3 1 8 118
+69 0c 1 1
+70 1a 2 2 152
+72 71 3 1 2 59
+75 0c 1 2
+76 1a 2 5 25
+78 71 3 1 5 46
+81 0c 1 5
+82 22 2 8 34
+84 70 3 1 8 109
+87 6e 3 2 8 2 117
+90 1a 2 2 1
+92 6e 3 2 8 2 117
+95 6e 3 2 8 5 117
+98 6e 3 1 8 118
+101 0c 1 5
+102 71 3 0 45
+105 0a 1 8
+106 1a 2 9 201
+108 71 3 1 9 62
+111 0c 1 9
+112 71 3 0 45
+115 0a 1 10
+116 b1 1 10 8
+117 71 3 1 10 90
+120 0c 1 8
+121 1f 2 8 29
+123 6e 3 1 8 92
+126 0a 1 8
+127 1a 2 10 12
+129 71 3 5 10 4 4 3 4 53
+132 0c 1 3
+133 1a 2 10 13
+135 1a 2 11 14
+137 71 3 5 10 11 4 7 4 53
+140 0c 1 4
+141 1a 2 10 16
+143 1a 2 11 17
+145 1a 2 12 15
+147 71 3 3 12 10 11 52
+150 0c 1 10
+151 71 3 0 47
+154 0c 1 11
+155 22 2 12 34
+157 70 3 1 12 109
+160 6e 3 2 12 3 117
+163 6e 3 2 12 4 117
+166 6e 3 2 12 10 117
+169 6e 3 2 12 11 117
+172 6e 3 1 12 118
+175 0c 1 3
+176 71 3 0 49
+179 0a 1 4
+180 71 3 1 6 90
+183 0c 1 6
+184 13 2 10 9
+186 71 3 1 10 90
+189 0c 1 10
+190 71 3 1 7 90
+193 0c 1 11
+194 24 3 3 6 10 11 56
+197 0c 1 6
+198 71 3 1 6 127
+201 0c 1 6
+202 6e 3 1 6 95
+205 71 3 1 6 54
+208 0c 1 6
+209 62 2 10 1
+211 71 3 1 10 54
+214 0c 1 10
+215 71 3 0 48
+218 0c 1 11
+219 22 2 12 34
+221 70 3 1 12 109
+224 6e 3 2 12 4 114
+227 6e 3 2 12 2 117
+230 6e 3 2 12 6 116
+233 6e 3 2 12 2 117
+236 6e 3 2 12 10 116
+239 6e 3 2 12 2 117
+242 6e 3 2 12 11 117
+245 1a 2 4 3
+247 6e 3 2 12 4 117
+250 6e 3 1 12 118
+253 0c 1 4
+254 12 1 6 2
+255 71 3 1 6 83
+258 0a 1 6
+259 71 3 1 7 82
+262 0a 1 7
+263 22 2 10 34
+265 70 3 1 10 109
+268 6e 3 2 10 6 114
+271 6e 3 2 10 2 117
+274 6e 3 2 10 7 114
+277 1a 2 6 2
+279 6e 3 2 10 6 117
+282 6e 3 1 10 118
+285 0c 1 6
+286 71 3 0 45
+289 0a 1 7
+290 22 2 10 34
+292 70 3 2 10 0 111
+295 6e 3 2 10 2 117
+298 6e 3 2 10 1 117
+301 6e 3 2 10 2 117
+304 6e 3 2 10 5 117
+307 6e 3 2 10 2 117
+310 6e 3 2 10 9 117
+313 6e 3 2 10 2 117
+316 6e 3 2 10 8 114
+319 6e 3 2 10 2 117
+322 6e 3 2 10 3 117
+325 6e 3 2 10 2 117
+328 6e 3 2 10 4 117
+331 6e 3 2 10 2 117
+334 6e 3 2 10 6 117
+337 6e 3 2 10 2 117
+340 6e 3 2 10 7 114
+343 6e 3 1 10 118
+346 0c 1 0
+347 11 1 0
+class 7 Lfx/kotlin/multifile/Multi;
+method 45 Lfx/kotlin/multifile/Multi;->getHits()I 7644 1 0 0 5 0
+0 71 3 0 63
+3 0a 1 0
+4 0f 1 0
+method 46 Lfx/kotlin/multifile/Multi;->getInitials(Ljava/lang/String;)Ljava/lang/String; 7728 1 1 1 5 0
+0 71 3 1 0 64
+3 0c 1 0
+4 11 1 0
+method 47 Lfx/kotlin/multifile/Multi;->getLastName()Ljava/lang/String; 7756 1 0 0 5 0
+0 71 3 0 72
+3 0c 1 0
+4 11 1 0
+method 48 Lfx/kotlin/multifile/Multi;->getLazyValue()Ljava/lang/String; 7784 1 0 0 5 0
+0 71 3 0 73
+3 0c 1 0
+4 11 1 0
+method 49 Lfx/kotlin/multifile/Multi;->getTwice()I 7672 1 0 0 5 0
+0 71 3 0 74
+3 0a 1 0
+4 0f 1 0
+method 50 Lfx/kotlin/multifile/Multi;->join(Ljava/lang/String;)Ljava/lang/String; 7840 1 1 1 5 0
+0 71 3 1 0 75
+3 0c 1 0
+4 11 1 0
+method 51 Lfx/kotlin/multifile/Multi;->join(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String; 7868 2 2 2 5 0
+0 71 3 2 0 1 76
+3 0c 1 0
+4 11 1 0
+method 52 Lfx/kotlin/multifile/Multi;->join(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String; 7896 3 3 3 5 0
+0 71 3 3 0 1 2 77
+3 0c 1 0
+4 11 1 0
+method 53 Lfx/kotlin/multifile/Multi;->join$default(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String; 7812 5 5 5 5 0
+0 71 3 5 0 1 2 3 4 78
+3 0c 1 0
+4 11 1 0
+method 54 Lfx/kotlin/multifile/Multi;->largest(Ljava/util/List;)Ljava/lang/Comparable; 7700 1 1 1 5 0
+0 71 3 1 0 79
+3 0c 1 0
+4 11 1 0
+method 55 Lfx/kotlin/multifile/Multi;->pad(Ljava/lang/String;IC)Ljava/lang/String; 7952 3 3 3 5 0
+0 71 3 3 0 1 2 65
+3 0c 1 0
+4 11 1 0
+method 56 Lfx/kotlin/multifile/Multi;->pad$default(Ljava/lang/String;ICILjava/lang/Object;)Ljava/lang/String; 7924 5 5 5 5 0
+0 71 3 5 0 1 2 3 4 66
+3 0c 1 0
+4 11 1 0
+method 57 Lfx/kotlin/multifile/Multi;->setHits(I)V 8064 1 1 1 4 0
+0 71 3 1 0 67
+3 0e 1
+method 58 Lfx/kotlin/multifile/Multi;->setLastName(Ljava/lang/String;)V 8088 1 1 1 4 0
+0 71 3 1 0 80
+3 0e 1
+method 59 Lfx/kotlin/multifile/Multi;->shout(Ljava/lang/String;)Ljava/lang/String; 7980 1 1 1 5 0
+0 71 3 1 0 68
+3 0c 1 0
+4 11 1 0
+method 60 Lfx/kotlin/multifile/Multi;->suffix()Ljava/lang/String; 8008 1 0 0 5 0
+0 71 3 0 81
+3 0c 1 0
+4 11 1 0
+method 61 Lfx/kotlin/multifile/Multi;->timed(Lc;)Le; 6140 1 1 1 5 0
+0 71 3 1 0 69
+3 0c 1 0
+4 11 1 0
+method 62 Lfx/kotlin/multifile/Multi;->wrap(Ljava/lang/String;)Ljava/lang/String; 8036 1 1 1 5 0
+0 71 3 1 0 70
+3 0c 1 0
+4 11 1 0
+class 8 Lfx/kotlin/multifile/Multi__PartAKt;
+method 63 Lfx/kotlin/multifile/Multi__PartAKt;->getHits()I 6236 1 0 0 3 0
+0 60 2 0 6
+2 0f 1 0
+method 64 Lfx/kotlin/multifile/Multi__PartAKt;->getInitials(Ljava/lang/String;)Ljava/lang/String; 6260 10 1 3 185 0
+0 6e 3 1 9 95
+3 12 1 0 1
+4 23 2 1 0 55
+6 12 1 2 0
+7 13 2 3 32
+9 50 2 3 1 2
+11 49 2 1 1 2
+13 71 3 1 1 107
+16 0c 1 1
+17 6e 3 1 1 95
+20 6e 3 3 9 1 2 103
+23 0a 1 3
+24 12 1 4 -1
+25 32 2 3 4 48
+27 22 2 5 38
+29 13 2 6 10
+31 70 3 2 5 6 123
+34 01 1 6 2
+35 6e 3 3 9 6 3 105
+38 0c 1 6
+39 6e 3 1 6 97
+42 0c 1 6
+43 6e 3 2 5 6 124
+46 6e 3 1 1 104
+49 0a 1 6
+50 b0 1 6 3
+51 6e 3 3 9 1 6 103
+54 0a 1 3
+55 33 2 3 4 -20
+57 6e 3 1 9 104
+60 0a 1 1
+61 6e 3 3 9 6 1 105
+64 0c 1 9
+65 6e 3 1 9 97
+68 0c 1 9
+69 6e 3 2 5 9 124
+72 28 1 12
+73 6e 3 1 9 97
+76 0c 1 9
+77 71 3 1 9 130
+80 0c 1 5
+81 6e 3 1 5 95
+84 22 2 9 38
+86 70 3 1 9 122
+89 72 3 1 5 91
+92 0c 1 1
+93 72 3 1 1 131
+96 0a 1 3
+97 38 2 3 19
+99 72 3 1 1 132
+102 0c 1 3
+103 07 1 4 3
+104 1f 2 4 33
+106 6e 3 1 4 104
+109 0a 1 4
+110 3d 2 4 -17
+112 6e 3 2 9 3 124
+115 28 1 -22
+116 22 2 1 34
+118 70 3 1 1 109
+121 1a 2 3 0
+123 6e 3 2 1 3 112
+126 6e 3 1 9 126
+129 0a 1 4
+130 01 1 5 2
+131 01 1 6 5
+132 35 2 6 4 45
+134 6e 3 2 9 6 125
+137 0c 1 7
+138 d8 2 6 6 1
+140 b0 1 5 0
+141 37 2 5 0 5
+143 6e 3 2 1 3 112
+146 1f 2 7 33
+148 6e 3 1 7 95
+151 6e 3 1 7 104
+154 0a 1 8
+155 38 2 8 14
+157 6e 3 2 7 2 100
+160 0a 1 7
+161 71 3 1 7 107
+164 0c 1 7
+165 6e 3 2 1 7 112
+168 28 1 -36
+169 22 2 9 46
+171 1a 2 0 28
+173 70 3 2 9 0 135
+176 27 1 9
+177 6e 3 2 1 3 112
+180 6e 3 1 1 118
+183 0c 1 9
+184 11 1 9
+method 65 Lfx/kotlin/multifile/Multi__PartAKt;->pad(Ljava/lang/String;IC)Ljava/lang/String; 6696 4 3 3 76 0
+0 6e 3 1 1 95
+3 3a 2 2 48
+5 6e 3 1 1 104
+8 0a 1 0
+9 36 2 2 0 12
+11 12 1 2 0
+12 6e 3 1 1 104
+15 0a 1 3
+16 6e 3 3 1 2 3 105
+19 0c 1 1
+20 28 1 26
+21 22 2 0 34
+23 70 3 2 0 2 110
+26 6e 3 2 0 1 115
+29 6e 3 1 1 104
+32 0a 1 1
+33 b1 1 2 1
+34 12 1 1 1
+35 36 2 1 2 10
+37 6e 3 2 0 3 113
+40 32 2 1 2 5
+42 d8 2 1 1 1
+44 28 1 -7
+45 07 1 1 0
+46 6e 3 1 1 97
+49 0c 1 1
+50 11 1 1
+51 22 2 1 25
+53 22 2 3 34
+55 1a 2 0 29
+57 70 3 2 3 0 111
+60 6e 3 2 3 2 114
+63 1a 2 2 4
+65 6e 3 2 3 2 117
+68 6e 3 1 3 118
+71 0c 1 2
+72 70 3 2 1 2 88
+75 27 1 1
+method 66 Lfx/kotlin/multifile/Multi__PartAKt;->pad$default(Ljava/lang/String;ICILjava/lang/Object;)Ljava/lang/String; 6648 5 5 3 16 0
+0 dd 2 4 3 2
+2 38 2 4 3
+4 12 1 1 6
+5 dd 2 3 3 4
+7 38 2 3 4
+9 13 2 2 46
+11 71 3 3 0 1 2 55
+14 0c 1 0
+15 11 1 0
+method 67 Lfx/kotlin/multifile/Multi__PartAKt;->setHits(I)V 7000 1 1 0 3 0
+0 67 2 0 6
+2 0e 1
+method 68 Lfx/kotlin/multifile/Multi__PartAKt;->shout(Ljava/lang/String;)Ljava/lang/String; 6864 2 1 2 19 0
+0 6e 3 1 1 95
+3 62 2 0 11
+5 6e 3 2 1 0 106
+8 0c 1 1
+9 6e 3 1 1 95
+12 1a 2 0 5
+14 6e 3 2 1 0 101
+17 0c 1 1
+18 11 1 1
+method 69 Lfx/kotlin/multifile/Multi__PartAKt;->timed(Lc;)Le; 6168 3 1 3 26 0
+0 6e 3 1 2 95
+3 71 3 0 45
+6 0a 1 2
+7 62 2 0 8
+9 71 3 0 45
+12 0a 1 0
+13 b1 1 0 2
+14 71 3 1 0 90
+17 0c 1 2
+18 22 2 0 7
+20 1a 2 1 163
+22 70 3 3 0 1 2 38
+25 11 1 0
+method 70 Lfx/kotlin/multifile/Multi__PartAKt;->wrap(Ljava/lang/String;)Ljava/lang/String; 6920 4 1 2 31 0
+0 6e 3 1 3 95
+3 60 2 0 6
+5 d8 2 0 0 1
+7 67 2 0 6
+9 71 3 0 60
+12 0c 1 0
+13 22 2 1 34
+15 1a 2 2 18
+17 70 3 2 1 2 111
+20 6e 3 2 1 3 117
+23 6e 3 2 1 0 117
+26 6e 3 1 1 118
+29 0c 1 3
+30 11 1 3
+class 9 Lfx/kotlin/multifile/Multi__PartBKt;
+method 71 Lfx/kotlin/multifile/Multi__PartBKt;-><clinit>()V 7572 2 0 2 13 0
+0 22 2 0 14
+2 70 3 1 0 93
+5 22 2 1 50
+7 70 3 2 1 0 136
+10 69 2 1 7
+12 0e 1
+method 72 Lfx/kotlin/multifile/Multi__PartBKt;->getLastName()Ljava/lang/String; 7180 7 0 3 55 0
+0 62 2 0 8
+2 38 2 0 3
+4 11 1 0
+5 22 2 0 52
+7 1a 2 1 162
+9 70 3 2 0 1 98
+12 1c 2 1 5
+14 6e 3 1 1 86
+17 0c 1 1
+18 6e 3 1 0 119
+21 0c 1 2
+22 21 1 3 2
+23 12 1 4 -1
+24 12 1 5 0
+25 35 2 5 3 18
+27 46 2 6 2 5
+29 6e 3 1 6 99
+32 0c 1 6
+33 6e 3 2 1 6 102
+36 0a 1 6
+37 38 2 6 3
+39 01 1 4 5
+40 d8 2 5 5 1
+42 28 1 -17
+43 d8 2 4 4 1
+45 71 3 3 2 4 3 128
+48 0c 1 1
+49 1f 2 1 58
+51 6e 3 2 0 1 120
+54 27 1 0
+method 73 Lfx/kotlin/multifile/Multi__PartBKt;->getLazyValue()Ljava/lang/String; 7308 1 0 1 9 0
+0 62 2 0 7
+2 6e 3 1 0 137
+5 0c 1 0
+6 1f 2 0 33
+8 11 1 0
+method 74 Lfx/kotlin/multifile/Multi__PartBKt;->getTwice()I 7048 1 0 0 7 0
+0 71 3 0 45
+3 0a 1 0
+4 e0 2 0 0 1
+6 0f 1 0
+method 75 Lfx/kotlin/multifile/Multi__PartBKt;->join(Ljava/lang/String;)Ljava/lang/String; 7396 3 1 5 10 0
+0 6e 3 1 2 95
+3 12 1 0 0
+4 12 1 1 6
+5 71 3 5 2 0 0 1 0 53
+8 0c 1 2
+9 11 1 2
+method 76 Lfx/kotlin/multifile/Multi__PartBKt;->join(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String; 7432 4 2 5 13 0
+0 6e 3 1 2 95
+3 6e 3 1 3 95
+6 12 1 0 0
+7 12 1 1 4
+8 71 3 5 2 3 0 1 0 53
+11 0c 1 2
+12 11 1 2
+method 77 Lfx/kotlin/multifile/Multi__PartBKt;->join(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String; 7476 4 3 2 28 0
+0 6e 3 1 1 95
+3 6e 3 1 2 95
+6 6e 3 1 3 95
+9 71 3 1 1 58
+12 22 2 0 34
+14 70 3 2 0 1 111
+17 6e 3 2 0 2 117
+20 6e 3 2 0 3 117
+23 6e 3 1 0 118
+26 0c 1 1
+27 11 1 1
+method 78 Lfx/kotlin/multifile/Multi__PartBKt;->join$default(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String; 7344 5 5 3 17 0
+0 dd 2 4 3 2
+2 38 2 4 4
+4 1a 2 1 126
+6 dd 2 3 3 4
+8 38 2 3 4
+10 1a 2 2 127
+12 71 3 3 0 1 2 52
+15 0c 1 0
+16 11 1 0
+method 79 Lfx/kotlin/multifile/Multi__PartBKt;->largest(Ljava/util/List;)Ljava/lang/Comparable; 7080 4 1 2 42 0
+0 6e 3 1 3 95
+3 72 3 1 3 91
+6 0c 1 3
+7 72 3 1 3 131
+10 0a 1 0
+11 39 2 0 4
+13 12 1 3 0
+14 11 1 3
+15 72 3 1 3 132
+18 0c 1 0
+19 1f 2 0 24
+21 72 3 1 3 131
+24 0a 1 1
+25 38 2 1 16
+27 72 3 1 3 132
+30 0c 1 1
+31 1f 2 1 24
+33 72 3 2 0 1 87
+36 0a 1 2
+37 3b 2 2 -16
+39 07 1 0 1
+40 28 1 -19
+41 11 1 0
+method 80 Lfx/kotlin/multifile/Multi__PartBKt;->setLastName(Ljava/lang/String;)V 7616 1 1 1 6 0
+0 6e 3 1 0 95
+3 69 2 0 8
+5 0e 1
+method 81 Lfx/kotlin/multifile/Multi__PartBKt;->suffix()Ljava/lang/String; 7548 1 0 0 3 0
+0 1a 2 0 23
+2 11 1 0
+class 10 Lfx/kotlin/multifile/Renamed;
+method 82 Lfx/kotlin/multifile/Renamed;->plusOne(I)I 8112 1 1 0 3 0
+0 d8 2 0 0 1
+2 0f 1 0
+method 83 Lfx/kotlin/multifile/Renamed;->renamed(I)I 8136 1 1 0 3 0
+0 da 2 0 0 3
+2 0f 1 0
+class 11 Lfx/kotlin/multifile/a;
+method 84 Lfx/kotlin/multifile/a;->a()V 7024 1 1 0 3 0
+0 62 2 0 8
+2 0e 1
+class 12 Lg;
+class 13 Lh;
+class 14 Li;
+class 15 Lj;
+class 16 Lk;
+class 17 Ll;
+class 18 Lm;
+method 136 Lm;-><init>(Lfx/kotlin/multifile/a;)V 5296 2 2 1 12 0
+0 70 3 1 0 93
+3 5b 2 1 0 12
+5 62 2 1 15
+7 5b 2 1 0 13
+9 5b 2 0 0 14
+11 0e 1
+method 137 Lm;->a()Ljava/lang/Object; 5148 4 1 1 34 1
+0 54 2 0 3 13
+2 62 2 1 15
+4 32 2 0 1 3
+6 11 1 0
+7 54 2 0 3 14
+9 1d 1 0
+10 54 2 2 3 13
+12 33 2 2 1 17
+14 54 2 1 3 12
+16 6e 3 1 1 95
+19 6e 3 1 1 84
+22 1a 2 2 163
+24 5b 2 2 3 13
+26 12 1 1 0
+27 5b 2 1 3 12
+29 1e 1 0
+30 11 1 2
+31 0d 1 3
+32 1e 1 0
+33 27 1 3
+method 138 Lm;->toString()Ljava/lang/String; 5244 3 1 1 18 0
+0 54 2 0 2 13
+2 62 2 1 15
+4 32 2 0 1 11
+6 6e 3 1 2 137
+9 0c 1 2
+10 71 3 1 2 108
+13 0c 1 2
+14 11 1 2
+15 1a 2 2 49
+17 11 1 2
+class 19 Ln;
+method 139 Ln;-><clinit>()V 5336 1 0 1 8 0
+0 22 2 0 51
+2 70 3 1 0 93
+5 69 2 0 15
+7 0e 1
+class 20 Lo;

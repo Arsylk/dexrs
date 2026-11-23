@@ -4,6 +4,7 @@ use dexrs_ir::ValueId;
 use dexrs_model::{ClassId, FieldId, MethodId, StringId};
 
 use crate::expr::{Expr, LocalId};
+use crate::kotlin::KLocal;
 use crate::literal::Literal;
 use crate::ty::JType;
 
@@ -70,15 +71,52 @@ pub enum NameHint {
     /// from the type, under the same condition; uniqueness, field shadowing and the
     /// avoidance of type and root-package names apply to it as to any base.
     Proposed(Box<str>),
+    /// A name from Kotlin metadata (a parameter's name; `docs/KOTLIN.md` §2.4, source 2).
+    Metadata(Box<str>),
+    /// A name from a continuation's `@DebugMetadata` (§2.4, source 4).
+    DebugMetadata(Box<str>),
+    /// A name from an intrinsic's argument (`checkNotNullParameter(x, "name")`; §2.4,
+    /// source 5).
+    Intrinsic(Box<str>),
+    /// A name from a generated `toString` (`"Point(x=" + x`; §2.4, source 6).
+    ToString(Box<str>),
 }
 
 impl NameHint {
-    /// The program's string of a [`Dex`](Self::Dex) hint, `None` for a proposal.
+    /// The program's string of a [`Dex`](Self::Dex) hint, `None` for every other source.
     #[must_use]
     pub const fn dex(&self) -> Option<StringId> {
         match self {
             Self::Dex(s) => Some(*s),
-            Self::Proposed(_) => None,
+            _ => None,
+        }
+    }
+
+    /// The name of a hint that carries its text (every source but [`Dex`](Self::Dex)).
+    #[must_use]
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            Self::Dex(_) => None,
+            Self::Proposed(s)
+            | Self::Metadata(s)
+            | Self::DebugMetadata(s)
+            | Self::Intrinsic(s)
+            | Self::ToString(s) => Some(s),
+        }
+    }
+
+    /// The hint's source number in `docs/KOTLIN.md` §2.4 (lower wins): metadata 2, the
+    /// program (debug info, `MethodParameters`) 3, `@DebugMetadata` 4, an intrinsic's
+    /// argument 5, a generated `toString` 6, a provider's proposal 7.
+    #[must_use]
+    pub const fn source_rank(&self) -> u8 {
+        match self {
+            Self::Metadata(_) => 2,
+            Self::Dex(_) => 3,
+            Self::DebugMetadata(_) => 4,
+            Self::Intrinsic(_) => 5,
+            Self::ToString(_) => 6,
+            Self::Proposed(_) => 7,
         }
     }
 }
@@ -102,6 +140,10 @@ pub struct LocalDecl {
     /// local from another method's body into this one (the lambda inliner); `None` for the
     /// method's own locals (`docs/PLUGINS.md` §4.3).
     pub origin: Option<MethodId>,
+    /// Its Kotlin facts (type, nullability, whether its type prints), set by Kotlin
+    /// legalise in a Kotlin unit (`docs/KOTLIN.md` §5.3, §8); `None` elsewhere, and the
+    /// Java printer ignores it.
+    pub kotlin: Option<KLocal>,
 }
 
 impl LocalDecl {
@@ -115,6 +157,7 @@ impl LocalDecl {
             is_final: false,
             role: LocalRole::Var,
             origin: None,
+            kotlin: None,
         }
     }
 
@@ -128,6 +171,7 @@ impl LocalDecl {
             is_final: false,
             role: LocalRole::Param,
             origin: None,
+            kotlin: None,
         }
     }
 
@@ -314,6 +358,27 @@ pub enum Stmt {
         /// The object.
         obj: Expr,
     },
+    /// Kotlin: `for (var in range) { body }` (`docs/KOTLIN.md` §4.14); `var` is declared by
+    /// the statement. No Java form.
+    ForIn {
+        /// The loop variable.
+        var: LocalId,
+        /// The range, progression or iterable.
+        range: Expr,
+        /// The body.
+        body: Vec<Stmt>,
+        /// The loop's label.
+        label: Option<LabelId>,
+    },
+    /// Kotlin Compose: `key(k1, ..) { body }` (`docs/KOTLIN.md` §4.4, §11 D12): only in a
+    /// composable's body or a `@Composable` lambda, and no `return`, `break` or `continue`
+    /// leaves it. No Java form.
+    ComposeKey {
+        /// The keys.
+        keys: Vec<Expr>,
+        /// The body.
+        body: Vec<Stmt>,
+    },
 }
 
 impl Stmt {
@@ -330,6 +395,8 @@ impl Stmt {
             | Self::DoWhile { body, .. }
             | Self::ForEach { body, .. }
             | Self::Synchronized { body, .. }
+            | Self::ForIn { body, .. }
+            | Self::ComposeKey { body, .. }
             | Self::Nested(body) => lists.push(body),
             Self::For { init, body, .. } => {
                 lists.push(init);
@@ -389,7 +456,8 @@ impl Stmt {
                 }
                 update.iter().for_each(f);
             }
-            Self::ForEach { iter, .. } => f(iter),
+            Self::ForEach { iter, .. } | Self::ForIn { range: iter, .. } => f(iter),
+            Self::ComposeKey { keys, .. } => keys.iter().for_each(&mut f),
             Self::Switch { subject, .. } => f(subject),
             Self::Try { resources, .. } => {
                 for r in resources {
@@ -421,6 +489,8 @@ impl Stmt {
         match self {
             Self::Monitor { enter: true, .. } => Some("monitor-enter"),
             Self::Monitor { enter: false, .. } => Some("monitor-exit"),
+            Self::ForIn { .. } => Some("kotlin: for-in"),
+            Self::ComposeKey { .. } => Some("kotlin: compose key"),
             _ => None,
         }
     }

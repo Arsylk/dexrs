@@ -58,7 +58,7 @@
 //!
 //! [`DeclaredAfter::may_widen`]: crate::tidy::util::DeclaredAfter::may_widen
 
-use dexrs_ast::{Expr, ExprKind, JBinOp, JType, LabelId, LocalId, Stmt, UnitAst};
+use dexrs_ast::{ElvisDefault, Expr, ExprKind, JBinOp, JType, LabelId, LocalId, Stmt, UnitAst};
 use dexrs_ir::Fuel;
 
 use crate::driver::Pass;
@@ -250,29 +250,68 @@ fn unlabel_stmt(
     walk::stmt_parts_mut(s, &mut |p| match p {
         PartMut::Stmts(list) => unlabel_list(list, frames, &[], changed, depth),
         PartMut::Stmt(inner) => unlabel_stmt(inner, frames, &[], changed, depth + 1),
-        PartMut::Expr(e) => unlabel_expr(e, changed, depth + 1),
+        PartMut::Expr(e) => unlabel_expr(e, frames, changed, depth + 1),
     });
     if pushed {
         frames.pop();
     }
 }
 
-/// The block lambdas inside `e`, each with no enclosing jump target.
-fn unlabel_expr(e: &mut Expr, changed: &mut bool, depth: usize) {
+/// Expressions inside a statement: lambdas act as jump barriers, while Kotlin block expressions
+/// (`when`, `if`, `try`, `run`, `remember`) and `elvis` jumps share the enclosing frames.
+fn unlabel_expr(e: &mut Expr, frames: &mut Vec<Frame>, changed: &mut bool, depth: usize) {
     if depth > WALK_DEPTH {
         return;
     }
+    if let ExprKind::Elvis { default, .. } = &mut e.kind {
+        match &mut **default {
+            ElvisDefault::Break(Some(l)) => {
+                let innermost = frames
+                    .iter()
+                    .rev()
+                    .map(|f| match f {
+                        Frame::Target { labels, .. } => Some(labels),
+                        Frame::Barrier => None,
+                    })
+                    .next();
+                if let Some(Some(labels)) = innermost {
+                    if labels.contains(l) {
+                        **default = ElvisDefault::Break(None);
+                        *changed = true;
+                    }
+                }
+            }
+            ElvisDefault::Continue(Some(l)) => {
+                let innermost = frames.iter().rev().find_map(|f| match f {
+                    Frame::Target {
+                        labels,
+                        is_loop: true,
+                    } => Some(Some(labels)),
+                    Frame::Target { is_loop: false, .. } => None,
+                    Frame::Barrier => Some(None),
+                });
+                if let Some(Some(labels)) = innermost {
+                    if labels.contains(l) {
+                        **default = ElvisDefault::Continue(None);
+                        *changed = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let is_lambda = matches!(e.kind, ExprKind::Lambda { .. } | ExprKind::KLambda(_));
+    if is_lambda {
+        frames.push(Frame::Barrier);
+    }
     walk::expr_parts_mut(e, &mut |p| match p {
-        PartMut::Expr(x) => unlabel_expr(x, changed, depth + 1),
-        PartMut::Stmts(list) => {
-            let mut frames = vec![Frame::Barrier];
-            unlabel_list(list, &mut frames, &[], changed, depth);
-        }
-        PartMut::Stmt(s) => {
-            let mut frames = vec![Frame::Barrier];
-            unlabel_stmt(s, &mut frames, &[], changed, depth + 1);
-        }
+        PartMut::Expr(x) => unlabel_expr(x, frames, changed, depth + 1),
+        PartMut::Stmts(list) => unlabel_list(list, frames, &[], changed, depth),
+        PartMut::Stmt(s) => unlabel_stmt(s, frames, &[], changed, depth + 1),
     });
+    if is_lambda {
+        frames.pop();
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -355,9 +394,10 @@ enum Dropped {
 fn drop_unused_label(s: &mut Stmt) -> Dropped {
     if let Some(l) = own_label(s) {
         let used = match &*s {
-            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::ForEach { body, .. } => {
-                names_label(body, l)
-            }
+            Stmt::While { body, .. }
+            | Stmt::DoWhile { body, .. }
+            | Stmt::ForEach { body, .. }
+            | Stmt::ForIn { body, .. } => names_label(body, l),
             Stmt::For { init, body, .. } => names_label(init, l) || names_label(body, l),
             _ => true,
         };
@@ -366,7 +406,8 @@ fn drop_unused_label(s: &mut Stmt) -> Dropped {
                 Stmt::While { label, .. }
                 | Stmt::DoWhile { label, .. }
                 | Stmt::For { label, .. }
-                | Stmt::ForEach { label, .. } => *label = None,
+                | Stmt::ForEach { label, .. }
+                | Stmt::ForIn { label, .. } => *label = None,
                 _ => {}
             }
             return Dropped::Label;
@@ -489,10 +530,40 @@ struct Elim<'a> {
 impl Elim<'_> {
     /// Whether `s` holds a `break` of the block, counting the work.
     fn breaks(&mut self, s: &Stmt) -> Option<bool> {
+        let hit = std::cell::Cell::new(false);
+        let label = self.label;
+        let w = walk::for_each_node(
+            std::slice::from_ref(s),
+            &mut |x| {
+                if matches!(x, Stmt::Break(Some(l)) if *l == label) {
+                    hit.set(true);
+                }
+            },
+            &mut |e| {
+                if let ExprKind::Elvis { default, .. } = &e.kind {
+                    if matches!(**default, ElvisDefault::Break(Some(l)) if l == label) {
+                        hit.set(true);
+                    }
+                }
+            },
+        );
+        self.work = self.work.saturating_add(w.nodes as u64 + 1);
+        if w.truncated || self.work > MAX_WORK {
+            return None;
+        }
+        Some(hit.get())
+    }
+
+    /// Whether expression `e` holds a `break` of the block (e.g. via `ElvisDefault::Break`).
+    fn expr_breaks(&mut self, e: &Expr) -> Option<bool> {
         let mut hit = false;
         let label = self.label;
-        let w = walk::for_each_stmt(std::slice::from_ref(s), &mut |x| {
-            hit |= matches!(x, Stmt::Break(Some(l)) if *l == label);
+        let w = walk::for_each_expr_in(e, &mut |x| {
+            if let ExprKind::Elvis { default, .. } = &x.kind {
+                if matches!(**default, ElvisDefault::Break(Some(l)) if l == label) {
+                    hit = true;
+                }
+            }
         });
         self.work = self.work.saturating_add(w.nodes as u64 + 1);
         if w.truncated || self.work > MAX_WORK {
@@ -589,6 +660,9 @@ impl Elim<'_> {
         let inner = base.saturating_add(1);
         match s {
             Stmt::If { cond, then, else_ } => {
+                if self.expr_breaks(&cond)? {
+                    return None;
+                }
                 let (cond, then) = self.merge_nested(cond, then, &else_);
                 let (then, then_deep) = self.process(then, k, inner)?;
                 let (else_, else_deep) = self.process(else_, k, inner)?;
@@ -669,7 +743,7 @@ impl Elim<'_> {
             Stmt::Synchronized { lock, body } => {
                 // As for a `try`: leaving the body by `break` or by its end exits the monitor
                 // the same way.
-                if k.is_some() {
+                if k.is_some() || self.expr_breaks(&lock)? {
                     return None;
                 }
                 let (body, d) = self.process(body, None, inner)?;
@@ -939,6 +1013,13 @@ fn copyable(stmts: &[Stmt]) -> bool {
             let fine = !matches!(
                 e.kind,
                 ExprKind::Lambda { .. }
+                    | ExprKind::KLambda(_)
+                    | ExprKind::When(_)
+                    | ExprKind::IfExpr { .. }
+                    | ExprKind::TryExpr { .. }
+                    | ExprKind::Run(_)
+                    | ExprKind::Remember { .. }
+                    | ExprKind::Elvis { .. }
                     | ExprKind::New { body: Some(_), .. }
                     | ExprKind::CallSite { .. }
                     | ExprKind::MethodHandleConst(_)
@@ -1207,6 +1288,7 @@ fn insert_at_exits(
             Stmt::While { body, .. }
             | Stmt::DoWhile { body, .. }
             | Stmt::ForEach { body, .. }
+            | Stmt::ForIn { body, .. }
             | Stmt::For { body, .. } => {
                 insert_at_exits(
                     body,
@@ -1287,6 +1369,15 @@ fn retarget_all(s: &mut Stmt, from: LabelId, to: LabelId) {
         }
         c
     });
+    let _ = walk::rewrite_exprs(&mut one, |e| {
+        if let ExprKind::Elvis { default, .. } = &mut e.kind {
+            if matches!(**default, ElvisDefault::Break(Some(l)) if l == from) {
+                **default = ElvisDefault::Break(Some(to));
+                return true;
+            }
+        }
+        false
+    });
     if let Some(x) = one.pop() {
         *s = x;
     }
@@ -1315,7 +1406,19 @@ fn retarget_innermost(stmts: &mut [Stmt], from: LabelId, depth: usize) -> bool {
             PartMut::Stmt(inner) => {
                 ok &= retarget_innermost(std::slice::from_mut(inner), from, depth + 1);
             }
-            PartMut::Expr(_) => {}
+            PartMut::Expr(e) => {
+                let mut found = false;
+                let w = walk::for_each_expr_in(e, &mut |x| {
+                    if let ExprKind::Elvis { default, .. } = &x.kind {
+                        if matches!(**default, ElvisDefault::Break(Some(l)) if l == from) {
+                            found = true;
+                        }
+                    }
+                });
+                if found || w.truncated {
+                    ok = false;
+                }
+            }
         });
         if !ok {
             return false;
@@ -1564,5 +1667,38 @@ mod tests {
         let mut s = body.remove(0);
         // The label is still used by the break in the switch.
         assert!(matches!(drop_unused_label(&mut s), Dropped::Nothing));
+    }
+
+    #[test]
+    fn elvis_break_preserves_label_and_for_in_drops_unused_label() {
+        let l7 = LabelId(7);
+        let mut while_with_elvis = Stmt::While {
+            cond: b(0),
+            body: vec![Stmt::Expr(Expr::synth(
+                ExprKind::Elvis {
+                    value: Box::new(Expr::local(LocalId(0), JType::INT)),
+                    default: Box::new(ElvisDefault::Break(Some(l7))),
+                },
+                JType::INT,
+            ))],
+            label: Some(l7),
+        };
+        // L@ while (...) { a ?: break@L } must NOT drop L while break@L still names it.
+        assert!(matches!(
+            drop_unused_label(&mut while_with_elvis),
+            Dropped::Nothing
+        ));
+
+        let mut for_in_unused = Stmt::ForIn {
+            var: LocalId(1),
+            range: Expr::local(LocalId(0), JType::INT),
+            body: vec![call(1)],
+            label: Some(l7),
+        };
+        assert!(matches!(
+            drop_unused_label(&mut for_in_unused),
+            Dropped::Label
+        ));
+        assert!(matches!(for_in_unused, Stmt::ForIn { label: None, .. }));
     }
 }

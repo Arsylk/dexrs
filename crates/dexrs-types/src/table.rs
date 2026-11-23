@@ -227,6 +227,9 @@ impl core::ops::AddAssign for TypeCounts {
 pub struct TypeTable {
     pub(crate) values: Vec<Type>,
     pub(crate) nullability: Vec<Nullability>,
+    /// The use sites whose operand's nullability differs from the value's own, sorted by
+    /// site: filled by the dataflow of a Kotlin method only.
+    pub(crate) nullability_sites: Vec<(UseSite, Nullability)>,
     pub(crate) marks: Vec<Marks>,
     pub(crate) const_uses: Vec<(UseSite, Type)>,
     pub(crate) repairs: Vec<Repair>,
@@ -234,6 +237,9 @@ pub struct TypeTable {
     pub(crate) owners: Vec<Option<LocalRangeId>>,
     pub(crate) copies: Vec<LocalCopy>,
     pub(crate) budget_exhausted: bool,
+    /// The nullability dataflow of a Kotlin method ran out of budget: the table holds
+    /// only the definitions' facts (phis and casts `Unknown`, no use-site facts).
+    pub(crate) nullability_exhausted: bool,
 }
 
 /// The type an unknown id answers.
@@ -245,6 +251,7 @@ impl TypeTable {
         Self {
             values: vec![Type::Hole(Candidates::ALL); n],
             nullability: vec![Nullability::Unknown; n],
+            nullability_sites: Vec::new(),
             marks: vec![Marks::NONE; n],
             const_uses: Vec::new(),
             repairs: Vec::new(),
@@ -252,6 +259,7 @@ impl TypeTable {
             owners: vec![None; n],
             copies: Vec::new(),
             budget_exhausted: false,
+            nullability_exhausted: false,
         }
     }
 
@@ -279,10 +287,34 @@ impl TypeTable {
         &self.values
     }
 
-    /// The nullability of value `v`.
+    /// The nullability of value `v` at its definition (`docs/KOTLIN.md` §2.3): for a phi,
+    /// the join of its operands on their incoming edges. `Unknown` for an id the method
+    /// does not hold.
     #[must_use]
     pub fn nullability(&self, v: ValueId) -> Nullability {
         self.nullability.get(v.index()).copied().unwrap_or_default()
+    }
+
+    /// The nullability of the operand used at `site`, at that point of the method: in a
+    /// Kotlin method a value is `NotNull` past a null check of it on every path to the use
+    /// (a null-check call, a dereference, the branch of a null test that excludes `null`)
+    /// and `Nullable` on the branch of a null test that includes it; elsewhere, and in a
+    /// Java method, it is the value's own [`nullability`](Self::nullability). `v` is the
+    /// value used there, which the caller reads from the IR.
+    #[must_use]
+    pub fn nullability_at(&self, site: UseSite, v: ValueId) -> Nullability {
+        self.nullability_sites
+            .binary_search_by(|(s, _)| s.cmp(&site))
+            .ok()
+            .and_then(|i| self.nullability_sites.get(i))
+            .map_or_else(|| self.nullability(v), |&(_, n)| n)
+    }
+
+    /// The use sites whose operand's nullability differs from that value's own, with that
+    /// nullability, sorted by site (empty for a Java method).
+    #[must_use]
+    pub fn nullability_sites(&self) -> &[(UseSite, Nullability)] {
+        &self.nullability_sites
     }
 
     /// The marks of value `v`.
@@ -356,6 +388,16 @@ impl TypeTable {
     #[must_use]
     pub fn budget_exhausted(&self) -> bool {
         self.budget_exhausted
+    }
+
+    /// Whether the nullability dataflow of a Kotlin method (`docs/KOTLIN.md` §2.3) ran
+    /// out of budget: the facts of the definitions are kept, phis and casts are `Unknown`
+    /// and no use site has a fact of its own. Unlike
+    /// [`budget_exhausted`](Self::budget_exhausted) it changes no type and no tier:
+    /// nullability decides only printing. Always `false` for a Java method.
+    #[must_use]
+    pub fn nullability_exhausted(&self) -> bool {
+        self.nullability_exhausted
     }
 
     /// Whether some value is `Bottom`: the method drops to a fallback tier.

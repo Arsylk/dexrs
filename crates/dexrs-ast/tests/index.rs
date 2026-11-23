@@ -42,6 +42,7 @@ fn unit(n: u32) -> UnitAst {
     UnitAst {
         top: ClassId(0),
         classes: vec![top, big],
+        kotlin: None,
     }
 }
 

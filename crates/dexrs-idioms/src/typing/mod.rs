@@ -945,11 +945,8 @@ impl<'s, 'a> Typer<'s, 'a> {
             ExprKind::InstanceOf { .. } => Typed::sure(JType::BOOLEAN),
             ExprKind::ClassLit(t) => self.class_literal(e, t),
             ExprKind::ExternField { descriptor, .. } => self.extern_field(e, descriptor),
-            ExprKind::Lambda { .. }
-            | ExprKind::MethodRef { .. }
-            | ExprKind::CallSite { .. }
-            | ExprKind::MethodHandleConst(_)
-            | ExprKind::MethodTypeConst(_) => Typed::unsure(e.ty.clone()),
+            // Lambdas, method refs, raw nodes, and Kotlin nodes (`docs/KOTLIN.md` §8).
+            _ => Typed::unsure(e.ty.clone()),
         }
     }
 

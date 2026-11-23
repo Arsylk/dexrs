@@ -711,6 +711,7 @@ mod tests {
         UnitAst {
             top: ClassId(0),
             classes: vec![ClassAst::new(ClassId(0), ty, AccessFlags::PUBLIC)],
+            kotlin: None,
         }
     }
 

@@ -164,6 +164,7 @@ mod env;
 mod error;
 mod expr;
 mod index;
+mod kotlin;
 mod literal;
 mod print;
 pub mod source_map;
@@ -180,8 +181,21 @@ pub use env::{MAX_SUPERTYPE_WALK, NameEnv};
 pub use error::{Error, Result};
 pub use expr::{Expr, ExprKind, JBinOp, JRefQualifier, JUnOp, LambdaBody, LocalId, Provenance};
 pub use index::{UnitAstIndex, UnitSlots};
+pub use kotlin::{
+    ComposeElision, ComposeRole, ConcatMode, DefaultCall, ElvisDefault, FacadeDecl, FacadeKind,
+    GroupId, JavaFold, JvmAnnotation, JvmDefaultMode, KArg, KBlock, KCall, KCatch, KClassKind,
+    KFlags, KFunType, KInit, KLambda, KLocal, KLog, KModifiers, KNull, KParam, KType, KTypeArg,
+    KTypeParam, KVariance, KVisibility, KotlinClassDecl, KotlinFunDecl, KotlinHide, KotlinUnit,
+    LambdaOrigin, LambdaParam, Modality, PrimaryCtor, PropRef, PropertyAst, PropertyId, RangeKind,
+    RefTarget, RestartTail, TemplatePart, WhenArm, WhenCond, WhenExpr, WhenOrigin, WhenSubject,
+};
 pub use literal::{JString, Literal, escape_comment, is_printable};
-pub use print::{JavaOutput, PrintContext, PrintOptions, can_complete_normally, print_java};
+pub use print::{
+    BuiltinForm, JavaOutput, KOTLIN_HARD_KEYWORDS, KotlinOutput, MappedBuiltin, PrintContext,
+    PrintOptions, can_complete_normally, is_kotlin_hard_keyword, is_kotlin_identifier,
+    java_property_name, kotlin_cast_prints_non_null, kotlin_name, mapped_builtin, print_java,
+    print_kotlin,
+};
 pub use source_map::{SourceMap, SourceSpan, SpanId};
 pub use stmt::{
     Body, Case, CaseLabel, CatchClause, CtorKind, LabelId, LocalDecl, LocalRole, NameHint, Stmt,
@@ -194,7 +208,10 @@ pub use unit::{
     JRecordComponent, JTypeParam, MemberAst, MemberKey, MethodAst, MethodKind, SynthMethodAst,
     Tier, UnitAst,
 };
-pub use verify::{BodyError, BodyErrorKind, verify, verify_enum_constant, verify_method};
+pub use verify::{
+    BodyError, BodyErrorKind, KotlinBodyCx, verify, verify_enum_constant, verify_kotlin,
+    verify_kotlin_class, verify_kotlin_method, verify_method,
+};
 
 /// The deepest nesting of statements and expressions within one body that [`verify()`]
 /// accepts and the printer prints. Deeper code would exhaust the stack of the printer, of

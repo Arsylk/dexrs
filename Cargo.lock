@@ -127,6 +127,8 @@ dependencies = [
  "dexrs-idioms",
  "dexrs-insn",
  "dexrs-ir",
+ "dexrs-json",
+ "dexrs-kotlin",
  "dexrs-lift",
  "dexrs-model",
  "dexrs-plugin",
@@ -134,6 +136,7 @@ dependencies = [
  "dexrs-structure",
  "dexrs-testkit",
  "dexrs-types",
+ "dexrs-verify",
  "miniz_oxide",
  "rayon",
  "sha2",
@@ -208,9 +211,18 @@ version = "0.1.0"
 name = "dexrs-kotlin"
 version = "0.1.0"
 dependencies = [
+ "dexrs-ast",
+ "dexrs-classfile",
  "dexrs-container",
  "dexrs-format",
+ "dexrs-idioms",
+ "dexrs-insn",
+ "dexrs-ir",
+ "dexrs-lift",
+ "dexrs-model",
  "dexrs-testkit",
+ "dexrs-types",
+ "rayon",
  "sha2",
 ]
 
@@ -312,9 +324,21 @@ dependencies = [
  "dexrs-classfile",
  "dexrs-container",
  "dexrs-ir",
+ "dexrs-json",
  "dexrs-lift",
  "dexrs-model",
  "dexrs-testkit",
+]
+
+[[package]]
+name = "dexrs-verify"
+version = "0.1.0"
+dependencies = [
+ "dexrs-ast",
+ "dexrs-idioms",
+ "dexrs-ir",
+ "dexrs-json",
+ "dexrs-model",
 ]
 
 [[package]]

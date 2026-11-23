@@ -206,7 +206,7 @@ impl<'a> Printer<'a> {
         self.out.w("}");
     }
 
-    fn member_visible_decl(&self, m: &MemberAst) -> bool {
+    pub(super) fn member_visible_decl(&self, m: &MemberAst) -> bool {
         match m {
             MemberAst::Field(f) => f.hidden.is_none(),
             MemberAst::Method(x) => x.hidden.is_none(),
@@ -291,6 +291,8 @@ impl<'a> Printer<'a> {
                 fixed,
                 limit: self.remaining_depth(),
                 number_duplicates: self.number_duplicates,
+                kotlin: false,
+                in_accessor: false,
             };
             name_locals(&inputs, locals, params, stmts, exprs)
         };

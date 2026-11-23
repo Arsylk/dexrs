@@ -527,10 +527,7 @@ pub fn java_of(program: &Program<'_>, ir: &MethodIr, s: &Structured) -> String {
     m.tier = s.tier;
     let mut c = ClassAst::new(class, sym.class, class_access);
     c.members.push(MemberAst::Method(m));
-    let unit = UnitAst {
-        top: class,
-        classes: vec![c],
-    };
+    let unit = UnitAst::new(class, vec![c]);
     let aliases = AliasTable::default();
     let env = NameEnv::default();
     let options = PrintOptions::default();

@@ -75,6 +75,10 @@ pub(crate) struct NameInputs<'a> {
     /// Whether a base that several locals take is numbered from 1 for all of them
     /// (`PrintOptions::number_duplicates`, `docs/PLUGINS.md` §4.3).
     pub number_duplicates: bool,
+    /// Whether Kotlin identifier rules apply (`print_kotlin`).
+    pub kotlin: bool,
+    /// Whether this code is a Kotlin property accessor body (`field` is reserved there).
+    pub in_accessor: bool,
 }
 
 /// Names the locals of a piece of code: `params` (in order), then everything `stmts` and
@@ -84,6 +88,19 @@ pub(crate) fn name_locals(
     locals: &[LocalDecl],
     params: &[LocalId],
     stmts: &[Stmt],
+    exprs: &[&Expr],
+) -> LocalNames {
+    name_locals_with_blocks(inputs, locals, params, stmts, &[], exprs)
+}
+
+/// Like [`name_locals`], also walking each statement slice in `scoped_blocks` in its own
+/// lexical scope without cloning the statements (for Kotlin `init` blocks).
+pub(crate) fn name_locals_with_blocks(
+    inputs: &NameInputs<'_>,
+    locals: &[LocalDecl],
+    params: &[LocalId],
+    stmts: &[Stmt],
+    scoped_blocks: &[&[Stmt]],
     exprs: &[&Expr],
 ) -> LocalNames {
     let mut pre = PreWalk {
@@ -102,6 +119,11 @@ pub(crate) fn name_locals(
     for s in stmts {
         pre.stmt(s);
     }
+    for block in scoped_blocks {
+        for s in *block {
+            pre.stmt(s);
+        }
+    }
     for e in exprs {
         pre.expr(e);
     }
@@ -117,7 +139,7 @@ pub(crate) fn name_locals(
         let used_after = init_locals
             .iter()
             .any(|l| pre.last_use.get(l.index()).is_some_and(|u| u > end));
-        if used_after || !inline {
+        if inputs.kotlin || used_after || !inline {
             hoisted.insert(*a);
         }
     }
@@ -138,6 +160,7 @@ pub(crate) fn name_locals(
         also_taken: HashSet::new(),
         depth: 0,
         limit: inputs.limit,
+        in_it_lambda: 0,
     };
     if inputs.number_duplicates {
         // The locals the code names: a variable counts once the code declares or reads it;
@@ -167,6 +190,9 @@ pub(crate) fn name_locals(
     }
     for s in stmts {
         n.stmt(s);
+    }
+    for block in scoped_blocks {
+        n.block(block);
     }
     for e in exprs {
         n.expr(e);
@@ -296,7 +322,7 @@ impl PreWalk<'_> {
                 self.use_local(*local);
                 self.declared(*local);
             }
-            Stmt::ForEach { var, .. } => self.declared(*var),
+            Stmt::ForEach { var, .. } | Stmt::ForIn { var, .. } => self.declared(*var),
             _ => {}
         }
         self.depth -= 1;
@@ -343,9 +369,40 @@ impl PreWalk<'_> {
                     self.stmt(s);
                 }
             }
+            ExprKind::When(w) => {
+                if let Some(b) = w.subject.as_ref().and_then(|s| s.binding) {
+                    self.declared(b);
+                }
+            }
+            ExprKind::TryExpr { catches, .. } => {
+                for c in catches {
+                    self.declared(c.param);
+                    if let Some(slot) = self.catch_params.get_mut(c.param.index()) {
+                        *slot = true;
+                    }
+                }
+            }
+            ExprKind::KLambda(l) => {
+                for p in &l.params {
+                    self.declared(p.local);
+                }
+            }
             _ => {}
         }
         e.for_each_child(|c| self.expr(c));
+        e.for_each_block(|b| {
+            for s in &b.stmts {
+                self.stmt(s);
+            }
+            if let Some(v) = &b.value {
+                self.expr(v);
+            }
+        });
+        for list in e.kind.stmt_lists() {
+            for s in list {
+                self.stmt(s);
+            }
+        }
         self.depth -= 1;
     }
 }
@@ -375,6 +432,9 @@ struct Namer<'a> {
     also_taken: HashSet<Box<str>>,
     depth: usize,
     limit: usize,
+    /// Number of enclosing Kotlin lambdas that declare an implicit `it` parameter (`it` is
+    /// renamed for locals declared inside).
+    in_it_lambda: u32,
 }
 
 impl Namer<'_> {
@@ -391,12 +451,20 @@ impl Namer<'_> {
     }
 
     fn taken(&self, c: &str) -> bool {
-        self.live.contains(c)
+        if self.live.contains(c)
             || self.also_taken.contains(c)
             || self.inputs.avoid.contains(c)
             || self.statics.contains(c)
-            || !is_java_identifier(c)
-            || RESTRICTED_IDENTIFIERS.contains(&c)
+        {
+            return true;
+        }
+        if self.inputs.kotlin {
+            !super::kotlin::is_kotlin_identifier(c)
+                || (self.inputs.in_accessor && c == "field")
+                || (self.in_it_lambda > 0 && c == "it")
+        } else {
+            !is_java_identifier(c) || RESTRICTED_IDENTIFIERS.contains(&c)
+        }
     }
 
     /// With numbering on: records the bases more than one local takes, counting every
@@ -555,11 +623,16 @@ impl Namer<'_> {
         };
         let hint = match &decl.name_hint {
             Some(NameHint::Dex(h)) => self.inputs.symbols.get_string(*h),
-            Some(NameHint::Proposed(p)) => Some(&**p),
+            Some(h) => h.text(),
             None => None,
         };
         if let Some(s) = hint {
-            if is_java_identifier(s) && !RESTRICTED_IDENTIFIERS.contains(&s) {
+            let valid = if self.inputs.kotlin {
+                super::kotlin::is_kotlin_identifier(s)
+            } else {
+                is_java_identifier(s) && !RESTRICTED_IDENTIFIERS.contains(&s)
+            };
+            if valid {
                 return s.into();
             }
         }
@@ -696,6 +769,21 @@ impl Namer<'_> {
             Stmt::Return(Some(e)) | Stmt::Throw(e) | Stmt::Monitor { obj: e, .. } => {
                 self.expr(e);
             }
+            Stmt::ForIn {
+                var, range, body, ..
+            } => {
+                self.expr(range);
+                self.push();
+                self.declare(*var, false);
+                self.block(body);
+                self.pop();
+            }
+            Stmt::ComposeKey { keys, body } => {
+                for k in keys {
+                    self.expr(k);
+                }
+                self.block(body);
+            }
             Stmt::Assert { cond, message } => {
                 self.expr(cond);
                 if let Some(m) = message {
@@ -730,9 +818,92 @@ impl Namer<'_> {
                 self.pop();
             }
             ExprKind::Local(l) => self.name_unscoped(*l),
+            ExprKind::When(w) => {
+                self.push();
+                if let Some(s) = &w.subject {
+                    self.expr(&s.e);
+                    if let Some(b) = s.binding {
+                        self.declare(b, false);
+                    }
+                }
+                for arm in &w.arms {
+                    for c in &arm.conds {
+                        match c {
+                            crate::kotlin::WhenCond::Value(x)
+                            | crate::kotlin::WhenCond::In { range: x, .. } => self.expr(x),
+                            crate::kotlin::WhenCond::Null | crate::kotlin::WhenCond::Is { .. } => {}
+                        }
+                    }
+                    self.kblock(&arm.body);
+                }
+                if let Some(b) = &w.else_ {
+                    self.kblock(b);
+                }
+                self.pop();
+            }
+            ExprKind::IfExpr { cond, then, else_ } => {
+                self.expr(cond);
+                self.kblock(then);
+                self.kblock(else_);
+            }
+            ExprKind::TryExpr {
+                body,
+                catches,
+                finally,
+            } => {
+                self.kblock(body);
+                for c in catches {
+                    self.push();
+                    self.declare(c.param, true);
+                    self.kblock(&c.body);
+                    self.pop();
+                }
+                if let Some(f) = finally {
+                    self.block(f);
+                }
+            }
+            ExprKind::Run(b) => self.kblock(b),
+            ExprKind::Remember { keys, calc } => {
+                for k in keys {
+                    self.expr(k);
+                }
+                self.kblock(calc);
+            }
+            ExprKind::KLambda(l) => {
+                let implicit_it = matches!(l.params.as_slice(), [p] if p.it);
+                self.push();
+                if implicit_it {
+                    if let Some(p) = l.params.first() {
+                        if let Some(slot) = self.names.get_mut(p.local.index()) {
+                            *slot = Some("it".into());
+                        }
+                    }
+                    self.in_it_lambda = self.in_it_lambda.saturating_add(1);
+                } else {
+                    for p in &l.params {
+                        self.declare(p.local, false);
+                    }
+                }
+                self.kblock(&l.body);
+                if implicit_it {
+                    self.in_it_lambda = self.in_it_lambda.saturating_sub(1);
+                }
+                self.pop();
+            }
             _ => e.for_each_child(|c| self.expr(c)),
         }
         self.depth -= 1;
+    }
+
+    fn kblock(&mut self, b: &crate::kotlin::KBlock) {
+        self.push();
+        for s in &b.stmts {
+            self.stmt(s);
+        }
+        if let Some(v) = &b.value {
+            self.expr(v);
+        }
+        self.pop();
     }
 }
 

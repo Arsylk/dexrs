@@ -66,6 +66,10 @@ pub(crate) struct AliasOptions<'a> {
     pub rename_short: bool,
     /// The run's name provider (`Hooks::names`, `docs/PLUGINS.md` §4.3).
     pub names: Option<&'a dyn NameProvider>,
+    /// The Kotlin program plan under `--target kotlin` (`None` under `--target java`):
+    /// enables Kotlin unprintable-name renaming (`docs/KOTLIN.md` §5.1) and excludes
+    /// `KmProperty` accessors from smart-naming's accessor rule (§7).
+    pub kotlin: Option<&'a dexrs_kotlin::KotlinProgram>,
 }
 
 /// The alias table as a provider reads it (`NameView`, `docs/PLUGINS.md` §4.3): the printed
@@ -107,13 +111,14 @@ pub(crate) fn compute(
         .rename_short
         .then(|| ShortRule::new(program, units, irs));
     let short = short.as_ref();
-    let renamed_classes = classes(program, units, decl_refs, short, &mut t);
-    framework_classes(program, &mut t);
+    let kotlin = opts.kotlin.is_some();
+    let renamed_classes = classes(program, units, decl_refs, short, kotlin, &mut t);
+    framework_classes(program, kotlin, &mut t);
     if let Some(p) = opts.names {
-        propose_classes(program, units, p, short, &renamed_classes, &mut t);
+        propose_classes(program, units, p, short, kotlin, &renamed_classes, &mut t);
     }
     let constants = enum_constant_names(program, opts.lift_budget, irs);
-    let kept = fields(program, units, decl_refs, &constants, short, &mut t);
+    let kept = fields(program, units, decl_refs, &constants, short, kotlin, &mut t);
     // The enum constants named like a root package obscure it in their units; the classes
     // under it are renamed instead where that makes them printable.
     let unit_top = |c: ClassId| units.top.get(c.index()).copied().unwrap_or(c);
@@ -134,6 +139,7 @@ pub(crate) fn compute(
         super::obscured::Proposals {
             provider: opts.names,
             short,
+            kotlin,
         },
         &mut t,
     );
@@ -157,6 +163,7 @@ pub(crate) fn compute(
             decl_refs,
             provider: p,
             short,
+            kotlin,
         };
         propose_fields(program, &fields, &kept.derived, &mut hierarchy, &mut t);
     }
@@ -169,9 +176,10 @@ pub(crate) fn compute(
             irs,
             lift_budget: opts.lift_budget,
             short,
+            kotlin: opts.kotlin,
             hierarchy,
         });
-    methods(program, bridges, short, accessors.as_mut(), &mut t);
+    methods(program, bridges, short, kotlin, accessors.as_mut(), &mut t);
     t
 }
 
@@ -603,11 +611,32 @@ pub(crate) fn is_valid_type_name(name: &str) -> bool {
     is_valid_name(name) && !RESTRICTED_IDENTIFIERS.contains(&name)
 }
 
+/// Whether `name` is valid for the run's target: [`is_valid_name`], and under `--target
+/// kotlin` also writable in Kotlin (`docs/KOTLIN.md` §5.1: not all underscores or
+/// unprintable).
+fn is_valid_name_for(name: &str, kotlin: bool) -> bool {
+    is_valid_name(name) && (!kotlin || crate::kotlin_plan::is_kotlin_writable(name))
+}
+
+/// Like [`is_valid_type_name`] with the Kotlin writability check when `kotlin` is true.
+pub(crate) fn is_valid_type_name_for(name: &str, kotlin: bool) -> bool {
+    is_valid_type_name(name) && (!kotlin || crate::kotlin_plan::is_kotlin_writable(name))
+}
+
 /// The dotted package of binary name `binary` (`com/x/Y` gives `com.x`), with every segment
 /// that is no valid name made one: a reserved word gets a leading `_`, and every other
 /// character that cannot stand in an identifier becomes `_`. The flag says whether a
 /// segment changed.
+#[cfg(test)]
 pub(crate) fn java_package(binary: &str) -> (String, bool) {
+    java_package_for(binary, false)
+}
+
+/// Target-aware [`java_package`]: under `--target kotlin` (`kotlin == true`), segments that
+/// are not Kotlin-writable (`docs/KOTLIN.md` §5.1, notably all-underscore names like `_` or
+/// `__`, or punctuation sanitised to `___`) are prefixed with `p` so every segment is a legal
+/// Kotlin package identifier.
+pub(crate) fn java_package_for(binary: &str, kotlin: bool) -> (String, bool) {
     let Some((pkg, _)) = binary.rsplit_once('/') else {
         return (String::new(), false);
     };
@@ -615,12 +644,16 @@ pub(crate) fn java_package(binary: &str) -> (String, bool) {
     let segs: Vec<String> = pkg
         .split('/')
         .map(|seg| {
-            if is_valid_name(seg) {
+            if is_valid_name_for(seg, kotlin) {
                 return seg.to_owned();
             }
             changed = true;
             if is_reserved_word(seg) {
-                return format!("_{seg}");
+                let candidate = format!("_{seg}");
+                if !kotlin || crate::kotlin_plan::is_kotlin_writable(&candidate) {
+                    return candidate;
+                }
+                return format!("p{candidate}");
             }
             let mut s: String = seg
                 .chars()
@@ -634,6 +667,9 @@ pub(crate) fn java_package(binary: &str) -> (String, bool) {
                 .collect();
             if s.is_empty() || s.starts_with(|c: char| c.is_ascii_digit()) {
                 s.insert(0, '_');
+            }
+            if kotlin && s.chars().all(|c| c == '_') {
+                s.insert(0, 'p');
             }
             s
         })
@@ -676,6 +712,7 @@ fn classes(
     units: &Units,
     decl_refs: &DeclRefs,
     short: Option<&ShortRule<'_>>,
+    kotlin: bool,
     table: &mut AliasTable,
 ) -> Vec<ClassId> {
     let mut derived: Vec<ClassId> = Vec::new();
@@ -700,7 +737,7 @@ fn classes(
         if units.top.get(c.id.index()) != Some(&c.id) {
             continue;
         }
-        let (pkg, _) = java_package(binary_name(symbols, c.ty));
+        let (pkg, _) = java_package_for(binary_name(symbols, c.ty), kotlin);
         let mut acc = String::new();
         for seg in pkg.split('.').filter(|s| !s.is_empty()) {
             if !acc.is_empty() {
@@ -728,7 +765,7 @@ fn classes(
             continue;
         }
         let binary = binary_name(symbols, def.ty);
-        let (_, pkg_changed) = java_package(binary);
+        let (_, pkg_changed) = java_package_for(binary, kotlin);
         let changed = pkg_changed || !binary.contains('/') && to_default;
         tops.push((changed, i));
     }
@@ -743,7 +780,7 @@ fn classes(
             continue;
         };
         let binary = binary_name(symbols, def.ty).to_owned();
-        let (mut pkg, _) = java_package(&binary);
+        let (mut pkg, _) = java_package_for(&binary, kotlin);
         if pkg.is_empty() && to_default {
             DEFAULT_PACKAGE.clone_into(&mut pkg);
         }
@@ -755,7 +792,7 @@ fn classes(
                 format!("{pkg}.{name}")
             }
         };
-        if is_valid_type_name(last) && !prefixes.contains(&qualify(last)) {
+        if is_valid_type_name_for(last, kotlin) && !prefixes.contains(&qualify(last)) {
             simple_taken.entry(pkg).or_default().insert(last.to_owned());
         }
     }
@@ -771,7 +808,7 @@ fn classes(
         };
         let binary = binary_name(symbols, def.ty).to_owned();
         let last = last_segment(&binary).to_owned();
-        let (mut pkg, pkg_changed) = java_package(&binary);
+        let (mut pkg, pkg_changed) = java_package_for(&binary, kotlin);
         if pkg.is_empty() && to_default {
             DEFAULT_PACKAGE.clone_into(&mut pkg);
         }
@@ -783,7 +820,7 @@ fn classes(
             }
         };
         let qualified = qualify(&last);
-        let rename = !is_valid_type_name(&last)
+        let rename = !is_valid_type_name_for(&last, kotlin)
             || prefixes.contains(&qualified)
             || short.is_some_and(|r| r.class(def, &last))
             || !claimed.insert(qualified.clone());
@@ -859,6 +896,7 @@ fn classes(
                 program,
                 units,
                 short,
+                kotlin,
                 &named,
                 child,
                 at,
@@ -986,6 +1024,7 @@ fn nested_alias(
     program: &Program<'_>,
     units: &Units,
     short: Option<&ShortRule<'_>>,
+    kotlin: bool,
     named: &BTreeSet<ClassId>,
     i: usize,
     outer: usize,
@@ -1034,7 +1073,7 @@ fn nested_alias(
     let siblings = taken.entry(outer).or_default();
     let (name, derived) = match &own {
         Some(nm)
-            if is_valid_type_name(nm)
+            if is_valid_type_name_for(nm, kotlin)
                 && !on_path.contains_key(nm)
                 && (nesting != ClassNesting::Member || !siblings.contains(nm))
                 && !short.is_some_and(|r| r.class(def, nm)) =>
@@ -1063,7 +1102,7 @@ fn nested_alias(
 }
 
 /// Member class aliases of the framework class set's classes.
-fn framework_classes(program: &Program<'_>, t: &mut AliasTable) {
+fn framework_classes(program: &Program<'_>, kotlin: bool, t: &mut AliasTable) {
     let Some(set) = program.framework() else {
         return;
     };
@@ -1084,7 +1123,7 @@ fn framework_classes(program: &Program<'_>, t: &mut AliasTable) {
         if !decl.nested {
             continue;
         }
-        let (pkg, _) = java_package(binary_name(s, ty));
+        let (pkg, _) = java_package_for(binary_name(s, ty), kotlin);
         t.set_class(ty, ClassAlias::member(&pkg, *outer, name));
     }
 }
@@ -1130,6 +1169,7 @@ fn fields(
     decl_refs: &DeclRefs,
     constants: &BTreeMap<FieldId, String>,
     short: Option<&ShortRule<'_>>,
+    kotlin: bool,
     t: &mut AliasTable,
 ) -> KeptFields {
     let s = program.symbols();
@@ -1169,7 +1209,7 @@ fn fields(
             } else {
                 let duplicate = !taken.insert(name);
                 if duplicate
-                    || !is_valid_name(name)
+                    || !is_valid_name_for(name, kotlin)
                     || name == "$assertionsDisabled"
                     || name.starts_with("val$")
                     || short.is_some_and(|r| r.field(program, c, decl, name))
@@ -1407,7 +1447,8 @@ fn methods(
     program: &Program<'_>,
     bridges: &Bridges,
     short: Option<&ShortRule<'_>>,
-    accessors: Option<&mut Accessors<'_, '_, '_>>,
+    kotlin: bool,
+    accessors: Option<&mut Accessors<'_, '_, '_, '_>>,
     t: &mut AliasTable,
 ) {
     let s = program.symbols();
@@ -1429,7 +1470,9 @@ fn methods(
             if name == "<init>" || name == "<clinit>" {
                 continue;
             }
-            if !is_valid_name(name) || name == "$deserializeLambda$" || name.starts_with("lambda$")
+            if !is_valid_name_for(name, kotlin)
+                || name == "$deserializeLambda$"
+                || name.starts_with("lambda$")
             {
                 seeds.insert(m.id);
             } else if short.is_some() && ShortRule::is_short(name) {
@@ -1579,6 +1622,7 @@ fn propose_classes(
     units: &Units,
     provider: &dyn NameProvider,
     short: Option<&ShortRule<'_>>,
+    kotlin: bool,
     derived: &[ClassId],
     t: &mut AliasTable,
 ) {
@@ -1628,7 +1672,7 @@ fn propose_classes(
         let set = packages.entry(name.package.to_string()).or_default();
         set.insert(name.simple.to_string());
         set.extend(own_name(program, units, i));
-        let (pkg, _) = java_package(binary_name(s, c.ty));
+        let (pkg, _) = java_package_for(binary_name(s, c.ty), kotlin);
         let mut acc = String::new();
         for seg in pkg.split('.').filter(|x| !x.is_empty()) {
             if !acc.is_empty() {
@@ -1682,7 +1726,7 @@ fn propose_classes(
         // rule, a nested class named like an enclosing class, a top-level class whose
         // qualified name is a package.
         let legal = |name: &str| {
-            is_valid_type_name(name)
+            is_valid_type_name_for(name, kotlin)
                 && !short.is_some_and(|r| r.class(def, name))
                 && !bearers.encloses(name, span)
                 && (parent.is_some()
@@ -1849,6 +1893,7 @@ struct FieldProposals<'a> {
     decl_refs: &'a DeclRefs,
     provider: &'a dyn NameProvider,
     short: Option<&'a ShortRule<'a>>,
+    kotlin: bool,
 }
 
 /// Field names from the name provider (`docs/PLUGINS.md` §4.3) for the fields `derived`
@@ -1931,6 +1976,7 @@ fn propose_fields(
             };
             let legal = |n: &str| {
                 is_constant_name(n)
+                    && (!fp.kotlin || crate::kotlin_plan::is_kotlin_writable(n))
                     && !fp.short.is_some_and(|r| r.field(program, c, decl, n))
                     && !(roots.contains(n)
                         && scopes.get(n).is_some_and(|marked| marked.contains(&c.ty)))
@@ -2089,11 +2135,12 @@ impl FieldIndex {
 
 /// What naming accessors needs (`docs/PLUGINS.md` §6.4): the provider, the IRs with the
 /// plan's lift budget, the short-name rule, and the hierarchy the field proposals walked.
-pub(crate) struct Accessors<'p, 'i, 's> {
+pub(crate) struct Accessors<'p, 'i, 's, 'k> {
     provider: &'p dyn NameProvider,
     irs: &'i StageIrs<'i>,
     lift_budget: u64,
     short: Option<&'s ShortRule<'s>>,
+    kotlin: Option<&'k dexrs_kotlin::KotlinProgram>,
     hierarchy: Hierarchy,
 }
 
@@ -2119,7 +2166,7 @@ fn name_accessors(
     program: &Program<'_>,
     groups: &OverrideGroups,
     renamed: &BTreeSet<MethodId>,
-    a: &mut Accessors<'_, '_, '_>,
+    a: &mut Accessors<'_, '_, '_, '_>,
     t: &mut AliasTable,
 ) {
     let s = program.symbols();
@@ -2127,6 +2174,14 @@ fn name_accessors(
         .iter()
         .copied()
         .filter(|&m| {
+            // Under `--target kotlin` (`docs/KOTLIN.md` §7), do not ask smart-naming's
+            // accessor rule about methods that a `KmProperty` names, so their JVM names
+            // remain foldable into the property.
+            if a.kotlin
+                .is_some_and(|kp| crate::kotlin_plan::is_property_member(kp, m))
+            {
+                return false;
+            }
             let alone = groups.renamable_group(m).is_some_and(|g| g == [m]);
             let def = program
                 .method_def(m)
@@ -2629,6 +2684,19 @@ mod tests {
         assert_eq!(java_package("Y"), (String::new(), false));
         assert_eq!(java_package("a/if/b/C"), ("a._if.b".to_owned(), true));
         assert_eq!(java_package("a/b-c/9/C"), ("a.b_c._9".to_owned(), true));
+        // Under --target kotlin, all-underscore package segments (including those sanitised
+        // from punctuation) cannot be written even in backticks and get a `p` prefix.
+        assert_eq!(java_package_for("_/Foo", true), ("p__".to_owned(), true));
+        assert_eq!(java_package_for("__/Foo", true), ("p__".to_owned(), true));
+        assert_eq!(java_package_for("---/Foo", true), ("p___".to_owned(), true));
+        assert_eq!(
+            java_package_for("a/_/b/Foo", true),
+            ("a.p__.b".to_owned(), true)
+        );
+        assert_eq!(
+            java_package_for("com/x/Y", true),
+            ("com.x".to_owned(), false)
+        );
     }
 
     #[test]

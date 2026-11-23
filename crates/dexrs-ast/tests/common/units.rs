@@ -148,6 +148,7 @@ pub fn basics(w: &mut World) -> UnitAst {
     UnitAst {
         top: c.id,
         classes: vec![c],
+        kotlin: None,
     }
 }
 
@@ -908,6 +909,7 @@ pub fn shapes(w: &mut World) -> UnitAst {
             params: vec![],
             typed_params: false,
             body: LambdaBody::Expr(Box::new(pr_e)),
+            origin: dexrs_ast::LambdaOrigin::Impl(dexrs_model::MethodId(0)),
         },
         runnable.clone(),
     );
@@ -939,6 +941,7 @@ pub fn shapes(w: &mut World) -> UnitAst {
             params: vec![x],
             typed_params: false,
             body: LambdaBody::Block(block),
+            origin: dexrs_ast::LambdaOrigin::Impl(dexrs_model::MethodId(0)),
         },
         fn_ii,
     );
@@ -1029,6 +1032,7 @@ pub fn shapes(w: &mut World) -> UnitAst {
             is_final: false,
             role: LocalRole::Captured(n),
             origin: None,
+            kotlin: None,
         })
         .unwrap();
     let pa = w.println(local(cap, &i), "(I)V");
@@ -1062,6 +1066,7 @@ pub fn shapes(w: &mut World) -> UnitAst {
             is_final: false,
             role: LocalRole::Captured(base),
             origin: None,
+            kotlin: None,
         })
         .unwrap();
     let pl = w.println(local(cap2, &i), "(I)V");
@@ -1116,6 +1121,7 @@ pub fn shapes(w: &mut World) -> UnitAst {
     UnitAst {
         top: c.id,
         classes: vec![c, nc, sc, ic, ac, lc],
+        kotlin: None,
     }
 }
 
@@ -1441,6 +1447,7 @@ pub fn kinds(w: &mut World) -> UnitAst {
     UnitAst {
         top: c.id,
         classes: vec![c, tc, ec, gc, rc, shc, cc, rcl],
+        kotlin: None,
     }
 }
 
@@ -1511,6 +1518,7 @@ pub fn names(w: &mut World) -> UnitAst {
     UnitAst {
         top: c.id,
         classes: vec![c, sc],
+        kotlin: None,
     }
 }
 
@@ -1723,6 +1731,7 @@ pub fn scopes(w: &mut World) -> UnitAst {
     UnitAst {
         top: c.id,
         classes: vec![c, ac, hc, kc, gc, gic, adc, vhc, xc, xl, ic],
+        kotlin: None,
     }
 }
 
@@ -1806,6 +1815,7 @@ pub fn broken(w: &mut World) -> Broken {
             params: vec![],
             typed_params: false,
             body: LambdaBody::Expr(Box::new(missing2)),
+            origin: dexrs_ast::LambdaOrigin::Impl(dexrs_model::MethodId(0)),
         },
         runnable,
     );
@@ -1837,6 +1847,7 @@ pub fn broken(w: &mut World) -> Broken {
         unit: UnitAst {
             top: c.id,
             classes: vec![c],
+            kotlin: None,
         },
         expect,
     }
@@ -1933,6 +1944,7 @@ pub fn records(w: &mut World, compact: bool) -> UnitAst {
     UnitAst {
         top: c.id,
         classes: vec![c, rc],
+        kotlin: None,
     }
 }
 
@@ -1993,6 +2005,7 @@ pub fn generic_record(w: &mut World) -> UnitAst {
     UnitAst {
         top: rc.id,
         classes: vec![rc],
+        kotlin: None,
     }
 }
 

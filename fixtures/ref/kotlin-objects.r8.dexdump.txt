@@ -1,0 +1,3226 @@
+Processing 'fixtures/dex/kotlin-objects.r8.dex'...
+Opened 'fixtures/dex/kotlin-objects.r8.dex', DEX version '038'
+DEX file header:
+magic               : 'dex\n038\0'
+checksum            : 8be73602
+signature           : e475...bffe
+file_size           : 20720
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 295
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 66
+type_ids_off        : 1292 (0x00050c)
+proto_ids_size      : 55
+proto_ids_off       : 1556 (0x000614)
+field_ids_size      : 38
+field_ids_off       : 2216 (0x0008a8)
+method_ids_size     : 163
+method_ids_off      : 2520 (0x0009d8)
+class_defs_size     : 24
+class_defs_off      : 3824 (0x000ef0)
+data_size           : 16128
+data_off            : 4592 (0x0011f0)
+
+Class #0            -
+  Class descriptor  : 'Lfx/kotlin/objects/Config;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/kotlin/objects/Config;)
+      name          : 'INSTANCE'
+      type          : 'Lfx/kotlin/objects/Config;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+    #1              : (in Lfx/kotlin/objects/Config;)
+      name          : 'entries'
+      type          : 'Ljava/util/Map;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+    #2              : (in Lfx/kotlin/objects/Config;)
+      name          : 'loads'
+      type          : 'I'
+      access        : 0x000a (PRIVATE STATIC)
+    #3              : (in Lfx/kotlin/objects/Config;)
+      name          : 'order'
+      type          : 'Ljava/util/List;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/objects/Config;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 4
+      ins           : 0
+      outs          : 2
+      insns size    : 63 16-bit code units
+00128c:                                        |[00128c] fx.kotlin.objects.Config.<clinit>:()V
+00129c: 2200 0800                              |0000: new-instance v0, Lfx/kotlin/objects/Config; // type@0008
+0012a0: 7010 0100 0000                         |0002: invoke-direct {v0}, Lfx/kotlin/objects/Config;.<init>:()V // method@0001
+0012a6: 6900 0000                              |0005: sput-object v0, Lfx/kotlin/objects/Config;.INSTANCE:Lfx/kotlin/objects/Config; // field@0000
+0012aa: 2200 2b00                              |0007: new-instance v0, Ljava/util/ArrayList; // type@002b
+0012ae: 7010 9100 0000                         |0009: invoke-direct {v0}, Ljava/util/ArrayList;.<init>:()V // method@0091
+0012b4: 6900 0300                              |000c: sput-object v0, Lfx/kotlin/objects/Config;.order:Ljava/util/List; // field@0003
+0012b8: 1a01 d600                              |000e: const-string v1, "first" // string@00d6
+0012bc: 6e20 9200 1000                         |0010: invoke-virtual {v0, v1}, Ljava/util/ArrayList;.add:(Ljava/lang/Object;)Z // method@0092
+0012c2: 1211                                   |0013: const/4 v1, #int 1 // #1
+0012c4: 7110 8100 0100                         |0014: invoke-static {v1}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@0081
+0012ca: 0c01                                   |0017: move-result-object v1
+0012cc: 1a02 b500                              |0018: const-string v2, "a" // string@00b5
+0012d0: 7120 9b00 1200                         |001a: invoke-static {v2, v1}, Lkotlin/TuplesKt;.to:(Ljava/lang/Object;Ljava/lang/Object;)Lkotlin/Pair; // method@009b
+0012d6: 0c01                                   |001d: move-result-object v1
+0012d8: 1222                                   |001e: const/4 v2, #int 2 // #2
+0012da: 7110 8100 0200                         |001f: invoke-static {v2}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@0081
+0012e0: 0c02                                   |0022: move-result-object v2
+0012e2: 1a03 c000                              |0023: const-string v3, "b" // string@00c0
+0012e6: 7120 9b00 2300                         |0025: invoke-static {v3, v2}, Lkotlin/TuplesKt;.to:(Ljava/lang/Object;Ljava/lang/Object;)Lkotlin/Pair; // method@009b
+0012ec: 0c02                                   |0028: move-result-object v2
+0012ee: 2420 4100 2100                         |0029: filled-new-array {v1, v2}, [Lkotlin/Pair; // type@0041
+0012f4: 0c01                                   |002c: move-result-object v1
+0012f6: 7110 9f00 0100                         |002d: invoke-static {v1}, Lkotlin/collections/MapsKt;.mapOf:([Lkotlin/Pair;)Ljava/util/Map; // method@009f
+0012fc: 0c01                                   |0030: move-result-object v1
+0012fe: 6901 0100                              |0031: sput-object v1, Lfx/kotlin/objects/Config;.entries:Ljava/util/Map; // field@0001
+001302: 1a02 0e01                              |0033: const-string v2, "second" // string@010e
+001306: 6e20 9200 2000                         |0035: invoke-virtual {v0, v2}, Ljava/util/ArrayList;.add:(Ljava/lang/Object;)Z // method@0092
+00130c: 7210 9900 0100                         |0038: invoke-interface {v1}, Ljava/util/Map;.size:()I // method@0099
+001312: 0a00                                   |003b: move-result v0
+001314: 6700 0200                              |003c: sput v0, Lfx/kotlin/objects/Config;.loads:I // field@0002
+001318: 0e00                                   |003e: return-void
+      catches       : (none)
+      positions     :
+        0x0007 line=93
+        0x000e line=96
+        0x0014 line=97
+        0x0033 line=101
+        0x0038 line=102
+      locals        :
+
+    #1              : (in Lfx/kotlin/objects/Config;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+00131c:                                        |[00131c] fx.kotlin.objects.Config.<init>:()V
+00132c: 7010 8300 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0083
+001332: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=90
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/kotlin/objects/Config;
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/objects/Config;)
+      name          : 'get'
+      type          : '(Ljava/lang/String;)I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 20 16-bit code units
+0011f0:                                        |[0011f0] fx.kotlin.objects.Config.get:(Ljava/lang/String;)I
+001200: 6e10 8400 0100                         |0000: invoke-virtual {v1}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0084
+001206: 6200 0100                              |0003: sget-object v0, Lfx/kotlin/objects/Config;.entries:Ljava/util/Map; // field@0001
+00120a: 7220 9800 1000                         |0005: invoke-interface {v0, v1}, Ljava/util/Map;.get:(Ljava/lang/Object;)Ljava/lang/Object; // method@0098
+001210: 0c00                                   |0008: move-result-object v0
+001212: 1f00 2500                              |0009: check-cast v0, Ljava/lang/Integer; // type@0025
+001216: 3800 0700                              |000b: if-eqz v0, 0012 // +0007
+00121a: 6e10 8000 0000                         |000d: invoke-virtual {v0}, Ljava/lang/Integer;.intValue:()I // method@0080
+001220: 0a00                                   |0010: move-result v0
+001222: 0f00                                   |0011: return v0
+001224: 12f0                                   |0012: const/4 v0, #int -1 // #ff
+001226: 0f00                                   |0013: return v0
+      catches       : (none)
+      positions     :
+        0x0003 line=105
+      locals        :
+        0x0000 - 0x0014 reg=0 this Lfx/kotlin/objects/Config;
+        0x0000 - 0x0014 reg=1 (null) Ljava/lang/String;
+
+    #1              : (in Lfx/kotlin/objects/Config;)
+      name          : 'getEntries'
+      type          : '()Ljava/util/Map;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+001274:                                        |[001274] fx.kotlin.objects.Config.getEntries:()Ljava/util/Map;
+001284: 6200 0100                              |0000: sget-object v0, Lfx/kotlin/objects/Config;.entries:Ljava/util/Map; // field@0001
+001288: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=91
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/kotlin/objects/Config;
+
+    #2              : (in Lfx/kotlin/objects/Config;)
+      name          : 'getLoads'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+001228:                                        |[001228] fx.kotlin.objects.Config.getLoads:()I
+001238: 6000 0200                              |0000: sget v0, Lfx/kotlin/objects/Config;.loads:I // field@0002
+00123c: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=92
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/kotlin/objects/Config;
+
+    #3              : (in Lfx/kotlin/objects/Config;)
+      name          : 'order'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 10
+      ins           : 1
+      outs          : 9
+      insns size    : 17 16-bit code units
+001240:                                        |[001240] fx.kotlin.objects.Config.order:()Ljava/lang/String;
+001250: 6200 0300                              |0000: sget-object v0, Lfx/kotlin/objects/Config;.order:Ljava/util/List; // field@0003
+001254: 1307 3e00                              |0002: const/16 v7, #int 62 // #3e
+001258: 1208                                   |0004: const/4 v8, #int 0 // #0
+00125a: 1a01 3100                              |0005: const-string v1, "," // string@0031
+00125e: 1202                                   |0007: const/4 v2, #int 0 // #0
+001260: 1203                                   |0008: const/4 v3, #int 0 // #0
+001262: 1204                                   |0009: const/4 v4, #int 0 // #0
+001264: 1205                                   |000a: const/4 v5, #int 0 // #0
+001266: 1206                                   |000b: const/4 v6, #int 0 // #0
+001268: 7709 9c00 0000                         |000c: invoke-static/range {v0, v1, v2, v3, v4, v5, v6, v7, v8}, Lkotlin/collections/CollectionsKt;.joinToString$default:(Ljava/lang/Iterable;Ljava/lang/CharSequence;Ljava/lang/CharSequence;Ljava/lang/CharSequence;ILjava/lang/CharSequence;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ljava/lang/String; // method@009c
+00126e: 0c09                                   |000f: move-result-object v9
+001270: 1109                                   |0010: return-object v9
+      catches       : (none)
+      positions     :
+        0x0000 line=107
+      locals        :
+        0x0000 - 0x0011 reg=9 this Lfx/kotlin/objects/Config;
+
+    #4              : (in Lfx/kotlin/objects/Config;)
+      name          : 'setLoads'
+      type          : '(I)V'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 0
+      insns size    : 3 16-bit code units
+001334:                                        |[001334] fx.kotlin.objects.Config.setLoads:(I)V
+001344: 6701 0200                              |0000: sput v1, Lfx/kotlin/objects/Config;.loads:I // field@0002
+001348: 0e00                                   |0002: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=92
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/kotlin/objects/Config;
+        0x0000 - 0x0003 reg=1 (null) I
+
+  source_file_idx   : 161 (SourceFile)
+
+Class #1            -
+  Class descriptor  : 'Lfx/kotlin/objects/Counter$Companion;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/objects/Counter$Companion;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0013d8:                                        |[0013d8] fx.kotlin.objects.Counter$Companion.<init>:()V
+0013e8: 7010 8300 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0083
+0013ee: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=47
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/kotlin/objects/Counter$Companion;
+
+    #1              : (in Lfx/kotlin/objects/Counter$Companion;)
+      name          : '<init>'
+      type          : '(Lkotlin/jvm/internal/DefaultConstructorMarker;)V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 4 16-bit code units
+0013f0:                                        |[0013f0] fx.kotlin.objects.Counter$Companion.<init>:(Lkotlin/jvm/internal/DefaultConstructorMarker;)V
+001400: 7010 0700 0000                         |0000: invoke-direct {v0}, Lfx/kotlin/objects/Counter$Companion;.<init>:()V // method@0007
+001406: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/kotlin/objects/Counter$Companion;)
+      name          : 'getDoubled$annotations'
+      type          : '()V'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 0
+      ins           : 0
+      outs          : 0
+      insns size    : 1 16-bit code units
+001408:                                        |[001408] fx.kotlin.objects.Counter$Companion.getDoubled$annotations:()V
+001418: 0e00                                   |0000: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/objects/Counter$Companion;)
+      name          : 'getCreated'
+      type          : '()Ljava/util/List;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 5 16-bit code units
+0013bc:                                        |[0013bc] fx.kotlin.objects.Counter$Companion.getCreated:()Ljava/util/List;
+0013cc: 7100 1200 0000                         |0000: invoke-static {}, Lfx/kotlin/objects/Counter;.access$getCreated$cp:()Ljava/util/List; // method@0012
+0013d2: 0c00                                   |0003: move-result-object v0
+0013d4: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=56
+      locals        :
+        0x0000 - 0x0005 reg=0 this Lfx/kotlin/objects/Counter$Companion;
+
+    #1              : (in Lfx/kotlin/objects/Counter$Companion;)
+      name          : 'getDoubled'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 7 16-bit code units
+001380:                                        |[001380] fx.kotlin.objects.Counter$Companion.getDoubled:()I
+001390: 6e10 0c00 0000                         |0000: invoke-virtual {v0}, Lfx/kotlin/objects/Counter$Companion;.getTotal:()I // method@000c
+001396: 0a00                                   |0003: move-result v0
+001398: e000 0001                              |0004: shl-int/lit8 v0, v0, #int 1 // #01
+00139c: 0f00                                   |0006: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=66
+      locals        :
+        0x0000 - 0x0007 reg=0 this Lfx/kotlin/objects/Counter$Companion;
+
+    #2              : (in Lfx/kotlin/objects/Counter$Companion;)
+      name          : 'getTotal'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 5 16-bit code units
+0013a0:                                        |[0013a0] fx.kotlin.objects.Counter$Companion.getTotal:()I
+0013b0: 7100 1300 0000                         |0000: invoke-static {}, Lfx/kotlin/objects/Counter;.access$getTotal$cp:()I // method@0013
+0013b6: 0a00                                   |0003: move-result v0
+0013b8: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=52
+      locals        :
+        0x0000 - 0x0005 reg=0 this Lfx/kotlin/objects/Counter$Companion;
+
+    #3              : (in Lfx/kotlin/objects/Counter$Companion;)
+      name          : 'of'
+      type          : '(I)Lfx/kotlin/objects/Counter;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 3
+      insns size    : 18 16-bit code units
+00134c:                                        |[00134c] fx.kotlin.objects.Counter$Companion.of:(I)Lfx/kotlin/objects/Counter;
+00135c: 6e10 0900 0100                         |0000: invoke-virtual {v1}, Lfx/kotlin/objects/Counter$Companion;.getCreated:()Ljava/util/List; // method@0009
+001362: 0c01                                   |0003: move-result-object v1
+001364: 7110 8100 0200                         |0004: invoke-static {v2}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@0081
+00136a: 0c00                                   |0007: move-result-object v0
+00136c: 7220 9500 0100                         |0008: invoke-interface {v1, v0}, Ljava/util/List;.add:(Ljava/lang/Object;)Z // method@0095
+001372: 2201 0a00                              |000b: new-instance v1, Lfx/kotlin/objects/Counter; // type@000a
+001376: 1200                                   |000d: const/4 v0, #int 0 // #0
+001378: 7030 1100 2100                         |000e: invoke-direct {v1, v2, v0}, Lfx/kotlin/objects/Counter;.<init>:(ILkotlin/jvm/internal/DefaultConstructorMarker;)V // method@0011
+00137e: 1101                                   |0011: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=60
+        0x000b line=61
+      locals        :
+        0x0000 - 0x0012 reg=1 this Lfx/kotlin/objects/Counter$Companion;
+        0x0000 - 0x0012 reg=2 (null) I
+
+    #4              : (in Lfx/kotlin/objects/Counter$Companion;)
+      name          : 'reset'
+      type          : '()V'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 12 16-bit code units
+00141c:                                        |[00141c] fx.kotlin.objects.Counter$Companion.reset:()V
+00142c: 1200                                   |0000: const/4 v0, #int 0 // #0
+00142e: 7110 1400 0000                         |0001: invoke-static {v0}, Lfx/kotlin/objects/Counter;.access$setTotal$cp:(I)V // method@0014
+001434: 6e10 0900 0100                         |0004: invoke-virtual {v1}, Lfx/kotlin/objects/Counter$Companion;.getCreated:()Ljava/util/List; // method@0009
+00143a: 0c01                                   |0007: move-result-object v1
+00143c: 7210 9600 0100                         |0008: invoke-interface {v1}, Ljava/util/List;.clear:()V // method@0096
+001442: 0e00                                   |000b: return-void
+      catches       : (none)
+      positions     :
+        0x0001 line=69
+        0x0004 line=70
+      locals        :
+        0x0000 - 0x000c reg=1 this Lfx/kotlin/objects/Counter$Companion;
+
+  source_file_idx   : 161 (SourceFile)
+
+Class #2            -
+  Class descriptor  : 'Lfx/kotlin/objects/Counter;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/kotlin/objects/Counter;)
+      name          : 'Companion'
+      type          : 'Lfx/kotlin/objects/Counter$Companion;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      value         : null
+    #1              : (in Lfx/kotlin/objects/Counter;)
+      name          : 'LABEL'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      value         : "counter"
+    #2              : (in Lfx/kotlin/objects/Counter;)
+      name          : 'STEP'
+      type          : 'I'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      value         : 2
+    #3              : (in Lfx/kotlin/objects/Counter;)
+      name          : 'created'
+      type          : 'Ljava/util/List;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+    #4              : (in Lfx/kotlin/objects/Counter;)
+      name          : 'total'
+      type          : 'I'
+      access        : 0x000a (PRIVATE STATIC)
+  Instance fields   -
+    #0              : (in Lfx/kotlin/objects/Counter;)
+      name          : 'start'
+      type          : 'I'
+      access        : 0x0012 (PRIVATE FINAL)
+    #1              : (in Lfx/kotlin/objects/Counter;)
+      name          : 'value'
+      type          : 'I'
+      access        : 0x0002 (PRIVATE)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/objects/Counter;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 16 16-bit code units
+001510:                                        |[001510] fx.kotlin.objects.Counter.<clinit>:()V
+001520: 2200 0900                              |0000: new-instance v0, Lfx/kotlin/objects/Counter$Companion; // type@0009
+001524: 1201                                   |0002: const/4 v1, #int 0 // #0
+001526: 7020 0800 1000                         |0003: invoke-direct {v0, v1}, Lfx/kotlin/objects/Counter$Companion;.<init>:(Lkotlin/jvm/internal/DefaultConstructorMarker;)V // method@0008
+00152c: 6900 0400                              |0006: sput-object v0, Lfx/kotlin/objects/Counter;.Companion:Lfx/kotlin/objects/Counter$Companion; // field@0004
+001530: 2200 2b00                              |0008: new-instance v0, Ljava/util/ArrayList; // type@002b
+001534: 7010 9100 0000                         |000a: invoke-direct {v0}, Ljava/util/ArrayList;.<init>:()V // method@0091
+00153a: 6900 0700                              |000d: sput-object v0, Lfx/kotlin/objects/Counter;.created:Ljava/util/List; // field@0007
+00153e: 0e00                                   |000f: return-void
+      catches       : (none)
+      positions     :
+        0x0008 line=56
+      locals        :
+
+    #1              : (in Lfx/kotlin/objects/Counter;)
+      name          : '<init>'
+      type          : '(I)V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 8 16-bit code units
+001540:                                        |[001540] fx.kotlin.objects.Counter.<init>:(I)V
+001550: 7010 8300 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0083
+001556: 5901 0800                              |0003: iput v1, v0, Lfx/kotlin/objects/Counter;.start:I // field@0008
+00155a: 5901 0a00                              |0005: iput v1, v0, Lfx/kotlin/objects/Counter;.value:I // field@000a
+00155e: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=37
+        0x0005 line=38
+      locals        :
+        0x0000 - 0x0008 reg=0 this Lfx/kotlin/objects/Counter;
+        0x0000 - 0x0008 reg=1 (null) I
+
+    #2              : (in Lfx/kotlin/objects/Counter;)
+      name          : '<init>'
+      type          : '(ILkotlin/jvm/internal/DefaultConstructorMarker;)V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 2
+      insns size    : 4 16-bit code units
+001560:                                        |[001560] fx.kotlin.objects.Counter.<init>:(ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+001570: 7020 1000 1000                         |0000: invoke-direct {v0, v1}, Lfx/kotlin/objects/Counter;.<init>:(I)V // method@0010
+001576: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #3              : (in Lfx/kotlin/objects/Counter;)
+      name          : 'access$getCreated$cp'
+      type          : '()Ljava/util/List;'
+      access        : 0x1019 (PUBLIC STATIC FINAL SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 3 16-bit code units
+0014f8:                                        |[0014f8] fx.kotlin.objects.Counter.access$getCreated$cp:()Ljava/util/List;
+001508: 6200 0700                              |0000: sget-object v0, Lfx/kotlin/objects/Counter;.created:Ljava/util/List; // field@0007
+00150c: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=37
+      locals        :
+
+    #4              : (in Lfx/kotlin/objects/Counter;)
+      name          : 'access$getTotal$cp'
+      type          : '()I'
+      access        : 0x1019 (PUBLIC STATIC FINAL SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 3 16-bit code units
+001464:                                        |[001464] fx.kotlin.objects.Counter.access$getTotal$cp:()I
+001474: 6000 0900                              |0000: sget v0, Lfx/kotlin/objects/Counter;.total:I // field@0009
+001478: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=37
+      locals        :
+
+    #5              : (in Lfx/kotlin/objects/Counter;)
+      name          : 'access$setTotal$cp'
+      type          : '(I)V'
+      access        : 0x1019 (PUBLIC STATIC FINAL SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+001578:                                        |[001578] fx.kotlin.objects.Counter.access$setTotal$cp:(I)V
+001588: 6700 0900                              |0000: sput v0, Lfx/kotlin/objects/Counter;.total:I // field@0009
+00158c: 0e00                                   |0002: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=37
+      locals        :
+        0x0000 - 0x0003 reg=0 (null) I
+
+    #6              : (in Lfx/kotlin/objects/Counter;)
+      name          : 'getDoubled'
+      type          : '()I'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 7 16-bit code units
+0014a8:                                        |[0014a8] fx.kotlin.objects.Counter.getDoubled:()I
+0014b8: 6200 0400                              |0000: sget-object v0, Lfx/kotlin/objects/Counter;.Companion:Lfx/kotlin/objects/Counter$Companion; // field@0004
+0014bc: 6e10 0a00 0000                         |0002: invoke-virtual {v0}, Lfx/kotlin/objects/Counter$Companion;.getDoubled:()I // method@000a
+0014c2: 0a00                                   |0005: move-result v0
+0014c4: 0f00                                   |0006: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #7              : (in Lfx/kotlin/objects/Counter;)
+      name          : 'of'
+      type          : '(I)Lfx/kotlin/objects/Counter;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 7 16-bit code units
+001444:                                        |[001444] fx.kotlin.objects.Counter.of:(I)Lfx/kotlin/objects/Counter;
+001454: 6200 0400                              |0000: sget-object v0, Lfx/kotlin/objects/Counter;.Companion:Lfx/kotlin/objects/Counter$Companion; // field@0004
+001458: 6e20 0d00 1000                         |0002: invoke-virtual {v0, v1}, Lfx/kotlin/objects/Counter$Companion;.of:(I)Lfx/kotlin/objects/Counter; // method@000d
+00145e: 0c01                                   |0005: move-result-object v1
+001460: 1101                                   |0006: return-object v1
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/objects/Counter;)
+      name          : 'bump'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 13 16-bit code units
+00147c:                                        |[00147c] fx.kotlin.objects.Counter.bump:()I
+00148c: 5210 0a00                              |0000: iget v0, v1, Lfx/kotlin/objects/Counter;.value:I // field@000a
+001490: d800 0002                              |0002: add-int/lit8 v0, v0, #int 2 // #02
+001494: 5910 0a00                              |0004: iput v0, v1, Lfx/kotlin/objects/Counter;.value:I // field@000a
+001498: 6001 0900                              |0006: sget v1, Lfx/kotlin/objects/Counter;.total:I // field@0009
+00149c: d801 0101                              |0008: add-int/lit8 v1, v1, #int 1 // #01
+0014a0: 6701 0900                              |000a: sput v1, Lfx/kotlin/objects/Counter;.total:I // field@0009
+0014a4: 0f00                                   |000c: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=42
+        0x0006 line=43
+      locals        :
+        0x0000 - 0x000d reg=1 this Lfx/kotlin/objects/Counter;
+
+    #1              : (in Lfx/kotlin/objects/Counter;)
+      name          : 'getStart'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0014c8:                                        |[0014c8] fx.kotlin.objects.Counter.getStart:()I
+0014d8: 5200 0800                              |0000: iget v0, v0, Lfx/kotlin/objects/Counter;.start:I // field@0008
+0014dc: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=37
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/kotlin/objects/Counter;
+
+    #2              : (in Lfx/kotlin/objects/Counter;)
+      name          : 'getValue'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0014e0:                                        |[0014e0] fx.kotlin.objects.Counter.getValue:()I
+0014f0: 5200 0a00                              |0000: iget v0, v0, Lfx/kotlin/objects/Counter;.value:I // field@000a
+0014f4: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=38
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/kotlin/objects/Counter;
+
+  source_file_idx   : 161 (SourceFile)
+
+Class #3            -
+  Class descriptor  : 'Lfx/kotlin/objects/Event;'
+  Access flags      : 0x0401 (PUBLIC ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/objects/Event;)
+      name          : 'weight'
+      type          : 'I'
+      access        : 0x0012 (PRIVATE FINAL)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/objects/Event;)
+      name          : '<init>'
+      type          : '(I)V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+00182c:                                        |[00182c] fx.kotlin.objects.Event.<init>:(I)V
+00183c: 7010 8300 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0083
+001842: 5901 0f00                              |0003: iput v1, v0, Lfx/kotlin/objects/Event;.weight:I // field@000f
+001846: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=15
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lfx/kotlin/objects/Event;
+        0x0000 - 0x0006 reg=1 (null) I
+
+    #1              : (in Lfx/kotlin/objects/Event;)
+      name          : '<init>'
+      type          : '(ILkotlin/jvm/internal/DefaultConstructorMarker;)V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 2
+      insns size    : 4 16-bit code units
+001848:                                        |[001848] fx.kotlin.objects.Event.<init>:(ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+001858: 7020 2c00 1000                         |0000: invoke-direct {v0, v1}, Lfx/kotlin/objects/Event;.<init>:(I)V // method@002c
+00185e: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/objects/Event;)
+      name          : 'getWeight'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+001814:                                        |[001814] fx.kotlin.objects.Event.getWeight:()I
+001824: 5200 0f00                              |0000: iget v0, v0, Lfx/kotlin/objects/Event;.weight:I // field@000f
+001828: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=15
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/kotlin/objects/Event;
+
+  source_file_idx   : 161 (SourceFile)
+
+Class #4            -
+  Class descriptor  : 'Lfx/kotlin/objects/Event$Key;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Lfx/kotlin/objects/Event;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/objects/Event$Key;)
+      name          : 'code'
+      type          : 'C'
+      access        : 0x0012 (PRIVATE FINAL)
+    #1              : (in Lfx/kotlin/objects/Event$Key;)
+      name          : 'shift'
+      type          : 'Z'
+      access        : 0x0012 (PRIVATE FINAL)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/objects/Event$Key;)
+      name          : '<init>'
+      type          : '(CZ)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 5
+      ins           : 3
+      outs          : 3
+      insns size    : 10 16-bit code units
+001708:                                        |[001708] fx.kotlin.objects.Event$Key.<init>:(CZ)V
+001718: 1220                                   |0000: const/4 v0, #int 2 // #2
+00171a: 1201                                   |0001: const/4 v1, #int 0 // #0
+00171c: 7030 2d00 0201                         |0002: invoke-direct {v2, v0, v1}, Lfx/kotlin/objects/Event;.<init>:(ILkotlin/jvm/internal/DefaultConstructorMarker;)V // method@002d
+001722: 5e23 0b00                              |0005: iput-char v3, v2, Lfx/kotlin/objects/Event$Key;.code:C // field@000b
+001726: 5c24 0c00                              |0007: iput-boolean v4, v2, Lfx/kotlin/objects/Event$Key;.shift:Z // field@000c
+00172a: 0e00                                   |0009: return-void
+      catches       : (none)
+      positions     :
+        0x0002 line=17
+      locals        :
+        0x0000 - 0x000a reg=2 this Lfx/kotlin/objects/Event$Key;
+        0x0000 - 0x000a reg=3 (null) C
+        0x0000 - 0x000a reg=4 (null) Z
+
+    #1              : (in Lfx/kotlin/objects/Event$Key;)
+      name          : 'copy$default'
+      type          : '(Lfx/kotlin/objects/Event$Key;CZILjava/lang/Object;)Lfx/kotlin/objects/Event$Key;'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 5
+      ins           : 5
+      outs          : 3
+      insns size    : 17 16-bit code units
+001638:                                        |[001638] fx.kotlin.objects.Event$Key.copy$default:(Lfx/kotlin/objects/Event$Key;CZILjava/lang/Object;)Lfx/kotlin/objects/Event$Key;
+001648: dd04 0301                              |0000: and-int/lit8 v4, v3, #int 1 // #01
+00164c: 3804 0400                              |0002: if-eqz v4, 0006 // +0004
+001650: 5701 0b00                              |0004: iget-char v1, v0, Lfx/kotlin/objects/Event$Key;.code:C // field@000b
+001654: dd03 0302                              |0006: and-int/lit8 v3, v3, #int 2 // #02
+001658: 3803 0400                              |0008: if-eqz v3, 000c // +0004
+00165c: 5502 0c00                              |000a: iget-boolean v2, v0, Lfx/kotlin/objects/Event$Key;.shift:Z // field@000c
+001660: 6e30 1d00 1002                         |000c: invoke-virtual {v0, v1, v2}, Lfx/kotlin/objects/Event$Key;.copy:(CZ)Lfx/kotlin/objects/Event$Key; // method@001d
+001666: 0c00                                   |000f: move-result-object v0
+001668: 1100                                   |0010: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/objects/Event$Key;)
+      name          : 'component1'
+      type          : '()C'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+001608:                                        |[001608] fx.kotlin.objects.Event$Key.component1:()C
+001618: 5700 0b00                              |0000: iget-char v0, v0, Lfx/kotlin/objects/Event$Key;.code:C // field@000b
+00161c: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/objects/Event$Key;)
+      name          : 'component2'
+      type          : '()Z'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+001590:                                        |[001590] fx.kotlin.objects.Event$Key.component2:()Z
+0015a0: 5500 0c00                              |0000: iget-boolean v0, v0, Lfx/kotlin/objects/Event$Key;.shift:Z // field@000c
+0015a4: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/kotlin/objects/Event$Key;)
+      name          : 'copy'
+      type          : '(CZ)Lfx/kotlin/objects/Event$Key;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 3
+      insns size    : 6 16-bit code units
+00166c:                                        |[00166c] fx.kotlin.objects.Event$Key.copy:(CZ)Lfx/kotlin/objects/Event$Key;
+00167c: 2200 0b00                              |0000: new-instance v0, Lfx/kotlin/objects/Event$Key; // type@000b
+001680: 7030 1a00 1002                         |0002: invoke-direct {v0, v1, v2}, Lfx/kotlin/objects/Event$Key;.<init>:(CZ)V // method@001a
+001686: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #3              : (in Lfx/kotlin/objects/Event$Key;)
+      name          : 'equals'
+      type          : '(Ljava/lang/Object;)Z'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 6
+      ins           : 2
+      outs          : 0
+      insns size    : 27 16-bit code units
+0015a8:                                        |[0015a8] fx.kotlin.objects.Event$Key.equals:(Ljava/lang/Object;)Z
+0015b8: 1210                                   |0000: const/4 v0, #int 1 // #1
+0015ba: 3354 0300                              |0001: if-ne v4, v5, 0004 // +0003
+0015be: 0f00                                   |0003: return v0
+0015c0: 2051 0b00                              |0004: instance-of v1, v5, Lfx/kotlin/objects/Event$Key; // type@000b
+0015c4: 1202                                   |0006: const/4 v2, #int 0 // #0
+0015c6: 3901 0300                              |0007: if-nez v1, 000a // +0003
+0015ca: 0f02                                   |0009: return v2
+0015cc: 1f05 0b00                              |000a: check-cast v5, Lfx/kotlin/objects/Event$Key; // type@000b
+0015d0: 5741 0b00                              |000c: iget-char v1, v4, Lfx/kotlin/objects/Event$Key;.code:C // field@000b
+0015d4: 5753 0b00                              |000e: iget-char v3, v5, Lfx/kotlin/objects/Event$Key;.code:C // field@000b
+0015d8: 3231 0300                              |0010: if-eq v1, v3, 0013 // +0003
+0015dc: 0f02                                   |0012: return v2
+0015de: 5544 0c00                              |0013: iget-boolean v4, v4, Lfx/kotlin/objects/Event$Key;.shift:Z // field@000c
+0015e2: 5555 0c00                              |0015: iget-boolean v5, v5, Lfx/kotlin/objects/Event$Key;.shift:Z // field@000c
+0015e6: 3254 0300                              |0017: if-eq v4, v5, 001a // +0003
+0015ea: 0f02                                   |0019: return v2
+0015ec: 0f00                                   |001a: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #4              : (in Lfx/kotlin/objects/Event$Key;)
+      name          : 'getCode'
+      type          : '()C'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+001620:                                        |[001620] fx.kotlin.objects.Event$Key.getCode:()C
+001630: 5700 0b00                              |0000: iget-char v0, v0, Lfx/kotlin/objects/Event$Key;.code:C // field@000b
+001634: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=17
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/kotlin/objects/Event$Key;
+
+    #5              : (in Lfx/kotlin/objects/Event$Key;)
+      name          : 'getShift'
+      type          : '()Z'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0015f0:                                        |[0015f0] fx.kotlin.objects.Event$Key.getShift:()Z
+001600: 5500 0c00                              |0000: iget-boolean v0, v0, Lfx/kotlin/objects/Event$Key;.shift:Z // field@000c
+001604: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=17
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/kotlin/objects/Event$Key;
+
+    #6              : (in Lfx/kotlin/objects/Event$Key;)
+      name          : 'hashCode'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 16 16-bit code units
+001688:                                        |[001688] fx.kotlin.objects.Event$Key.hashCode:()I
+001698: 5710 0b00                              |0000: iget-char v0, v1, Lfx/kotlin/objects/Event$Key;.code:C // field@000b
+00169c: 7110 7e00 0000                         |0002: invoke-static {v0}, Ljava/lang/Character;.hashCode:(C)I // method@007e
+0016a2: 0a00                                   |0005: move-result v0
+0016a4: da00 001f                              |0006: mul-int/lit8 v0, v0, #int 31 // #1f
+0016a8: 5511 0c00                              |0008: iget-boolean v1, v1, Lfx/kotlin/objects/Event$Key;.shift:Z // field@000c
+0016ac: 7110 7d00 0100                         |000a: invoke-static {v1}, Ljava/lang/Boolean;.hashCode:(Z)I // method@007d
+0016b2: 0a01                                   |000d: move-result v1
+0016b4: b001                                   |000e: add-int/2addr v1, v0
+0016b6: 0f01                                   |000f: return v1
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #7              : (in Lfx/kotlin/objects/Event$Key;)
+      name          : 'toString'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 2
+      insns size    : 32 16-bit code units
+0016b8:                                        |[0016b8] fx.kotlin.objects.Event$Key.toString:()Ljava/lang/String;
+0016c8: 5730 0b00                              |0000: iget-char v0, v3, Lfx/kotlin/objects/Event$Key;.code:C // field@000b
+0016cc: 5533 0c00                              |0002: iget-boolean v3, v3, Lfx/kotlin/objects/Event$Key;.shift:Z // field@000c
+0016d0: 2201 2900                              |0004: new-instance v1, Ljava/lang/StringBuilder; // type@0029
+0016d4: 1a02 4f00                              |0006: const-string v2, "Key(code=" // string@004f
+0016d8: 7020 8a00 2100                         |0008: invoke-direct {v1, v2}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@008a
+0016de: 6e20 8b00 0100                         |000b: invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@008b
+0016e4: 1a00 3400                              |000e: const-string v0, ", shift=" // string@0034
+0016e8: 6e20 8e00 0100                         |0010: invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+0016ee: 6e20 8f00 3100                         |0013: invoke-virtual {v1, v3}, Ljava/lang/StringBuilder;.append:(Z)Ljava/lang/StringBuilder; // method@008f
+0016f4: 1a03 3000                              |0016: const-string v3, ")" // string@0030
+0016f8: 6e20 8e00 3100                         |0018: invoke-virtual {v1, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+0016fe: 6e10 9000 0100                         |001b: invoke-virtual {v1}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0090
+001704: 0c03                                   |001e: move-result-object v3
+001706: 1103                                   |001f: return-object v3
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 161 (SourceFile)
+
+Class #5            -
+  Class descriptor  : 'Lfx/kotlin/objects/Event$Quit;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Lfx/kotlin/objects/Event;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/kotlin/objects/Event$Quit;)
+      name          : 'INSTANCE'
+      type          : 'Lfx/kotlin/objects/Event$Quit;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/objects/Event$Quit;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 8 16-bit code units
+001744:                                        |[001744] fx.kotlin.objects.Event$Quit.<clinit>:()V
+001754: 2200 0c00                              |0000: new-instance v0, Lfx/kotlin/objects/Event$Quit; // type@000c
+001758: 7010 2500 0000                         |0002: invoke-direct {v0}, Lfx/kotlin/objects/Event$Quit;.<init>:()V // method@0025
+00175e: 6900 0d00                              |0005: sput-object v0, Lfx/kotlin/objects/Event$Quit;.INSTANCE:Lfx/kotlin/objects/Event$Quit; // field@000d
+001762: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/objects/Event$Quit;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 3
+      insns size    : 6 16-bit code units
+001764:                                        |[001764] fx.kotlin.objects.Event$Quit.<init>:()V
+001774: 1200                                   |0000: const/4 v0, #int 0 // #0
+001776: 1201                                   |0001: const/4 v1, #int 0 // #0
+001778: 7030 2d00 0201                         |0002: invoke-direct {v2, v0, v1}, Lfx/kotlin/objects/Event;.<init>:(ILkotlin/jvm/internal/DefaultConstructorMarker;)V // method@002d
+00177e: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0002 line=18
+      locals        :
+        0x0000 - 0x0006 reg=2 this Lfx/kotlin/objects/Event$Quit;
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/objects/Event$Quit;)
+      name          : 'toString'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+00172c:                                        |[00172c] fx.kotlin.objects.Event$Quit.toString:()Ljava/lang/String;
+00173c: 1a00 9e00                              |0000: const-string v0, "Quit!" // string@009e
+001740: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=19
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/kotlin/objects/Event$Quit;
+
+  source_file_idx   : 161 (SourceFile)
+
+Class #6            -
+  Class descriptor  : 'Lfx/kotlin/objects/Event$Tick;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Lfx/kotlin/objects/Event;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/kotlin/objects/Event$Tick;)
+      name          : 'INSTANCE'
+      type          : 'Lfx/kotlin/objects/Event$Tick;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/objects/Event$Tick;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 8 16-bit code units
+0017d8:                                        |[0017d8] fx.kotlin.objects.Event$Tick.<clinit>:()V
+0017e8: 2200 0d00                              |0000: new-instance v0, Lfx/kotlin/objects/Event$Tick; // type@000d
+0017ec: 7010 2800 0000                         |0002: invoke-direct {v0}, Lfx/kotlin/objects/Event$Tick;.<init>:()V // method@0028
+0017f2: 6900 0e00                              |0005: sput-object v0, Lfx/kotlin/objects/Event$Tick;.INSTANCE:Lfx/kotlin/objects/Event$Tick; // field@000e
+0017f6: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/objects/Event$Tick;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 3
+      insns size    : 6 16-bit code units
+0017f8:                                        |[0017f8] fx.kotlin.objects.Event$Tick.<init>:()V
+001808: 1210                                   |0000: const/4 v0, #int 1 // #1
+00180a: 1201                                   |0001: const/4 v1, #int 0 // #0
+00180c: 7030 2d00 0201                         |0002: invoke-direct {v2, v0, v1}, Lfx/kotlin/objects/Event;.<init>:(ILkotlin/jvm/internal/DefaultConstructorMarker;)V // method@002d
+001812: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0002 line=16
+      locals        :
+        0x0000 - 0x0006 reg=2 this Lfx/kotlin/objects/Event$Tick;
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/objects/Event$Tick;)
+      name          : 'equals'
+      type          : '(Ljava/lang/Object;)Z'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 0
+      insns size    : 11 16-bit code units
+001780:                                        |[001780] fx.kotlin.objects.Event$Tick.equals:(Ljava/lang/Object;)Z
+001790: 1210                                   |0000: const/4 v0, #int 1 // #1
+001792: 3321 0300                              |0001: if-ne v1, v2, 0004 // +0003
+001796: 0f00                                   |0003: return v0
+001798: 2021 0d00                              |0004: instance-of v1, v2, Lfx/kotlin/objects/Event$Tick; // type@000d
+00179c: 3901 0400                              |0006: if-nez v1, 000a // +0004
+0017a0: 1201                                   |0008: const/4 v1, #int 0 // #0
+0017a2: 0f01                                   |0009: return v1
+0017a4: 0f00                                   |000a: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/objects/Event$Tick;)
+      name          : 'hashCode'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 4 16-bit code units
+0017a8:                                        |[0017a8] fx.kotlin.objects.Event$Tick.hashCode:()I
+0017b8: 1400 bc85 00f8                         |0000: const v0, #float -1.0427e+34 // #f80085bc
+0017be: 0f00                                   |0003: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/kotlin/objects/Event$Tick;)
+      name          : 'toString'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0017c0:                                        |[0017c0] fx.kotlin.objects.Event$Tick.toString:()Ljava/lang/String;
+0017d0: 1a00 a300                              |0000: const-string v0, "Tick" // string@00a3
+0017d4: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 161 (SourceFile)
+
+Class #7            -
+  Class descriptor  : 'Lfx/kotlin/objects/Factory;'
+  Access flags      : 0x0601 (PUBLIC INTERFACE ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/objects/Factory;)
+      name          : 'make'
+      type          : '(I)Ljava/lang/Object;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+  source_file_idx   : 161 (SourceFile)
+
+Class #8            -
+  Class descriptor  : 'Lfx/kotlin/objects/Holder$Companion;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/objects/Holder$Companion;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001898:                                        |[001898] fx.kotlin.objects.Holder$Companion.<init>:()V
+0018a8: 7010 8300 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0083
+0018ae: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=125
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/kotlin/objects/Holder$Companion;
+
+    #1              : (in Lfx/kotlin/objects/Holder$Companion;)
+      name          : '<init>'
+      type          : '(Lkotlin/jvm/internal/DefaultConstructorMarker;)V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 4 16-bit code units
+0018b0:                                        |[0018b0] fx.kotlin.objects.Holder$Companion.<init>:(Lkotlin/jvm/internal/DefaultConstructorMarker;)V
+0018c0: 7010 3000 0000                         |0000: invoke-direct {v0}, Lfx/kotlin/objects/Holder$Companion;.<init>:()V // method@0030
+0018c6: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/objects/Holder$Companion;)
+      name          : 'getInitialised'
+      type          : '()Z'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 5 16-bit code units
+001860:                                        |[001860] fx.kotlin.objects.Holder$Companion.getInitialised:()Z
+001870: 7100 3700 0000                         |0000: invoke-static {}, Lfx/kotlin/objects/Holder;.access$getInitialised$cp:()Z // method@0037
+001876: 0a00                                   |0003: move-result v0
+001878: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=127
+      locals        :
+        0x0000 - 0x0005 reg=0 this Lfx/kotlin/objects/Holder$Companion;
+
+    #1              : (in Lfx/kotlin/objects/Holder$Companion;)
+      name          : 'getNames'
+      type          : '()Ljava/util/List;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 5 16-bit code units
+00187c:                                        |[00187c] fx.kotlin.objects.Holder$Companion.getNames:()Ljava/util/List;
+00188c: 7100 3800 0000                         |0000: invoke-static {}, Lfx/kotlin/objects/Holder;.access$getNames$cp:()Ljava/util/List; // method@0038
+001892: 0c00                                   |0003: move-result-object v0
+001894: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=126
+      locals        :
+        0x0000 - 0x0005 reg=0 this Lfx/kotlin/objects/Holder$Companion;
+
+    #2              : (in Lfx/kotlin/objects/Holder$Companion;)
+      name          : 'setInitialised'
+      type          : '(Z)V'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 4 16-bit code units
+0018c8:                                        |[0018c8] fx.kotlin.objects.Holder$Companion.setInitialised:(Z)V
+0018d8: 7110 3900 0100                         |0000: invoke-static {v1}, Lfx/kotlin/objects/Holder;.access$setInitialised$cp:(Z)V // method@0039
+0018de: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=127
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/kotlin/objects/Holder$Companion;
+        0x0000 - 0x0004 reg=1 (null) Z
+
+  source_file_idx   : 161 (SourceFile)
+
+Class #9            -
+  Class descriptor  : 'Lfx/kotlin/objects/Holder;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/kotlin/objects/Holder;)
+      name          : 'Companion'
+      type          : 'Lfx/kotlin/objects/Holder$Companion;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+    #1              : (in Lfx/kotlin/objects/Holder;)
+      name          : 'initialised'
+      type          : 'Z'
+      access        : 0x000a (PRIVATE STATIC)
+    #2              : (in Lfx/kotlin/objects/Holder;)
+      name          : 'names'
+      type          : 'Ljava/util/List;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/objects/Holder;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 26 16-bit code units
+001910:                                        |[001910] fx.kotlin.objects.Holder.<clinit>:()V
+001920: 2200 1000                              |0000: new-instance v0, Lfx/kotlin/objects/Holder$Companion; // type@0010
+001924: 1201                                   |0002: const/4 v1, #int 0 // #0
+001926: 7020 3100 1000                         |0003: invoke-direct {v0, v1}, Lfx/kotlin/objects/Holder$Companion;.<init>:(Lkotlin/jvm/internal/DefaultConstructorMarker;)V // method@0031
+00192c: 6900 1000                              |0006: sput-object v0, Lfx/kotlin/objects/Holder;.Companion:Lfx/kotlin/objects/Holder$Companion; // field@0010
+001930: 1a00 2101                              |0008: const-string v0, "x" // string@0121
+001934: 1a01 2301                              |000a: const-string v1, "y" // string@0123
+001938: 2420 4000 1000                         |000c: filled-new-array {v0, v1}, [Ljava/lang/String; // type@0040
+00193e: 0c00                                   |000f: move-result-object v0
+001940: 7110 9e00 0000                         |0010: invoke-static {v0}, Lkotlin/collections/CollectionsKt;.listOf:([Ljava/lang/Object;)Ljava/util/List; // method@009e
+001946: 0c00                                   |0013: move-result-object v0
+001948: 6900 1200                              |0014: sput-object v0, Lfx/kotlin/objects/Holder;.names:Ljava/util/List; // field@0012
+00194c: 1210                                   |0016: const/4 v0, #int 1 // #1
+00194e: 6a00 1100                              |0017: sput-boolean v0, Lfx/kotlin/objects/Holder;.initialised:Z // field@0011
+001952: 0e00                                   |0019: return-void
+      catches       : (none)
+      positions     :
+        0x0008 line=130
+        0x0017 line=131
+      locals        :
+
+    #1              : (in Lfx/kotlin/objects/Holder;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001954:                                        |[001954] fx.kotlin.objects.Holder.<init>:()V
+001964: 7010 8300 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0083
+00196a: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=124
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/kotlin/objects/Holder;
+
+    #2              : (in Lfx/kotlin/objects/Holder;)
+      name          : 'access$getInitialised$cp'
+      type          : '()Z'
+      access        : 0x1019 (PUBLIC STATIC FINAL SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 3 16-bit code units
+0018e0:                                        |[0018e0] fx.kotlin.objects.Holder.access$getInitialised$cp:()Z
+0018f0: 6300 1100                              |0000: sget-boolean v0, Lfx/kotlin/objects/Holder;.initialised:Z // field@0011
+0018f4: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=124
+      locals        :
+
+    #3              : (in Lfx/kotlin/objects/Holder;)
+      name          : 'access$getNames$cp'
+      type          : '()Ljava/util/List;'
+      access        : 0x1019 (PUBLIC STATIC FINAL SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 3 16-bit code units
+0018f8:                                        |[0018f8] fx.kotlin.objects.Holder.access$getNames$cp:()Ljava/util/List;
+001908: 6200 1200                              |0000: sget-object v0, Lfx/kotlin/objects/Holder;.names:Ljava/util/List; // field@0012
+00190c: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=124
+      locals        :
+
+    #4              : (in Lfx/kotlin/objects/Holder;)
+      name          : 'access$setInitialised$cp'
+      type          : '(Z)V'
+      access        : 0x1019 (PUBLIC STATIC FINAL SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+00196c:                                        |[00196c] fx.kotlin.objects.Holder.access$setInitialised$cp:(Z)V
+00197c: 6a00 1100                              |0000: sput-boolean v0, Lfx/kotlin/objects/Holder;.initialised:Z // field@0011
+001980: 0e00                                   |0002: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=124
+      locals        :
+        0x0000 - 0x0003 reg=0 (null) Z
+
+  Virtual methods   -
+  source_file_idx   : 161 (SourceFile)
+
+Class #10            -
+  Class descriptor  : 'Lfx/kotlin/objects/Idle;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/kotlin/objects/Idle;)
+      name          : 'INSTANCE'
+      type          : 'Lfx/kotlin/objects/Idle;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/objects/Idle;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 8 16-bit code units
+0019dc:                                        |[0019dc] fx.kotlin.objects.Idle.<clinit>:()V
+0019ec: 2200 1200                              |0000: new-instance v0, Lfx/kotlin/objects/Idle; // type@0012
+0019f0: 7010 3b00 0000                         |0002: invoke-direct {v0}, Lfx/kotlin/objects/Idle;.<init>:()V // method@003b
+0019f6: 6900 1300                              |0005: sput-object v0, Lfx/kotlin/objects/Idle;.INSTANCE:Lfx/kotlin/objects/Idle; // field@0013
+0019fa: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/objects/Idle;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0019fc:                                        |[0019fc] fx.kotlin.objects.Idle.<init>:()V
+001a0c: 7010 8300 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0083
+001a12: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=4
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/kotlin/objects/Idle;
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/objects/Idle;)
+      name          : 'equals'
+      type          : '(Ljava/lang/Object;)Z'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 0
+      insns size    : 11 16-bit code units
+001984:                                        |[001984] fx.kotlin.objects.Idle.equals:(Ljava/lang/Object;)Z
+001994: 1210                                   |0000: const/4 v0, #int 1 // #1
+001996: 3321 0300                              |0001: if-ne v1, v2, 0004 // +0003
+00199a: 0f00                                   |0003: return v0
+00199c: 2021 1200                              |0004: instance-of v1, v2, Lfx/kotlin/objects/Idle; // type@0012
+0019a0: 3901 0400                              |0006: if-nez v1, 000a // +0004
+0019a4: 1201                                   |0008: const/4 v1, #int 0 // #0
+0019a6: 0f01                                   |0009: return v1
+0019a8: 0f00                                   |000a: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/objects/Idle;)
+      name          : 'hashCode'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 4 16-bit code units
+0019ac:                                        |[0019ac] fx.kotlin.objects.Idle.hashCode:()I
+0019bc: 1400 3fa5 2bb2                         |0000: const v0, #float -9.99108e-09 // #b22ba53f
+0019c2: 0f00                                   |0003: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/kotlin/objects/Idle;)
+      name          : 'toString'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0019c4:                                        |[0019c4] fx.kotlin.objects.Idle.toString:()Ljava/lang/String;
+0019d4: 1a00 4d00                              |0000: const-string v0, "Idle" // string@004d
+0019d8: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 161 (SourceFile)
+
+Class #11            -
+  Class descriptor  : 'Lfx/kotlin/objects/ObjectsKt$0;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lkotlin/jvm/functions/Function1;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/objects/ObjectsKt$0;)
+      name          : '$r8$classId'
+      type          : 'B'
+      access        : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/objects/ObjectsKt$0;)
+      name          : '<init>'
+      type          : '(B)V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+001a54:                                        |[001a54] fx.kotlin.objects.ObjectsKt$0.<init>:(B)V
+001a64: 5d01 1400                              |0000: iput-byte v1, v0, Lfx/kotlin/objects/ObjectsKt$0;.$r8$classId:B // field@0014
+001a68: 7010 8300 0000                         |0002: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0083
+001a6e: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/objects/ObjectsKt$0;)
+      name          : 'invoke'
+      type          : '(Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 24 16-bit code units
+001a14:                                        |[001a14] fx.kotlin.objects.ObjectsKt$0.invoke:(Ljava/lang/Object;)Ljava/lang/Object;
+001a24: 5600 1400                              |0000: iget-byte v0, v0, Lfx/kotlin/objects/ObjectsKt$0;.$r8$classId:B // field@0014
+001a28: 1f01 1a00                              |0002: check-cast v1, Lfx/kotlin/objects/Screen; // type@001a
+001a2c: 2b00 0e00 0000                         |0004: packed-switch v0, 00000012 // +0000000e
+001a32: 7110 4200 0100                         |0007: invoke-static {v1}, Lfx/kotlin/objects/ObjectsKt;.$r8$lambda$Fq8SyXfEMI1icJOcJ9dJepWTs34:(Lfx/kotlin/objects/Screen;)Ljava/lang/CharSequence; // method@0042
+001a38: 0c00                                   |000a: move-result-object v0
+001a3a: 1100                                   |000b: return-object v0
+001a3c: 7110 4100 0100                         |000c: invoke-static {v1}, Lfx/kotlin/objects/ObjectsKt;.$r8$lambda$75hRXE-ZvGprnl-1V43-GLfpKWQ:(Lfx/kotlin/objects/Screen;)Ljava/lang/CharSequence; // method@0041
+001a42: 0c00                                   |000f: move-result-object v0
+001a44: 1100                                   |0010: return-object v0
+001a46: 0000                                   |0011: nop // spacer
+001a48: 0001 0100 0000 0000 0800 0000          |0012: packed-switch-data (6 units)
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 161 (SourceFile)
+
+Class #12            -
+  Class descriptor  : 'Lfx/kotlin/objects/ObjectsKt;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/objects/ObjectsKt;)
+      name          : '$r8$lambda$75hRXE-ZvGprnl-1V43-GLfpKWQ'
+      type          : '(Lfx/kotlin/objects/Screen;)Ljava/lang/CharSequence;'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+001ae0:                                        |[001ae0] fx.kotlin.objects.ObjectsKt.$r8$lambda$75hRXE-ZvGprnl-1V43-GLfpKWQ:(Lfx/kotlin/objects/Screen;)Ljava/lang/CharSequence;
+001af0: 7110 4700 0000                         |0000: invoke-static {v0}, Lfx/kotlin/objects/ObjectsKt;.useAll$lambda$0:(Lfx/kotlin/objects/Screen;)Ljava/lang/CharSequence; // method@0047
+001af6: 0c00                                   |0003: move-result-object v0
+001af8: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/objects/ObjectsKt;)
+      name          : '$r8$lambda$Fq8SyXfEMI1icJOcJ9dJepWTs34'
+      type          : '(Lfx/kotlin/objects/Screen;)Ljava/lang/CharSequence;'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+001afc:                                        |[001afc] fx.kotlin.objects.ObjectsKt.$r8$lambda$Fq8SyXfEMI1icJOcJ9dJepWTs34:(Lfx/kotlin/objects/Screen;)Ljava/lang/CharSequence;
+001b0c: 7110 4800 0000                         |0000: invoke-static {v0}, Lfx/kotlin/objects/ObjectsKt;.useAll$lambda$1:(Lfx/kotlin/objects/Screen;)Ljava/lang/CharSequence; // method@0048
+001b12: 0c00                                   |0003: move-result-object v0
+001b14: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/kotlin/objects/ObjectsKt;)
+      name          : 'describe'
+      type          : '(Lfx/kotlin/objects/Screen;)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 2
+      insns size    : 113 16-bit code units
+001b58:                                        |[001b58] fx.kotlin.objects.ObjectsKt.describe:(Lfx/kotlin/objects/Screen;)Ljava/lang/String;
+001b68: 6e10 8400 0300                         |0000: invoke-virtual {v3}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0084
+001b6e: 6200 1c00                              |0003: sget-object v0, Lfx/kotlin/objects/Screen$Loading;.INSTANCE:Lfx/kotlin/objects/Screen$Loading; // field@001c
+001b72: 7120 a000 0300                         |0005: invoke-static {v3, v0}, Lkotlin/jvm/internal/Intrinsics;.areEqual:(Ljava/lang/Object;Ljava/lang/Object;)Z // method@00a0
+001b78: 0a00                                   |0008: move-result v0
+001b7a: 3800 0500                              |0009: if-eqz v0, 000e // +0005
+001b7e: 1a03 f700                              |000b: const-string v3, "loading" // string@00f7
+001b82: 1103                                   |000d: return-object v3
+001b84: 6200 1900                              |000e: sget-object v0, Lfx/kotlin/objects/Screen$Empty;.INSTANCE:Lfx/kotlin/objects/Screen$Empty; // field@0019
+001b88: 7120 a000 0300                         |0010: invoke-static {v3, v0}, Lkotlin/jvm/internal/Intrinsics;.areEqual:(Ljava/lang/Object;Ljava/lang/Object;)Z // method@00a0
+001b8e: 0a00                                   |0013: move-result v0
+001b90: 3800 0500                              |0014: if-eqz v0, 0019 // +0005
+001b94: 1a03 d200                              |0016: const-string v3, "empty" // string@00d2
+001b98: 1103                                   |0018: return-object v3
+001b9a: 2030 1600                              |0019: instance-of v0, v3, Lfx/kotlin/objects/Screen$Content; // type@0016
+001b9e: 3800 2700                              |001b: if-eqz v0, 0042 // +0027
+001ba2: 1f03 1600                              |001d: check-cast v3, Lfx/kotlin/objects/Screen$Content; // type@0016
+001ba6: 6e10 5600 0300                         |001f: invoke-virtual {v3}, Lfx/kotlin/objects/Screen$Content;.getItems:()Ljava/util/List; // method@0056
+001bac: 0c00                                   |0022: move-result-object v0
+001bae: 7210 9700 0000                         |0023: invoke-interface {v0}, Ljava/util/List;.size:()I // method@0097
+001bb4: 0a00                                   |0026: move-result v0
+001bb6: 6e10 5700 0300                         |0027: invoke-virtual {v3}, Lfx/kotlin/objects/Screen$Content;.getPage:()I // method@0057
+001bbc: 0a03                                   |002a: move-result v3
+001bbe: 2201 2900                              |002b: new-instance v1, Ljava/lang/StringBuilder; // type@0029
+001bc2: 1a02 c800                              |002d: const-string v2, "content " // string@00c8
+001bc6: 7020 8a00 2100                         |002f: invoke-direct {v1, v2}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@008a
+001bcc: 6e20 8c00 0100                         |0032: invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@008c
+001bd2: 1a00 1a00                              |0035: const-string v0, " p" // string@001a
+001bd6: 6e20 8e00 0100                         |0037: invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+001bdc: 6e20 8c00 3100                         |003a: invoke-virtual {v1, v3}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@008c
+001be2: 6e10 9000 0100                         |003d: invoke-virtual {v1}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0090
+001be8: 0c03                                   |0040: move-result-object v3
+001bea: 1103                                   |0041: return-object v3
+001bec: 2030 1800                              |0042: instance-of v0, v3, Lfx/kotlin/objects/Screen$Failed; // type@0018
+001bf0: 3800 2700                              |0044: if-eqz v0, 006b // +0027
+001bf4: 1f03 1800                              |0046: check-cast v3, Lfx/kotlin/objects/Screen$Failed; // type@0018
+001bf8: 6e10 6500 0300                         |0048: invoke-virtual {v3}, Lfx/kotlin/objects/Screen$Failed;.getCode:()I // method@0065
+001bfe: 0a00                                   |004b: move-result v0
+001c00: 6e10 6600 0300                         |004c: invoke-virtual {v3}, Lfx/kotlin/objects/Screen$Failed;.getReason:()Ljava/lang/String; // method@0066
+001c06: 0c03                                   |004f: move-result-object v3
+001c08: 3903 0400                              |0050: if-nez v3, 0054 // +0004
+001c0c: 1a03 3c00                              |0052: const-string v3, "?" // string@003c
+001c10: 2201 2900                              |0054: new-instance v1, Ljava/lang/StringBuilder; // type@0029
+001c14: 1a02 d500                              |0056: const-string v2, "failed " // string@00d5
+001c18: 7020 8a00 2100                         |0058: invoke-direct {v1, v2}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@008a
+001c1e: 6e20 8c00 0100                         |005b: invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@008c
+001c24: 1a00 1700                              |005e: const-string v0, " " // string@0017
+001c28: 6e20 8e00 0100                         |0060: invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+001c2e: 6e20 8e00 3100                         |0063: invoke-virtual {v1, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+001c34: 6e10 9000 0100                         |0066: invoke-virtual {v1}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0090
+001c3a: 0c03                                   |0069: move-result-object v3
+001c3c: 1103                                   |006a: return-object v3
+001c3e: 2203 3000                              |006b: new-instance v3, Lkotlin/NoWhenBranchMatchedException; // type@0030
+001c42: 7010 9a00 0300                         |006d: invoke-direct {v3}, Lkotlin/NoWhenBranchMatchedException;.<init>:()V // method@009a
+001c48: 2703                                   |0070: throw v3
+      catches       : (none)
+      positions     :
+        0x0003 line=24
+        0x000e line=25
+        0x0019 line=26
+        0x0042 line=27
+        0x006b line=23
+      locals        :
+        0x0000 - 0x0071 reg=3 (null) Lfx/kotlin/objects/Screen;
+
+    #3              : (in Lfx/kotlin/objects/ObjectsKt;)
+      name          : 'main'
+      type          : '()V'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 10 16-bit code units
+00205c:                                        |[00205c] fx.kotlin.objects.ObjectsKt.main:()V
+00206c: 7100 4600 0000                         |0000: invoke-static {}, Lfx/kotlin/objects/ObjectsKt;.useAll:()Ljava/lang/String; // method@0046
+002072: 0c00                                   |0003: move-result-object v0
+002074: 6201 2500                              |0004: sget-object v1, Ljava/lang/System;.out:Ljava/io/PrintStream; // field@0025
+002078: 6e20 7c00 0100                         |0006: invoke-virtual {v1, v0}, Ljava/io/PrintStream;.println:(Ljava/lang/Object;)V // method@007c
+00207e: 0e00                                   |0009: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=171
+      locals        :
+
+    #4              : (in Lfx/kotlin/objects/ObjectsKt;)
+      name          : 'main'
+      type          : '([Ljava/lang/String;)V'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 4 16-bit code units
+002080:                                        |[002080] fx.kotlin.objects.ObjectsKt.main:([Ljava/lang/String;)V
+002090: 7100 4400 0000                         |0000: invoke-static {}, Lfx/kotlin/objects/ObjectsKt;.main:()V // method@0044
+002096: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #5              : (in Lfx/kotlin/objects/ObjectsKt;)
+      name          : 'useAll'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 19
+      ins           : 0
+      outs          : 9
+      insns size    : 512 16-bit code units
+001c4c:                                        |[001c4c] fx.kotlin.objects.ObjectsKt.useAll:()Ljava/lang/String;
+001c5c: 2200 1600                              |0000: new-instance v0, Lfx/kotlin/objects/Screen$Content; // type@0016
+001c60: 1a01 c000                              |0002: const-string v1, "b" // string@00c0
+001c64: 1a02 b500                              |0004: const-string v2, "a" // string@00b5
+001c68: 2420 4000 1200                         |0006: filled-new-array {v2, v1}, [Ljava/lang/String; // type@0040
+001c6e: 0c01                                   |0009: move-result-object v1
+001c70: 7110 9e00 0100                         |000a: invoke-static {v1}, Lkotlin/collections/CollectionsKt;.listOf:([Ljava/lang/Object;)Ljava/util/List; // method@009e
+001c76: 0c01                                   |000d: move-result-object v1
+001c78: 1203                                   |000e: const/4 v3, #int 0 // #0
+001c7a: 1224                                   |000f: const/4 v4, #int 2 // #2
+001c7c: 1205                                   |0010: const/4 v5, #int 0 // #0
+001c7e: 7055 5000 1043                         |0011: invoke-direct {v0, v1, v3, v4, v5}, Lfx/kotlin/objects/Screen$Content;.<init>:(Ljava/util/List;IILkotlin/jvm/internal/DefaultConstructorMarker;)V // method@0050
+001c84: 2201 1800                              |0014: new-instance v1, Lfx/kotlin/objects/Screen$Failed; // type@0018
+001c88: 1236                                   |0016: const/4 v6, #int 3 // #3
+001c8a: 7030 5f00 6105                         |0017: invoke-direct {v1, v6, v5}, Lfx/kotlin/objects/Screen$Failed;.<init>:(ILjava/lang/String;)V // method@005f
+001c90: 1247                                   |001a: const/4 v7, #int 4 // #4
+001c92: 2377 3e00                              |001b: new-array v7, v7, [Lfx/kotlin/objects/Screen; // type@003e
+001c96: 6208 1c00                              |001d: sget-object v8, Lfx/kotlin/objects/Screen$Loading;.INSTANCE:Lfx/kotlin/objects/Screen$Loading; // field@001c
+001c9a: 4d08 0703                              |001f: aput-object v8, v7, v3
+001c9e: 6208 1900                              |0021: sget-object v8, Lfx/kotlin/objects/Screen$Empty;.INSTANCE:Lfx/kotlin/objects/Screen$Empty; // field@0019
+001ca2: 1219                                   |0023: const/4 v9, #int 1 // #1
+001ca4: 4d08 0709                              |0024: aput-object v8, v7, v9
+001ca8: 4d00 0704                              |0026: aput-object v0, v7, v4
+001cac: 4d01 0706                              |0028: aput-object v1, v7, v6
+001cb0: 7110 9e00 0700                         |002a: invoke-static {v7}, Lkotlin/collections/CollectionsKt;.listOf:([Ljava/lang/Object;)Ljava/util/List; // method@009e
+001cb6: 0c0a                                   |002d: move-result-object v10
+001cb8: 2200 1300                              |002e: new-instance v0, Lfx/kotlin/objects/ObjectsKt$0; // type@0013
+001cbc: 7020 3f00 3000                         |0030: invoke-direct {v0, v3}, Lfx/kotlin/objects/ObjectsKt$0;.<init>:(B)V // method@003f
+001cc2: 1311 1e00                              |0033: const/16 v17, #int 30 // #1e
+001cc6: 1312 0000                              |0035: const/16 v18, #int 0 // #0
+001cca: 1a0b 2501                              |0037: const-string v11, "|" // string@0125
+001cce: 120c                                   |0039: const/4 v12, #int 0 // #0
+001cd0: 120d                                   |003a: const/4 v13, #int 0 // #0
+001cd2: 120e                                   |003b: const/4 v14, #int 0 // #0
+001cd4: 120f                                   |003c: const/4 v15, #int 0 // #0
+001cd6: 0810 0000                              |003d: move-object/from16 v16, v0
+001cda: 7709 9c00 0a00                         |003f: invoke-static/range {v10, v11, v12, v13, v14, v15, v16, v17, v18}, Lkotlin/collections/CollectionsKt;.joinToString$default:(Ljava/lang/Iterable;Ljava/lang/CharSequence;Ljava/lang/CharSequence;Ljava/lang/CharSequence;ILjava/lang/CharSequence;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ljava/lang/String; // method@009c
+001ce0: 0c00                                   |0042: move-result-object v0
+001ce2: 2201 1300                              |0043: new-instance v1, Lfx/kotlin/objects/ObjectsKt$0; // type@0013
+001ce6: 7020 3f00 9100                         |0045: invoke-direct {v1, v9}, Lfx/kotlin/objects/ObjectsKt$0;.<init>:(B)V // method@003f
+001cec: 1a0b 2501                              |0048: const-string v11, "|" // string@0125
+001cf0: 0810 0100                              |004a: move-object/from16 v16, v1
+001cf4: 7709 9c00 0a00                         |004c: invoke-static/range {v10, v11, v12, v13, v14, v15, v16, v17, v18}, Lkotlin/collections/CollectionsKt;.joinToString$default:(Ljava/lang/Iterable;Ljava/lang/CharSequence;Ljava/lang/CharSequence;Ljava/lang/CharSequence;ILjava/lang/CharSequence;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ljava/lang/String; // method@009c
+001cfa: 0c01                                   |004f: move-result-object v1
+001cfc: 2207 0b00                              |0050: new-instance v7, Lfx/kotlin/objects/Event$Key; // type@000b
+001d00: 1308 6b00                              |0052: const/16 v8, #int 107 // #6b
+001d04: 7030 1a00 8709                         |0054: invoke-direct {v7, v8, v9}, Lfx/kotlin/objects/Event$Key;.<init>:(CZ)V // method@001a
+001d0a: 2368 3d00                              |0057: new-array v8, v6, [Lfx/kotlin/objects/Event; // type@003d
+001d0e: 620a 0e00                              |0059: sget-object v10, Lfx/kotlin/objects/Event$Tick;.INSTANCE:Lfx/kotlin/objects/Event$Tick; // field@000e
+001d12: 4d0a 0803                              |005b: aput-object v10, v8, v3
+001d16: 4d07 0809                              |005d: aput-object v7, v8, v9
+001d1a: 6207 0d00                              |005f: sget-object v7, Lfx/kotlin/objects/Event$Quit;.INSTANCE:Lfx/kotlin/objects/Event$Quit; // field@000d
+001d1e: 4d07 0804                              |0061: aput-object v7, v8, v4
+001d22: 7110 9e00 0800                         |0063: invoke-static {v8}, Lkotlin/collections/CollectionsKt;.listOf:([Ljava/lang/Object;)Ljava/util/List; // method@009e
+001d28: 0c07                                   |0066: move-result-object v7
+001d2a: 7210 8200 0700                         |0067: invoke-interface {v7}, Ljava/lang/Iterable;.iterator:()Ljava/util/Iterator; // method@0082
+001d30: 0c07                                   |006a: move-result-object v7
+001d32: 0138                                   |006b: move v8, v3
+001d34: 7210 9300 0700                         |006c: invoke-interface {v7}, Ljava/util/Iterator;.hasNext:()Z // method@0093
+001d3a: 0a0a                                   |006f: move-result v10
+001d3c: 380a 0e00                              |0070: if-eqz v10, 007e // +000e
+001d40: 7210 9400 0700                         |0072: invoke-interface {v7}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0094
+001d46: 0c0a                                   |0075: move-result-object v10
+001d48: 1f0a 0e00                              |0076: check-cast v10, Lfx/kotlin/objects/Event; // type@000e
+001d4c: 7110 4900 0a00                         |0078: invoke-static {v10}, Lfx/kotlin/objects/ObjectsKt;.weigh:(Lfx/kotlin/objects/Event;)I // method@0049
+001d52: 0a0a                                   |007b: move-result v10
+001d54: b0a8                                   |007c: add-int/2addr v8, v10
+001d56: 28ef                                   |007d: goto 006c // -0011
+001d58: 6207 1300                              |007e: sget-object v7, Lfx/kotlin/objects/Idle;.INSTANCE:Lfx/kotlin/objects/Idle; // field@0013
+001d5c: 7120 a000 7700                         |0080: invoke-static {v7, v7}, Lkotlin/jvm/internal/Intrinsics;.areEqual:(Ljava/lang/Object;Ljava/lang/Object;)Z // method@00a0
+001d62: 0a0a                                   |0083: move-result v10
+001d64: 620b 0e00                              |0084: sget-object v11, Lfx/kotlin/objects/Event$Tick;.INSTANCE:Lfx/kotlin/objects/Event$Tick; // field@000e
+001d68: 220c 1600                              |0086: new-instance v12, Lfx/kotlin/objects/Screen$Content; // type@0016
+001d6c: 1a0d 2401                              |0088: const-string v13, "z" // string@0124
+001d70: 7110 9d00 0d00                         |008a: invoke-static {v13}, Lkotlin/collections/CollectionsKt;.listOf:(Ljava/lang/Object;)Ljava/util/List; // method@009d
+001d76: 0c0d                                   |008d: move-result-object v13
+001d78: 7055 5000 dc43                         |008e: invoke-direct {v12, v13, v3, v4, v5}, Lfx/kotlin/objects/Screen$Content;.<init>:(Ljava/util/List;IILkotlin/jvm/internal/DefaultConstructorMarker;)V // method@0050
+001d7e: 7155 5400 5c94                         |0091: invoke-static {v12, v5, v4, v9, v5}, Lfx/kotlin/objects/Screen$Content;.copy$default:(Lfx/kotlin/objects/Screen$Content;Ljava/util/List;IILjava/lang/Object;)Lfx/kotlin/objects/Screen$Content; // method@0054
+001d84: 0c03                                   |0094: move-result-object v3
+001d86: 2205 2900                              |0095: new-instance v5, Ljava/lang/StringBuilder; // type@0029
+001d8a: 7010 8900 0500                         |0097: invoke-direct {v5}, Ljava/lang/StringBuilder;.<init>:()V // method@0089
+001d90: 6e20 8d00 7500                         |009a: invoke-virtual {v5, v7}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@008d
+001d96: 1a07 1700                              |009d: const-string v7, " " // string@0017
+001d9a: 6e20 8e00 7500                         |009f: invoke-virtual {v5, v7}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+001da0: 6e20 8f00 a500                         |00a2: invoke-virtual {v5, v10}, Ljava/lang/StringBuilder;.append:(Z)Ljava/lang/StringBuilder; // method@008f
+001da6: 6e20 8e00 7500                         |00a5: invoke-virtual {v5, v7}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+001dac: 6e20 8d00 b500                         |00a8: invoke-virtual {v5, v11}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@008d
+001db2: 6e20 8e00 7500                         |00ab: invoke-virtual {v5, v7}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+001db8: 6e20 8d00 3500                         |00ae: invoke-virtual {v5, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@008d
+001dbe: 6e10 9000 0500                         |00b1: invoke-virtual {v5}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0090
+001dc4: 0c03                                   |00b4: move-result-object v3
+001dc6: 6205 0400                              |00b5: sget-object v5, Lfx/kotlin/objects/Counter;.Companion:Lfx/kotlin/objects/Counter$Companion; // field@0004
+001dca: 6e10 0e00 0500                         |00b7: invoke-virtual {v5}, Lfx/kotlin/objects/Counter$Companion;.reset:()V // method@000e
+001dd0: 6e20 0d00 6500                         |00ba: invoke-virtual {v5, v6}, Lfx/kotlin/objects/Counter$Companion;.of:(I)Lfx/kotlin/objects/Counter; // method@000d
+001dd6: 0c0a                                   |00bd: move-result-object v10
+001dd8: 6e10 1500 0a00                         |00be: invoke-virtual {v10}, Lfx/kotlin/objects/Counter;.bump:()I // method@0015
+001dde: 6e10 1500 0a00                         |00c1: invoke-virtual {v10}, Lfx/kotlin/objects/Counter;.bump:()I // method@0015
+001de4: 6e10 1800 0a00                         |00c4: invoke-virtual {v10}, Lfx/kotlin/objects/Counter;.getValue:()I // method@0018
+001dea: 0a0a                                   |00c7: move-result v10
+001dec: 6e10 0c00 0500                         |00c8: invoke-virtual {v5}, Lfx/kotlin/objects/Counter$Companion;.getTotal:()I // method@000c
+001df2: 0a0b                                   |00cb: move-result v11
+001df4: 6e10 0a00 0500                         |00cc: invoke-virtual {v5}, Lfx/kotlin/objects/Counter$Companion;.getDoubled:()I // method@000a
+001dfa: 0a0c                                   |00cf: move-result v12
+001dfc: 6e10 0900 0500                         |00d0: invoke-virtual {v5}, Lfx/kotlin/objects/Counter$Companion;.getCreated:()Ljava/util/List; // method@0009
+001e02: 0c05                                   |00d3: move-result-object v5
+001e04: 220d 2900                              |00d4: new-instance v13, Ljava/lang/StringBuilder; // type@0029
+001e08: 7010 8900 0d00                         |00d6: invoke-direct {v13}, Ljava/lang/StringBuilder;.<init>:()V // method@0089
+001e0e: 6e20 8c00 ad00                         |00d9: invoke-virtual {v13, v10}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@008c
+001e14: 6e20 8e00 7d00                         |00dc: invoke-virtual {v13, v7}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+001e1a: 6e20 8c00 bd00                         |00df: invoke-virtual {v13, v11}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@008c
+001e20: 6e20 8e00 7d00                         |00e2: invoke-virtual {v13, v7}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+001e26: 6e20 8c00 cd00                         |00e5: invoke-virtual {v13, v12}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@008c
+001e2c: 6e20 8e00 7d00                         |00e8: invoke-virtual {v13, v7}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+001e32: 6e20 8d00 5d00                         |00eb: invoke-virtual {v13, v5}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@008d
+001e38: 1a05 1800                              |00ee: const-string v5, " 2 counter" // string@0018
+001e3c: 6e20 8e00 5d00                         |00f0: invoke-virtual {v13, v5}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+001e42: 6e10 9000 0d00                         |00f3: invoke-virtual {v13}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0090
+001e48: 0c05                                   |00f6: move-result-object v5
+001e4a: 620a 2300                              |00f7: sget-object v10, Lfx/kotlin/objects/Token;.Maker:Lfx/kotlin/objects/Token$Maker; // field@0023
+001e4e: 6e20 7700 6a00                         |00f9: invoke-virtual {v10, v6}, Lfx/kotlin/objects/Token$Maker;.make:(I)Lfx/kotlin/objects/Token; // method@0077
+001e54: 0c0b                                   |00fc: move-result-object v11
+001e56: 6e10 7b00 0b00                         |00fd: invoke-virtual {v11}, Lfx/kotlin/objects/Token;.getText:()Ljava/lang/String; // method@007b
+001e5c: 0c0b                                   |0100: move-result-object v11
+001e5e: 620c 2200                              |0101: sget-object v12, Lfx/kotlin/objects/Token;.EMPTY:Lfx/kotlin/objects/Token; // field@0022
+001e62: 6e10 7b00 0c00                         |0103: invoke-virtual {v12}, Lfx/kotlin/objects/Token;.getText:()Ljava/lang/String; // method@007b
+001e68: 0c0c                                   |0106: move-result-object v12
+001e6a: 6e10 8800 0c00                         |0107: invoke-virtual {v12}, Ljava/lang/String;.length:()I // method@0088
+001e70: 0a0c                                   |010a: move-result v12
+001e72: 6e20 7700 9a00                         |010b: invoke-virtual {v10, v9}, Lfx/kotlin/objects/Token$Maker;.make:(I)Lfx/kotlin/objects/Token; // method@0077
+001e78: 0c09                                   |010e: move-result-object v9
+001e7a: 6e10 7b00 0900                         |010f: invoke-virtual {v9}, Lfx/kotlin/objects/Token;.getText:()Ljava/lang/String; // method@007b
+001e80: 0c09                                   |0112: move-result-object v9
+001e82: 220a 2900                              |0113: new-instance v10, Ljava/lang/StringBuilder; // type@0029
+001e86: 7010 8900 0a00                         |0115: invoke-direct {v10}, Ljava/lang/StringBuilder;.<init>:()V // method@0089
+001e8c: 6e20 8e00 ba00                         |0118: invoke-virtual {v10, v11}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+001e92: 6e20 8e00 7a00                         |011b: invoke-virtual {v10, v7}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+001e98: 6e20 8c00 ca00                         |011e: invoke-virtual {v10, v12}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@008c
+001e9e: 6e20 8e00 7a00                         |0121: invoke-virtual {v10, v7}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+001ea4: 6e20 8e00 9a00                         |0124: invoke-virtual {v10, v9}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+001eaa: 6e10 9000 0a00                         |0127: invoke-virtual {v10}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0090
+001eb0: 0c09                                   |012a: move-result-object v9
+001eb2: 620a 0000                              |012b: sget-object v10, Lfx/kotlin/objects/Config;.INSTANCE:Lfx/kotlin/objects/Config; // field@0000
+001eb6: 6e20 0200 2a00                         |012d: invoke-virtual {v10, v2}, Lfx/kotlin/objects/Config;.get:(Ljava/lang/String;)I // method@0002
+001ebc: 0a02                                   |0130: move-result v2
+001ebe: 1a0b 0801                              |0131: const-string v11, "q" // string@0108
+001ec2: 6e20 0200 ba00                         |0133: invoke-virtual {v10, v11}, Lfx/kotlin/objects/Config;.get:(Ljava/lang/String;)I // method@0002
+001ec8: 0a0b                                   |0136: move-result v11
+001eca: 6e10 0400 0a00                         |0137: invoke-virtual {v10}, Lfx/kotlin/objects/Config;.getLoads:()I // method@0004
+001ed0: 0a0c                                   |013a: move-result v12
+001ed2: 6e10 0500 0a00                         |013b: invoke-virtual {v10}, Lfx/kotlin/objects/Config;.order:()Ljava/lang/String; // method@0005
+001ed8: 0c0a                                   |013e: move-result-object v10
+001eda: 220d 2900                              |013f: new-instance v13, Ljava/lang/StringBuilder; // type@0029
+001ede: 7010 8900 0d00                         |0141: invoke-direct {v13}, Ljava/lang/StringBuilder;.<init>:()V // method@0089
+001ee4: 6e20 8c00 2d00                         |0144: invoke-virtual {v13, v2}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@008c
+001eea: 6e20 8e00 7d00                         |0147: invoke-virtual {v13, v7}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+001ef0: 6e20 8c00 bd00                         |014a: invoke-virtual {v13, v11}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@008c
+001ef6: 6e20 8e00 7d00                         |014d: invoke-virtual {v13, v7}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+001efc: 6e20 8c00 cd00                         |0150: invoke-virtual {v13, v12}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@008c
+001f02: 6e20 8e00 7d00                         |0153: invoke-virtual {v13, v7}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+001f08: 6e20 8e00 ad00                         |0156: invoke-virtual {v13, v10}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+001f0e: 6e10 9000 0d00                         |0159: invoke-virtual {v13}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0090
+001f14: 0c02                                   |015c: move-result-object v2
+001f16: 620a 1500                              |015d: sget-object v10, Lfx/kotlin/objects/Registry;.INSTANCE:Lfx/kotlin/objects/Registry; // field@0015
+001f1a: 6e20 4e00 4a00                         |015f: invoke-virtual {v10, v4}, Lfx/kotlin/objects/Registry;.make:(I)Ljava/lang/String; // method@004e
+001f20: 0c04                                   |0162: move-result-object v4
+001f22: 6e20 4e00 6a00                         |0163: invoke-virtual {v10, v6}, Lfx/kotlin/objects/Registry;.make:(I)Ljava/lang/String; // method@004e
+001f28: 0c06                                   |0166: move-result-object v6
+001f2a: 7100 4c00 0000                         |0167: invoke-static {}, Lfx/kotlin/objects/Registry;.made:()I // method@004c
+001f30: 0a0a                                   |016a: move-result v10
+001f32: 220b 2900                              |016b: new-instance v11, Ljava/lang/StringBuilder; // type@0029
+001f36: 7010 8900 0b00                         |016d: invoke-direct {v11}, Ljava/lang/StringBuilder;.<init>:()V // method@0089
+001f3c: 6e20 8e00 4b00                         |0170: invoke-virtual {v11, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+001f42: 6e20 8e00 7b00                         |0173: invoke-virtual {v11, v7}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+001f48: 6e20 8e00 6b00                         |0176: invoke-virtual {v11, v6}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+001f4e: 6e20 8e00 7b00                         |0179: invoke-virtual {v11, v7}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+001f54: 6e20 8c00 ab00                         |017c: invoke-virtual {v11, v10}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@008c
+001f5a: 6e10 9000 0b00                         |017f: invoke-virtual {v11}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0090
+001f60: 0c04                                   |0182: move-result-object v4
+001f62: 6206 1000                              |0183: sget-object v6, Lfx/kotlin/objects/Holder;.Companion:Lfx/kotlin/objects/Holder$Companion; // field@0010
+001f66: 6e10 3300 0600                         |0185: invoke-virtual {v6}, Lfx/kotlin/objects/Holder$Companion;.getNames:()Ljava/util/List; // method@0033
+001f6c: 0c0a                                   |0188: move-result-object v10
+001f6e: 6e10 3200 0600                         |0189: invoke-virtual {v6}, Lfx/kotlin/objects/Holder$Companion;.getInitialised:()Z // method@0032
+001f74: 0a06                                   |018c: move-result v6
+001f76: 620b 1f00                              |018d: sget-object v11, Lfx/kotlin/objects/Shape;.Companion:Lfx/kotlin/objects/Shape$Companion; // field@001f
+001f7a: 130c 0b00                              |018f: const/16 v12, #int 11 // #b
+001f7e: 6e20 7000 cb00                         |0191: invoke-virtual {v11, v12}, Lfx/kotlin/objects/Shape$Companion;.clamp:(I)I // method@0070
+001f84: 0a0b                                   |0194: move-result v11
+001f86: 220c 1d00                              |0195: new-instance v12, Lfx/kotlin/objects/Square; // type@001d
+001f8a: 7010 7300 0c00                         |0197: invoke-direct {v12}, Lfx/kotlin/objects/Square;.<init>:()V // method@0073
+001f90: 6e10 7400 0c00                         |019a: invoke-virtual {v12}, Lfx/kotlin/objects/Square;.getSides:()I // method@0074
+001f96: 0a0c                                   |019d: move-result v12
+001f98: 220d 2900                              |019e: new-instance v13, Ljava/lang/StringBuilder; // type@0029
+001f9c: 7010 8900 0d00                         |01a0: invoke-direct {v13}, Ljava/lang/StringBuilder;.<init>:()V // method@0089
+001fa2: 6e20 8d00 ad00                         |01a3: invoke-virtual {v13, v10}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@008d
+001fa8: 6e20 8e00 7d00                         |01a6: invoke-virtual {v13, v7}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+001fae: 6e20 8f00 6d00                         |01a9: invoke-virtual {v13, v6}, Ljava/lang/StringBuilder;.append:(Z)Ljava/lang/StringBuilder; // method@008f
+001fb4: 6e20 8e00 7d00                         |01ac: invoke-virtual {v13, v7}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+001fba: 6e20 8c00 bd00                         |01af: invoke-virtual {v13, v11}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@008c
+001fc0: 6e20 8e00 7d00                         |01b2: invoke-virtual {v13, v7}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+001fc6: 6e20 8c00 cd00                         |01b5: invoke-virtual {v13, v12}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@008c
+001fcc: 1a06 1900                              |01b8: const-string v6, " 8" // string@0019
+001fd0: 6e20 8e00 6d00                         |01ba: invoke-virtual {v13, v6}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+001fd6: 6e10 9000 0d00                         |01bd: invoke-virtual {v13}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0090
+001fdc: 0c06                                   |01c0: move-result-object v6
+001fde: 2207 2900                              |01c1: new-instance v7, Ljava/lang/StringBuilder; // type@0029
+001fe2: 7010 8900 0700                         |01c3: invoke-direct {v7}, Ljava/lang/StringBuilder;.<init>:()V // method@0089
+001fe8: 6e20 8e00 0700                         |01c6: invoke-virtual {v7, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+001fee: 1a00 1600                              |01c9: const-string v0, "\n" // string@0016
+001ff2: 6e20 8e00 0700                         |01cb: invoke-virtual {v7, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+001ff8: 6e20 8e00 1700                         |01ce: invoke-virtual {v7, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+001ffe: 6e20 8e00 0700                         |01d1: invoke-virtual {v7, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+002004: 6e20 8c00 8700                         |01d4: invoke-virtual {v7, v8}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@008c
+00200a: 6e20 8e00 0700                         |01d7: invoke-virtual {v7, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+002010: 6e20 8e00 3700                         |01da: invoke-virtual {v7, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+002016: 6e20 8e00 0700                         |01dd: invoke-virtual {v7, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+00201c: 6e20 8e00 5700                         |01e0: invoke-virtual {v7, v5}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+002022: 6e20 8e00 0700                         |01e3: invoke-virtual {v7, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+002028: 6e20 8e00 9700                         |01e6: invoke-virtual {v7, v9}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+00202e: 6e20 8e00 0700                         |01e9: invoke-virtual {v7, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+002034: 6e20 8e00 2700                         |01ec: invoke-virtual {v7, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+00203a: 6e20 8e00 0700                         |01ef: invoke-virtual {v7, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+002040: 6e20 8e00 4700                         |01f2: invoke-virtual {v7, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+002046: 6e20 8e00 0700                         |01f5: invoke-virtual {v7, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+00204c: 6e20 8e00 6700                         |01f8: invoke-virtual {v7, v6}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+002052: 6e10 9000 0700                         |01fb: invoke-virtual {v7}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0090
+002058: 0c00                                   |01fe: move-result-object v0
+00205a: 1100                                   |01ff: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=152
+        0x002e line=153
+        0x0043 line=154
+        0x0050 line=155
+        0x0067 line=156
+        0x007e line=157
+        0x00b5 line=158
+        0x00ba line=159
+        0x00be line=160
+        0x00c1 line=161
+        0x00c4 line=162
+        0x00f7 line=163
+        0x012b line=164
+        0x015d line=165
+        0x0183 line=166
+        0x01c1 line=167
+      locals        :
+
+    #6              : (in Lfx/kotlin/objects/ObjectsKt;)
+      name          : 'useAll$lambda$0'
+      type          : '(Lfx/kotlin/objects/Screen;)Ljava/lang/CharSequence;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 8 16-bit code units
+001b18:                                        |[001b18] fx.kotlin.objects.ObjectsKt.useAll$lambda$0:(Lfx/kotlin/objects/Screen;)Ljava/lang/CharSequence;
+001b28: 6e10 8400 0000                         |0000: invoke-virtual {v0}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0084
+001b2e: 7110 4300 0000                         |0003: invoke-static {v0}, Lfx/kotlin/objects/ObjectsKt;.describe:(Lfx/kotlin/objects/Screen;)Ljava/lang/String; // method@0043
+001b34: 0c00                                   |0006: move-result-object v0
+001b36: 1100                                   |0007: return-object v0
+      catches       : (none)
+      positions     :
+        0x0003 line=153
+      locals        :
+        0x0000 - 0x0008 reg=0 (null) Lfx/kotlin/objects/Screen;
+
+    #7              : (in Lfx/kotlin/objects/ObjectsKt;)
+      name          : 'useAll$lambda$1'
+      type          : '(Lfx/kotlin/objects/Screen;)Ljava/lang/CharSequence;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 8 16-bit code units
+001b38:                                        |[001b38] fx.kotlin.objects.ObjectsKt.useAll$lambda$1:(Lfx/kotlin/objects/Screen;)Ljava/lang/CharSequence;
+001b48: 6e10 8400 0000                         |0000: invoke-virtual {v0}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0084
+001b4e: 6e10 8600 0000                         |0003: invoke-virtual {v0}, Ljava/lang/Object;.toString:()Ljava/lang/String; // method@0086
+001b54: 0c00                                   |0006: move-result-object v0
+001b56: 1100                                   |0007: return-object v0
+      catches       : (none)
+      positions     :
+        0x0003 line=154
+      locals        :
+        0x0000 - 0x0008 reg=0 (null) Lfx/kotlin/objects/Screen;
+
+    #8              : (in Lfx/kotlin/objects/ObjectsKt;)
+      name          : 'weigh'
+      type          : '(Lfx/kotlin/objects/Event;)I'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 48 16-bit code units
+001a70:                                        |[001a70] fx.kotlin.objects.ObjectsKt.weigh:(Lfx/kotlin/objects/Event;)I
+001a80: 6e10 8400 0100                         |0000: invoke-virtual {v1}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0084
+001a86: 2010 0d00                              |0003: instance-of v0, v1, Lfx/kotlin/objects/Event$Tick; // type@000d
+001a8a: 3800 0700                              |0005: if-eqz v0, 000c // +0007
+001a8e: 6e10 2e00 0100                         |0007: invoke-virtual {v1}, Lfx/kotlin/objects/Event;.getWeight:()I // method@002e
+001a94: 0a01                                   |000a: move-result v1
+001a96: 0f01                                   |000b: return v1
+001a98: 2010 0b00                              |000c: instance-of v0, v1, Lfx/kotlin/objects/Event$Key; // type@000b
+001a9c: 3800 1200                              |000e: if-eqz v0, 0020 // +0012
+001aa0: 0710                                   |0010: move-object v0, v1
+001aa2: 1f00 0b00                              |0011: check-cast v0, Lfx/kotlin/objects/Event$Key; // type@000b
+001aa6: 6e10 2100 0000                         |0013: invoke-virtual {v0}, Lfx/kotlin/objects/Event$Key;.getShift:()Z // method@0021
+001aac: 0a00                                   |0016: move-result v0
+001aae: 6e10 2e00 0100                         |0017: invoke-virtual {v1}, Lfx/kotlin/objects/Event;.getWeight:()I // method@002e
+001ab4: 0a01                                   |001a: move-result v1
+001ab6: 3800 0400                              |001b: if-eqz v0, 001f // +0004
+001aba: e001 0101                              |001d: shl-int/lit8 v1, v1, #int 1 // #01
+001abe: 0f01                                   |001f: return v1
+001ac0: 6200 0d00                              |0020: sget-object v0, Lfx/kotlin/objects/Event$Quit;.INSTANCE:Lfx/kotlin/objects/Event$Quit; // field@000d
+001ac4: 7120 a000 0100                         |0022: invoke-static {v1, v0}, Lkotlin/jvm/internal/Intrinsics;.areEqual:(Ljava/lang/Object;Ljava/lang/Object;)Z // method@00a0
+001aca: 0a01                                   |0025: move-result v1
+001acc: 3801 0400                              |0026: if-eqz v1, 002a // +0004
+001ad0: 12f1                                   |0028: const/4 v1, #int -1 // #ff
+001ad2: 0f01                                   |0029: return v1
+001ad4: 2201 3000                              |002a: new-instance v1, Lkotlin/NoWhenBranchMatchedException; // type@0030
+001ad8: 7010 9a00 0100                         |002c: invoke-direct {v1}, Lkotlin/NoWhenBranchMatchedException;.<init>:()V // method@009a
+001ade: 2701                                   |002f: throw v1
+      catches       : (none)
+      positions     :
+        0x0003 line=31
+        0x000c line=32
+        0x0020 line=33
+        0x002a line=30
+      locals        :
+        0x0000 - 0x0030 reg=1 (null) Lfx/kotlin/objects/Event;
+
+  Virtual methods   -
+  source_file_idx   : 161 (SourceFile)
+
+Class #13            -
+  Class descriptor  : 'Lfx/kotlin/objects/Registry;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lfx/kotlin/objects/Factory;'
+  Static fields     -
+    #0              : (in Lfx/kotlin/objects/Registry;)
+      name          : 'INSTANCE'
+      type          : 'Lfx/kotlin/objects/Registry;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+    #1              : (in Lfx/kotlin/objects/Registry;)
+      name          : 'made'
+      type          : 'I'
+      access        : 0x000a (PRIVATE STATIC)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/objects/Registry;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 8 16-bit code units
+002104:                                        |[002104] fx.kotlin.objects.Registry.<clinit>:()V
+002114: 2200 1500                              |0000: new-instance v0, Lfx/kotlin/objects/Registry; // type@0015
+002118: 7010 4b00 0000                         |0002: invoke-direct {v0}, Lfx/kotlin/objects/Registry;.<init>:()V // method@004b
+00211e: 6900 1500                              |0005: sput-object v0, Lfx/kotlin/objects/Registry;.INSTANCE:Lfx/kotlin/objects/Registry; // field@0015
+002122: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/objects/Registry;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+002124:                                        |[002124] fx.kotlin.objects.Registry.<init>:()V
+002134: 7010 8300 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0083
+00213a: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=111
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/kotlin/objects/Registry;
+
+    #2              : (in Lfx/kotlin/objects/Registry;)
+      name          : 'made'
+      type          : '()I'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 3 16-bit code units
+002098:                                        |[002098] fx.kotlin.objects.Registry.made:()I
+0020a8: 6000 1600                              |0000: sget v0, Lfx/kotlin/objects/Registry;.made:I // field@0016
+0020ac: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=120
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/objects/Registry;)
+      name          : 'make'
+      type          : '(I)Ljava/lang/Object;'
+      access        : 0x1041 (PUBLIC BRIDGE SYNTHETIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 5 16-bit code units
+0020b0:                                        |[0020b0] fx.kotlin.objects.Registry.make:(I)Ljava/lang/Object;
+0020c0: 6e20 4e00 1000                         |0000: invoke-virtual {v0, v1}, Lfx/kotlin/objects/Registry;.make:(I)Ljava/lang/String; // method@004e
+0020c6: 0c00                                   |0003: move-result-object v0
+0020c8: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=111
+      locals        :
+        0x0000 - 0x0005 reg=0 this Lfx/kotlin/objects/Registry;
+        0x0000 - 0x0005 reg=1 (null) I
+
+    #1              : (in Lfx/kotlin/objects/Registry;)
+      name          : 'make'
+      type          : '(I)Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 2
+      insns size    : 20 16-bit code units
+0020cc:                                        |[0020cc] fx.kotlin.objects.Registry.make:(I)Ljava/lang/String;
+0020dc: 6001 1600                              |0000: sget v1, Lfx/kotlin/objects/Registry;.made:I // field@0016
+0020e0: b021                                   |0002: add-int/2addr v1, v2
+0020e2: 6701 1600                              |0003: sput v1, Lfx/kotlin/objects/Registry;.made:I // field@0016
+0020e6: 2201 2900                              |0005: new-instance v1, Ljava/lang/StringBuilder; // type@0029
+0020ea: 1a00 0901                              |0007: const-string v0, "r" // string@0109
+0020ee: 7020 8a00 0100                         |0009: invoke-direct {v1, v0}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@008a
+0020f4: 6e20 8c00 2100                         |000c: invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@008c
+0020fa: 6e10 9000 0100                         |000f: invoke-virtual {v1}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0090
+002100: 0c01                                   |0012: move-result-object v1
+002102: 1101                                   |0013: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=115
+        0x0005 line=116
+      locals        :
+        0x0000 - 0x0014 reg=1 this Lfx/kotlin/objects/Registry;
+        0x0000 - 0x0014 reg=2 (null) I
+
+  source_file_idx   : 161 (SourceFile)
+
+Class #14            -
+  Class descriptor  : 'Lfx/kotlin/objects/Screen;'
+  Access flags      : 0x0601 (PUBLIC INTERFACE ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+  source_file_idx   : 161 (SourceFile)
+
+Class #15            -
+  Class descriptor  : 'Lfx/kotlin/objects/Screen$Content;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lfx/kotlin/objects/Screen;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/objects/Screen$Content;)
+      name          : 'items'
+      type          : 'Ljava/util/List;'
+      access        : 0x0012 (PRIVATE FINAL)
+    #1              : (in Lfx/kotlin/objects/Screen$Content;)
+      name          : 'page'
+      type          : 'I'
+      access        : 0x0012 (PRIVATE FINAL)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/objects/Screen$Content;)
+      name          : '<init>'
+      type          : '(Ljava/util/List;I)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 1
+      insns size    : 11 16-bit code units
+0022c4:                                        |[0022c4] fx.kotlin.objects.Screen$Content.<init>:(Ljava/util/List;I)V
+0022d4: 6e10 8400 0100                         |0000: invoke-virtual {v1}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0084
+0022da: 7010 8300 0000                         |0003: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0083
+0022e0: 5b01 1700                              |0006: iput-object v1, v0, Lfx/kotlin/objects/Screen$Content;.items:Ljava/util/List; // field@0017
+0022e4: 5902 1800                              |0008: iput v2, v0, Lfx/kotlin/objects/Screen$Content;.page:I // field@0018
+0022e8: 0e00                                   |000a: return-void
+      catches       : (none)
+      positions     :
+        0x0003 line=10
+      locals        :
+        0x0000 - 0x000b reg=0 this Lfx/kotlin/objects/Screen$Content;
+        0x0000 - 0x000b reg=1 (null) Ljava/util/List;
+        0x0000 - 0x000b reg=2 (null) I
+
+    #1              : (in Lfx/kotlin/objects/Screen$Content;)
+      name          : '<init>'
+      type          : '(Ljava/util/List;IILkotlin/jvm/internal/DefaultConstructorMarker;)V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 5
+      ins           : 5
+      outs          : 3
+      insns size    : 9 16-bit code units
+0022ec:                                        |[0022ec] fx.kotlin.objects.Screen$Content.<init>:(Ljava/util/List;IILkotlin/jvm/internal/DefaultConstructorMarker;)V
+0022fc: dd03 0302                              |0000: and-int/lit8 v3, v3, #int 2 // #02
+002300: 3803 0300                              |0002: if-eqz v3, 0005 // +0003
+002304: 1212                                   |0004: const/4 v2, #int 1 // #1
+002306: 7030 4f00 1002                         |0005: invoke-direct {v0, v1, v2}, Lfx/kotlin/objects/Screen$Content;.<init>:(Ljava/util/List;I)V // method@004f
+00230c: 0e00                                   |0008: return-void
+      catches       : (none)
+      positions     :
+        0x0005 line=10
+      locals        :
+        0x0000 - 0x0009 reg=0 this Lfx/kotlin/objects/Screen$Content;
+        0x0000 - 0x0009 reg=1 (null) Ljava/util/List;
+        0x0000 - 0x0009 reg=2 (null) I
+        0x0000 - 0x0009 reg=3 (null) I
+        0x0000 - 0x0009 reg=4 (null) Lkotlin/jvm/internal/DefaultConstructorMarker;
+
+    #2              : (in Lfx/kotlin/objects/Screen$Content;)
+      name          : 'copy$default'
+      type          : '(Lfx/kotlin/objects/Screen$Content;Ljava/util/List;IILjava/lang/Object;)Lfx/kotlin/objects/Screen$Content;'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 5
+      ins           : 5
+      outs          : 3
+      insns size    : 17 16-bit code units
+00218c:                                        |[00218c] fx.kotlin.objects.Screen$Content.copy$default:(Lfx/kotlin/objects/Screen$Content;Ljava/util/List;IILjava/lang/Object;)Lfx/kotlin/objects/Screen$Content;
+00219c: dd04 0301                              |0000: and-int/lit8 v4, v3, #int 1 // #01
+0021a0: 3804 0400                              |0002: if-eqz v4, 0006 // +0004
+0021a4: 5401 1700                              |0004: iget-object v1, v0, Lfx/kotlin/objects/Screen$Content;.items:Ljava/util/List; // field@0017
+0021a8: dd03 0302                              |0006: and-int/lit8 v3, v3, #int 2 // #02
+0021ac: 3803 0400                              |0008: if-eqz v3, 000c // +0004
+0021b0: 5202 1800                              |000a: iget v2, v0, Lfx/kotlin/objects/Screen$Content;.page:I // field@0018
+0021b4: 6e30 5300 1002                         |000c: invoke-virtual {v0, v1, v2}, Lfx/kotlin/objects/Screen$Content;.copy:(Ljava/util/List;I)Lfx/kotlin/objects/Screen$Content; // method@0053
+0021ba: 0c00                                   |000f: move-result-object v0
+0021bc: 1100                                   |0010: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/objects/Screen$Content;)
+      name          : 'component1'
+      type          : '()Ljava/util/List;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+002294:                                        |[002294] fx.kotlin.objects.Screen$Content.component1:()Ljava/util/List;
+0022a4: 5400 1700                              |0000: iget-object v0, v0, Lfx/kotlin/objects/Screen$Content;.items:Ljava/util/List; // field@0017
+0022a8: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/objects/Screen$Content;)
+      name          : 'component2'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0021e4:                                        |[0021e4] fx.kotlin.objects.Screen$Content.component2:()I
+0021f4: 5200 1800                              |0000: iget v0, v0, Lfx/kotlin/objects/Screen$Content;.page:I // field@0018
+0021f8: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/kotlin/objects/Screen$Content;)
+      name          : 'copy'
+      type          : '(Ljava/util/List;I)Lfx/kotlin/objects/Screen$Content;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 3
+      insns size    : 9 16-bit code units
+0021c0:                                        |[0021c0] fx.kotlin.objects.Screen$Content.copy:(Ljava/util/List;I)Lfx/kotlin/objects/Screen$Content;
+0021d0: 6e10 8400 0100                         |0000: invoke-virtual {v1}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0084
+0021d6: 2200 1600                              |0003: new-instance v0, Lfx/kotlin/objects/Screen$Content; // type@0016
+0021da: 7030 4f00 1002                         |0005: invoke-direct {v0, v1, v2}, Lfx/kotlin/objects/Screen$Content;.<init>:(Ljava/util/List;I)V // method@004f
+0021e0: 1100                                   |0008: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #3              : (in Lfx/kotlin/objects/Screen$Content;)
+      name          : 'equals'
+      type          : '(Ljava/lang/Object;)Z'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 6
+      ins           : 2
+      outs          : 2
+      insns size    : 31 16-bit code units
+00213c:                                        |[00213c] fx.kotlin.objects.Screen$Content.equals:(Ljava/lang/Object;)Z
+00214c: 1210                                   |0000: const/4 v0, #int 1 // #1
+00214e: 3354 0300                              |0001: if-ne v4, v5, 0004 // +0003
+002152: 0f00                                   |0003: return v0
+002154: 2051 1600                              |0004: instance-of v1, v5, Lfx/kotlin/objects/Screen$Content; // type@0016
+002158: 1202                                   |0006: const/4 v2, #int 0 // #0
+00215a: 3901 0300                              |0007: if-nez v1, 000a // +0003
+00215e: 0f02                                   |0009: return v2
+002160: 1f05 1600                              |000a: check-cast v5, Lfx/kotlin/objects/Screen$Content; // type@0016
+002164: 5441 1700                              |000c: iget-object v1, v4, Lfx/kotlin/objects/Screen$Content;.items:Ljava/util/List; // field@0017
+002168: 5453 1700                              |000e: iget-object v3, v5, Lfx/kotlin/objects/Screen$Content;.items:Ljava/util/List; // field@0017
+00216c: 7120 a000 3100                         |0010: invoke-static {v1, v3}, Lkotlin/jvm/internal/Intrinsics;.areEqual:(Ljava/lang/Object;Ljava/lang/Object;)Z // method@00a0
+002172: 0a01                                   |0013: move-result v1
+002174: 3901 0300                              |0014: if-nez v1, 0017 // +0003
+002178: 0f02                                   |0016: return v2
+00217a: 5244 1800                              |0017: iget v4, v4, Lfx/kotlin/objects/Screen$Content;.page:I // field@0018
+00217e: 5255 1800                              |0019: iget v5, v5, Lfx/kotlin/objects/Screen$Content;.page:I // field@0018
+002182: 3254 0300                              |001b: if-eq v4, v5, 001e // +0003
+002186: 0f02                                   |001d: return v2
+002188: 0f00                                   |001e: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #4              : (in Lfx/kotlin/objects/Screen$Content;)
+      name          : 'getItems'
+      type          : '()Ljava/util/List;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0022ac:                                        |[0022ac] fx.kotlin.objects.Screen$Content.getItems:()Ljava/util/List;
+0022bc: 5400 1700                              |0000: iget-object v0, v0, Lfx/kotlin/objects/Screen$Content;.items:Ljava/util/List; // field@0017
+0022c0: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=10
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/kotlin/objects/Screen$Content;
+
+    #5              : (in Lfx/kotlin/objects/Screen$Content;)
+      name          : 'getPage'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0021fc:                                        |[0021fc] fx.kotlin.objects.Screen$Content.getPage:()I
+00220c: 5200 1800                              |0000: iget v0, v0, Lfx/kotlin/objects/Screen$Content;.page:I // field@0018
+002210: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=10
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/kotlin/objects/Screen$Content;
+
+    #6              : (in Lfx/kotlin/objects/Screen$Content;)
+      name          : 'hashCode'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 16 16-bit code units
+002214:                                        |[002214] fx.kotlin.objects.Screen$Content.hashCode:()I
+002224: 5410 1700                              |0000: iget-object v0, v1, Lfx/kotlin/objects/Screen$Content;.items:Ljava/util/List; // field@0017
+002228: 6e10 8500 0000                         |0002: invoke-virtual {v0}, Ljava/lang/Object;.hashCode:()I // method@0085
+00222e: 0a00                                   |0005: move-result v0
+002230: da00 001f                              |0006: mul-int/lit8 v0, v0, #int 31 // #1f
+002234: 5211 1800                              |0008: iget v1, v1, Lfx/kotlin/objects/Screen$Content;.page:I // field@0018
+002238: 7110 7f00 0100                         |000a: invoke-static {v1}, Ljava/lang/Integer;.hashCode:(I)I // method@007f
+00223e: 0a01                                   |000d: move-result v1
+002240: b001                                   |000e: add-int/2addr v1, v0
+002242: 0f01                                   |000f: return v1
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #7              : (in Lfx/kotlin/objects/Screen$Content;)
+      name          : 'toString'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 2
+      insns size    : 32 16-bit code units
+002244:                                        |[002244] fx.kotlin.objects.Screen$Content.toString:()Ljava/lang/String;
+002254: 5430 1700                              |0000: iget-object v0, v3, Lfx/kotlin/objects/Screen$Content;.items:Ljava/util/List; // field@0017
+002258: 5233 1800                              |0002: iget v3, v3, Lfx/kotlin/objects/Screen$Content;.page:I // field@0018
+00225c: 2201 2900                              |0004: new-instance v1, Ljava/lang/StringBuilder; // type@0029
+002260: 1a02 4100                              |0006: const-string v2, "Content(items=" // string@0041
+002264: 7020 8a00 2100                         |0008: invoke-direct {v1, v2}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@008a
+00226a: 6e20 8d00 0100                         |000b: invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@008d
+002270: 1a00 3200                              |000e: const-string v0, ", page=" // string@0032
+002274: 6e20 8e00 0100                         |0010: invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+00227a: 6e20 8c00 3100                         |0013: invoke-virtual {v1, v3}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@008c
+002280: 1a03 3000                              |0016: const-string v3, ")" // string@0030
+002284: 6e20 8e00 3100                         |0018: invoke-virtual {v1, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+00228a: 6e10 9000 0100                         |001b: invoke-virtual {v1}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0090
+002290: 0c03                                   |001e: move-result-object v3
+002292: 1103                                   |001f: return-object v3
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 161 (SourceFile)
+
+Class #16            -
+  Class descriptor  : 'Lfx/kotlin/objects/Screen$Empty;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lfx/kotlin/objects/Screen;'
+  Static fields     -
+    #0              : (in Lfx/kotlin/objects/Screen$Empty;)
+      name          : 'INSTANCE'
+      type          : 'Lfx/kotlin/objects/Screen$Empty;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/objects/Screen$Empty;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 8 16-bit code units
+002368:                                        |[002368] fx.kotlin.objects.Screen$Empty.<clinit>:()V
+002378: 2200 1700                              |0000: new-instance v0, Lfx/kotlin/objects/Screen$Empty; // type@0017
+00237c: 7010 5b00 0000                         |0002: invoke-direct {v0}, Lfx/kotlin/objects/Screen$Empty;.<init>:()V // method@005b
+002382: 6900 1900                              |0005: sput-object v0, Lfx/kotlin/objects/Screen$Empty;.INSTANCE:Lfx/kotlin/objects/Screen$Empty; // field@0019
+002386: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/objects/Screen$Empty;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+002388:                                        |[002388] fx.kotlin.objects.Screen$Empty.<init>:()V
+002398: 7010 8300 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0083
+00239e: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=9
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/kotlin/objects/Screen$Empty;
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/objects/Screen$Empty;)
+      name          : 'equals'
+      type          : '(Ljava/lang/Object;)Z'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 0
+      insns size    : 11 16-bit code units
+002310:                                        |[002310] fx.kotlin.objects.Screen$Empty.equals:(Ljava/lang/Object;)Z
+002320: 1210                                   |0000: const/4 v0, #int 1 // #1
+002322: 3321 0300                              |0001: if-ne v1, v2, 0004 // +0003
+002326: 0f00                                   |0003: return v0
+002328: 2021 1700                              |0004: instance-of v1, v2, Lfx/kotlin/objects/Screen$Empty; // type@0017
+00232c: 3901 0400                              |0006: if-nez v1, 000a // +0004
+002330: 1201                                   |0008: const/4 v1, #int 0 // #0
+002332: 0f01                                   |0009: return v1
+002334: 0f00                                   |000a: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/objects/Screen$Empty;)
+      name          : 'hashCode'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 4 16-bit code units
+002338:                                        |[002338] fx.kotlin.objects.Screen$Empty.hashCode:()I
+002348: 1400 960b 956a                         |0000: const v0, #float 9.00923e+25 // #6a950b96
+00234e: 0f00                                   |0003: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/kotlin/objects/Screen$Empty;)
+      name          : 'toString'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+002350:                                        |[002350] fx.kotlin.objects.Screen$Empty.toString:()Ljava/lang/String;
+002360: 1a00 4300                              |0000: const-string v0, "Empty" // string@0043
+002364: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 161 (SourceFile)
+
+Class #17            -
+  Class descriptor  : 'Lfx/kotlin/objects/Screen$Failed;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lfx/kotlin/objects/Screen;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/objects/Screen$Failed;)
+      name          : 'code'
+      type          : 'I'
+      access        : 0x0012 (PRIVATE FINAL)
+    #1              : (in Lfx/kotlin/objects/Screen$Failed;)
+      name          : 'reason'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0012 (PRIVATE FINAL)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/objects/Screen$Failed;)
+      name          : '<init>'
+      type          : '(ILjava/lang/String;)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 1
+      insns size    : 8 16-bit code units
+002528:                                        |[002528] fx.kotlin.objects.Screen$Failed.<init>:(ILjava/lang/String;)V
+002538: 7010 8300 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0083
+00253e: 5901 1a00                              |0003: iput v1, v0, Lfx/kotlin/objects/Screen$Failed;.code:I // field@001a
+002542: 5b02 1b00                              |0005: iput-object v2, v0, Lfx/kotlin/objects/Screen$Failed;.reason:Ljava/lang/String; // field@001b
+002546: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=11
+      locals        :
+        0x0000 - 0x0008 reg=0 this Lfx/kotlin/objects/Screen$Failed;
+        0x0000 - 0x0008 reg=1 (null) I
+        0x0000 - 0x0008 reg=2 (null) Ljava/lang/String;
+
+    #1              : (in Lfx/kotlin/objects/Screen$Failed;)
+      name          : 'copy$default'
+      type          : '(Lfx/kotlin/objects/Screen$Failed;ILjava/lang/String;ILjava/lang/Object;)Lfx/kotlin/objects/Screen$Failed;'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 5
+      ins           : 5
+      outs          : 3
+      insns size    : 17 16-bit code units
+0023f0:                                        |[0023f0] fx.kotlin.objects.Screen$Failed.copy$default:(Lfx/kotlin/objects/Screen$Failed;ILjava/lang/String;ILjava/lang/Object;)Lfx/kotlin/objects/Screen$Failed;
+002400: dd04 0301                              |0000: and-int/lit8 v4, v3, #int 1 // #01
+002404: 3804 0400                              |0002: if-eqz v4, 0006 // +0004
+002408: 5201 1a00                              |0004: iget v1, v0, Lfx/kotlin/objects/Screen$Failed;.code:I // field@001a
+00240c: dd03 0302                              |0006: and-int/lit8 v3, v3, #int 2 // #02
+002410: 3803 0400                              |0008: if-eqz v3, 000c // +0004
+002414: 5402 1b00                              |000a: iget-object v2, v0, Lfx/kotlin/objects/Screen$Failed;.reason:Ljava/lang/String; // field@001b
+002418: 6e30 6200 1002                         |000c: invoke-virtual {v0, v1, v2}, Lfx/kotlin/objects/Screen$Failed;.copy:(ILjava/lang/String;)Lfx/kotlin/objects/Screen$Failed; // method@0062
+00241e: 0c00                                   |000f: move-result-object v0
+002420: 1100                                   |0010: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/objects/Screen$Failed;)
+      name          : 'component1'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+002440:                                        |[002440] fx.kotlin.objects.Screen$Failed.component1:()I
+002450: 5200 1a00                              |0000: iget v0, v0, Lfx/kotlin/objects/Screen$Failed;.code:I // field@001a
+002454: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/objects/Screen$Failed;)
+      name          : 'component2'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0024a8:                                        |[0024a8] fx.kotlin.objects.Screen$Failed.component2:()Ljava/lang/String;
+0024b8: 5400 1b00                              |0000: iget-object v0, v0, Lfx/kotlin/objects/Screen$Failed;.reason:Ljava/lang/String; // field@001b
+0024bc: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/kotlin/objects/Screen$Failed;)
+      name          : 'copy'
+      type          : '(ILjava/lang/String;)Lfx/kotlin/objects/Screen$Failed;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 3
+      insns size    : 6 16-bit code units
+002424:                                        |[002424] fx.kotlin.objects.Screen$Failed.copy:(ILjava/lang/String;)Lfx/kotlin/objects/Screen$Failed;
+002434: 2200 1800                              |0000: new-instance v0, Lfx/kotlin/objects/Screen$Failed; // type@0018
+002438: 7030 5f00 1002                         |0002: invoke-direct {v0, v1, v2}, Lfx/kotlin/objects/Screen$Failed;.<init>:(ILjava/lang/String;)V // method@005f
+00243e: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #3              : (in Lfx/kotlin/objects/Screen$Failed;)
+      name          : 'equals'
+      type          : '(Ljava/lang/Object;)Z'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 6
+      ins           : 2
+      outs          : 2
+      insns size    : 31 16-bit code units
+0023a0:                                        |[0023a0] fx.kotlin.objects.Screen$Failed.equals:(Ljava/lang/Object;)Z
+0023b0: 1210                                   |0000: const/4 v0, #int 1 // #1
+0023b2: 3354 0300                              |0001: if-ne v4, v5, 0004 // +0003
+0023b6: 0f00                                   |0003: return v0
+0023b8: 2051 1800                              |0004: instance-of v1, v5, Lfx/kotlin/objects/Screen$Failed; // type@0018
+0023bc: 1202                                   |0006: const/4 v2, #int 0 // #0
+0023be: 3901 0300                              |0007: if-nez v1, 000a // +0003
+0023c2: 0f02                                   |0009: return v2
+0023c4: 1f05 1800                              |000a: check-cast v5, Lfx/kotlin/objects/Screen$Failed; // type@0018
+0023c8: 5241 1a00                              |000c: iget v1, v4, Lfx/kotlin/objects/Screen$Failed;.code:I // field@001a
+0023cc: 5253 1a00                              |000e: iget v3, v5, Lfx/kotlin/objects/Screen$Failed;.code:I // field@001a
+0023d0: 3231 0300                              |0010: if-eq v1, v3, 0013 // +0003
+0023d4: 0f02                                   |0012: return v2
+0023d6: 5444 1b00                              |0013: iget-object v4, v4, Lfx/kotlin/objects/Screen$Failed;.reason:Ljava/lang/String; // field@001b
+0023da: 5455 1b00                              |0015: iget-object v5, v5, Lfx/kotlin/objects/Screen$Failed;.reason:Ljava/lang/String; // field@001b
+0023de: 7120 a000 5400                         |0017: invoke-static {v4, v5}, Lkotlin/jvm/internal/Intrinsics;.areEqual:(Ljava/lang/Object;Ljava/lang/Object;)Z // method@00a0
+0023e4: 0a04                                   |001a: move-result v4
+0023e6: 3904 0300                              |001b: if-nez v4, 001e // +0003
+0023ea: 0f02                                   |001d: return v2
+0023ec: 0f00                                   |001e: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #4              : (in Lfx/kotlin/objects/Screen$Failed;)
+      name          : 'getCode'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+002458:                                        |[002458] fx.kotlin.objects.Screen$Failed.getCode:()I
+002468: 5200 1a00                              |0000: iget v0, v0, Lfx/kotlin/objects/Screen$Failed;.code:I // field@001a
+00246c: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=11
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/kotlin/objects/Screen$Failed;
+
+    #5              : (in Lfx/kotlin/objects/Screen$Failed;)
+      name          : 'getReason'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0024c0:                                        |[0024c0] fx.kotlin.objects.Screen$Failed.getReason:()Ljava/lang/String;
+0024d0: 5400 1b00                              |0000: iget-object v0, v0, Lfx/kotlin/objects/Screen$Failed;.reason:Ljava/lang/String; // field@001b
+0024d4: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=11
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/kotlin/objects/Screen$Failed;
+
+    #6              : (in Lfx/kotlin/objects/Screen$Failed;)
+      name          : 'hashCode'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 20 16-bit code units
+002470:                                        |[002470] fx.kotlin.objects.Screen$Failed.hashCode:()I
+002480: 5210 1a00                              |0000: iget v0, v1, Lfx/kotlin/objects/Screen$Failed;.code:I // field@001a
+002484: 7110 7f00 0000                         |0002: invoke-static {v0}, Ljava/lang/Integer;.hashCode:(I)I // method@007f
+00248a: 0a00                                   |0005: move-result v0
+00248c: da00 001f                              |0006: mul-int/lit8 v0, v0, #int 31 // #1f
+002490: 5411 1b00                              |0008: iget-object v1, v1, Lfx/kotlin/objects/Screen$Failed;.reason:Ljava/lang/String; // field@001b
+002494: 3901 0400                              |000a: if-nez v1, 000e // +0004
+002498: 1201                                   |000c: const/4 v1, #int 0 // #0
+00249a: 2805                                   |000d: goto 0012 // +0005
+00249c: 6e10 8700 0100                         |000e: invoke-virtual {v1}, Ljava/lang/String;.hashCode:()I // method@0087
+0024a2: 0a01                                   |0011: move-result v1
+0024a4: b010                                   |0012: add-int/2addr v0, v1
+0024a6: 0f00                                   |0013: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #7              : (in Lfx/kotlin/objects/Screen$Failed;)
+      name          : 'toString'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 2
+      insns size    : 32 16-bit code units
+0024d8:                                        |[0024d8] fx.kotlin.objects.Screen$Failed.toString:()Ljava/lang/String;
+0024e8: 5230 1a00                              |0000: iget v0, v3, Lfx/kotlin/objects/Screen$Failed;.code:I // field@001a
+0024ec: 5433 1b00                              |0002: iget-object v3, v3, Lfx/kotlin/objects/Screen$Failed;.reason:Ljava/lang/String; // field@001b
+0024f0: 2201 2900                              |0004: new-instance v1, Ljava/lang/StringBuilder; // type@0029
+0024f4: 1a02 4500                              |0006: const-string v2, "Failed(code=" // string@0045
+0024f8: 7020 8a00 2100                         |0008: invoke-direct {v1, v2}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@008a
+0024fe: 6e20 8c00 0100                         |000b: invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@008c
+002504: 1a00 3300                              |000e: const-string v0, ", reason=" // string@0033
+002508: 6e20 8e00 0100                         |0010: invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+00250e: 6e20 8e00 3100                         |0013: invoke-virtual {v1, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+002514: 1a03 3000                              |0016: const-string v3, ")" // string@0030
+002518: 6e20 8e00 3100                         |0018: invoke-virtual {v1, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@008e
+00251e: 6e10 9000 0100                         |001b: invoke-virtual {v1}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0090
+002524: 0c03                                   |001e: move-result-object v3
+002526: 1103                                   |001f: return-object v3
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 161 (SourceFile)
+
+Class #18            -
+  Class descriptor  : 'Lfx/kotlin/objects/Screen$Loading;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lfx/kotlin/objects/Screen;'
+  Static fields     -
+    #0              : (in Lfx/kotlin/objects/Screen$Loading;)
+      name          : 'INSTANCE'
+      type          : 'Lfx/kotlin/objects/Screen$Loading;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/objects/Screen$Loading;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 8 16-bit code units
+0025a0:                                        |[0025a0] fx.kotlin.objects.Screen$Loading.<clinit>:()V
+0025b0: 2200 1900                              |0000: new-instance v0, Lfx/kotlin/objects/Screen$Loading; // type@0019
+0025b4: 7010 6a00 0000                         |0002: invoke-direct {v0}, Lfx/kotlin/objects/Screen$Loading;.<init>:()V // method@006a
+0025ba: 6900 1c00                              |0005: sput-object v0, Lfx/kotlin/objects/Screen$Loading;.INSTANCE:Lfx/kotlin/objects/Screen$Loading; // field@001c
+0025be: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/objects/Screen$Loading;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0025c0:                                        |[0025c0] fx.kotlin.objects.Screen$Loading.<init>:()V
+0025d0: 7010 8300 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0083
+0025d6: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=8
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/kotlin/objects/Screen$Loading;
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/objects/Screen$Loading;)
+      name          : 'equals'
+      type          : '(Ljava/lang/Object;)Z'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 0
+      insns size    : 11 16-bit code units
+002548:                                        |[002548] fx.kotlin.objects.Screen$Loading.equals:(Ljava/lang/Object;)Z
+002558: 1210                                   |0000: const/4 v0, #int 1 // #1
+00255a: 3321 0300                              |0001: if-ne v1, v2, 0004 // +0003
+00255e: 0f00                                   |0003: return v0
+002560: 2021 1900                              |0004: instance-of v1, v2, Lfx/kotlin/objects/Screen$Loading; // type@0019
+002564: 3901 0400                              |0006: if-nez v1, 000a // +0004
+002568: 1201                                   |0008: const/4 v1, #int 0 // #0
+00256a: 0f01                                   |0009: return v1
+00256c: 0f00                                   |000a: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/objects/Screen$Loading;)
+      name          : 'hashCode'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 4 16-bit code units
+002570:                                        |[002570] fx.kotlin.objects.Screen$Loading.hashCode:()I
+002580: 1400 45f9 5a8e                         |0000: const v0, #float -2.69906e-30 // #8e5af945
+002586: 0f00                                   |0003: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/kotlin/objects/Screen$Loading;)
+      name          : 'toString'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+002588:                                        |[002588] fx.kotlin.objects.Screen$Loading.toString:()Ljava/lang/String;
+002598: 1a00 9a00                              |0000: const-string v0, "Loading" // string@009a
+00259c: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 161 (SourceFile)
+
+Class #19            -
+  Class descriptor  : 'Lfx/kotlin/objects/Shape$Companion;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/kotlin/objects/Shape$Companion;)
+      name          : '$$INSTANCE'
+      type          : 'Lfx/kotlin/objects/Shape$Companion;'
+      access        : 0x1018 (STATIC FINAL SYNTHETIC)
+      value         : null
+    #1              : (in Lfx/kotlin/objects/Shape$Companion;)
+      name          : 'MAX'
+      type          : 'I'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      value         : 8
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/objects/Shape$Companion;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 8 16-bit code units
+0025f8:                                        |[0025f8] fx.kotlin.objects.Shape$Companion.<clinit>:()V
+002608: 2200 1b00                              |0000: new-instance v0, Lfx/kotlin/objects/Shape$Companion; // type@001b
+00260c: 7010 6f00 0000                         |0002: invoke-direct {v0}, Lfx/kotlin/objects/Shape$Companion;.<init>:()V // method@006f
+002612: 6900 1d00                              |0005: sput-object v0, Lfx/kotlin/objects/Shape$Companion;.$$INSTANCE:Lfx/kotlin/objects/Shape$Companion; // field@001d
+002616: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/objects/Shape$Companion;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+002618:                                        |[002618] fx.kotlin.objects.Shape$Companion.<init>:()V
+002628: 7010 8300 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0083
+00262e: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=140
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/kotlin/objects/Shape$Companion;
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/objects/Shape$Companion;)
+      name          : 'clamp'
+      type          : '(I)I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 3
+      insns size    : 8 16-bit code units
+0025d8:                                        |[0025d8] fx.kotlin.objects.Shape$Companion.clamp:(I)I
+0025e8: 1201                                   |0000: const/4 v1, #int 0 // #0
+0025ea: 1300 0800                              |0001: const/16 v0, #int 8 // #8
+0025ee: 7130 a100 1200                         |0003: invoke-static {v2, v1, v0}, Lkotlin/ranges/RangesKt;.coerceIn:(III)I // method@00a1
+0025f4: 0a01                                   |0006: move-result v1
+0025f6: 0f01                                   |0007: return v1
+      catches       : (none)
+      positions     :
+        0x0003 line=143
+      locals        :
+        0x0000 - 0x0008 reg=1 this Lfx/kotlin/objects/Shape$Companion;
+        0x0000 - 0x0008 reg=2 (null) I
+
+  source_file_idx   : 161 (SourceFile)
+
+Class #20            -
+  Class descriptor  : 'Lfx/kotlin/objects/Shape;'
+  Access flags      : 0x0601 (PUBLIC INTERFACE ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/kotlin/objects/Shape;)
+      name          : 'Companion'
+      type          : 'Lfx/kotlin/objects/Shape$Companion;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      value         : null
+    #1              : (in Lfx/kotlin/objects/Shape;)
+      name          : 'MAX'
+      type          : 'I'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      value         : 8
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/objects/Shape;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 5 16-bit code units
+002630:                                        |[002630] fx.kotlin.objects.Shape.<clinit>:()V
+002640: 6200 1d00                              |0000: sget-object v0, Lfx/kotlin/objects/Shape$Companion;.$$INSTANCE:Lfx/kotlin/objects/Shape$Companion; // field@001d
+002644: 6900 1f00                              |0002: sput-object v0, Lfx/kotlin/objects/Shape;.Companion:Lfx/kotlin/objects/Shape$Companion; // field@001f
+002648: 0e00                                   |0004: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/objects/Shape;)
+      name          : 'getSides'
+      type          : '()I'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+  source_file_idx   : 161 (SourceFile)
+
+Class #21            -
+  Class descriptor  : 'Lfx/kotlin/objects/Square;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lfx/kotlin/objects/Shape;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/objects/Square;)
+      name          : 'sides'
+      type          : 'I'
+      access        : 0x0012 (PRIVATE FINAL)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/objects/Square;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 7 16-bit code units
+002664:                                        |[002664] fx.kotlin.objects.Square.<init>:()V
+002674: 7010 8300 0100                         |0000: invoke-direct {v1}, Ljava/lang/Object;.<init>:()V // method@0083
+00267a: 1240                                   |0003: const/4 v0, #int 4 // #4
+00267c: 5910 2100                              |0004: iput v0, v1, Lfx/kotlin/objects/Square;.sides:I // field@0021
+002680: 0e00                                   |0006: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=147
+        0x0004 line=148
+      locals        :
+        0x0000 - 0x0007 reg=1 this Lfx/kotlin/objects/Square;
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/objects/Square;)
+      name          : 'getSides'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+00264c:                                        |[00264c] fx.kotlin.objects.Square.getSides:()I
+00265c: 5200 2100                              |0000: iget v0, v0, Lfx/kotlin/objects/Square;.sides:I // field@0021
+002660: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=148
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/kotlin/objects/Square;
+
+  source_file_idx   : 161 (SourceFile)
+
+Class #22            -
+  Class descriptor  : 'Lfx/kotlin/objects/Token$Maker;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lfx/kotlin/objects/Factory;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/objects/Token$Maker;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0026c8:                                        |[0026c8] fx.kotlin.objects.Token$Maker.<init>:()V
+0026d8: 7010 8300 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0083
+0026de: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=81
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/kotlin/objects/Token$Maker;
+
+    #1              : (in Lfx/kotlin/objects/Token$Maker;)
+      name          : '<init>'
+      type          : '(Lkotlin/jvm/internal/DefaultConstructorMarker;)V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 4 16-bit code units
+0026e0:                                        |[0026e0] fx.kotlin.objects.Token$Maker.<init>:(Lkotlin/jvm/internal/DefaultConstructorMarker;)V
+0026f0: 7010 7500 0000                         |0000: invoke-direct {v0}, Lfx/kotlin/objects/Token$Maker;.<init>:()V // method@0075
+0026f6: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/objects/Token$Maker;)
+      name          : 'make'
+      type          : '(I)Lfx/kotlin/objects/Token;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 2
+      insns size    : 12 16-bit code units
+002684:                                        |[002684] fx.kotlin.objects.Token$Maker.make:(I)Lfx/kotlin/objects/Token;
+002694: 2201 1f00                              |0000: new-instance v1, Lfx/kotlin/objects/Token; // type@001f
+002698: 1a00 1501                              |0002: const-string v0, "t" // string@0115
+00269c: 7120 a200 2000                         |0004: invoke-static {v0, v2}, Lkotlin/text/StringsKt;.repeat:(Ljava/lang/CharSequence;I)Ljava/lang/String; // method@00a2
+0026a2: 0c02                                   |0007: move-result-object v2
+0026a4: 7020 7a00 2100                         |0008: invoke-direct {v1, v2}, Lfx/kotlin/objects/Token;.<init>:(Ljava/lang/String;)V // method@007a
+0026aa: 1101                                   |000b: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=85
+      locals        :
+        0x0000 - 0x000c reg=1 this Lfx/kotlin/objects/Token$Maker;
+        0x0000 - 0x000c reg=2 (null) I
+
+    #1              : (in Lfx/kotlin/objects/Token$Maker;)
+      name          : 'make'
+      type          : '(I)Ljava/lang/Object;'
+      access        : 0x1041 (PUBLIC BRIDGE SYNTHETIC)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 5 16-bit code units
+0026ac:                                        |[0026ac] fx.kotlin.objects.Token$Maker.make:(I)Ljava/lang/Object;
+0026bc: 6e20 7700 1000                         |0000: invoke-virtual {v0, v1}, Lfx/kotlin/objects/Token$Maker;.make:(I)Lfx/kotlin/objects/Token; // method@0077
+0026c2: 0c00                                   |0003: move-result-object v0
+0026c4: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=81
+      locals        :
+        0x0000 - 0x0005 reg=0 this Lfx/kotlin/objects/Token$Maker;
+        0x0000 - 0x0005 reg=1 (null) I
+
+  source_file_idx   : 161 (SourceFile)
+
+Class #23            -
+  Class descriptor  : 'Lfx/kotlin/objects/Token;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/kotlin/objects/Token;)
+      name          : 'EMPTY'
+      type          : 'Lfx/kotlin/objects/Token;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+    #1              : (in Lfx/kotlin/objects/Token;)
+      name          : 'Maker'
+      type          : 'Lfx/kotlin/objects/Token$Maker;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+  Instance fields   -
+    #0              : (in Lfx/kotlin/objects/Token;)
+      name          : 'text'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0012 (PRIVATE FINAL)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/objects/Token;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 18 16-bit code units
+002710:                                        |[002710] fx.kotlin.objects.Token.<clinit>:()V
+002720: 2200 1e00                              |0000: new-instance v0, Lfx/kotlin/objects/Token$Maker; // type@001e
+002724: 1201                                   |0002: const/4 v1, #int 0 // #0
+002726: 7020 7600 1000                         |0003: invoke-direct {v0, v1}, Lfx/kotlin/objects/Token$Maker;.<init>:(Lkotlin/jvm/internal/DefaultConstructorMarker;)V // method@0076
+00272c: 6900 2300                              |0006: sput-object v0, Lfx/kotlin/objects/Token;.Maker:Lfx/kotlin/objects/Token$Maker; // field@0023
+002730: 2200 1f00                              |0008: new-instance v0, Lfx/kotlin/objects/Token; // type@001f
+002734: 1a01 0000                              |000a: const-string v1, "" // string@0000
+002738: 7020 7a00 1000                         |000c: invoke-direct {v0, v1}, Lfx/kotlin/objects/Token;.<init>:(Ljava/lang/String;)V // method@007a
+00273e: 6900 2200                              |000f: sput-object v0, Lfx/kotlin/objects/Token;.EMPTY:Lfx/kotlin/objects/Token; // field@0022
+002742: 0e00                                   |0011: return-void
+      catches       : (none)
+      positions     :
+        0x0008 line=83
+      locals        :
+
+    #1              : (in Lfx/kotlin/objects/Token;)
+      name          : '<init>'
+      type          : '(Ljava/lang/String;)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 9 16-bit code units
+002744:                                        |[002744] fx.kotlin.objects.Token.<init>:(Ljava/lang/String;)V
+002754: 6e10 8400 0100                         |0000: invoke-virtual {v1}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0084
+00275a: 7010 8300 0000                         |0003: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0083
+002760: 5b01 2400                              |0006: iput-object v1, v0, Lfx/kotlin/objects/Token;.text:Ljava/lang/String; // field@0024
+002764: 0e00                                   |0008: return-void
+      catches       : (none)
+      positions     :
+        0x0003 line=80
+      locals        :
+        0x0000 - 0x0009 reg=0 this Lfx/kotlin/objects/Token;
+        0x0000 - 0x0009 reg=1 (null) Ljava/lang/String;
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/objects/Token;)
+      name          : 'getText'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0026f8:                                        |[0026f8] fx.kotlin.objects.Token.getText:()Ljava/lang/String;
+002708: 5400 2400                              |0000: iget-object v0, v0, Lfx/kotlin/objects/Token;.text:Ljava/lang/String; // field@0024
+00270c: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=80
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/kotlin/objects/Token;
+
+  source_file_idx   : 161 (SourceFile)
+

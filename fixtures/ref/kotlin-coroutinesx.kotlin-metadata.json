@@ -1,0 +1,1181 @@
+{
+  "Lfx/kotlin/coroutinesx/Callback;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": "fx/kotlin/coroutinesx/Callback",
+    "flags": ["PUBLIC", "ABSTRACT", "INTERFACE", "hasMethodBodiesInInterface", "isCompiledInCompatibilityMode"],
+    "typeParameters": [],
+    "supertypes": ["kotlin/Any"],
+    "constructors": [],
+    "functions": [
+      {
+        "name": "done",
+        "flags": ["PUBLIC", "ABSTRACT", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "value",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Unit",
+        "signature": "done(I)V",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "main",
+    "anonymousObjectOriginName": null,
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$asyncs$2$many$1$1;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 1328,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": true,
+    "function": {
+      "name": "<anonymous>",
+      "flags": ["LOCAL", "FINAL", "DECLARATION"],
+      "typeParameters": [],
+      "receiverParameterType": "kotlinx/coroutines/CoroutineScope",
+      "valueParameters": [],
+      "returnType": "kotlin/Int",
+      "signature": "<anonymous>(Lkotlinx/coroutines/CoroutineScope;)I",
+      "lambdaClassOriginName": null
+    }
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$asyncs$2$one$1;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 1328,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": true,
+    "function": {
+      "name": "<anonymous>",
+      "flags": ["LOCAL", "FINAL", "DECLARATION"],
+      "typeParameters": [],
+      "receiverParameterType": "kotlinx/coroutines/CoroutineScope",
+      "valueParameters": [],
+      "returnType": "kotlin/Int",
+      "signature": "<anonymous>(Lkotlinx/coroutines/CoroutineScope;)I",
+      "lambdaClassOriginName": null
+    }
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$asyncs$2;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 1328,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": true,
+    "function": {
+      "name": "<anonymous>",
+      "flags": ["LOCAL", "FINAL", "DECLARATION"],
+      "typeParameters": [],
+      "receiverParameterType": "kotlinx/coroutines/CoroutineScope",
+      "valueParameters": [],
+      "returnType": "kotlin/Int",
+      "signature": "<anonymous>(Lkotlinx/coroutines/CoroutineScope;)I",
+      "lambdaClassOriginName": null
+    }
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$await$2$1;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 1328,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": false,
+    "function": null
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$await$2$2;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": ".fx/kotlin/coroutinesx/CoroutinesXKt$await$2$2",
+    "flags": ["LOCAL", "FINAL", "CLASS"],
+    "typeParameters": [],
+    "supertypes": ["fx/kotlin/coroutinesx/Callback"],
+    "constructors": [],
+    "functions": [
+      {
+        "name": "done",
+        "flags": ["PUBLIC", "OPEN", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "value",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Unit",
+        "signature": "done(I)V",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "main",
+    "anonymousObjectOriginName": null,
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$channels$2$1;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 1328,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": true,
+    "function": {
+      "name": "<anonymous>",
+      "flags": ["LOCAL", "FINAL", "DECLARATION"],
+      "typeParameters": [],
+      "receiverParameterType": "kotlinx/coroutines/CoroutineScope",
+      "valueParameters": [],
+      "returnType": "kotlin/Unit",
+      "signature": "<anonymous>(Lkotlinx/coroutines/CoroutineScope;)V",
+      "lambdaClassOriginName": null
+    }
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$channels$2$squares$1;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 1328,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": true,
+    "function": {
+      "name": "<anonymous>",
+      "flags": ["LOCAL", "FINAL", "DECLARATION"],
+      "typeParameters": [],
+      "receiverParameterType": "kotlinx/coroutines/channels/ProducerScope<kotlin/Int>",
+      "valueParameters": [],
+      "returnType": "kotlin/Unit",
+      "signature": "<anonymous>(Lkotlinx/coroutines/channels/ProducerScope;)V",
+      "lambdaClassOriginName": null
+    }
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$channels$2;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 1328,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": true,
+    "function": {
+      "name": "<anonymous>",
+      "flags": ["LOCAL", "FINAL", "DECLARATION"],
+      "typeParameters": [],
+      "receiverParameterType": "kotlinx/coroutines/CoroutineScope",
+      "valueParameters": [],
+      "returnType": "kotlin/String",
+      "signature": "<anonymous>(Lkotlinx/coroutines/CoroutineScope;)Ljava/lang/String;",
+      "lambdaClassOriginName": null
+    }
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$countDown$1;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 560,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": false,
+    "function": null
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$flows$$inlined$filter$1$1;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": false,
+    "function": null
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$flows$$inlined$filter$1$2$1;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": false,
+    "function": null
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$flows$$inlined$filter$1$2;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": false,
+    "function": null
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$flows$$inlined$filter$1;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": ".kotlinx/coroutines/flow/internal/SafeCollector_commonKt$unsafeFlow$1",
+    "flags": ["LOCAL", "FINAL", "CLASS"],
+    "typeParameters": [],
+    "supertypes": ["kotlinx/coroutines/flow/Flow<T#0>"],
+    "constructors": [],
+    "functions": [
+      {
+        "name": "collect",
+        "flags": ["PUBLIC", "OPEN", "DECLARATION", "isSuspend"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "collector",
+            "flags": [],
+            "type": "kotlinx/coroutines/flow/FlowCollector<T#0>",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Unit",
+        "signature": "collect(Lkotlinx/coroutines/flow/FlowCollector;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "kotlinx-coroutines-core",
+    "anonymousObjectOriginName": "kotlinx/coroutines/flow/FlowKt__TransformKt$filter$$inlined$unsafeTransform$1",
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$flows$$inlined$fold$1;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": false,
+    "function": null
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$flows$$inlined$map$1$1;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": false,
+    "function": null
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$flows$$inlined$map$1$2$1;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": false,
+    "function": null
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$flows$$inlined$map$1$2;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": false,
+    "function": null
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$flows$$inlined$map$1;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": ".kotlinx/coroutines/flow/internal/SafeCollector_commonKt$unsafeFlow$1",
+    "flags": ["LOCAL", "FINAL", "CLASS"],
+    "typeParameters": [],
+    "supertypes": ["kotlinx/coroutines/flow/Flow<T#0>"],
+    "constructors": [],
+    "functions": [
+      {
+        "name": "collect",
+        "flags": ["PUBLIC", "OPEN", "DECLARATION", "isSuspend"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "collector",
+            "flags": [],
+            "type": "kotlinx/coroutines/flow/FlowCollector<T#0>",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Unit",
+        "signature": "collect(Lkotlinx/coroutines/flow/FlowCollector;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "kotlinx-coroutines-core",
+    "anonymousObjectOriginName": "kotlinx/coroutines/flow/FlowKt__TransformKt$map$$inlined$unsafeTransform$1",
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$flows$1;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 560,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": false,
+    "function": null
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$flows$first$1;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 1328,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": true,
+    "function": {
+      "name": "<anonymous>",
+      "flags": ["LOCAL", "FINAL", "DECLARATION"],
+      "typeParameters": [],
+      "receiverParameterType": null,
+      "valueParameters": [
+        {
+          "name": "it",
+          "flags": [],
+          "type": "kotlin/Int",
+          "varargElementType": null
+        }
+      ],
+      "returnType": "kotlin/Boolean",
+      "signature": "<anonymous>(I)Z",
+      "lambdaClassOriginName": null
+    }
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$launches$2$a$1;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 1328,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": true,
+    "function": {
+      "name": "<anonymous>",
+      "flags": ["LOCAL", "FINAL", "DECLARATION"],
+      "typeParameters": [],
+      "receiverParameterType": "kotlinx/coroutines/CoroutineScope",
+      "valueParameters": [],
+      "returnType": "kotlin/Unit",
+      "signature": "<anonymous>(Lkotlinx/coroutines/CoroutineScope;)V",
+      "lambdaClassOriginName": null
+    }
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$launches$2$b$1;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 1328,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": true,
+    "function": {
+      "name": "<anonymous>",
+      "flags": ["LOCAL", "FINAL", "DECLARATION"],
+      "typeParameters": [],
+      "receiverParameterType": "kotlinx/coroutines/CoroutineScope",
+      "valueParameters": [],
+      "returnType": "kotlin/Unit",
+      "signature": "<anonymous>(Lkotlinx/coroutines/CoroutineScope;)V",
+      "lambdaClassOriginName": null
+    }
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$launches$2;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 1328,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": true,
+    "function": {
+      "name": "<anonymous>",
+      "flags": ["LOCAL", "FINAL", "DECLARATION"],
+      "typeParameters": [],
+      "receiverParameterType": "kotlinx/coroutines/CoroutineScope",
+      "valueParameters": [],
+      "returnType": "kotlin/Int",
+      "signature": "<anonymous>(Lkotlinx/coroutines/CoroutineScope;)I",
+      "lambdaClassOriginName": null
+    }
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$numbers$1;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 1328,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": true,
+    "function": {
+      "name": "<anonymous>",
+      "flags": ["LOCAL", "FINAL", "DECLARATION"],
+      "typeParameters": [],
+      "receiverParameterType": "kotlinx/coroutines/flow/FlowCollector<kotlin/Int>",
+      "valueParameters": [],
+      "returnType": "kotlin/Unit",
+      "signature": "<anonymous>(Lkotlinx/coroutines/flow/FlowCollector;)V",
+      "lambdaClassOriginName": null
+    }
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$spawn$1;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 1328,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": true,
+    "function": {
+      "name": "<anonymous>",
+      "flags": ["LOCAL", "FINAL", "DECLARATION"],
+      "typeParameters": [],
+      "receiverParameterType": "kotlinx/coroutines/CoroutineScope",
+      "valueParameters": [],
+      "returnType": "kotlin/Unit",
+      "signature": "<anonymous>(Lkotlinx/coroutines/CoroutineScope;)V",
+      "lambdaClassOriginName": null
+    }
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$stateFlows$2$waiter$1;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 1328,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": true,
+    "function": {
+      "name": "<anonymous>",
+      "flags": ["LOCAL", "FINAL", "DECLARATION"],
+      "typeParameters": [],
+      "receiverParameterType": "kotlinx/coroutines/CoroutineScope",
+      "valueParameters": [],
+      "returnType": "kotlin/Int",
+      "signature": "<anonymous>(Lkotlinx/coroutines/CoroutineScope;)I",
+      "lambdaClassOriginName": null
+    }
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$stateFlows$2;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 1328,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": true,
+    "function": {
+      "name": "<anonymous>",
+      "flags": ["LOCAL", "FINAL", "DECLARATION"],
+      "typeParameters": [],
+      "receiverParameterType": "kotlinx/coroutines/CoroutineScope",
+      "valueParameters": [],
+      "returnType": "kotlin/String",
+      "signature": "<anonymous>(Lkotlinx/coroutines/CoroutineScope;)Ljava/lang/String;",
+      "lambdaClassOriginName": null
+    }
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$switched$1;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 560,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": false,
+    "function": null
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$switched$name$1;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 1328,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": true,
+    "function": {
+      "name": "<anonymous>",
+      "flags": ["LOCAL", "FINAL", "DECLARATION"],
+      "typeParameters": [],
+      "receiverParameterType": "kotlinx/coroutines/CoroutineScope",
+      "valueParameters": [],
+      "returnType": "kotlin/String?",
+      "signature": "<anonymous>(Lkotlinx/coroutines/CoroutineScope;)Ljava/lang/String;",
+      "lambdaClassOriginName": null
+    }
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$switched$off$1;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 1328,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": true,
+    "function": {
+      "name": "<anonymous>",
+      "flags": ["LOCAL", "FINAL", "DECLARATION"],
+      "typeParameters": [],
+      "receiverParameterType": "kotlinx/coroutines/CoroutineScope",
+      "valueParameters": [],
+      "returnType": "kotlin/Int",
+      "signature": "<anonymous>(Lkotlinx/coroutines/CoroutineScope;)I",
+      "lambdaClassOriginName": null
+    }
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$timeouts$1;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 560,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": false,
+    "function": null
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$timeouts$fast$1;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 1328,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": true,
+    "function": {
+      "name": "<anonymous>",
+      "flags": ["LOCAL", "FINAL", "DECLARATION"],
+      "typeParameters": [],
+      "receiverParameterType": "kotlinx/coroutines/CoroutineScope",
+      "valueParameters": [],
+      "returnType": "kotlin/String",
+      "signature": "<anonymous>(Lkotlinx/coroutines/CoroutineScope;)Ljava/lang/String;",
+      "lambdaClassOriginName": null
+    }
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$timeouts$slow$1;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 1328,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": true,
+    "function": {
+      "name": "<anonymous>",
+      "flags": ["LOCAL", "FINAL", "DECLARATION"],
+      "typeParameters": [],
+      "receiverParameterType": "kotlinx/coroutines/CoroutineScope",
+      "valueParameters": [],
+      "returnType": "kotlin/String",
+      "signature": "<anonymous>(Lkotlinx/coroutines/CoroutineScope;)Ljava/lang/String;",
+      "lambdaClassOriginName": null
+    }
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt$useAll$1;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 1328,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": true,
+    "function": {
+      "name": "<anonymous>",
+      "flags": ["LOCAL", "FINAL", "DECLARATION"],
+      "typeParameters": [],
+      "receiverParameterType": "kotlinx/coroutines/CoroutineScope",
+      "valueParameters": [],
+      "returnType": "kotlin/String",
+      "signature": "<anonymous>(Lkotlinx/coroutines/CoroutineScope;)Ljava/lang/String;",
+      "lambdaClassOriginName": null
+    }
+  },
+  "Lfx/kotlin/coroutinesx/CoroutinesXKt;": {
+    "header": {
+      "k": 2,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "FileFacade",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "functions": [
+      {
+        "name": "countDown",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "isSuspend"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "n",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Int",
+        "signature": "countDown(ILkotlin/coroutines/Continuation;)Ljava/lang/Object;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "launches",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "isSuspend"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "log",
+            "flags": [],
+            "type": "kotlin/collections/MutableList<kotlin/String>",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Int",
+        "signature": "launches(Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "asyncs",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "isSuspend"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "kotlin/Int",
+        "signature": "asyncs(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "switched",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "isSuspend"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "x",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/String",
+        "signature": "switched(ILkotlin/coroutines/Continuation;)Ljava/lang/Object;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "numbers",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "limit",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlinx/coroutines/flow/Flow<kotlin/Int>",
+        "signature": "numbers(I)Lkotlinx/coroutines/flow/Flow;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "flows",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "isSuspend"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "kotlin/String",
+        "signature": "flows(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "stateFlows",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "isSuspend"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "kotlin/String",
+        "signature": "stateFlows(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "channels",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "isSuspend"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "kotlin/String",
+        "signature": "channels(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "await",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "isSuspend"],
+        "typeParameters": [],
+        "receiverParameterType": "fx/kotlin/coroutinesx/Service",
+        "valueParameters": [
+          {
+            "name": "x",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Int",
+        "signature": "await(Lfx/kotlin/coroutinesx/Service;ILkotlin/coroutines/Continuation;)Ljava/lang/Object;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "timeouts",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "isSuspend"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "kotlin/String",
+        "signature": "timeouts(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "spawn",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": "kotlinx/coroutines/CoroutineScope",
+        "valueParameters": [
+          {
+            "name": "log",
+            "flags": [],
+            "type": "kotlin/collections/MutableList<kotlin/String>",
+            "varargElementType": null
+          },
+          {
+            "name": "tag",
+            "flags": [],
+            "type": "kotlin/String",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlinx/coroutines/Job",
+        "signature": "spawn(Lkotlinx/coroutines/CoroutineScope;Ljava/util/List;Ljava/lang/String;)Lkotlinx/coroutines/Job;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "useAll",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "kotlin/String",
+        "signature": "useAll()Ljava/lang/String;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "main",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "kotlin/Unit",
+        "signature": "main()V",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [],
+    "typeAliases": [],
+    "moduleName": "main",
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/coroutinesx/Model$awaitAtLeast$2;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 1328,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": true,
+    "function": {
+      "name": "<anonymous>",
+      "flags": ["LOCAL", "FINAL", "DECLARATION"],
+      "typeParameters": [],
+      "receiverParameterType": null,
+      "valueParameters": [
+        {
+          "name": "it",
+          "flags": [],
+          "type": "kotlin/Int",
+          "varargElementType": null
+        }
+      ],
+      "returnType": "kotlin/Boolean",
+      "signature": "<anonymous>(I)Z",
+      "lambdaClassOriginName": null
+    }
+  },
+  "Lfx/kotlin/coroutinesx/Model;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": "fx/kotlin/coroutinesx/Model",
+    "flags": ["PUBLIC", "FINAL", "CLASS"],
+    "typeParameters": [],
+    "supertypes": ["kotlin/Any"],
+    "constructors": [
+      {
+        "flags": ["PUBLIC"],
+        "valueParameters": [],
+        "signature": "<init>()V"
+      }
+    ],
+    "functions": [
+      {
+        "name": "increment",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "kotlin/Unit",
+        "signature": "increment()V",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "awaitAtLeast",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "isSuspend"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "n",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Int",
+        "signature": "awaitAtLeast(ILkotlin/coroutines/Continuation;)Ljava/lang/Object;",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [
+      {
+        "name": "_state",
+        "flags": ["PRIVATE", "FINAL", "DECLARATION"],
+        "getterFlags": ["PRIVATE", "FINAL"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlinx/coroutines/flow/MutableStateFlow<kotlin/Int>",
+        "setterParameter": null,
+        "fieldSignature": "_state:Lkotlinx/coroutines/flow/MutableStateFlow;",
+        "getterSignature": null,
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      },
+      {
+        "name": "state",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "getterFlags": ["PUBLIC", "FINAL"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlinx/coroutines/flow/StateFlow<kotlin/Int>",
+        "setterParameter": null,
+        "fieldSignature": "state:Lkotlinx/coroutines/flow/StateFlow;",
+        "getterSignature": "getState()Lkotlinx/coroutines/flow/StateFlow;",
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      }
+    ],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "main",
+    "anonymousObjectOriginName": null,
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/coroutinesx/Service;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": "fx/kotlin/coroutinesx/Service",
+    "flags": ["PUBLIC", "FINAL", "CLASS"],
+    "typeParameters": [],
+    "supertypes": ["kotlin/Any"],
+    "constructors": [
+      {
+        "flags": ["PUBLIC"],
+        "valueParameters": [],
+        "signature": "<init>()V"
+      }
+    ],
+    "functions": [
+      {
+        "name": "request",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "x",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          },
+          {
+            "name": "cb",
+            "flags": [],
+            "type": "fx/kotlin/coroutinesx/Callback",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/Unit",
+        "signature": "request(ILfx/kotlin/coroutinesx/Callback;)V",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "main",
+    "anonymousObjectOriginName": null,
+    "localDelegatedProperties": []
+  }
+}

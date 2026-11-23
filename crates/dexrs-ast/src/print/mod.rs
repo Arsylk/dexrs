@@ -8,6 +8,7 @@
 mod decl;
 mod expr;
 mod flow;
+mod kotlin;
 mod names;
 mod out;
 mod stmt;
@@ -24,6 +25,11 @@ use crate::stmt::LocalDecl;
 use crate::unit::{ClassAst, MemberKey, UnitAst};
 
 pub use flow::can_complete_normally;
+pub use kotlin::{
+    BuiltinForm, KOTLIN_HARD_KEYWORDS, KotlinOutput, MappedBuiltin, is_kotlin_hard_keyword,
+    is_kotlin_identifier, java_property_name, kotlin_cast_prints_non_null, kotlin_name,
+    mapped_builtin, print_kotlin,
+};
 
 use flow::ConstLocals;
 use names::LocalNames;
@@ -245,6 +251,10 @@ struct Printer<'a> {
     /// The printed names of each class's printed methods (synthesised ones included),
     /// computed on first use.
     method_names: HashMap<ClassId, HashSet<Box<str>>>,
+    /// Whether this run is printing Kotlin (`print_kotlin`).
+    kt: bool,
+    /// Kotlin printer state (`print_kotlin` only).
+    ktp: kotlin::KtPrint<'a>,
 }
 
 impl<'a> Printer<'a> {
@@ -282,9 +292,19 @@ impl<'a> Printer<'a> {
             for tp in &c.type_params {
                 type_params.insert(tp.name.clone());
             }
+            if let Some(kd) = c.kotlin.as_deref() {
+                for tp in &kd.type_params {
+                    type_params.insert(tp.name.clone());
+                }
+            }
             for m in c.methods() {
                 for tp in &m.type_params {
                     type_params.insert(tp.name.clone());
+                }
+                if let Some(kf) = m.kotlin.as_deref() {
+                    for tp in &kf.type_params {
+                        type_params.insert(tp.name.clone());
+                    }
                 }
             }
             for m in c.synth_methods() {
@@ -333,6 +353,8 @@ impl<'a> Printer<'a> {
             too_deep: BTreeSet::new(),
             field_names: HashMap::new(),
             method_names: HashMap::new(),
+            kt: false,
+            ktp: kotlin::KtPrint::default(),
         }
     }
 

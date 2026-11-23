@@ -1,0 +1,171 @@
+# compiler: R8
+# compiler_version: 9.5.28
+# min_api: 26
+# common_typos_disable
+# {"id":"com.android.tools.r8.mapping","version":"2.2"}
+# pg_map_id: b420f55be17853ebf3cbc4eb8e82c246aa573c4c19a8a18d9041d6b4c4c8b3c2
+# pg_map_hash: SHA-256 b420f55be17853ebf3cbc4eb8e82c246aa573c4c19a8a18d9041d6b4c4c8b3c2
+fx.kotlin.classes.Animal -> R8$$REMOVED$$CLASS$$0:
+# {"id":"sourceFile","fileName":"Classes.kt"}
+fx.kotlin.classes.ClassesKt -> fx.kotlin.classes.ClassesKt:
+# {"id":"sourceFile","fileName":"Classes.kt"}
+    1:10:java.lang.String useAll():159:159 -> main
+    1:10:void main():159 -> main
+    11:11:void main(java.lang.String[]):0:0 -> main
+    1:1:fx.kotlin.classes.Point fx.kotlin.classes.Point.copy(int,int):0:0 -> useAll
+    1:1:fx.kotlin.classes.Point fx.kotlin.classes.Point.copy$default(fx.kotlin.classes.Point,int,int,int,java.lang.Object):0 -> useAll
+    1:1:java.lang.String useAll():139 -> useAll
+    2:2:void fx.kotlin.classes.Point.<init>(int,int):4:4 -> useAll
+    2:2:fx.kotlin.classes.Point fx.kotlin.classes.Point.copy(int,int):0 -> useAll
+    2:2:fx.kotlin.classes.Point fx.kotlin.classes.Point.copy$default(fx.kotlin.classes.Point,int,int,int,java.lang.Object):0 -> useAll
+    2:2:java.lang.String useAll():139 -> useAll
+    3:3:java.lang.String useAll():140:140 -> useAll
+    4:4:void fx.kotlin.classes.User.<init>(java.lang.String,int,java.lang.String):9:9 -> useAll
+    4:4:void fx.kotlin.classes.User.<init>(java.lang.String,int,java.lang.String,int,kotlin.jvm.internal.DefaultConstructorMarker):9 -> useAll
+    4:4:java.lang.String useAll():140 -> useAll
+    5:5:java.lang.String useAll():141:141 -> useAll
+    6:6:void fx.kotlin.classes.Shape.<init>():12:12 -> useAll
+    6:6:void fx.kotlin.classes.Shape.<init>(kotlin.jvm.internal.DefaultConstructorMarker):0 -> useAll
+    6:6:void fx.kotlin.classes.Shape$Circle.<init>(double):14 -> useAll
+    6:6:java.lang.String useAll():141 -> useAll
+    7:7:java.lang.String useAll():141:141 -> useAll
+    8:8:void fx.kotlin.classes.Shape.<init>():12:12 -> useAll
+    8:8:void fx.kotlin.classes.Shape.<init>(kotlin.jvm.internal.DefaultConstructorMarker):0 -> useAll
+    8:8:void fx.kotlin.classes.Shape$Rect.<init>(double,double):15 -> useAll
+    8:8:java.lang.String useAll():141 -> useAll
+    9:9:java.lang.String useAll():141:141 -> useAll
+    10:10:void fx.kotlin.classes.Shape.<init>():12:12 -> useAll
+    10:10:void fx.kotlin.classes.Shape.<init>(kotlin.jvm.internal.DefaultConstructorMarker):0 -> useAll
+    10:10:void fx.kotlin.classes.Shape$Polygon.<init>(int):16 -> useAll
+    10:10:java.lang.String useAll():141 -> useAll
+    11:11:java.lang.String useAll():141:141 -> useAll
+    12:12:java.util.List kotlin.collections.ArraysUtilJVM.asList(java.lang.Object[]):13:13 -> useAll
+    12:12:java.util.List kotlin.collections.ArraysKt___ArraysJvmKt.asList(java.lang.Object[]):134 -> useAll
+    12:12:java.util.List kotlin.collections.CollectionsKt__CollectionsKt.listOf(java.lang.Object[]):81 -> useAll
+    12:12:java.lang.String useAll():141 -> useAll
+    13:13:java.util.List kotlin.collections.ArraysKt___ArraysJvmKt.asList(java.lang.Object[]):134:134 -> useAll
+    13:13:java.util.List kotlin.collections.CollectionsKt__CollectionsKt.listOf(java.lang.Object[]):81 -> useAll
+    13:13:java.lang.String useAll():141 -> useAll
+    14:14:java.lang.String useAll():144:144 -> useAll
+    15:17:int fx.kotlin.classes.Registry.register(java.lang.String):51:53 -> useAll
+    15:17:java.lang.String useAll():147 -> useAll
+    18:18:void fx.kotlin.classes.Vehicle.<init>(int):115:115 -> useAll
+    18:18:void fx.kotlin.classes.Vehicle.<init>(int,java.lang.String):122 -> useAll
+    18:18:java.lang.String useAll():151 -> useAll
+    19:19:void fx.kotlin.classes.Vehicle.<init>(int,java.lang.String):123:123 -> useAll
+    19:19:java.lang.String useAll():151 -> useAll
+    20:20:java.lang.String useAll():152:152 -> useAll
+    21:21:boolean kotlin.jvm.internal.Intrinsics.areEqual(java.lang.Object,java.lang.Object):169:169 -> useAll
+    21:21:double fx.kotlin.classes.Shape.area():19 -> useAll
+    21:21:java.lang.String useAll():152 -> useAll
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(2)"]}
+    22:24:double fx.kotlin.classes.Shape.area():20:22 -> useAll
+    22:24:java.lang.String useAll():152 -> useAll
+    25:25:double fx.kotlin.classes.Shape.area():18:18 -> useAll
+    25:25:java.lang.String useAll():152 -> useAll
+    26:26:void kotlin.NoWhenBranchMatchedException.<init>():9:9 -> useAll
+    26:26:double fx.kotlin.classes.Shape.area():18 -> useAll
+    26:26:java.lang.String useAll():152 -> useAll
+    27:27:double fx.kotlin.classes.Shape.area():18:18 -> useAll
+    27:27:java.lang.String useAll():152 -> useAll
+    28:28:int fx.kotlin.classes.Registry.getCount():47:47 -> useAll
+    28:28:java.lang.String useAll():153 -> useAll
+    29:29:java.lang.CharSequence kotlin.text.StringsKt__StringsKt.trim(java.lang.CharSequence):1773:1773 -> useAll
+    29:29:fx.kotlin.classes.Token fx.kotlin.classes.Token$Factory.of(java.lang.String):72 -> useAll
+    29:29:java.lang.String useAll():153 -> useAll
+    30:30:java.lang.CharSequence kotlin.text.StringsKt__StringsKt.trim(java.lang.CharSequence):1775:1775 -> useAll
+    30:30:fx.kotlin.classes.Token fx.kotlin.classes.Token$Factory.of(java.lang.String):72 -> useAll
+    30:30:java.lang.String useAll():153 -> useAll
+    31:31:boolean kotlin.text.CharsKt__CharJVMKt.isWhitespace(char):103:103 -> useAll
+    31:31:java.lang.CharSequence kotlin.text.StringsKt__StringsKt.trim(java.lang.CharSequence):175 -> useAll
+    31:31:fx.kotlin.classes.Token fx.kotlin.classes.Token$Factory.of(java.lang.String):72 -> useAll
+    31:31:java.lang.String useAll():153 -> useAll
+    32:32:java.lang.CharSequence kotlin.text.StringsKt__StringsKt.trim(java.lang.CharSequence):1790:1790 -> useAll
+    32:32:fx.kotlin.classes.Token fx.kotlin.classes.Token$Factory.of(java.lang.String):72 -> useAll
+    32:32:java.lang.String useAll():153 -> useAll
+    33:33:fx.kotlin.classes.Token fx.kotlin.classes.Token$Factory.of(java.lang.String):72:72 -> useAll
+    33:33:java.lang.String useAll():153 -> useAll
+    34:34:void fx.kotlin.classes.Token.<init>(java.lang.String):0:0 -> useAll
+    34:34:fx.kotlin.classes.Token fx.kotlin.classes.Token$Factory.of(java.lang.String):72 -> useAll
+    34:34:java.lang.String useAll():153 -> useAll
+    35:35:java.lang.String fx.kotlin.classes.Animal.describe():100:100 -> useAll
+    35:35:java.lang.String fx.kotlin.classes.Dog.describe():107 -> useAll
+    35:35:java.lang.String useAll():154 -> useAll
+    36:36:java.lang.String fx.kotlin.classes.Dog.describe():107:107 -> useAll
+    36:36:java.lang.String useAll():154 -> useAll
+    37:37:java.lang.String useAll():155:155 -> useAll
+    38:38:boolean fx.kotlin.classes.Money.equals(java.lang.Object):131:131 -> useAll
+    38:38:boolean kotlin.jvm.internal.Intrinsics.areEqual(java.lang.Object,java.lang.Object):169 -> useAll
+    38:38:java.lang.String useAll():155 -> useAll
+    39:39:java.lang.String useAll():155:155 -> useAll
+fx.kotlin.classes.Dog -> R8$$REMOVED$$CLASS$$1:
+# {"id":"sourceFile","fileName":"Classes.kt"}
+fx.kotlin.classes.Money -> a:
+# {"id":"sourceFile","fileName":"Classes.kt"}
+    long cents -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"S"}
+    1:7:void <init>(long):130:130 -> <init>
+    1:20:boolean equals(java.lang.Object):131:131 -> equals
+    1:8:int hashCode():132:132 -> hashCode
+    1:31:java.lang.String toString():133:133 -> toString
+fx.kotlin.classes.Point -> c:
+# {"id":"sourceFile","fileName":"Classes.kt"}
+    5:11:boolean equals(java.lang.Object):0:0 -> equals
+    1:3:int hashCode():0:0 -> hashCode
+    1:3:java.lang.String toString():0:0 -> toString
+fx.kotlin.classes.Registry -> d:
+# {"id":"sourceFile","fileName":"Classes.kt"}
+    java.util.List items -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Ljava/util/ArrayList;"}
+    int count -> b
+    1:8:void <clinit>():46:46 -> <clinit>
+fx.kotlin.classes.Shape -> i:
+# {"id":"sourceFile","fileName":"Classes.kt"}
+fx.kotlin.classes.Shape$Circle -> e:
+# {"id":"sourceFile","fileName":"Classes.kt"}
+    5:11:boolean equals(java.lang.Object):0:0 -> equals
+    1:3:int hashCode():0:0 -> hashCode
+    1:3:java.lang.String toString():0:0 -> toString
+fx.kotlin.classes.Shape$Empty -> f:
+# {"id":"sourceFile","fileName":"Classes.kt"}
+    fx.kotlin.classes.Shape$Empty INSTANCE -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Lf;"}
+    3:5:void fx.kotlin.classes.Shape.<init>():12:12 -> <clinit>
+    3:5:void fx.kotlin.classes.Shape.<init>(kotlin.jvm.internal.DefaultConstructorMarker):0 -> <clinit>
+    3:5:void <init>():13 -> <clinit>
+    3:5:void <clinit>():0 -> <clinit>
+    6:8:void <clinit>():0:0 -> <clinit>
+fx.kotlin.classes.Shape$Polygon -> g:
+# {"id":"sourceFile","fileName":"Classes.kt"}
+fx.kotlin.classes.Shape$Rect -> h:
+# {"id":"sourceFile","fileName":"Classes.kt"}
+    5:11:boolean equals(java.lang.Object):0:0 -> equals
+    1:3:int hashCode():0:0 -> hashCode
+    1:3:java.lang.String toString():0:0 -> toString
+fx.kotlin.classes.Token -> R8$$REMOVED$$CLASS$$3:
+# {"id":"sourceFile","fileName":"Classes.kt"}
+fx.kotlin.classes.Token$Factory -> R8$$REMOVED$$CLASS$$2:
+# {"id":"sourceFile","fileName":"Classes.kt"}
+fx.kotlin.classes.User -> j:
+# {"id":"sourceFile","fileName":"Classes.kt"}
+    3:10:boolean equals(java.lang.Object):0:0 -> equals
+    1:4:int hashCode():0:0 -> hashCode
+    1:3:java.lang.String toString():0:0 -> toString
+fx.kotlin.classes.Vehicle -> R8$$REMOVED$$CLASS$$4:
+# {"id":"sourceFile","fileName":"Classes.kt"}
+kotlin.Metadata -> kotlin.Metadata:
+# {"id":"sourceFile","fileName":"Metadata.kt"}
+kotlin.NoWhenBranchMatchedException -> b:
+# {"id":"sourceFile","fileName":"NoWhenBranchMatchedException.kt"}
+kotlin.collections.ArraysKt___ArraysJvmKt -> R8$$REMOVED$$CLASS$$5:
+# {"id":"sourceFile","fileName":"_ArraysJvm.kt"}
+kotlin.collections.ArraysUtilJVM -> R8$$REMOVED$$CLASS$$6:
+# {"id":"sourceFile","fileName":"ArraysUtilJVM.java"}
+kotlin.collections.CollectionsKt__CollectionsKt -> R8$$REMOVED$$CLASS$$7:
+# {"id":"sourceFile","fileName":"Collections.kt"}
+kotlin.jvm.internal.Intrinsics -> R8$$REMOVED$$CLASS$$8:
+# {"id":"sourceFile","fileName":"Intrinsics.java"}
+kotlin.text.CharsKt__CharJVMKt -> R8$$REMOVED$$CLASS$$9:
+# {"id":"sourceFile","fileName":"CharJVM.kt"}
+kotlin.text.StringsKt__StringsKt -> R8$$REMOVED$$CLASS$$10:
+# {"id":"sourceFile","fileName":"Strings.kt"}

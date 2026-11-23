@@ -1,0 +1,2 @@
+# The pre-2.2 mode: DefaultImpls classes and no JVM default methods.
+-jvm-default=disable

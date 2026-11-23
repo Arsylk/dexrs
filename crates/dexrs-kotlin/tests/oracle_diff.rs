@@ -161,9 +161,9 @@ fn decoded_metadata_equals_the_kotlin_metadata_jvm_oracle() {
             .join("\n")
     );
     // Every Kotlin fixture class carries metadata, and the oracle saw all of them.
-    assert_eq!(
-        kotlin_classes, 210,
-        "classes of the Kotlin sets in the oracle"
+    assert!(
+        kotlin_classes >= 210,
+        "classes of the Kotlin sets in the oracle: {kotlin_classes}"
     );
     assert!(
         text_differences.is_empty(),

@@ -1,0 +1,794 @@
+{
+  "Lfx/kotlin/compose/ComposableSingletons$ComposeKt;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": false,
+    "function": null
+  },
+  "Lfx/kotlin/compose/ComposableSingletons$LambdasKt;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": false,
+    "function": null
+  },
+  "Lfx/kotlin/compose/ComposableSingletons$RunKt;": {
+    "header": {
+      "k": 3,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "SyntheticClass",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "isLambda": false,
+    "function": null
+  },
+  "Lfx/kotlin/compose/ComposeKt;": {
+    "header": {
+      "k": 2,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "FileFacade",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "functions": [
+      {
+        "name": "Text",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "hasAnnotations"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "s",
+            "flags": [],
+            "type": "kotlin/String",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "d1",
+        "signature": "Text(Ljava/lang/String;Lu0;I)V",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "Label",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "hasAnnotations"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "text",
+            "flags": [],
+            "type": "kotlin/String",
+            "varargElementType": null
+          },
+          {
+            "name": "size",
+            "flags": ["declaresDefaultValue"],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          },
+          {
+            "name": "prefix",
+            "flags": ["declaresDefaultValue"],
+            "type": "kotlin/String",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "d1",
+        "signature": "Label(Ljava/lang/String;ILjava/lang/String;Lu0;II)V",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "Labels",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "hasAnnotations"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "d1",
+        "signature": "Labels(Lu0;I)V",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "Remembers",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "hasAnnotations"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "seed",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          },
+          {
+            "name": "name",
+            "flags": [],
+            "type": "kotlin/String",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "d1",
+        "signature": "Remembers(ILjava/lang/String;Lu0;I)V",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "Intrinsic",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "hasAnnotations"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "count",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "d1",
+        "signature": "Intrinsic(ILu0;I)V",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "Defaulted",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "hasAnnotations"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "limit",
+            "flags": ["declaresDefaultValue"],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "d1",
+        "signature": "Defaulted(ILu0;II)V",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "Mixed",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "hasAnnotations"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "p",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "d1",
+        "signature": "Mixed(ILu0;I)V",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "Conditional",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "hasAnnotations"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "show",
+            "flags": [],
+            "type": "kotlin/Boolean",
+            "varargElementType": null
+          },
+          {
+            "name": "text",
+            "flags": [],
+            "type": "kotlin/String",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "d1",
+        "signature": "Conditional(ZLjava/lang/String;Lu0;I)V",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "Early",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "hasAnnotations"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "items",
+            "flags": [],
+            "type": "kotlin/collections/List<p2>",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "d1",
+        "signature": "Early(Ljava/util/List;Lu0;I)V",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "Keys",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "hasAnnotations"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "a",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          },
+          {
+            "name": "b",
+            "flags": [],
+            "type": "kotlin/String",
+            "varargElementType": null
+          },
+          {
+            "name": "c",
+            "flags": [],
+            "type": "kotlin/Boolean",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "d1",
+        "signature": "Keys(ILjava/lang/String;ZLu0;I)V",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "KeyedList",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "hasAnnotations"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "items",
+            "flags": [],
+            "type": "kotlin/collections/List<p2>",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "d1",
+        "signature": "KeyedList(Ljava/util/List;Lu0;I)V",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "KeyReturn",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "hasAnnotations"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "items",
+            "flags": [],
+            "type": "kotlin/collections/List<p2>",
+            "varargElementType": null
+          },
+          {
+            "name": "stop",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "d1",
+        "signature": "KeyReturn(Ljava/util/List;ILu0;I)V",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "Twelve",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "hasAnnotations"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "p1",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          },
+          {
+            "name": "p2",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          },
+          {
+            "name": "p3",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          },
+          {
+            "name": "p4",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          },
+          {
+            "name": "p5",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          },
+          {
+            "name": "p6",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          },
+          {
+            "name": "p7",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          },
+          {
+            "name": "p8",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          },
+          {
+            "name": "p9",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          },
+          {
+            "name": "p10",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          },
+          {
+            "name": "p11",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          },
+          {
+            "name": "p12",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "d1",
+        "signature": "Twelve(IIIIIIIIIIIILu0;II)V",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "Badge",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "hasAnnotations"],
+        "typeParameters": [],
+        "receiverParameterType": "kotlin/Int",
+        "valueParameters": [],
+        "returnType": "d1",
+        "signature": "Badge(ILu0;I)V",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "Card",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "hasAnnotations"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "title",
+            "flags": [],
+            "type": "kotlin/String",
+            "varargElementType": null
+          },
+          {
+            "name": "content",
+            "flags": [],
+            "type": "kotlin/Function0<d1>",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "d1",
+        "signature": "Card(Ljava/lang/String;Lu1;Lu0;I)V",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "Capturing",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "hasAnnotations"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "n",
+            "flags": [],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "d1",
+        "signature": "Capturing(ILu0;I)V",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "Each",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "hasAnnotations"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "items",
+            "flags": [],
+            "type": "kotlin/collections/List<p2>",
+            "varargElementType": null
+          },
+          {
+            "name": "row",
+            "flags": [],
+            "type": "kotlin/Function1<p2, d1>",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "d1",
+        "signature": "Each(Ljava/util/List;Lv1;Lu0;I)V",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "App",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "hasAnnotations"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "theme",
+            "flags": [],
+            "type": "g7",
+            "varargElementType": null
+          },
+          {
+            "name": "items",
+            "flags": [],
+            "type": "kotlin/collections/List<p2>",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "d1",
+        "signature": "App(Lg7;Ljava/util/List;Lu0;I)V",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "plain",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [
+          {
+            "name": "theme",
+            "flags": [],
+            "type": "g7",
+            "varargElementType": null
+          },
+          {
+            "name": "items",
+            "flags": [],
+            "type": "kotlin/collections/List<p2>",
+            "varargElementType": null
+          }
+        ],
+        "returnType": "kotlin/String",
+        "signature": "plain(Lg7;Ljava/util/List;)Ljava/lang/String;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "useAll",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "kotlin/String",
+        "signature": "useAll()Ljava/lang/String;",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "main",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "d1",
+        "signature": "main()V",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [],
+    "typeAliases": [],
+    "moduleName": "main",
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/compose/LambdasKt;": {
+    "header": {
+      "k": 2,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "FileFacade",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "functions": [
+      {
+        "name": "Singletons",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "hasAnnotations"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "d1",
+        "signature": "Singletons(Lu0;I)V",
+        "lambdaClassOriginName": null
+      },
+      {
+        "name": "Other",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "hasAnnotations"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "d1",
+        "signature": "Other(Lu0;I)V",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [],
+    "typeAliases": [],
+    "moduleName": "main",
+    "localDelegatedProperties": []
+  },
+  "Lfx/kotlin/compose/RunKt;": {
+    "header": {
+      "k": 2,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "FileFacade",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "functions": [
+      {
+        "name": "compose",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "valueParameters": [],
+        "returnType": "kotlin/collections/List<kotlin/String>",
+        "signature": "compose()Ljava/util/List;",
+        "lambdaClassOriginName": null
+      }
+    ],
+    "properties": [],
+    "typeAliases": [],
+    "moduleName": "main",
+    "localDelegatedProperties": []
+  },
+  "Lkotlin/Metadata;": {
+    "header": {
+      "k": 1,
+      "mv": [2, 4, 0],
+      "xi": 48,
+      "xs": null,
+      "pn": null
+    },
+    "kind": "Class",
+    "metadataVersion": "2.4.0",
+    "lenient": false,
+    "name": "kotlin/Metadata",
+    "flags": ["PUBLIC", "FINAL", "ANNOTATION_CLASS", "hasAnnotations"],
+    "typeParameters": [],
+    "supertypes": ["kotlin/Annotation"],
+    "constructors": [
+      {
+        "flags": ["PUBLIC"],
+        "valueParameters": [
+          {
+            "name": "kind",
+            "flags": ["declaresDefaultValue"],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          },
+          {
+            "name": "metadataVersion",
+            "flags": ["declaresDefaultValue"],
+            "type": "kotlin/IntArray",
+            "varargElementType": null
+          },
+          {
+            "name": "bytecodeVersion",
+            "flags": ["declaresDefaultValue"],
+            "type": "kotlin/IntArray",
+            "varargElementType": null
+          },
+          {
+            "name": "data1",
+            "flags": ["declaresDefaultValue"],
+            "type": "kotlin/Array<kotlin/String>",
+            "varargElementType": null
+          },
+          {
+            "name": "data2",
+            "flags": ["declaresDefaultValue"],
+            "type": "kotlin/Array<kotlin/String>",
+            "varargElementType": null
+          },
+          {
+            "name": "extraString",
+            "flags": ["declaresDefaultValue"],
+            "type": "kotlin/String",
+            "varargElementType": null
+          },
+          {
+            "name": "packageName",
+            "flags": ["declaresDefaultValue"],
+            "type": "kotlin/String",
+            "varargElementType": null
+          },
+          {
+            "name": "extraInt",
+            "flags": ["declaresDefaultValue"],
+            "type": "kotlin/Int",
+            "varargElementType": null
+          }
+        ],
+        "signature": "<init>(I[I[ILkotlin/Array;Lkotlin/Array;Ljava/lang/String;Ljava/lang/String;I)V"
+      }
+    ],
+    "functions": [],
+    "properties": [
+      {
+        "name": "kind",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "getterFlags": ["PUBLIC", "FINAL", "hasAnnotations"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/Int",
+        "setterParameter": null,
+        "fieldSignature": null,
+        "getterSignature": "k()I",
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      },
+      {
+        "name": "metadataVersion",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "getterFlags": ["PUBLIC", "FINAL", "hasAnnotations"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/IntArray",
+        "setterParameter": null,
+        "fieldSignature": null,
+        "getterSignature": "mv()[I",
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      },
+      {
+        "name": "bytecodeVersion",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "hasAnnotations"],
+        "getterFlags": ["PUBLIC", "FINAL", "hasAnnotations"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/IntArray",
+        "setterParameter": null,
+        "fieldSignature": null,
+        "getterSignature": "bv()[I",
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": "bv$annotations()V",
+        "syntheticMethodForDelegate": null
+      },
+      {
+        "name": "data1",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "getterFlags": ["PUBLIC", "FINAL", "hasAnnotations"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/Array<kotlin/String>",
+        "setterParameter": null,
+        "fieldSignature": null,
+        "getterSignature": "d1()[Ljava/lang/String;",
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      },
+      {
+        "name": "data2",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "getterFlags": ["PUBLIC", "FINAL", "hasAnnotations"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/Array<kotlin/String>",
+        "setterParameter": null,
+        "fieldSignature": null,
+        "getterSignature": "d2()[Ljava/lang/String;",
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      },
+      {
+        "name": "extraString",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION"],
+        "getterFlags": ["PUBLIC", "FINAL", "hasAnnotations"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/String",
+        "setterParameter": null,
+        "fieldSignature": null,
+        "getterSignature": "xs()Ljava/lang/String;",
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": null,
+        "syntheticMethodForDelegate": null
+      },
+      {
+        "name": "packageName",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "hasAnnotations"],
+        "getterFlags": ["PUBLIC", "FINAL", "hasAnnotations"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/String",
+        "setterParameter": null,
+        "fieldSignature": null,
+        "getterSignature": "pn()Ljava/lang/String;",
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": "pn$annotations()V",
+        "syntheticMethodForDelegate": null
+      },
+      {
+        "name": "extraInt",
+        "flags": ["PUBLIC", "FINAL", "DECLARATION", "hasAnnotations"],
+        "getterFlags": ["PUBLIC", "FINAL", "hasAnnotations"],
+        "setterFlags": null,
+        "typeParameters": [],
+        "receiverParameterType": null,
+        "returnType": "kotlin/Int",
+        "setterParameter": null,
+        "fieldSignature": null,
+        "getterSignature": "xi()I",
+        "setterSignature": null,
+        "syntheticMethodForAnnotations": "xi$annotations()V",
+        "syntheticMethodForDelegate": null
+      }
+    ],
+    "typeAliases": [],
+    "nestedClasses": [],
+    "companionObject": null,
+    "sealedSubclasses": [],
+    "enumEntries": [],
+    "inlineClassUnderlyingPropertyName": null,
+    "inlineClassUnderlyingType": null,
+    "moduleName": "kotlin-stdlib",
+    "anonymousObjectOriginName": null,
+    "localDelegatedProperties": []
+  }
+}

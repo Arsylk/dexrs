@@ -36,8 +36,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dexrs_ast::{
-    ClassAst, Expr, ExprKind, FieldAst, HiddenReason, HideKind, JClassKind, JType, LocalDecl,
-    LocalId, LocalRole, MemberAst, MemberKey, MethodAst, MethodKind, Stmt, UnitAst,
+    ClassAst, Expr, ExprKind, FieldAst, HiddenReason, HideKind, JClassKind, JType, JavaFold,
+    LocalDecl, LocalId, LocalRole, MemberAst, MemberKey, MethodAst, MethodKind, Stmt, UnitAst,
 };
 use dexrs_ir::{Fuel, InvokeTarget};
 use dexrs_model::{FieldId, MethodId, Prim, Subtype, TypeId};
@@ -336,7 +336,16 @@ fn iface_helpers(
         log.skipped(FieldInit::NAME, key, "helpers cannot be named");
         return false;
     };
+    let folded: Vec<FieldId> = values.iter().map(|(f, _, _)| *f).collect();
     set_inits(unit, ci, values, true);
+    if let Some(c) = unit.classes.get_mut(ci) {
+        for field in folded {
+            c.folds.push(JavaFold::FieldInit {
+                field,
+                into: vec![src],
+            });
+        }
+    }
     log.fired(
         FieldInit::NAME,
         key,
@@ -867,7 +876,16 @@ fn apply_folds(
             m.hidden = Some(HiddenReason::new(HideKind::Pass("field initialisers")));
         }
     }
+    let folded: Vec<FieldId> = values.iter().map(|(f, _, _)| *f).collect();
     set_inits(unit, ci, values, true);
+    if let Some(c) = unit.classes.get_mut(ci) {
+        for field in folded {
+            c.folds.push(JavaFold::FieldInit {
+                field,
+                into: vec![src],
+            });
+        }
+    }
 }
 
 /// Applies instance folds: the `n` statements after the constructor call of each source
@@ -916,6 +934,14 @@ fn apply_instance(
         }
     }
     set_inits(unit, ci, values, false);
+    if let Some(c) = unit.classes.get_mut(ci) {
+        for &(_, field) in folds {
+            c.folds.push(JavaFold::FieldInit {
+                field,
+                into: sources.to_vec(),
+            });
+        }
+    }
 }
 
 /// Gives the fields their initialisers and moves them, in order, after the last field of
@@ -1006,6 +1032,7 @@ mod tests {
                     params: Vec::new(),
                     typed_params: false,
                     body: LambdaBody::Block(stmts),
+                    origin: dexrs_ast::LambdaOrigin::Impl(dexrs_model::MethodId(0)),
                 },
                 runnable.clone(),
             )
@@ -1029,10 +1056,7 @@ mod tests {
 
     #[test]
     fn nested_block_lambdas_are_checked_once_each() {
-        let unit = UnitAst {
-            top: ClassId(0),
-            classes: Vec::new(),
-        };
+        let unit = UnitAst::new(ClassId(0), Vec::new());
         let no_init = |_: FieldId| false;
         // Each node once: the visits grow with the code, not with 2^depth (the walk used to
         // enter every nested lambda body once per enclosing level).

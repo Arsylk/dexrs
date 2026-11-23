@@ -39,6 +39,7 @@ fn ret_text(tidy: bool, f: impl FnOnce(&mut World, Expr, Expr) -> Expr) -> Strin
     let u = UnitAst {
         top: c.id,
         classes: vec![c],
+        kotlin: None,
     };
     let t = w.print(&u).text;
     let line = t
@@ -193,6 +194,7 @@ fn compound_bitwise_assignments_take_hex_and_shift_distances_do_not() {
         let u = UnitAst {
             top: c.id,
             classes: vec![c],
+            kotlin: None,
         };
         w.print(&u).text
     };
@@ -277,6 +279,7 @@ fn byte_array_initialisers_drop_the_cast_of_non_negative_elements() {
         let u = UnitAst {
             top: c.id,
             classes: vec![c],
+            kotlin: None,
         };
         w.print(&u).text
     };
@@ -372,6 +375,7 @@ fn this_calls(tidy: bool) -> String {
     let u = UnitAst {
         top: c.id,
         classes: vec![c, ic],
+        kotlin: None,
     };
     w.print(&u).text
 }
@@ -423,6 +427,7 @@ fn a_method_the_name_environment_records_for_an_enclosing_class_keeps_the_qualif
     let u = UnitAst {
         top: c.id,
         classes: vec![c, ic],
+        kotlin: None,
     };
     let t = w.print(&u).text;
     assert!(t.contains("this.other();"), "{t}");
@@ -469,6 +474,7 @@ fn a_call_on_this_two_classes_deep_looks_past_the_middle_class() {
     let u = UnitAst {
         top: c.id,
         classes: vec![c, ic, dc],
+        kotlin: None,
     };
     let t = w.print(&u).text;
     assert!(t.contains("this.shared();"), "{t}");
@@ -516,6 +522,7 @@ fn shadowed_call(own: bool, member: bool) -> String {
     let u = UnitAst {
         top: c.id,
         classes: vec![c, ic],
+        kotlin: None,
     };
     w.print(&u).text
 }

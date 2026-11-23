@@ -333,6 +333,17 @@ impl<'a> Printer<'a> {
                 self.out.w(");");
                 Flow::normal()
             }
+            Stmt::ForIn { .. } | Stmt::ComposeKey { .. } => {
+                // A Kotlin statement has no Java form: a marker javac rejects (verify rejects
+                // it before it gets here).
+                self.labels_prefix();
+                self.comment_inline(&format!(
+                    "no Java form: {}",
+                    s.raw_name().unwrap_or("kotlin")
+                ));
+                self.out.w("dexrs$raw();");
+                Flow::normal()
+            }
         }
     }
 

@@ -9,27 +9,50 @@
 //! `Bottom` type ends at the listing tier. In debug builds a panic in a method's stages is
 //! caught and reported with the method's name, and the method goes to the bytecode tier.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use dexrs_ast::{ClassNesting, JType, MethodKind, PrintOptions, SourceMap, Tier, UnitAst};
-use dexrs_idioms::{MethodFacts, Plan, UnitId};
+use dexrs_idioms::{IdiomTarget, MethodFacts, Plan, StagePlan, UnitId};
 use dexrs_ir::{Fuel, MethodIr};
+use dexrs_kotlin::{Inversion, PlanCx, kir_of};
 use dexrs_model::{ClassDecl, ClassDef, ClassId, Enclosing, FieldId, MethodId, Program, TypeId};
 use dexrs_plugin::Hooks;
 use dexrs_structure::{OutputTarget, Structured, Typing, structure_tier};
-use dexrs_types::{DeclaredTypes, IgnoreReason, SignedMember, TypeTable, UnitSignatures, infer};
+use dexrs_types::{
+    DeclaredTypes, IgnoreReason, KotlinDecl, SignedMember, TypeTable, UnitSignatures, infer,
+};
+use dexrs_verify::{UnitVerdicts, VerifyMode};
 use rayon::prelude::*;
 
 use crate::annotations::{self, ClassAnnotations, Val};
 use crate::enum_order::OnDemand;
 use crate::error::DecompileError;
 use crate::finish::{self, FinishRounds};
+use crate::kotlin_plan;
+use crate::kotlin_report::KotlinUnitSummary;
 use crate::names::{binary_name, jtype_of, method_kind};
 use crate::options::DecompileOptions;
 use crate::report::{ClassReport, MethodReport};
 use crate::stage::{StageIrs, StageRun};
 use crate::stubs::hex_units;
+
+/// The Kotlin printer's parts carried for file-group assembly (`docs/KOTLIN.md` §1.3).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KotlinUnitOutput {
+    /// File annotations (`@file:JvmName`, `@file:JvmMultifileClass`).
+    pub file_annotations: Vec<String>,
+    /// Dotted unescaped package, empty for the root package.
+    pub package: String,
+    /// Printed import paths without `import `.
+    pub imports: Vec<String>,
+    /// The declarations body; [`body_source_map`](Self::body_source_map) is relative to it.
+    pub body: String,
+    /// The source map relative to [`body`](Self::body).
+    pub body_source_map: SourceMap,
+    /// Simple names printed qualified (used by `export` to test group splits).
+    pub qualified: Vec<String>,
+}
 
 /// What decompiling one unit produced (`docs/DECOMPILE.md` §12).
 #[derive(Clone, Debug)]
@@ -40,12 +63,12 @@ pub struct UnitOutput {
     pub top: ClassId,
     /// The final AST, as printed.
     pub ast: UnitAst,
-    /// The Java text.
+    /// The printed text (Java, or for a Kotlin unit its standalone `.kt` file text).
     pub text: String,
     /// The source map of the text.
     pub source_map: SourceMap,
-    /// The file's path relative to the export root (`com/x/Top.java`); the source map goes
-    /// to the same path with `.map` appended.
+    /// The file's path relative to the export root (`com/x/Top.java` or `com/x/Top.kt`); the
+    /// source map goes to the same path with `.map` appended.
     pub path: String,
     /// One report per method of the unit, in id order.
     pub methods: Vec<MethodReport>,
@@ -59,6 +82,13 @@ pub struct UnitOutput {
     /// (`dexrs_ast::JavaOutput::obscured`, `docs/DECOMPILE.md` §7): a unit that lists one
     /// does not compile.
     pub obscured: Vec<String>,
+    /// The verifier's verdicts of the unit's checked methods (`docs/VERIFY.md` §7, §8):
+    /// `None` when the mode is `Off`.
+    pub verify: Option<UnitVerdicts>,
+    /// The Kotlin printer parts for file-group assembly (`Some` for Kotlin units only).
+    pub kotlin_output: Option<KotlinUnitOutput>,
+    /// Per-unit Kotlin accounting (`Some` under `--target kotlin`, `None` under Java).
+    pub kotlin_unit: Option<KotlinUnitSummary>,
 }
 
 /// The types the stubs name, looked up once per unit.
@@ -181,9 +211,47 @@ pub(crate) struct Cx<'p, 'a> {
     /// The IRs the class-level fallback lifts on demand, and what it reads from them, for
     /// the whole unit.
     pub on_demand: OnDemand,
+    /// The language the unit prints in (`docs/KOTLIN.md` §1.2, §3.2): `Kotlin` for a unit
+    /// the Kotlin plan marks Kotlin, `Java` for every other unit, also under
+    /// `--target kotlin`.
+    pub target: IdiomTarget,
+    /// The verifier's mode of the run (`docs/VERIFY.md` §7).
+    pub verify: VerifyMode,
+    /// Coroutine inversions produced by `kir_of` for methods of this unit (`docs/KOTLIN.md`
+    /// §3.1); empty for Java units.
+    pub inversions: BTreeMap<MethodId, Inversion>,
 }
 
 impl Cx<'_, '_> {
+    /// The `kir_of` IR of `ir` (`ir_of(m)`) in a Kotlin unit, or `ir` unchanged in a Java
+    /// unit (`docs/KOTLIN.md` §3.1, §7).
+    pub(crate) fn kotlin_ir(&self, ir: MethodIr) -> MethodIr {
+        if self.target != IdiomTarget::Kotlin {
+            return ir;
+        }
+        let Some(planned) = kotlin_plan::of(self.plan) else {
+            return ir;
+        };
+        let langs = |u: UnitId| planned.units.is_kotlin_unit(u);
+        let unit_of = |c: ClassId| self.plan.unit_of(c);
+        let added = self.plan.stage().map(StagePlan::added_refs);
+        let lift_budget = self.opts.budgets.lift;
+        let lift_other = |m: MethodId| {
+            self.irs
+                .ir(self.program, m, &mut Fuel::new(lift_budget))
+                .map(std::borrow::Cow::into_owned)
+        };
+        let plan_cx = PlanCx::new(
+            self.program,
+            &planned.program,
+            &langs,
+            &unit_of,
+            added,
+            &lift_other,
+            Fuel::new(self.opts.budgets.kotlin),
+        );
+        kir_of(&ir, &plan_cx).ir.into_owned()
+    }
     /// The IR of method `m` of the unit.
     pub(crate) fn facts_ir(&self, m: MethodId) -> Option<&MethodIr> {
         let i = self.facts.binary_search_by_key(&m, |f| f.method).ok()?;
@@ -205,7 +273,7 @@ impl Cx<'_, '_> {
     /// The IR listing of method `m` for a listing-tier comment: its lifted IR, also when the
     /// IR stage cleaned it (`docs/DEOBF.md` §1.2), which is then lifted again.
     pub(crate) fn listing(&self, m: MethodId) -> String {
-        if self.irs.is_cleaned(m) {
+        if self.irs.is_cleaned(m) || self.inversions.contains_key(&m) {
             let lifted =
                 dexrs_lift::lift_method(self.program, m, &mut Fuel::new(self.opts.budgets.lift));
             return match lifted {
@@ -299,6 +367,11 @@ fn unit_output(
     let Some(up) = plan.unit(unit) else {
         return empty_output(unit);
     };
+    let target = if plan.kotlin().is_some_and(|k| k.is_kotlin_unit(unit)) {
+        IdiomTarget::Kotlin
+    } else {
+        IdiomTarget::Java
+    };
     // The classes' information, record shapes included (their constructors and `toString`
     // are lifted and read): unit-wide work, shared out like the signatures'.
     let info_start = Instant::now();
@@ -379,6 +452,47 @@ fn unit_output(
         }
         method_irs.push(ir);
     }
+    // Kotlin IR step (`docs/KOTLIN.md` §3.1): `kir_of(m)` for a Kotlin unit, pure and
+    // deterministic under `Budgets::kotlin`. Java units skip this step entirely.
+    let mut inversions: BTreeMap<MethodId, Inversion> = BTreeMap::new();
+    let mut coroutines_inverted = 0u64;
+    let mut coroutines_verify_failed = 0u64;
+    let planned_kotlin = kotlin_plan::of(plan);
+    if target == IdiomTarget::Kotlin {
+        if let Some(planned) = planned_kotlin {
+            let langs = |u: UnitId| planned.units.is_kotlin_unit(u);
+            let unit_of = |c: ClassId| plan.unit_of(c);
+            let added = plan.stage().map(StagePlan::added_refs);
+            let lift_budget = opts.budgets.lift;
+            let lift_other = |m: MethodId| {
+                irs.ir(program, m, &mut Fuel::new(lift_budget))
+                    .map(std::borrow::Cow::into_owned)
+            };
+            for (st, slot) in states.iter().zip(method_irs.iter_mut()) {
+                let Some(ir) = slot.as_ref() else {
+                    continue;
+                };
+                let plan_cx = PlanCx::new(
+                    program,
+                    &planned.program,
+                    &langs,
+                    &unit_of,
+                    added,
+                    &lift_other,
+                    Fuel::new(opts.budgets.kotlin),
+                );
+                let kir = kir_of(ir, &plan_cx);
+                if kir.verify_failed {
+                    coroutines_verify_failed = coroutines_verify_failed.saturating_add(1);
+                }
+                if let Some(inv) = kir.inversion {
+                    coroutines_inverted = coroutines_inverted.saturating_add(1);
+                    inversions.insert(st.id, inv);
+                    *slot = Some(kir.ir.into_owned());
+                }
+            }
+        }
+    }
     // Signatures from the IRs and every declaration of the unit.
     let sigs_start = Instant::now();
     let mut budgets_hit = BTreeSet::new();
@@ -395,6 +509,14 @@ fn unit_output(
     for ir in method_irs.iter().flatten() {
         builder.add_ir(ir);
     }
+    if target == IdiomTarget::Kotlin {
+        if let Some(planned) = planned_kotlin {
+            let kp = &planned.program;
+            builder.kotlin_methods(&|m| resolve_kotlin_method(program, kp, m));
+            builder.kotlin_fields(&|f| resolve_kotlin_field(program, kp, f));
+            builder.null_checks(kp.runtime().null_checks());
+        }
+    }
     let sigs = builder.finish_charged(&mut Fuel::new(opts.budgets.signatures));
     if sigs.budget_exhausted() {
         budgets_hit.insert("signatures");
@@ -402,13 +524,27 @@ fn unit_output(
     let sigs_time = sigs_start.elapsed();
     let class_ignored = ignored_signatures(program, &sigs, &mut states);
     // Infer and structure.
+    let out_target = match target {
+        IdiomTarget::Kotlin => OutputTarget::Kotlin,
+        _ => OutputTarget::Java,
+    };
     let analysed: Vec<Option<Analysed>> = states
         .par_iter()
         .zip(method_irs.par_iter())
         .map(|(st, ir)| {
             let ir = ir.as_ref()?;
+            let kdecl = if target == IdiomTarget::Kotlin {
+                let d = planned_kotlin
+                    .and_then(|pk| pk.program.kotlin_decl(program, st.id))
+                    .unwrap_or_default();
+                Some(d)
+            } else {
+                None
+            };
             let start = Instant::now();
-            let r = guarded(program, st.id, || analyse(program, &sigs, ir, opts));
+            let r = guarded(program, st.id, || {
+                analyse(program, &sigs, ir, opts, out_target, kdecl)
+            });
             let time = start.elapsed();
             Some(match r {
                 Ok(a) => Analysed { time, ..a },
@@ -464,6 +600,9 @@ fn unit_output(
         known,
         facts,
         on_demand: OnDemand::new(opts.budgets.lift),
+        target,
+        verify: opts.verify_mode(),
+        inversions,
     };
     let done = finish::run(&mut cx, &mut states, &mut budgets_hit);
     // The signatures and the classes' information were built for the whole unit: their
@@ -471,10 +610,23 @@ fn unit_output(
     let weights = finish::weights(&states, &done.ast);
     finish::apportion(&mut states, &weights, sigs_time.saturating_add(info_time));
     let printed = crate::report::Printed::of(&done.ast);
-    let methods = states
+    let methods: Vec<MethodReport> = states
         .iter()
         .map(|st| MethodReport::of(&cx, st, &printed, &done.passes))
         .collect();
+    let kotlin_unit = planned_kotlin.map(|planned| {
+        let tiers: BTreeMap<MethodId, Tier> = states.iter().map(|st| (st.id, st.tier)).collect();
+        KotlinUnitSummary::collect(
+            program,
+            planned,
+            unit,
+            &done.ast,
+            target == IdiomTarget::Kotlin,
+            &tiers,
+            coroutines_inverted,
+            coroutines_verify_failed,
+        )
+    });
     let obscured = done.output.obscured;
     let classes = cx
         .classes
@@ -496,6 +648,9 @@ fn unit_output(
         budgets_hit,
         rounds: done.rounds,
         obscured,
+        verify: done.verify,
+        kotlin_output: done.output.kotlin,
+        kotlin_unit,
     }
 }
 
@@ -503,10 +658,7 @@ fn empty_output(unit: UnitId) -> UnitOutput {
     UnitOutput {
         unit,
         top: ClassId(u32::MAX),
-        ast: UnitAst {
-            top: ClassId(u32::MAX),
-            classes: Vec::new(),
-        },
+        ast: UnitAst::new(ClassId(u32::MAX), Vec::new()),
         text: String::new(),
         source_map: SourceMap::default(),
         path: String::new(),
@@ -515,6 +667,9 @@ fn empty_output(unit: UnitId) -> UnitOutput {
         budgets_hit: BTreeSet::new(),
         rounds: FinishRounds::default(),
         obscured: Vec::new(),
+        verify: None,
+        kotlin_output: None,
+        kotlin_unit: None,
     }
 }
 
@@ -567,8 +722,11 @@ fn analyse(
     sigs: &UnitSignatures,
     ir: &MethodIr,
     opts: &DecompileOptions,
+    target: OutputTarget,
+    kotlin: Option<KotlinDecl>,
 ) -> Analysed {
-    let decl = DeclaredTypes::of_method(ir, program, sigs);
+    let mut decl = DeclaredTypes::of_method(ir, program, sigs);
+    decl.kotlin = kotlin;
     let table = infer(ir, program, &decl, sigs, &mut Fuel::new(opts.budgets.infer));
     let bottom = table.has_bottom();
     if table.budget_exhausted() {
@@ -590,7 +748,7 @@ fn analyse(
     let mut tier = Tier::Listing;
     for t in [Tier::Expression, Tier::Statement] {
         let mut fuel = Fuel::new(opts.budgets.structure);
-        match structure_tier(ir, &typing, program, OutputTarget::Java, t, &mut fuel) {
+        match structure_tier(ir, &typing, program, target, t, &mut fuel) {
             Ok(s) => {
                 tier = t;
                 structured = Some(s);
@@ -631,18 +789,73 @@ pub(crate) fn restructure(cx: &Cx<'_, '_>, m: MethodId) -> Result<Structured, St
         sigs: &cx.sigs,
     };
     let mut fuel = Fuel::new(cx.opts.budgets.structure);
+    let target = match cx.target {
+        IdiomTarget::Kotlin => OutputTarget::Kotlin,
+        _ => OutputTarget::Java,
+    };
     guarded(cx.program, m, || {
-        structure_tier(
-            ir,
-            &typing,
-            cx.program,
-            OutputTarget::Java,
-            Tier::Statement,
-            &mut fuel,
-        )
-        .map_err(|e| e.reason().to_owned())
+        structure_tier(ir, &typing, cx.program, target, Tier::Statement, &mut fuel)
+            .map_err(|e| e.reason().to_owned())
     })
     .and_then(|r| r)
+}
+
+/// Resolves a method reference `m` to its Kotlin declaration in `kp`, falling back from the
+/// referenced `MethodId` to its resolved defining declaration (`docs/KOTLIN.md` §2.3) so
+/// inherited calls keep their Kotlin nullability.
+fn resolve_kotlin_method(
+    program: &Program<'_>,
+    kp: &dexrs_kotlin::KotlinProgram,
+    m: MethodId,
+) -> Option<dexrs_types::KotlinDecl> {
+    if let Some(d) = kp.kotlin_decl(program, m) {
+        return Some(d);
+    }
+    for kind in [
+        dexrs_model::InvokeKind::Virtual,
+        dexrs_model::InvokeKind::Interface,
+        dexrs_model::InvokeKind::Static,
+    ] {
+        if let Some((cid, idx)) = program.resolve_method_def(m, kind) {
+            if let Some(def_id) = program
+                .get_class_by_id(cid)
+                .and_then(|c| c.methods.get(idx))
+                .map(|md| md.id)
+            {
+                if def_id != m {
+                    if let Some(d) = kp.kotlin_decl(program, def_id) {
+                        return Some(d);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Resolves a field reference `f` to its Kotlin slot in `kp`, falling back from the
+/// referenced `FieldId` to its resolved defining declaration so inherited field reads keep
+/// their Kotlin nullability.
+fn resolve_kotlin_field(
+    program: &Program<'_>,
+    kp: &dexrs_kotlin::KotlinProgram,
+    f: dexrs_model::FieldId,
+) -> Option<dexrs_types::KotlinSlot> {
+    if let Some(s) = kp.kotlin_slot(program, f) {
+        return Some(s);
+    }
+    if let Some((cid, idx)) = program.resolve_field_def(f) {
+        if let Some(def_id) = program
+            .get_class_by_id(cid)
+            .and_then(|c| c.fields.get(idx))
+            .map(|fd| fd.id)
+        {
+            if def_id != f {
+                return kp.kotlin_slot(program, def_id);
+            }
+        }
+    }
+    None
 }
 
 /// Runs `f`, in debug builds catching a panic and turning it into the reason

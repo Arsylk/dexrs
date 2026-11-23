@@ -947,16 +947,9 @@ fn effects_at(cx: &Cx<'_>, e: &Expr, out: &mut Vec<Expr>, depth: usize) -> bool 
             }
         }
         ExprKind::New { .. } | ExprKind::Assign { .. } | ExprKind::SynthCall { .. } => whole(out),
-        // A read of a framework static field initialises its class, which may run code.
-        ExprKind::ArrayIndex { .. }
-        | ExprKind::ExternField { .. }
-        | ExprKind::Lambda { .. }
-        | ExprKind::MethodRef { .. }
-        | ExprKind::Super
-        | ExprKind::OuterSuper(_)
-        | ExprKind::CallSite { .. }
-        | ExprKind::MethodHandleConst(_)
-        | ExprKind::MethodTypeConst(_) => false,
+        // Array indexing, framework static fields (which may run `<clinit>`), lambdas, raw
+        // nodes, and Kotlin nodes (`docs/KOTLIN.md` §8) are not known to be free of effects.
+        _ => false,
     }
 }
 

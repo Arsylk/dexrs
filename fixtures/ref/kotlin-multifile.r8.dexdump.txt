@@ -1,0 +1,1321 @@
+Processing 'fixtures/dex/kotlin-multifile.r8.dex'...
+Opened 'fixtures/dex/kotlin-multifile.r8.dex', DEX version '038'
+DEX file header:
+magic               : 'dex\n038\0'
+checksum            : 71efc600
+signature           : cc2d...58d3
+file_size           : 10040
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 194
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 43
+type_ids_off        : 888 (0x000378)
+proto_ids_size      : 37
+proto_ids_off       : 1060 (0x000424)
+field_ids_size      : 8
+field_ids_off       : 1504 (0x0005e0)
+method_ids_size     : 81
+method_ids_off      : 1568 (0x000620)
+class_defs_size     : 7
+class_defs_off      : 2216 (0x0008a8)
+data_size           : 7600
+data_off            : 2440 (0x000988)
+
+Class #0            -
+  Class descriptor  : 'Lfx/kotlin/multifile/MainKt;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/multifile/MainKt;)
+      name          : 'main'
+      type          : '()V'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 10 16-bit code units
+000c6c:                                        |[000c6c] fx.kotlin.multifile.MainKt.main:()V
+000c7c: 7100 0200 0000                         |0000: invoke-static {}, Lfx/kotlin/multifile/MainKt;.useAll:()Ljava/lang/String; // method@0002
+000c82: 0c00                                   |0003: move-result-object v0
+000c84: 6201 0600                              |0004: sget-object v1, Ljava/lang/System;.out:Ljava/io/PrintStream; // field@0006
+000c88: 6e20 3000 0100                         |0006: invoke-virtual {v1, v0}, Ljava/io/PrintStream;.println:(Ljava/lang/Object;)V // method@0030
+000c8e: 0e00                                   |0009: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=15
+      locals        :
+
+    #1              : (in Lfx/kotlin/multifile/MainKt;)
+      name          : 'main'
+      type          : '([Ljava/lang/String;)V'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 4 16-bit code units
+000c90:                                        |[000c90] fx.kotlin.multifile.MainKt.main:([Ljava/lang/String;)V
+000ca0: 7100 0000 0000                         |0000: invoke-static {}, Lfx/kotlin/multifile/MainKt;.main:()V // method@0000
+000ca6: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/kotlin/multifile/MainKt;)
+      name          : 'useAll'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 13
+      ins           : 0
+      outs          : 5
+      insns size    : 361 16-bit code units
+000988:                                        |[000988] fx.kotlin.multifile.MainKt.useAll:()Ljava/lang/String;
+000998: 1a00 bc00                              |0000: const-string v0, "x" // string@00bc
+00099c: 7110 1400 0000                         |0002: invoke-static {v0}, Lfx/kotlin/multifile/Multi;.wrap:(Ljava/lang/String;)Ljava/lang/String; // method@0014
+0009a2: 0c00                                   |0005: move-result-object v0
+0009a4: 1a01 bf00                              |0006: const-string v1, "y" // string@00bf
+0009a8: 7110 1400 0100                         |0008: invoke-static {v1}, Lfx/kotlin/multifile/Multi;.wrap:(Ljava/lang/String;)Ljava/lang/String; // method@0014
+0009ae: 0c01                                   |000b: move-result-object v1
+0009b0: 2202 1400                              |000c: new-instance v2, Ljava/lang/StringBuilder; // type@0014
+0009b4: 7010 3900 0200                         |000e: invoke-direct {v2}, Ljava/lang/StringBuilder;.<init>:()V // method@0039
+0009ba: 6e20 3d00 0200                         |0011: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+0009c0: 6e20 3d00 1200                         |0014: invoke-virtual {v2, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+0009c6: 6e10 3e00 0200                         |0017: invoke-virtual {v2}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@003e
+0009cc: 0c00                                   |001a: move-result-object v0
+0009ce: 1a01 6f00                              |001b: const-string v1, "ab" // string@006f
+0009d2: 1202                                   |001d: const/4 v2, #int 0 // #0
+0009d4: 1263                                   |001e: const/4 v3, #int 6 // #6
+0009d6: 1204                                   |001f: const/4 v4, #int 0 // #0
+0009d8: 7154 0e00 2132                         |0020: invoke-static {v1, v2, v2, v3, v4}, Lfx/kotlin/multifile/Multi;.pad$default:(Ljava/lang/String;ICILjava/lang/Object;)Ljava/lang/String; // method@000e
+0009de: 0c01                                   |0023: move-result-object v1
+0009e0: 1a05 7500                              |0024: const-string v5, "cd" // string@0075
+0009e4: 1236                                   |0026: const/4 v6, #int 3 // #3
+0009e6: 1247                                   |0027: const/4 v7, #int 4 // #4
+0009e8: 7154 0e00 6572                         |0028: invoke-static {v5, v6, v2, v7, v4}, Lfx/kotlin/multifile/Multi;.pad$default:(Ljava/lang/String;ICILjava/lang/Object;)Ljava/lang/String; // method@000e
+0009ee: 0c02                                   |002b: move-result-object v2
+0009f0: 1a05 7a00                              |002c: const-string v5, "ef" // string@007a
+0009f4: 1308 2d00                              |002e: const/16 v8, #int 45 // #2d
+0009f8: 7130 0d00 7508                         |0030: invoke-static {v5, v7, v8}, Lfx/kotlin/multifile/Multi;.pad:(Ljava/lang/String;IC)Ljava/lang/String; // method@000d
+0009fe: 0c05                                   |0033: move-result-object v5
+000a00: 2208 1400                              |0034: new-instance v8, Ljava/lang/StringBuilder; // type@0014
+000a04: 7010 3900 0800                         |0036: invoke-direct {v8}, Ljava/lang/StringBuilder;.<init>:()V // method@0039
+000a0a: 6e20 3d00 1800                         |0039: invoke-virtual {v8, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000a10: 6e20 3d00 2800                         |003c: invoke-virtual {v8, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000a16: 6e20 3d00 5800                         |003f: invoke-virtual {v8, v5}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000a1c: 6e10 3e00 0800                         |0042: invoke-virtual {v8}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@003e
+000a22: 0c01                                   |0045: move-result-object v1
+000a24: 1a02 8900                              |0046: const-string v2, "hello" // string@0089
+000a28: 7110 1100 0200                         |0048: invoke-static {v2}, Lfx/kotlin/multifile/Multi;.shout:(Ljava/lang/String;)Ljava/lang/String; // method@0011
+000a2e: 0c02                                   |004b: move-result-object v2
+000a30: 1a05 2200                              |004c: const-string v5, "Ada Lovelace King" // string@0022
+000a34: 7110 0400 0500                         |004e: invoke-static {v5}, Lfx/kotlin/multifile/Multi;.getInitials:(Ljava/lang/String;)Ljava/lang/String; // method@0004
+000a3a: 0c05                                   |0051: move-result-object v5
+000a3c: 2208 1400                              |0052: new-instance v8, Ljava/lang/StringBuilder; // type@0014
+000a40: 7010 3900 0800                         |0054: invoke-direct {v8}, Ljava/lang/StringBuilder;.<init>:()V // method@0039
+000a46: 6e20 3d00 2800                         |0057: invoke-virtual {v8, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000a4c: 1a02 0500                              |005a: const-string v2, " " // string@0005
+000a50: 6e20 3d00 2800                         |005c: invoke-virtual {v8, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000a56: 6e20 3d00 5800                         |005f: invoke-virtual {v8, v5}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000a5c: 6e10 3e00 0800                         |0062: invoke-virtual {v8}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@003e
+000a62: 0c05                                   |0065: move-result-object v5
+000a64: 7100 0300 0000                         |0066: invoke-static {}, Lfx/kotlin/multifile/Multi;.getHits:()I // method@0003
+000a6a: 0a08                                   |0069: move-result v8
+000a6c: 1a09 c000                              |006a: const-string v9, "z" // string@00c0
+000a70: 7110 1400 0900                         |006c: invoke-static {v9}, Lfx/kotlin/multifile/Multi;.wrap:(Ljava/lang/String;)Ljava/lang/String; // method@0014
+000a76: 0c09                                   |006f: move-result-object v9
+000a78: 7100 0300 0000                         |0070: invoke-static {}, Lfx/kotlin/multifile/Multi;.getHits:()I // method@0003
+000a7e: 0a0a                                   |0073: move-result v10
+000a80: b18a                                   |0074: sub-int/2addr v10, v8
+000a82: 7110 3200 0a00                         |0075: invoke-static {v10}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@0032
+000a88: 0c08                                   |0078: move-result-object v8
+000a8a: 7120 4700 8900                         |0079: invoke-static {v9, v8}, Lkotlin/TuplesKt;.to:(Ljava/lang/Object;Ljava/lang/Object;)Lkotlin/Pair; // method@0047
+000a90: 0c08                                   |007c: move-result-object v8
+000a92: 6e10 4500 0800                         |007d: invoke-virtual {v8}, Lkotlin/Pair;.component1:()Ljava/lang/Object; // method@0045
+000a98: 0c09                                   |0080: move-result-object v9
+000a9a: 1f09 1300                              |0081: check-cast v9, Ljava/lang/String; // type@0013
+000a9e: 6e10 4600 0800                         |0083: invoke-virtual {v8}, Lkotlin/Pair;.component2:()Ljava/lang/Object; // method@0046
+000aa4: 0c08                                   |0086: move-result-object v8
+000aa6: 1f08 1100                              |0087: check-cast v8, Ljava/lang/Number; // type@0011
+000aaa: 6e10 3400 0800                         |0089: invoke-virtual {v8}, Ljava/lang/Number;.intValue:()I // method@0034
+000ab0: 0a08                                   |008c: move-result v8
+000ab2: 1a0a 1400                              |008d: const-string v10, "1" // string@0014
+000ab6: 7154 0b00 4a34                         |008f: invoke-static {v10, v4, v4, v3, v4}, Lfx/kotlin/multifile/Multi;.join$default:(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String; // method@000b
+000abc: 0c03                                   |0092: move-result-object v3
+000abe: 1a0a 1500                              |0093: const-string v10, "2" // string@0015
+000ac2: 1a0b 1600                              |0095: const-string v11, "3" // string@0016
+000ac6: 7154 0b00 ba74                         |0097: invoke-static {v10, v11, v4, v7, v4}, Lfx/kotlin/multifile/Multi;.join$default:(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String; // method@000b
+000acc: 0c04                                   |009a: move-result-object v4
+000ace: 1a0a 1800                              |009b: const-string v10, "5" // string@0018
+000ad2: 1a0b 1900                              |009d: const-string v11, "6" // string@0019
+000ad6: 1a0c 1700                              |009f: const-string v12, "4" // string@0017
+000ada: 7130 0a00 ac0b                         |00a1: invoke-static {v12, v10, v11}, Lfx/kotlin/multifile/Multi;.join:(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String; // method@000a
+000ae0: 0c0a                                   |00a4: move-result-object v10
+000ae2: 7100 0500 0000                         |00a5: invoke-static {}, Lfx/kotlin/multifile/Multi;.getLastName:()Ljava/lang/String; // method@0005
+000ae8: 0c0b                                   |00a8: move-result-object v11
+000aea: 220c 1400                              |00a9: new-instance v12, Ljava/lang/StringBuilder; // type@0014
+000aee: 7010 3900 0c00                         |00ab: invoke-direct {v12}, Ljava/lang/StringBuilder;.<init>:()V // method@0039
+000af4: 6e20 3d00 3c00                         |00ae: invoke-virtual {v12, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000afa: 6e20 3d00 4c00                         |00b1: invoke-virtual {v12, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000b00: 6e20 3d00 ac00                         |00b4: invoke-virtual {v12, v10}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000b06: 6e20 3d00 bc00                         |00b7: invoke-virtual {v12, v11}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000b0c: 6e10 3e00 0c00                         |00ba: invoke-virtual {v12}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@003e
+000b12: 0c03                                   |00bd: move-result-object v3
+000b14: 7100 0700 0000                         |00be: invoke-static {}, Lfx/kotlin/multifile/Multi;.getTwice:()I // method@0007
+000b1a: 0a04                                   |00c1: move-result v4
+000b1c: 7110 3200 0600                         |00c2: invoke-static {v6}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@0032
+000b22: 0c06                                   |00c5: move-result-object v6
+000b24: 130a 0900                              |00c6: const/16 v10, #int 9 // #9
+000b28: 7110 3200 0a00                         |00c8: invoke-static {v10}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@0032
+000b2e: 0c0a                                   |00cb: move-result-object v10
+000b30: 7110 3200 0700                         |00cc: invoke-static {v7}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@0032
+000b36: 0c0b                                   |00cf: move-result-object v11
+000b38: 2430 2800 a60b                         |00d0: filled-new-array {v6, v10, v11}, [Ljava/lang/Integer; // type@0028
+000b3e: 0c06                                   |00d3: move-result-object v6
+000b40: 7110 4a00 0600                         |00d4: invoke-static {v6}, Lkotlin/collections/CollectionsKt;.listOf:([Ljava/lang/Object;)Ljava/util/List; // method@004a
+000b46: 0c06                                   |00d7: move-result-object v6
+000b48: 7110 0c00 0600                         |00d8: invoke-static {v6}, Lfx/kotlin/multifile/Multi;.largest:(Ljava/util/List;)Ljava/lang/Comparable; // method@000c
+000b4e: 0c06                                   |00db: move-result-object v6
+000b50: 7100 4800 0000                         |00dc: invoke-static {}, Lkotlin/collections/CollectionsKt;.emptyList:()Ljava/util/List; // method@0048
+000b56: 0c0a                                   |00df: move-result-object v10
+000b58: 7110 0c00 0a00                         |00e0: invoke-static {v10}, Lfx/kotlin/multifile/Multi;.largest:(Ljava/util/List;)Ljava/lang/Comparable; // method@000c
+000b5e: 0c0a                                   |00e3: move-result-object v10
+000b60: 7100 0600 0000                         |00e4: invoke-static {}, Lfx/kotlin/multifile/Multi;.getLazyValue:()Ljava/lang/String; // method@0006
+000b66: 0c0b                                   |00e7: move-result-object v11
+000b68: 220c 1400                              |00e8: new-instance v12, Ljava/lang/StringBuilder; // type@0014
+000b6c: 7010 3900 0c00                         |00ea: invoke-direct {v12}, Ljava/lang/StringBuilder;.<init>:()V // method@0039
+000b72: 6e20 3b00 4c00                         |00ed: invoke-virtual {v12, v4}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@003b
+000b78: 6e20 3d00 2c00                         |00f0: invoke-virtual {v12, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000b7e: 6e20 3c00 6c00                         |00f3: invoke-virtual {v12, v6}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@003c
+000b84: 6e20 3d00 2c00                         |00f6: invoke-virtual {v12, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000b8a: 6e20 3c00 ac00                         |00f9: invoke-virtual {v12, v10}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@003c
+000b90: 6e20 3d00 2c00                         |00fc: invoke-virtual {v12, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000b96: 6e20 3d00 bc00                         |00ff: invoke-virtual {v12, v11}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000b9c: 1a04 0700                              |0102: const-string v4, " a" // string@0007
+000ba0: 6e20 3d00 4c00                         |0104: invoke-virtual {v12, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000ba6: 6e10 3e00 0c00                         |0107: invoke-virtual {v12}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@003e
+000bac: 0c04                                   |010a: move-result-object v4
+000bae: 1226                                   |010b: const/4 v6, #int 2 // #2
+000bb0: 7110 2f00 0600                         |010c: invoke-static {v6}, Lfx/kotlin/multifile/Renamed;.renamed:(I)I // method@002f
+000bb6: 0a06                                   |010f: move-result v6
+000bb8: 7110 2e00 0700                         |0110: invoke-static {v7}, Lfx/kotlin/multifile/Renamed;.plusOne:(I)I // method@002e
+000bbe: 0a07                                   |0113: move-result v7
+000bc0: 220a 1400                              |0114: new-instance v10, Ljava/lang/StringBuilder; // type@0014
+000bc4: 7010 3900 0a00                         |0116: invoke-direct {v10}, Ljava/lang/StringBuilder;.<init>:()V // method@0039
+000bca: 6e20 3b00 6a00                         |0119: invoke-virtual {v10, v6}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@003b
+000bd0: 6e20 3d00 2a00                         |011c: invoke-virtual {v10, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000bd6: 6e20 3b00 7a00                         |011f: invoke-virtual {v10, v7}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@003b
+000bdc: 1a06 0600                              |0122: const-string v6, " 7" // string@0006
+000be0: 6e20 3d00 6a00                         |0124: invoke-virtual {v10, v6}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000be6: 6e10 3e00 0a00                         |0127: invoke-virtual {v10}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@003e
+000bec: 0c06                                   |012a: move-result-object v6
+000bee: 7100 0300 0000                         |012b: invoke-static {}, Lfx/kotlin/multifile/Multi;.getHits:()I // method@0003
+000bf4: 0a07                                   |012e: move-result v7
+000bf6: 220a 1400                              |012f: new-instance v10, Ljava/lang/StringBuilder; // type@0014
+000bfa: 7020 3a00 0a00                         |0131: invoke-direct {v10, v0}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@003a
+000c00: 6e20 3d00 2a00                         |0134: invoke-virtual {v10, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000c06: 6e20 3d00 1a00                         |0137: invoke-virtual {v10, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000c0c: 6e20 3d00 2a00                         |013a: invoke-virtual {v10, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000c12: 6e20 3d00 5a00                         |013d: invoke-virtual {v10, v5}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000c18: 6e20 3d00 2a00                         |0140: invoke-virtual {v10, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000c1e: 6e20 3d00 9a00                         |0143: invoke-virtual {v10, v9}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000c24: 6e20 3d00 2a00                         |0146: invoke-virtual {v10, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000c2a: 6e20 3b00 8a00                         |0149: invoke-virtual {v10, v8}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@003b
+000c30: 6e20 3d00 2a00                         |014c: invoke-virtual {v10, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000c36: 6e20 3d00 3a00                         |014f: invoke-virtual {v10, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000c3c: 6e20 3d00 2a00                         |0152: invoke-virtual {v10, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000c42: 6e20 3d00 4a00                         |0155: invoke-virtual {v10, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000c48: 6e20 3d00 2a00                         |0158: invoke-virtual {v10, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000c4e: 6e20 3d00 6a00                         |015b: invoke-virtual {v10, v6}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000c54: 6e20 3d00 2a00                         |015e: invoke-virtual {v10, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000c5a: 6e20 3b00 7a00                         |0161: invoke-virtual {v10, v7}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@003b
+000c60: 6e10 3e00 0a00                         |0164: invoke-virtual {v10}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@003e
+000c66: 0c00                                   |0167: move-result-object v0
+000c68: 1100                                   |0168: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=4
+        0x001b line=5
+        0x0046 line=6
+        0x0066 line=18
+        0x006a line=7
+        0x0070 line=20
+        0x007d line=7
+        0x008d line=8
+        0x00be line=9
+        0x010c line=10
+        0x012b line=11
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 97 (SourceFile)
+
+Class #1            -
+  Class descriptor  : 'Lfx/kotlin/multifile/Multi;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/kotlin/multifile/Multi;)
+      name          : 'PART_A'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      value         : "a"
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/multifile/Multi;)
+      name          : 'getHits'
+      type          : '()I'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 5 16-bit code units
+00111c:                                        |[00111c] fx.kotlin.multifile.Multi.getHits:()I
+00112c: 7100 1800 0000                         |0000: invoke-static {}, Lfx/kotlin/multifile/Multi__PartAKt;.getHits:()I // method@0018
+001132: 0a00                                   |0003: move-result v0
+001134: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+      locals        :
+
+    #1              : (in Lfx/kotlin/multifile/Multi;)
+      name          : 'getInitials'
+      type          : '(Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+001170:                                        |[001170] fx.kotlin.multifile.Multi.getInitials:(Ljava/lang/String;)Ljava/lang/String;
+001180: 7110 1900 0000                         |0000: invoke-static {v0}, Lfx/kotlin/multifile/Multi__PartAKt;.getInitials:(Ljava/lang/String;)Ljava/lang/String; // method@0019
+001186: 0c00                                   |0003: move-result-object v0
+001188: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+      locals        :
+        0x0000 - 0x0005 reg=0 (null) Ljava/lang/String;
+
+    #2              : (in Lfx/kotlin/multifile/Multi;)
+      name          : 'getLastName'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 5 16-bit code units
+00118c:                                        |[00118c] fx.kotlin.multifile.Multi.getLastName:()Ljava/lang/String;
+00119c: 7100 2300 0000                         |0000: invoke-static {}, Lfx/kotlin/multifile/Multi__PartBKt;.getLastName:()Ljava/lang/String; // method@0023
+0011a2: 0c00                                   |0003: move-result-object v0
+0011a4: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+      locals        :
+
+    #3              : (in Lfx/kotlin/multifile/Multi;)
+      name          : 'getLazyValue'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 5 16-bit code units
+0011a8:                                        |[0011a8] fx.kotlin.multifile.Multi.getLazyValue:()Ljava/lang/String;
+0011b8: 7100 2400 0000                         |0000: invoke-static {}, Lfx/kotlin/multifile/Multi__PartBKt;.getLazyValue:()Ljava/lang/String; // method@0024
+0011be: 0c00                                   |0003: move-result-object v0
+0011c0: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+      locals        :
+
+    #4              : (in Lfx/kotlin/multifile/Multi;)
+      name          : 'getTwice'
+      type          : '()I'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 5 16-bit code units
+001138:                                        |[001138] fx.kotlin.multifile.Multi.getTwice:()I
+001148: 7100 2500 0000                         |0000: invoke-static {}, Lfx/kotlin/multifile/Multi__PartBKt;.getTwice:()I // method@0025
+00114e: 0a00                                   |0003: move-result v0
+001150: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+      locals        :
+
+    #5              : (in Lfx/kotlin/multifile/Multi;)
+      name          : 'join'
+      type          : '(Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+0011e0:                                        |[0011e0] fx.kotlin.multifile.Multi.join:(Ljava/lang/String;)Ljava/lang/String;
+0011f0: 7110 2600 0000                         |0000: invoke-static {v0}, Lfx/kotlin/multifile/Multi__PartBKt;.join:(Ljava/lang/String;)Ljava/lang/String; // method@0026
+0011f6: 0c00                                   |0003: move-result-object v0
+0011f8: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+      locals        :
+        0x0000 - 0x0005 reg=0 (null) Ljava/lang/String;
+
+    #6              : (in Lfx/kotlin/multifile/Multi;)
+      name          : 'join'
+      type          : '(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 5 16-bit code units
+0011fc:                                        |[0011fc] fx.kotlin.multifile.Multi.join:(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+00120c: 7120 2700 1000                         |0000: invoke-static {v0, v1}, Lfx/kotlin/multifile/Multi__PartBKt;.join:(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String; // method@0027
+001212: 0c00                                   |0003: move-result-object v0
+001214: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+      locals        :
+        0x0000 - 0x0005 reg=0 (null) Ljava/lang/String;
+        0x0000 - 0x0005 reg=1 (null) Ljava/lang/String;
+
+    #7              : (in Lfx/kotlin/multifile/Multi;)
+      name          : 'join'
+      type          : '(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 3
+      insns size    : 5 16-bit code units
+001218:                                        |[001218] fx.kotlin.multifile.Multi.join:(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+001228: 7130 2800 1002                         |0000: invoke-static {v0, v1, v2}, Lfx/kotlin/multifile/Multi__PartBKt;.join:(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String; // method@0028
+00122e: 0c00                                   |0003: move-result-object v0
+001230: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+      locals        :
+        0x0000 - 0x0005 reg=0 (null) Ljava/lang/String;
+        0x0000 - 0x0005 reg=1 (null) Ljava/lang/String;
+        0x0000 - 0x0005 reg=2 (null) Ljava/lang/String;
+
+    #8              : (in Lfx/kotlin/multifile/Multi;)
+      name          : 'join$default'
+      type          : '(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String;'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 5
+      ins           : 5
+      outs          : 5
+      insns size    : 5 16-bit code units
+0011c4:                                        |[0011c4] fx.kotlin.multifile.Multi.join$default:(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String;
+0011d4: 7154 2900 1032                         |0000: invoke-static {v0, v1, v2, v3, v4}, Lfx/kotlin/multifile/Multi__PartBKt;.join$default:(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String; // method@0029
+0011da: 0c00                                   |0003: move-result-object v0
+0011dc: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+      locals        :
+        0x0000 - 0x0005 reg=0 (null) Ljava/lang/String;
+        0x0000 - 0x0005 reg=1 (null) Ljava/lang/String;
+        0x0000 - 0x0005 reg=2 (null) Ljava/lang/String;
+        0x0000 - 0x0005 reg=3 (null) I
+        0x0000 - 0x0005 reg=4 (null) Ljava/lang/Object;
+
+    #9              : (in Lfx/kotlin/multifile/Multi;)
+      name          : 'largest'
+      type          : '(Ljava/util/List;)Ljava/lang/Comparable;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+001154:                                        |[001154] fx.kotlin.multifile.Multi.largest:(Ljava/util/List;)Ljava/lang/Comparable;
+001164: 7110 2a00 0000                         |0000: invoke-static {v0}, Lfx/kotlin/multifile/Multi__PartBKt;.largest:(Ljava/util/List;)Ljava/lang/Comparable; // method@002a
+00116a: 0c00                                   |0003: move-result-object v0
+00116c: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+      locals        :
+        0x0000 - 0x0005 reg=0 (null) Ljava/util/List;
+
+    #10              : (in Lfx/kotlin/multifile/Multi;)
+      name          : 'pad'
+      type          : '(Ljava/lang/String;IC)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 3
+      insns size    : 5 16-bit code units
+001250:                                        |[001250] fx.kotlin.multifile.Multi.pad:(Ljava/lang/String;IC)Ljava/lang/String;
+001260: 7130 1a00 1002                         |0000: invoke-static {v0, v1, v2}, Lfx/kotlin/multifile/Multi__PartAKt;.pad:(Ljava/lang/String;IC)Ljava/lang/String; // method@001a
+001266: 0c00                                   |0003: move-result-object v0
+001268: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+      locals        :
+        0x0000 - 0x0005 reg=0 (null) Ljava/lang/String;
+        0x0000 - 0x0005 reg=1 (null) I
+        0x0000 - 0x0005 reg=2 (null) C
+
+    #11              : (in Lfx/kotlin/multifile/Multi;)
+      name          : 'pad$default'
+      type          : '(Ljava/lang/String;ICILjava/lang/Object;)Ljava/lang/String;'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 5
+      ins           : 5
+      outs          : 5
+      insns size    : 5 16-bit code units
+001234:                                        |[001234] fx.kotlin.multifile.Multi.pad$default:(Ljava/lang/String;ICILjava/lang/Object;)Ljava/lang/String;
+001244: 7154 1b00 1032                         |0000: invoke-static {v0, v1, v2, v3, v4}, Lfx/kotlin/multifile/Multi__PartAKt;.pad$default:(Ljava/lang/String;ICILjava/lang/Object;)Ljava/lang/String; // method@001b
+00124a: 0c00                                   |0003: move-result-object v0
+00124c: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+      locals        :
+        0x0000 - 0x0005 reg=0 (null) Ljava/lang/String;
+        0x0000 - 0x0005 reg=1 (null) I
+        0x0000 - 0x0005 reg=2 (null) C
+        0x0000 - 0x0005 reg=3 (null) I
+        0x0000 - 0x0005 reg=4 (null) Ljava/lang/Object;
+
+    #12              : (in Lfx/kotlin/multifile/Multi;)
+      name          : 'setHits'
+      type          : '(I)V'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0012dc:                                        |[0012dc] fx.kotlin.multifile.Multi.setHits:(I)V
+0012ec: 7110 1c00 0000                         |0000: invoke-static {v0}, Lfx/kotlin/multifile/Multi__PartAKt;.setHits:(I)V // method@001c
+0012f2: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+      locals        :
+        0x0000 - 0x0004 reg=0 (null) I
+
+    #13              : (in Lfx/kotlin/multifile/Multi;)
+      name          : 'setLastName'
+      type          : '(Ljava/lang/String;)V'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0012f4:                                        |[0012f4] fx.kotlin.multifile.Multi.setLastName:(Ljava/lang/String;)V
+001304: 7110 2c00 0000                         |0000: invoke-static {v0}, Lfx/kotlin/multifile/Multi__PartBKt;.setLastName:(Ljava/lang/String;)V // method@002c
+00130a: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+      locals        :
+        0x0000 - 0x0004 reg=0 (null) Ljava/lang/String;
+
+    #14              : (in Lfx/kotlin/multifile/Multi;)
+      name          : 'shout'
+      type          : '(Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+00126c:                                        |[00126c] fx.kotlin.multifile.Multi.shout:(Ljava/lang/String;)Ljava/lang/String;
+00127c: 7110 1d00 0000                         |0000: invoke-static {v0}, Lfx/kotlin/multifile/Multi__PartAKt;.shout:(Ljava/lang/String;)Ljava/lang/String; // method@001d
+001282: 0c00                                   |0003: move-result-object v0
+001284: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+      locals        :
+        0x0000 - 0x0005 reg=0 (null) Ljava/lang/String;
+
+    #15              : (in Lfx/kotlin/multifile/Multi;)
+      name          : 'suffix'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 5 16-bit code units
+001288:                                        |[001288] fx.kotlin.multifile.Multi.suffix:()Ljava/lang/String;
+001298: 7100 2d00 0000                         |0000: invoke-static {}, Lfx/kotlin/multifile/Multi__PartBKt;.suffix:()Ljava/lang/String; // method@002d
+00129e: 0c00                                   |0003: move-result-object v0
+0012a0: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+      locals        :
+
+    #16              : (in Lfx/kotlin/multifile/Multi;)
+      name          : 'timed'
+      type          : '(Lkotlin/jvm/functions/Function0;)Lkotlin/Pair;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+0012c0:                                        |[0012c0] fx.kotlin.multifile.Multi.timed:(Lkotlin/jvm/functions/Function0;)Lkotlin/Pair;
+0012d0: 7110 1e00 0000                         |0000: invoke-static {v0}, Lfx/kotlin/multifile/Multi__PartAKt;.timed:(Lkotlin/jvm/functions/Function0;)Lkotlin/Pair; // method@001e
+0012d6: 0c00                                   |0003: move-result-object v0
+0012d8: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+      locals        :
+        0x0000 - 0x0005 reg=0 (null) Lkotlin/jvm/functions/Function0;
+
+    #17              : (in Lfx/kotlin/multifile/Multi;)
+      name          : 'wrap'
+      type          : '(Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+0012a4:                                        |[0012a4] fx.kotlin.multifile.Multi.wrap:(Ljava/lang/String;)Ljava/lang/String;
+0012b4: 7110 1f00 0000                         |0000: invoke-static {v0}, Lfx/kotlin/multifile/Multi__PartAKt;.wrap:(Ljava/lang/String;)Ljava/lang/String; // method@001f
+0012ba: 0c00                                   |0003: move-result-object v0
+0012bc: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=1
+      locals        :
+        0x0000 - 0x0005 reg=0 (null) Ljava/lang/String;
+
+  Virtual methods   -
+  source_file_idx   : 97 (SourceFile)
+
+Class #2            -
+  Class descriptor  : 'Lfx/kotlin/multifile/Multi__PartAKt$0;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lkotlin/jvm/functions/Function1;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/multifile/Multi__PartAKt$0;)
+      name          : 'invoke'
+      type          : '(Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 7 16-bit code units
+000ca8:                                        |[000ca8] fx.kotlin.multifile.Multi__PartAKt$0.invoke:(Ljava/lang/Object;)Ljava/lang/Object;
+000cb8: 1f01 1300                              |0000: check-cast v1, Ljava/lang/String; // type@0013
+000cbc: 7110 1600 0100                         |0002: invoke-static {v1}, Lfx/kotlin/multifile/Multi__PartAKt;.$r8$lambda$Rgvg_C_YLmiNJOm4yYhAnYzWobM:(Ljava/lang/String;)Ljava/lang/CharSequence; // method@0016
+000cc2: 0c00                                   |0005: move-result-object v0
+000cc4: 1100                                   |0006: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 97 (SourceFile)
+
+Class #3            -
+  Class descriptor  : 'Lfx/kotlin/multifile/Multi__PartAKt;'
+  Access flags      : 0x1010 (FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/kotlin/multifile/Multi__PartAKt;)
+      name          : 'hits'
+      type          : 'I'
+      access        : 0x000a (PRIVATE STATIC)
+      value         : 0
+    #1              : (in Lfx/kotlin/multifile/Multi__PartAKt;)
+      name          : 'prefix'
+      type          : 'Ljava/lang/String;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      value         : "<"
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/multifile/Multi__PartAKt;)
+      name          : '$r8$lambda$Rgvg_C_YLmiNJOm4yYhAnYzWobM'
+      type          : '(Ljava/lang/String;)Ljava/lang/CharSequence;'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+000ce0:                                        |[000ce0] fx.kotlin.multifile.Multi__PartAKt.$r8$lambda$Rgvg_C_YLmiNJOm4yYhAnYzWobM:(Ljava/lang/String;)Ljava/lang/CharSequence;
+000cf0: 7110 1700 0000                         |0000: invoke-static {v0}, Lfx/kotlin/multifile/Multi__PartAKt;._get_initials_$lambda$1$Multi__PartAKt:(Ljava/lang/String;)Ljava/lang/CharSequence; // method@0017
+000cf6: 0c00                                   |0003: move-result-object v0
+000cf8: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/multifile/Multi__PartAKt;)
+      name          : '_get_initials_$lambda$1$Multi__PartAKt'
+      type          : '(Ljava/lang/String;)Ljava/lang/CharSequence;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 12 16-bit code units
+000cfc:                                        |[000cfc] fx.kotlin.multifile.Multi__PartAKt._get_initials_$lambda$1$Multi__PartAKt:(Ljava/lang/String;)Ljava/lang/CharSequence;
+000d0c: 6e10 3600 0000                         |0000: invoke-virtual {v0}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0036
+000d12: 7110 4e00 0000                         |0003: invoke-static {v0}, Lkotlin/text/StringsKt;.first:(Ljava/lang/CharSequence;)C // method@004e
+000d18: 0a00                                   |0006: move-result v0
+000d1a: 7110 3800 0000                         |0007: invoke-static {v0}, Ljava/lang/String;.valueOf:(C)Ljava/lang/String; // method@0038
+000d20: 0c00                                   |000a: move-result-object v0
+000d22: 1100                                   |000b: return-object v0
+      catches       : (none)
+      positions     :
+        0x0003 line=27
+      locals        :
+        0x0000 - 0x000c reg=0 (null) Ljava/lang/String;
+
+    #2              : (in Lfx/kotlin/multifile/Multi__PartAKt;)
+      name          : 'getHits'
+      type          : '()I'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 3 16-bit code units
+000cc8:                                        |[000cc8] fx.kotlin.multifile.Multi__PartAKt.getHits:()I
+000cd8: 6000 0100                              |0000: sget v0, Lfx/kotlin/multifile/Multi__PartAKt;.hits:I // field@0001
+000cdc: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=10
+      locals        :
+
+    #3              : (in Lfx/kotlin/multifile/Multi__PartAKt;)
+      name          : 'getInitials'
+      type          : '(Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 10
+      ins           : 1
+      outs          : 9
+      insns size    : 71 16-bit code units
+000d24:                                        |[000d24] fx.kotlin.multifile.Multi__PartAKt.getInitials:(Ljava/lang/String;)Ljava/lang/String;
+000d34: 6e10 3600 0900                         |0000: invoke-virtual {v9}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0036
+000d3a: 1210                                   |0003: const/4 v0, #int 1 // #1
+000d3c: 2302 2700                              |0004: new-array v2, v0, [C // type@0027
+000d40: 1300 2000                              |0006: const/16 v0, #int 32 // #20
+000d44: 1201                                   |0008: const/4 v1, #int 0 // #0
+000d46: 5000 0201                              |0009: aput-char v0, v2, v1
+000d4a: 1265                                   |000b: const/4 v5, #int 6 // #6
+000d4c: 1206                                   |000c: const/4 v6, #int 0 // #0
+000d4e: 1203                                   |000d: const/4 v3, #int 0 // #0
+000d50: 1204                                   |000e: const/4 v4, #int 0 // #0
+000d52: 0791                                   |000f: move-object v1, v9
+000d54: 7706 5000 0100                         |0010: invoke-static/range {v1, v2, v3, v4, v5, v6}, Lkotlin/text/StringsKt;.split$default:(Ljava/lang/CharSequence;[CZIILjava/lang/Object;)Ljava/util/List; // method@0050
+000d5a: 0c09                                   |0013: move-result-object v9
+000d5c: 2200 1600                              |0014: new-instance v0, Ljava/util/ArrayList; // type@0016
+000d60: 7010 3f00 0000                         |0016: invoke-direct {v0}, Ljava/util/ArrayList;.<init>:()V // method@003f
+000d66: 7210 3300 0900                         |0019: invoke-interface {v9}, Ljava/lang/Iterable;.iterator:()Ljava/util/Iterator; // method@0033
+000d6c: 0c09                                   |001c: move-result-object v9
+000d6e: 7210 4100 0900                         |001d: invoke-interface {v9}, Ljava/util/Iterator;.hasNext:()Z // method@0041
+000d74: 0a01                                   |0020: move-result v1
+000d76: 3801 1300                              |0021: if-eqz v1, 0034 // +0013
+000d7a: 7210 4200 0900                         |0023: invoke-interface {v9}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0042
+000d80: 0c01                                   |0026: move-result-object v1
+000d82: 0712                                   |0027: move-object v2, v1
+000d84: 1f02 1300                              |0028: check-cast v2, Ljava/lang/String; // type@0013
+000d88: 7210 3100 0200                         |002a: invoke-interface {v2}, Ljava/lang/CharSequence;.length:()I // method@0031
+000d8e: 0a02                                   |002d: move-result v2
+000d90: 3d02 efff                              |002e: if-lez v2, 001d // -0011
+000d94: 7220 4000 1000                         |0030: invoke-interface {v0, v1}, Ljava/util/Collection;.add:(Ljava/lang/Object;)Z // method@0040
+000d9a: 28ea                                   |0033: goto 001d // -0016
+000d9c: 2206 0600                              |0034: new-instance v6, Lfx/kotlin/multifile/Multi__PartAKt$0; // type@0006
+000da0: 7010 3500 0600                         |0036: invoke-direct {v6}, Ljava/lang/Object;.<init>:()V // method@0035
+000da6: 1307 1e00                              |0039: const/16 v7, #int 30 // #1e
+000daa: 1208                                   |003b: const/4 v8, #int 0 // #0
+000dac: 1a01 0000                              |003c: const-string v1, "" // string@0000
+000db0: 1202                                   |003e: const/4 v2, #int 0 // #0
+000db2: 1203                                   |003f: const/4 v3, #int 0 // #0
+000db4: 1204                                   |0040: const/4 v4, #int 0 // #0
+000db6: 1205                                   |0041: const/4 v5, #int 0 // #0
+000db8: 7709 4900 0000                         |0042: invoke-static/range {v0, v1, v2, v3, v4, v5, v6, v7, v8}, Lkotlin/collections/CollectionsKt;.joinToString$default:(Ljava/lang/Iterable;Ljava/lang/CharSequence;Ljava/lang/CharSequence;Ljava/lang/CharSequence;ILjava/lang/CharSequence;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ljava/lang/String; // method@0049
+000dbe: 0c09                                   |0045: move-result-object v9
+000dc0: 1109                                   |0046: return-object v9
+      catches       : (none)
+      positions     :
+        0x0004 line=27
+        0x0014 line=36
+        0x0019 line=37
+        0x002a line=27
+        0x0030 line=37
+        0x0034 line=27
+      locals        :
+        0x0000 - 0x0047 reg=9 (null) Ljava/lang/String;
+
+    #4              : (in Lfx/kotlin/multifile/Multi__PartAKt;)
+      name          : 'pad'
+      type          : '(Ljava/lang/String;IC)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 3
+      insns size    : 8 16-bit code units
+000df4:                                        |[000df4] fx.kotlin.multifile.Multi__PartAKt.pad:(Ljava/lang/String;IC)Ljava/lang/String;
+000e04: 6e10 3600 0000                         |0000: invoke-virtual {v0}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0036
+000e0a: 7130 4f00 1002                         |0003: invoke-static {v0, v1, v2}, Lkotlin/text/StringsKt;.padEnd:(Ljava/lang/String;IC)Ljava/lang/String; // method@004f
+000e10: 0c00                                   |0006: move-result-object v0
+000e12: 1100                                   |0007: return-object v0
+      catches       : (none)
+      positions     :
+        0x0003 line=21
+      locals        :
+        0x0000 - 0x0008 reg=0 (null) Ljava/lang/String;
+        0x0000 - 0x0008 reg=1 (null) I
+        0x0000 - 0x0008 reg=2 (null) C
+
+    #5              : (in Lfx/kotlin/multifile/Multi__PartAKt;)
+      name          : 'pad$default'
+      type          : '(Ljava/lang/String;ICILjava/lang/Object;)Ljava/lang/String;'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 5
+      ins           : 5
+      outs          : 3
+      insns size    : 16 16-bit code units
+000dc4:                                        |[000dc4] fx.kotlin.multifile.Multi__PartAKt.pad$default:(Ljava/lang/String;ICILjava/lang/Object;)Ljava/lang/String;
+000dd4: dd04 0302                              |0000: and-int/lit8 v4, v3, #int 2 // #02
+000dd8: 3804 0300                              |0002: if-eqz v4, 0005 // +0003
+000ddc: 1261                                   |0004: const/4 v1, #int 6 // #6
+000dde: dd03 0304                              |0005: and-int/lit8 v3, v3, #int 4 // #04
+000de2: 3803 0400                              |0007: if-eqz v3, 000b // +0004
+000de6: 1302 2e00                              |0009: const/16 v2, #int 46 // #2e
+000dea: 7130 0d00 1002                         |000b: invoke-static {v0, v1, v2}, Lfx/kotlin/multifile/Multi;.pad:(Ljava/lang/String;IC)Ljava/lang/String; // method@000d
+000df0: 0c00                                   |000e: move-result-object v0
+000df2: 1100                                   |000f: return-object v0
+      catches       : (none)
+      positions     :
+        0x000b line=21
+      locals        :
+        0x0000 - 0x0010 reg=0 (null) Ljava/lang/String;
+        0x0000 - 0x0010 reg=1 (null) I
+        0x0000 - 0x0010 reg=2 (null) C
+        0x0000 - 0x0010 reg=3 (null) I
+        0x0000 - 0x0010 reg=4 (null) Ljava/lang/Object;
+
+    #6              : (in Lfx/kotlin/multifile/Multi__PartAKt;)
+      name          : 'setHits'
+      type          : '(I)V'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+000ef8:                                        |[000ef8] fx.kotlin.multifile.Multi__PartAKt.setHits:(I)V
+000f08: 6700 0100                              |0000: sput v0, Lfx/kotlin/multifile/Multi__PartAKt;.hits:I // field@0001
+000f0c: 0e00                                   |0002: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=10
+      locals        :
+        0x0000 - 0x0003 reg=0 (null) I
+
+    #7              : (in Lfx/kotlin/multifile/Multi__PartAKt;)
+      name          : 'shout'
+      type          : '(Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 30 16-bit code units
+000e14:                                        |[000e14] fx.kotlin.multifile.Multi__PartAKt.shout:(Ljava/lang/String;)Ljava/lang/String;
+000e24: 6e10 3600 0100                         |0000: invoke-virtual {v1}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0036
+000e2a: 6200 0700                              |0003: sget-object v0, Ljava/util/Locale;.ROOT:Ljava/util/Locale; // field@0007
+000e2e: 6e20 3700 0100                         |0005: invoke-virtual {v1, v0}, Ljava/lang/String;.toUpperCase:(Ljava/util/Locale;)Ljava/lang/String; // method@0037
+000e34: 0c01                                   |0008: move-result-object v1
+000e36: 6e10 3600 0100                         |0009: invoke-virtual {v1}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0036
+000e3c: 2200 1400                              |000c: new-instance v0, Ljava/lang/StringBuilder; // type@0014
+000e40: 7010 3900 0000                         |000e: invoke-direct {v0}, Ljava/lang/StringBuilder;.<init>:()V // method@0039
+000e46: 6e20 3d00 1000                         |0011: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000e4c: 1a01 0800                              |0014: const-string v1, "!" // string@0008
+000e50: 6e20 3d00 1000                         |0016: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000e56: 6e10 3e00 0000                         |0019: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@003e
+000e5c: 0c01                                   |001c: move-result-object v1
+000e5e: 1101                                   |001d: return-object v1
+      catches       : (none)
+      positions     :
+        0x0003 line=24
+      locals        :
+        0x0000 - 0x001e reg=1 (null) Ljava/lang/String;
+
+    #8              : (in Lfx/kotlin/multifile/Multi__PartAKt;)
+      name          : 'timed'
+      type          : '(Lkotlin/jvm/functions/Function0;)Lkotlin/Pair;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 25 16-bit code units
+000eb4:                                        |[000eb4] fx.kotlin.multifile.Multi__PartAKt.timed:(Lkotlin/jvm/functions/Function0;)Lkotlin/Pair;
+000ec4: 6e10 3600 0200                         |0000: invoke-virtual {v2}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0036
+000eca: 7100 0300 0000                         |0003: invoke-static {}, Lfx/kotlin/multifile/Multi;.getHits:()I // method@0003
+000ed0: 0a00                                   |0006: move-result v0
+000ed2: 7210 4c00 0200                         |0007: invoke-interface {v2}, Lkotlin/jvm/functions/Function0;.invoke:()Ljava/lang/Object; // method@004c
+000ed8: 0c02                                   |000a: move-result-object v2
+000eda: 7100 0300 0000                         |000b: invoke-static {}, Lfx/kotlin/multifile/Multi;.getHits:()I // method@0003
+000ee0: 0a01                                   |000e: move-result v1
+000ee2: b101                                   |000f: sub-int/2addr v1, v0
+000ee4: 7110 3200 0100                         |0010: invoke-static {v1}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@0032
+000eea: 0c00                                   |0013: move-result-object v0
+000eec: 7120 4700 0200                         |0014: invoke-static {v2, v0}, Lkotlin/TuplesKt;.to:(Ljava/lang/Object;Ljava/lang/Object;)Lkotlin/Pair; // method@0047
+000ef2: 0c02                                   |0017: move-result-object v2
+000ef4: 1102                                   |0018: return-object v2
+      catches       : (none)
+      positions     :
+        0x0003 line=31
+        0x0007 line=32
+        0x000b line=33
+      locals        :
+        0x0000 - 0x0019 reg=2 (null) Lkotlin/jvm/functions/Function0;
+
+    #9              : (in Lfx/kotlin/multifile/Multi__PartAKt;)
+      name          : 'wrap'
+      type          : '(Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 2
+      insns size    : 34 16-bit code units
+000e60:                                        |[000e60] fx.kotlin.multifile.Multi__PartAKt.wrap:(Ljava/lang/String;)Ljava/lang/String;
+000e70: 6e10 3600 0300                         |0000: invoke-virtual {v3}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0036
+000e76: 6000 0100                              |0003: sget v0, Lfx/kotlin/multifile/Multi__PartAKt;.hits:I // field@0001
+000e7a: d800 0001                              |0005: add-int/lit8 v0, v0, #int 1 // #01
+000e7e: 6700 0100                              |0007: sput v0, Lfx/kotlin/multifile/Multi__PartAKt;.hits:I // field@0001
+000e82: 6200 0200                              |0009: sget-object v0, Lfx/kotlin/multifile/Multi__PartAKt;.prefix:Ljava/lang/String; // field@0002
+000e86: 7100 1200 0000                         |000b: invoke-static {}, Lfx/kotlin/multifile/Multi;.suffix:()Ljava/lang/String; // method@0012
+000e8c: 0c01                                   |000e: move-result-object v1
+000e8e: 2202 1400                              |000f: new-instance v2, Ljava/lang/StringBuilder; // type@0014
+000e92: 7010 3900 0200                         |0011: invoke-direct {v2}, Ljava/lang/StringBuilder;.<init>:()V // method@0039
+000e98: 6e20 3d00 0200                         |0014: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000e9e: 6e20 3d00 3200                         |0017: invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000ea4: 6e20 3d00 1200                         |001a: invoke-virtual {v2, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+000eaa: 6e10 3e00 0200                         |001d: invoke-virtual {v2}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@003e
+000eb0: 0c03                                   |0020: move-result-object v3
+000eb2: 1103                                   |0021: return-object v3
+      catches       : (none)
+      positions     :
+        0x0003 line=16
+        0x0009 line=17
+      locals        :
+        0x0000 - 0x0022 reg=3 (null) Ljava/lang/String;
+
+  Virtual methods   -
+  source_file_idx   : 97 (SourceFile)
+
+Class #4            -
+  Class descriptor  : 'Lfx/kotlin/multifile/Multi__PartBKt$0;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lkotlin/jvm/functions/Function0;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/multifile/Multi__PartBKt$0;)
+      name          : 'invoke'
+      type          : '()Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 5 16-bit code units
+000f10:                                        |[000f10] fx.kotlin.multifile.Multi__PartBKt$0.invoke:()Ljava/lang/Object;
+000f20: 7100 2100 0000                         |0000: invoke-static {}, Lfx/kotlin/multifile/Multi__PartBKt;.$r8$lambda$NBuD71AXlmfOMAwQtiHp3k6l74k:()Ljava/lang/String; // method@0021
+000f26: 0c00                                   |0003: move-result-object v0
+000f28: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 97 (SourceFile)
+
+Class #5            -
+  Class descriptor  : 'Lfx/kotlin/multifile/Multi__PartBKt;'
+  Access flags      : 0x1010 (FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/kotlin/multifile/Multi__PartBKt;)
+      name          : 'lastName'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+    #1              : (in Lfx/kotlin/multifile/Multi__PartBKt;)
+      name          : 'lazyValue$delegate'
+      type          : 'Lkotlin/Lazy;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/multifile/Multi__PartBKt;)
+      name          : '$r8$lambda$NBuD71AXlmfOMAwQtiHp3k6l74k'
+      type          : '()Ljava/lang/String;'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 5 16-bit code units
+000f6c:                                        |[000f6c] fx.kotlin.multifile.Multi__PartBKt.$r8$lambda$NBuD71AXlmfOMAwQtiHp3k6l74k:()Ljava/lang/String;
+000f7c: 7100 2b00 0000                         |0000: invoke-static {}, Lfx/kotlin/multifile/Multi__PartBKt;.lazyValue_delegate$lambda$0$Multi__PartBKt:()Ljava/lang/String; // method@002b
+000f82: 0c00                                   |0003: move-result-object v0
+000f84: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/multifile/Multi__PartBKt;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 12 16-bit code units
+0010d8:                                        |[0010d8] fx.kotlin.multifile.Multi__PartBKt.<clinit>:()V
+0010e8: 2200 0800                              |0000: new-instance v0, Lfx/kotlin/multifile/Multi__PartBKt$0; // type@0008
+0010ec: 7010 3500 0000                         |0002: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0035
+0010f2: 7110 4400 0000                         |0005: invoke-static {v0}, Lkotlin/LazyKt;.lazy:(Lkotlin/jvm/functions/Function0;)Lkotlin/Lazy; // method@0044
+0010f8: 0c00                                   |0008: move-result-object v0
+0010fa: 6900 0400                              |0009: sput-object v0, Lfx/kotlin/multifile/Multi__PartBKt;.lazyValue$delegate:Lkotlin/Lazy; // field@0004
+0010fe: 0e00                                   |000b: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=27
+      locals        :
+
+    #2              : (in Lfx/kotlin/multifile/Multi__PartBKt;)
+      name          : 'getLastName'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 12 16-bit code units
+000f88:                                        |[000f88] fx.kotlin.multifile.Multi__PartBKt.getLastName:()Ljava/lang/String;
+000f98: 6200 0300                              |0000: sget-object v0, Lfx/kotlin/multifile/Multi__PartBKt;.lastName:Ljava/lang/String; // field@0003
+000f9c: 3800 0300                              |0002: if-eqz v0, 0005 // +0003
+000fa0: 1100                                   |0004: return-object v0
+000fa2: 1a00 9600                              |0005: const-string v0, "lastName" // string@0096
+000fa6: 7110 4d00 0000                         |0007: invoke-static {v0}, Lkotlin/jvm/internal/Intrinsics;.throwUninitializedPropertyAccessException:(Ljava/lang/String;)V // method@004d
+000fac: 1200                                   |000a: const/4 v0, #int 0 // #0
+000fae: 1100                                   |000b: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=10
+      locals        :
+
+    #3              : (in Lfx/kotlin/multifile/Multi__PartBKt;)
+      name          : 'getLazyValue'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 9 16-bit code units
+000fb0:                                        |[000fb0] fx.kotlin.multifile.Multi__PartBKt.getLazyValue:()Ljava/lang/String;
+000fc0: 6200 0400                              |0000: sget-object v0, Lfx/kotlin/multifile/Multi__PartBKt;.lazyValue$delegate:Lkotlin/Lazy; // field@0004
+000fc4: 7210 4300 0000                         |0002: invoke-interface {v0}, Lkotlin/Lazy;.getValue:()Ljava/lang/Object; // method@0043
+000fca: 0c00                                   |0005: move-result-object v0
+000fcc: 1f00 1300                              |0006: check-cast v0, Ljava/lang/String; // type@0013
+000fd0: 1100                                   |0008: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=27
+      locals        :
+
+    #4              : (in Lfx/kotlin/multifile/Multi__PartBKt;)
+      name          : 'getTwice'
+      type          : '()I'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 7 16-bit code units
+000f2c:                                        |[000f2c] fx.kotlin.multifile.Multi__PartBKt.getTwice:()I
+000f3c: 7100 0300 0000                         |0000: invoke-static {}, Lfx/kotlin/multifile/Multi;.getHits:()I // method@0003
+000f42: 0a00                                   |0003: move-result v0
+000f44: e000 0001                              |0004: shl-int/lit8 v0, v0, #int 1 // #01
+000f48: 0f00                                   |0006: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=14
+      locals        :
+
+    #5              : (in Lfx/kotlin/multifile/Multi__PartBKt;)
+      name          : 'join'
+      type          : '(Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 5
+      insns size    : 10 16-bit code units
+001008:                                        |[001008] fx.kotlin.multifile.Multi__PartBKt.join:(Ljava/lang/String;)Ljava/lang/String;
+001018: 6e10 3600 0200                         |0000: invoke-virtual {v2}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0036
+00101e: 1200                                   |0003: const/4 v0, #int 0 // #0
+001020: 1261                                   |0004: const/4 v1, #int 6 // #6
+001022: 7150 0b00 0210                         |0005: invoke-static {v2, v0, v0, v1, v0}, Lfx/kotlin/multifile/Multi;.join$default:(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String; // method@000b
+001028: 0c02                                   |0008: move-result-object v2
+00102a: 1102                                   |0009: return-object v2
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #6              : (in Lfx/kotlin/multifile/Multi__PartBKt;)
+      name          : 'join'
+      type          : '(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 4
+      ins           : 2
+      outs          : 5
+      insns size    : 13 16-bit code units
+00102c:                                        |[00102c] fx.kotlin.multifile.Multi__PartBKt.join:(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+00103c: 6e10 3600 0200                         |0000: invoke-virtual {v2}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0036
+001042: 6e10 3600 0300                         |0003: invoke-virtual {v3}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0036
+001048: 1200                                   |0006: const/4 v0, #int 0 // #0
+00104a: 1241                                   |0007: const/4 v1, #int 4 // #4
+00104c: 7150 0b00 3210                         |0008: invoke-static {v2, v3, v0, v1, v0}, Lfx/kotlin/multifile/Multi;.join$default:(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String; // method@000b
+001052: 0c02                                   |000b: move-result-object v2
+001054: 1102                                   |000c: return-object v2
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #7              : (in Lfx/kotlin/multifile/Multi__PartBKt;)
+      name          : 'join'
+      type          : '(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 4
+      ins           : 3
+      outs          : 2
+      insns size    : 31 16-bit code units
+001058:                                        |[001058] fx.kotlin.multifile.Multi__PartBKt.join:(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+001068: 6e10 3600 0100                         |0000: invoke-virtual {v1}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0036
+00106e: 6e10 3600 0200                         |0003: invoke-virtual {v2}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0036
+001074: 6e10 3600 0300                         |0006: invoke-virtual {v3}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0036
+00107a: 7110 1000 0100                         |0009: invoke-static {v1}, Lfx/kotlin/multifile/Multi;.setLastName:(Ljava/lang/String;)V // method@0010
+001080: 2200 1400                              |000c: new-instance v0, Ljava/lang/StringBuilder; // type@0014
+001084: 7010 3900 0000                         |000e: invoke-direct {v0}, Ljava/lang/StringBuilder;.<init>:()V // method@0039
+00108a: 6e20 3d00 1000                         |0011: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+001090: 6e20 3d00 2000                         |0014: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+001096: 6e20 3d00 3000                         |0017: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@003d
+00109c: 6e10 3e00 0000                         |001a: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@003e
+0010a2: 0c01                                   |001d: move-result-object v1
+0010a4: 1101                                   |001e: return-object v1
+      catches       : (none)
+      positions     :
+        0x0009 line=22
+        0x000c line=23
+      locals        :
+        0x0000 - 0x001f reg=1 (null) Ljava/lang/String;
+        0x0000 - 0x001f reg=2 (null) Ljava/lang/String;
+        0x0000 - 0x001f reg=3 (null) Ljava/lang/String;
+
+    #8              : (in Lfx/kotlin/multifile/Multi__PartBKt;)
+      name          : 'join$default'
+      type          : '(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String;'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 5
+      ins           : 5
+      outs          : 3
+      insns size    : 17 16-bit code units
+000fd4:                                        |[000fd4] fx.kotlin.multifile.Multi__PartBKt.join$default:(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String;
+000fe4: dd04 0302                              |0000: and-int/lit8 v4, v3, #int 2 // #02
+000fe8: 3804 0400                              |0002: if-eqz v4, 0006 // +0004
+000fec: 1a01 7200                              |0004: const-string v1, "b" // string@0072
+000ff0: dd03 0304                              |0006: and-int/lit8 v3, v3, #int 4 // #04
+000ff4: 3803 0400                              |0008: if-eqz v3, 000c // +0004
+000ff8: 1a02 7400                              |000a: const-string v2, "c" // string@0074
+000ffc: 7130 0a00 1002                         |000c: invoke-static {v0, v1, v2}, Lfx/kotlin/multifile/Multi;.join:(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String; // method@000a
+001002: 0c00                                   |000f: move-result-object v0
+001004: 1100                                   |0010: return-object v0
+      catches       : (none)
+      positions     :
+        0x0004 line=21
+      locals        :
+        0x0000 - 0x0011 reg=0 (null) Ljava/lang/String;
+        0x0000 - 0x0011 reg=1 (null) Ljava/lang/String;
+        0x0000 - 0x0011 reg=2 (null) Ljava/lang/String;
+        0x0000 - 0x0011 reg=3 (null) I
+        0x0000 - 0x0011 reg=4 (null) Ljava/lang/Object;
+
+    #9              : (in Lfx/kotlin/multifile/Multi__PartBKt;)
+      name          : 'largest'
+      type          : '(Ljava/util/List;)Ljava/lang/Comparable;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 8 16-bit code units
+000f4c:                                        |[000f4c] fx.kotlin.multifile.Multi__PartBKt.largest:(Ljava/util/List;)Ljava/lang/Comparable;
+000f5c: 6e10 3600 0000                         |0000: invoke-virtual {v0}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0036
+000f62: 7110 4b00 0000                         |0003: invoke-static {v0}, Lkotlin/collections/CollectionsKt;.maxOrNull:(Ljava/lang/Iterable;)Ljava/lang/Comparable; // method@004b
+000f68: 0c00                                   |0006: move-result-object v0
+000f6a: 1100                                   |0007: return-object v0
+      catches       : (none)
+      positions     :
+        0x0003 line=17
+      locals        :
+        0x0000 - 0x0008 reg=0 (null) Ljava/util/List;
+
+    #10              : (in Lfx/kotlin/multifile/Multi__PartBKt;)
+      name          : 'lazyValue_delegate$lambda$0$Multi__PartBKt'
+      type          : '()Ljava/lang/String;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 3 16-bit code units
+0010a8:                                        |[0010a8] fx.kotlin.multifile.Multi__PartBKt.lazyValue_delegate$lambda$0$Multi__PartBKt:()Ljava/lang/String;
+0010b8: 1a00 9b00                              |0000: const-string v0, "lazya" // string@009b
+0010bc: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=27
+      locals        :
+
+    #11              : (in Lfx/kotlin/multifile/Multi__PartBKt;)
+      name          : 'setLastName'
+      type          : '(Ljava/lang/String;)V'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 6 16-bit code units
+001100:                                        |[001100] fx.kotlin.multifile.Multi__PartBKt.setLastName:(Ljava/lang/String;)V
+001110: 6e10 3600 0000                         |0000: invoke-virtual {v0}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@0036
+001116: 6900 0300                              |0003: sput-object v0, Lfx/kotlin/multifile/Multi__PartBKt;.lastName:Ljava/lang/String; // field@0003
+00111a: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0003 line=10
+      locals        :
+        0x0000 - 0x0006 reg=0 (null) Ljava/lang/String;
+
+    #12              : (in Lfx/kotlin/multifile/Multi__PartBKt;)
+      name          : 'suffix'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 3 16-bit code units
+0010c0:                                        |[0010c0] fx.kotlin.multifile.Multi__PartBKt.suffix:()Ljava/lang/String;
+0010d0: 1a00 1f00                              |0000: const-string v0, ">" // string@001f
+0010d4: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=7
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 97 (SourceFile)
+
+Class #6            -
+  Class descriptor  : 'Lfx/kotlin/multifile/Renamed;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/kotlin/multifile/Renamed;)
+      name          : 'RENAMED'
+      type          : 'I'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      value         : 7
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/multifile/Renamed;)
+      name          : 'plusOne'
+      type          : '(I)I'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+00130c:                                        |[00130c] fx.kotlin.multifile.Renamed.plusOne:(I)I
+00131c: d800 0001                              |0000: add-int/lit8 v0, v0, #int 1 // #01
+001320: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/multifile/Renamed;)
+      name          : 'renamed'
+      type          : '(I)I'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+001324:                                        |[001324] fx.kotlin.multifile.Renamed.renamed:(I)I
+001334: da00 0003                              |0000: mul-int/lit8 v0, v0, #int 3 // #03
+001338: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 97 (SourceFile)
+

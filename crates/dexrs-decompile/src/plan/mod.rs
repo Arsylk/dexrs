@@ -18,8 +18,11 @@ pub(crate) mod units;
 use std::sync::Arc;
 
 use dexrs_idioms::{DeclRefs, FrameworkInfo, Plan, PlanParts, StagePlan, UnitParts};
-use dexrs_model::Program;
+use dexrs_ir::Fuel;
+use dexrs_kotlin::{KotlinBudgets, KotlinOptions, KotlinPlanned};
+use dexrs_model::{MethodId, Program};
 use dexrs_plugin::Hooks;
+use dexrs_structure::OutputTarget;
 
 use crate::options::DecompileOptions;
 use crate::stage::{HooksRecord, StageIrs, StageRun};
@@ -75,6 +78,25 @@ pub fn plan(program: &Program<'_>, opts: &DecompileOptions, hooks: &Hooks<'_>) -
         }
     }
     let irs = StageIrs::new(run.as_ref(), opts, hooks);
+    // Kotlin plan call 1 (`docs/KOTLIN.md` §2.1): after steps 1–4 of DEOBF §1.3 and before
+    // step 5 (units and aliases). Absent under `--target java`, so Java is untouched.
+    let mut kotlin_fuel = Fuel::new(opts.budgets.kotlin_plan);
+    let kotlin_program = (opts.target == OutputTarget::Kotlin).then(|| {
+        let kopts = KotlinOptions {
+            compose_plain: opts.compose_plain,
+            libraries: opts.kotlin_libraries.clone(),
+            budgets: KotlinBudgets {
+                plan: opts.budgets.kotlin_plan,
+                method: opts.budgets.kotlin,
+            },
+        };
+        let lift_budget = opts.budgets.lift;
+        let lift_other = |m: MethodId| {
+            irs.ir(program, m, &mut Fuel::new(lift_budget))
+                .map(std::borrow::Cow::into_owned)
+        };
+        dexrs_kotlin::plan(program, &kopts, &lift_other, &mut kotlin_fuel)
+    });
     let memberships = units::memberships(program, &decl_refs);
     let bridges = bridges::Bridges::compute(program, &opts.erase_class);
     let aliases = aliases::compute(
@@ -86,6 +108,7 @@ pub fn plan(program: &Program<'_>, opts: &DecompileOptions, hooks: &Hooks<'_>) -
             lift_budget: opts.budgets.lift,
             rename_short: opts.rename_short,
             names: hooks.names,
+            kotlin: kotlin_program.as_ref(),
         },
         &irs,
     );
@@ -106,6 +129,26 @@ pub fn plan(program: &Program<'_>, opts: &DecompileOptions, hooks: &Hooks<'_>) -
         // hold, every class becomes its own unit rather than the plan failing.
         Err(_) => Plan::new(program, singletons(program)).unwrap_or_else(|_| empty_plan(program)),
     };
+    // Kotlin plan call 2 (`docs/KOTLIN.md` §2.1): after step 5 has formed the units,
+    // computing unit languages with the fallback repetition, file groups, candidate units
+    // and census.
+    if let Some(kp) = kotlin_program {
+        let added = run.as_ref().map(StagePlan::added_refs);
+        let lift_budget = opts.budgets.lift;
+        let lift_other = |m: MethodId| {
+            irs.ir(program, m, &mut Fuel::new(lift_budget))
+                .map(std::borrow::Cow::into_owned)
+        };
+        let units = dexrs_kotlin::languages(
+            &kp,
+            program,
+            plan.units(),
+            added,
+            &lift_other,
+            &mut kotlin_fuel,
+        );
+        plan = plan.with_kotlin(Arc::new(KotlinPlanned { program: kp, units }));
+    }
     if let Some(f) = irs.failure() {
         if let Some(run) = &run {
             run.note_fatal(f);

@@ -29,36 +29,90 @@ pub struct DeclaredTypes {
     /// The local bindings inference uses (`docs/IR.md` §6): the method's own, or none
     /// when they are withheld (the oracle of `docs/TYPES.md` §6 withholds them).
     pub bindings: Vec<LocalBinding>,
-    /// Kotlin facts; `None` for Java code (filled in Phase 4).
+    /// Kotlin facts: `Some` for a method of a Kotlin unit, which `dexrs-decompile` fills
+    /// from the Kotlin plan; `None` for Java code, whose nullability keeps the rules it
+    /// had before Phase 4 ([`of_method`](Self::of_method) leaves it `None`).
     pub kotlin: Option<KotlinDecl>,
     /// The local variable signatures that were ignored, and why.
     pub ignored: Vec<IgnoredSignature>,
 }
 
 /// Kotlin facts about one method, in `dexrs-types` vocabulary, which `dexrs-kotlin`
-/// builds from its metadata (Phase 4). This crate never names a `dexrs-kotlin` type.
+/// builds from its metadata (`docs/KOTLIN.md` §2.3). This crate never names a
+/// `dexrs-kotlin` type.
+///
+/// As [`DeclaredTypes::kotlin`] it marks a method of a Kotlin unit: [`infer`](crate::infer)
+/// then computes nullability by the dataflow of `docs/KOTLIN.md` §2.3. As a callee's facts
+/// ([`SignaturesBuilder::kotlin_methods`](crate::SignaturesBuilder::kotlin_methods)) its
+/// [`ret`](Self::ret) gives a call's result its nullability.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct KotlinDecl {
-    /// One entry per incoming value, aligned with [`DeclaredTypes::params`].
+    /// One entry per incoming value, aligned with [`DeclaredTypes::params`] (and
+    /// [`MethodIr::params`](dexrs_ir::MethodIr::params)): `this` first for an instance
+    /// method, then the descriptor's parameters, the extension receiver among them. A
+    /// missing entry is read as [`KotlinSlot::default()`].
     pub params: Vec<KotlinSlot>,
     /// The result.
     pub ret: KotlinSlot,
     /// The extension receiver, when the function is an extension (it is also the first
-    /// declared parameter of the JVM method).
+    /// declared parameter of the JVM method, whose entry of [`params`](Self::params) is the
+    /// one inference reads).
     pub receiver: Option<KotlinSlot>,
     /// The properties' backing fields the method reads, with what Kotlin declares for
     /// them.
     pub fields: Vec<(FieldId, KotlinSlot)>,
 }
 
-/// What Kotlin declares for one value: a type, when it refines the JVM one, and its
-/// nullability.
+/// What Kotlin declares for one value: a type, when it refines the JVM one, its
+/// nullability, and whether the metadata gives it as a platform type.
+///
+/// A synthetic slot (a `$default` mask, a `DefaultConstructorMarker`, `$completion`, a
+/// composable's `Composer` and masks) is [`KotlinSlot::default()`]: no type, `Unknown`,
+/// not flexible.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct KotlinSlot {
-    /// The type, `None` to keep the JVM one.
+    /// The type, `None` to keep the JVM one. Inference never reads it: Kotlin facts change
+    /// no type constraint (`docs/KOTLIN.md` §2.3); the printer does.
     pub ty: Option<Type>,
     /// Whether it may be `null`.
     pub nullability: Nullability,
+    /// A platform type in metadata (a flexible `KmType`, `T!`): neither nullable nor
+    /// non-null for the nullability dataflow, whatever [`nullability`](Self::nullability)
+    /// says.
+    pub flexible: bool,
+}
+
+impl KotlinSlot {
+    /// A slot of this nullability, with no type and not flexible.
+    #[must_use]
+    pub const fn new(nullability: Nullability) -> Self {
+        Self {
+            ty: None,
+            nullability,
+            flexible: false,
+        }
+    }
+
+    /// A platform type: `Unknown` and flexible, with no type.
+    #[must_use]
+    pub const fn platform() -> Self {
+        Self {
+            ty: None,
+            nullability: Nullability::Unknown,
+            flexible: true,
+        }
+    }
+
+    /// What the nullability dataflow takes from the slot: its nullability, `Unknown` when
+    /// it is flexible.
+    #[must_use]
+    pub const fn flow_nullability(&self) -> Nullability {
+        if self.flexible {
+            Nullability::Unknown
+        } else {
+            self.nullability
+        }
+    }
 }
 
 impl DeclaredTypes {

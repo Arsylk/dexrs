@@ -1,0 +1,188 @@
+# compiler: R8
+# compiler_version: 9.5.28
+# min_api: 26
+# common_typos_disable
+# {"id":"com.android.tools.r8.mapping","version":"2.2"}
+# pg_map_id: 6a08bc686d86b9e03fe82333fb5cc8bf09fed139df0c9950c3954d19c12a046f
+# pg_map_hash: SHA-256 6a08bc686d86b9e03fe82333fb5cc8bf09fed139df0c9950c3954d19c12a046f
+fx.kotlin.control.ControlKt -> fx.kotlin.control.ControlKt:
+# {"id":"sourceFile","fileName":"Control.kt"}
+    3:21:java.lang.String classify(int):14:14 -> classify
+    22:30:java.lang.String classify(int):16:16 -> classify
+    31:39:java.lang.String classify(int):17:17 -> classify
+    40:42:java.lang.String classify(int):19:19 -> classify
+    43:45:java.lang.String classify(int):18:18 -> classify
+    46:48:java.lang.String classify(int):15:15 -> classify
+    1:5:int collections(java.util.List,int[],java.util.Map):92:96 -> collections
+    6:6:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):2209:2209 -> collections
+    6:6:int collections(java.util.List,int[],java.util.Map):97 -> collections
+    7:7:int collections(java.util.List,int[],java.util.Map):97:97 -> collections
+    8:8:void kotlin.collections.CollectionsKt__CollectionsKt.throwIndexOverflow():483:483 -> collections
+    8:8:int collections(java.util.List,int[],java.util.Map):179 -> collections
+    4:56:int colour(java.lang.String):29:29 -> colour
+    3:5:java.lang.String describe(java.lang.Object):54:54 -> describe
+    6:32:java.lang.String describe(java.lang.Object):55:55 -> describe
+    33:57:java.lang.String describe(java.lang.Object):56:56 -> describe
+    58:79:java.lang.String describe(java.lang.Object):57:57 -> describe
+    80:82:java.lang.String describe(java.lang.Object):58:58 -> describe
+    4:9:int eval(fx.kotlin.control.Expr):46:46 -> eval
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Lf;)I"}
+    10:15:int eval(fx.kotlin.control.Expr):47:47 -> eval
+    16:17:fx.kotlin.control.Expr fx.kotlin.control.Expr$Add.getL():7:7 -> eval
+    16:17:int eval(fx.kotlin.control.Expr):47 -> eval
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(1)"]}
+    18:21:int eval(fx.kotlin.control.Expr):47:47 -> eval
+    22:23:fx.kotlin.control.Expr fx.kotlin.control.Expr$Add.getR():7:7 -> eval
+    22:23:int eval(fx.kotlin.control.Expr):47 -> eval
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(1)"]}
+    24:29:int eval(fx.kotlin.control.Expr):47:47 -> eval
+    30:41:int eval(fx.kotlin.control.Expr):48:48 -> eval
+    42:49:int collections(java.util.List,int[],java.util.Map):169:169 -> eval
+    42:49:boolean kotlin.jvm.internal.Intrinsics.areEqual(java.lang.Object,java.lang.Object):169 -> eval
+    42:49:int eval(fx.kotlin.control.Expr):49 -> eval
+    50:51:int eval(fx.kotlin.control.Expr):45:45 -> eval
+    52:54:void kotlin.NoWhenBranchMatchedException.<init>():9:9 -> eval
+    52:54:int eval(fx.kotlin.control.Expr):45 -> eval
+    55:55:int eval(fx.kotlin.control.Expr):45:45 -> eval
+    4:21:int collections(java.util.List,int[],java.util.Map):159:159 -> firstLength
+    4:21:int firstLength(java.util.List):159 -> firstLength
+    22:30:int collections(java.util.List,int[],java.util.Map):160:160 -> firstLength
+    22:30:int firstLength(java.util.List):160 -> firstLength
+    1:1:char grade(int,boolean):40:40 -> grade
+    4:12:boolean isWeekend(fx.kotlin.control.Day):23:23 -> isWeekend
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(La;)Z"}
+    13:15:void kotlin.NoWhenBranchMatchedException.<init>():9:9 -> isWeekend
+    13:15:boolean isWeekend(fx.kotlin.control.Day):23 -> isWeekend
+    16:20:boolean isWeekend(fx.kotlin.control.Day):23:23 -> isWeekend
+    4:8:int collections(java.util.List,int[],java.util.Map):119:119 -> labeled
+    4:8:int labeled(int[][]):119 -> labeled
+    9:14:int collections(java.util.List,int[],java.util.Map):120:120 -> labeled
+    9:14:int labeled(int[][]):120 -> labeled
+    15:34:int collections(java.util.List,int[],java.util.Map):121:121 -> labeled
+    15:34:int labeled(int[][]):121 -> labeled
+    1:10:int collections(java.util.List,int[],java.util.Map):175:175 -> main
+    1:10:void main():175 -> main
+    11:11:void main(java.lang.String[]):0:0 -> main
+    6:9:int collections(java.util.List,int[],java.util.Map):150:150 -> parse
+    6:9:int parse(java.lang.String):150 -> parse
+    10:29:int collections(java.util.List,int[],java.util.Map):154:154 -> parse
+    10:29:int parse(java.lang.String):154 -> parse
+    17:75:int kotlin.internal.ProgressionUtilKt.mod(int,int):10:10 -> ranges
+    17:75:int kotlin.internal.ProgressionUtilKt.differenceModulo(int,int,int):21 -> ranges
+    17:75:int kotlin.internal.ProgressionUtilKt.getProgressionLastElement(int,int,int):48 -> ranges
+    17:75:int ranges(int):81 -> ranges
+    1:1:int collections(java.util.List,int[],java.util.Map):135:135 -> search
+    1:1:int search(int[],int):135 -> search
+    2:2:int collections(java.util.List,int[],java.util.Map):136:136 -> search
+    2:2:int search(int[],int):136 -> search
+    1:10:int sign(int):0:0 -> sign
+    1:13:int statement(int):64:64 -> statement
+    1:1:int collections(java.util.List,int[],java.util.Map):167:167 -> useAll
+    1:1:java.lang.String useAll():167 -> useAll
+    2:2:void fx.kotlin.control.Expr.<init>():5:5 -> useAll
+    2:2:void fx.kotlin.control.Expr.<init>(kotlin.jvm.internal.DefaultConstructorMarker):0 -> useAll
+    2:2:void fx.kotlin.control.Expr$Num.<init>(int):6 -> useAll
+    2:2:java.lang.String useAll():167 -> useAll
+    3:3:int collections(java.util.List,int[],java.util.Map):167:167 -> useAll
+    3:3:java.lang.String useAll():167 -> useAll
+    4:4:void fx.kotlin.control.Expr.<init>():5:5 -> useAll
+    4:4:void fx.kotlin.control.Expr.<init>(kotlin.jvm.internal.DefaultConstructorMarker):0 -> useAll
+    4:4:void fx.kotlin.control.Expr$Neg.<init>(fx.kotlin.control.Expr):8 -> useAll
+    4:4:java.lang.String useAll():167 -> useAll
+    5:5:int collections(java.util.List,int[],java.util.Map):167:167 -> useAll
+    5:5:java.lang.String useAll():167 -> useAll
+    6:6:int collections(java.util.List,int[],java.util.Map):168:168 -> useAll
+    6:6:java.lang.String useAll():168 -> useAll
+    7:7:int collections(java.util.List,int[],java.util.Map):169:169 -> useAll
+    7:7:java.lang.String useAll():169 -> useAll
+    8:8:java.util.List kotlin.collections.CollectionsKt__CollectionsJVMKt.listOf(java.lang.Object):21:21 -> useAll
+    8:8:java.lang.String useAll():169 -> useAll
+    9:9:int collections(java.util.List,int[],java.util.Map):169:169 -> useAll
+    9:9:java.lang.String useAll():169 -> useAll
+    10:10:int colour(java.lang.String):30:30 -> useAll
+    10:10:java.util.Map kotlin.collections.MapsKt__MapsJVMKt.mapOf(kotlin.Pair):30 -> useAll
+    10:10:java.lang.String useAll():169 -> useAll
+    11:11:int collections(java.util.List,int[],java.util.Map):169:169 -> useAll
+    11:11:java.lang.String useAll():169 -> useAll
+    12:12:int collections(java.util.List,int[],java.util.Map):170:170 -> useAll
+    12:12:java.lang.String useAll():170 -> useAll
+    13:13:int collections(java.util.List,int[],java.util.Map):171:171 -> useAll
+    13:13:java.lang.String useAll():171 -> useAll
+    14:14:java.util.List kotlin.collections.ArraysUtilJVM.asList(java.lang.Object[]):13:13 -> useAll
+    14:14:java.util.List kotlin.collections.ArraysKt___ArraysJvmKt.asList(java.lang.Object[]):134 -> useAll
+    14:14:java.util.List kotlin.collections.CollectionsKt__CollectionsKt.listOf(java.lang.Object[]):81 -> useAll
+    14:14:java.lang.String useAll():171 -> useAll
+    15:15:int collections(java.util.List,int[],java.util.Map):134:134 -> useAll
+    15:15:java.util.List kotlin.collections.ArraysKt___ArraysJvmKt.asList(java.lang.Object[]):134 -> useAll
+    15:15:java.util.List kotlin.collections.CollectionsKt__CollectionsKt.listOf(java.lang.Object[]):81 -> useAll
+    15:15:java.lang.String useAll():171 -> useAll
+    16:16:int collections(java.util.List,int[],java.util.Map):171:171 -> useAll
+    16:16:java.lang.String useAll():171 -> useAll
+    1:15:int whileLoops(int):0:0 -> whileLoops
+fx.kotlin.control.Day -> a:
+# {"id":"sourceFile","fileName":"Control.kt"}
+    fx.kotlin.control.Day SAT -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"La;"}
+    1:5:void <clinit>():3:3 -> <clinit>
+    6:8:void <init>(java.lang.String,int):3:3 -> <clinit>
+    6:8:void <clinit>():3 -> <clinit>
+    9:11:void <clinit>():3:3 -> <clinit>
+fx.kotlin.control.Expr -> f:
+# {"id":"sourceFile","fileName":"Control.kt"}
+fx.kotlin.control.Expr$Add -> b:
+# {"id":"sourceFile","fileName":"Control.kt"}
+    fx.kotlin.control.Expr l -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Ld;"}
+    fx.kotlin.control.Expr r -> b
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Lc;"}
+    1:3:void fx.kotlin.control.Expr.<init>():5:5 -> <init>
+    1:3:void fx.kotlin.control.Expr.<init>(kotlin.jvm.internal.DefaultConstructorMarker):0 -> <init>
+    1:3:void <init>(fx.kotlin.control.Expr,fx.kotlin.control.Expr):7 -> <init>
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Ld;Lc;)V"}
+    4:8:void <init>(fx.kotlin.control.Expr,fx.kotlin.control.Expr):7:7 -> <init>
+    13:18:boolean kotlin.jvm.internal.Intrinsics.areEqual(java.lang.Object,java.lang.Object):169:169 -> equals
+    13:18:boolean equals(java.lang.Object):0 -> equals
+    19:22:boolean equals(java.lang.Object):0:0 -> equals
+    23:32:boolean kotlin.jvm.internal.Intrinsics.areEqual(java.lang.Object,java.lang.Object):169:169 -> equals
+    23:32:boolean equals(java.lang.Object):0 -> equals
+    1:16:int hashCode():0:0 -> hashCode
+    1:32:java.lang.String toString():0:0 -> toString
+fx.kotlin.control.Expr$Neg -> c:
+# {"id":"sourceFile","fileName":"Control.kt"}
+    3:10:boolean equals(java.lang.Object):0:0 -> equals
+    1:7:int hashCode():0:0 -> hashCode
+    1:22:java.lang.String toString():0:0 -> toString
+fx.kotlin.control.Expr$Num -> d:
+# {"id":"sourceFile","fileName":"Control.kt"}
+    5:11:boolean equals(java.lang.Object):0:0 -> equals
+    1:2:int hashCode():0:0 -> hashCode
+    1:3:java.lang.String toString():0:0 -> toString
+fx.kotlin.control.Expr$Zero -> e:
+# {"id":"sourceFile","fileName":"Control.kt"}
+    fx.kotlin.control.Expr$Zero INSTANCE -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Le;"}
+    3:5:void fx.kotlin.control.Expr.<init>():5:5 -> <clinit>
+    3:5:void fx.kotlin.control.Expr.<init>(kotlin.jvm.internal.DefaultConstructorMarker):0 -> <clinit>
+    3:5:void <init>():9 -> <clinit>
+    3:5:void <clinit>():0 -> <clinit>
+    6:8:void <clinit>():0:0 -> <clinit>
+kotlin.Metadata -> kotlin.Metadata:
+# {"id":"sourceFile","fileName":"Metadata.kt"}
+kotlin.NoWhenBranchMatchedException -> g:
+# {"id":"sourceFile","fileName":"NoWhenBranchMatchedException.kt"}
+kotlin.collections.ArraysKt___ArraysJvmKt -> R8$$REMOVED$$CLASS$$0:
+# {"id":"sourceFile","fileName":"_ArraysJvm.kt"}
+kotlin.collections.ArraysUtilJVM -> R8$$REMOVED$$CLASS$$1:
+# {"id":"sourceFile","fileName":"ArraysUtilJVM.java"}
+kotlin.collections.CollectionsKt__CollectionsJVMKt -> R8$$REMOVED$$CLASS$$2:
+# {"id":"sourceFile","fileName":"CollectionsJVM.kt"}
+kotlin.collections.CollectionsKt__CollectionsKt -> R8$$REMOVED$$CLASS$$3:
+# {"id":"sourceFile","fileName":"Collections.kt"}
+kotlin.collections.CollectionsKt___CollectionsKt -> R8$$REMOVED$$CLASS$$4:
+# {"id":"sourceFile","fileName":"_Collections.kt"}
+kotlin.collections.MapsKt__MapsJVMKt -> R8$$REMOVED$$CLASS$$5:
+# {"id":"sourceFile","fileName":"MapsJVM.kt"}
+kotlin.internal.ProgressionUtilKt -> R8$$REMOVED$$CLASS$$6:
+# {"id":"sourceFile","fileName":"progressionUtil.kt"}
+kotlin.jvm.internal.Intrinsics -> R8$$REMOVED$$CLASS$$7:
+# {"id":"sourceFile","fileName":"Intrinsics.java"}

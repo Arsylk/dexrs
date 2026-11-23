@@ -9,7 +9,10 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+dexrs-json = { workspace = true }
 dexrs-plugin = { workspace = true }
+dexrs-kotlin = { workspace = true }
+dexrs-verify = { workspace = true }
 dexrs-idioms = { workspace = true }
 dexrs-structure = { workspace = true }
 dexrs-ast = { workspace = true }

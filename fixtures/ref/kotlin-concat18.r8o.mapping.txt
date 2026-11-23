@@ -1,0 +1,89 @@
+# compiler: R8
+# compiler_version: 9.5.28
+# min_api: 26
+# common_typos_disable
+# {"id":"com.android.tools.r8.mapping","version":"2.2"}
+# pg_map_id: c6efdad1b8bdfdd793b19f863bd8f3086d4f6ef95e18afb4e1971e922f950747
+# pg_map_hash: SHA-256 c6efdad1b8bdfdd793b19f863bd8f3086d4f6ef95e18afb4e1971e922f950747
+fx.kotlin.concat18.Box -> a:
+# {"id":"sourceFile","fileName":"Concat.kt"}
+    int v -> a
+    1:1:void <init>(int):30:30 -> <init>
+    1:1:java.lang.String toString():31:31 -> toString
+fx.kotlin.concat18.ConcatKt -> fx.kotlin.concat18.ConcatKt:
+# {"id":"sourceFile","fileName":"Concat.kt"}
+    java.lang.StringBuilder trace -> a
+    1:8:void <clinit>():4:4 -> <clinit>
+    1:1:java.lang.String counters(int):22:22 -> counters
+    1:1:java.lang.String effects():17:17 -> effects
+    1:3:java.lang.StringBuilder getTrace():4:4 -> getTrace
+    1:1:java.lang.String long(int):41:41 -> long
+    1:1:java.lang.String loop(int):46:46 -> loop
+    1:10:void main():71:71 -> main
+    11:11:void main(java.lang.String[]):0:0 -> main
+    1:1:java.lang.String nested(java.util.List):34:34 -> nested
+    2:2:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3955:3955 -> nested
+    2:2:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString$default(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1,int,java.lang.Object):3954 -> nested
+    2:2:java.lang.String nested(java.util.List):34 -> nested
+    3:3:java.lang.Appendable kotlin.collections.CollectionsKt___CollectionsKt.joinTo(java.lang.Iterable,java.lang.Appendable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3931:3931 -> nested
+    3:3:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3955 -> nested
+    3:3:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString$default(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1,int,java.lang.Object):3954 -> nested
+    3:3:java.lang.String nested(java.util.List):34 -> nested
+    4:5:java.lang.Appendable kotlin.collections.CollectionsKt___CollectionsKt.joinTo(java.lang.Iterable,java.lang.Appendable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3933:3934 -> nested
+    4:5:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3955 -> nested
+    4:5:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString$default(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1,int,java.lang.Object):3954 -> nested
+    4:5:java.lang.String nested(java.util.List):34 -> nested
+    6:6:void kotlin.text.StringsKt__AppendableKt.appendElement(java.lang.Appendable,java.lang.Object,kotlin.jvm.functions.Function1):92:92 -> nested
+    6:6:java.lang.Appendable kotlin.collections.CollectionsKt___CollectionsKt.joinTo(java.lang.Iterable,java.lang.Appendable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3936 -> nested
+    6:6:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3955 -> nested
+    6:6:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString$default(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1,int,java.lang.Object):3954 -> nested
+    6:6:java.lang.String nested(java.util.List):34 -> nested
+    7:7:java.lang.CharSequence nested$lambda$0(int):34:34 -> nested
+    7:7:void kotlin.text.StringsKt__AppendableKt.appendElement(java.lang.Appendable,java.lang.Object,kotlin.jvm.functions.Function1):92 -> nested
+    7:7:java.lang.Appendable kotlin.collections.CollectionsKt___CollectionsKt.joinTo(java.lang.Iterable,java.lang.Appendable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3936 -> nested
+    7:7:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3955 -> nested
+    7:7:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString$default(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1,int,java.lang.Object):3954 -> nested
+    7:7:java.lang.String nested(java.util.List):34 -> nested
+    8:8:void kotlin.text.StringsKt__AppendableKt.appendElement(java.lang.Appendable,java.lang.Object,kotlin.jvm.functions.Function1):92:92 -> nested
+    8:8:java.lang.Appendable kotlin.collections.CollectionsKt___CollectionsKt.joinTo(java.lang.Iterable,java.lang.Appendable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3936 -> nested
+    8:8:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3955 -> nested
+    8:8:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString$default(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1,int,java.lang.Object):3954 -> nested
+    8:8:java.lang.String nested(java.util.List):34 -> nested
+    9:9:java.lang.Appendable kotlin.collections.CollectionsKt___CollectionsKt.joinTo(java.lang.Iterable,java.lang.Appendable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3940:3940 -> nested
+    9:9:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3955 -> nested
+    9:9:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString$default(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1,int,java.lang.Object):3954 -> nested
+    9:9:java.lang.String nested(java.util.List):34 -> nested
+    10:10:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1):3955:3955 -> nested
+    10:10:java.lang.String kotlin.collections.CollectionsKt___CollectionsKt.joinToString$default(java.lang.Iterable,java.lang.CharSequence,java.lang.CharSequence,java.lang.CharSequence,int,java.lang.CharSequence,kotlin.jvm.functions.Function1,int,java.lang.Object):3954 -> nested
+    10:10:java.lang.String nested(java.util.List):34 -> nested
+    11:11:java.lang.String nested(java.util.List):34:34 -> nested
+    12:12:int kotlin.collections.CollectionsKt___CollectionsKt.sumOfInt(java.lang.Iterable):4089:4089 -> nested
+    12:12:java.lang.String nested(java.util.List):34 -> nested
+    13:13:java.lang.String nested(java.util.List):34:34 -> nested
+    1:1:java.lang.String plus(java.lang.String,int):37:37 -> plus
+    1:1:java.lang.String primitives(byte,short,int,long,float,double,char,boolean,java.lang.String):27:27 -> primitives
+    1:2:java.lang.String throwing(int):51:52 -> throwing
+    3:3:java.lang.String throwing(int):54:54 -> throwing
+    1:1:int tick(java.lang.String,int):7:7 -> tick
+    1:5:java.lang.String useAll():58:62 -> useAll
+    6:6:java.util.List kotlin.collections.ArraysUtilJVM.asList(java.lang.Object[]):13:13 -> useAll
+    6:6:java.util.List kotlin.collections.ArraysKt___ArraysJvmKt.asList(java.lang.Object[]):134 -> useAll
+    6:6:java.util.List kotlin.collections.CollectionsKt__CollectionsKt.listOf(java.lang.Object[]):81 -> useAll
+    6:6:java.lang.String useAll():62 -> useAll
+    7:7:java.util.List kotlin.collections.ArraysKt___ArraysJvmKt.asList(java.lang.Object[]):134:134 -> useAll
+    7:7:java.util.List kotlin.collections.CollectionsKt__CollectionsKt.listOf(java.lang.Object[]):81 -> useAll
+    7:7:java.lang.String useAll():62 -> useAll
+    8:13:java.lang.String useAll():62:67 -> useAll
+    1:2:java.lang.String word(java.lang.String):12:13 -> word
+kotlin.Metadata -> kotlin.Metadata:
+# {"id":"sourceFile","fileName":"Metadata.kt"}
+kotlin.collections.ArraysKt___ArraysJvmKt -> R8$$REMOVED$$CLASS$$0:
+# {"id":"sourceFile","fileName":"_ArraysJvm.kt"}
+kotlin.collections.ArraysUtilJVM -> R8$$REMOVED$$CLASS$$1:
+# {"id":"sourceFile","fileName":"ArraysUtilJVM.java"}
+kotlin.collections.CollectionsKt__CollectionsKt -> R8$$REMOVED$$CLASS$$2:
+# {"id":"sourceFile","fileName":"Collections.kt"}
+kotlin.collections.CollectionsKt___CollectionsKt -> R8$$REMOVED$$CLASS$$3:
+# {"id":"sourceFile","fileName":"_Collections.kt"}
+kotlin.text.StringsKt__AppendableKt -> R8$$REMOVED$$CLASS$$4:
+# {"id":"sourceFile","fileName":"Appendable.kt"}

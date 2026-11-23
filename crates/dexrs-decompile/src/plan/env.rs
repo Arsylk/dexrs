@@ -212,6 +212,7 @@ fn method_members(
         program,
         aliases,
         wanted: &wanted,
+        object_ty: s.lookup_type("Ljava/lang/Object;"),
         shapes: BTreeMap::new(),
         memo: BTreeMap::new(),
     };
@@ -232,7 +233,7 @@ fn is_initialiser(program: &Program<'_>, m: dexrs_model::MethodId) -> bool {
 }
 
 /// One method that is a member of a type, with what inheritance asks of it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct MethodMember {
     /// The parameter part of its descriptor, between the parentheses: two methods of one
     /// name and these parameters override or hide each other.
@@ -243,6 +244,9 @@ struct MethodMember {
     package_access: bool,
     /// The printed package of the class that declares it.
     package: String,
+    /// Declared directly on `java.lang.Object` (used by Kotlin override filtering for
+    /// `finalize()` and `clone()`).
+    from_object: bool,
 }
 
 /// A type's method members by printed name, restricted to the wanted names.
@@ -258,6 +262,7 @@ struct Members<'p, 'a, 'w> {
     program: &'p Program<'a>,
     aliases: &'p AliasTable,
     wanted: &'w BTreeSet<String>,
+    object_ty: Option<TypeId>,
     shapes: BTreeMap<TypeId, Shape>,
     memo: BTreeMap<TypeId, MemberMap>,
 }
@@ -344,7 +349,10 @@ impl Members<'_, '_, '_> {
                         .get(name)
                         .is_some_and(|l| l.iter().any(|d| d.params == m.params));
                     if !overridden {
-                        out.entry(name.clone()).or_default().push(m.clone());
+                        let entry = out.entry(name.clone()).or_default();
+                        if !entry.contains(m) {
+                            entry.push(m.clone());
+                        }
                     }
                 }
             }
@@ -362,6 +370,7 @@ impl Members<'_, '_, '_> {
     fn declared(&self, t: TypeId, package: &str) -> MemberMap {
         let program = self.program;
         let s = program.symbols();
+        let from_object = self.object_ty == Some(t);
         let mut out = MemberMap::new();
         let mut add = |name: &str, params: &str, access: AccessFlags| {
             if name.starts_with('<')
@@ -370,7 +379,8 @@ impl Members<'_, '_, '_> {
             {
                 return;
             }
-            out.entry(name.to_owned()).or_default().push(MethodMember {
+            let entry = out.entry(name.to_owned()).or_default();
+            let member = MethodMember {
                 params: params.to_owned(),
                 private: access.is_private(),
                 is_static: access.is_static(),
@@ -378,7 +388,11 @@ impl Members<'_, '_, '_> {
                     && !access.is_protected()
                     && !access.is_private(),
                 package: package.to_owned(),
-            });
+                from_object,
+            };
+            if !entry.contains(&member) {
+                entry.push(member);
+            }
         };
         if let Some(def) = program.class(t) {
             for m in &def.methods {
@@ -464,4 +478,502 @@ fn field_names(program: &Program<'_>, aliases: &AliasTable, ty: TypeId) -> BTree
     set.find(s.type_desc(ty))
         .map(|c| c.fields().map(|f| f.name().to_owned()).collect())
         .unwrap_or_default()
+}
+
+/// Completes `env` with the Kotlin-printer facts (`docs/KOTLIN.md` §5.2, §5.3, §5.6):
+/// supertypes and field names of referenced types, generic type-parameter counts, `override`
+/// marks for JVM-faithful declarations, Kotlin facades, and cross-unit Kotlin property names.
+/// Called only for a Kotlin unit, so Java's `NameEnv` is untouched.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors for_unit plus the Kotlin plan and unit signatures"
+)]
+pub(crate) fn add_kotlin_facts(
+    program: &Program<'_>,
+    aliases: &AliasTable,
+    plan: &dexrs_idioms::Plan,
+    planned: &dexrs_kotlin::KotlinPlanned,
+    sigs: &dexrs_types::UnitSignatures,
+    ast: &dexrs_ast::UnitAst,
+    classes: &[TypeId],
+    referenced: &BTreeSet<TypeId>,
+    env: &mut NameEnv,
+) {
+    let s = program.symbols();
+    let kp = &planned.program;
+    let ku = &planned.units;
+    // 1. Direct supertypes (and own field names for Java property syntax) for every class and
+    //    referenced type and its supertype closure, in one shared BFS so shared ancestors are
+    //    traversed once.
+    let mut direct = Direct::new();
+    let mut visited: BTreeSet<TypeId> = BTreeSet::new();
+    let mut queue: std::collections::VecDeque<TypeId> = std::collections::VecDeque::new();
+    for &root in classes.iter().chain(referenced) {
+        if visited.insert(root) {
+            queue.push_back(root);
+        }
+    }
+    let bfs_limit = visited.len().saturating_add(MAX_SUPERTYPES);
+    while let Some(ty) = queue.pop_front() {
+        let sups = direct
+            .entry(ty)
+            .or_insert_with(|| direct_supertypes_with_lib(program, kp, ty));
+        if !sups.is_empty() {
+            env.add_supertypes(ty, sups);
+        }
+        for f in field_names(program, aliases, ty) {
+            env.add_field_name(ty, &f);
+        }
+        if visited.len() < bfs_limit {
+            for &sup in sups.iter() {
+                if visited.insert(sup) {
+                    queue.push_back(sup);
+                    if visited.len() >= bfs_limit {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    // 2. Type-parameter counts for raw types (`List<*>`), and Kotlin facades.
+    for &ty in classes.iter().chain(referenced) {
+        if let Some(n) = type_param_count(program, kp, sigs, ty) {
+            if n > 0 {
+                env.add_type_param_count(ty, n);
+            }
+        }
+        if let Some(cid) = program.class_id(ty) {
+            let is_facade = kp.metadata(cid).is_some_and(|m| {
+                matches!(
+                    m.metadata,
+                    dexrs_kotlin::KotlinMetadata::FileFacade(_)
+                        | dexrs_kotlin::KotlinMetadata::MultiFileClassPart { .. }
+                )
+            });
+            if is_facade && plan.unit_of(cid).is_some_and(|u| ku.is_kotlin_unit(u)) {
+                env.add_kotlin_facade(ty);
+            }
+        }
+    }
+    // 3. `override` marks for methods of the unit's classes (`docs/KOTLIN.md` §5.2).
+    let mut wanted: BTreeSet<String> = BTreeSet::new();
+    for c in &ast.classes {
+        for m in c.methods() {
+            if m.access.is_static()
+                || m.access.is_private()
+                || matches!(
+                    m.kind,
+                    dexrs_ast::MethodKind::Constructor | dexrs_ast::MethodKind::StaticInit
+                )
+            {
+                continue;
+            }
+            wanted.insert(aliases.method_name(s, m.id).to_owned());
+        }
+    }
+    if !wanted.is_empty() {
+        let object_ty = s.lookup_type("Ljava/lang/Object;");
+        let cloneable_ty = s.lookup_type("Ljava/lang/Cloneable;");
+        let mut members = Members {
+            program,
+            aliases,
+            wanted: &wanted,
+            object_ty,
+            shapes: BTreeMap::new(),
+            memo: BTreeMap::new(),
+        };
+        for c in &ast.classes {
+            let supers: Vec<TypeId> = members
+                .shape(c.ty)
+                .map(|(sups, _)| sups.to_vec())
+                .unwrap_or_default();
+            if supers.is_empty() {
+                continue;
+            }
+            let closure = supertype_closure_from(&direct, c.ty);
+            let implements_cloneable = cloneable_ty.is_some_and(|cl| closure.contains(&cl));
+            let lib_supers: Vec<TypeId> = closure
+                .iter()
+                .copied()
+                .filter(|&ty| ty != c.ty && kp.library().declares_class(ty))
+                .collect();
+            let pkg = aliases.class_name(s, c.ty).package.into_owned();
+            for m in c.methods() {
+                if m.access.is_static()
+                    || m.access.is_private()
+                    || matches!(
+                        m.kind,
+                        dexrs_ast::MethodKind::Constructor | dexrs_ast::MethodKind::StaticInit
+                    )
+                {
+                    continue;
+                }
+                let name = aliases.method_name(s, m.id);
+                let params = param_desc(s, m.id);
+                let overrides_program_or_fw = supers.iter().any(|&sup| {
+                    members.of(sup).get(name).is_some_and(|list| {
+                        list.iter().any(|sm| {
+                            if sm.private
+                                || sm.is_static
+                                || (sm.package_access && sm.package != pkg)
+                                || sm.params != params
+                            {
+                                return false;
+                            }
+                            if sm.from_object {
+                                match (name, params.as_str()) {
+                                    // `kotlin.Any` only exposes `equals`, `hashCode`, `toString`.
+                                    // `finalize()` is never an override of `Any`; `clone()` is an
+                                    // override of `Object.clone()` only when `Cloneable` is
+                                    // implemented.
+                                    ("finalize", "") => return false,
+                                    ("clone", "") => return implements_cloneable,
+                                    _ => {}
+                                }
+                            }
+                            true
+                        })
+                    })
+                });
+                let overrides_lib = !overrides_program_or_fw
+                    && !lib_supers.is_empty()
+                    && overrides_kotlin_lib(s, kp.library(), &lib_supers, m.id, &params);
+                if overrides_program_or_fw || overrides_lib {
+                    env.add_override(m.id);
+                }
+            }
+        }
+    }
+    // 4. Cross-unit Kotlin property names referenced by `PropRef::Kotlin(p)`.
+    let mut props: BTreeSet<dexrs_ast::PropertyId> = BTreeSet::new();
+    let mut collect_prop = |e: &dexrs_ast::Expr| match &e.kind {
+        dexrs_ast::ExprKind::PropertyRead {
+            prop: dexrs_ast::PropRef::Kotlin(p),
+            ..
+        }
+        | dexrs_ast::ExprKind::CallableRef {
+            target: dexrs_ast::RefTarget::Property(dexrs_ast::PropRef::Kotlin(p)),
+            ..
+        } => {
+            props.insert(*p);
+        }
+        _ => {}
+    };
+    for c in &ast.classes {
+        for m in &c.members {
+            match m {
+                dexrs_ast::MemberAst::Method(x) => {
+                    dexrs_idioms::walk::for_each_expr(&x.body.stmts, &mut collect_prop);
+                    if let Some(kf) = &x.kotlin {
+                        for p in &kf.params {
+                            if let Some(def) = &p.default {
+                                dexrs_idioms::walk::for_each_expr_in(def, &mut collect_prop);
+                            }
+                        }
+                    }
+                }
+                dexrs_ast::MemberAst::Synth(s) => {
+                    dexrs_idioms::walk::for_each_expr(&s.body.stmts, &mut collect_prop);
+                }
+                dexrs_ast::MemberAst::Field(f) => {
+                    if let Some(init) = &f.init {
+                        dexrs_idioms::walk::for_each_expr_in(init, &mut collect_prop);
+                    }
+                }
+                dexrs_ast::MemberAst::Class(_) => {}
+            }
+        }
+        for k in &c.enum_constants {
+            for a in &k.args {
+                dexrs_idioms::walk::for_each_expr_in(a, &mut collect_prop);
+            }
+        }
+        if let Some(kd) = &c.kotlin {
+            if let Some(primary) = &kd.primary {
+                for p in &primary.params {
+                    if let Some(def) = &p.default {
+                        dexrs_idioms::walk::for_each_expr_in(def, &mut collect_prop);
+                    }
+                }
+                if let Some(deleg) = &primary.delegation {
+                    for e in deleg {
+                        dexrs_idioms::walk::for_each_expr_in(e, &mut collect_prop);
+                    }
+                }
+            }
+            for prop in &kd.properties {
+                if let Some(e) = &prop.init {
+                    dexrs_idioms::walk::for_each_expr_in(e, &mut collect_prop);
+                }
+                if let Some(e) = &prop.delegate {
+                    dexrs_idioms::walk::for_each_expr_in(e, &mut collect_prop);
+                }
+                if let Some(b) = &prop.get_body {
+                    dexrs_idioms::walk::for_each_expr(&b.stmts, &mut collect_prop);
+                }
+                if let Some(b) = &prop.set_body {
+                    dexrs_idioms::walk::for_each_expr(&b.stmts, &mut collect_prop);
+                }
+            }
+            for init in &kd.init_order {
+                if let dexrs_ast::KInit::Block(stmts) = init {
+                    dexrs_idioms::walk::for_each_expr(stmts, &mut collect_prop);
+                }
+            }
+        }
+    }
+    for p in props {
+        let name = kp.metadata(p.class).and_then(|m| match &m.metadata {
+            dexrs_kotlin::KotlinMetadata::Class(c) => c
+                .properties
+                .get(p.index as usize)
+                .map(|pr| pr.name.as_str()),
+            dexrs_kotlin::KotlinMetadata::FileFacade(pkg)
+            | dexrs_kotlin::KotlinMetadata::MultiFileClassPart { package: pkg, .. } => pkg
+                .properties
+                .get(p.index as usize)
+                .map(|pr| pr.name.as_str()),
+            _ => None,
+        });
+        if let Some(name) = name {
+            env.add_kotlin_property(p, name);
+        }
+    }
+}
+
+/// Direct supertypes of `ty` from the program/framework, falling back to `--kotlin-lib`
+/// metadata supertypes when `ty` is only known via library metadata.
+fn direct_supertypes_with_lib(
+    program: &Program<'_>,
+    kp: &dexrs_kotlin::KotlinProgram,
+    ty: TypeId,
+) -> Box<[TypeId]> {
+    if let Some(d) = program.class_decl(ty) {
+        return d
+            .superclass
+            .into_iter()
+            .chain(d.interfaces.iter().copied())
+            .collect();
+    }
+    if let Some(dexrs_kotlin::KotlinMetadata::Class(kc)) =
+        kp.library().metadata(ty).map(|m| &m.metadata)
+    {
+        let s = program.symbols();
+        let mut out = Vec::new();
+        for sup in &kc.supertypes {
+            if let dexrs_kotlin::KmClassifier::Class(name) = &sup.classifier {
+                let desc = km_class_to_desc(name);
+                if let Some(sup_ty) = s.lookup_type(&desc) {
+                    if !out.contains(&sup_ty) {
+                        out.push(sup_ty);
+                    }
+                }
+            }
+        }
+        return out.into_boxed_slice();
+    }
+    Box::new([])
+}
+
+/// Converts a Kotlin metadata class name (`foo/Bar.Baz` or `kotlin/collections/List`) to a
+/// JVM descriptor (`Lfoo/Bar$Baz;` or `Ljava/util/List;`).
+fn km_class_to_desc(name: &str) -> String {
+    match name {
+        "kotlin/Any" => return "Ljava/lang/Object;".to_owned(),
+        "kotlin/String" => return "Ljava/lang/String;".to_owned(),
+        "kotlin/CharSequence" => return "Ljava/lang/CharSequence;".to_owned(),
+        "kotlin/Throwable" => return "Ljava/lang/Throwable;".to_owned(),
+        "kotlin/Comparable" => return "Ljava/lang/Comparable;".to_owned(),
+        "kotlin/Cloneable" => return "Ljava/lang/Cloneable;".to_owned(),
+        "kotlin/Number" => return "Ljava/lang/Number;".to_owned(),
+        "kotlin/collections/Iterable" | "kotlin/collections/MutableIterable" => {
+            return "Ljava/lang/Iterable;".to_owned();
+        }
+        "kotlin/collections/Iterator" | "kotlin/collections/MutableIterator" => {
+            return "Ljava/util/Iterator;".to_owned();
+        }
+        "kotlin/collections/ListIterator" | "kotlin/collections/MutableListIterator" => {
+            return "Ljava/util/ListIterator;".to_owned();
+        }
+        "kotlin/collections/Collection" | "kotlin/collections/MutableCollection" => {
+            return "Ljava/util/Collection;".to_owned();
+        }
+        "kotlin/collections/List" | "kotlin/collections/MutableList" => {
+            return "Ljava/util/List;".to_owned();
+        }
+        "kotlin/collections/Set" | "kotlin/collections/MutableSet" => {
+            return "Ljava/util/Set;".to_owned();
+        }
+        "kotlin/collections/Map" | "kotlin/collections/MutableMap" => {
+            return "Ljava/util/Map;".to_owned();
+        }
+        "kotlin/collections/Map.Entry" | "kotlin/collections/MutableMap.MutableEntry" => {
+            return "Ljava/util/Map$Entry;".to_owned();
+        }
+        _ => {}
+    }
+    let mut out = String::with_capacity(name.len() + 2);
+    out.push('L');
+    for ch in name.chars() {
+        out.push(if ch == '.' { '$' } else { ch });
+    }
+    out.push(';');
+    out
+}
+
+/// Supertype closure of `root` using the already-populated `direct` map (bounded by
+/// [`MAX_SUPERTYPES`]).
+fn supertype_closure_from(direct: &Direct, root: TypeId) -> BTreeSet<TypeId> {
+    let mut seen = BTreeSet::from([root]);
+    let mut queue = std::collections::VecDeque::from([root]);
+    while let Some(ty) = queue.pop_front() {
+        if seen.len() >= MAX_SUPERTYPES {
+            break;
+        }
+        if let Some(sups) = direct.get(&ty) {
+            for &sup in sups {
+                if seen.insert(sup) {
+                    queue.push_back(sup);
+                    if seen.len() >= MAX_SUPERTYPES {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    seen
+}
+
+/// Whether method `m` (with parameter descriptor `params`) overrides a method declared by one
+/// of the `--kotlin-lib` supertypes `lib_supers`.
+fn overrides_kotlin_lib(
+    s: &dexrs_model::Symbols,
+    lib: &dexrs_kotlin::LibraryMetadata,
+    lib_supers: &[TypeId],
+    m: dexrs_model::MethodId,
+    params: &str,
+) -> bool {
+    let Some(sym) = s.get_method(m) else {
+        return false;
+    };
+    let Some(orig_name) = s.get_string(sym.name) else {
+        return false;
+    };
+    let desc = s.proto_descriptor(sym.proto);
+    let param_prefix = format!("({params})");
+    for &sup in lib_supers {
+        if lib.declares_method(sup, orig_name, &desc) {
+            return true;
+        }
+        if let Some(dexrs_kotlin::KotlinMetadata::Class(kc)) =
+            lib.metadata(sup).map(|meta| &meta.metadata)
+        {
+            let fn_match = kc.functions.iter().any(|f| {
+                f.signature.as_ref().is_some_and(|sig| {
+                    sig.name == orig_name && sig.descriptor.starts_with(&param_prefix)
+                })
+            });
+            if fn_match {
+                return true;
+            }
+            let prop_match = kc.properties.iter().any(|p| {
+                p.getter_signature.as_ref().is_some_and(|sig| {
+                    sig.name == orig_name && sig.descriptor.starts_with(&param_prefix)
+                }) || p.setter_signature.as_ref().is_some_and(|sig| {
+                    sig.name == orig_name && sig.descriptor.starts_with(&param_prefix)
+                })
+            });
+            if prop_match {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// The parameter-list descriptor of method `m` without parentheses (matching `Members`),
+/// empty when absent.
+fn param_desc(s: &dexrs_model::Symbols, m: dexrs_model::MethodId) -> String {
+    s.get_method(m)
+        .and_then(|x| s.get_proto(x.proto))
+        .map(|p| p.params.iter().map(|&t| s.type_desc(t)).collect())
+        .unwrap_or_default()
+}
+
+/// How many generic type parameters class `ty` declares, from the unit's signatures, program
+/// Kotlin metadata, `--kotlin-lib` library metadata, or the framework class set.
+fn type_param_count(
+    program: &Program<'_>,
+    kp: &dexrs_kotlin::KotlinProgram,
+    sigs: &dexrs_types::UnitSignatures,
+    ty: TypeId,
+) -> Option<u16> {
+    if let Some(sig) = sigs.class(ty) {
+        return u16::try_from(sig.type_params.len()).ok();
+    }
+    if let Some(cid) = program.class_id(ty) {
+        if let Some(dexrs_kotlin::KotlinMetadata::Class(c)) = kp.metadata(cid).map(|m| &m.metadata)
+        {
+            return u16::try_from(c.type_parameters.len()).ok();
+        }
+    }
+    if let Some(dexrs_kotlin::KotlinMetadata::Class(c)) =
+        kp.library().metadata(ty).map(|m| &m.metadata)
+    {
+        return u16::try_from(c.type_parameters.len()).ok();
+    }
+    if let Some(set) = program.framework() {
+        if let Some(c) = set.find(program.symbols().type_desc(ty)) {
+            if let Some(raw) = c.signature() {
+                return count_sig_type_params(raw);
+            }
+        }
+    }
+    None
+}
+
+/// Counts formal type parameters in a JVMS §4.7.9.1 class signature using `dexrs_types::signature::parse_class`.
+fn count_sig_type_params(sig: &str) -> Option<u16> {
+    let parsed = dexrs_types::signature::parse_class(sig).ok()?;
+    u16::try_from(parsed.type_params.len()).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn count_sig_type_params_handles_multi_bound_and_interface_bound_signatures() {
+        assert_eq!(
+            count_sig_type_params("<T:Ljava/lang/Object;>Ljava/lang/Object;"),
+            Some(1)
+        );
+        assert_eq!(
+            count_sig_type_params("<K:Ljava/lang/Object;V:Ljava/lang/Object;>Ljava/lang/Object;"),
+            Some(2)
+        );
+        // Class bound + interface bound on a single type parameter: must be 1, not 2.
+        assert_eq!(
+            count_sig_type_params(
+                "<T:Ljava/lang/Object;:Ljava/lang/Comparable<TT;>;>Ljava/lang/Object;"
+            ),
+            Some(1)
+        );
+        // Empty class bound + two interface bounds on a single type parameter: must be 1, not 2.
+        assert_eq!(
+            count_sig_type_params(
+                "<T::Ljava/lang/Runnable;:Ljava/io/Serializable;>Ljava/lang/Object;"
+            ),
+            Some(1)
+        );
+        // jdk.internal.foreign.layout.AbstractGroupLayout signature with class + interface bound.
+        assert_eq!(
+            count_sig_type_params(
+                "<L:Ljdk/internal/foreign/layout/AbstractGroupLayout<TL;>;:Ljava/lang/foreign/MemoryLayout;>Ljdk/internal/foreign/layout/AbstractLayout<TL;>;"
+            ),
+            Some(1)
+        );
+        // Non-generic signature has 0 formal type parameters.
+        assert_eq!(count_sig_type_params("Ljava/lang/Object;"), Some(0));
+    }
 }

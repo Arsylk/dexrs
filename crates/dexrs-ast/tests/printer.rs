@@ -35,6 +35,7 @@ fn unit_with(w: &mut World, f: impl FnOnce(&mut World, &mut Mb)) -> UnitAst {
     UnitAst {
         top: c.id,
         classes: vec![c],
+        kotlin: None,
     }
 }
 
@@ -314,6 +315,7 @@ fn aliases_rename_declarations_and_references() {
     let u = UnitAst {
         top: c.id,
         classes: vec![c],
+        kotlin: None,
     };
     let out = w.print(&u);
     assert_eq!(out.path, "com/t/Renamed.java");
@@ -380,6 +382,7 @@ fn lambda_parameters_avoid_enclosing_locals() {
                     local(lp, &JType::INT),
                     local(x, &JType::INT),
                 ))),
+                origin: dexrs_ast::LambdaOrigin::Impl(dexrs_model::MethodId(0)),
             },
             runnable_like.clone(),
         );
@@ -413,6 +416,7 @@ fn a_lambda_in_an_initialiser_never_redeclares_the_local_it_initialises() {
                     params: vec![],
                     typed_params: false,
                     body: LambdaBody::Block(body),
+                    origin: dexrs_ast::LambdaOrigin::Impl(dexrs_model::MethodId(0)),
                 },
                 runnable.clone(),
             );
@@ -438,6 +442,7 @@ fn a_lambda_in_an_initialiser_never_redeclares_the_local_it_initialises() {
                     inner,
                     Some(Expr::lit(Literal::Null, JType::Null)),
                 )]),
+                origin: dexrs_ast::LambdaOrigin::Impl(dexrs_model::MethodId(0)),
             },
             runnable.clone(),
         );
@@ -585,6 +590,7 @@ fn super_calls_of_interface_methods_name_the_interface() {
     let u = UnitAst {
         top: c.id,
         classes: vec![c],
+        kotlin: None,
     };
     let t = w.print(&u).text;
     assert!(
@@ -756,6 +762,7 @@ fn markers_for_tiers_synthetic_and_bridge_members() {
     let u = UnitAst {
         top: c.id,
         classes: vec![c],
+        kotlin: None,
     };
     let out = w.print(&u);
     assert!(
@@ -816,6 +823,7 @@ fn interface_members_print_without_implicit_modifiers() {
     let u = UnitAst {
         top: c.id,
         classes: vec![c],
+        kotlin: None,
     };
     let t = w.print(&u).text;
     assert!(t.contains("public interface T {\n    int K = 1;\n\n    void a();\n\n    default void d() {\n    }\n\n    static void s(int... xs) {\n    }\n\n    private void p() {\n    }\n}"), "{t}");
@@ -868,6 +876,7 @@ fn calls_and_fields_qualify_only_outside_the_class() {
     let u = UnitAst {
         top: c.id,
         classes: vec![c],
+        kotlin: None,
     };
     let t = w.print(&u).text;
     assert!(t.contains("static int FIRST = T.LATER;"), "{t}");
@@ -925,6 +934,7 @@ fn constructors_inner_creation_and_qualified_super() {
     let u = UnitAst {
         top: c.id,
         classes: vec![c, sc],
+        kotlin: None,
     };
     let t = w.print(&u).text;
     assert!(t.contains("return this.new In();"), "{t}");
@@ -1010,6 +1020,7 @@ fn captured_locals_print_with_the_enclosing_name() {
                 is_final: false,
                 role: LocalRole::Captured(LocalId(0)),
                 origin: None,
+                kotlin: None,
             })
             .unwrap();
     // A local of the anonymous method hinted like the captured one gets another name.
@@ -1175,6 +1186,7 @@ fn hidden_classes_and_members_are_not_printed() {
     let u = UnitAst {
         top: c.id,
         classes: vec![c, nc],
+        kotlin: None,
     };
     let t = w.print(&u).text;
     assert_eq!(t, "package com.t;\n\npublic class T {\n}\n");
@@ -1204,6 +1216,7 @@ fn hostile_names_cannot_break_the_text() {
     let u = UnitAst {
         top: c.id,
         classes: vec![c],
+        kotlin: None,
     };
     let t = w.print(&u).text;
     assert!(t.contains("static int a*_b_c_u000a() {"), "{t}");
@@ -1241,6 +1254,7 @@ fn malformed_trees_print_without_panicking() {
                     is_final: false,
                     role: LocalRole::Captured(LocalId(77)),
                     origin: None,
+                    kotlin: None,
                 })
                 .unwrap();
         mb.push(decl(v, Some(local(cap, &JType::INT))));
@@ -1304,6 +1318,7 @@ fn malformed_trees_print_without_panicking() {
     let empty = UnitAst {
         top: ghost_class,
         classes: vec![],
+        kotlin: None,
     };
     let out = w.print(&empty);
     assert_eq!(out.text, "");
@@ -1425,6 +1440,7 @@ fn deep_unit(w: &mut World, kind: &str, levels: usize, depth: usize) -> UnitAst 
                         params: vec![],
                         typed_params: false,
                         body: LambdaBody::Block(s),
+                        origin: dexrs_ast::LambdaOrigin::Impl(dexrs_model::MethodId(0)),
                     },
                     runnable,
                 );
@@ -1445,6 +1461,7 @@ fn deep_unit(w: &mut World, kind: &str, levels: usize, depth: usize) -> UnitAst 
     UnitAst {
         top: c.id,
         classes: vec![c],
+        kotlin: None,
     }
 }
 
@@ -1534,6 +1551,7 @@ fn chain(w: &mut World, n: usize, how: &str) -> UnitAst {
     UnitAst {
         top: classes[0].id,
         classes,
+        kotlin: None,
     }
 }
 
@@ -1611,6 +1629,7 @@ fn anonymous_under_deep_code(w: &mut World, outer: usize, inner: usize) -> UnitA
     UnitAst {
         top: c.id,
         classes: vec![c, ac],
+        kotlin: None,
     }
 }
 
@@ -1760,6 +1779,7 @@ fn member_types_named_in_a_class_header_print_qualified() {
     let u = UnitAst {
         top: c.id,
         classes: vec![c, hc, gc, gic, sc],
+        kotlin: None,
     };
     let t = w.print(&u).text;
     assert!(
@@ -1856,6 +1876,7 @@ fn fields_obscure_class_names_in_expressions() {
     let u = UnitAst {
         top: bc.id,
         classes: vec![bc, ac, qc, zc, lc],
+        kotlin: None,
     };
     let out = w.print(&u);
     let t = &out.text;
@@ -1900,6 +1921,7 @@ fn local_classes_shadow_member_types() {
     let u = UnitAst {
         top: c.id,
         classes: vec![c, xc, lc],
+        kotlin: None,
     };
     let t = w.print(&u).text;
     assert!(t.contains("        class X {\n        }\n"), "{t}");
@@ -1964,6 +1986,7 @@ fn qualified_super_calls_and_calls_named_yield() {
     let u = UnitAst {
         top: c.id,
         classes: vec![c, ic],
+        kotlin: None,
     };
     let t = w.print(&u).text;
     assert!(t.contains("return T.super.toString();"), "{t}");
@@ -1997,6 +2020,7 @@ fn compound_assignments_in_initialisers_read_qualified() {
     let u = UnitAst {
         top: c.id,
         classes: vec![c],
+        kotlin: None,
     };
     let t = w.print(&u).text;
     assert!(
@@ -2059,6 +2083,7 @@ fn printing_time_grows_linearly_with_the_unit() {
         UnitAst {
             top: classes[0].id,
             classes,
+            kotlin: None,
         }
     }
     let time = |n: usize| {
@@ -2231,6 +2256,7 @@ fn obscuring_unit(
     UnitAst {
         top: c.id,
         classes: vec![c],
+        kotlin: None,
     }
 }
 
@@ -2262,6 +2288,7 @@ fn obscured_root_packages_import_the_type() {
     let u2 = UnitAst {
         top: c.id,
         classes: vec![c],
+        kotlin: None,
     };
     let t2 = w2.print(&u2).text;
     assert!(t2.contains("public class other extends k.d {"), "{t2}");
@@ -2315,6 +2342,7 @@ fn fields_obscure_root_packages_in_expressions() {
     let u = UnitAst {
         top: c.id,
         classes: vec![c],
+        kotlin: None,
     };
     let out = w.print(&u);
     let t = &out.text;
@@ -2413,6 +2441,7 @@ fn obscured_names_the_printer_cannot_free_are_listed() {
     let u = UnitAst {
         top: c.id,
         classes: vec![c, ic],
+        kotlin: None,
     };
     let out = w.print(&u);
     let t = &out.text;
@@ -2546,6 +2575,7 @@ fn enum_unit(
         UnitAst {
             top: ec.id,
             classes: vec![ec],
+            kotlin: None,
         },
         clinit,
     )
@@ -2746,6 +2776,7 @@ fn static_methods_of_the_units_interfaces_take_no_cast() {
     let u = UnitAst {
         top: c.id,
         classes: vec![c, ic],
+        kotlin: None,
     };
     let out = w.print(&u);
     let t = &out.text;
@@ -2792,6 +2823,7 @@ fn qualify_all_keeps_the_own_class_named_like_its_package() {
     let u = UnitAst {
         top: c.id,
         classes: vec![c, bc],
+        kotlin: None,
     };
     for qualified in [false, true] {
         if qualified {

@@ -3228,3 +3228,7 @@ fn a_phi_with_more_than_65535_operands_types_every_one() {
     assert_eq!(t.counts().const_holes, 0);
     assert_eq!(t.value(phi), &prim(Prim::Int));
 }
+
+// ---- docs/KOTLIN.md §2.3: the nullability dataflow of a Kotlin method ----
+
+mod nullness;

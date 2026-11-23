@@ -233,14 +233,16 @@ pub struct Typing<'a> {
     pub sigs: &'a UnitSignatures,
 }
 
-/// The language the structured tree is printed in. Structuring takes it (and so does
-/// every cache key) because Kotlin turns more phis into expressions (Phase 4).
+/// The language the structured tree is printed in. Structuring takes it, as every cache key
+/// does (`docs/ARCHITECTURE.md` §4.10), and the driver passes the unit's real language; the
+/// structurer stores it and reads it nowhere, since it structures both targets alike: Kotlin's
+/// extra expression forms are made by passes (`docs/KOTLIN.md` §1.1, §4.14).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum OutputTarget {
     /// Java.
     #[default]
     Java,
-    /// Kotlin (Phase 4; structured as Java for now).
+    /// Kotlin (`docs/KOTLIN.md`): a unit the Kotlin plan marks Kotlin, structured as Java.
     Kotlin,
 }
 

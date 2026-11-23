@@ -35,7 +35,7 @@ neutrality() {
         --target-dir "$target/no-plugins"
     local out="$target/neutrality"
     rm -rf "$out"
-    mkdir -p "$out/plugins" "$out/no-plugins"
+    mkdir -p "$out/plugins/kotlin" "$out/no-plugins/kotlin"
     local count=0 f name build bin status
     for f in fixtures/dex/*.dex fixtures/dex/*.apk; do
         [ -e "$f" ] || continue
@@ -54,6 +54,23 @@ neutrality() {
             fi
         done
         count=$((count + 1))
+        case "$name" in
+            kotlin-*.dex)
+                for build in plugins no-plugins; do
+                    if [ "$build" = plugins ]; then
+                        bin="$target/release/dexrs"
+                    else
+                        bin="$target/no-plugins/release/dexrs"
+                    fi
+                    status=0
+                    "$bin" export --target kotlin "$f" -o "$out/$build/kotlin/$name" >/dev/null 2>&1 || status=$?
+                    echo "$status" >"$out/$build/kotlin/$name.status"
+                    if [ -f "$out/$build/kotlin/$name/report.json" ]; then
+                        sed -i '/^  "timings": {$/,$d' "$out/$build/kotlin/$name/report.json"
+                    fi
+                done
+                ;;
+        esac
     done
     if [ "$count" = 0 ]; then
         echo "neutrality: no fixture under fixtures/dex" >&2

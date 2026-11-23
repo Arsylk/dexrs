@@ -253,12 +253,19 @@ Kotlin plan) and `null_checks: Vec<MethodId>`, the members the runtime map
 resolved to a null-check role. For a method whose `DeclaredTypes::kotlin` is
 set, `infer` extends `TypeTable::nullability` into the forward dataflow of
 `docs/KOTLIN.md` §2.3 after the type fixpoint, without changing a type
-constraint; every other method keeps the current nullability rules exactly. The pass is pure
-and deterministic;
+constraint; every other method keeps the current nullability rules exactly.
+`TypeTable::nullability_at(site, v)` returns the flow fact of operand `v` at a
+specific use site (`TypeTable::nullability_sites()` lists the sites whose fact
+differs from `nullability(v)`), and `TypeTable::nullability_exhausted()`
+reports when the nullability dataflow ran out of remaining fuel (dropping flow
+facts while keeping definition facts, never setting `budget_exhausted`). The
+pass is pure and deterministic;
 running it twice on the same input gives the same table, and the tests check
 that. Building `UnitSignatures` is charged too
 (`SignaturesBuilder::finish_charged(&mut Fuel)`; `budget_exhausted()` says
-when it stopped short). The table's counts include `const_holes`, the
+when signature declarations stopped short, while `UnitSignatures::kotlin_exhausted()`
+tracks the Kotlin facts budget separately so Kotlin facts never perturb Java or
+Kotlin types and tiers). The table's counts include `const_holes`, the
 constant uses typed as holes; a use site's operand slot is a `u32`.
 
 ## 6. Tests and the oracle

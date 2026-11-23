@@ -109,22 +109,6 @@ const fn may_be_char(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Lit(l) => matches!(l, Literal::Char(_)),
         ExprKind::Unary { op, .. } => op.is_increment(),
-        ExprKind::Binary { .. }
-        | ExprKind::InstanceOf { .. }
-        | ExprKind::New { .. }
-        | ExprKind::NewArray { .. }
-        | ExprKind::ArrayLit(_)
-        | ExprKind::ArrayLength(_)
-        | ExprKind::Lambda { .. }
-        | ExprKind::MethodRef { .. }
-        | ExprKind::ClassLit(_)
-        | ExprKind::This
-        | ExprKind::Super
-        | ExprKind::OuterThis(_)
-        | ExprKind::OuterSuper(_)
-        | ExprKind::CallSite { .. }
-        | ExprKind::MethodHandleConst(_)
-        | ExprKind::MethodTypeConst(_) => false,
         ExprKind::Local(_)
         | ExprKind::Field { .. }
         | ExprKind::ArrayIndex { .. }
@@ -135,6 +119,9 @@ const fn may_be_char(e: &Expr) -> bool {
         | ExprKind::Assign { .. }
         | ExprKind::Cond { .. }
         | ExprKind::Cast { .. } => true,
+        // All other Java expressions (operators, creations, literals, lambdas, raw nodes) and
+        // Kotlin nodes (`docs/KOTLIN.md` §8) cannot yield a `char` or are left alone.
+        _ => false,
     }
 }
 

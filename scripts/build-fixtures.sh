@@ -33,7 +33,15 @@
 #   fixtures/src/kotlin/<set>/**/*.kt    kotlinc -jvm-target 17, then
 #                                        d8 --debug   -> fixtures/dex/kotlin-<set>.dex
 #                                        R8 --release -> fixtures/dex/kotlin-<set>.r8.dex
-#                                        (keep-everything config: fixtures/src/kotlin/r8-default.cfg)
+#                                        (keep-everything config: fixtures/src/kotlin/r8-default.cfg;
+#                                         stdlib and classpath libraries on the class path only)
+#                                        R8 --release (obfuscated, libraries as program input,
+#                                         r8o-default.cfg + <set>/keep.cfg):
+#                                          -keepkotlinmetadata -> fixtures/dex/kotlin-<set>.r8o.dex
+#                                                                 fixtures/ref/kotlin-<set>.r8o.mapping.txt
+#                                          without metadata    -> fixtures/dex/kotlin-<set>.r8s.dex
+#                                          --classfile -applymapping -> fixtures/dex/kotlin-<set>.r8o.jar
+#                                        fixtures/ref/kotlin-<set>.classpath (Maven coordinates and SHA-256)
 #   fixtures/src/smali/<set>/**/*.smali  smali assemble -> fixtures/dex/smali-<set>.dex
 #   fixtures/src/deobf/<set>/**/*.java   as a Java set, at --min-api $DEOBF_MIN_API (21):
 #     (except harness/**, stubs/**,      d8 --debug   -> fixtures/dex/deobf-<set>.dex
@@ -65,6 +73,13 @@
 #                  variant; passed to d8 through the -J prefix of the SDK's d8
 #                  launcher, so a D8 replacement must accept that too)
 #   proguard.cfg   R8 configuration used instead of fixtures/src/<lang>/r8-default.cfg
+#   keep.cfg       Kotlin sets only: entry-point keep rules for the .r8o and .r8s variants
+#                  (given alongside fixtures/src/kotlin/r8o-default.cfg)
+#   classpath      Kotlin sets only: extra library Maven coordinates (group:artifact:version[@aar]),
+#                  one per line, added after kotlin-stdlib to kotlinc/d8/R8 and as program input
+#                  of .r8o and .r8s
+#   plugins        Kotlin sets only: compiler plugin jar names under $KOTLIN_HOME/lib, one per
+#                  line, passed to kotlinc as -Xplugin=<path>
 #   synthetic      deobfuscation sets only: binary class names, one per line, whose
 #                  class files get ACC_SYNTHETIC after javac and before d8 and R8
 #                  (the obfuscators' synthetic wrapper classes of docs/DEOBF.md
@@ -177,6 +192,22 @@ check_toolchain() {
     fi
     KOTLIN_STDLIB=${KOTLIN_STDLIB:-$(ls "$JADX_LIB"/kotlin-stdlib-*.jar 2>/dev/null | head -1)}
     [ -f "${KOTLIN_STDLIB:-}" ] || die "kotlin-stdlib jar not found (set KOTLIN_STDLIB)"
+    # The stdlib's version, from its file name, names it in the Kotlin sets' class paths.
+    KOTLIN_STDLIB_VERSION=$(basename "$KOTLIN_STDLIB" .jar)
+    KOTLIN_STDLIB_VERSION=${KOTLIN_STDLIB_VERSION#kotlin-stdlib-}
+    [[ $KOTLIN_STDLIB_VERSION =~ ^[0-9][0-9A-Za-z.-]*$ ]] \
+        || die "cannot read the stdlib version from $KOTLIN_STDLIB (want kotlin-stdlib-<version>.jar)"
+    # The kotlinc installation whose lib directory holds the compiler plugins of the Kotlin
+    # sets' plugins files: the one around the kotlinc on PATH, or /usr/share/kotlin, where
+    # distribution packages put it behind a copy of the launcher in /usr/bin.
+    if [ -z "${KOTLIN_HOME:-}" ]; then
+        KOTLIN_HOME=$(dirname "$(dirname "$(readlink -f "$(command -v "$KOTLINC")")")")
+        [ -f "$KOTLIN_HOME/lib/kotlin-compiler.jar" ] || KOTLIN_HOME=/usr/share/kotlin
+    fi
+    [ -f "$KOTLIN_HOME/lib/kotlin-compiler.jar" ] \
+        || die "no lib/kotlin-compiler.jar under $KOTLIN_HOME (set KOTLIN_HOME to kotlinc's installation)"
+    GRADLE_CACHE=${GRADLE_CACHE:-$HOME/.gradle/caches/modules-2/files-2.1}
+    command -v sha256sum >/dev/null 2>&1 || die "sha256sum not found"
     R8_JAR=${R8_JAR:-$(ls "$JADX_LIB"/r8-*.jar 2>/dev/null | head -1)}
     [ -f "${R8_JAR:-}" ] || die "r8 jar not found (set R8_JAR)"
     HAVE_KMDUMP=0
@@ -444,28 +475,153 @@ build_deobf() { # <set>
     record_refs "$name.r8" "$OUT/$name.r8.dex" 0
 }
 
+# The Kotlin sets' libraries are named by Maven coordinates, group:artifact:version, with
+# @aar for the classes.jar of an Android archive. A coordinate resolves to the jar of that
+# name under JADX_LIB, or else to the one in the Gradle cache (GRADLE_CACHE, by default
+# ~/.gradle/caches/modules-2/files-2.1/<group>/<artifact>/<version>/<hash>/); an archive's
+# classes.jar is extracted once per run into fixtures/build/lib/<artifact>-<version>.jar.
+# The stdlib coordinate resolves to KOTLIN_STDLIB. Prints the path.
+resolve_coord() { # <coordinate>
+    local coord=$1 spec packaging=jar group artifact version file found dir
+    spec=${coord%@*}
+    [ "$spec" = "$coord" ] || packaging=${coord##*@}
+    IFS=: read -r group artifact version <<< "$spec"
+    [ -n "$group" ] && [ -n "$artifact" ] && [ -n "$version" ] && [[ $spec != *:*:*:* ]] \
+        || die "bad library coordinate $coord (group:artifact:version[@aar])"
+    if [ "$group:$artifact" = org.jetbrains.kotlin:kotlin-stdlib ] && [ "$version" = "$KOTLIN_STDLIB_VERSION" ]; then
+        printf '%s' "$KOTLIN_STDLIB"
+        return
+    fi
+    dir="$GRADLE_CACHE/$group/$artifact/$version"
+    case $packaging in
+        jar)
+            file="$artifact-$version.jar"
+            if [ -f "$JADX_LIB/$file" ]; then
+                printf '%s' "$JADX_LIB/$file"
+                return
+            fi
+            found=$(ls "$dir"/*/"$file" 2>/dev/null | LC_ALL=C sort | head -1)
+            ;;
+        aar)
+            file="$BUILD/lib/$artifact-$version.jar"
+            if [ ! -f "$file" ]; then
+                found=$(ls "$dir"/*/*.aar 2>/dev/null | LC_ALL=C sort | head -1)
+                [ -n "$found" ] || die "no archive for $coord under $dir (set GRADLE_CACHE)"
+                mkdir -p "$BUILD/lib"
+                unzip -p "$found" classes.jar > "$file.tmp" && [ -s "$file.tmp" ] \
+                    || die "no classes.jar in $found"
+                mv "$file.tmp" "$file"
+            fi
+            printf '%s' "$file"
+            return
+            ;;
+        *) die "bad library coordinate $coord: packaging $packaging is not jar or aar" ;;
+    esac
+    [ -n "$found" ] || die "no jar for $coord under $JADX_LIB or $dir (set JADX_LIB or GRADLE_CACHE)"
+    printf '%s' "$found"
+}
+
+# Sets KT_COORDS to the class path of a Kotlin set as coordinates, the stdlib first and then
+# the lines of its classpath file, KT_JARS to their jars, KT_CP to those joined with :, and
+# KT_PLUGINS to the -Xplugin options of its plugins file (jar names under kotlinc's lib
+# directory).
+kotlin_classpath() { # <src-dir>
+    local coord name extra
+    KT_COORDS=("org.jetbrains.kotlin:kotlin-stdlib:$KOTLIN_STDLIB_VERSION")
+    mapfile -t extra < <(set_flags "$1" classpath)
+    KT_COORDS+=("${extra[@]}")
+    KT_JARS=()
+    for coord in "${KT_COORDS[@]}"; do
+        KT_JARS+=("$(resolve_coord "$coord")")
+    done
+    KT_CP=$(IFS=:; printf '%s' "${KT_JARS[*]}")
+    KT_PLUGINS=()
+    while IFS= read -r name; do
+        [ -f "$KOTLIN_HOME/lib/$name" ] || die "$1/plugins: no $name under $KOTLIN_HOME/lib"
+        KT_PLUGINS+=("-Xplugin=$KOTLIN_HOME/lib/$name")
+    done < <(set_flags "$1" plugins)
+}
+
+# Records the class path of a Kotlin set beside its fixture files: one line per jar, its
+# coordinate and the SHA-256 of the jar, so that a test can find the same jars and check them.
+record_classpath() { # <name> <src-dir>
+    local out="$REF/$1.classpath" i
+    {
+        printf '# The class path kotlinc, d8 and R8 were given for %s (the stdlib first), as Maven\n' "$1"
+        printf '# coordinates (@aar: the classes.jar of the Android archive) with the SHA-256 of each jar.\n'
+        printf '# The .r8o and .r8s variants took these jars as program input.\n'
+        for i in "${!KT_COORDS[@]}"; do
+            printf '%s %s\n' "${KT_COORDS[$i]}" "$(sha256sum "${KT_JARS[$i]}" | cut -d' ' -f1)"
+        done
+    } > "$out"
+}
+
+# Runs R8 on a Kotlin set with the stdlib and the class-path libraries as program input, keeping
+# only the entry points of the set's keep.cfg (docs/KOTLIN.md section 10.1): the .r8o variant
+# with -keepkotlinmetadata and its mapping file, the .r8s variant without metadata, and the
+# .r8o.jar of R8's class-file mode under -applymapping of the .r8o mapping.
+build_kotlin_r8o() { # <name> <src-dir> <api> <work> <class>...
+    local name=$1 src=$2 api=$3 work=$4
+    shift 4
+    local keep="$src/keep.cfg" common=fixtures/src/kotlin/r8o-default.cfg cf_lib
+    [ -f "$keep" ] || die "missing $keep"
+    mkdir -p "$work/r8o" "$work/r8s"
+    printf -- '-keepkotlinmetadata\n' > "$work/metadata.cfg"
+    "$JAVA" "${JVM_FLAGS[@]}" -cp "$R8_JAR" com.android.tools.r8.R8 --release --min-api "$api" \
+        --lib "$PLATFORM_LIB" --pg-conf "$common" --pg-conf "$keep" --pg-conf "$work/metadata.cfg" \
+        --pg-map-output "$work/r8o.mapping.txt" --output "$work/r8o" "$@" "${KT_JARS[@]}"
+    "$JAVA" "${JVM_FLAGS[@]}" -cp "$R8_JAR" com.android.tools.r8.R8 --release --min-api "$api" \
+        --lib "$PLATFORM_LIB" --pg-conf "$common" --pg-conf "$keep" \
+        --pg-map-output "$work/r8s.mapping.txt" --output "$work/r8s" "$@" "${KT_JARS[@]}"
+    printf -- '-applymapping %s\n' "$(pwd)/$work/r8o.mapping.txt" > "$work/applymapping.cfg"
+    # Class files run on a JVM and are not desugared: the JDK resolves the platform types first
+    # (LambdaMetafactory, StringConcatFactory), android.jar the Android ones the libraries use.
+    cf_lib=(--lib "$JDK_HOME")
+    [ "$PLATFORM_LIB" = "$JDK_HOME" ] || cf_lib+=(--lib "$PLATFORM_LIB")
+    rm -f "$work/r8o.jar"
+    "$JAVA" "${JVM_FLAGS[@]}" -cp "$R8_JAR" com.android.tools.r8.R8 --release --classfile \
+        "${cf_lib[@]}" --pg-conf "$common" --pg-conf "$keep" --pg-conf "$work/metadata.cfg" \
+        --pg-conf "$work/applymapping.cfg" --pg-map-output "$work/r8o.jar.mapping.txt" \
+        --output "$work/r8o.jar" "$@" "${KT_JARS[@]}"
+    [ -f "$work/r8o/classes.dex" ] && [ -f "$work/r8s/classes.dex" ] && [ -f "$work/r8o.jar" ] \
+        || die "R8 produced no classes.dex or class-file jar for $name.r8o/.r8s"
+    [ ! -f "$work/r8o/classes2.dex" ] && [ ! -f "$work/r8s/classes2.dex" ] \
+        || die "$name.r8o or .r8s spilled into several DEX files; shrink the set or its keep.cfg"
+    cp "$work/r8o/classes.dex" "$OUT/$name.r8o.dex"
+    cp "$work/r8s/classes.dex" "$OUT/$name.r8s.dex"
+    cp "$work/r8o.jar" "$OUT/$name.r8o.jar"
+    cp "$work/r8o.mapping.txt" "$REF/$name.r8o.mapping.txt"
+    BUILT+=("$OUT/$name.r8o.dex" "$OUT/$name.r8s.dex")
+    record_refs "$name.r8o" "$OUT/$name.r8o.dex" 0
+    record_refs "$name.r8s" "$OUT/$name.r8s.dex" 0
+}
+
 build_kotlin() { # <set>
     local set=$1
     local name="kotlin-$set" src="fixtures/src/kotlin/$set"
     local work="$BUILD/$name" cls="$BUILD/$name/classes"
-    local api kotlinc_flags d8_flags pg
+    local api kotlinc_flags d8_flags pg jar d8_cp=()
     api=$(set_api "$src")
     mapfile -t kotlinc_flags < <(set_flags "$src" kotlinc.flags)
     mapfile -t d8_flags < <(set_flags "$src" d8.flags)
     set_jvm_flags "$src"
     pg=$(r8_config "$src" kotlin)
+    kotlin_classpath "$src"
+    for jar in "${KT_JARS[@]}"; do
+        d8_cp+=(--classpath "$jar")
+    done
     log "== kotlin/$set (api $api)"
     rm -rf "$work"
     mkdir -p "$cls" "$work/debug" "$work/r8"
     mapfile -t kt_sources < <(sources "$src" kt)
     [ ${#kt_sources[@]} -gt 0 ] || die "no .kt files in $src"
-    "$KOTLINC" -jvm-target 17 -nowarn -no-stdlib -classpath "$KOTLIN_STDLIB" "${kotlinc_flags[@]}" \
+    "$KOTLINC" -jvm-target 17 -nowarn -no-stdlib -classpath "$KT_CP" "${KT_PLUGINS[@]}" "${kotlinc_flags[@]}" \
         -d "$cls" "${kt_sources[@]}"
     mapfile -t classes < <(sources "$cls" class)
     "$D8" "${D8_JVM_FLAGS[@]}" --debug --min-api "$api" --lib "$PLATFORM_LIB" \
-        --classpath "$KOTLIN_STDLIB" "${d8_flags[@]}" --output "$work/debug" "${classes[@]}"
+        "${d8_cp[@]}" "${d8_flags[@]}" --output "$work/debug" "${classes[@]}"
     "$JAVA" "${JVM_FLAGS[@]}" -cp "$R8_JAR" com.android.tools.r8.R8 --release --min-api "$api" \
-        --no-minification --lib "$PLATFORM_LIB" --classpath "$KOTLIN_STDLIB" --pg-conf "$pg" \
+        --no-minification --lib "$PLATFORM_LIB" "${d8_cp[@]}" --pg-conf "$pg" \
         --output "$work/r8" "${classes[@]}"
     [ -f "$work/debug/classes.dex" ] && [ -f "$work/r8/classes.dex" ] \
         || die "d8/R8 produced no classes.dex for $name"
@@ -475,6 +631,8 @@ build_kotlin() { # <set>
     BUILT+=("$OUT/$name.dex" "$OUT/$name.r8.dex")
     record_refs "$name" "$OUT/$name.dex" 0
     record_refs "$name.r8" "$OUT/$name.r8.dex" 0
+    build_kotlin_r8o "$name" "$src" "$api" "$work" "${classes[@]}"
+    record_classpath "$name" "$src"
 }
 
 build_smali() { # <set>
@@ -789,8 +947,11 @@ check_oracles() { # <fixture-stem>
     if meta=$(oracle_ref "$1" .kotlin-metadata.json 2>/dev/null); then
         start=$(cat_ref "$meta" | head -c 2 || true)
         if [ "$start" = "{}" ]; then
-            [[ $1 != kotlin-* ]] \
+            [[ $1 != kotlin-* || $1 == kotlin-*.r8s ]] \
                 || oracle_problem "$HAVE_KMDUMP" "$meta: no Kotlin classes for a Kotlin fixture" || return 1
+        elif [[ $1 == kotlin-*.r8s ]]; then
+            # The .r8s variants are built without -keepkotlinmetadata (docs/KOTLIN.md 10.1).
+            oracle_problem "$HAVE_KMDUMP" "$meta: Kotlin classes in a fixture built without metadata" || return 1
         elif [ "$start" != "{" ]; then
             oracle_problem "$HAVE_KMDUMP" "$meta: not a JSON object" || return 1
         fi
@@ -811,7 +972,11 @@ verify() {
     for d in fixtures/src/kotlin/*/; do
         [ -d "$d" ] || continue
         name="kotlin-$(basename "$d")"
-        [ -f "$OUT/$name.dex" ] && [ -f "$OUT/$name.r8.dex" ] || { log "missing output for $d"; ok=0; }
+        [ -f "$OUT/$name.dex" ] && [ -f "$OUT/$name.r8.dex" ] && [ -f "$OUT/$name.r8o.dex" ] \
+            && [ -f "$OUT/$name.r8s.dex" ] && [ -s "$OUT/$name.r8o.jar" ] \
+            || { log "missing output for $d"; ok=0; }
+        [ -s "$REF/$name.r8o.mapping.txt" ] && [ -s "$REF/$name.classpath" ] \
+            || { log "missing $REF/$name.r8o.mapping.txt or $REF/$name.classpath"; ok=0; }
     done
     for d in fixtures/src/deobf/*/; do
         [ -d "$d" ] || continue

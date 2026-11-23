@@ -323,13 +323,20 @@ The contract is `docs/TYPES.md`.
 Pattern-independent structuring on the dominator tree: try regions first, then
 loops from back edges with exit refinement, then acyclic regions by condition
 based refinement, with tail duplication where R8 merged shared tails. Phis at
-join points become conditional expressions (`?:` in Java, `if`/`when` in
-Kotlin). Expression formation inlines single-use values in Java's evaluation
-order. The AST is language-neutral and typed; the printers own precedence,
-imports, local naming, escaping and formatting, and the field qualification
-javac needs belongs to legalise (`docs/DECOMPILE.md` §8). Every expression
-keeps its provenance so navigation and source maps are free. The contract is
-`docs/STRUCTURE.md`.
+join points become conditional expressions (`?:`); the structurer makes no
+Kotlin forms (`OutputTarget` is carried for the cache key and stored by the
+structurer, which structures both targets alike, leaving Kotlin expression
+forms to `dexrs-kotlin` passes). Expression formation inlines single-use values
+in Java's evaluation order. The AST is language-neutral and typed; the printers
+own precedence, imports, local naming, escaping and formatting, and the field
+qualification javac needs belongs to legalise (`docs/DECOMPILE.md` §8). Every
+expression keeps its provenance so navigation and source maps are free. The
+contract is `docs/STRUCTURE.md`.
+
+`dexrs-idioms` exposes `IdiomTarget::Kotlin`, `Pass::targets` (defaulting to
+`&[IdiomTarget::Java]`), `run_legalise_with` (so finish runs target-specific
+legalise passes), and `KotlinPlan` on `Plan` (`Plan::kotlin`, holding
+`Arc<dexrs_kotlin::KotlinPlanned>` under `--target kotlin`).
 
 ### 4.9 `dexrs-kotlin`
 
@@ -356,7 +363,12 @@ by the method their provenance names. For a method of a Java unit `ir_of` is
 the IR the method was structured from; a method of a Kotlin unit is
 structured from `kir_of`, and the verifier checks the coroutine inversion
 against `ir_of` as `docs/VERIFY.md` §6.1 says. It is off by default for Java
-output, on (`enforce`) for Kotlin output; the contract is `docs/VERIFY.md`. The driver computes
+output, on (`enforce`) for Kotlin output; the contract is `docs/VERIFY.md`.
+`dexrs-verify` lands in Phase 4 stage K1 with `VerifyMode` (`Off`, `Report`,
+`Enforce`), a stub `verify_unit` (answering `Unverified::NoLowering("verifier
+not built")` until stages V1 and V2 replace it with the real lowerings and
+simulation), and `VerifyReport`, called from `dexrs-decompile`'s finish step.
+The driver computes
 the program plan once, runs the pipeline per unit (a top-level class and
 everything printed inside it) in parallel, and per method inside a unit,
 applies fallback tiers per method (expression, statement, IR listing,

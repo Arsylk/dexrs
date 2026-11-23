@@ -1,0 +1,319 @@
+.class public final Ld5;
+.super Le3;
+.source "r8-map-id-cfa12b1cfa6a89a702474cfdabc2d0b684279175217082a2835bd280ff9faaa4"
+
+# interfaces
+.implements Lq1;
+
+
+# instance fields
+.field public final synthetic b:Le5;
+
+
+# direct methods
+.method public constructor <init>(Le5;)V
+    .registers 2
+
+    .line 1
+    iput-object p1, p0, Ld5;->b:Le5;
+
+    .line 2
+    .line 3
+    const/4 p1, 0x0
+
+    .line 4
+    invoke-direct {p0, p1}, Le3;-><init>(I)V
+
+    .line 5
+    .line 6
+    .line 7
+    return-void
+.end method
+
+
+# virtual methods
+.method public final e()Ljava/lang/Object;
+    .registers 11
+
+    .line 1
+    iget-object p0, p0, Ld5;->b:Le5;
+
+    .line 2
+    .line 3
+    iget-object p0, p0, Le5;->a:Ljava/util/ArrayList;
+
+    .line 4
+    .line 5
+    invoke-virtual {p0}, Ljava/util/ArrayList;->size()I
+
+    .line 6
+    .line 7
+    .line 8
+    move-result v0
+
+    .line 9
+    new-instance v1, Ls3;
+
+    .line 10
+    .line 11
+    invoke-direct {v1, v0}, Ls3;-><init>(I)V
+
+    .line 12
+    .line 13
+    .line 14
+    invoke-virtual {p0}, Ljava/util/ArrayList;->size()I
+
+    .line 15
+    .line 16
+    .line 17
+    move-result v0
+
+    .line 18
+    const/4 v2, 0x0
+
+    .line 19
+    move v3, v2
+
+    .line 20
+    :goto_0
+    if-ge v3, v0, :cond_7
+
+    .line 21
+    .line 22
+    invoke-virtual {p0, v3}, Ljava/util/ArrayList;->get(I)Ljava/lang/Object;
+
+    .line 23
+    .line 24
+    .line 25
+    move-result-object v4
+
+    .line 26
+    check-cast v4, Ld3;
+
+    .line 27
+    .line 28
+    iget-object v5, v4, Ld3;->b:Ljava/lang/Object;
+
+    .line 29
+    .line 30
+    iget v6, v4, Ld3;->a:I
+
+    .line 31
+    .line 32
+    if-eqz v5, :cond_0
+
+    .line 33
+    .line 34
+    new-instance v5, Lz2;
+
+    .line 35
+    .line 36
+    invoke-static {v6}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+
+    .line 37
+    .line 38
+    .line 39
+    move-result-object v6
+
+    .line 40
+    iget-object v7, v4, Ld3;->b:Ljava/lang/Object;
+
+    .line 41
+    .line 42
+    invoke-direct {v5, v6, v7}, Lz2;-><init>(Ljava/lang/Object;Ljava/lang/Object;)V
+
+    .line 43
+    .line 44
+    .line 45
+    goto :goto_1
+
+    .line 46
+    :cond_0
+    invoke-static {v6}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+
+    .line 47
+    .line 48
+    .line 49
+    move-result-object v5
+
+    .line 50
+    :goto_1
+    invoke-virtual {v1, v5}, Ls3;->c(Ljava/lang/Object;)I
+
+    .line 51
+    .line 52
+    .line 53
+    move-result v6
+
+    .line 54
+    if-gez v6, :cond_1
+
+    .line 55
+    .line 56
+    const/4 v7, 0x1
+
+    .line 57
+    goto :goto_2
+
+    .line 58
+    :cond_1
+    move v7, v2
+
+    .line 59
+    :goto_2
+    if-eqz v7, :cond_2
+
+    .line 60
+    .line 61
+    const/4 v8, 0x0
+
+    .line 62
+    goto :goto_3
+
+    .line 63
+    :cond_2
+    iget-object v8, v1, Ls3;->c:[Ljava/lang/Object;
+
+    .line 64
+    .line 65
+    aget-object v8, v8, v6
+
+    .line 66
+    .line 67
+    :goto_3
+    if-eqz v8, :cond_5
+
+    .line 68
+    .line 69
+    instance-of v9, v8, Ljava/util/List;
+
+    .line 70
+    .line 71
+    if-eqz v9, :cond_4
+
+    .line 72
+    .line 73
+    instance-of v9, v8, Lb3;
+
+    .line 74
+    .line 75
+    if-eqz v9, :cond_3
+
+    .line 76
+    .line 77
+    instance-of v9, v8, Lc3;
+
+    .line 78
+    .line 79
+    if-eqz v9, :cond_4
+
+    .line 80
+    .line 81
+    :cond_3
+    invoke-static {v8}, Lk7;->a(Ljava/lang/Object;)Ljava/util/List;
+
+    .line 82
+    .line 83
+    .line 84
+    move-result-object v8
+
+    .line 85
+    invoke-interface {v8, v4}, Ljava/util/List;->add(Ljava/lang/Object;)Z
+
+    .line 86
+    .line 87
+    .line 88
+    :goto_4
+    move-object v4, v8
+
+    .line 89
+    goto :goto_5
+
+    .line 90
+    :cond_4
+    filled-new-array {v8, v4}, [Ljava/lang/Object;
+
+    .line 91
+    .line 92
+    .line 93
+    move-result-object v4
+
+    .line 94
+    new-instance v8, Ljava/util/ArrayList;
+
+    .line 95
+    .line 96
+    new-instance v9, Lg;
+
+    .line 97
+    .line 98
+    invoke-direct {v9, v4}, Lg;-><init>([Ljava/lang/Object;)V
+
+    .line 99
+    .line 100
+    .line 101
+    invoke-direct {v8, v9}, Ljava/util/ArrayList;-><init>(Ljava/util/Collection;)V
+
+    .line 102
+    .line 103
+    .line 104
+    goto :goto_4
+
+    .line 105
+    :cond_5
+    :goto_5
+    if-eqz v7, :cond_6
+
+    .line 106
+    .line 107
+    not-int v6, v6
+
+    .line 108
+    iget-object v7, v1, Ls3;->b:[Ljava/lang/Object;
+
+    .line 109
+    .line 110
+    aput-object v5, v7, v6
+
+    .line 111
+    .line 112
+    iget-object v5, v1, Ls3;->c:[Ljava/lang/Object;
+
+    .line 113
+    .line 114
+    aput-object v4, v5, v6
+
+    .line 115
+    .line 116
+    goto :goto_6
+
+    .line 117
+    :cond_6
+    iget-object v5, v1, Ls3;->c:[Ljava/lang/Object;
+
+    .line 118
+    .line 119
+    aput-object v4, v5, v6
+
+    .line 120
+    .line 121
+    :goto_6
+    add-int/lit8 v3, v3, 0x1
+
+    .line 122
+    .line 123
+    goto :goto_0
+
+    .line 124
+    :cond_7
+    new-instance p0, Lt3;
+
+    .line 125
+    .line 126
+    invoke-direct {p0, v1}, Lt3;-><init>(Ls3;)V
+
+    .line 127
+    .line 128
+    .line 129
+    return-object p0
+.end method

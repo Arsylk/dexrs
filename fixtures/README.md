@@ -10,7 +10,11 @@ tests run without the toolchain; rerun the script after changing a source set.
 ```
 fixtures/src/java/<set>/      -> fixtures/dex/java-<set>.dex, java-<set>.release.dex,
                                  java-<set>.r8.dex
-fixtures/src/kotlin/<set>/    -> fixtures/dex/kotlin-<set>.dex, kotlin-<set>.r8.dex
+fixtures/src/deobf/<set>/     -> fixtures/dex/deobf-<set>.dex, deobf-<set>.release.dex,
+                                 deobf-<set>.r8.dex
+fixtures/src/kotlin/<set>/    -> fixtures/dex/kotlin-<set>.dex, kotlin-<set>.r8.dex,
+                                 kotlin-<set>.r8o.dex, kotlin-<set>.r8s.dex,
+                                 fixtures/dex/kotlin-<set>.r8o.jar
 fixtures/src/smali/<set>/     -> fixtures/dex/smali-<set>.dex
 fixtures/external/<name>.dex  -> fixtures/dex/external-<name>.dex
 fixtures/external/<name>.apk  -> fixtures/dex/external-<name>.apk
@@ -18,11 +22,21 @@ fixtures/ref/<name>.dexdump.txt      dexdump -d -f  (gzipped for the external se
 fixtures/ref/<name>.baksmali/        one .smali per class (gzipped for the external set)
 fixtures/ref/<name>.refdump.txt      tools/refdump listing of the whole fixture file
                                      (gzipped for the external set)
+fixtures/ref/<name>.refmodel.txt     tools/refmodel listing (gzipped for the external set)
+fixtures/ref/<name>.kotlin-metadata.json
+                                     tools/kmdump JSON (gzipped for the external set)
+fixtures/ref/kotlin-<set>.r8o.mapping.txt
+                                     R8 ProGuard mapping of the .r8o variant
+fixtures/ref/kotlin-<set>.classpath  Maven coordinates and SHA-256 of the set's jars
 ```
 
-Corpus size: 99 DEX files and 1 APK (4.2 MB) with 101 reference pairs
-(16.0 MB), 100 refdump listings (2.3 MB), 100 refmodel listings (0.5 MB) and
-100 Kotlin metadata files (0.6 MB), 23.6 MB of content (27 MB on disk) in all.
+Corpus size: 191 DEX files, 1 APK and 20 `.r8o.jar` class-file archives (7.0 MiB content,
+7.5 MB on disk in `fixtures/dex/`) with 193 dexdump/baksmali reference pairs, 192 refdump
+listings, 192 refmodel listings, 192 Kotlin metadata files, 20 R8 mapping files and 20
+recorded class-path files (65.5 MiB content, 77 MB on disk in `fixtures/ref/`), 72.5 MiB of
+content (85 MB on disk) in all. The 20 Kotlin sets account for 80 DEX files (1.88 MiB) and
+20 `.r8o.jar` archives (1.31 MiB); rebuilding all Kotlin sets (`ONLY=kotlin`) takes about
+5.5 minutes on a loaded machine.
 The references of the external set are gzip-compressed (`gzip -n -9`, so they
 are reproducible) because they are about 70 MB plain;
 `EXTERNAL_REF_GZIP=0 scripts/build-fixtures.sh` writes them plain. All other
@@ -87,22 +101,47 @@ as they are.
 Kotlin:
 
 ```
-kotlinc -jvm-target 17 -nowarn -no-stdlib -classpath kotlin-stdlib-2.4.21.jar [kotlinc.flags] \
+kotlinc -jvm-target 17 -nowarn -no-stdlib -classpath $KT_CP [plugins] [kotlinc.flags] \
         -d classes fixtures/src/kotlin/<set>/**/*.kt
-d8 [jvm.flags] --debug --min-api 26 --lib $ANDROID_JAR --classpath kotlin-stdlib-2.4.21.jar \
+d8 [jvm.flags] --debug --min-api 26 --lib $ANDROID_JAR [--classpath $jar ...] \
    [d8.flags] --output debug classes/**/*.class
 java [jvm.flags] -cp r8-9.5.28.jar com.android.tools.r8.R8 --release --min-api 26 --no-minification \
-     --lib $ANDROID_JAR --classpath kotlin-stdlib-2.4.21.jar \
+     --lib $ANDROID_JAR [--classpath $jar ...] \
      --pg-conf fixtures/src/kotlin/r8-default.cfg --output r8 classes/**/*.class
+java [jvm.flags] -cp r8-9.5.28.jar com.android.tools.r8.R8 --release --min-api 26 \
+     --lib $ANDROID_JAR --pg-conf fixtures/src/kotlin/r8o-default.cfg \
+     --pg-conf fixtures/src/kotlin/<set>/keep.cfg --pg-conf metadata.cfg \
+     --pg-map-output r8o.mapping.txt --output r8o classes/**/*.class $KT_JARS
+java [jvm.flags] -cp r8-9.5.28.jar com.android.tools.r8.R8 --release --min-api 26 \
+     --lib $ANDROID_JAR --pg-conf fixtures/src/kotlin/r8o-default.cfg \
+     --pg-conf fixtures/src/kotlin/<set>/keep.cfg \
+     --pg-map-output r8s.mapping.txt --output r8s classes/**/*.class $KT_JARS
+java [jvm.flags] -cp r8-9.5.28.jar com.android.tools.r8.R8 --release --classfile \
+     --lib $JDK_HOME --lib $ANDROID_JAR --pg-conf fixtures/src/kotlin/r8o-default.cfg \
+     --pg-conf fixtures/src/kotlin/<set>/keep.cfg --pg-conf metadata.cfg \
+     --pg-conf applymapping.cfg --output r8o.jar classes/**/*.class $KT_JARS
 cp debug/classes.dex fixtures/dex/kotlin-<set>.dex
 cp r8/classes.dex    fixtures/dex/kotlin-<set>.r8.dex
+cp r8o/classes.dex   fixtures/dex/kotlin-<set>.r8o.dex
+cp r8s/classes.dex   fixtures/dex/kotlin-<set>.r8s.dex
+cp r8o.jar           fixtures/dex/kotlin-<set>.r8o.jar
+cp r8o.mapping.txt   fixtures/ref/kotlin-<set>.r8o.mapping.txt
 ```
 
 `r8-default.cfg` keeps every class and member under its own name
 (`-keep class ** { *; }`, `-dontobfuscate`, `-keepattributes *`,
 `-keepkotlinmetadata`) so that R8 only optimises method bodies; a set can
-replace it with its own `proguard.cfg`. The stdlib stays on the classpath, so
-no stdlib class is in the DEX.
+replace it with its own `proguard.cfg`. For the d8 and `.r8` variants the stdlib
+and any extra libraries named in the set's `classpath` file stay on the class
+path only, so no library class enters the DEX. For `.r8o` and `.r8s` those jars
+are passed as program input alongside the set's classes, with `r8o-default.cfg`
+plus the set's `keep.cfg` (keeping only the entry-point facade APIs); `.r8o` adds
+`-keepkotlinmetadata` and records `fixtures/ref/kotlin-<set>.r8o.mapping.txt`,
+while `.r8s` strips metadata. The `.r8o.jar` archive is built with R8
+`--classfile` under `-applymapping` of the `.r8o` mapping (`--lib $JDK_HOME`
+first so JVM bootstrap types like `LambdaMetafactory` and `StringConcatFactory`
+resolve, then `android.jar` for Android library types). Every set's exact jar
+coordinates and SHA-256 digests are recorded in `fixtures/ref/kotlin-<set>.classpath`.
 
 smali:
 
@@ -137,6 +176,9 @@ Per-set override files, all optional, in `fixtures/src/<lang>/<set>/`:
 | `d8.flags`      | extra d8 arguments, one per line: Java sets pass them to both d8 variants and to R8, Kotlin sets to the d8 variant |
 | `jvm.flags`     | options of the JVM that runs d8 and R8, one per line, for every variant |
 | `proguard.cfg`  | R8 configuration replacing `fixtures/src/<lang>/r8-default.cfg`     |
+| `keep.cfg`      | Kotlin sets: entry-point keep rules for `.r8o` and `.r8s` (with `r8o-default.cfg`) |
+| `classpath`     | Kotlin sets: extra Maven library coordinates (`group:artifact:version[@aar]`) added after `kotlin-stdlib` |
+| `plugins`       | Kotlin sets: compiler plugin jar names under `$KOTLIN_HOME/lib` passed via `-Xplugin=` |
 
 `ONLY="java/arith smali external" scripts/build-fixtures.sh` rebuilds only the
 named sets in place. A full run wipes `fixtures/dex`, `fixtures/ref` and
@@ -185,25 +227,146 @@ drop synthetic classes, so `java-<set>.r8.dex` may hold fewer classes than the
 d8 builds (R8's desugared records, for example, have no `$record$` helper
 methods and no helper classes).
 
-## Kotlin sets (kotlinc + d8 debug, and R8 release)
+## Kotlin sets (kotlinc + d8 debug, R8 keep-all, R8 obfuscated `.r8o`/`.r8s` and `.r8o.jar`)
 
 | set          | exercises                                                                                     |
 |--------------|-----------------------------------------------------------------------------------------------|
 | basics       | top-level functions and properties (val, var, computed getter, `const`), a class with custom accessors and a private setter, nullable types, safe calls, elvis with throw/return, `!!`, smart casts, scope functions, nullable primitives, `Unit` |
 | classes      | data classes (equals/hashCode/toString/copy/componentN), sealed class and sealed interface hierarchies with `when`, enum with properties and a constant-specific override, `object`, companion objects (named and with `const`), nested and inner classes, interface with default members, abstract class, secondary constructors and init blocks, equals/hashCode/toString overrides |
-| functions    | default arguments (`$default` bridges), named arguments, vararg and spread, extension functions and properties (including nullable receiver), infix, operator overloading (`plus`, `get`, `invoke`, `compareTo`, `contains`, `inc`, `unaryMinus`), local functions, `tailrec`, `inline` with `noinline`/`crossinline`, `reified`, higher-order functions, non-local return, function types with receivers, `Nothing` |
-| lambdas      | lambdas stored in properties and passed as arguments, closures capturing a `var` (`Ref.IntRef`/`LongRef`), SAM conversion to `Runnable`, `Callable`, `Thread`, `Comparator` and a Kotlin `fun interface`, function references (top-level, bound, unbound, extension, constructor, property), labeled returns, anonymous functions, lambdas capturing `this` |
-| control      | `when` with int/enum/string subjects, ranges and `!in`, without a subject, on a sealed class, with `val` subject and type checks; `for` over ranges (`..`, `downTo`, `step`, `until`, `..<`, `reversed`, char ranges), collections with index and destructuring; while/do-while; labeled break/continue; infinite loop with return; `try` as an expression; elvis with `continue` |
-| strings      | templates with expressions and nested templates, every primitive in a template, escapes, raw strings with `trimIndent`/`trimMargin`, `buildString`, concatenation, a `const val` with multi-byte and surrogate content, `repeat`, comparisons and common operations, `when` on string predicates, char iteration, `format` |
 | collections  | `listOf`/`mapOf`/`setOf`/mutable factories and typed arrays, `map`/`filter`/`sortedBy`/`groupBy`/`flatMap`/`fold`/`joinToString`/`forEachIndexed` chains, destructuring of data classes, `Pair`, `Triple`, map entries and lists, `partition`, `zip`/`unzip`/`associate`, sequences and windows, iterator mutation, null-safe lookups |
+| compose      | Compose runtime 1.7.6 (`runtime-android:1.7.6@aar`, `kotlinx-coroutines-core-jvm:1.10.2`, `collection-jvm:1.4.4`) with bundled `compose-compiler-plugin.jar`: composables with constant and computed defaults (`Label`, `Labels` omitting defaulted args), `remember` plain/keyed/mixed/defaulted/intrinsic (`Remembers`, `Intrinsic`, `Defaulted`, `Mixed`), intrinsic `remember` on member composable (`Screen.Header`), extension receiver (`Int.Badge`), member extension (`Screen.String.Row`), and 12th parameter in `$changed1` (`Twelve`), `key(a)`/`key(a, b)`/`key(a, b, c)` (`Keys`), `key` in a loop (`KeyedList`) and returning early (`KeyReturn`), conditional composable call (`Conditional`), early return (`Early`), composable lambdas capturing (`Capturing`, `Each`, `Card`) and non-capturing in one file (`Singletons`, `Other` -> `ComposableSingletons$LambdasKt`), non-composable `Activity`-like `Host.onCreate` passing a composable lambda, public classes without composables (`Theme`, `Item`, `Sink` carrying `$stable`), and a composition driver (`Run.kt`) so R8 keeps composable bodies in `.r8o`/`.r8s` |
+| concat18     | `-jvm-target 1.8` (`kotlinc.flags`): inline `StringBuilder` string templates (instead of `invokedynamic` `StringConcatFactory`) with effectful operands, increments, all primitives, nested templates, loop accumulators and throwing operands |
+| control      | `when` with int/enum/string subjects, ranges and `!in`, without a subject, on a sealed class, with `val` subject and type checks; `for` over ranges (`..`, `downTo`, `step`, `until`, `..<`, `reversed`, char ranges), collections with index and destructuring; while/do-while; labeled break/continue; infinite loop with return; `try` as an expression; elvis with `continue` |
 | coroutines   | `suspend` functions calling each other (state machines with several suspension points), suspension inside a loop with live locals, `try`/`catch`/`finally` around suspension points, suspend lambdas and function types, `suspendCoroutineUninterceptedOrReturn`, suspending members and extensions, `sequence { yield; yieldAll }` and `iterator {}` builders, driven by a hand-written `Continuation` through `startCoroutine` (stdlib only, no kotlinx) |
+| coroutinesx  | `kotlinx-coroutines-core-jvm:1.10.2`: `delay`, `launch`, `async`/`awaitAll`, `withContext`, `flow { }`, `StateFlow`/`MutableStateFlow`, `Channel`/`produce`, `suspendCancellableCoroutine`, `withTimeoutOrNull`, `CoroutineScope` extension helpers, driven by `runBlocking` |
 | delegation   | class delegation (`by` an interface instance with one override), `by lazy` (both modes), `Delegates.observable`/`vetoable`/`notNull`, a custom `ReadWriteProperty`, a `ReadOnlyProperty` lambda, map delegation, delegation to another property, local and top-level delegated properties |
+| functions    | default arguments (`$default` bridges), named arguments, vararg and spread, extension functions and properties (including nullable receiver), infix, operator overloading (`plus`, `get`, `invoke`, `compareTo`, `contains`, `inc`, `unaryMinus`), local functions, `tailrec`, `inline` with `noinline`/`crossinline`, `reified`, higher-order functions, non-local return, function types with receivers, `Nothing` |
 | generics     | declaration-site variance (`out`, `in`), use-site projections, star projection, bounded and recursive bounds, `where` clauses, generic extension functions, `Nothing` as a bottom type in a sealed `Maybe`, generic interface implementations and composition, reified typed array creation |
+| jvmdefault   | `-jvm-default=no-compatibility` (`kotlinc.flags`, mobywatel's interface shape): default interface methods and property getters, generic interfaces, diamond `super<I>`, `fun interface` with default, private interface helpers and default arguments, with no `DefaultImpls` classes |
+| jvmdisable   | `-jvm-default=disable` (`kotlinc.flags`): the same interfaces compiled to `DefaultImpls` static classes and implementing-class forwarders |
+| lambdas      | lambdas stored in properties and passed as arguments, closures capturing a `var` (`Ref.IntRef`/`LongRef`), SAM conversion to `Runnable`, `Callable`, `Thread`, `Comparator` and a Kotlin `fun interface`, function references (top-level, bound, unbound, extension, constructor, property), labeled returns, anonymous functions, lambdas capturing `this` |
+| legacy       | `-language-version 2.0 -api-version 2.0 -Xlambdas=class -Xsam-conversions=class` (`kotlinc.flags`; kotlinc 2.4.21 refuses `-language-version 1.9`, so 2.0 is the oldest accepted version and writes metadata version `2.0.0`): class-based lambdas (`kotlin.jvm.internal.Lambda`), SAM conversion classes, `FunctionReference` classes, enum `WhenMappings`, anonymous objects and local functions |
+| multifile    | `@file:JvmMultifileClass` + `@file:JvmName("Multi")` over two files (`PartA.kt`, `PartB.kt`: metadata kind `k = 4` `MultiFileClassFacade` on `Multi` and `k = 5` `MultiFileClassPart` on `Multi__PartAKt` and `Multi__PartBKt`) plus `@file:JvmName("Renamed")` (`Renamed.kt`, `k = 2` `FileFacade`) |
+| objects      | `data object`, sealed interface and sealed class hierarchies of data objects and data classes, companions with `@JvmStatic`, `const`, moved static fields and `<clinit>` `init` blocks, named companion implementing an interface, `@JvmField`, `object` with multiple `init` blocks, interface companions |
+| runtime      | `use { }` (`closeFinally`, suppressed exception, non-local return), `runCatching` and `Result`, `buildList`/`buildMap`/`buildSet`/`buildString`, `lateinit` with `isInitialized`, `@JvmInline value class` (primitive and reference, nullable boxing), `inline fun <reified T>`, casts to non-null types (`as String`), `suspend inline` functions (`retry$$forInline`), `coroutineContext`, suspend lambdas using a parameter after suspension and with a receiver |
 | special      | `lateinit` with `isInitialized`, `const val`, `@JvmStatic`, `@JvmField`, `@JvmOverloads` on a constructor and a method, `@JvmName` on functions and the file, `@Throws`, an inline value class (mangled member names, boxing), `typealias`, `Nothing`-returning functions, `Unit` as a value, platform-type interop |
+| strings      | templates with expressions and nested templates, every primitive in a template, escapes, raw strings with `trimIndent`/`trimMargin`, `buildString`, concatenation, a `const val` with multi-byte and surrogate content, `repeat`, comparisons and common operations, `when` on string predicates, char iteration, `format` |
 
-The R8 variants keep every class and member but inline, fold constants and
-remove dead code, so the same program appears in its unoptimised and its
-optimised shape. All variants carry `@kotlin.Metadata` on every class.
+The `.r8` variants keep every class and member under its own name while
+inlining, folding constants and removing dead code; `.r8o` obfuscates and
+optimises the set with its stdlib/library jars as program input while keeping
+`@kotlin.Metadata` and recording `fixtures/ref/kotlin-<set>.r8o.mapping.txt`;
+`.r8s` is the same with `@kotlin.Metadata` stripped (`{}` in
+`.kotlin-metadata.json`). Every set's `main()` runs cleanly on the JVM from
+both its original compiled classes and its `.r8o.jar`.
+
+### Phase 4 Kotlin facts confirmed on the corpus (`docs/KOTLIN.md` §9)
+
+#### R8 `--classfile` with `-applymapping` vs `.r8o.dex` (K0)
+
+Across all 20 Kotlin sets, running R8 9.5.28 `--release --classfile` with
+`-applymapping` of the DEX run's `r8o.mapping.txt` (`--lib $JDK_HOME --lib $ANDROID_JAR`):
+
+- **Shared classes reproduce the DEX renaming:** 864 classes survive in both
+  `kotlin-<set>.r8o.dex` and `kotlin-<set>.r8o.jar`; every shared class keeps
+  the exact obfuscated name from `r8o.mapping.txt` except one case
+  (`kotlin.Pair` in `kotlin-multifile`, renamed to `e` in `.r8o.dex` and left
+  as `kotlin.Pair` in `.r8o.jar` because `timed` was not inlined the same way).
+- **The surviving class sets differ between DEX and class-file mode:** 74
+  classes exist only in `.r8o.dex` (primarily DEX-desugared `invokedynamic`
+  lambda classes such as `fx.kotlin.lambdas.LambdasKt$0` -> `g` in
+  `kotlin-lambdas.r8o.dex` and `fx.kotlin.compose.ComposeKt$0` -> `i0` in
+  `kotlin-compose.r8o.dex`), while 302 classes exist only in `.r8o.jar`
+  (classes that R8's DEX pipeline removed or merged, listed as
+  `R8$$REMOVED$$CLASS$$*` in `r8o.mapping.txt`, such as
+  `fx.kotlin.basics.Account` in `kotlin-basics.r8o.jar` as `a.a` and
+  `androidx.collection.*` in `kotlin-compose.r8o.jar`).
+- **Entry-point parity:** the kept `fx.kotlin.<set>.*` entry classes match on
+  19 of 20 sets (all except `multifile`, which adds the DEX-only desugared
+  lambda `fx.kotlin.multifile.Multi__PartBKt$0` -> `fx.kotlin.multifile.a`).
+  Executing `main()` from `.r8o.jar` prints byte-identical output to the
+  original classes on 19 of 20 sets (only `functions` differs, by 2 characters,
+  where reflective `::class.simpleName` observes an obfuscated class name).
+
+#### Continuation class merging in R8 9.5.28 (K0)
+
+**Confirmed: R8 9.5.28 horizontally merges `SuspendLambda` subclasses** using a
+synthetic `byte $r8$classId` discriminator field (renamed to `e` in the
+corpus), dispatching across the merged lambdas in `invoke`, `create`, and
+`invokeSuspend` (and narrowing single-suspension `int label` to `boolean`):
+
+- `fixtures/dex/kotlin-coroutines.r8o.dex` (`fixtures/ref/kotlin-coroutines.r8o.mapping.txt`,
+  `fixtures/ref/kotlin-coroutines.r8o.baksmali/o.smali`): class `o` merges five
+  `SuspendLambda` classes (`CoroutinesKt$useAll$a$1`, `b$1`, `c$1`, `c$2`, `d$1`)
+  with `byte $r8$classId -> e`, constructor `(ILc;B)V`, and `int label -> f`
+  narrowed to `Z`.
+- `fixtures/dex/kotlin-coroutinesx.r8o.dex` (`fixtures/ref/kotlin-coroutinesx.r8o.mapping.txt`):
+  four merged `SuspendLambda` classes with `byte $r8$classId -> e`: `b2`
+  (`CoroutinesXKt$asyncs$2$many$1$1`, `Model$awaitAtLeast$2`,
+  `CoroutinesXKt$switched$off$1`, `CoroutinesXKt$flows$first$1`), `c2`
+  (`CoroutinesXKt$asyncs$2$one$1`, `timeouts$fast$1`, `timeouts$slow$1`), `f2`
+  (`CoroutinesXKt$channels$2$1`, `channels$2$squares$1`), and `r2`
+  (`CoroutinesXKt$launches$2$a$1`, `launches$2$b$1`, `stateFlows$2$waiter$1`).
+- `fixtures/dex/kotlin-runtime.r8o.dex` (`fixtures/ref/kotlin-runtime.r8o.mapping.txt`,
+  `fixtures/ref/kotlin-runtime.r8o.baksmali/r0.smali`): class `r0` merges four
+  `SuspendLambda` classes (`RuntimeKt$coroutines$a$1`, `b$1`, `c$1`, `d$1`)
+  with `byte $r8$classId -> e` and constructor `(ILf;B)V`.
+- No named-function `ContinuationImpl` subclass is merged by R8 9.5.28 in any
+  of the three sets.
+
+#### Design-verification facts confirmed on K0's corpus (`docs/KOTLIN.md` §9)
+
+- **`checkNotNull(Object, String)` for casts to non-null types:**
+  `fixtures/ref/kotlin-runtime.baksmali/fx/kotlin/runtime/RuntimeKt.smali`
+  (`castNonNull`, `castList`, `castGeneric`).
+- **R8 moves `ResultKt.throwOnFailure` rather than inlining it:** moved into
+  the class holding `Intrinsics` in `kotlin-coroutinesx.r8o` (`w5.o`) and
+  `kotlin-runtime.r8o` (`v.f`), and into `w0.c`
+  (`kotlin.sequences.SequencesKt__SequencesJVMKt`) in `kotlin-coroutines.r8o`
+  where `Intrinsics` itself was eliminated.
+- **Companion initialisers and `init` blocks compile into the outer class's
+  `<clinit>`:** `fixtures/ref/kotlin-objects.baksmali/fx/kotlin/objects/Holder.smali`
+  and `Counter.smali` hold `<clinit>` and the static fields; `Holder$Companion.smali`
+  and `Counter$Companion.smali` have neither `<clinit>` nor static fields.
+- **R8 inlines `Boxing` and `throwUninitializedPropertyAccessException` and
+  removes continuation constructors when stdlib is program input:**
+  `fixtures/ref/kotlin-runtime.r8o.mapping.txt` (`kotlin.coroutines.jvm.internal.Boxing -> R8$$REMOVED$$CLASS$$14`,
+  `boxInt` inlined into `lambdaParam`/`retried`/`retry`,
+  `throwUninitializedPropertyAccessException` inlined/merged into `v.g`), and
+  `fixtures/ref/kotlin-coroutines.r8o.baksmali/{f,k,l,m,n,p,q}.smali` (zero
+  `<init>` methods on seven continuation classes).
+- **Compose plugin facts on `kotlin-compose.dex`** (`fixtures/ref/kotlin-compose.baksmali/fx/kotlin/compose/`):
+  - Bundled `compose-compiler-plugin.jar` loads in process into
+    `/usr/share/kotlin/lib/kotlin-compiler.jar` (`tools/ktcheck` `self-test`
+    compiles two `@Composable` rounds in one JVM; `ktcheck serve` compiles all
+    20 sets cleanly in 14.4 s total, `compose` in 1.3 s).
+  - `$stable:I` added to every public class of the module, including classes
+    with no composables (`Theme.smali`, `Item.smali`, `Sink.smali`,
+    `Host.smali`, `NoNodes.smali`, `Screen.smali`, `ComposableSingletons$LambdasKt.smali`,
+    `ComposableSingletons$RunKt.smali`).
+  - 1.7.6 restart/skip form (`startRestartGroup`/`endRestartGroup`) on every
+    composable; `Conditional` uses two `startReplaceGroup` branches; `Early`
+    and `KeyReturn` repeat `endRestartGroup` (2 each) for early returns;
+    `Defaulted` (constant default only) has `startDefaults=0`, while `Label`
+    (computed default `text.take(1)`) has `startDefaults=1`.
+  - Intrinsic `remember` with `$changed` bit tests (`and-int/lit*`) appears on
+    `Intrinsic`, `Defaulted`, `Mixed`, `Badge` (extension receiver),
+    `Twelve` (12th parameter in `$changed1`), `Screen.Header` (member), and
+    `Screen.Row` (member extension).
+  - `Keys` emits three `startMovableGroup` blocks and three `joinKey` calls
+    (1, 2 and 3 keys); `KeyedList` emits `startMovableGroup` inside its loop.
+  - `ComposableSingletons$LambdasKt.smali` has `INSTANCE`, three static
+    `Function2` fields and three `getLambda$...` getters, and carries metadata
+    kind `SyntheticClass` (`k = 3`), not `Class` (`k = 1`).
+  - `@Composable` function types (`Card`, `Each`) appear as
+    `androidx/compose/runtime/Composable` type annotations in
+    `fixtures/ref/kotlin-compose.kotlin-metadata.json`.
+- **Metadata kinds `k = 4`, `k = 5`, and `legacy` metadata version `2.0.0`:**
+  `fixtures/ref/kotlin-multifile.kotlin-metadata.json` records `Multi` as
+  `MultiFileClassFacade` (`k = 4`) and `Multi__PartAKt`/`Multi__PartBKt` as
+  `MultiFileClassPart` (`k = 5`); `fixtures/ref/kotlin-legacy.kotlin-metadata.json`
+  records metadata version `2.0.0` across all 24 classes (kotlinc 2.4.21 refuses
+  `-language-version 1.9`).
 
 ## smali sets (smali assembler)
 

@@ -92,10 +92,20 @@ pub(crate) fn build(cx: &Cx<'_, '_>, states: &[MethodState]) -> UnitAst {
             c.members.push(MemberAst::Class(id));
         }
     }
-    UnitAst {
-        top: cx.top,
-        classes,
+    let mut unit = UnitAst::new(cx.top, classes);
+    if cx.target == dexrs_idioms::IdiomTarget::Kotlin {
+        if let Some(planned) = crate::kotlin_plan::of(cx.plan) {
+            unit.kotlin = Some(crate::kotlin_plan::kotlin_unit_meta(
+                &planned.program,
+                &planned.units,
+                cx.program,
+                cx.plan.aliases(),
+                cx.unit,
+                cx.top,
+            ));
+        }
     }
+    unit
 }
 
 /// Builds method `m` of the unit as [`build`] lays it out at its state's current tier: a

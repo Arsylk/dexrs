@@ -349,10 +349,7 @@ fn java(p: &Program<'_>, m: MethodId, s: &Structured) -> String {
     ma.body = s.body.clone();
     let mut c = ClassAst::new(class, sym.class, p.class(sym.class).unwrap().access);
     c.members.push(MemberAst::Method(ma));
-    let unit = UnitAst {
-        top: class,
-        classes: vec![c],
-    };
+    let unit = UnitAst::new(class, vec![c]);
     let (aliases, env, options) = (
         AliasTable::default(),
         NameEnv::default(),

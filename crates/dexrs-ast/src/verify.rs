@@ -56,6 +56,11 @@ use crate::ty::JType;
 use crate::unit::{ClassAst, JEnumConstantRef, MethodAst, MethodKind};
 use crate::{MAX_DEPTH, MAX_TYPE_DEPTH};
 
+#[path = "verify_kotlin.rs"]
+mod kotlin;
+
+pub use kotlin::{KotlinBodyCx, verify_kotlin, verify_kotlin_class, verify_kotlin_method};
+
 /// A failed structural check: what is wrong and where.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BodyError {
@@ -153,6 +158,27 @@ pub enum BodyErrorKind {
     /// whose name is not a Java identifier: the alias table never renames it, so it would
     /// print as something javac reads otherwise.
     ExternName,
+    /// Kotlin ([`verify_kotlin`](crate::verify_kotlin)): an elvis default `break` or
+    /// `continue` that leaves the body it is in (no enclosing loop or label there).
+    ElvisJumpOutside,
+    /// Kotlin: a `suspend` call, a suspend lambda's resumption or `coroutineContext` outside
+    /// a suspend function or suspend lambda.
+    SuspendOutsideSuspend,
+    /// Kotlin: a composable call or `remember` outside a composable function or
+    /// `@Composable` lambda.
+    ComposableOutsideComposable,
+    /// Kotlin: `key(..) { }` outside a composable function or `@Composable` lambda.
+    ComposeKeyOutsideComposable,
+    /// Kotlin: a `return`, `break` or `continue` that leaves a `key(..) { }` block.
+    ComposeKeyExit,
+    /// Kotlin: a call's arguments that do not name distinct parameters of its target in
+    /// increasing order.
+    KCallArgs,
+    /// Kotlin: a safe call whose access is not a call or property access with an empty
+    /// receiver slot.
+    SafeCallShape,
+    /// Kotlin: a raw node with no Kotlin form either (`no Kotlin form: <node>`).
+    NoKotlinForm(&'static str),
 }
 
 impl BodyError {
@@ -162,6 +188,7 @@ impl BodyError {
     pub fn fallback_reason(&self) -> String {
         match self.kind {
             BodyErrorKind::RawNode(n) => format!("no Java form: {n}"),
+            BodyErrorKind::NoKotlinForm(n) => format!("no Kotlin form: {n}"),
             _ => "verify".to_owned(),
         }
     }
@@ -215,6 +242,24 @@ impl fmt::Display for BodyErrorKind {
             Self::ComponentInCompact => f.write_str(
                 "record component field assigned or read through this in a compact constructor",
             ),
+            Self::ElvisJumpOutside => {
+                f.write_str("elvis break or continue that leaves the body it is in")
+            }
+            Self::SuspendOutsideSuspend => {
+                f.write_str("suspend call outside a suspend function or lambda")
+            }
+            Self::ComposableOutsideComposable => {
+                f.write_str("composable call outside a composable function or lambda")
+            }
+            Self::ComposeKeyOutsideComposable => {
+                f.write_str("key block outside a composable function or lambda")
+            }
+            Self::ComposeKeyExit => f.write_str("return, break or continue leaving a key block"),
+            Self::KCallArgs => f.write_str(
+                "call arguments that do not name distinct parameters of the target in order",
+            ),
+            Self::SafeCallShape => f.write_str("safe call whose access has no empty receiver slot"),
+            Self::NoKotlinForm(n) => write!(f, "no Kotlin form: {n}"),
         }
     }
 }
@@ -336,6 +381,8 @@ struct Checker<'a> {
     depth: usize,
     /// The provenance of the innermost expression being checked that has one.
     prov: Option<Provenance>,
+    /// The Kotlin state, when the code is checked as Kotlin ([`verify_kotlin`]).
+    kt: Option<kotlin::KtState<'a>>,
 }
 
 type Check = Result<(), BodyError>;
@@ -364,9 +411,44 @@ impl<'a> Checker<'a> {
             next: 0,
             depth: 0,
             prov: None,
+            kt: None,
         };
         for d in locals {
             c.check_ty(&d.ty)?;
+        }
+        Ok(c)
+    }
+
+    /// A checker for Kotlin code of kind `kind` with local table `locals`, checking every
+    /// local's Java and Kotlin types against Kotlin's type-depth budget.
+    fn new_kotlin(
+        locals: &'a [LocalDecl],
+        kind: MethodKind,
+        kt: kotlin::KtState<'a>,
+    ) -> Result<Self, BodyError> {
+        let c = Checker {
+            locals,
+            is_static: kind.is_static(),
+            kind,
+            compact: None,
+            state: vec![Decl::Undeclared; locals.len()],
+            scopes: vec![Vec::new()],
+            labels: Vec::new(),
+            loops: 0,
+            breakables: 0,
+            lambda_depth: 0,
+            in_ctor_args: false,
+            cur: 0,
+            next: 0,
+            depth: 0,
+            prov: None,
+            kt: Some(kt),
+        };
+        for d in locals {
+            c.check_ty(&d.ty)?;
+            if let Some(kl) = &d.kotlin {
+                c.check_kty(&kl.ty)?;
+            }
         }
         Ok(c)
     }
@@ -383,6 +465,20 @@ impl Checker<'_> {
 
     /// Fails when `t` nests deeper than the printer prints types.
     fn check_ty(&self, t: &JType) -> Check {
+        let ok = if self.kt.is_some() {
+            t.fits_kotlin_depth(MAX_TYPE_DEPTH)
+        } else {
+            t.fits_depth(MAX_TYPE_DEPTH)
+        };
+        if ok {
+            Ok(())
+        } else {
+            Err(self.fail(BodyErrorKind::TypeTooDeep))
+        }
+    }
+
+    /// Fails when Kotlin type `t` nests deeper than the Kotlin printer prints types.
+    fn check_kty(&self, t: &crate::kotlin::KType) -> Check {
         if t.fits_depth(MAX_TYPE_DEPTH) {
             Ok(())
         } else {
@@ -501,7 +597,11 @@ impl Checker<'_> {
     }
 
     fn stmt_inner(&mut self, s: &Stmt, ctor_allowed: bool) -> Check {
-        if let Some(raw) = s.raw_name() {
+        if self.kt.is_some() {
+            if let Some(r) = self.kotlin_stmt(s) {
+                return r;
+            }
+        } else if let Some(raw) = s.raw_name() {
             return Err(self.fail(BodyErrorKind::RawNode(raw)));
         }
         match s {
@@ -685,6 +785,7 @@ impl Checker<'_> {
                         | Stmt::DoWhile { .. }
                         | Stmt::For { .. }
                         | Stmt::ForEach { .. }
+                        | Stmt::ForIn { .. }
                 );
                 self.push_label(Some(*label), is_loop)?;
                 self.stmt(stmt, false)?;
@@ -692,7 +793,12 @@ impl Checker<'_> {
                 Ok(())
             }
             Stmt::Nested(stmts) => self.block(stmts),
-            Stmt::LocalClass(_) | Stmt::Comment(_) | Stmt::Monitor { .. } => Ok(()),
+            Stmt::LocalClass(_)
+            | Stmt::Comment(_)
+            | Stmt::Monitor { .. }
+            // Kotlin statements: raw for Java (rejected above), checked by `kotlin_stmt`.
+            | Stmt::ForIn { .. }
+            | Stmt::ComposeKey { .. } => Ok(()),
         }
     }
 
@@ -773,7 +879,11 @@ impl Checker<'_> {
     }
 
     fn expr_inner(&mut self, e: &Expr) -> Check {
-        if let Some(raw) = e.kind.raw_name() {
+        if self.kt.is_some() {
+            if let Some(r) = self.kotlin_expr(e) {
+                return r;
+            }
+        } else if let Some(raw) = e.kind.raw_name() {
             return Err(self.fail(BodyErrorKind::RawNode(raw)));
         }
         match &e.kind {
@@ -861,7 +971,12 @@ impl Checker<'_> {
                 self.expr(operand)
             }
             ExprKind::Assign { target, value, .. } => {
-                if !target.is_variable() {
+                let assignable = if self.kt.is_some() {
+                    target.is_kotlin_variable()
+                } else {
+                    target.is_variable()
+                };
+                if !assignable {
                     return Err(self.fail(BodyErrorKind::NotAssignable));
                 }
                 if self.is_component_access(target) {
@@ -1149,6 +1264,7 @@ mod tests {
                 params: vec![],
                 typed_params: false,
                 body: LambdaBody::Block(vec![Stmt::Break(None)]),
+                origin: crate::LambdaOrigin::Impl(dexrs_model::MethodId(0)),
             },
             JType::Null,
         );
@@ -1351,6 +1467,7 @@ mod tests {
                 params: vec![],
                 typed_params: false,
                 body: LambdaBody::Block(vec![Stmt::Return(None)]),
+                origin: crate::LambdaOrigin::Impl(dexrs_model::MethodId(0)),
             },
             JType::class(TypeId(8)),
         );
@@ -1590,6 +1707,7 @@ mod tests {
                 params: vec![],
                 typed_params: false,
                 body: LambdaBody::Block(vec![Stmt::Return(None)]),
+                origin: crate::LambdaOrigin::Impl(dexrs_model::MethodId(0)),
             },
             JType::Null,
         );
@@ -1944,6 +2062,7 @@ mod tests {
                     params: vec![x],
                     typed_params: false,
                     body,
+                    origin: crate::LambdaOrigin::Impl(dexrs_model::MethodId(0)),
                 },
                 JType::Null,
             )

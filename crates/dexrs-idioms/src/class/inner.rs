@@ -1988,6 +1988,7 @@ fn rewrite_class(
         _ => None,
     };
     if let Some(c) = unit.classes.get_mut(p.class) {
+        let mut ctor_folds: Vec<dexrs_ast::JavaFold> = Vec::new();
         for member in &mut c.members {
             let dexrs_ast::MemberAst::Method(m) = member else {
                 continue;
@@ -2087,6 +2088,20 @@ fn rewrite_class(
                     }
                     util::subst_locals(&mut m.body.stmts, &subst);
                     util::drop_params(m, &dropped);
+                    // Record the dropped parameters and their field stores for the verifier
+                    // (`docs/KOTLIN.md` §8, `docs/VERIFY.md` §2.1); Java output ignores it.
+                    let mut pairs: Vec<(u32, FieldId)> = mine
+                        .iter()
+                        .filter_map(|(&f, &pos)| u32::try_from(pos).ok().map(|p| (p, f)))
+                        .collect();
+                    pairs.sort_unstable();
+                    if !pairs.is_empty() {
+                        ctor_folds.push(dexrs_ast::JavaFold::CtorParams {
+                            ctor: m.id,
+                            dropped: pairs.iter().map(|&(pos, _)| pos).collect(),
+                            stores: pairs.iter().map(|&(_, f)| f).collect(),
+                        });
+                    }
                 }
             }
             // Reads of the fields.
@@ -2130,6 +2145,7 @@ fn rewrite_class(
                 m.body.locals.push(d);
             }
         }
+        c.folds.extend(ctor_folds);
     }
     Some(captured)
 }

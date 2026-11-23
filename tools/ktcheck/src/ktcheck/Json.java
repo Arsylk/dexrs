@@ -1,0 +1,465 @@
+package ktcheck;
+
+import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * A small JSON reader and writer (RFC 8259) over plain Java values: {@code null}, {@link Boolean},
+ * {@link String}, {@link Long} (integers that fit), {@link BigInteger} (larger integers),
+ * {@link Double} (numbers with a fraction or an exponent), {@link List} and {@link Map} with
+ * string keys in insertion order. Strings may hold lone surrogates: the writer escapes every
+ * UTF-16 unit outside printable ASCII as {@code \}{@code uXXXX}, so its output is plain ASCII
+ * and survives any transport, and the reader turns such escapes back into the same units.
+ */
+final class Json {
+    private Json() {}
+
+    /** The deepest nesting the reader accepts. */
+    static final int MAX_DEPTH = 1000;
+
+    /** Malformed JSON text, with the UTF-16 offset where reading stopped. */
+    static final class ParseException extends Exception {
+        private static final long serialVersionUID = 1L;
+
+        ParseException(String message, int at) {
+            super(message + " at offset " + at);
+        }
+    }
+
+    /** A JSON value of the wrong shape for what a caller expected. */
+    static final class ShapeException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        ShapeException(String message) {
+            super(message);
+        }
+    }
+
+    /** Reads one JSON value that makes up all of {@code text} (surrounding whitespace allowed). */
+    static Object parse(String text) throws ParseException {
+        Reader r = new Reader(text);
+        r.skipWhitespace();
+        Object value = r.value(0);
+        r.skipWhitespace();
+        if (r.pos != text.length()) {
+            throw new ParseException("trailing characters", r.pos);
+        }
+        return value;
+    }
+
+    private static final class Reader {
+        private final String s;
+        private int pos;
+
+        Reader(String s) {
+            this.s = s;
+        }
+
+        void skipWhitespace() {
+            while (pos < s.length()) {
+                char c = s.charAt(pos);
+                if (c != ' ' && c != '\t' && c != '\n' && c != '\r') {
+                    return;
+                }
+                pos++;
+            }
+        }
+
+        Object value(int depth) throws ParseException {
+            if (depth > MAX_DEPTH) {
+                throw new ParseException("nesting deeper than " + MAX_DEPTH, pos);
+            }
+            if (pos >= s.length()) {
+                throw new ParseException("unexpected end of input", pos);
+            }
+            char c = s.charAt(pos);
+            switch (c) {
+                case '{':
+                    return object(depth);
+                case '[':
+                    return array(depth);
+                case '"':
+                    return string();
+                case 't':
+                    literal("true");
+                    return Boolean.TRUE;
+                case 'f':
+                    literal("false");
+                    return Boolean.FALSE;
+                case 'n':
+                    literal("null");
+                    return null;
+                default:
+                    if (c == '-' || (c >= '0' && c <= '9')) {
+                        return number();
+                    }
+                    throw new ParseException("unexpected character '" + c + "'", pos);
+            }
+        }
+
+        private void literal(String word) throws ParseException {
+            if (!s.startsWith(word, pos)) {
+                throw new ParseException("expected " + word, pos);
+            }
+            pos += word.length();
+        }
+
+        private void expect(char c) throws ParseException {
+            if (pos >= s.length() || s.charAt(pos) != c) {
+                throw new ParseException("expected '" + c + "'", pos);
+            }
+            pos++;
+        }
+
+        private Map<String, Object> object(int depth) throws ParseException {
+            expect('{');
+            Map<String, Object> out = new LinkedHashMap<>();
+            skipWhitespace();
+            if (pos < s.length() && s.charAt(pos) == '}') {
+                pos++;
+                return out;
+            }
+            while (true) {
+                skipWhitespace();
+                int at = pos;
+                String key = string();
+                skipWhitespace();
+                expect(':');
+                skipWhitespace();
+                Object v = value(depth + 1);
+                if (out.containsKey(key)) {
+                    throw new ParseException("duplicate key \"" + key + "\"", at);
+                }
+                out.put(key, v);
+                skipWhitespace();
+                if (pos < s.length() && s.charAt(pos) == ',') {
+                    pos++;
+                    continue;
+                }
+                expect('}');
+                return out;
+            }
+        }
+
+        private List<Object> array(int depth) throws ParseException {
+            expect('[');
+            List<Object> out = new ArrayList<>();
+            skipWhitespace();
+            if (pos < s.length() && s.charAt(pos) == ']') {
+                pos++;
+                return out;
+            }
+            while (true) {
+                skipWhitespace();
+                out.add(value(depth + 1));
+                skipWhitespace();
+                if (pos < s.length() && s.charAt(pos) == ',') {
+                    pos++;
+                    continue;
+                }
+                expect(']');
+                return out;
+            }
+        }
+
+        private String string() throws ParseException {
+            expect('"');
+            StringBuilder b = new StringBuilder();
+            while (true) {
+                if (pos >= s.length()) {
+                    throw new ParseException("unterminated string", pos);
+                }
+                char c = s.charAt(pos++);
+                if (c == '"') {
+                    return b.toString();
+                }
+                if (c < 0x20) {
+                    throw new ParseException("control character in string", pos - 1);
+                }
+                if (c != '\\') {
+                    b.append(c);
+                    continue;
+                }
+                if (pos >= s.length()) {
+                    throw new ParseException("unterminated escape", pos);
+                }
+                char e = s.charAt(pos++);
+                switch (e) {
+                    case '"':
+                    case '\\':
+                    case '/':
+                        b.append(e);
+                        break;
+                    case 'b':
+                        b.append('\b');
+                        break;
+                    case 'f':
+                        b.append('\f');
+                        break;
+                    case 'n':
+                        b.append('\n');
+                        break;
+                    case 'r':
+                        b.append('\r');
+                        break;
+                    case 't':
+                        b.append('\t');
+                        break;
+                    case 'u':
+                        if (pos + 4 > s.length()) {
+                            throw new ParseException("short \\u escape", pos);
+                        }
+                        int unit = 0;
+                        for (int i = 0; i < 4; i++) {
+                            int d = Character.digit(s.charAt(pos + i), 16);
+                            if (d < 0) {
+                                throw new ParseException("bad \\u escape", pos);
+                            }
+                            unit = unit * 16 + d;
+                        }
+                        pos += 4;
+                        b.append((char) unit);
+                        break;
+                    default:
+                        throw new ParseException("bad escape \\" + e, pos - 1);
+                }
+            }
+        }
+
+        private Object number() throws ParseException {
+            int start = pos;
+            if (s.charAt(pos) == '-') {
+                pos++;
+            }
+            int intStart = pos;
+            while (pos < s.length() && s.charAt(pos) >= '0' && s.charAt(pos) <= '9') {
+                pos++;
+            }
+            if (pos == intStart) {
+                throw new ParseException("digit expected", pos);
+            }
+            if (s.charAt(intStart) == '0' && pos - intStart > 1) {
+                throw new ParseException("leading zero", intStart);
+            }
+            boolean integral = true;
+            if (pos < s.length() && s.charAt(pos) == '.') {
+                integral = false;
+                pos++;
+                int f = pos;
+                while (pos < s.length() && s.charAt(pos) >= '0' && s.charAt(pos) <= '9') {
+                    pos++;
+                }
+                if (pos == f) {
+                    throw new ParseException("digit expected after '.'", pos);
+                }
+            }
+            if (pos < s.length() && (s.charAt(pos) == 'e' || s.charAt(pos) == 'E')) {
+                integral = false;
+                pos++;
+                if (pos < s.length() && (s.charAt(pos) == '+' || s.charAt(pos) == '-')) {
+                    pos++;
+                }
+                int f = pos;
+                while (pos < s.length() && s.charAt(pos) >= '0' && s.charAt(pos) <= '9') {
+                    pos++;
+                }
+                if (pos == f) {
+                    throw new ParseException("digit expected in exponent", pos);
+                }
+            }
+            String text = s.substring(start, pos);
+            if (!integral) {
+                return Double.valueOf(text);
+            }
+            BigInteger big = new BigInteger(text);
+            return big.bitLength() < 64 ? (Object) big.longValue() : big;
+        }
+    }
+
+    /** The compact JSON text of {@code value}: no whitespace, ASCII only. */
+    static String write(Object value) {
+        StringBuilder b = new StringBuilder();
+        write(b, value, null, 0);
+        return b.toString();
+    }
+
+    /** The JSON text of {@code value} indented by two spaces per level, with a final newline. */
+    static String pretty(Object value) {
+        StringBuilder b = new StringBuilder();
+        write(b, value, "  ", 0);
+        b.append('\n');
+        return b.toString();
+    }
+
+    private static void newline(StringBuilder b, String indent, int level) {
+        if (indent != null) {
+            b.append('\n');
+            for (int i = 0; i < level; i++) {
+                b.append(indent);
+            }
+        }
+    }
+
+    private static boolean scalar(Object v) {
+        return !(v instanceof Map) && !(v instanceof List);
+    }
+
+    private static void write(StringBuilder b, Object v, String indent, int level) {
+        if (v == null) {
+            b.append("null");
+        } else if (v instanceof String) {
+            quote(b, (String) v);
+        } else if (v instanceof Boolean || v instanceof Long || v instanceof Integer
+                || v instanceof BigInteger || v instanceof Short || v instanceof Byte) {
+            b.append(v);
+        } else if (v instanceof Double || v instanceof Float) {
+            double d = ((Number) v).doubleValue();
+            if (Double.isNaN(d) || Double.isInfinite(d)) {
+                throw new IllegalArgumentException("JSON has no " + d);
+            }
+            b.append(d);
+        } else if (v instanceof Map) {
+            Map<?, ?> m = (Map<?, ?>) v;
+            if (m.isEmpty()) {
+                b.append("{}");
+                return;
+            }
+            b.append('{');
+            boolean first = true;
+            for (Map.Entry<?, ?> e : m.entrySet()) {
+                if (!first) {
+                    b.append(',');
+                }
+                first = false;
+                newline(b, indent, level + 1);
+                quote(b, String.valueOf(e.getKey()));
+                b.append(indent == null ? ":" : ": ");
+                write(b, e.getValue(), indent, level + 1);
+            }
+            newline(b, indent, level);
+            b.append('}');
+        } else if (v instanceof List) {
+            List<?> l = (List<?>) v;
+            if (l.isEmpty()) {
+                b.append("[]");
+                return;
+            }
+            boolean flat = indent == null || l.stream().allMatch(Json::scalar);
+            b.append('[');
+            boolean first = true;
+            for (Object e : l) {
+                if (!first) {
+                    b.append(flat && indent != null ? ", " : ",");
+                }
+                first = false;
+                if (!flat) {
+                    newline(b, indent, level + 1);
+                }
+                write(b, e, indent, level + 1);
+            }
+            if (!flat) {
+                newline(b, indent, level);
+            }
+            b.append(']');
+        } else {
+            throw new IllegalArgumentException("not a JSON value: " + v.getClass().getName());
+        }
+    }
+
+    /** Appends {@code s} as a JSON string, escaping every unit outside printable ASCII. */
+    static void quote(StringBuilder b, String s) {
+        b.append('"');
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"':
+                    b.append("\\\"");
+                    break;
+                case '\\':
+                    b.append("\\\\");
+                    break;
+                case '\n':
+                    b.append("\\n");
+                    break;
+                case '\r':
+                    b.append("\\r");
+                    break;
+                case '\t':
+                    b.append("\\t");
+                    break;
+                case '\b':
+                    b.append("\\b");
+                    break;
+                case '\f':
+                    b.append("\\f");
+                    break;
+                default:
+                    if (c < 0x20 || c > 0x7e) {
+                        b.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        b.append(c);
+                    }
+            }
+        }
+        b.append('"');
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Typed access for readers of input documents.
+
+    /** {@code v} as an object, or a {@link ShapeException} naming {@code what}. */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> object(Object v, String what) {
+        if (v instanceof Map) {
+            return (Map<String, Object>) v;
+        }
+        throw new ShapeException(what + " must be an object");
+    }
+
+    /** {@code v} as an array, or a {@link ShapeException} naming {@code what}. */
+    @SuppressWarnings("unchecked")
+    static List<Object> array(Object v, String what) {
+        if (v instanceof List) {
+            return (List<Object>) v;
+        }
+        throw new ShapeException(what + " must be an array");
+    }
+
+    /** {@code v} as a string, or a {@link ShapeException} naming {@code what}. */
+    static String string(Object v, String what) {
+        if (v instanceof String) {
+            return (String) v;
+        }
+        throw new ShapeException(what + " must be a string");
+    }
+
+    /** The member {@code key} of {@code o} as a list of strings; empty when absent or null. */
+    static List<String> strings(Map<String, Object> o, String key) {
+        Object v = o.get(key);
+        List<String> out = new ArrayList<>();
+        if (v == null) {
+            return out;
+        }
+        for (Object e : array(v, key)) {
+            out.add(string(e, key + " element"));
+        }
+        return out;
+    }
+
+    /** The member {@code key} of {@code o} as a string; {@code fallback} when absent or null. */
+    static String optString(Map<String, Object> o, String key, String fallback) {
+        Object v = o.get(key);
+        return v == null ? fallback : string(v, key);
+    }
+
+    /** The member {@code key} of {@code o}, which must be present. */
+    static Object required(Map<String, Object> o, String key, String what) {
+        if (!o.containsKey(key) || o.get(key) == null) {
+            throw new ShapeException(what + " lacks \"" + key + "\"");
+        }
+        return o.get(key);
+    }
+}

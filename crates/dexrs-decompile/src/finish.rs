@@ -41,21 +41,25 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use dexrs_ast::{
-    ClassNesting, ExprKind, HiddenReason, HideKind, JavaOutput, LocalDecl, LocalRole, MemberAst,
-    MemberKey, MethodKind, NameHint, PrintContext, RESTRICTED_IDENTIFIERS, Stmt, Tier, UnitAst,
-    is_java_identifier, print_java, verify, verify_method,
+    Body, ClassNesting, Expr, ExprKind, HiddenReason, HideKind, JType, KInit, KLocal, KNull, KType,
+    KotlinBodyCx, KotlinHide, LocalDecl, LocalRole, MemberAst, MemberKey, MethodKind, NameHint,
+    PrintContext, RESTRICTED_IDENTIFIERS, SourceMap, Stmt, Tier, UnitAst, is_java_identifier,
+    print_java, print_kotlin, verify, verify_kotlin, verify_kotlin_class, verify_kotlin_method,
+    verify_method,
 };
 use dexrs_idioms::{
     COMMON_ORDER, FixpointReport, IdiomTarget, Pass, Scope, UnitFacts, UnitIndex, check_expr,
     check_synth, check_types_with_fuel, common_passes, hide, printed_classes, printed_refs,
-    printed_refs_without, run_fixpoint, run_legalise, target_passes, walk,
+    printed_refs_without, run_fixpoint, run_legalise, run_legalise_with, target_passes, walk,
 };
 use dexrs_ir::{Fuel, InvokeTarget, MethodIr};
+use dexrs_kotlin::{check_kotlin_expr, check_kotlin_with_fuel};
 use dexrs_model::{AccessFlags, ClassId, Enclosing, FieldId, MethodId};
 use dexrs_plugin::{Hooks, PassScope};
+use dexrs_verify::{UnitVerdicts, VerifyMode};
 
 use crate::classlevel;
-use crate::driver::{Cx, MethodState, restructure};
+use crate::driver::{Cx, KotlinUnitOutput, MethodState, restructure};
 
 /// The ordinary rounds of a unit, in which a failing method drops one tier.
 const MAX_ROUNDS: usize = 8;
@@ -75,16 +79,30 @@ pub struct FinishRounds {
     pub incremental: u32,
 }
 
+/// The printed result of a unit, Java or Kotlin.
+pub(crate) struct PrintedOutput {
+    pub text: String,
+    pub source_map: SourceMap,
+    pub path: String,
+    pub too_deep: Vec<MemberKey>,
+    pub obscured: Vec<String>,
+    pub no_form: Vec<(MemberKey, Box<str>)>,
+    pub kotlin: Option<KotlinUnitOutput>,
+}
+
 /// What finishing a unit produced.
 pub(crate) struct Finished {
     pub ast: UnitAst,
-    pub output: JavaOutput,
+    pub output: PrintedOutput,
     /// The rounds it took.
     pub rounds: FinishRounds,
     /// The passes that changed each method, from the last round.
     pub passes: BTreeMap<MethodId, Vec<&'static str>>,
     /// The classes printed through a class-level fallback, with its kind and order source.
     pub class_fallbacks: BTreeMap<ClassId, classlevel::ClassFallback>,
+    /// The verifier's verdicts on the unit as it prints (`docs/VERIFY.md` §7): `None` when
+    /// the mode is `Off`.
+    pub verify: Option<UnitVerdicts>,
 }
 
 /// One method's failure in a round.
@@ -127,26 +145,37 @@ const BODY_CLASS_PASS: &str = "constructors";
 
 /// The pass lists of a unit's rounds, the plugin passes of the run's hooks merged in
 /// (`docs/PLUGINS.md` §4.2): the whole-unit list, the passes an incremental round runs on
-/// rebuilt bodies, and the names of the class passes whose changes to a method make its
-/// rebuild a whole-unit round.
-struct PassSets {
-    /// `pass_list(Java)` with every plugin pass: `COMMON`'s rows, then the passes no table
-    /// row names (the plugin passes among them) in name order, then `JAVA`'s rows, as
-    /// `dexrs_idioms`'s list orders a pass it does not know.
-    whole: Vec<&'static dyn Pass>,
+/// rebuilt bodies, the names of the class passes whose changes to a method make its
+/// rebuild a whole-unit round, and the legalise pass. There is one set per target
+/// (`docs/KOTLIN.md` §3.2): a Kotlin unit gets the Kotlin set, every other unit the Java
+/// set, so no `COMMON` pass reads the unit's language.
+pub(crate) struct PassSets {
+    /// Java: `pass_list(Java)` with every plugin pass whose targets list Java: `COMMON`'s
+    /// rows, then the passes no table row names (those plugin passes among them) in name
+    /// order, then `JAVA`'s rows, as `dexrs_idioms`'s list orders a pass it does not know.
+    /// Kotlin: [`crate::kotlin_passes`]'s list.
+    pub(crate) whole: Vec<&'static dyn Pass>,
     /// `COMMON`'s expression and statement passes and [`BODY_CLASS_PASS`], in table order,
-    /// then the plugin passes of scope `Body` in name order.
-    bodies: Vec<&'static dyn Pass>,
+    /// then the plugin passes of scope `Body` in name order (and, under Kotlin, the
+    /// `Body`-scoped `KOTLIN` rows).
+    pub(crate) bodies: Vec<&'static dyn Pass>,
     /// The names of the other class-structure passes, and of the plugin passes of scope
-    /// `Class`.
-    class: BTreeSet<&'static str>,
+    /// `Class` (and, under Kotlin, of the `Class`-scoped `KOTLIN` rows).
+    pub(crate) class: BTreeSet<&'static str>,
+    /// The legalise pass: `None` for Java's (`run_legalise`), Kotlin legalise for a Kotlin
+    /// unit (`run_legalise_with`, `docs/KOTLIN.md` §3.2).
+    pub(crate) legalise: Option<&'static dyn Pass>,
 }
 
 impl PassSets {
-    /// The pass sets of a run with `hooks` and, when `tidy` is set, the tidy passes of
-    /// `docs/DECOMPILE.md` §8.1 after every other pass of a round, in the whole-unit list and
-    /// in the incremental one (each of them rewrites bodies only).
-    fn new(hooks: &Hooks<'_>, tidy: bool) -> Self {
+    /// The pass sets of a run with `hooks` for a unit printed in `target` and, when `tidy`
+    /// is set, the tidy passes of `docs/DECOMPILE.md` §8.1 after every other pass of a
+    /// round, in the whole-unit list and in the incremental one (each of them rewrites
+    /// bodies only).
+    pub(crate) fn new(hooks: &Hooks<'_>, tidy: bool, target: IdiomTarget) -> Self {
+        if target == IdiomTarget::Kotlin {
+            return crate::kotlin_passes::sets(hooks, tidy);
+        }
         let mut class: BTreeSet<&'static str> = dexrs_idioms::class::passes()
             .iter()
             .map(|p| p.name())
@@ -156,8 +185,7 @@ impl PassSets {
             .iter()
             .map(|p| p.name())
             .collect();
-        let mut plugin: Vec<(&'static dyn Pass, PassScope)> = hooks.passes.clone();
-        plugin.sort_by(|a, b| a.0.name().cmp(b.0.name()));
+        let plugin = plugin_passes(hooks, IdiomTarget::Java);
         let mut bodies: Vec<&'static dyn Pass> = common_passes()
             .into_iter()
             .filter(|p| expr.contains(p.name()) || p.name() == BODY_CLASS_PASS)
@@ -187,8 +215,39 @@ impl PassSets {
             whole,
             bodies,
             class,
+            legalise: None,
         }
     }
+
+    /// Runs the set's legalise over `ast` (`run_legalise` for Java, `run_legalise_with`
+    /// with Kotlin legalise for Kotlin).
+    pub(crate) fn run_legalise(
+        &self,
+        ast: &mut UnitAst,
+        facts: &UnitFacts<'_>,
+        fuel: &mut Fuel,
+    ) -> FixpointReport {
+        match self.legalise {
+            Some(pass) => run_legalise_with(ast, facts, pass, fuel),
+            None => run_legalise(ast, facts, fuel),
+        }
+    }
+}
+
+/// The plugin passes of `hooks` whose [`Pass::targets`] list `target`, in name order
+/// (`docs/KOTLIN.md` §7).
+pub(crate) fn plugin_passes(
+    hooks: &Hooks<'_>,
+    target: IdiomTarget,
+) -> Vec<(&'static dyn Pass, PassScope)> {
+    let mut plugin: Vec<(&'static dyn Pass, PassScope)> = hooks
+        .passes
+        .iter()
+        .copied()
+        .filter(|(p, _)| p.targets().contains(&target))
+        .collect();
+    plugin.sort_by(|a, b| a.0.name().cmp(b.0.name()));
+    plugin
 }
 
 /// Runs the rounds of one unit.
@@ -205,7 +264,7 @@ pub(crate) fn run(
     states: &mut [MethodState],
     budgets_hit: &mut BTreeSet<&'static str>,
 ) -> Finished {
-    let sets = PassSets::new(cx.hooks, cx.opts.tidy);
+    let sets = PassSets::new(cx.hooks, cx.opts.tidy, cx.target);
     let mut rounds = FinishRounds::default();
     let mut base: Option<Base> = None;
     // The methods the last round dropped, and whether a budget dropped them.
@@ -254,7 +313,7 @@ pub(crate) fn run(
         let (mut ast, report) = if let (true, Some(b)) = (incremental, base.as_mut()) {
             rounds.incremental = rounds.incremental.saturating_add(1);
             let start = Instant::now();
-            let (ast, report) = rebuild(cx, &facts, states, b, &dropped, &sets.bodies);
+            let (ast, report) = rebuild(cx, &facts, states, b, &dropped, &sets);
             // The rebuilt bodies' passes are their own work, shared among them by size.
             let w: BTreeMap<MethodId, u64> = weights(states, &ast)
                 .into_iter()
@@ -308,12 +367,19 @@ pub(crate) fn run(
                 .into_iter()
                 .map(|m| Failure::new(m, crate::init_helper::UNDECLARABLE, false)),
         );
+        if cx.target == IdiomTarget::Kotlin {
+            annotate_init_helper_kotlin(&mut ast);
+        }
         if failures.is_empty() || last {
             failures.extend(check(cx, &facts, &ast, &mut own));
-            failures.extend(static_init_exceptions(cx, &ast));
+            // Kotlin has no checked exceptions (`docs/KOTLIN.md` §3.3).
+            if cx.target == IdiomTarget::Java {
+                failures.extend(static_init_exceptions(cx, &ast));
+            }
         }
         if last {
             // Whatever still fails stays as it is: every method that could drop did.
+            let verify = crate::verifier::settle(cx, &mut ast, &report.changed, None);
             propose_locals(cx, &mut ast);
             let output = print(cx, &ast);
             account(states, &ast, round_start.elapsed(), &own);
@@ -323,10 +389,22 @@ pub(crate) fn run(
                 rounds,
                 passes: report.changed,
                 class_fallbacks,
+                verify,
             };
         }
-        let mut printed: Option<JavaOutput> = None;
+        // `Enforce` (`docs/VERIFY.md` §7): the verifier runs over the unit as this round
+        // prints it, and a rejected method drops one tier like any failed check.
+        let mut enforced: Option<UnitVerdicts> = None;
+        if failures.is_empty() && cx.verify == VerifyMode::Enforce {
+            let v = crate::verifier::run(cx, &ast, &report.changed);
+            failures.extend(
+                crate::verifier::rejections(&v).map(|(m, reason)| Failure::new(m, reason, false)),
+            );
+            enforced = Some(v);
+        }
+        let mut printed: Option<PrintedOutput> = None;
         if failures.is_empty() {
+            let verify = crate::verifier::settle(cx, &mut ast, &report.changed, enforced.take());
             propose_locals(cx, &mut ast);
             let output = print(cx, &ast);
             let deep: Vec<MethodId> = output
@@ -338,7 +416,16 @@ pub(crate) fn run(
                 })
                 .filter(|m| state(states, *m).is_some_and(|s| s.tier < Tier::Bytecode))
                 .collect();
-            if deep.is_empty() {
+            let no_form: Vec<(MethodId, String)> = output
+                .no_form
+                .iter()
+                .filter_map(|(k, why)| match k {
+                    MemberKey::Method(m) => Some((*m, why.to_string())),
+                    _ => None,
+                })
+                .filter(|(m, _)| state(states, *m).is_some_and(|s| s.tier < Tier::Bytecode))
+                .collect();
+            if deep.is_empty() && no_form.is_empty() {
                 account(states, &ast, round_start.elapsed(), &own);
                 return Finished {
                     ast,
@@ -346,11 +433,18 @@ pub(crate) fn run(
                     rounds,
                     passes: report.changed,
                     class_fallbacks,
+                    verify,
                 };
             }
+            enforced = verify;
             failures.extend(
                 deep.into_iter()
                     .map(|m| Failure::new(m, "structure: too deep", false)),
+            );
+            failures.extend(
+                no_form
+                    .into_iter()
+                    .map(|(m, why)| Failure::new(m, why, false)),
             );
             printed = Some(output);
         }
@@ -379,11 +473,12 @@ pub(crate) fn run(
         if dropped.is_empty() {
             // Nothing could drop further: another round would assemble the same unit, so it
             // prints as it is.
-            let output = if let Some(output) = printed {
-                output
+            let (output, verify) = if let Some(output) = printed {
+                (output, enforced)
             } else {
+                let verify = crate::verifier::settle(cx, &mut ast, &report.changed, None);
                 propose_locals(cx, &mut ast);
-                print(cx, &ast)
+                (print(cx, &ast), verify)
             };
             account(states, &ast, round_start.elapsed(), &own);
             return Finished {
@@ -392,6 +487,7 @@ pub(crate) fn run(
                 rounds,
                 passes: report.changed,
                 class_fallbacks,
+                verify,
             };
         }
         account(states, &ast, round_start.elapsed(), &own);
@@ -412,7 +508,7 @@ fn whole(
     failures: &mut Vec<Failure>,
 ) -> (UnitAst, FixpointReport) {
     let mut ast = crate::skeleton::build(cx, states);
-    let budget = idiom_budget(cx, &ast);
+    let budget = idiom_budget(cx, &ast, sets.whole.len());
     let mut report = run_fixpoint(&mut ast, facts, &sets.whole, &mut Fuel::new(budget));
     if report.budget_exhausted {
         budgets_hit.insert("idioms");
@@ -427,7 +523,7 @@ fn whole(
             }
         }
     }
-    let legal = run_legalise(&mut ast, facts, &mut Fuel::new(budget));
+    let legal = sets.run_legalise(&mut ast, facts, &mut Fuel::new(budget));
     if legal.budget_exhausted {
         budgets_hit.insert("legalise");
         for st in states {
@@ -440,12 +536,31 @@ fn whole(
     (ast, report)
 }
 
-/// The idiom budget of a run over `ast`: the base plus the per-node budget for every
-/// statement and expression of its bodies and initialisers.
-fn idiom_budget(cx: &Cx<'_, '_>, ast: &UnitAst) -> u64 {
+/// Baseline pass count that `Budgets::idioms_per_node` (default 400) was sized for:
+/// Java's 44 passes across `MAX_ROUNDS = 8` (44 * 8 = 352 <= 400).
+const JAVA_PASS_BASELINE: u64 = 44;
+
+/// Computes the per-node idiom budget for a fixpoint over `pass_count` passes.
+fn scaled_per_node(idioms_per_node: u64, pass_count: usize) -> u64 {
+    let count = pass_count as u64;
+    if count <= JAVA_PASS_BASELINE {
+        idioms_per_node
+    } else {
+        idioms_per_node
+            .saturating_mul(count)
+            .saturating_add(JAVA_PASS_BASELINE - 1)
+            / JAVA_PASS_BASELINE
+    }
+}
+
+/// The idiom budget of a run over `ast`: the base plus the per-node budget (scaled when more
+/// passes than Java's baseline are registered, e.g. Kotlin's 127 passes) for every statement
+/// and expression of its bodies and initialisers.
+fn idiom_budget(cx: &Cx<'_, '_>, ast: &UnitAst, pass_count: usize) -> u64 {
     let b = &cx.opts.budgets;
+    let per_node = scaled_per_node(b.idioms_per_node, pass_count);
     b.idioms
-        .saturating_add(b.idioms_per_node.saturating_mul(unit_size(ast)))
+        .saturating_add(per_node.saturating_mul(unit_size(ast)))
 }
 
 /// Whether the methods `dropped` can be rebuilt incrementally on `base`: each is printed in
@@ -561,7 +676,7 @@ fn rebuild(
     states: &[MethodState],
     base: &mut Base,
     rebuilt: &BTreeSet<MethodId>,
-    passes: &[&'static dyn Pass],
+    sets: &PassSets,
 ) -> (UnitAst, FixpointReport) {
     let mut ast = base.ast.clone();
     drop_orphan_synths(&mut ast, rebuilt);
@@ -572,11 +687,11 @@ fn rebuild(
         }
     }
     let aside = SetAside::take(&mut ast, rebuilt);
-    let budget = idiom_budget(cx, &ast);
+    let budget = idiom_budget(cx, &ast, sets.bodies.len());
     let mut fuel = Fuel::new(budget);
-    let mut report = run_fixpoint(&mut ast, facts, passes, &mut fuel);
+    let mut report = run_fixpoint(&mut ast, facts, &sets.bodies, &mut fuel);
     if !report.budget_exhausted {
-        let legal = run_legalise(&mut ast, facts, &mut Fuel::new(budget));
+        let legal = sets.run_legalise(&mut ast, facts, &mut Fuel::new(budget));
         report.absorb(legal);
     }
     aside.restore(&mut ast);
@@ -908,18 +1023,28 @@ fn propose_locals(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
         return;
     };
     let names = crate::plan::aliases::TableNames::new(cx.plan.aliases(), cx.program.symbols());
+    let kotlin = cx.target == IdiomTarget::Kotlin;
     let mut others: BTreeMap<MethodId, Option<MethodIr>> = BTreeMap::new();
     let mut ask = |own: Option<MethodId>, decl: &mut LocalDecl| {
         if matches!(decl.role, LocalRole::Captured(_)) {
             return;
         }
         match &decl.name_hint {
-            Some(NameHint::Proposed(_)) => return,
+            // A name from `docs/KOTLIN.md` §2.4's sources 2 to 6 comes before a proposal
+            // (§7): a proposal fills only what they left.
+            Some(
+                NameHint::Proposed(_)
+                | NameHint::Metadata(_)
+                | NameHint::DebugMetadata(_)
+                | NameHint::Intrinsic(_)
+                | NameHint::ToString(_),
+            ) => return,
             Some(NameHint::Dex(h)) => {
-                let taken =
-                    cx.program.symbols().get_string(*h).is_some_and(|n| {
-                        is_java_identifier(n) && !RESTRICTED_IDENTIFIERS.contains(&n)
-                    });
+                let taken = cx
+                    .program
+                    .symbols()
+                    .get_string(*h)
+                    .is_some_and(|n| usable_name(kotlin, n));
                 if taken {
                     return;
                 }
@@ -935,7 +1060,7 @@ fn propose_locals(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
             let lifted = others.entry(m).or_insert_with(|| {
                 cx.irs
                     .ir(cx.program, m, &mut Fuel::new(cx.opts.budgets.lift))
-                    .map(std::borrow::Cow::into_owned)
+                    .map(|ir| cx.kotlin_ir(ir.into_owned()))
             });
             let Some(ir) = lifted.as_ref() else {
                 return;
@@ -943,7 +1068,11 @@ fn propose_locals(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
             ir
         };
         if let Some(p) = provider.propose(cx.program, &names, ir, decl) {
-            decl.name_hint = Some(NameHint::Proposed(p));
+            // The Kotlin namer takes a proposal only when it prints bare (`docs/KOTLIN.md`
+            // §7): a Kotlin identifier and no hard keyword.
+            if !kotlin || usable_name(true, &p) {
+                decl.name_hint = Some(NameHint::Proposed(p));
+            }
         }
     };
     for class in &mut ast.classes {
@@ -973,12 +1102,42 @@ fn propose_locals(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
                 ask(None, decl);
             }
         }
+        if let Some(kd) = &mut class.kotlin {
+            for decl in &mut kd.locals {
+                ask(None, decl);
+            }
+            for prop in &mut kd.properties {
+                if let Some(body) = &mut prop.get_body {
+                    let own = prop.getter;
+                    for decl in &mut body.locals {
+                        ask(own, decl);
+                    }
+                }
+                if let Some(body) = &mut prop.set_body {
+                    let own = prop.setter;
+                    for decl in &mut body.locals {
+                        ask(own, decl);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whether a debug-info name `n` prints as it is, so that no proposal replaces it: a Java
+/// identifier that is not restricted, or under Kotlin (`kotlin`) a Kotlin identifier that is
+/// no hard keyword (`docs/KOTLIN.md` §5.1, §7).
+fn usable_name(kotlin: bool, n: &str) -> bool {
+    if kotlin {
+        dexrs_ast::is_kotlin_identifier(n) && !dexrs_ast::is_kotlin_hard_keyword(n)
+    } else {
+        is_java_identifier(n) && !RESTRICTED_IDENTIFIERS.contains(&n)
     }
 }
 
 /// Prints the unit, with the plan's name environment completed for it
-/// (`plan::env::for_unit`).
-fn print(cx: &Cx<'_, '_>, ast: &UnitAst) -> JavaOutput {
+/// (`plan::env::for_unit`, and `add_kotlin_facts` for a Kotlin unit).
+fn print(cx: &Cx<'_, '_>, ast: &UnitAst) -> PrintedOutput {
     let s = cx.program.symbols();
     let aliases = cx.plan.aliases();
     let refs = printed_refs(ast, s);
@@ -988,7 +1147,7 @@ fn print(cx: &Cx<'_, '_>, ast: &UnitAst) -> JavaOutput {
         .get_class_by_id(cx.top)
         .map(|d| aliases.class_name(s, d.ty).package.into_owned())
         .unwrap_or_default();
-    let env = crate::plan::env::for_unit(
+    let mut env = crate::plan::env::for_unit(
         cx.program,
         aliases,
         cx.plan.env(),
@@ -996,13 +1155,62 @@ fn print(cx: &Cx<'_, '_>, ast: &UnitAst) -> JavaOutput {
         &classes,
         &refs.types,
     );
+    if cx.target == IdiomTarget::Kotlin {
+        if let Some(planned) = crate::kotlin_plan::of(cx.plan) {
+            crate::plan::env::add_kotlin_facts(
+                cx.program,
+                aliases,
+                cx.plan,
+                planned,
+                &cx.sigs,
+                ast,
+                &classes,
+                &refs.types,
+                &mut env,
+            );
+        }
+        let ctx = PrintContext {
+            symbols: s,
+            aliases,
+            env: &env,
+            options: &cx.print,
+        };
+        let ko = print_kotlin(ast, &ctx);
+        let text = ko.file_text();
+        let source_map = ko.file_source_map();
+        return PrintedOutput {
+            text,
+            source_map,
+            path: ko.path,
+            too_deep: ko.too_deep,
+            obscured: ko.obscured,
+            no_form: ko.no_form,
+            kotlin: Some(KotlinUnitOutput {
+                file_annotations: ko.file_annotations,
+                package: ko.package,
+                imports: ko.imports,
+                body: ko.body,
+                body_source_map: ko.source_map,
+                qualified: ko.qualified,
+            }),
+        };
+    }
     let ctx = PrintContext {
         symbols: s,
         aliases,
         env: &env,
         options: &cx.print,
     };
-    print_java(ast, &ctx)
+    let jo = print_java(ast, &ctx);
+    PrintedOutput {
+        text: jo.text,
+        source_map: jo.source_map,
+        path: jo.path,
+        too_deep: jo.too_deep,
+        obscured: jo.obscured,
+        no_form: Vec::new(),
+        kotlin: None,
+    }
 }
 
 /// Places every class of the unit that no pass placed and that is not hidden
@@ -1498,6 +1706,10 @@ impl HiddenIndex {
             ix.listed
                 .extend(c.record_components.iter().map(|r| r.field));
             ix.listed.extend(c.enum_constants.iter().map(|k| k.field));
+            if let Some(kd) = &c.kotlin {
+                ix.listed
+                    .extend(kd.properties.iter().filter_map(|p| p.field));
+            }
             for m in &c.members {
                 match m {
                     MemberAst::Field(f) => match f.hidden.as_ref().map(|h| &h.why) {
@@ -1511,7 +1723,14 @@ impl HiddenIndex {
                                 ix.stores_removed.insert(f.id);
                             }
                         }
-                        Some(HideKind::RecordSupport) => {
+                        Some(
+                            HideKind::RecordSupport
+                            | HideKind::Kotlin(
+                                KotlinHide::Accessor(_)
+                                | KotlinHide::Delegate(_)
+                                | KotlinHide::CompanionAccessor,
+                            ),
+                        ) => {
                             ix.listed.insert(f.id);
                         }
                         _ => {}
@@ -1524,6 +1743,23 @@ impl HiddenIndex {
                                     | HideKind::RecordSupport
                                     | HideKind::Bridge
                                     | HideKind::DefaultConstructor
+                                    | HideKind::Kotlin(
+                                        KotlinHide::Accessor(_)
+                                            | KotlinHide::DataMember
+                                            | KotlinHide::DefaultStub { .. }
+                                            | KotlinHide::JvmOverload { .. }
+                                            | KotlinHide::InterfaceDefault
+                                            | KotlinHide::JvmStaticProxy
+                                            | KotlinHide::CompanionAccessor
+                                            | KotlinHide::Entries
+                                            | KotlinHide::ForInline
+                                            | KotlinHide::Delegate(_)
+                                            | KotlinHide::Annotations(_)
+                                            | KotlinHide::MarkerAccessor { .. }
+                                            | KotlinHide::ComposeRestart
+                                            | KotlinHide::ComposeSingletons
+                                            | KotlinHide::ComposeStability
+                                    )
                             )
                         ) {
                             ix.regenerated.insert(x.id);
@@ -1691,6 +1927,24 @@ fn check(
     let index = UnitIndex::new(ast);
     let mut out = Vec::new();
     for c in &ast.classes {
+        if cx.target == IdiomTarget::Kotlin && c.hidden.is_none() {
+            if let Some(kd) = &c.kotlin {
+                let facade = ast
+                    .kotlin
+                    .as_ref()
+                    .and_then(|ku| ku.facade.as_ref())
+                    .is_some_and(|f| f.class == c.id);
+                if let Err(e) = verify_kotlin_class(c, facade, Some(cx.program.symbols())) {
+                    if let Some(p) = e.prov {
+                        out.push(Failure {
+                            detail: Some(e.to_string()),
+                            ..Failure::new(p.method, e.fallback_reason(), false)
+                        });
+                    }
+                }
+                check_kotlin_class_bodies(cx, facts, &index, c, kd, facade, &mut out);
+            }
+        }
         for m in &c.members {
             let start = Instant::now();
             let timed = match m {
@@ -1854,6 +2108,39 @@ fn check_member(
             if m.hidden.is_some() || m.has_no_body() {
                 return;
             }
+            if cx.target == IdiomTarget::Kotlin {
+                if let Err(e) = verify_kotlin_method(c, m, Some(cx.program.symbols())) {
+                    out.push(Failure {
+                        detail: Some(e.to_string()),
+                        missing_ctor_call: e.kind == dexrs_ast::BodyErrorKind::MissingCtorCall,
+                        ..Failure::new(m.id, e.fallback_reason(), false)
+                    });
+                    return;
+                }
+                let scope = Scope::for_method(facts, ast, c, m).with_index(index);
+                let mut fuel = Fuel::new(cx.opts.budgets.check);
+                if let Err(e) = check_kotlin_with_fuel(&m.body, &scope, &mut fuel) {
+                    out.push(Failure {
+                        detail: Some(e.to_string()),
+                        ..Failure::new(m.id, e.fallback_reason(), false)
+                    });
+                    return;
+                }
+                if let Some(kf) = &m.kotlin {
+                    for p in &kf.params {
+                        if let Some(def) = &p.default {
+                            if let Err(e) = check_kotlin_expr(def, Some(&p.ty), &scope) {
+                                out.push(Failure {
+                                    detail: Some(e.to_string()),
+                                    ..Failure::new(m.id, e.fallback_reason(), false)
+                                });
+                                return;
+                            }
+                        }
+                    }
+                }
+                return;
+            }
             if let Some(f) = verify_failure(c, m) {
                 out.push(f);
                 return;
@@ -1883,10 +2170,30 @@ fn check_member(
             }
         }
         MemberAst::Synth(sm) => {
-            let failed = verify(&sm.body, sm.kind()).is_err()
-                || check_synth(sm, &Scope::for_synth(facts, ast, c, sm).with_index(index)).is_err();
-            if let (true, MemberKey::Method(cause)) = (failed, sm.cause) {
-                out.push(Failure::new(cause, "types", false));
+            if cx.target == IdiomTarget::Kotlin {
+                let kcx = KotlinBodyCx {
+                    suspend: false,
+                    composable: false,
+                    symbols: Some(cx.program.symbols()),
+                };
+                let scope = Scope::for_synth(facts, ast, c, sm).with_index(index);
+                let mut fuel = Fuel::new(cx.opts.budgets.check);
+                let reason = match verify_kotlin(&sm.body, sm.kind(), &kcx) {
+                    Err(e) => Some(e.fallback_reason()),
+                    Ok(()) => check_kotlin_with_fuel(&sm.body, &scope, &mut fuel)
+                        .err()
+                        .map(|e| e.fallback_reason().to_owned()),
+                };
+                if let (Some(reason), MemberKey::Method(cause)) = (reason, sm.cause) {
+                    out.push(Failure::new(cause, reason, false));
+                }
+            } else {
+                let failed = verify(&sm.body, sm.kind()).is_err()
+                    || check_synth(sm, &Scope::for_synth(facts, ast, c, sm).with_index(index))
+                        .is_err();
+                if let (true, MemberKey::Method(cause)) = (failed, sm.cause) {
+                    out.push(Failure::new(cause, "types", false));
+                }
             }
         }
         MemberAst::Field(f) => {
@@ -1897,7 +2204,17 @@ fn check_member(
                 return;
             };
             let scope = Scope::for_field(facts, ast, c, f).with_index(index);
-            if let Err(e) = check_expr(init, Some(&f.ty), &scope) {
+            let err_reason: Option<&'static str> = if cx.target == IdiomTarget::Kotlin {
+                let target = KType::platform(f.ty.clone());
+                check_kotlin_expr(init, Some(&target), &scope)
+                    .err()
+                    .map(|e| e.fallback_reason())
+            } else {
+                check_expr(init, Some(&f.ty), &scope)
+                    .err()
+                    .map(|e| e.fallback_reason())
+            };
+            if let Some(reason) = err_reason {
                 let mut prov = None;
                 walk::for_each_expr_in(init, &mut |x| {
                     if prov.is_none() {
@@ -1905,15 +2222,183 @@ fn check_member(
                     }
                 });
                 if let Some(p) = prov {
-                    out.push(Failure::new(
-                        p.method,
-                        e.fallback_reason().to_owned(),
-                        false,
-                    ));
+                    out.push(Failure::new(p.method, reason.to_owned(), false));
                 }
             }
         }
         MemberAst::Class(_) => {}
+    }
+}
+
+/// Marks `dexrs$init`'s `Class<*>` parameter non-null in Kotlin units so `kt_synth_method_decl`
+/// prints `c: Class<*>` instead of `c: Class<*>?` (matching `c.getName()` inside its body).
+fn annotate_init_helper_kotlin(ast: &mut UnitAst) {
+    for c in &mut ast.classes {
+        if let Some(sm) = c.synth_method_mut(crate::init_helper::INIT) {
+            for p in &sm.params {
+                if let Some(local) = sm.body.locals.get_mut(p.local.index()) {
+                    if local.kotlin.is_none() {
+                        local.kotlin = Some(KLocal {
+                            ty: KType::not_null(local.ty.clone()),
+                            null: KNull::NotNull,
+                            explicit_type: true,
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// First provenance method anywhere in `e`, if any.
+fn first_expr_prov(e: &Expr) -> Option<MethodId> {
+    let mut prov = None;
+    walk::for_each_expr_in(e, &mut |x| {
+        if prov.is_none() {
+            prov = x.prov.map(|p| p.method);
+        }
+    });
+    prov
+}
+
+/// First provenance method anywhere in `stmts`, if any.
+fn first_stmts_prov(stmts: &[Stmt]) -> Option<MethodId> {
+    let mut prov = None;
+    walk::for_each_expr(stmts, &mut |x| {
+        if prov.is_none() {
+            prov = x.prov.map(|p| p.method);
+        }
+    });
+    prov
+}
+
+/// Runs Kotlin type-checking (`check_kotlin_with_fuel` / `check_kotlin_expr`) over the bodies
+/// and expressions carried on `ClassAst::kotlin`: property initialisers, delegates, getter and
+/// setter bodies, `init` blocks, and primary constructor defaults/delegation.
+fn check_kotlin_class_bodies(
+    cx: &Cx<'_, '_>,
+    facts: &UnitFacts<'_>,
+    index: &UnitIndex<'_>,
+    c: &dexrs_ast::ClassAst,
+    kd: &dexrs_ast::KotlinClassDecl,
+    facade: bool,
+    out: &mut Vec<Failure>,
+) {
+    let class_scope = Scope::new(facts, c.ty)
+        .with_index(index)
+        .with_locals(&kd.locals);
+    let record_expr = |e: &Expr,
+                       err: dexrs_kotlin::KotlinTypeError,
+                       fallback: Option<MethodId>,
+                       out: &mut Vec<Failure>| {
+        if let Some(m) = err
+            .prov
+            .map(|p| p.method)
+            .or_else(|| first_expr_prov(e))
+            .or(fallback)
+        {
+            out.push(Failure {
+                detail: Some(err.to_string()),
+                ..Failure::new(m, err.fallback_reason(), false)
+            });
+        }
+    };
+    if let Some(primary) = &kd.primary {
+        for p in &primary.params {
+            if let Some(def) = &p.default {
+                if let Err(err) = check_kotlin_expr(def, Some(&p.ty), &class_scope) {
+                    record_expr(def, err, Some(primary.ctor), out);
+                }
+            }
+        }
+        if let Some(deleg) = &primary.delegation {
+            for arg in deleg {
+                if let Err(err) = check_kotlin_expr(arg, None, &class_scope) {
+                    record_expr(arg, err, Some(primary.ctor), out);
+                }
+            }
+        }
+    }
+    for prop in &kd.properties {
+        if let Some(init) = &prop.init {
+            if let Err(err) = check_kotlin_expr(init, Some(&prop.ty), &class_scope) {
+                record_expr(init, err, None, out);
+            }
+        }
+        if let Some(deleg) = &prop.delegate {
+            if let Err(err) = check_kotlin_expr(deleg, None, &class_scope) {
+                record_expr(deleg, err, None, out);
+            }
+        }
+        if let Some(b) = &prop.get_body {
+            let mut sc = Scope::new(facts, c.ty)
+                .with_index(index)
+                .with_locals(&b.locals)
+                .with_return(&prop.ty.ty);
+            if let Some(gm) = prop.getter {
+                sc = sc.with_method(gm, facade);
+            }
+            let mut fuel = Fuel::new(cx.opts.budgets.check);
+            if let Err(err) = check_kotlin_with_fuel(b, &sc, &mut fuel) {
+                if let Some(m) = err
+                    .prov
+                    .map(|p| p.method)
+                    .or(prop.getter)
+                    .or_else(|| first_stmts_prov(&b.stmts))
+                {
+                    out.push(Failure {
+                        detail: Some(err.to_string()),
+                        ..Failure::new(m, err.fallback_reason(), false)
+                    });
+                }
+            }
+        }
+        if let Some(b) = &prop.set_body {
+            let mut sc = Scope::new(facts, c.ty)
+                .with_index(index)
+                .with_locals(&b.locals)
+                .with_return(&JType::VOID);
+            if let Some(sm) = prop.setter {
+                sc = sc.with_method(sm, facade);
+            }
+            let mut fuel = Fuel::new(cx.opts.budgets.check);
+            if let Err(err) = check_kotlin_with_fuel(b, &sc, &mut fuel) {
+                if let Some(m) = err
+                    .prov
+                    .map(|p| p.method)
+                    .or(prop.setter)
+                    .or_else(|| first_stmts_prov(&b.stmts))
+                {
+                    out.push(Failure {
+                        detail: Some(err.to_string()),
+                        ..Failure::new(m, err.fallback_reason(), false)
+                    });
+                }
+            }
+        }
+    }
+    for init in &kd.init_order {
+        if let KInit::Block(stmts) = init {
+            if stmts.is_empty() {
+                continue;
+            }
+            let mut tmp = Body::new();
+            tmp.locals.clone_from(&kd.locals);
+            tmp.stmts.clone_from(stmts);
+            let mut fuel = Fuel::new(cx.opts.budgets.check);
+            if let Err(err) = check_kotlin_with_fuel(&tmp, &class_scope, &mut fuel) {
+                if let Some(m) = err
+                    .prov
+                    .map(|p| p.method)
+                    .or_else(|| first_stmts_prov(stmts))
+                {
+                    out.push(Failure {
+                        detail: Some(err.to_string()),
+                        ..Failure::new(m, err.fallback_reason(), false)
+                    });
+                }
+            }
+        }
     }
 }
 
@@ -1987,5 +2472,118 @@ mod tests {
         let (class, mut canonical) = record_and_ctor(2);
         canonical.compact = true;
         assert!(verify_failure(&class, &canonical).is_none());
+    }
+
+    #[test]
+    fn idiom_budget_scales_for_kotlin_pass_count_and_keeps_java_unchanged() {
+        assert_eq!(super::scaled_per_node(400, 44), 400);
+        assert_eq!(super::scaled_per_node(400, 20), 400);
+        // 127 Kotlin passes across MAX_ROUNDS = 8 requires > 1016 fuel/node of driver overhead.
+        let kt = super::scaled_per_node(400, 127);
+        assert!(
+            kt > 127 * (dexrs_idioms::MAX_ROUNDS as u64),
+            "expected Kotlin per-node budget {kt} > 127 * MAX_ROUNDS"
+        );
+        assert_eq!(super::scaled_per_node(0, 127), 0);
+    }
+
+    #[test]
+    fn hidden_index_tracks_kotlin_regenerated_members_and_property_fields() {
+        use dexrs_ast::{
+            FieldAst, HiddenReason, HideKind, KClassKind, KFlags, KModifiers, KType, KVisibility,
+            KotlinClassDecl, KotlinHide, MemberAst, Modality, PropertyAst, PropertyId, UnitAst,
+        };
+
+        let mut class = ClassAst::new(ClassId(0), TypeId(1), AccessFlags::PUBLIC);
+        let prop_field = FieldId(10);
+        let getter_m = MethodId(20);
+        let data_m = MethodId(21);
+        let lambda_m = MethodId(22);
+
+        let mut f = FieldAst::new(prop_field, AccessFlags::PRIVATE, JType::INT);
+        f.hidden = Some(HiddenReason::new(HideKind::Kotlin(KotlinHide::Accessor(
+            PropertyId {
+                class: ClassId(0),
+                index: 0,
+            },
+        ))));
+        let mut gm = MethodAst::new(
+            getter_m,
+            MethodKind::Instance,
+            AccessFlags::PUBLIC,
+            JType::INT,
+        );
+        gm.hidden = Some(HiddenReason::new(HideKind::Kotlin(KotlinHide::Accessor(
+            PropertyId {
+                class: ClassId(0),
+                index: 0,
+            },
+        ))));
+        let mut dm = MethodAst::new(
+            data_m,
+            MethodKind::Instance,
+            AccessFlags::PUBLIC,
+            JType::INT,
+        );
+        dm.hidden = Some(HiddenReason::new(HideKind::Kotlin(KotlinHide::DataMember)));
+        let mut lm = MethodAst::new(
+            lambda_m,
+            MethodKind::Instance,
+            AccessFlags::PUBLIC,
+            JType::VOID,
+        );
+        lm.hidden = Some(HiddenReason::new(HideKind::Kotlin(KotlinHide::LambdaClass)));
+
+        class.members = vec![
+            MemberAst::Field(f),
+            MemberAst::Method(gm),
+            MemberAst::Method(dm),
+            MemberAst::Method(lm),
+        ];
+        class.kotlin = Some(Box::new(KotlinClassDecl {
+            kind: KClassKind::Class,
+            modifiers: KModifiers {
+                visibility: KVisibility::Public,
+                modality: Modality::Final,
+                flags: KFlags::default(),
+                jvm: vec![],
+            },
+            type_params: vec![],
+            supertypes: vec![],
+            primary: None,
+            properties: vec![PropertyAst {
+                name: "x".into(),
+                ty: KType::not_null(JType::INT),
+                mutable: false,
+                field: Some(prop_field),
+                getter: Some(getter_m),
+                setter: None,
+                setter_access: None,
+                lateinit: false,
+                constant: false,
+                jvm_field: false,
+                init: None,
+                delegate: None,
+                get_body: None,
+                set_body: None,
+                annotations: vec![],
+                modifiers: KModifiers {
+                    visibility: KVisibility::Public,
+                    modality: Modality::Final,
+                    flags: KFlags::default(),
+                    jvm: vec![],
+                },
+            }],
+            init_order: vec![],
+            companion: None,
+            locals: vec![],
+        }));
+
+        let unit = UnitAst::new(ClassId(0), vec![class]);
+        let ix = super::HiddenIndex::of(&unit);
+        assert!(ix.listed.contains(&prop_field));
+        assert!(ix.regenerated.contains(&getter_m));
+        assert!(ix.regenerated.contains(&data_m));
+        assert!(!ix.regenerated.contains(&lambda_m));
     }
 }

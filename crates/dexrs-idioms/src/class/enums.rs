@@ -71,8 +71,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dexrs_ast::{
-    Expr, ExprKind, HiddenReason, HideKind, JEnumConstant, JType, Literal, LocalId, MemberAst,
-    MemberKey, MethodAst, Stmt, UnitAst,
+    Expr, ExprKind, HiddenReason, HideKind, JEnumConstant, JType, JavaFold, Literal, LocalId,
+    MemberAst, MemberKey, MethodAst, Stmt, UnitAst,
 };
 use dexrs_ir::{Def, Fuel, InvokeKind, InvokeTarget, MethodIr, Op, ValueId};
 use dexrs_model::{ClassId, FieldId, MethodId, TypeId};
@@ -115,6 +115,7 @@ struct ArrayStore {
 #[derive(Debug)]
 struct Constant {
     field: FieldId,
+    ctor: MethodId,
     args: Vec<Expr>,
     body: Option<(usize, ClassId)>,
 }
@@ -451,7 +452,12 @@ fn plan(
         if constants.iter().any(|x| x.field == field) {
             return Err("constant stored twice");
         }
-        constants.push(Constant { field, args, body });
+        constants.push(Constant {
+            field,
+            ctor: through,
+            args,
+            body,
+        });
         i += used;
     }
     if constants.len() != enum_fields.len() {
@@ -1770,6 +1776,10 @@ fn rewrite(unit: &mut UnitAst, facts: &UnitFacts<'_>, p: &Plan, w: &Where) {
                 locals: Vec::new(),
                 annotations,
                 comments: Vec::new(),
+            });
+            c.folds.push(JavaFold::EnumConstant {
+                field: k.field,
+                ctor: k.ctor,
             });
         }
     }

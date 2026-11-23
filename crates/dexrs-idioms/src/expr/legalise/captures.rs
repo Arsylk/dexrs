@@ -89,6 +89,7 @@ fn copy_decl(cx: &Cx<'_>, l: LocalId) -> Option<LocalDecl> {
         is_final: true,
         role: LocalRole::Var,
         origin: d.origin,
+        kotlin: d.kotlin.clone(),
     })
 }
 

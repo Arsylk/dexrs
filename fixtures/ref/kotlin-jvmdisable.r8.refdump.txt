@@ -1,0 +1,401 @@
+dex kotlin-jvmdisable.r8.dex
+class 0 Lfx/kotlin/jvmdisable/Named;
+class 1 Lfx/kotlin/jvmdisable/Base;
+method 0 Lfx/kotlin/jvmdisable/Base;-><init>()V 2808 1 1 1 4 0
+0 70 3 1 0 61
+3 0e 1
+method 1 Lfx/kotlin/jvmdisable/Base;->getTitle()Ljava/lang/String; 2672 4 1 2 31 0
+0 6e 3 1 3 3
+3 0a 1 0
+4 72 3 1 3 40
+7 0c 1 3
+8 22 2 1 33
+10 1a 2 2 18
+12 70 3 2 1 2 66
+15 6e 3 2 1 0 67
+18 1a 2 0 16
+20 6e 3 2 1 0 69
+23 6e 3 2 1 3 69
+26 6e 3 1 1 70
+29 0c 1 3
+30 11 1 3
+method 2 Lfx/kotlin/jvmdisable/Base;->greet(Ljava/lang/String;)Ljava/lang/String; 2752 2 2 2 5 0
+0 71 3 2 0 1 38
+3 0c 1 0
+4 11 1 0
+method 4 Lfx/kotlin/jvmdisable/Base;->shout()Ljava/lang/String; 2780 1 1 1 5 0
+0 71 3 1 0 39
+3 0c 1 0
+4 11 1 0
+class 2 Lfx/kotlin/jvmdisable/Left;
+class 3 Lfx/kotlin/jvmdisable/Right;
+class 4 Lfx/kotlin/jvmdisable/Both;
+method 5 Lfx/kotlin/jvmdisable/Both;-><init>()V 2936 1 1 1 4 0
+0 70 3 1 0 61
+3 0e 1
+method 6 Lfx/kotlin/jvmdisable/Both;->depth()I 2832 1 1 1 5 0
+0 71 3 1 0 26
+3 0a 1 0
+4 0f 1 0
+method 7 Lfx/kotlin/jvmdisable/Both;->side()Ljava/lang/String; 2860 3 1 2 29 0
+0 71 3 1 2 27
+3 0c 1 0
+4 71 3 1 2 53
+7 0c 1 2
+8 22 2 1 33
+10 70 3 1 1 65
+13 6e 3 2 1 0 69
+16 1a 2 0 27
+18 6e 3 2 1 0 69
+21 6e 3 2 1 2 69
+24 6e 3 1 1 70
+27 0c 1 2
+28 11 1 2
+class 5 Lfx/kotlin/jvmdisable/Source;
+class 6 Lfx/kotlin/jvmdisable/Counter;
+method 8 Lfx/kotlin/jvmdisable/Counter;-><init>(I)V 3064 2 2 1 6 0
+0 70 3 1 0 61
+3 59 2 1 0 0
+5 0e 1
+method 9 Lfx/kotlin/jvmdisable/Counter;->next()Ljava/lang/Integer; 2960 3 1 1 15 0
+0 52 2 0 2 0
+2 3d 2 0 11
+4 d8 2 1 0 -1
+6 59 2 1 2 0
+8 71 3 1 0 60
+11 0c 1 2
+12 11 1 2
+13 12 1 2 0
+14 11 1 2
+method 10 Lfx/kotlin/jvmdisable/Counter;->next()Ljava/lang/Object; 3008 1 1 1 5 0
+0 6e 3 1 0 9
+3 0c 1 0
+4 11 1 0
+method 11 Lfx/kotlin/jvmdisable/Counter;->take(I)Ljava/util/List; 3036 2 2 2 5 0
+0 71 3 2 0 1 55
+3 0c 1 0
+4 11 1 0
+class 7 Lfx/kotlin/jvmdisable/Mapper;
+class 8 Lfx/kotlin/jvmdisable/DefaultsKt$useAll$m$1;
+method 12 Lfx/kotlin/jvmdisable/DefaultsKt$useAll$m$1;-><clinit>()V 3144 1 0 1 8 0
+0 22 2 0 9
+2 70 3 1 0 13
+5 69 2 0 1
+7 0e 1
+method 13 Lfx/kotlin/jvmdisable/DefaultsKt$useAll$m$1;-><init>()V 3176 1 1 1 4 0
+0 70 3 1 0 61
+3 0e 1
+method 14 Lfx/kotlin/jvmdisable/DefaultsKt$useAll$m$1;->map(I)I 3092 2 2 0 3 0
+0 da 2 1 1 3
+2 0f 1 1
+method 15 Lfx/kotlin/jvmdisable/DefaultsKt$useAll$m$1;->twice(I)I 3116 2 2 2 5 0
+0 71 3 2 0 1 34
+3 0a 1 0
+4 0f 1 0
+class 9 Lfx/kotlin/jvmdisable/DefaultsKt;
+method 16 Lfx/kotlin/jvmdisable/DefaultsKt;->main()V 3780 2 0 2 10 0
+0 71 3 0 18
+3 0c 1 0
+4 62 2 1 4
+6 6e 3 2 1 0 58
+9 0e 1
+method 17 Lfx/kotlin/jvmdisable/DefaultsKt;->main([Ljava/lang/String;)V 3816 1 1 0 4 0
+0 71 3 0 16
+3 0e 1
+method 18 Lfx/kotlin/jvmdisable/DefaultsKt;->useAll()Ljava/lang/String; 3200 14 0 6 281 0
+0 22 2 0 22
+2 1a 2 1 36
+4 70 3 2 0 1 44
+7 6e 3 1 0 46
+10 0c 1 1
+11 1a 2 2 37
+13 6e 3 2 0 2 47
+16 0c 1 2
+17 6e 3 1 0 48
+20 0c 1 0
+21 22 2 3 33
+23 70 3 1 3 65
+26 6e 3 2 3 1 69
+29 1a 2 1 16
+31 6e 3 2 3 1 69
+34 6e 3 2 3 2 69
+37 6e 3 2 3 1 69
+40 6e 3 2 3 0 69
+43 6e 3 1 3 70
+46 0c 1 0
+47 22 2 2 8
+49 12 1 3 5
+50 70 3 2 2 3 8
+53 12 1 4 3
+54 6e 3 2 2 4 11
+57 0c 1 2
+58 22 2 4 8
+60 12 1 5 2
+61 70 3 2 4 5 8
+64 6e 3 2 4 3 11
+67 0c 1 4
+68 22 2 6 33
+70 70 3 1 6 65
+73 6e 3 2 6 2 68
+76 6e 3 2 6 4 68
+79 6e 3 1 6 70
+82 0c 1 2
+83 22 2 4 7
+85 70 3 1 4 5
+88 6e 3 1 4 7
+91 0c 1 6
+92 6e 3 1 4 6
+95 0a 1 4
+96 22 2 7 33
+98 70 3 1 7 65
+101 6e 3 2 7 6 69
+104 6e 3 2 7 1 69
+107 6e 3 2 7 4 67
+110 6e 3 1 7 70
+113 0c 1 4
+114 62 2 6 1
+116 72 3 2 6 5 35
+119 0a 1 7
+120 72 3 2 6 5 36
+123 0a 1 6
+124 22 2 8 33
+126 70 3 1 8 65
+129 6e 3 2 8 7 67
+132 6e 3 2 8 1 69
+135 6e 3 2 8 6 67
+138 6e 3 1 8 70
+141 0c 1 6
+142 22 2 7 23
+144 70 3 1 7 49
+147 12 1 11 6
+148 12 1 12 0
+149 13 2 8 255
+151 12 1 9 0
+152 12 1 10 0
+153 77 3 6 7 20
+156 0c 1 13
+157 12 1 11 4
+158 13 2 9 16
+160 77 3 6 7 20
+163 0c 1 8
+164 1a 2 9 29
+166 6e 3 4 7 3 5 9 51
+169 0c 1 3
+170 6e 3 1 7 52
+173 0c 1 5
+174 22 2 7 33
+176 70 3 1 7 65
+179 6e 3 2 7 13 69
+182 6e 3 2 7 1 69
+185 6e 3 2 7 8 69
+188 6e 3 2 7 1 69
+191 6e 3 2 7 3 69
+194 6e 3 2 7 1 69
+197 6e 3 2 7 5 69
+200 6e 3 1 7 70
+203 0c 1 3
+204 22 2 5 13
+206 1a 2 7 109
+208 70 3 2 5 7 23
+211 6e 3 1 5 1
+214 0c 1 7
+215 1a 2 8 154
+217 6e 3 2 5 8 2
+220 0c 1 5
+221 22 2 8 33
+223 70 3 1 8 65
+226 6e 3 2 8 7 69
+229 6e 3 2 8 1 69
+232 6e 3 2 8 5 69
+235 6e 3 1 8 70
+238 0c 1 1
+239 22 2 5 33
+241 70 3 2 5 0 66
+244 1a 2 0 15
+246 6e 3 2 5 0 69
+249 6e 3 2 5 2 69
+252 6e 3 2 5 0 69
+255 6e 3 2 5 4 69
+258 6e 3 2 5 0 69
+261 6e 3 2 5 6 69
+264 6e 3 2 5 0 69
+267 6e 3 2 5 3 69
+270 6e 3 2 5 0 69
+273 6e 3 2 5 1 69
+276 6e 3 1 5 70
+279 0c 1 0
+280 11 1 0
+class 10 Lfx/kotlin/jvmdisable/Formatter$DefaultImpls;
+method 19 Lfx/kotlin/jvmdisable/Formatter$DefaultImpls;->format(Lfx/kotlin/jvmdisable/Formatter;IILjava/lang/String;)Ljava/lang/String; 3912 4 4 3 23 0
+0 6e 3 1 3 62
+3 71 3 3 0 1 2 21
+6 0c 1 0
+7 22 2 1 33
+9 70 3 1 1 65
+12 6e 3 2 1 3 69
+15 6e 3 2 1 0 69
+18 6e 3 1 1 70
+21 0c 1 0
+22 11 1 0
+method 20 Lfx/kotlin/jvmdisable/Formatter$DefaultImpls;->format$default(Lfx/kotlin/jvmdisable/Formatter;IILjava/lang/String;ILjava/lang/Object;)Ljava/lang/String; 3840 6 6 4 27 0
+0 39 2 5 19
+2 dd 2 5 4 2
+4 38 2 5 4
+6 13 2 2 10
+8 dd 2 4 4 4
+10 38 2 4 4
+12 1a 2 3 0
+14 72 3 4 0 1 2 3 22
+17 0c 1 0
+18 11 1 0
+19 22 2 0 35
+21 1a 2 1 99
+23 70 3 2 0 1 71
+26 27 1 0
+method 21 Lfx/kotlin/jvmdisable/Formatter$DefaultImpls;->render(Lfx/kotlin/jvmdisable/Formatter;II)Ljava/lang/String; 3976 3 3 2 12 0
+0 71 3 1 2 75
+3 0a 1 0
+4 71 3 2 1 0 59
+7 0c 1 0
+8 6e 3 1 0 62
+11 11 1 0
+class 11 Lfx/kotlin/jvmdisable/Formatter;
+class 12 Lfx/kotlin/jvmdisable/Impl;
+method 23 Lfx/kotlin/jvmdisable/Impl;-><init>(Ljava/lang/String;)V 4076 2 2 1 9 0
+0 6e 3 1 1 62
+3 70 3 1 0 0
+6 5b 2 1 0 2
+8 0e 1
+method 24 Lfx/kotlin/jvmdisable/Impl;->getName()Ljava/lang/String; 4052 1 1 0 3 0
+0 54 2 0 0 2
+2 11 1 0
+method 25 Lfx/kotlin/jvmdisable/Impl;->id()I 4016 1 1 1 9 0
+0 6e 3 1 0 24
+3 0c 1 0
+4 6e 3 1 0 63
+7 0a 1 0
+8 0f 1 0
+class 13 Lfx/kotlin/jvmdisable/Left$DefaultImpls;
+method 26 Lfx/kotlin/jvmdisable/Left$DefaultImpls;->depth(Lfx/kotlin/jvmdisable/Left;)I 4112 1 1 0 2 0
+0 12 1 0 1
+1 0f 1 0
+method 27 Lfx/kotlin/jvmdisable/Left$DefaultImpls;->side(Lfx/kotlin/jvmdisable/Left;)Ljava/lang/String; 4132 1 1 0 3 0
+0 1a 2 0 128
+2 11 1 0
+class 14 Lfx/kotlin/jvmdisable/Loud$DefaultImpls;
+method 30 Lfx/kotlin/jvmdisable/Loud$DefaultImpls;->getTitle(Lfx/kotlin/jvmdisable/Loud;)Ljava/lang/String; 4156 1 1 1 5 0
+0 71 3 1 0 37
+3 0c 1 0
+4 11 1 0
+method 31 Lfx/kotlin/jvmdisable/Loud$DefaultImpls;->greet(Lfx/kotlin/jvmdisable/Loud;Ljava/lang/String;)Ljava/lang/String; 4184 2 2 2 25 0
+0 6e 3 1 1 62
+3 71 3 2 0 1 38
+6 0c 1 0
+7 22 2 1 33
+9 70 3 1 1 65
+12 6e 3 2 1 0 69
+15 1a 2 0 17
+17 6e 3 2 1 0 69
+20 6e 3 1 1 70
+23 0c 1 0
+24 11 1 0
+method 32 Lfx/kotlin/jvmdisable/Loud$DefaultImpls;->shout(Lfx/kotlin/jvmdisable/Loud;)Ljava/lang/String; 4252 1 1 1 5 0
+0 71 3 1 0 39
+3 0c 1 0
+4 11 1 0
+class 15 Lfx/kotlin/jvmdisable/Loud;
+class 16 Lfx/kotlin/jvmdisable/Mapper$DefaultImpls;
+method 34 Lfx/kotlin/jvmdisable/Mapper$DefaultImpls;->twice(Lfx/kotlin/jvmdisable/Mapper;I)I 4280 2 2 2 9 0
+0 72 3 2 0 1 35
+3 0a 1 1
+4 72 3 2 0 1 35
+7 0a 1 0
+8 0f 1 0
+class 17 Lfx/kotlin/jvmdisable/Named$DefaultImpls;
+method 37 Lfx/kotlin/jvmdisable/Named$DefaultImpls;->getTitle(Lfx/kotlin/jvmdisable/Named;)Ljava/lang/String; 4316 3 1 2 19 0
+0 72 3 1 2 40
+3 0c 1 2
+4 22 2 0 33
+6 1a 2 1 39
+8 70 3 2 0 1 66
+11 6e 3 2 0 2 69
+14 6e 3 1 0 70
+17 0c 1 2
+18 11 1 2
+method 38 Lfx/kotlin/jvmdisable/Named$DefaultImpls;->greet(Lfx/kotlin/jvmdisable/Named;Ljava/lang/String;)Ljava/lang/String; 4372 4 2 2 30 0
+0 6e 3 1 3 62
+3 72 3 1 2 41
+6 0c 1 2
+7 22 2 0 33
+9 1a 2 1 124
+11 70 3 2 0 1 66
+14 6e 3 2 0 3 69
+17 1a 2 3 28
+19 6e 3 2 0 3 69
+22 6e 3 2 0 2 69
+25 6e 3 1 0 70
+28 0c 1 2
+29 11 1 2
+method 39 Lfx/kotlin/jvmdisable/Named$DefaultImpls;->shout(Lfx/kotlin/jvmdisable/Named;)Ljava/lang/String; 4448 2 1 2 16 0
+0 1a 2 0 112
+2 72 3 2 1 0 42
+5 0c 1 1
+6 62 2 0 5
+8 6e 3 2 1 0 64
+11 0c 1 1
+12 6e 3 1 1 62
+15 11 1 1
+class 18 Lfx/kotlin/jvmdisable/Person;
+method 44 Lfx/kotlin/jvmdisable/Person;-><init>(Ljava/lang/String;)V 4604 2 2 1 9 0
+0 6e 3 1 1 62
+3 70 3 1 0 61
+6 5b 2 1 0 3
+8 0e 1
+method 45 Lfx/kotlin/jvmdisable/Person;->getName()Ljava/lang/String; 4496 1 1 0 3 0
+0 54 2 0 0 3
+2 11 1 0
+method 46 Lfx/kotlin/jvmdisable/Person;->getTitle()Ljava/lang/String; 4520 1 1 1 5 0
+0 71 3 1 0 30
+3 0c 1 0
+4 11 1 0
+method 47 Lfx/kotlin/jvmdisable/Person;->greet(Ljava/lang/String;)Ljava/lang/String; 4548 2 2 2 5 0
+0 71 3 2 0 1 31
+3 0c 1 0
+4 11 1 0
+method 48 Lfx/kotlin/jvmdisable/Person;->shout()Ljava/lang/String; 4576 1 1 1 5 0
+0 71 3 1 0 32
+3 0c 1 0
+4 11 1 0
+class 19 Lfx/kotlin/jvmdisable/Plain;
+method 49 Lfx/kotlin/jvmdisable/Plain;-><init>()V 4724 1 1 1 4 0
+0 70 3 1 0 61
+3 0e 1
+method 50 Lfx/kotlin/jvmdisable/Plain;->depth()I 4640 1 1 1 5 0
+0 71 3 1 0 26
+3 0a 1 0
+4 0f 1 0
+method 51 Lfx/kotlin/jvmdisable/Plain;->format(IILjava/lang/String;)Ljava/lang/String; 4668 4 4 4 5 0
+0 71 3 4 0 1 2 3 19
+3 0c 1 0
+4 11 1 0
+method 52 Lfx/kotlin/jvmdisable/Plain;->side()Ljava/lang/String; 4696 1 1 1 5 0
+0 71 3 1 0 27
+3 0c 1 0
+4 11 1 0
+class 20 Lfx/kotlin/jvmdisable/Right$DefaultImpls;
+method 53 Lfx/kotlin/jvmdisable/Right$DefaultImpls;->side(Lfx/kotlin/jvmdisable/Right;)Ljava/lang/String; 4748 1 1 0 3 0
+0 1a 2 0 142
+2 11 1 0
+class 21 Lfx/kotlin/jvmdisable/Source$DefaultImpls;
+method 55 Lfx/kotlin/jvmdisable/Source$DefaultImpls;->take(Lfx/kotlin/jvmdisable/Source;I)Ljava/util/List; 4772 4 2 2 22 0
+0 22 2 0 36
+2 70 3 1 0 72
+5 6e 3 1 0 74
+8 0a 1 1
+9 35 2 1 3 12
+11 72 3 1 2 56
+14 0c 1 1
+15 38 2 1 6
+17 6e 3 2 0 1 73
+20 28 1 -15
+21 11 1 0

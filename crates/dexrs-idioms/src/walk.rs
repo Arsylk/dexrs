@@ -12,6 +12,7 @@
 //! not the bodies of anonymous and local classes, which are other classes of the unit.
 
 use dexrs_ast::{Body, Expr, ExprKind, JRefQualifier, LambdaBody, Literal, LocalId, Stmt};
+use dexrs_ast::{ElvisDefault, KBlock, TemplatePart, WhenCond};
 use dexrs_ast::{JType, JUnOp};
 use dexrs_model::FieldId;
 
@@ -93,8 +94,17 @@ pub fn stmt_parts<'a>(s: &'a Stmt, f: &mut impl FnMut(Part<'a>)) {
             }
             f(Part::Stmts(body));
         }
-        Stmt::ForEach { iter, body, .. } => {
+        Stmt::ForEach { iter, body, .. }
+        | Stmt::ForIn {
+            range: iter, body, ..
+        } => {
             f(Part::Expr(iter));
+            f(Part::Stmts(body));
+        }
+        Stmt::ComposeKey { keys, body } => {
+            for k in keys {
+                f(Part::Expr(k));
+            }
             f(Part::Stmts(body));
         }
         Stmt::Switch { subject, cases } => {
@@ -184,8 +194,17 @@ pub fn stmt_parts_mut(s: &mut Stmt, f: &mut impl FnMut(PartMut<'_>)) {
             }
             f(PartMut::Stmts(body));
         }
-        Stmt::ForEach { iter, body, .. } => {
+        Stmt::ForEach { iter, body, .. }
+        | Stmt::ForIn {
+            range: iter, body, ..
+        } => {
             f(PartMut::Expr(iter));
+            f(PartMut::Stmts(body));
+        }
+        Stmt::ComposeKey { keys, body } => {
+            for k in keys {
+                f(PartMut::Expr(k));
+            }
             f(PartMut::Stmts(body));
         }
         Stmt::Switch { subject, cases } => {
@@ -313,6 +332,7 @@ pub fn expr_parts<'a>(e: &'a Expr, f: &mut impl FnMut(Part<'a>)) {
                 f(Part::Expr(q));
             }
         }
+        k => kotlin_parts(k, f),
     }
 }
 
@@ -397,6 +417,213 @@ pub fn expr_parts_mut(e: &mut Expr, f: &mut impl FnMut(PartMut<'_>)) {
                 f(PartMut::Expr(q));
             }
         }
+        k => kotlin_parts_mut(k, f),
+    }
+}
+
+/// The parts of a Kotlin node (`docs/KOTLIN.md` §8) in evaluation order: a [`KBlock`]'s
+/// statements, then its value; a `when`'s subject, then each arm's conditions and body,
+/// then `else`; a `try` expression's body, catch clauses, then `finally`.
+fn kotlin_parts<'a>(k: &'a ExprKind, f: &mut impl FnMut(Part<'a>)) {
+    fn block<'a>(b: &'a KBlock, f: &mut dyn FnMut(Part<'a>)) {
+        f(Part::Stmts(&b.stmts));
+        if let Some(v) = &b.value {
+            f(Part::Expr(v));
+        }
+    }
+    match k {
+        ExprKind::SafeCall { recv, call } => {
+            f(Part::Expr(recv));
+            f(Part::Expr(call));
+        }
+        ExprKind::Elvis { value, default } => {
+            f(Part::Expr(value));
+            match &**default {
+                ElvisDefault::Expr(e) | ElvisDefault::Throw(e) | ElvisDefault::Return(Some(e)) => {
+                    f(Part::Expr(e));
+                }
+                ElvisDefault::Return(None) | ElvisDefault::Break(_) | ElvisDefault::Continue(_) => {
+                }
+            }
+        }
+        ExprKind::NotNull(e) | ExprKind::SafeCast { e, .. } => f(Part::Expr(e)),
+        ExprKind::StringTemplate(parts) => {
+            for p in parts {
+                if let TemplatePart::Expr(e) = p {
+                    f(Part::Expr(e));
+                }
+            }
+        }
+        ExprKind::When(w) => {
+            if let Some(sub) = &w.subject {
+                f(Part::Expr(&sub.e));
+            }
+            for arm in &w.arms {
+                for c in &arm.conds {
+                    match c {
+                        WhenCond::Value(e) | WhenCond::In { range: e, .. } => f(Part::Expr(e)),
+                        WhenCond::Null | WhenCond::Is { .. } => {}
+                    }
+                }
+                block(&arm.body, f);
+            }
+            if let Some(e) = &w.else_ {
+                block(e, f);
+            }
+        }
+        ExprKind::IfExpr { cond, then, else_ } => {
+            f(Part::Expr(cond));
+            block(then, f);
+            block(else_, f);
+        }
+        ExprKind::TryExpr {
+            body,
+            catches,
+            finally,
+        } => {
+            block(body, f);
+            for c in catches {
+                block(&c.body, f);
+            }
+            if let Some(fin) = finally {
+                f(Part::Stmts(fin));
+            }
+        }
+        ExprKind::Run(b) => block(b, f),
+        ExprKind::Range { from, to, step, .. } => {
+            f(Part::Expr(from));
+            f(Part::Expr(to));
+            if let Some(st) = step {
+                f(Part::Expr(st));
+            }
+        }
+        ExprKind::In { e, range, .. } => {
+            f(Part::Expr(e));
+            f(Part::Expr(range));
+        }
+        ExprKind::KCall(c) => {
+            if let Some(r) = &c.recv {
+                f(Part::Expr(r));
+            }
+            for a in &c.args {
+                f(Part::Expr(&a.value));
+            }
+        }
+        ExprKind::KLambda(l) => block(&l.body, f),
+        ExprKind::CallableRef { recv, .. } | ExprKind::PropertyRead { recv, .. } => {
+            if let Some(r) = recv {
+                f(Part::Expr(r));
+            }
+        }
+        ExprKind::Remember { keys, calc } => {
+            for k in keys {
+                f(Part::Expr(k));
+            }
+            block(calc, f);
+        }
+        _ => {}
+    }
+}
+
+/// [`kotlin_parts`], mutably.
+fn kotlin_parts_mut(k: &mut ExprKind, f: &mut impl FnMut(PartMut<'_>)) {
+    fn block(b: &mut KBlock, f: &mut dyn FnMut(PartMut<'_>)) {
+        f(PartMut::Stmts(&mut b.stmts));
+        if let Some(v) = &mut b.value {
+            f(PartMut::Expr(v));
+        }
+    }
+    match k {
+        ExprKind::SafeCall { recv, call } => {
+            f(PartMut::Expr(recv));
+            f(PartMut::Expr(call));
+        }
+        ExprKind::Elvis { value, default } => {
+            f(PartMut::Expr(value));
+            match &mut **default {
+                ElvisDefault::Expr(e) | ElvisDefault::Throw(e) | ElvisDefault::Return(Some(e)) => {
+                    f(PartMut::Expr(e));
+                }
+                ElvisDefault::Return(None) | ElvisDefault::Break(_) | ElvisDefault::Continue(_) => {
+                }
+            }
+        }
+        ExprKind::NotNull(e) | ExprKind::SafeCast { e, .. } => f(PartMut::Expr(e)),
+        ExprKind::StringTemplate(parts) => {
+            for p in parts {
+                if let TemplatePart::Expr(e) = p {
+                    f(PartMut::Expr(e));
+                }
+            }
+        }
+        ExprKind::When(w) => {
+            if let Some(sub) = &mut w.subject {
+                f(PartMut::Expr(&mut sub.e));
+            }
+            for arm in &mut w.arms {
+                for c in &mut arm.conds {
+                    match c {
+                        WhenCond::Value(e) | WhenCond::In { range: e, .. } => f(PartMut::Expr(e)),
+                        WhenCond::Null | WhenCond::Is { .. } => {}
+                    }
+                }
+                block(&mut arm.body, f);
+            }
+            if let Some(e) = &mut w.else_ {
+                block(e, f);
+            }
+        }
+        ExprKind::IfExpr { cond, then, else_ } => {
+            f(PartMut::Expr(cond));
+            block(then, f);
+            block(else_, f);
+        }
+        ExprKind::TryExpr {
+            body,
+            catches,
+            finally,
+        } => {
+            block(body, f);
+            for c in catches {
+                block(&mut c.body, f);
+            }
+            if let Some(fin) = finally {
+                f(PartMut::Stmts(fin));
+            }
+        }
+        ExprKind::Run(b) => block(b, f),
+        ExprKind::Range { from, to, step, .. } => {
+            f(PartMut::Expr(from));
+            f(PartMut::Expr(to));
+            if let Some(st) = step {
+                f(PartMut::Expr(st));
+            }
+        }
+        ExprKind::In { e, range, .. } => {
+            f(PartMut::Expr(e));
+            f(PartMut::Expr(range));
+        }
+        ExprKind::KCall(c) => {
+            if let Some(r) = &mut c.recv {
+                f(PartMut::Expr(r));
+            }
+            for a in &mut c.args {
+                f(PartMut::Expr(&mut a.value));
+            }
+        }
+        ExprKind::KLambda(l) => block(&mut l.body, f),
+        ExprKind::CallableRef { recv, .. } | ExprKind::PropertyRead { recv, .. } => {
+            if let Some(r) = recv {
+                f(PartMut::Expr(r));
+            }
+        }
+        ExprKind::Remember { keys, calc } => {
+            for k in keys {
+                f(PartMut::Expr(k));
+            }
+            block(calc, f);
+        }
+        _ => {}
     }
 }
 
@@ -885,7 +1112,9 @@ fn count_uses_list(
                 local,
                 init: Some(_),
             } => bump(uses, *local, false, true, lambda),
-            Stmt::ForEach { var, .. } => bump(uses, *var, false, true, lambda),
+            Stmt::ForEach { var, .. } | Stmt::ForIn { var, .. } => {
+                bump(uses, *var, false, true, lambda);
+            }
             Stmt::Try {
                 resources, catches, ..
             } => {
@@ -940,6 +1169,33 @@ fn count_uses_expr(e: &Expr, uses: &mut [LocalUses], lambda: bool, depth: usize,
                 LambdaBody::Expr(b) => count_uses_expr(b, uses, true, depth + 1, w),
                 LambdaBody::Block(stmts) => count_uses_list(stmts, uses, true, depth + 1, w),
             }
+        }
+        ExprKind::KLambda(kl) => {
+            for p in &kl.params {
+                bump(uses, p.local, false, true, true);
+            }
+            count_uses_list(&kl.body.stmts, uses, true, depth + 1, w);
+            if let Some(v) = &kl.body.value {
+                count_uses_expr(v, uses, true, depth + 1, w);
+            }
+        }
+        ExprKind::When(wx) => {
+            if let Some(b) = wx.subject.as_ref().and_then(|s| s.binding) {
+                bump(uses, b, false, true, lambda);
+            }
+            expr_parts(e, &mut |p| match p {
+                Part::Expr(x) => count_uses_expr(x, uses, lambda, depth + 1, w),
+                Part::Stmts(list) => count_uses_list(list, uses, lambda, depth + 1, w),
+            });
+        }
+        ExprKind::TryExpr { catches, .. } => {
+            for c in catches {
+                bump(uses, c.param, false, true, lambda);
+            }
+            expr_parts(e, &mut |p| match p {
+                Part::Expr(x) => count_uses_expr(x, uses, lambda, depth + 1, w),
+                Part::Stmts(list) => count_uses_list(list, uses, lambda, depth + 1, w),
+            });
         }
         _ => expr_parts(e, &mut |p| match p {
             Part::Expr(x) => count_uses_expr(x, uses, lambda, depth + 1, w),
@@ -1004,6 +1260,7 @@ mod tests {
                 params: vec![LocalId(2)],
                 typed_params: false,
                 body: LambdaBody::Block(vec![Stmt::Return(Some(int_local(2)))]),
+                origin: dexrs_ast::LambdaOrigin::Impl(dexrs_model::MethodId(0)),
             },
             JType::Null,
         );
@@ -1128,6 +1385,7 @@ mod tests {
                     params: vec![],
                     typed_params: false,
                     body: LambdaBody::Expr(Box::new(int_local(1))),
+                    origin: dexrs_ast::LambdaOrigin::Impl(dexrs_model::MethodId(0)),
                 },
                 JType::Null,
             )),
@@ -1151,6 +1409,125 @@ mod tests {
             }
         );
         assert_eq!(uses[2], LocalUses::default());
+    }
+
+    #[test]
+    fn local_uses_counts_kotlin_nodes_and_klambda_captures() {
+        use dexrs_ast::{
+            KBlock, KCatch, KLambda, LambdaOrigin, LambdaParam, WhenExpr, WhenOrigin, WhenSubject,
+        };
+        let mut body = Body::new();
+        for _ in 0..6 {
+            body.add_local(LocalDecl::var(JType::INT));
+        }
+        // LocalId(0): ForIn var
+        // LocalId(1): captured inside KLambda
+        // LocalId(2): KLambda param
+        // LocalId(3): WhenSubject binding
+        // LocalId(4): TryExpr catch param
+        // LocalId(5): unused
+        let kl = Expr::synth(
+            ExprKind::KLambda(Box::new(KLambda {
+                params: vec![LambdaParam {
+                    local: LocalId(2),
+                    typed: false,
+                    it: false,
+                }],
+                body: KBlock {
+                    stmts: vec![],
+                    value: Some(Box::new(add(int_local(1), int_local(2)))),
+                },
+                suspend: false,
+                composable: false,
+                receiver: None,
+                sam_ctor: None,
+                origin: LambdaOrigin::Impl(dexrs_model::MethodId(0)),
+            })),
+            JType::Null,
+        );
+        let when_expr = Expr::synth(
+            ExprKind::When(Box::new(WhenExpr {
+                subject: Some(WhenSubject {
+                    e: int_local(0),
+                    binding: Some(LocalId(3)),
+                }),
+                arms: vec![],
+                else_: Some(KBlock {
+                    stmts: vec![],
+                    value: Some(Box::new(int_local(3))),
+                }),
+                origin: WhenOrigin::Chain,
+                exhaustive: None,
+            })),
+            JType::INT,
+        );
+        let try_expr = Expr::synth(
+            ExprKind::TryExpr {
+                body: Box::new(KBlock {
+                    stmts: vec![],
+                    value: Some(Box::new(Expr::lit(Literal::Int(0), JType::INT))),
+                }),
+                catches: vec![KCatch {
+                    ty: JType::INT,
+                    param: LocalId(4),
+                    body: KBlock {
+                        stmts: vec![],
+                        value: Some(Box::new(int_local(4))),
+                    },
+                }],
+                finally: None,
+            },
+            JType::INT,
+        );
+        body.stmts = vec![Stmt::ForIn {
+            var: LocalId(0),
+            range: Expr::lit(Literal::Int(1), JType::INT),
+            body: vec![Stmt::Expr(kl), Stmt::Expr(when_expr), Stmt::Expr(try_expr)],
+            label: None,
+        }];
+        let (uses, w) = local_uses(&body);
+        assert!(!w.truncated);
+        assert_eq!(
+            uses[0],
+            LocalUses {
+                reads: 1,
+                writes: 1,
+                in_lambda: false
+            }
+        );
+        assert_eq!(
+            uses[1],
+            LocalUses {
+                reads: 1,
+                writes: 0,
+                in_lambda: true
+            }
+        );
+        assert_eq!(
+            uses[2],
+            LocalUses {
+                reads: 1,
+                writes: 1,
+                in_lambda: true
+            }
+        );
+        assert_eq!(
+            uses[3],
+            LocalUses {
+                reads: 1,
+                writes: 1,
+                in_lambda: false
+            }
+        );
+        assert_eq!(
+            uses[4],
+            LocalUses {
+                reads: 1,
+                writes: 1,
+                in_lambda: false
+            }
+        );
+        assert_eq!(uses[5], LocalUses::default());
     }
 
     #[test]

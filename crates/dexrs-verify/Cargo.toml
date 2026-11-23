@@ -1,0 +1,22 @@
+[package]
+name = "dexrs-verify"
+description = "The re-lowering verifier: re-lowers a printed unit's AST and checks it against the reference IR"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+# docs/VERIFY.md §7 names the crates below this one. The stub of Phase 4's K1 reads the AST, the
+# reference IRs and the program; V1 and V2 add dexrs-kotlin and dexrs-types as their lowerings
+# need them.
+[dependencies]
+dexrs-json = { workspace = true }
+dexrs-idioms = { workspace = true }
+dexrs-ast = { workspace = true }
+dexrs-ir = { workspace = true }
+dexrs-model = { workspace = true }
+
+[lints]
+workspace = true

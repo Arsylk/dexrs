@@ -19,7 +19,7 @@
 use std::io::Write;
 use std::path::PathBuf;
 
-use dexrs_decompile::{DecompileOptions, ExportReport, REPORT_FILE};
+use dexrs_decompile::{DecompileOptions, ExportReport, OutputTarget, REPORT_FILE, VerifyMode};
 use dexrs_plugin::PluginOptions;
 
 use crate::commands::decompile::{
@@ -59,6 +59,15 @@ pub struct ExportArgs {
     /// The readability (tidy) passes of `docs/DECOMPILE.md` §8.1: on by default, off with
     /// `--no-tidy` ([`DecompileOptions::tidy`]).
     pub tidy: bool,
+    /// `--target java|kotlin` ([`DecompileOptions::target`], `docs/KOTLIN.md` §1.1).
+    pub target: OutputTarget,
+    /// `--kotlin-lib <jar>`, repeatable ([`DecompileOptions::kotlin_libraries`]).
+    pub kotlin_libraries: Vec<PathBuf>,
+    /// `--compose-plain` ([`DecompileOptions::compose_plain`]).
+    pub compose_plain: bool,
+    /// `--verify off|report|enforce`, `None` for the target's default
+    /// ([`DecompileOptions::verify`]).
+    pub verify: Option<VerifyMode>,
 }
 
 impl ExportArgs {
@@ -78,6 +87,10 @@ impl ExportArgs {
             keep_stage_irs: 0,
             jdk: JdkChoice::Auto,
             tidy: true,
+            target: OutputTarget::Java,
+            kotlin_libraries: Vec::new(),
+            compose_plain: false,
+            verify: None,
         }
     }
 }
@@ -121,6 +134,10 @@ fn run(args: &ExportArgs, program: &dexrs_model::Program<'_>) -> Result<ExportRe
         rename_short: args.rename_short,
         keep_stage_irs: args.keep_stage_irs,
         tidy: args.tidy,
+        target: args.target,
+        kotlin_libraries: args.kotlin_libraries.clone(),
+        compose_plain: args.compose_plain,
+        verify: args.verify,
         ..DecompileOptions::default()
     };
     // The JVM helper, before the plan, when string-decrypt is enabled (docs/DEOBF.md §3.4).

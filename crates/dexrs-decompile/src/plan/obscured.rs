@@ -64,7 +64,9 @@ use rayon::prelude::*;
 
 use dexrs_plugin::NameProvider;
 
-use super::aliases::{ShortRule, class_rename, is_valid_type_name, java_package, last_segment};
+use super::aliases::{
+    ShortRule, class_rename, is_valid_type_name_for, java_package_for, last_segment,
+};
 use super::units::Units;
 use crate::names::binary_name;
 
@@ -101,6 +103,8 @@ pub(crate) struct Proposals<'r, 'a> {
     pub provider: Option<&'r dyn NameProvider>,
     /// The short-name rule, when it is on: a proposal it would rename is ignored.
     pub short: Option<&'r ShortRule<'a>>,
+    /// Whether `--target kotlin` is active (`docs/KOTLIN.md` §5.1).
+    pub kotlin: bool,
 }
 
 /// Renames the classes that obscured root packages make unprintable (module docs) in `t`.
@@ -374,7 +378,16 @@ pub(crate) fn rename(
         let p = printed(def.ty);
         let name = asked
             .as_ref()
-            .and_then(|a| a.name(c, def, &p.package, proposals.short, &taken))
+            .and_then(|a| {
+                a.name(
+                    c,
+                    def,
+                    &p.package,
+                    proposals.short,
+                    proposals.kotlin,
+                    &taken,
+                )
+            })
             .unwrap_or_else(|| class_rename(c, &taken));
         taken.insert(name.clone());
         let original = binary_name(s, def.ty).replace('/', ".");
@@ -414,11 +427,12 @@ impl Asked {
         def: &dexrs_model::ClassDef,
         package: &str,
         short: Option<&ShortRule<'_>>,
+        kotlin: bool,
         taken: &BTreeSet<String>,
     ) -> Option<String> {
         let base = self.bases.get(&c)?;
         let legal = |name: &str| {
-            is_valid_type_name(name)
+            is_valid_type_name_for(name, kotlin)
                 && !short.is_some_and(|r| r.class(def, name))
                 && !self.prefixes.contains(&if package.is_empty() {
                     name.to_owned()
@@ -474,7 +488,7 @@ fn ask(
         if units.top.get(c.id.index()) != Some(&c.id) {
             continue;
         }
-        let (pkg, _) = java_package(binary);
+        let (pkg, _) = java_package_for(binary, proposals.kotlin);
         let mut acc = String::new();
         for seg in pkg.split('.').filter(|x| !x.is_empty()) {
             if !acc.is_empty() {

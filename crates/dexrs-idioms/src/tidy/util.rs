@@ -5,7 +5,8 @@
 use std::collections::BTreeMap;
 
 use dexrs_ast::{
-    Expr, ExprKind, JType, JUnOp, LabelId, LambdaBody, Literal, LocalDecl, LocalId, NameHint, Stmt,
+    ElvisDefault, Expr, ExprKind, JType, JUnOp, LabelId, LambdaBody, Literal, LocalDecl, LocalId,
+    NameHint, Stmt,
 };
 use dexrs_model::Symbols;
 
@@ -138,13 +139,14 @@ fn stmt(
             list(l, nested(depth, in_lambda, kind), f, st);
         }
         PartMut::Stmt(inner) => stmt(inner, depth.saturating_add(1), in_lambda, f, st),
-        PartMut::Expr(e) => expr(e, depth.saturating_add(1), f, st),
+        PartMut::Expr(e) => expr(e, depth.saturating_add(1), in_lambda, f, st),
     });
 }
 
 fn expr(
     e: &mut Expr,
     depth: usize,
+    in_lambda: bool,
     f: &mut impl FnMut(&mut Vec<Stmt>, ListAt) -> bool,
     st: &mut WalkState,
 ) {
@@ -152,24 +154,26 @@ fn expr(
         st.truncated = true;
         return;
     }
-    let is_lambda = matches!(
+    let enters_lambda = matches!(e.kind, ExprKind::Lambda { .. } | ExprKind::KLambda(_));
+    let is_block_lambda = matches!(
         e.kind,
         ExprKind::Lambda {
             body: LambdaBody::Block(_),
             ..
-        }
+        } | ExprKind::KLambda(_)
     );
+    let child_in_lambda = in_lambda || enters_lambda;
     walk::expr_parts_mut(e, &mut |p| match p {
-        PartMut::Expr(x) => expr(x, depth.saturating_add(1), f, st),
+        PartMut::Expr(x) => expr(x, depth.saturating_add(1), child_in_lambda, f, st),
         PartMut::Stmts(l) => {
-            let kind = if is_lambda {
+            let kind = if is_block_lambda {
                 ListKind::Lambda
             } else {
                 ListKind::Nested
             };
-            list(l, nested(depth, true, kind), f, st);
+            list(l, nested(depth, child_in_lambda, kind), f, st);
         }
-        PartMut::Stmt(s) => stmt(s, depth.saturating_add(1), true, f, st),
+        PartMut::Stmt(s) => stmt(s, depth.saturating_add(1), child_in_lambda, f, st),
     });
 }
 
@@ -188,11 +192,26 @@ pub(crate) fn any_stmt(stmts: &[Stmt], mut pred: impl FnMut(&Stmt) -> bool) -> b
 /// Whether `stmts` hold a jump to `label`, `break` or `continue` (a walk cut short answers
 /// yes).
 pub(crate) fn names_label(stmts: &[Stmt], label: LabelId) -> bool {
-    let mut hit = false;
-    let w = walk::for_each_stmt(stmts, &mut |x| {
-        hit |= matches!(x, Stmt::Break(Some(l)) | Stmt::Continue(Some(l)) if *l == label);
-    });
-    hit || w.truncated
+    let hit = std::cell::Cell::new(false);
+    let w = walk::for_each_node(
+        stmts,
+        &mut |x| {
+            if matches!(x, Stmt::Break(Some(l)) | Stmt::Continue(Some(l)) if *l == label) {
+                hit.set(true);
+            }
+        },
+        &mut |e| {
+            if let ExprKind::Elvis { default, .. } = &e.kind {
+                if matches!(
+                    **default,
+                    ElvisDefault::Break(Some(l)) | ElvisDefault::Continue(Some(l)) if l == label
+                ) {
+                    hit.set(true);
+                }
+            }
+        },
+    );
+    hit.get() || w.truncated
 }
 
 /// What a jump out of a statement list may target, for [`jumps_out`].
@@ -231,9 +250,12 @@ fn breaks_at(stmts: &[Stmt], labels: &[LabelId], nested: bool, depth: usize) -> 
         }
         let inner = nested || is_loop(s) || matches!(s, Stmt::Switch { .. });
         let mut hit = false;
-        walk::stmt_parts(s, &mut |p| {
-            if let walk::Part::Stmts(l) = p {
+        walk::stmt_parts(s, &mut |p| match p {
+            walk::Part::Stmts(l) => {
                 hit = hit || breaks_at(l, labels, inner, depth + 1);
+            }
+            walk::Part::Expr(e) => {
+                hit = hit || breaks_at_expr(e, labels, nested, depth + 1);
             }
         });
         if hit {
@@ -241,6 +263,32 @@ fn breaks_at(stmts: &[Stmt], labels: &[LabelId], nested: bool, depth: usize) -> 
         }
     }
     false
+}
+
+fn breaks_at_expr(e: &Expr, labels: &[LabelId], nested: bool, depth: usize) -> bool {
+    if depth > WALK_DEPTH {
+        return true;
+    }
+    if matches!(e.kind, ExprKind::Lambda { .. } | ExprKind::KLambda(_)) {
+        return false;
+    }
+    if let ExprKind::Elvis { default, .. } = &e.kind {
+        match **default {
+            ElvisDefault::Break(None) if !nested => return true,
+            ElvisDefault::Break(Some(l)) if labels.contains(&l) => return true,
+            _ => {}
+        }
+    }
+    let mut hit = false;
+    walk::expr_parts(e, &mut |p| match p {
+        walk::Part::Expr(x) => {
+            hit = hit || breaks_at_expr(x, labels, nested, depth + 1);
+        }
+        walk::Part::Stmts(l) => {
+            hit = hit || breaks_at(l, labels, nested, depth + 1);
+        }
+    });
+    hit
 }
 
 fn jumps_at(
@@ -262,17 +310,20 @@ fn jumps_at(
             Stmt::Continue(Some(l)) if t.labels.contains(l) => return true,
             _ => {}
         }
-        let (lp, sw) = match s {
-            Stmt::While { .. } | Stmt::DoWhile { .. } | Stmt::For { .. } | Stmt::ForEach { .. } => {
-                (true, in_switch)
-            }
-            Stmt::Switch { .. } => (in_loop, true),
-            _ => (in_loop, in_switch),
+        let (lp, sw) = if is_loop(s) {
+            (true, in_switch)
+        } else if matches!(s, Stmt::Switch { .. }) {
+            (in_loop, true)
+        } else {
+            (in_loop, in_switch)
         };
         let mut hit = false;
-        walk::stmt_parts(s, &mut |p| {
-            if let walk::Part::Stmts(l) = p {
+        walk::stmt_parts(s, &mut |p| match p {
+            walk::Part::Stmts(l) => {
                 hit = hit || jumps_at(l, t, continues_only, lp, sw, depth + 1);
+            }
+            walk::Part::Expr(e) => {
+                hit = hit || jumps_at_expr(e, t, continues_only, in_loop, in_switch, depth + 1);
             }
         });
         if hit {
@@ -280,6 +331,43 @@ fn jumps_at(
         }
     }
     false
+}
+
+fn jumps_at_expr(
+    e: &Expr,
+    t: LoopTarget<'_>,
+    continues_only: bool,
+    in_loop: bool,
+    in_switch: bool,
+    depth: usize,
+) -> bool {
+    if depth > WALK_DEPTH {
+        return true;
+    }
+    if matches!(e.kind, ExprKind::Lambda { .. } | ExprKind::KLambda(_)) {
+        return false;
+    }
+    if let ExprKind::Elvis { default, .. } = &e.kind {
+        match **default {
+            ElvisDefault::Break(None) if !continues_only && !in_loop && !in_switch => return true,
+            ElvisDefault::Continue(None) if t.is_loop && !in_loop => return true,
+            ElvisDefault::Break(Some(l)) if !continues_only && t.labels.contains(&l) => {
+                return true;
+            }
+            ElvisDefault::Continue(Some(l)) if t.labels.contains(&l) => return true,
+            _ => {}
+        }
+    }
+    let mut hit = false;
+    walk::expr_parts(e, &mut |p| match p {
+        walk::Part::Expr(x) => {
+            hit = hit || jumps_at_expr(x, t, continues_only, in_loop, in_switch, depth + 1);
+        }
+        walk::Part::Stmts(l) => {
+            hit = hit || jumps_at(l, t, continues_only, in_loop, in_switch, depth + 1);
+        }
+    });
+    hit
 }
 
 /// Whether `stmts` store into one of `locals` anywhere (a walk cut short answers yes).
@@ -344,7 +432,8 @@ pub(crate) fn own_label(s: &Stmt) -> Option<LabelId> {
         Stmt::While { label, .. }
         | Stmt::DoWhile { label, .. }
         | Stmt::For { label, .. }
-        | Stmt::ForEach { label, .. } => *label,
+        | Stmt::ForEach { label, .. }
+        | Stmt::ForIn { label, .. } => *label,
         _ => None,
     }
 }
@@ -353,7 +442,11 @@ pub(crate) fn own_label(s: &Stmt) -> Option<LabelId> {
 pub(crate) const fn is_loop(s: &Stmt) -> bool {
     matches!(
         s,
-        Stmt::While { .. } | Stmt::DoWhile { .. } | Stmt::For { .. } | Stmt::ForEach { .. }
+        Stmt::While { .. }
+            | Stmt::DoWhile { .. }
+            | Stmt::For { .. }
+            | Stmt::ForEach { .. }
+            | Stmt::ForIn { .. }
     )
 }
 
@@ -374,7 +467,7 @@ fn declared_walk(stmts: &[Stmt]) -> (Vec<LocalId>, walk::Walked) {
         stmts,
         &mut |s| match s {
             Stmt::Declare { local, .. } => out.borrow_mut().push(*local),
-            Stmt::ForEach { var, .. } => out.borrow_mut().push(*var),
+            Stmt::ForEach { var, .. } | Stmt::ForIn { var, .. } => out.borrow_mut().push(*var),
             Stmt::Try {
                 resources, catches, ..
             } => {
@@ -389,10 +482,22 @@ fn declared_walk(stmts: &[Stmt]) -> (Vec<LocalId>, walk::Walked) {
             }
             _ => {}
         },
-        &mut |e| {
-            if let ExprKind::Lambda { params, .. } = &e.kind {
+        &mut |e| match &e.kind {
+            ExprKind::Lambda { params, .. } => {
                 out.borrow_mut().extend(params.iter().copied());
             }
+            ExprKind::KLambda(kl) => {
+                out.borrow_mut().extend(kl.params.iter().map(|p| p.local));
+            }
+            ExprKind::When(wx) => {
+                if let Some(b) = wx.subject.as_ref().and_then(|s| s.binding) {
+                    out.borrow_mut().push(b);
+                }
+            }
+            ExprKind::TryExpr { catches, .. } => {
+                out.borrow_mut().extend(catches.iter().map(|c| c.param));
+            }
+            _ => {}
         },
     );
     (out.into_inner(), w)
@@ -402,7 +507,11 @@ fn declared_walk(stmts: &[Stmt]) -> (Vec<LocalId>, walk::Walked) {
 fn hint_text<'a>(d: &'a LocalDecl, symbols: &'a Symbols) -> Option<&'a str> {
     match d.name_hint.as_ref()? {
         NameHint::Dex(s) => symbols.get_string(*s),
-        NameHint::Proposed(p) => Some(p),
+        NameHint::Proposed(p)
+        | NameHint::Metadata(p)
+        | NameHint::DebugMetadata(p)
+        | NameHint::Intrinsic(p)
+        | NameHint::ToString(p) => Some(p),
     }
 }
 
@@ -783,5 +892,129 @@ mod tests {
             }],
         };
         assert!(jumps_out(std::slice::from_ref(&sw2), t, true));
+    }
+
+    #[test]
+    fn kotlin_nodes_in_label_jump_decl_and_list_helpers() {
+        use dexrs_ast::{
+            KBlock, KCatch, KLambda, LambdaOrigin, LambdaParam, WhenExpr, WhenOrigin, WhenSubject,
+        };
+
+        let l5 = LabelId(5);
+        let elvis_brk = Expr::synth(
+            ExprKind::Elvis {
+                value: Box::new(Expr::local(LocalId(0), JType::INT)),
+                default: Box::new(ElvisDefault::Break(Some(l5))),
+            },
+            JType::INT,
+        );
+        let elvis_unlabeled_brk = Expr::synth(
+            ExprKind::Elvis {
+                value: Box::new(Expr::local(LocalId(0), JType::INT)),
+                default: Box::new(ElvisDefault::Break(None)),
+            },
+            JType::INT,
+        );
+        let stmts = vec![Stmt::Expr(elvis_brk)];
+        assert!(names_label(&stmts, l5));
+        let labels = [l5];
+        let t = LoopTarget {
+            labels: &labels,
+            is_loop: true,
+        };
+        assert!(jumps_out(&stmts, t, false));
+        assert!(breaks_only(&stmts, t));
+
+        // Unlabeled break inside ForIn does not escape an enclosing loop, and ForIn is a loop.
+        let for_in = Stmt::ForIn {
+            var: LocalId(1),
+            range: Expr::local(LocalId(0), JType::INT),
+            body: vec![Stmt::Expr(elvis_unlabeled_brk)],
+            label: Some(l5),
+        };
+        assert!(is_loop(&for_in));
+        assert_eq!(own_label(&for_in), Some(l5));
+        assert!(!jumps_out(std::slice::from_ref(&for_in), t, false));
+        assert!(!breaks_only(std::slice::from_ref(&for_in), t));
+
+        // declared_deep sees ForIn::var, KLambda::params, WhenSubject::binding, KCatch::param.
+        let kl = Expr::synth(
+            ExprKind::KLambda(Box::new(KLambda {
+                params: vec![LambdaParam {
+                    local: LocalId(2),
+                    typed: false,
+                    it: false,
+                }],
+                body: KBlock {
+                    stmts: vec![Stmt::Break(None)],
+                    value: None,
+                },
+                suspend: false,
+                composable: false,
+                receiver: None,
+                sam_ctor: None,
+                origin: LambdaOrigin::Impl(dexrs_model::MethodId(0)),
+            })),
+            JType::Null,
+        );
+        let run_expr = Expr::synth(
+            ExprKind::Run(Box::new(KBlock {
+                stmts: vec![Stmt::Expr(kl)],
+                value: None,
+            })),
+            JType::Null,
+        );
+        let when_expr = Expr::synth(
+            ExprKind::When(Box::new(WhenExpr {
+                subject: Some(WhenSubject {
+                    e: Expr::local(LocalId(0), JType::INT),
+                    binding: Some(LocalId(3)),
+                }),
+                arms: vec![],
+                else_: None,
+                origin: WhenOrigin::Chain,
+                exhaustive: None,
+            })),
+            JType::INT,
+        );
+        let try_expr = Expr::synth(
+            ExprKind::TryExpr {
+                body: Box::new(KBlock {
+                    stmts: vec![],
+                    value: None,
+                }),
+                catches: vec![KCatch {
+                    ty: JType::INT,
+                    param: LocalId(4),
+                    body: KBlock {
+                        stmts: vec![],
+                        value: None,
+                    },
+                }],
+                finally: None,
+            },
+            JType::INT,
+        );
+        let mut all = vec![
+            for_in,
+            Stmt::Expr(run_expr),
+            Stmt::Expr(when_expr),
+            Stmt::Expr(try_expr),
+        ];
+        let decls = declared_deep(&all).expect("not truncated");
+        assert!(decls.contains(&LocalId(1)));
+        assert!(decls.contains(&LocalId(2)));
+        assert!(decls.contains(&LocalId(3)));
+        assert!(decls.contains(&LocalId(4)));
+
+        // rewrite_lists sets in_lambda=true & ListKind::Lambda only for KLambda, NOT for Run.
+        let mut seen = Vec::new();
+        let _ = rewrite_lists(&mut all, ListKind::Body, &mut |_l, at| {
+            seen.push((at.kind, at.in_lambda));
+            false
+        });
+        assert!(seen.contains(&(ListKind::Lambda, true)));
+        // Run's block is Nested with in_lambda = false (not a lambda).
+        assert!(seen.iter().any(|&(k, lam)| k == ListKind::Nested && !lam));
     }
 }

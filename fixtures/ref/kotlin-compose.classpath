@@ -1,0 +1,7 @@
+# The class path kotlinc, d8 and R8 were given for kotlin-compose (the stdlib first), as Maven
+# coordinates (@aar: the classes.jar of the Android archive) with the SHA-256 of each jar.
+# The .r8o and .r8s variants took these jars as program input.
+org.jetbrains.kotlin:kotlin-stdlib:2.4.21 bd8250210584cb659847dce9cda660f8e9906e5def7fbebcea93dc6dcb6a88a3
+org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.10.2 5ca175b38df331fd64155b35cd8cae1251fa9ee369709b36d42e0a288ccce3fd
+androidx.compose.runtime:runtime-android:1.7.6@aar aeb2a678f6ce36634e12716be30bd2e8ea768b0e534687983d7fea703142978b
+androidx.collection:collection-jvm:1.4.4 539a43428df8a337622fb781401f5f0cdcd52d8b3615f0085af51c90002ff333

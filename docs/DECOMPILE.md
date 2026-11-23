@@ -511,9 +511,10 @@ pub struct UnitFacts<'p> {
     pub methods: &'p [MethodFacts],   // per unit method: MethodIr, TypeTable, Tier
     pub lift_other: &'p (dyn Fn(MethodId) -> Option<MethodIr> + Sync), // outside the unit, uncached
 }
-pub trait Pass {
+pub trait Pass: Send + Sync {
     fn name(&self) -> &'static str;
     fn run(&self, unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool;  // true when it changed something
+    fn targets(&self) -> &'static [IdiomTarget] { &[IdiomTarget::Java] }
 }
 pub struct Scope<'a> { /* facts, the enclosing class and method, the locals in scope */ }
 pub fn java_type(expr: &Expr, scope: &Scope<'_>) -> JType;    // JLS typing of a printed expression
@@ -529,10 +530,18 @@ code once passes rewrite it. `check_types` checks assignment and argument
 compatibility under `java_type`; finish runs it (§10).
 
 The pass list is `COMMON` (every row below except the last two) followed by
-the target's own list (`JAVA`: records; Kotlin adds its passes in Phase 4).
-The driver runs the list in order, repeating it until no pass changes
-anything, at most 8 rounds. Legalise is not in the list: it runs after each
-fixpoint, before finish, and again on every body finish rebuilds (§10).
+the target's own list (`IdiomTarget::Java` adds records; `IdiomTarget::Kotlin`
+uses the Kotlin pass list of `docs/KOTLIN.md` §3.2, assembled per unit target
+by `dexrs-decompile`'s `PassSets`). The `COMMON` passes `inner.rs`,
+`field_init.rs`, `enums.rs` and `lambdas.rs` also populate `ClassAst::folds`
+(`JavaFold::{CtorParams, FieldInit, EnumConstant}`) and
+`ExprKind::Lambda::origin` for the re-lowering verifier (`docs/VERIFY.md` §2.1)
+without changing Java output. The driver runs the list in order, repeating it
+until no pass changes anything, at most 8 rounds. Legalise is not in the list:
+it runs after each fixpoint, before finish, and again on every body finish
+rebuilds (§10), via `run_legalise` for Java units and
+`run_legalise_with(unit, facts, pass, fuel)` (with `dexrs_kotlin::legalise()`)
+for Kotlin units.
 
 | pass | pattern | safety condition |
 |---|---|---|
@@ -567,8 +576,9 @@ edges are. The idioms never recover monitor operations: those the structurer
 could not place reach them only as raw `Stmt::Monitor` nodes, which they
 leave for finish.
 
-**Passes from plugins.** The driver's list is `pass_list(target)` followed by
-the caller's passes (`docs/PLUGINS.md` §4.2), in name order, in the
+**Passes from plugins.** `PassSets` builds the driver's list per unit target
+(`Java` vs `Kotlin`), merging `Hooks::passes` (`docs/PLUGINS.md` §4.2) filtered
+by `Pass::targets` (default `&[IdiomTarget::Java]`), in name order, in the
 whole-unit fixpoint and, for `Body`-scoped passes, in finish's incremental
 rebuild. A `Class`-scoped plugin pass counts as a class pass for finish's
 choice between incremental and whole-unit rounds. A plugin pass may not take
@@ -756,24 +766,29 @@ message.
 
 ## 10. Finish
 
-After the idiom fixpoint and legalise, per unit:
+Finish uses `PassSets` per unit target (`Java` vs `Kotlin`). After the idiom
+fixpoint and legalise (`run_legalise` for Java units, `run_legalise_with` with
+`dexrs_kotlin::legalise()` for Kotlin units), per unit:
 
-1. Every method is checked with `dexrs_ast::verify_method` (its body as
-   `dexrs_ast::verify` checks it: scope, labels, a `CtorCall` only as the
-   first statement of a constructor body and present, possibly implicit, in
+1. Every method is checked: for Java units with `dexrs_ast::verify_method` (its
+   body as `dexrs_ast::verify` checks it: scope, labels, a `CtorCall` only as
+   the first statement of a constructor body and present, possibly implicit, in
    every tier 1 and 2 constructor; no raw node; a `compact` flag only on a
-   record's canonical constructor that `ClassAst::can_be_compact` accepts)
-   and `dexrs_idioms::check_types`. A failing method drops one tier and is
-   rebuilt from its IR. A rebuilt body passes through the `COMMON` idioms, the
-   tidy passes when they are on (§8.1) and legalise again before it is checked,
-   and keeps the removals that class-level passes (field initialisers, inner
-   classes, enums) applied to its method; when it cannot keep them, those
-   passes are undone for its class and the class is run through the fixpoint
-   again. A constructor that
-   drops to tier 2 because its body does not start with its constructor call
-   is rebuilt in a whole-unit round, never alone, since the constructor-prologue
-   row is a class pass. This repeats until every method passes or reaches the
-   bytecode tier.
+   record's canonical constructor that `ClassAst::can_be_compact` accepts) and
+   `dexrs_idioms::check_types`; for Kotlin units with
+   `dexrs_ast::verify_kotlin_method` / `verify_kotlin_class` and
+   `dexrs_kotlin::check_kotlin_with_fuel` / `check_kotlin_expr` (skipping Java's
+   checked-exception checks for `<clinit>`). A failing method drops one tier
+   and is rebuilt from its IR (`ir_of` for Java, `kir_of` for Kotlin). A
+   rebuilt body passes through the unit target's body idioms, the tidy passes
+   when they are on (§8.1) and legalise again before it is checked, and keeps
+   the removals that class-level passes (field initialisers, inner classes,
+   enums, and `RowScope::Class` Kotlin rows) applied to its method; when it
+   cannot keep them, those passes are undone for its class and the class is run
+   through the fixpoint again. A constructor that drops to tier 2 because its
+   body does not start with its constructor call is rebuilt in a whole-unit
+   round, never alone, since the constructor-prologue row is a class pass. This
+   repeats until every method passes or reaches the bytecode tier.
 2. Hiding is derived, not commanded: a member or class a pass marked hidden
    is printed after all if a final body (any tier) still refers to it. If a
    final body refers to a field whose stores a pass removed, or calls a
@@ -789,8 +804,18 @@ After the idiom fixpoint and legalise, per unit:
    reason, and the inner-classes pass's note of why it kept the captures)
    give the placement comment its reason, and finish removes them from
    every class of the unit, so they never print.
-4. Each method's report records its tier, the reasons for any fallback, and
-   the passes that changed it.
+4. The verifier (`dexrs_verify::verify_unit`, `docs/VERIFY.md` §7) runs
+   according to `VerifyMode` (`Off` by default for Java, `Enforce` by default
+   for Kotlin): under `Off` it is skipped; under `Report` it runs once over the
+   settled unit and records verdicts without altering the AST; under `Enforce`
+   any rejected printed method drops a tier (reason `relower: <kind>`) and the
+   round repeats, and any printed method left unverified receives the comment
+   `/* dex-rs: not verified: <reason> */`. Printing runs `dexrs_ast::print_java`
+   for Java units and `dexrs_ast::print_kotlin` for Kotlin units (a method
+   reported in `KotlinOutput::no_form` drops a tier like `too_deep`).
+5. Each method's report records its tier, the reasons for any fallback, and
+   the passes that changed it; under `--target kotlin`, finish also judges the
+   unit's census entries (`docs/KOTLIN.md` §6.3).
 
 ## 11. Fallback
 
@@ -882,46 +907,64 @@ anything and records either as its report's first error (`docs/PLUGINS.md`
 `HooksMismatch`, and `Stage(Box<str>)`, the message of the plan's fatal
 failure or of the `JdkFailure` that `ir_of` returned (`JdkFailure`
 implements `Display`).
-`DecompileOptions` gains `plugins: PluginOptions` (the enabled plugins and
-their options, `docs/PLUGINS.md` §5), `rename_short: bool` (§2),
+`DecompileOptions` also carries `plugins: PluginOptions` (the enabled plugins
+and their options, `docs/PLUGINS.md` §5), `rename_short: bool` (§2),
 `keep_stage_irs: usize` (how many cleaned IRs the plan keeps, 0 for all,
-`docs/DEOBF.md` §1.3; it changes memory use, not output) and `tidy: bool`
-(the tidy passes of §8.1, on by default); `Budgets` gains `deobf` and
-`deobf_plan`; `PrintOptions` gains `number_duplicates` (§7) and `tidy` (the
-printing forms of §8.1, which the driver sets from `DecompileOptions::tidy`);
-`MethodReport` gains `deobf: Option<Box<str>>`, the stage's outcome for the
-method (`docs/DEOBF.md` §1.1), which is not one of its fallback `reasons`.
+`docs/DEOBF.md` §1.3; it changes memory use, not output), `tidy: bool` (the
+tidy passes of §8.1, on by default), `target: OutputTarget` (`Java` default,
+`Kotlin` for Phase 4), `kotlin_libraries: Vec<PathBuf>` (`--kotlin-lib` jars,
+`docs/KOTLIN.md` §2.1), `compose_plain: bool` (`--compose-plain`,
+`docs/KOTLIN.md` §4.4) and `verify: Option<VerifyMode>` (`None` selects the
+target's default via `verify_mode()`: `Off` for Java, `Enforce` for Kotlin);
+`Budgets` includes `deobf`, `deobf_plan`, `kotlin_plan`, `kotlin` and `verify`;
+`PrintOptions` includes `number_duplicates` (§7) and `tidy` (the printing forms
+of §8.1, which the driver sets from `DecompileOptions::tidy`); `MethodReport`
+includes `deobf: Option<Box<str>>`, the stage's outcome for the method
+(`docs/DEOBF.md` §1.1), which is not one of its fallback `reasons`.
 
-`UnitOutput { ast: UnitAst, text: String, source_map, methods: Vec<MethodReport> }`.
+`UnitOutput` carries `ast`, `text`, `source_map`, `methods`, `classes`,
+`budgets_hit`, `rounds`, `obscured`, `verify: Option<UnitVerdicts>`,
+`kotlin_output: Option<KotlinUnitOutput>` and `kotlin_unit:
+Option<KotlinUnitSummary>`. `UnitSummary` carries `verify` and `kotlin_unit`
+alongside its method and class reports, and `ExportReport` carries `kotlin:
+Option<KotlinReport>` and `verify: Option<VerifyReport>`.
 
 `dexrs decompile <file> [--class <name>] [--framework <dxcs>|--no-framework]`
 prints one unit (the one containing `--class`) or all; `dexrs export <file>
 -o <dir> [--framework <dxcs>|--no-framework] [--threads N] [--force-fallback
-<file>] [--erase-class <file>] [--qualify-all <file>]` writes one `.java` per unit
-under its package path, a `.java.map` beside each, and `report.json` with the
+<file>] [--erase-class <file>] [--qualify-all <file>]` writes one `.java` per
+unit under its package path (and under `--target kotlin`, writes Kotlin file
+groups as `.kt` with a `.kt.map` beside each, merging compatible units of one
+source file and splitting otherwise, while Java units still write `.java` and
+`.java.map`), a `.java.map` beside each Java file, and `report.json` with the
 tier distribution, fallback reasons, budgets hit, the framework set, the
 signatures ignored (per class or method, with the reason), the units whose
 printer reported an obscured name (`obscured`) and the classes printing a
 constructor §9 synthesised (`synthesised_constructors`), each only when there
-is one, and timings (the
-slowest methods with their own and shared time, the slowest units). Units
-whose paths coincide, exactly or by case on a case-insensitive output
-directory, are written as `<stem>$unit<N>.java`, decided before writing. `dexrs classset` builds class sets (§3). Output is byte-identical
-whatever the thread count.
+is one, and timings (the slowest methods with their own and shared time, the
+slowest units). Units whose paths coincide, exactly or by case on a
+case-insensitive output directory, are written as `<stem>$unit<N>.java` (or
+`<stem>$unit<N>.kt` for Kotlin units), decided before writing. `dexrs classset`
+builds class sets (§3). Output is byte-identical whatever the thread count.
 
-`decompile` and `export` also take `--no-tidy` (§8.1), `--plugins <id,..>`, `-P
-<plugin>.<option>=<value>` (repeatable), `--rename-short`, `--jdk <path>`
-(the JDK that runs the JVM helper, by its home directory or its `java`;
-default `$JAVACHECK_JAVA_HOME/bin/java` when that variable is set, else the
-`java` on `PATH`, `docs/DEOBF.md` §3.4) and `--no-jdk-helper`. A usage error in them exits
-with status 2 (`docs/PLUGINS.md` §5). When `string-decrypt` is enabled, the
-helper's handshake happens once, before the plan (`docs/DEOBF.md` §3.4). `report.json` then also lists the
+`decompile` and `export` also take `--target java|kotlin`, `--kotlin-lib <jar>`
+(repeatable), `--compose-plain`, `--verify off|report|enforce`, `--no-tidy`
+(§8.1), `--plugins <id,..>`, `-P <plugin>.<option>=<value>` (repeatable),
+`--rename-short`, `--jdk <path>` (the JDK that runs the JVM helper, by its home
+directory or its `java`; default `$JAVACHECK_JAVA_HOME/bin/java` when that
+variable is set, else the `java` on `PATH`, `docs/DEOBF.md` §3.4) and
+`--no-jdk-helper`. A usage error in them exits with status 2 (`docs/PLUGINS.md`
+§5). When `string-decrypt` is enabled, the helper's handshake happens once,
+before the plan (`docs/DEOBF.md` §3.4). `report.json` then also lists the
 enabled plugins with their versions and options, the helper's identity or
-absence, the registered pipelines with their versions, and the stage's
-section (the `StageReport` of `docs/DEOBF.md` §12.3). The cache key covers
-the plugins with their versions and options, the helper's identity or
-absence and the pipelines with their versions (`docs/ARCHITECTURE.md`
-§4.10).
+absence, the registered pipelines with their versions, the stage's section (the
+`StageReport` of `docs/DEOBF.md` §12.3), the `kotlin` section after `stage`
+(under `--target kotlin` only, `docs/KOTLIN.md` §6.2–§6.3), and the `verify`
+section after `kotlin` (whenever `VerifyMode` is not `Off`, `docs/VERIFY.md`
+§8); both `kotlin` and `verify` are absent at Java defaults. The cache key
+covers the output target, Kotlin libraries, compose-plain and verify settings,
+the plugins with their versions and options, the helper's identity or absence
+and the pipelines with their versions (`docs/ARCHITECTURE.md` §4.10).
 
 ## 13. Oracles and acceptance
 

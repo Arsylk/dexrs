@@ -330,6 +330,7 @@ fn conditionals_lambdas_and_plain_assignments() {
                 params: vec![],
                 typed_params: false,
                 body: LambdaBody::Expr(Box::new(int(1))),
+                origin: dexrs_ast::LambdaOrigin::Impl(MethodId(0)),
             },
             JType::Null,
         );
@@ -425,6 +426,7 @@ fn returns_are_checked_against_the_method_but_not_inside_lambdas() {
                 params: vec![],
                 typed_params: false,
                 body: LambdaBody::Block(vec![Stmt::Return(Some(long(5)))]),
+                origin: dexrs_ast::LambdaOrigin::Impl(MethodId(0)),
             },
             w.class("Ljava/util/function/Supplier;"),
         );
@@ -1007,10 +1009,7 @@ fn type_variables_with_unknown_or_unit_bounds() {
         ]);
         let mut class = dexrs_ast::ClassAst::new(ClassId(0), g, dexrs_model::AccessFlags::PUBLIC);
         class.members.push(dexrs_ast::MemberAst::Method(method));
-        let unit = dexrs_ast::UnitAst {
-            top: ClassId(0),
-            classes: vec![class],
-        };
+        let unit = dexrs_ast::UnitAst::new(ClassId(0), vec![class]);
         let (class, method) = unit.method(size).unwrap();
         let scope = Scope::for_method(&facts, &unit, class, method);
         let ls = &method.body.locals;
@@ -1363,10 +1362,7 @@ fn a_super_wildcard_bounds_its_variable_from_above() {
             .collect();
         let mut class = ClassAst::new(ClassId(0), g, AccessFlags::PUBLIC);
         class.members.push(MemberAst::Method(method));
-        let unit = UnitAst {
-            top: ClassId(0),
-            classes: vec![class],
-        };
+        let unit = UnitAst::new(ClassId(0), vec![class]);
         let integer = w.class("Ljava/lang/Integer;");
         let ls = common::locals(&[
             list(integer.clone()),
@@ -1427,6 +1423,7 @@ fn errors_name_the_statement_that_holds_them() {
                 params: vec![],
                 typed_params: false,
                 body: LambdaBody::Block(vec![Stmt::Return(None), Stmt::Return(None)]),
+                origin: dexrs_ast::LambdaOrigin::Impl(MethodId(0)),
             },
             w.class("Ljava/lang/Runnable;"),
         );
@@ -1643,10 +1640,7 @@ fn unit_with_type_params(w: &World<'_>, m: MethodId, params: Vec<(&str, Vec<JTyp
         .collect();
     let mut class = ClassAst::new(ClassId(0), w.ty(G), AccessFlags::PUBLIC);
     class.members.push(MemberAst::Method(method));
-    UnitAst {
-        top: ClassId(0),
-        classes: vec![class],
-    }
+    UnitAst::new(ClassId(0), vec![class])
 }
 
 #[test]
@@ -1813,10 +1807,7 @@ fn hostile_large_classes_are_typed_without_scanning() {
             boolean(true),
         )));
         class.members.push(MemberAst::Method(method));
-        let unit = UnitAst {
-            top: ClassId(0),
-            classes: vec![class],
-        };
+        let unit = UnitAst::new(ClassId(0), vec![class]);
         let (class, method) = unit.method(m).unwrap();
         bounded(Duration::from_secs(30), "60,000 stores", || {
             let scope = Scope::for_method(&facts, &unit, class, method);

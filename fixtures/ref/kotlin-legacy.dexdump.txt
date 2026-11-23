@@ -1,0 +1,2722 @@
+Processing 'fixtures/dex/kotlin-legacy.dex'...
+Opened 'fixtures/dex/kotlin-legacy.dex', DEX version '038'
+DEX file header:
+magic               : 'dex\n038\0'
+checksum            : c742e1a6
+signature           : 124e...994a
+file_size           : 17756
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 271
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 77
+type_ids_off        : 1196 (0x0004ac)
+proto_ids_size      : 47
+proto_ids_off       : 1504 (0x0005e0)
+field_ids_size      : 32
+field_ids_off       : 2068 (0x000814)
+method_ids_size     : 132
+method_ids_off      : 2324 (0x000914)
+class_defs_size     : 24
+class_defs_off      : 3380 (0x000d34)
+data_size           : 13608
+data_off            : 4148 (0x001034)
+
+Class #0            -
+  Class descriptor  : 'Lfx/kotlin/legacy/LegacyKt$WhenMappings;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$WhenMappings;)
+      name          : '$EnumSwitchMapping$0'
+      type          : '[I'
+      access        : 0x1019 (PUBLIC STATIC FINAL SYNTHETIC)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$WhenMappings;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 3
+      ins           : 0
+      outs          : 1
+      insns size    : 43 16-bit code units
+001034:                                        |[001034] fx.kotlin.legacy.LegacyKt$WhenMappings.<clinit>:()V
+001044: 7100 4700 0000                         |0000: invoke-static {}, Lfx/kotlin/legacy/Mode;.values:()[Lfx/kotlin/legacy/Mode; // method@0047
+00104a: 0c00                                   |0003: move-result-object v0
+00104c: 2100                                   |0004: array-length v0, v0
+00104e: 2300 4700                              |0005: new-array v0, v0, [I // type@0047
+001052: 6201 1500                              |0007: sget-object v1, Lfx/kotlin/legacy/Mode;.ADD:Lfx/kotlin/legacy/Mode; // field@0015
+001056: 6e10 4500 0100                         |0009: invoke-virtual {v1}, Lfx/kotlin/legacy/Mode;.ordinal:()I // method@0045
+00105c: 0a01                                   |000c: move-result v1
+00105e: 1212                                   |000d: const/4 v2, #int 1 // #1
+001060: 4b02 0001                              |000e: aput v2, v0, v1
+001064: 2802                                   |0010: goto 0012 // +0002
+001066: 0d01                                   |0011: move-exception v1
+001068: 6201 1600                              |0012: sget-object v1, Lfx/kotlin/legacy/Mode;.MUL:Lfx/kotlin/legacy/Mode; // field@0016
+00106c: 6e10 4500 0100                         |0014: invoke-virtual {v1}, Lfx/kotlin/legacy/Mode;.ordinal:()I // method@0045
+001072: 0a01                                   |0017: move-result v1
+001074: 1222                                   |0018: const/4 v2, #int 2 // #2
+001076: 4b02 0001                              |0019: aput v2, v0, v1
+00107a: 2802                                   |001b: goto 001d // +0002
+00107c: 0d01                                   |001c: move-exception v1
+00107e: 6201 1700                              |001d: sget-object v1, Lfx/kotlin/legacy/Mode;.SUB:Lfx/kotlin/legacy/Mode; // field@0017
+001082: 6e10 4500 0100                         |001f: invoke-virtual {v1}, Lfx/kotlin/legacy/Mode;.ordinal:()I // method@0045
+001088: 0a01                                   |0022: move-result v1
+00108a: 1232                                   |0023: const/4 v2, #int 3 // #3
+00108c: 4b02 0001                              |0024: aput v2, v0, v1
+001090: 2802                                   |0026: goto 0028 // +0002
+001092: 0d01                                   |0027: move-exception v1
+001094: 6900 0000                              |0028: sput-object v0, Lfx/kotlin/legacy/LegacyKt$WhenMappings;.$EnumSwitchMapping$0:[I // field@0000
+001098: 0e00                                   |002a: return-void
+      catches       : 3
+        0x0007 - 0x0010
+          Ljava/lang/NoSuchFieldError; -> 0x0011
+        0x0012 - 0x001b
+          Ljava/lang/NoSuchFieldError; -> 0x001c
+        0x001d - 0x0026
+          Ljava/lang/NoSuchFieldError; -> 0x0027
+      positions     :
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 75 (Legacy.kt)
+
+Class #1            -
+  Class descriptor  : 'Lfx/kotlin/legacy/LegacyKt$lambdas$addK$1;'
+  Access flags      : 0x0010 (FINAL)
+  Superclass        : 'Lkotlin/jvm/internal/Lambda;'
+  Interfaces        -
+    #0              : 'Lkotlin/jvm/functions/Function1;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$lambdas$addK$1;)
+      name          : '$k'
+      type          : 'I'
+      access        : 0x1010 (FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$lambdas$addK$1;)
+      name          : '<init>'
+      type          : '(I)V'
+      access        : 0x10000 (CONSTRUCTOR)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 2
+      insns size    : 7 16-bit code units
+001108:                                        |[001108] fx.kotlin.legacy.LegacyKt$lambdas$addK$1.<init>:(I)V
+001118: 5912 0100                              |0000: iput v2, v1, Lfx/kotlin/legacy/LegacyKt$lambdas$addK$1;.$k:I // field@0001
+00111c: 1210                                   |0002: const/4 v0, #int 1 // #1
+00111e: 7020 8000 0100                         |0003: invoke-direct {v1, v0}, Lkotlin/jvm/internal/Lambda;.<init>:(I)V // method@0080
+001124: 0e00                                   |0006: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$lambdas$addK$1;)
+      name          : 'invoke'
+      type          : '(I)Ljava/lang/Integer;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 1
+      insns size    : 8 16-bit code units
+0010c0:                                        |[0010c0] fx.kotlin.legacy.LegacyKt$lambdas$addK$1.invoke:(I)Ljava/lang/Integer;
+0010d0: 5210 0100                              |0000: iget v0, v1, Lfx/kotlin/legacy/LegacyKt$lambdas$addK$1;.$k:I // field@0001
+0010d4: b020                                   |0002: add-int/2addr v0, v2
+0010d6: 7110 5e00 0000                         |0003: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+0010dc: 0c00                                   |0006: move-result-object v0
+0010de: 1100                                   |0007: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=35
+      locals        :
+        0x0000 - 0x0008 reg=1 this Lfx/kotlin/legacy/LegacyKt$lambdas$addK$1;
+        0x0000 - 0x0008 reg=2 it I
+
+    #1              : (in Lfx/kotlin/legacy/LegacyKt$lambdas$addK$1;)
+      name          : 'invoke'
+      type          : '(Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x1041 (PUBLIC BRIDGE SYNTHETIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 2
+      insns size    : 12 16-bit code units
+0010e0:                                        |[0010e0] fx.kotlin.legacy.LegacyKt$lambdas$addK$1.invoke:(Ljava/lang/Object;)Ljava/lang/Object;
+0010f0: 0720                                   |0000: move-object v0, v2
+0010f2: 1f00 2700                              |0001: check-cast v0, Ljava/lang/Number; // type@0027
+0010f6: 6e10 6000 0000                         |0003: invoke-virtual {v0}, Ljava/lang/Number;.intValue:()I // method@0060
+0010fc: 0a00                                   |0006: move-result v0
+0010fe: 6e20 0200 0100                         |0007: invoke-virtual {v1, v0}, Lfx/kotlin/legacy/LegacyKt$lambdas$addK$1;.invoke:(I)Ljava/lang/Integer; // method@0002
+001104: 0c00                                   |000a: move-result-object v0
+001106: 1100                                   |000b: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=35
+      locals        :
+        0x0000 - 0x000c reg=1 this Lfx/kotlin/legacy/LegacyKt$lambdas$addK$1;
+        0x0000 - 0x000c reg=2 p1 Ljava/lang/Object;
+
+  source_file_idx   : 75 (Legacy.kt)
+
+Class #2            -
+  Class descriptor  : 'Lfx/kotlin/legacy/LegacyKt$lambdas$bump$1;'
+  Access flags      : 0x0010 (FINAL)
+  Superclass        : 'Lkotlin/jvm/internal/Lambda;'
+  Interfaces        -
+    #0              : 'Lkotlin/jvm/functions/Function0;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$lambdas$bump$1;)
+      name          : '$counter'
+      type          : 'Lkotlin/jvm/internal/Ref$IntRef;'
+      access        : 0x1010 (FINAL SYNTHETIC)
+    #1              : (in Lfx/kotlin/legacy/LegacyKt$lambdas$bump$1;)
+      name          : '$k'
+      type          : 'I'
+      access        : 0x1010 (FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$lambdas$bump$1;)
+      name          : '<init>'
+      type          : '(Lkotlin/jvm/internal/Ref$IntRef;I)V'
+      access        : 0x10000 (CONSTRUCTOR)
+      code          -
+      registers     : 4
+      ins           : 3
+      outs          : 2
+      insns size    : 9 16-bit code units
+001144:                                        |[001144] fx.kotlin.legacy.LegacyKt$lambdas$bump$1.<init>:(Lkotlin/jvm/internal/Ref$IntRef;I)V
+001154: 5b12 0200                              |0000: iput-object v2, v1, Lfx/kotlin/legacy/LegacyKt$lambdas$bump$1;.$counter:Lkotlin/jvm/internal/Ref$IntRef; // field@0002
+001158: 5913 0300                              |0002: iput v3, v1, Lfx/kotlin/legacy/LegacyKt$lambdas$bump$1;.$k:I // field@0003
+00115c: 1200                                   |0004: const/4 v0, #int 0 // #0
+00115e: 7020 8000 0100                         |0005: invoke-direct {v1, v0}, Lkotlin/jvm/internal/Lambda;.<init>:(I)V // method@0080
+001164: 0e00                                   |0008: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$lambdas$bump$1;)
+      name          : 'invoke'
+      type          : '()Ljava/lang/Object;'
+      access        : 0x1041 (PUBLIC BRIDGE SYNTHETIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 6 16-bit code units
+001128:                                        |[001128] fx.kotlin.legacy.LegacyKt$lambdas$bump$1.invoke:()Ljava/lang/Object;
+001138: 6e10 0600 0100                         |0000: invoke-virtual {v1}, Lfx/kotlin/legacy/LegacyKt$lambdas$bump$1;.invoke:()V // method@0006
+00113e: 6200 1e00                              |0003: sget-object v0, Lkotlin/Unit;.INSTANCE:Lkotlin/Unit; // field@001e
+001142: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=37
+      locals        :
+        0x0000 - 0x0006 reg=1 this Lfx/kotlin/legacy/LegacyKt$lambdas$bump$1;
+
+    #1              : (in Lfx/kotlin/legacy/LegacyKt$lambdas$bump$1;)
+      name          : 'invoke'
+      type          : '()V'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 0
+      insns size    : 12 16-bit code units
+001168:                                        |[001168] fx.kotlin.legacy.LegacyKt$lambdas$bump$1.invoke:()V
+001178: 5430 0200                              |0000: iget-object v0, v3, Lfx/kotlin/legacy/LegacyKt$lambdas$bump$1;.$counter:Lkotlin/jvm/internal/Ref$IntRef; // field@0002
+00117c: 5431 0200                              |0002: iget-object v1, v3, Lfx/kotlin/legacy/LegacyKt$lambdas$bump$1;.$counter:Lkotlin/jvm/internal/Ref$IntRef; // field@0002
+001180: 5211 1f00                              |0004: iget v1, v1, Lkotlin/jvm/internal/Ref$IntRef;.element:I // field@001f
+001184: 5232 0300                              |0006: iget v2, v3, Lfx/kotlin/legacy/LegacyKt$lambdas$bump$1;.$k:I // field@0003
+001188: b021                                   |0008: add-int/2addr v1, v2
+00118a: 5901 1f00                              |0009: iput v1, v0, Lkotlin/jvm/internal/Ref$IntRef;.element:I // field@001f
+00118e: 0e00                                   |000b: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=37
+      locals        :
+        0x0000 - 0x000c reg=3 this Lfx/kotlin/legacy/LegacyKt$lambdas$bump$1;
+
+  source_file_idx   : 75 (Legacy.kt)
+
+Class #3            -
+  Class descriptor  : 'Lfx/kotlin/legacy/LegacyKt$lambdas$square$1;'
+  Access flags      : 0x0010 (FINAL)
+  Superclass        : 'Lkotlin/jvm/internal/Lambda;'
+  Interfaces        -
+    #0              : 'Lkotlin/jvm/functions/Function1;'
+  Static fields     -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$lambdas$square$1;)
+      name          : 'INSTANCE'
+      type          : 'Lfx/kotlin/legacy/LegacyKt$lambdas$square$1;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$lambdas$square$1;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 8 16-bit code units
+0011d8:                                        |[0011d8] fx.kotlin.legacy.LegacyKt$lambdas$square$1.<clinit>:()V
+0011e8: 2200 0a00                              |0000: new-instance v0, Lfx/kotlin/legacy/LegacyKt$lambdas$square$1; // type@000a
+0011ec: 7010 0800 0000                         |0002: invoke-direct {v0}, Lfx/kotlin/legacy/LegacyKt$lambdas$square$1;.<init>:()V // method@0008
+0011f2: 6900 0400                              |0005: sput-object v0, Lfx/kotlin/legacy/LegacyKt$lambdas$square$1;.INSTANCE:Lfx/kotlin/legacy/LegacyKt$lambdas$square$1; // field@0004
+0011f6: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/legacy/LegacyKt$lambdas$square$1;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10000 (CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 5 16-bit code units
+0011f8:                                        |[0011f8] fx.kotlin.legacy.LegacyKt$lambdas$square$1.<init>:()V
+001208: 1210                                   |0000: const/4 v0, #int 1 // #1
+00120a: 7020 8000 0100                         |0001: invoke-direct {v1, v0}, Lkotlin/jvm/internal/Lambda;.<init>:(I)V // method@0080
+001210: 0e00                                   |0004: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$lambdas$square$1;)
+      name          : 'invoke'
+      type          : '(I)Ljava/lang/Integer;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 1
+      insns size    : 7 16-bit code units
+001190:                                        |[001190] fx.kotlin.legacy.LegacyKt$lambdas$square$1.invoke:(I)Ljava/lang/Integer;
+0011a0: 9200 0202                              |0000: mul-int v0, v2, v2
+0011a4: 7110 5e00 0000                         |0002: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+0011aa: 0c00                                   |0005: move-result-object v0
+0011ac: 1100                                   |0006: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=34
+      locals        :
+        0x0000 - 0x0007 reg=1 this Lfx/kotlin/legacy/LegacyKt$lambdas$square$1;
+        0x0000 - 0x0007 reg=2 it I
+
+    #1              : (in Lfx/kotlin/legacy/LegacyKt$lambdas$square$1;)
+      name          : 'invoke'
+      type          : '(Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x1041 (PUBLIC BRIDGE SYNTHETIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 2
+      insns size    : 12 16-bit code units
+0011b0:                                        |[0011b0] fx.kotlin.legacy.LegacyKt$lambdas$square$1.invoke:(Ljava/lang/Object;)Ljava/lang/Object;
+0011c0: 0720                                   |0000: move-object v0, v2
+0011c2: 1f00 2700                              |0001: check-cast v0, Ljava/lang/Number; // type@0027
+0011c6: 6e10 6000 0000                         |0003: invoke-virtual {v0}, Ljava/lang/Number;.intValue:()I // method@0060
+0011cc: 0a00                                   |0006: move-result v0
+0011ce: 6e20 0900 0100                         |0007: invoke-virtual {v1, v0}, Lfx/kotlin/legacy/LegacyKt$lambdas$square$1;.invoke:(I)Ljava/lang/Integer; // method@0009
+0011d4: 0c00                                   |000a: move-result-object v0
+0011d6: 1100                                   |000b: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=34
+      locals        :
+        0x0000 - 0x000c reg=1 this Lfx/kotlin/legacy/LegacyKt$lambdas$square$1;
+        0x0000 - 0x000c reg=2 p1 Ljava/lang/Object;
+
+  source_file_idx   : 75 (Legacy.kt)
+
+Class #4            -
+  Class descriptor  : 'Lfx/kotlin/legacy/LegacyKt$locals$1;'
+  Access flags      : 0x0010 (FINAL)
+  Superclass        : 'Lkotlin/jvm/internal/Lambda;'
+  Interfaces        -
+    #0              : 'Lkotlin/jvm/functions/Function1;'
+  Static fields     -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$locals$1;)
+      name          : 'INSTANCE'
+      type          : 'Lfx/kotlin/legacy/LegacyKt$locals$1;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$locals$1;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 8 16-bit code units
+00125c:                                        |[00125c] fx.kotlin.legacy.LegacyKt$locals$1.<clinit>:()V
+00126c: 2200 0b00                              |0000: new-instance v0, Lfx/kotlin/legacy/LegacyKt$locals$1; // type@000b
+001270: 7010 0c00 0000                         |0002: invoke-direct {v0}, Lfx/kotlin/legacy/LegacyKt$locals$1;.<init>:()V // method@000c
+001276: 6900 0500                              |0005: sput-object v0, Lfx/kotlin/legacy/LegacyKt$locals$1;.INSTANCE:Lfx/kotlin/legacy/LegacyKt$locals$1; // field@0005
+00127a: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/legacy/LegacyKt$locals$1;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10000 (CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 5 16-bit code units
+00127c:                                        |[00127c] fx.kotlin.legacy.LegacyKt$locals$1.<init>:()V
+00128c: 1210                                   |0000: const/4 v0, #int 1 // #1
+00128e: 7020 8000 0100                         |0001: invoke-direct {v1, v0}, Lkotlin/jvm/internal/Lambda;.<init>:(I)V // method@0080
+001294: 0e00                                   |0004: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$locals$1;)
+      name          : 'invoke'
+      type          : '(Lfx/kotlin/legacy/Mode;)Ljava/lang/CharSequence;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 2
+      insns size    : 12 16-bit code units
+001214:                                        |[001214] fx.kotlin.legacy.LegacyKt$locals$1.invoke:(Lfx/kotlin/legacy/Mode;)Ljava/lang/CharSequence;
+001224: 1a00 d800                              |0000: const-string v0, "it" // string@00d8
+001228: 7120 7f00 0200                         |0002: invoke-static {v2, v0}, Lkotlin/jvm/internal/Intrinsics;.checkNotNullParameter:(Ljava/lang/Object;Ljava/lang/String;)V // method@007f
+00122e: 7110 3e00 0200                         |0005: invoke-static {v2}, Lfx/kotlin/legacy/LegacyKt;.symbol:(Lfx/kotlin/legacy/Mode;)Ljava/lang/String; // method@003e
+001234: 0c00                                   |0008: move-result-object v0
+001236: 1f00 2000                              |0009: check-cast v0, Ljava/lang/CharSequence; // type@0020
+00123a: 1100                                   |000b: return-object v0
+      catches       : (none)
+      positions     :
+        0x0005 line=77
+      locals        :
+        0x0000 - 0x000c reg=1 this Lfx/kotlin/legacy/LegacyKt$locals$1;
+        0x0000 - 0x000c reg=2 it Lfx/kotlin/legacy/Mode;
+
+    #1              : (in Lfx/kotlin/legacy/LegacyKt$locals$1;)
+      name          : 'invoke'
+      type          : '(Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x1041 (PUBLIC BRIDGE SYNTHETIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 2
+      insns size    : 8 16-bit code units
+00123c:                                        |[00123c] fx.kotlin.legacy.LegacyKt$locals$1.invoke:(Ljava/lang/Object;)Ljava/lang/Object;
+00124c: 0720                                   |0000: move-object v0, v2
+00124e: 1f00 1a00                              |0001: check-cast v0, Lfx/kotlin/legacy/Mode; // type@001a
+001252: 6e20 0d00 0100                         |0003: invoke-virtual {v1, v0}, Lfx/kotlin/legacy/LegacyKt$locals$1;.invoke:(Lfx/kotlin/legacy/Mode;)Ljava/lang/CharSequence; // method@000d
+001258: 0c00                                   |0006: move-result-object v0
+00125a: 1100                                   |0007: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=77
+      locals        :
+        0x0000 - 0x0008 reg=1 this Lfx/kotlin/legacy/LegacyKt$locals$1;
+        0x0000 - 0x0008 reg=2 p1 Ljava/lang/Object;
+
+  source_file_idx   : 75 (Legacy.kt)
+
+Class #5            -
+  Class descriptor  : 'Lfx/kotlin/legacy/LegacyKt$locals$o$1;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/Comparable;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$locals$o$1;)
+      name          : '$n'
+      type          : 'I'
+      access        : 0x1010 (FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$locals$o$1;)
+      name          : '<init>'
+      type          : '(I)V'
+      access        : 0x10000 (CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+0012d8:                                        |[0012d8] fx.kotlin.legacy.LegacyKt$locals$o$1.<init>:(I)V
+0012e8: 5901 0600                              |0000: iput v1, v0, Lfx/kotlin/legacy/LegacyKt$locals$o$1;.$n:I // field@0006
+0012ec: 7010 6100 0000                         |0002: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0061
+0012f2: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0002 line=74
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lfx/kotlin/legacy/LegacyKt$locals$o$1;
+        0x0000 - 0x0006 reg=1 $n I
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$locals$o$1;)
+      name          : 'compareTo'
+      type          : '(I)I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 0
+      insns size    : 4 16-bit code units
+001298:                                        |[001298] fx.kotlin.legacy.LegacyKt$locals$o$1.compareTo:(I)I
+0012a8: 5210 0600                              |0000: iget v0, v1, Lfx/kotlin/legacy/LegacyKt$locals$o$1;.$n:I // field@0006
+0012ac: b120                                   |0002: sub-int/2addr v0, v2
+0012ae: 0f00                                   |0003: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=75
+      locals        :
+        0x0000 - 0x0004 reg=1 this Lfx/kotlin/legacy/LegacyKt$locals$o$1;
+        0x0000 - 0x0004 reg=2 other I
+
+    #1              : (in Lfx/kotlin/legacy/LegacyKt$locals$o$1;)
+      name          : 'compareTo'
+      type          : '(Ljava/lang/Object;)I'
+      access        : 0x1041 (PUBLIC BRIDGE SYNTHETIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 2
+      insns size    : 12 16-bit code units
+0012b0:                                        |[0012b0] fx.kotlin.legacy.LegacyKt$locals$o$1.compareTo:(Ljava/lang/Object;)I
+0012c0: 0720                                   |0000: move-object v0, v2
+0012c2: 1f00 2700                              |0001: check-cast v0, Ljava/lang/Number; // type@0027
+0012c6: 6e10 6000 0000                         |0003: invoke-virtual {v0}, Ljava/lang/Number;.intValue:()I // method@0060
+0012cc: 0a00                                   |0006: move-result v0
+0012ce: 6e20 1000 0100                         |0007: invoke-virtual {v1, v0}, Lfx/kotlin/legacy/LegacyKt$locals$o$1;.compareTo:(I)I // method@0010
+0012d4: 0a00                                   |000a: move-result v0
+0012d6: 0f00                                   |000b: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=74
+      locals        :
+        0x0000 - 0x000c reg=1 this Lfx/kotlin/legacy/LegacyKt$locals$o$1;
+        0x0000 - 0x000c reg=2 other Ljava/lang/Object;
+
+  source_file_idx   : 75 (Legacy.kt)
+
+Class #6            -
+  Class descriptor  : 'Lfx/kotlin/legacy/LegacyKt$references$bound$1;'
+  Access flags      : 0x1010 (FINAL SYNTHETIC)
+  Superclass        : 'Lkotlin/jvm/internal/FunctionReferenceImpl;'
+  Interfaces        -
+    #0              : 'Lkotlin/jvm/functions/Function1;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$references$bound$1;)
+      name          : '<init>'
+      type          : '(Ljava/lang/Object;)V'
+      access        : 0x10000 (CONSTRUCTOR)
+      code          -
+      registers     : 9
+      ins           : 2
+      outs          : 7
+      insns size    : 14 16-bit code units
+001348:                                        |[001348] fx.kotlin.legacy.LegacyKt$references$bound$1.<init>:(Ljava/lang/Object;)V
+001358: 1c03 1d00                              |0000: const-class v3, Lfx/kotlin/legacy/Scaler; // type@001d
+00135c: 1a05 fd00                              |0002: const-string v5, "scale(I)I" // string@00fd
+001360: 1206                                   |0004: const/4 v6, #int 0 // #0
+001362: 1211                                   |0005: const/4 v1, #int 1 // #1
+001364: 1a04 fc00                              |0006: const-string v4, "scale" // string@00fc
+001368: 0770                                   |0008: move-object v0, v7
+00136a: 0782                                   |0009: move-object v2, v8
+00136c: 7607 7d00 0000                         |000a: invoke-direct/range {v0, v1, v2, v3, v4, v5, v6}, Lkotlin/jvm/internal/FunctionReferenceImpl;.<init>:(ILjava/lang/Object;Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;I)V // method@007d
+001372: 0e00                                   |000d: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$references$bound$1;)
+      name          : 'invoke'
+      type          : '(I)Ljava/lang/Integer;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 2
+      insns size    : 13 16-bit code units
+0012f4:                                        |[0012f4] fx.kotlin.legacy.LegacyKt$references$bound$1.invoke:(I)Ljava/lang/Integer;
+001304: 5410 0700                              |0000: iget-object v0, v1, Lfx/kotlin/legacy/LegacyKt$references$bound$1;.receiver:Ljava/lang/Object; // field@0007
+001308: 1f00 1d00                              |0002: check-cast v0, Lfx/kotlin/legacy/Scaler; // type@001d
+00130c: 6e20 5500 2000                         |0004: invoke-virtual {v0, v2}, Lfx/kotlin/legacy/Scaler;.scale:(I)I // method@0055
+001312: 0a00                                   |0007: move-result v0
+001314: 7110 5e00 0000                         |0008: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+00131a: 0c00                                   |000b: move-result-object v0
+00131c: 1100                                   |000c: return-object v0
+      catches       : (none)
+      positions     :
+        0x0004 line=64
+      locals        :
+        0x0000 - 0x000d reg=1 this Lfx/kotlin/legacy/LegacyKt$references$bound$1;
+        0x0000 - 0x000d reg=2 p0 I
+
+    #1              : (in Lfx/kotlin/legacy/LegacyKt$references$bound$1;)
+      name          : 'invoke'
+      type          : '(Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x1041 (PUBLIC BRIDGE SYNTHETIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 2
+      insns size    : 12 16-bit code units
+001320:                                        |[001320] fx.kotlin.legacy.LegacyKt$references$bound$1.invoke:(Ljava/lang/Object;)Ljava/lang/Object;
+001330: 0720                                   |0000: move-object v0, v2
+001332: 1f00 2700                              |0001: check-cast v0, Ljava/lang/Number; // type@0027
+001336: 6e10 6000 0000                         |0003: invoke-virtual {v0}, Ljava/lang/Number;.intValue:()I // method@0060
+00133c: 0a00                                   |0006: move-result v0
+00133e: 6e20 1300 0100                         |0007: invoke-virtual {v1, v0}, Lfx/kotlin/legacy/LegacyKt$references$bound$1;.invoke:(I)Ljava/lang/Integer; // method@0013
+001344: 0c00                                   |000a: move-result-object v0
+001346: 1100                                   |000b: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=64
+      locals        :
+        0x0000 - 0x000c reg=1 this Lfx/kotlin/legacy/LegacyKt$references$bound$1;
+        0x0000 - 0x000c reg=2 p1 Ljava/lang/Object;
+
+  source_file_idx   : 75 (Legacy.kt)
+
+Class #7            -
+  Class descriptor  : 'Lfx/kotlin/legacy/LegacyKt$references$ctor$1;'
+  Access flags      : 0x1010 (FINAL SYNTHETIC)
+  Superclass        : 'Lkotlin/jvm/internal/FunctionReferenceImpl;'
+  Interfaces        -
+    #0              : 'Lkotlin/jvm/functions/Function1;'
+  Static fields     -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$references$ctor$1;)
+      name          : 'INSTANCE'
+      type          : 'Lfx/kotlin/legacy/LegacyKt$references$ctor$1;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$references$ctor$1;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 8 16-bit code units
+0013b8:                                        |[0013b8] fx.kotlin.legacy.LegacyKt$references$ctor$1.<clinit>:()V
+0013c8: 2200 0e00                              |0000: new-instance v0, Lfx/kotlin/legacy/LegacyKt$references$ctor$1; // type@000e
+0013cc: 7010 1600 0000                         |0002: invoke-direct {v0}, Lfx/kotlin/legacy/LegacyKt$references$ctor$1;.<init>:()V // method@0016
+0013d2: 6900 0800                              |0005: sput-object v0, Lfx/kotlin/legacy/LegacyKt$references$ctor$1;.INSTANCE:Lfx/kotlin/legacy/LegacyKt$references$ctor$1; // field@0008
+0013d6: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/legacy/LegacyKt$references$ctor$1;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10000 (CONSTRUCTOR)
+      code          -
+      registers     : 7
+      ins           : 1
+      outs          : 6
+      insns size    : 13 16-bit code units
+0013d8:                                        |[0013d8] fx.kotlin.legacy.LegacyKt$references$ctor$1.<init>:()V
+0013e8: 1c02 1d00                              |0000: const-class v2, Lfx/kotlin/legacy/Scaler; // type@001d
+0013ec: 1a04 3100                              |0002: const-string v4, "<init>(I)V" // string@0031
+0013f0: 1205                                   |0004: const/4 v5, #int 0 // #0
+0013f2: 1211                                   |0005: const/4 v1, #int 1 // #1
+0013f4: 1a03 3000                              |0006: const-string v3, "<init>" // string@0030
+0013f8: 0760                                   |0008: move-object v0, v6
+0013fa: 7606 7c00 0000                         |0009: invoke-direct/range {v0, v1, v2, v3, v4, v5}, Lkotlin/jvm/internal/FunctionReferenceImpl;.<init>:(ILjava/lang/Class;Ljava/lang/String;Ljava/lang/String;I)V // method@007c
+001400: 0e00                                   |000c: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$references$ctor$1;)
+      name          : 'invoke'
+      type          : '(I)Lfx/kotlin/legacy/Scaler;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 2
+      insns size    : 6 16-bit code units
+001374:                                        |[001374] fx.kotlin.legacy.LegacyKt$references$ctor$1.invoke:(I)Lfx/kotlin/legacy/Scaler;
+001384: 2200 1d00                              |0000: new-instance v0, Lfx/kotlin/legacy/Scaler; // type@001d
+001388: 7020 5300 2000                         |0002: invoke-direct {v0, v2}, Lfx/kotlin/legacy/Scaler;.<init>:(I)V // method@0053
+00138e: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=66
+      locals        :
+        0x0000 - 0x0006 reg=1 this Lfx/kotlin/legacy/LegacyKt$references$ctor$1;
+        0x0000 - 0x0006 reg=2 p0 I
+
+    #1              : (in Lfx/kotlin/legacy/LegacyKt$references$ctor$1;)
+      name          : 'invoke'
+      type          : '(Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x1041 (PUBLIC BRIDGE SYNTHETIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 2
+      insns size    : 12 16-bit code units
+001390:                                        |[001390] fx.kotlin.legacy.LegacyKt$references$ctor$1.invoke:(Ljava/lang/Object;)Ljava/lang/Object;
+0013a0: 0720                                   |0000: move-object v0, v2
+0013a2: 1f00 2700                              |0001: check-cast v0, Ljava/lang/Number; // type@0027
+0013a6: 6e10 6000 0000                         |0003: invoke-virtual {v0}, Ljava/lang/Number;.intValue:()I // method@0060
+0013ac: 0a00                                   |0006: move-result v0
+0013ae: 6e20 1700 0100                         |0007: invoke-virtual {v1, v0}, Lfx/kotlin/legacy/LegacyKt$references$ctor$1;.invoke:(I)Lfx/kotlin/legacy/Scaler; // method@0017
+0013b4: 0c00                                   |000a: move-result-object v0
+0013b6: 1100                                   |000b: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=66
+      locals        :
+        0x0000 - 0x000c reg=1 this Lfx/kotlin/legacy/LegacyKt$references$ctor$1;
+        0x0000 - 0x000c reg=2 p1 Ljava/lang/Object;
+
+  source_file_idx   : 75 (Legacy.kt)
+
+Class #8            -
+  Class descriptor  : 'Lfx/kotlin/legacy/LegacyKt$references$prop$1;'
+  Access flags      : 0x1010 (FINAL SYNTHETIC)
+  Superclass        : 'Lkotlin/jvm/internal/PropertyReference1Impl;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$references$prop$1;)
+      name          : 'INSTANCE'
+      type          : 'Lfx/kotlin/legacy/LegacyKt$references$prop$1;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$references$prop$1;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 8 16-bit code units
+001424:                                        |[001424] fx.kotlin.legacy.LegacyKt$references$prop$1.<clinit>:()V
+001434: 2200 0f00                              |0000: new-instance v0, Lfx/kotlin/legacy/LegacyKt$references$prop$1; // type@000f
+001438: 7010 1a00 0000                         |0002: invoke-direct {v0}, Lfx/kotlin/legacy/LegacyKt$references$prop$1;.<init>:()V // method@001a
+00143e: 6900 0900                              |0005: sput-object v0, Lfx/kotlin/legacy/LegacyKt$references$prop$1;.INSTANCE:Lfx/kotlin/legacy/LegacyKt$references$prop$1; // field@0009
+001442: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/legacy/LegacyKt$references$prop$1;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10000 (CONSTRUCTOR)
+      code          -
+      registers     : 5
+      ins           : 1
+      outs          : 5
+      insns size    : 11 16-bit code units
+001444:                                        |[001444] fx.kotlin.legacy.LegacyKt$references$prop$1.<init>:()V
+001454: 1c00 1c00                              |0000: const-class v0, Lfx/kotlin/legacy/Pair2; // type@001c
+001458: 1a01 d000                              |0002: const-string v1, "getB()Ljava/lang/String;" // string@00d0
+00145c: 1202                                   |0004: const/4 v2, #int 0 // #0
+00145e: 1a03 b200                              |0005: const-string v3, "b" // string@00b2
+001462: 7052 8100 0413                         |0007: invoke-direct {v4, v0, v3, v1, v2}, Lkotlin/jvm/internal/PropertyReference1Impl;.<init>:(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;I)V // method@0081
+001468: 0e00                                   |000a: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$references$prop$1;)
+      name          : 'get'
+      type          : '(Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 1
+      insns size    : 8 16-bit code units
+001404:                                        |[001404] fx.kotlin.legacy.LegacyKt$references$prop$1.get:(Ljava/lang/Object;)Ljava/lang/Object;
+001414: 0720                                   |0000: move-object v0, v2
+001416: 1f00 1c00                              |0001: check-cast v0, Lfx/kotlin/legacy/Pair2; // type@001c
+00141a: 6e10 5000 0000                         |0003: invoke-virtual {v0}, Lfx/kotlin/legacy/Pair2;.getB:()Ljava/lang/String; // method@0050
+001420: 0c00                                   |0006: move-result-object v0
+001422: 1100                                   |0007: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=67
+      locals        :
+        0x0000 - 0x0008 reg=1 this Lfx/kotlin/legacy/LegacyKt$references$prop$1;
+        0x0000 - 0x0008 reg=2 receiver0 Ljava/lang/Object;
+
+  source_file_idx   : 75 (Legacy.kt)
+
+Class #9            -
+  Class descriptor  : 'Lfx/kotlin/legacy/LegacyKt$references$top$1;'
+  Access flags      : 0x1010 (FINAL SYNTHETIC)
+  Superclass        : 'Lkotlin/jvm/internal/FunctionReferenceImpl;'
+  Interfaces        -
+    #0              : 'Lkotlin/jvm/functions/Function1;'
+  Static fields     -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$references$top$1;)
+      name          : 'INSTANCE'
+      type          : 'Lfx/kotlin/legacy/LegacyKt$references$top$1;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$references$top$1;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 8 16-bit code units
+0014b8:                                        |[0014b8] fx.kotlin.legacy.LegacyKt$references$top$1.<clinit>:()V
+0014c8: 2200 1000                              |0000: new-instance v0, Lfx/kotlin/legacy/LegacyKt$references$top$1; // type@0010
+0014cc: 7010 1d00 0000                         |0002: invoke-direct {v0}, Lfx/kotlin/legacy/LegacyKt$references$top$1;.<init>:()V // method@001d
+0014d2: 6900 0a00                              |0005: sput-object v0, Lfx/kotlin/legacy/LegacyKt$references$top$1;.INSTANCE:Lfx/kotlin/legacy/LegacyKt$references$top$1; // field@000a
+0014d6: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/legacy/LegacyKt$references$top$1;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10000 (CONSTRUCTOR)
+      code          -
+      registers     : 7
+      ins           : 1
+      outs          : 6
+      insns size    : 13 16-bit code units
+0014d8:                                        |[0014d8] fx.kotlin.legacy.LegacyKt$references$top$1.<init>:()V
+0014e8: 1c02 1900                              |0000: const-class v2, Lfx/kotlin/legacy/LegacyKt; // type@0019
+0014ec: 1a04 0501                              |0002: const-string v4, "twice(I)I" // string@0105
+0014f0: 1215                                   |0004: const/4 v5, #int 1 // #1
+0014f2: 1211                                   |0005: const/4 v1, #int 1 // #1
+0014f4: 1a03 0401                              |0006: const-string v3, "twice" // string@0104
+0014f8: 0760                                   |0008: move-object v0, v6
+0014fa: 7606 7c00 0000                         |0009: invoke-direct/range {v0, v1, v2, v3, v4, v5}, Lkotlin/jvm/internal/FunctionReferenceImpl;.<init>:(ILjava/lang/Class;Ljava/lang/String;Ljava/lang/String;I)V // method@007c
+001500: 0e00                                   |000c: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$references$top$1;)
+      name          : 'invoke'
+      type          : '(I)Ljava/lang/Integer;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 1
+      insns size    : 9 16-bit code units
+00146c:                                        |[00146c] fx.kotlin.legacy.LegacyKt$references$top$1.invoke:(I)Ljava/lang/Integer;
+00147c: 7110 3f00 0200                         |0000: invoke-static {v2}, Lfx/kotlin/legacy/LegacyKt;.twice:(I)I // method@003f
+001482: 0a00                                   |0003: move-result v0
+001484: 7110 5e00 0000                         |0004: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+00148a: 0c00                                   |0007: move-result-object v0
+00148c: 1100                                   |0008: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=63
+      locals        :
+        0x0000 - 0x0009 reg=1 this Lfx/kotlin/legacy/LegacyKt$references$top$1;
+        0x0000 - 0x0009 reg=2 p0 I
+
+    #1              : (in Lfx/kotlin/legacy/LegacyKt$references$top$1;)
+      name          : 'invoke'
+      type          : '(Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x1041 (PUBLIC BRIDGE SYNTHETIC)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 2
+      insns size    : 12 16-bit code units
+001490:                                        |[001490] fx.kotlin.legacy.LegacyKt$references$top$1.invoke:(Ljava/lang/Object;)Ljava/lang/Object;
+0014a0: 0720                                   |0000: move-object v0, v2
+0014a2: 1f00 2700                              |0001: check-cast v0, Ljava/lang/Number; // type@0027
+0014a6: 6e10 6000 0000                         |0003: invoke-virtual {v0}, Ljava/lang/Number;.intValue:()I // method@0060
+0014ac: 0a00                                   |0006: move-result v0
+0014ae: 6e20 1e00 0100                         |0007: invoke-virtual {v1, v0}, Lfx/kotlin/legacy/LegacyKt$references$top$1;.invoke:(I)Ljava/lang/Integer; // method@001e
+0014b4: 0c00                                   |000a: move-result-object v0
+0014b6: 1100                                   |000b: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=63
+      locals        :
+        0x0000 - 0x000c reg=1 this Lfx/kotlin/legacy/LegacyKt$references$top$1;
+        0x0000 - 0x000c reg=2 p1 Ljava/lang/Object;
+
+  source_file_idx   : 75 (Legacy.kt)
+
+Class #10            -
+  Class descriptor  : 'Lfx/kotlin/legacy/LegacyKt$references$unbound$1;'
+  Access flags      : 0x1010 (FINAL SYNTHETIC)
+  Superclass        : 'Lkotlin/jvm/internal/FunctionReferenceImpl;'
+  Interfaces        -
+    #0              : 'Lkotlin/jvm/functions/Function2;'
+  Static fields     -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$references$unbound$1;)
+      name          : 'INSTANCE'
+      type          : 'Lfx/kotlin/legacy/LegacyKt$references$unbound$1;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$references$unbound$1;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 8 16-bit code units
+001560:                                        |[001560] fx.kotlin.legacy.LegacyKt$references$unbound$1.<clinit>:()V
+001570: 2200 1100                              |0000: new-instance v0, Lfx/kotlin/legacy/LegacyKt$references$unbound$1; // type@0011
+001574: 7010 2100 0000                         |0002: invoke-direct {v0}, Lfx/kotlin/legacy/LegacyKt$references$unbound$1;.<init>:()V // method@0021
+00157a: 6900 0b00                              |0005: sput-object v0, Lfx/kotlin/legacy/LegacyKt$references$unbound$1;.INSTANCE:Lfx/kotlin/legacy/LegacyKt$references$unbound$1; // field@000b
+00157e: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/legacy/LegacyKt$references$unbound$1;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10000 (CONSTRUCTOR)
+      code          -
+      registers     : 7
+      ins           : 1
+      outs          : 6
+      insns size    : 13 16-bit code units
+001580:                                        |[001580] fx.kotlin.legacy.LegacyKt$references$unbound$1.<init>:()V
+001590: 1c02 1d00                              |0000: const-class v2, Lfx/kotlin/legacy/Scaler; // type@001d
+001594: 1a04 fd00                              |0002: const-string v4, "scale(I)I" // string@00fd
+001598: 1205                                   |0004: const/4 v5, #int 0 // #0
+00159a: 1221                                   |0005: const/4 v1, #int 2 // #2
+00159c: 1a03 fc00                              |0006: const-string v3, "scale" // string@00fc
+0015a0: 0760                                   |0008: move-object v0, v6
+0015a2: 7606 7c00 0000                         |0009: invoke-direct/range {v0, v1, v2, v3, v4, v5}, Lkotlin/jvm/internal/FunctionReferenceImpl;.<init>:(ILjava/lang/Class;Ljava/lang/String;Ljava/lang/String;I)V // method@007c
+0015a8: 0e00                                   |000c: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$references$unbound$1;)
+      name          : 'invoke'
+      type          : '(Lfx/kotlin/legacy/Scaler;I)Ljava/lang/Integer;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 4
+      ins           : 3
+      outs          : 2
+      insns size    : 14 16-bit code units
+001504:                                        |[001504] fx.kotlin.legacy.LegacyKt$references$unbound$1.invoke:(Lfx/kotlin/legacy/Scaler;I)Ljava/lang/Integer;
+001514: 1a00 ef00                              |0000: const-string v0, "p0" // string@00ef
+001518: 7120 7f00 0200                         |0002: invoke-static {v2, v0}, Lkotlin/jvm/internal/Intrinsics;.checkNotNullParameter:(Ljava/lang/Object;Ljava/lang/String;)V // method@007f
+00151e: 6e20 5500 3200                         |0005: invoke-virtual {v2, v3}, Lfx/kotlin/legacy/Scaler;.scale:(I)I // method@0055
+001524: 0a00                                   |0008: move-result v0
+001526: 7110 5e00 0000                         |0009: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+00152c: 0c00                                   |000c: move-result-object v0
+00152e: 1100                                   |000d: return-object v0
+      catches       : (none)
+      positions     :
+        0x0005 line=65
+      locals        :
+        0x0000 - 0x000e reg=1 this Lfx/kotlin/legacy/LegacyKt$references$unbound$1;
+        0x0000 - 0x000e reg=2 p0 Lfx/kotlin/legacy/Scaler;
+        0x0000 - 0x000e reg=3 p1 I
+
+    #1              : (in Lfx/kotlin/legacy/LegacyKt$references$unbound$1;)
+      name          : 'invoke'
+      type          : '(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x1041 (PUBLIC BRIDGE SYNTHETIC)
+      code          -
+      registers     : 5
+      ins           : 3
+      outs          : 3
+      insns size    : 15 16-bit code units
+001530:                                        |[001530] fx.kotlin.legacy.LegacyKt$references$unbound$1.invoke:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+001540: 0730                                   |0000: move-object v0, v3
+001542: 1f00 1d00                              |0001: check-cast v0, Lfx/kotlin/legacy/Scaler; // type@001d
+001546: 0741                                   |0003: move-object v1, v4
+001548: 1f01 2700                              |0004: check-cast v1, Ljava/lang/Number; // type@0027
+00154c: 6e10 6000 0100                         |0006: invoke-virtual {v1}, Ljava/lang/Number;.intValue:()I // method@0060
+001552: 0a01                                   |0009: move-result v1
+001554: 6e30 2200 0201                         |000a: invoke-virtual {v2, v0, v1}, Lfx/kotlin/legacy/LegacyKt$references$unbound$1;.invoke:(Lfx/kotlin/legacy/Scaler;I)Ljava/lang/Integer; // method@0022
+00155a: 0c00                                   |000d: move-result-object v0
+00155c: 1100                                   |000e: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=65
+      locals        :
+        0x0000 - 0x000f reg=2 this Lfx/kotlin/legacy/LegacyKt$references$unbound$1;
+        0x0000 - 0x000f reg=3 p1 Ljava/lang/Object;
+        0x0000 - 0x000f reg=4 p2 Ljava/lang/Object;
+
+  source_file_idx   : 75 (Legacy.kt)
+
+Class #11            -
+  Class descriptor  : 'Lfx/kotlin/legacy/Op;'
+  Access flags      : 0x0601 (PUBLIC INTERFACE ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/legacy/Op;)
+      name          : 'apply'
+      type          : '(II)I'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      code          : (none)
+
+  source_file_idx   : 75 (Legacy.kt)
+
+Class #12            -
+  Class descriptor  : 'Lfx/kotlin/legacy/LegacyKt$sams$1;'
+  Access flags      : 0x0010 (FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lfx/kotlin/legacy/Op;'
+  Static fields     -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$sams$1;)
+      name          : 'INSTANCE'
+      type          : 'Lfx/kotlin/legacy/LegacyKt$sams$1;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$sams$1;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 8 16-bit code units
+0015c4:                                        |[0015c4] fx.kotlin.legacy.LegacyKt$sams$1.<clinit>:()V
+0015d4: 2200 1200                              |0000: new-instance v0, Lfx/kotlin/legacy/LegacyKt$sams$1; // type@0012
+0015d8: 7010 2500 0000                         |0002: invoke-direct {v0}, Lfx/kotlin/legacy/LegacyKt$sams$1;.<init>:()V // method@0025
+0015de: 6900 0c00                              |0005: sput-object v0, Lfx/kotlin/legacy/LegacyKt$sams$1;.INSTANCE:Lfx/kotlin/legacy/LegacyKt$sams$1; // field@000c
+0015e2: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/legacy/LegacyKt$sams$1;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10000 (CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0015e4:                                        |[0015e4] fx.kotlin.legacy.LegacyKt$sams$1.<init>:()V
+0015f4: 7010 6100 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0061
+0015fa: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$sams$1;)
+      name          : 'apply'
+      type          : '(II)I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 4
+      ins           : 3
+      outs          : 0
+      insns size    : 3 16-bit code units
+0015ac:                                        |[0015ac] fx.kotlin.legacy.LegacyKt$sams$1.apply:(II)I
+0015bc: 9000 0203                              |0000: add-int v0, v2, v3
+0015c0: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=45
+      locals        :
+        0x0000 - 0x0003 reg=1 this Lfx/kotlin/legacy/LegacyKt$sams$1;
+        0x0000 - 0x0003 reg=2 a I
+        0x0000 - 0x0003 reg=3 b I
+
+  source_file_idx   : 75 (Legacy.kt)
+
+Class #13            -
+  Class descriptor  : 'Lfx/kotlin/legacy/LegacyKt$sams$2;'
+  Access flags      : 0x0010 (FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lfx/kotlin/legacy/Op;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$sams$2;)
+      name          : '$k'
+      type          : 'I'
+      access        : 0x1010 (FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$sams$2;)
+      name          : '<init>'
+      type          : '(I)V'
+      access        : 0x10000 (CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+001618:                                        |[001618] fx.kotlin.legacy.LegacyKt$sams$2.<init>:(I)V
+001628: 5901 0d00                              |0000: iput v1, v0, Lfx/kotlin/legacy/LegacyKt$sams$2;.$k:I // field@000d
+00162c: 7010 6100 0000                         |0002: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0061
+001632: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$sams$2;)
+      name          : 'apply'
+      type          : '(II)I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 5
+      ins           : 3
+      outs          : 0
+      insns size    : 6 16-bit code units
+0015fc:                                        |[0015fc] fx.kotlin.legacy.LegacyKt$sams$2.apply:(II)I
+00160c: 9200 0304                              |0000: mul-int v0, v3, v4
+001610: 5221 0d00                              |0002: iget v1, v2, Lfx/kotlin/legacy/LegacyKt$sams$2;.$k:I // field@000d
+001614: b210                                   |0004: mul-int/2addr v0, v1
+001616: 0f00                                   |0005: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=46
+      locals        :
+        0x0000 - 0x0006 reg=2 this Lfx/kotlin/legacy/LegacyKt$sams$2;
+        0x0000 - 0x0006 reg=3 a I
+        0x0000 - 0x0006 reg=4 b I
+
+  source_file_idx   : 75 (Legacy.kt)
+
+Class #14            -
+  Class descriptor  : 'Lfx/kotlin/legacy/LegacyKt$sams$3;'
+  Access flags      : 0x0010 (FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lfx/kotlin/legacy/Op;'
+  Static fields     -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$sams$3;)
+      name          : 'INSTANCE'
+      type          : 'Lfx/kotlin/legacy/LegacyKt$sams$3;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$sams$3;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 8 16-bit code units
+00164c:                                        |[00164c] fx.kotlin.legacy.LegacyKt$sams$3.<clinit>:()V
+00165c: 2200 1400                              |0000: new-instance v0, Lfx/kotlin/legacy/LegacyKt$sams$3; // type@0014
+001660: 7010 2a00 0000                         |0002: invoke-direct {v0}, Lfx/kotlin/legacy/LegacyKt$sams$3;.<init>:()V // method@002a
+001666: 6900 0e00                              |0005: sput-object v0, Lfx/kotlin/legacy/LegacyKt$sams$3;.INSTANCE:Lfx/kotlin/legacy/LegacyKt$sams$3; // field@000e
+00166a: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/legacy/LegacyKt$sams$3;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10000 (CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+00166c:                                        |[00166c] fx.kotlin.legacy.LegacyKt$sams$3.<init>:()V
+00167c: 7010 6100 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0061
+001682: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$sams$3;)
+      name          : 'apply'
+      type          : '(II)I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 4
+      ins           : 3
+      outs          : 0
+      insns size    : 3 16-bit code units
+001634:                                        |[001634] fx.kotlin.legacy.LegacyKt$sams$3.apply:(II)I
+001644: 9100 0203                              |0000: sub-int v0, v2, v3
+001648: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=47
+      locals        :
+        0x0000 - 0x0003 reg=1 this Lfx/kotlin/legacy/LegacyKt$sams$3;
+        0x0000 - 0x0003 reg=2 a I
+        0x0000 - 0x0003 reg=3 b I
+
+  source_file_idx   : 75 (Legacy.kt)
+
+Class #15            -
+  Class descriptor  : 'Lfx/kotlin/legacy/LegacyKt$sams$c$1;'
+  Access flags      : 0x0010 (FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/util/concurrent/Callable;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$sams$c$1;)
+      name          : '$k'
+      type          : 'I'
+      access        : 0x1010 (FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$sams$c$1;)
+      name          : '<init>'
+      type          : '(I)V'
+      access        : 0x10000 (CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+0016dc:                                        |[0016dc] fx.kotlin.legacy.LegacyKt$sams$c$1.<init>:(I)V
+0016ec: 5901 0f00                              |0000: iput v1, v0, Lfx/kotlin/legacy/LegacyKt$sams$c$1;.$k:I // field@000f
+0016f0: 7010 6100 0000                         |0002: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0061
+0016f6: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$sams$c$1;)
+      name          : 'call'
+      type          : '()Ljava/lang/Object;'
+      access        : 0x1041 (PUBLIC BRIDGE SYNTHETIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+001684:                                        |[001684] fx.kotlin.legacy.LegacyKt$sams$c$1.call:()Ljava/lang/Object;
+001694: 6e10 2e00 0100                         |0000: invoke-virtual {v1}, Lfx/kotlin/legacy/LegacyKt$sams$c$1;.call:()Ljava/lang/String; // method@002e
+00169a: 0c00                                   |0003: move-result-object v0
+00169c: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=50
+      locals        :
+        0x0000 - 0x0005 reg=1 this Lfx/kotlin/legacy/LegacyKt$sams$c$1;
+
+    #1              : (in Lfx/kotlin/legacy/LegacyKt$sams$c$1;)
+      name          : 'call'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 2
+      insns size    : 22 16-bit code units
+0016a0:                                        |[0016a0] fx.kotlin.legacy.LegacyKt$sams$c$1.call:()Ljava/lang/String;
+0016b0: 5230 0f00                              |0000: iget v0, v3, Lfx/kotlin/legacy/LegacyKt$sams$c$1;.$k:I // field@000f
+0016b4: 2201 2b00                              |0002: new-instance v1, Ljava/lang/StringBuilder; // type@002b
+0016b8: 7010 6600 0100                         |0004: invoke-direct {v1}, Ljava/lang/StringBuilder;.<init>:()V // method@0066
+0016be: 1a02 b800                              |0007: const-string v2, "called " // string@00b8
+0016c2: 6e20 6900 2100                         |0009: invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0069
+0016c8: 0c01                                   |000c: move-result-object v1
+0016ca: 6e20 6700 0100                         |000d: invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0067
+0016d0: 0c00                                   |0010: move-result-object v0
+0016d2: 6e10 6a00 0000                         |0011: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@006a
+0016d8: 0c00                                   |0014: move-result-object v0
+0016da: 1100                                   |0015: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=50
+      locals        :
+        0x0000 - 0x0016 reg=3 this Lfx/kotlin/legacy/LegacyKt$sams$c$1;
+
+  source_file_idx   : 75 (Legacy.kt)
+
+Class #16            -
+  Class descriptor  : 'Lfx/kotlin/legacy/LegacyKt$sams$r$1$1;'
+  Access flags      : 0x0010 (FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lfx/kotlin/legacy/Op;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$sams$r$1$1;)
+      name          : '$k'
+      type          : 'I'
+      access        : 0x1010 (FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$sams$r$1$1;)
+      name          : '<init>'
+      type          : '(I)V'
+      access        : 0x10000 (CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+001714:                                        |[001714] fx.kotlin.legacy.LegacyKt$sams$r$1$1.<init>:(I)V
+001724: 5901 1000                              |0000: iput v1, v0, Lfx/kotlin/legacy/LegacyKt$sams$r$1$1;.$k:I // field@0010
+001728: 7010 6100 0000                         |0002: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0061
+00172e: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$sams$r$1$1;)
+      name          : 'apply'
+      type          : '(II)I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 5
+      ins           : 3
+      outs          : 0
+      insns size    : 6 16-bit code units
+0016f8:                                        |[0016f8] fx.kotlin.legacy.LegacyKt$sams$r$1$1.apply:(II)I
+001708: 9000 0304                              |0000: add-int v0, v3, v4
+00170c: 5221 1000                              |0002: iget v1, v2, Lfx/kotlin/legacy/LegacyKt$sams$r$1$1;.$k:I // field@0010
+001710: b010                                   |0004: add-int/2addr v0, v1
+001712: 0f00                                   |0005: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=48
+      locals        :
+        0x0000 - 0x0006 reg=2 this Lfx/kotlin/legacy/LegacyKt$sams$r$1$1;
+        0x0000 - 0x0006 reg=3 a I
+        0x0000 - 0x0006 reg=4 b I
+
+  source_file_idx   : 75 (Legacy.kt)
+
+Class #17            -
+  Class descriptor  : 'Lfx/kotlin/legacy/LegacyKt$sams$r$1;'
+  Access flags      : 0x0010 (FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/Runnable;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$sams$r$1;)
+      name          : '$k'
+      type          : 'I'
+      access        : 0x1010 (FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$sams$r$1;)
+      name          : '<init>'
+      type          : '(I)V'
+      access        : 0x10000 (CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+001730:                                        |[001730] fx.kotlin.legacy.LegacyKt$sams$r$1.<init>:(I)V
+001740: 5901 1100                              |0000: iput v1, v0, Lfx/kotlin/legacy/LegacyKt$sams$r$1;.$k:I // field@0011
+001744: 7010 6100 0000                         |0002: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0061
+00174a: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$sams$r$1;)
+      name          : 'run'
+      type          : '()V'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 5
+      ins           : 1
+      outs          : 3
+      insns size    : 17 16-bit code units
+00174c:                                        |[00174c] fx.kotlin.legacy.LegacyKt$sams$r$1.run:()V
+00175c: 6200 1b00                              |0000: sget-object v0, Lfx/kotlin/legacy/Store;.INSTANCE:Lfx/kotlin/legacy/Store; // field@001b
+001760: 6201 1500                              |0002: sget-object v1, Lfx/kotlin/legacy/Mode;.ADD:Lfx/kotlin/legacy/Mode; // field@0015
+001764: 2202 1600                              |0004: new-instance v2, Lfx/kotlin/legacy/LegacyKt$sams$r$1$1; // type@0016
+001768: 5243 1100                              |0006: iget v3, v4, Lfx/kotlin/legacy/LegacyKt$sams$r$1;.$k:I // field@0011
+00176c: 7020 2f00 3200                         |0008: invoke-direct {v2, v3}, Lfx/kotlin/legacy/LegacyKt$sams$r$1$1;.<init>:(I)V // method@002f
+001772: 1f02 1b00                              |000b: check-cast v2, Lfx/kotlin/legacy/Op; // type@001b
+001776: 6e30 5800 1002                         |000d: invoke-virtual {v0, v1, v2}, Lfx/kotlin/legacy/Store;.put:(Lfx/kotlin/legacy/Mode;Lfx/kotlin/legacy/Op;)V // method@0058
+00177c: 0e00                                   |0010: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=48
+      locals        :
+        0x0000 - 0x0011 reg=4 this Lfx/kotlin/legacy/LegacyKt$sams$r$1;
+
+  source_file_idx   : 75 (Legacy.kt)
+
+Class #18            -
+  Class descriptor  : 'Lfx/kotlin/legacy/LegacyKt$sams$sorted$1;'
+  Access flags      : 0x0010 (FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/util/Comparator;'
+  Static fields     -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$sams$sorted$1;)
+      name          : 'INSTANCE'
+      type          : 'Lfx/kotlin/legacy/LegacyKt$sams$sorted$1;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$sams$sorted$1;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 8 16-bit code units
+0017cc:                                        |[0017cc] fx.kotlin.legacy.LegacyKt$sams$sorted$1.<clinit>:()V
+0017dc: 2200 1800                              |0000: new-instance v0, Lfx/kotlin/legacy/LegacyKt$sams$sorted$1; // type@0018
+0017e0: 7010 3400 0000                         |0002: invoke-direct {v0}, Lfx/kotlin/legacy/LegacyKt$sams$sorted$1;.<init>:()V // method@0034
+0017e6: 6900 1200                              |0005: sput-object v0, Lfx/kotlin/legacy/LegacyKt$sams$sorted$1;.INSTANCE:Lfx/kotlin/legacy/LegacyKt$sams$sorted$1; // field@0012
+0017ea: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/legacy/LegacyKt$sams$sorted$1;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10000 (CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0017ec:                                        |[0017ec] fx.kotlin.legacy.LegacyKt$sams$sorted$1.<init>:()V
+0017fc: 7010 6100 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0061
+001802: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt$sams$sorted$1;)
+      name          : 'compare'
+      type          : '(Ljava/lang/Object;Ljava/lang/Object;)I'
+      access        : 0x1041 (PUBLIC BRIDGE SYNTHETIC)
+      code          -
+      registers     : 5
+      ins           : 3
+      outs          : 3
+      insns size    : 11 16-bit code units
+001780:                                        |[001780] fx.kotlin.legacy.LegacyKt$sams$sorted$1.compare:(Ljava/lang/Object;Ljava/lang/Object;)I
+001790: 0730                                   |0000: move-object v0, v3
+001792: 1f00 2a00                              |0001: check-cast v0, Ljava/lang/String; // type@002a
+001796: 0741                                   |0003: move-object v1, v4
+001798: 1f01 2a00                              |0004: check-cast v1, Ljava/lang/String; // type@002a
+00179c: 6e30 3600 0201                         |0006: invoke-virtual {v2, v0, v1}, Lfx/kotlin/legacy/LegacyKt$sams$sorted$1;.compare:(Ljava/lang/String;Ljava/lang/String;)I // method@0036
+0017a2: 0a00                                   |0009: move-result v0
+0017a4: 0f00                                   |000a: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=51
+      locals        :
+        0x0000 - 0x000b reg=2 this Lfx/kotlin/legacy/LegacyKt$sams$sorted$1;
+        0x0000 - 0x000b reg=3 p0 Ljava/lang/Object;
+        0x0000 - 0x000b reg=4 p1 Ljava/lang/Object;
+
+    #1              : (in Lfx/kotlin/legacy/LegacyKt$sams$sorted$1;)
+      name          : 'compare'
+      type          : '(Ljava/lang/String;Ljava/lang/String;)I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 5
+      ins           : 3
+      outs          : 1
+      insns size    : 10 16-bit code units
+0017a8:                                        |[0017a8] fx.kotlin.legacy.LegacyKt$sams$sorted$1.compare:(Ljava/lang/String;Ljava/lang/String;)I
+0017b8: 6e10 6500 0300                         |0000: invoke-virtual {v3}, Ljava/lang/String;.length:()I // method@0065
+0017be: 0a00                                   |0003: move-result v0
+0017c0: 6e10 6500 0400                         |0004: invoke-virtual {v4}, Ljava/lang/String;.length:()I // method@0065
+0017c6: 0a01                                   |0007: move-result v1
+0017c8: b110                                   |0008: sub-int/2addr v0, v1
+0017ca: 0f00                                   |0009: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=51
+      locals        :
+        0x0000 - 0x000a reg=2 this Lfx/kotlin/legacy/LegacyKt$sams$sorted$1;
+        0x0000 - 0x000a reg=3 x Ljava/lang/String;
+        0x0000 - 0x000a reg=4 y Ljava/lang/String;
+
+  source_file_idx   : 75 (Legacy.kt)
+
+Class #19            -
+  Class descriptor  : 'Lfx/kotlin/legacy/LegacyKt;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/legacy/LegacyKt;)
+      name          : 'lambdas'
+      type          : '(I)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 18
+      ins           : 1
+      outs          : 3
+      insns size    : 163 16-bit code units
+001844:                                        |[001844] fx.kotlin.legacy.LegacyKt.lambdas:(I)Ljava/lang/String;
+001854: 0200 1100                              |0000: move/from16 v0, v17
+001858: 6201 0400                              |0002: sget-object v1, Lfx/kotlin/legacy/LegacyKt$lambdas$square$1;.INSTANCE:Lfx/kotlin/legacy/LegacyKt$lambdas$square$1; // field@0004
+00185c: 1f01 3c00                              |0004: check-cast v1, Lkotlin/jvm/functions/Function1; // type@003c
+001860: 2202 0800                              |0006: new-instance v2, Lfx/kotlin/legacy/LegacyKt$lambdas$addK$1; // type@0008
+001864: 7020 0100 0200                         |0008: invoke-direct {v2, v0}, Lfx/kotlin/legacy/LegacyKt$lambdas$addK$1;.<init>:(I)V // method@0001
+00186a: 1f02 3c00                              |000b: check-cast v2, Lkotlin/jvm/functions/Function1; // type@003c
+00186e: 2203 4200                              |000d: new-instance v3, Lkotlin/jvm/internal/Ref$IntRef; // type@0042
+001872: 7010 8200 0300                         |000f: invoke-direct {v3}, Lkotlin/jvm/internal/Ref$IntRef;.<init>:()V // method@0082
+001878: 2204 0900                              |0012: new-instance v4, Lfx/kotlin/legacy/LegacyKt$lambdas$bump$1; // type@0009
+00187c: 7030 0400 3400                         |0014: invoke-direct {v4, v3, v0}, Lfx/kotlin/legacy/LegacyKt$lambdas$bump$1;.<init>:(Lkotlin/jvm/internal/Ref$IntRef;I)V // method@0004
+001882: 1f04 3b00                              |0017: check-cast v4, Lkotlin/jvm/functions/Function0; // type@003b
+001886: 7210 7900 0400                         |0019: invoke-interface {v4}, Lkotlin/jvm/functions/Function0;.invoke:()Ljava/lang/Object; // method@0079
+00188c: 7210 7900 0400                         |001c: invoke-interface {v4}, Lkotlin/jvm/functions/Function0;.invoke:()Ljava/lang/Object; // method@0079
+001892: 1235                                   |001f: const/4 v5, #int 3 // #3
+001894: 7110 5e00 0500                         |0020: invoke-static {v5}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+00189a: 0c05                                   |0023: move-result-object v5
+00189c: 7220 7a00 5100                         |0024: invoke-interface {v1, v5}, Lkotlin/jvm/functions/Function1;.invoke:(Ljava/lang/Object;)Ljava/lang/Object; // method@007a
+0018a2: 0c06                                   |0027: move-result-object v6
+0018a4: 1247                                   |0028: const/4 v7, #int 4 // #4
+0018a6: 7110 5e00 0700                         |0029: invoke-static {v7}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+0018ac: 0c07                                   |002c: move-result-object v7
+0018ae: 7220 7a00 7200                         |002d: invoke-interface {v2, v7}, Lkotlin/jvm/functions/Function1;.invoke:(Ljava/lang/Object;)Ljava/lang/Object; // method@007a
+0018b4: 0c07                                   |0030: move-result-object v7
+0018b6: 5238 1f00                              |0031: iget v8, v3, Lkotlin/jvm/internal/Ref$IntRef;.element:I // field@001f
+0018ba: 1219                                   |0033: const/4 v9, #int 1 // #1
+0018bc: 7110 5e00 0900                         |0034: invoke-static {v9}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+0018c2: 0c09                                   |0037: move-result-object v9
+0018c4: 122a                                   |0038: const/4 v10, #int 2 // #2
+0018c6: 7110 5e00 0a00                         |0039: invoke-static {v10}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+0018cc: 0c0a                                   |003c: move-result-object v10
+0018ce: 2430 4a00 a905                         |003d: filled-new-array {v9, v10, v5}, [Ljava/lang/Integer; // type@004a
+0018d4: 0c05                                   |0040: move-result-object v5
+0018d6: 7110 7600 0500                         |0041: invoke-static {v5}, Lkotlin/collections/CollectionsKt;.listOf:([Ljava/lang/Object;)Ljava/util/List; // method@0076
+0018dc: 0c05                                   |0044: move-result-object v5
+0018de: 1f05 2500                              |0045: check-cast v5, Ljava/lang/Iterable; // type@0025
+0018e2: 1209                                   |0047: const/4 v9, #int 0 // #0
+0018e4: 220a 2d00                              |0048: new-instance v10, Ljava/util/ArrayList; // type@002d
+0018e8: 130b 0a00                              |004a: const/16 v11, #int 10 // #a
+0018ec: 7120 7400 b500                         |004c: invoke-static {v5, v11}, Lkotlin/collections/CollectionsKt;.collectionSizeOrDefault:(Ljava/lang/Iterable;I)I // method@0074
+0018f2: 0a0b                                   |004f: move-result v11
+0018f4: 7020 6b00 ba00                         |0050: invoke-direct {v10, v11}, Ljava/util/ArrayList;.<init>:(I)V // method@006b
+0018fa: 1f0a 2e00                              |0053: check-cast v10, Ljava/util/Collection; // type@002e
+0018fe: 075b                                   |0055: move-object v11, v5
+001900: 120c                                   |0056: const/4 v12, #int 0 // #0
+001902: 7210 5f00 0b00                         |0057: invoke-interface {v11}, Ljava/lang/Iterable;.iterator:()Ljava/util/Iterator; // method@005f
+001908: 0c0d                                   |005a: move-result-object v13
+00190a: 7210 6f00 0d00                         |005b: invoke-interface {v13}, Ljava/util/Iterator;.hasNext:()Z // method@006f
+001910: 0a0e                                   |005e: move-result v14
+001912: 380e 1800                              |005f: if-eqz v14, 0077 // +0018
+001916: 7210 7000 0d00                         |0061: invoke-interface {v13}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0070
+00191c: 0c0e                                   |0064: move-result-object v14
+00191e: 07ef                                   |0065: move-object v15, v14
+001920: 1f0f 2700                              |0066: check-cast v15, Ljava/lang/Number; // type@0027
+001924: 6e10 6000 0f00                         |0068: invoke-virtual {v15}, Ljava/lang/Number;.intValue:()I // method@0060
+00192a: 0a0f                                   |006b: move-result v15
+00192c: 1310 0000                              |006c: const/16 v16, #int 0 // #0
+001930: b20f                                   |006e: mul-int/2addr v15, v0
+001932: 7110 5e00 0f00                         |006f: invoke-static {v15}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+001938: 0c0f                                   |0072: move-result-object v15
+00193a: 7220 6c00 fa00                         |0073: invoke-interface {v10, v15}, Ljava/util/Collection;.add:(Ljava/lang/Object;)Z // method@006c
+001940: 28e5                                   |0076: goto 005b // -001b
+001942: 0000                                   |0077: nop // spacer
+001944: 1f0a 3200                              |0078: check-cast v10, Ljava/util/List; // type@0032
+001948: 0000                                   |007a: nop // spacer
+00194a: 2205 2b00                              |007b: new-instance v5, Ljava/lang/StringBuilder; // type@002b
+00194e: 7010 6600 0500                         |007d: invoke-direct {v5}, Ljava/lang/StringBuilder;.<init>:()V // method@0066
+001954: 6e20 6800 6500                         |0080: invoke-virtual {v5, v6}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0068
+00195a: 0c05                                   |0083: move-result-object v5
+00195c: 1a06 0f00                              |0084: const-string v6, " " // string@000f
+001960: 6e20 6900 6500                         |0086: invoke-virtual {v5, v6}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0069
+001966: 0c05                                   |0089: move-result-object v5
+001968: 6e20 6800 7500                         |008a: invoke-virtual {v5, v7}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0068
+00196e: 0c05                                   |008d: move-result-object v5
+001970: 6e20 6900 6500                         |008e: invoke-virtual {v5, v6}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0069
+001976: 0c05                                   |0091: move-result-object v5
+001978: 6e20 6700 8500                         |0092: invoke-virtual {v5, v8}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0067
+00197e: 0c05                                   |0095: move-result-object v5
+001980: 6e20 6900 6500                         |0096: invoke-virtual {v5, v6}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0069
+001986: 0c05                                   |0099: move-result-object v5
+001988: 6e20 6800 a500                         |009a: invoke-virtual {v5, v10}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0068
+00198e: 0c05                                   |009d: move-result-object v5
+001990: 6e10 6a00 0500                         |009e: invoke-virtual {v5}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@006a
+001996: 0c05                                   |00a1: move-result-object v5
+001998: 1105                                   |00a2: return-object v5
+      catches       : (none)
+      positions     :
+        0x0000 line=34
+        0x0006 line=35
+        0x000d line=36
+        0x0012 line=37
+        0x0019 line=38
+        0x001c line=39
+        0x001f line=40
+        0x0048 line=86
+        0x0057 line=87
+        0x0065 line=88
+        0x006e line=40
+        0x0073 line=88
+        0x0077 line=89
+        0x007a line=86
+        0x00a2 line=40
+      locals        :
+        0x006c - 0x006f reg=15 it I
+        0x006e - 0x006f reg=16 $i$a$-map-LegacyKt$lambdas$1 I
+        0x0065 - 0x0077 reg=14 item$iv$iv Ljava/lang/Object;
+        0x0055 - 0x0078 reg=10 destination$iv$iv Ljava/util/Collection;
+        0x0056 - 0x0078 reg=11 $this$mapTo$iv$iv Ljava/lang/Iterable;
+        0x0057 - 0x0078 reg=12 $i$f$mapTo I
+        0x0047 - 0x007b reg=5 $this$map$iv Ljava/lang/Iterable;
+        0x0048 - 0x007b reg=9 $i$f$map I
+        0x0006 - 0x00a3 reg=1 square Lkotlin/jvm/functions/Function1;
+        0x000d - 0x00a3 reg=2 addK Lkotlin/jvm/functions/Function1;
+        0x0012 - 0x00a3 reg=3 counter Lkotlin/jvm/internal/Ref$IntRef;
+        0x0019 - 0x00a3 reg=4 bump Lkotlin/jvm/functions/Function0;
+        0x0000 - 0x00a3 reg=17 k I
+
+    #1              : (in Lfx/kotlin/legacy/LegacyKt;)
+      name          : 'locals'
+      type          : '(I)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 15
+      ins           : 1
+      outs          : 9
+      insns size    : 93 16-bit code units
+00199c:                                        |[00199c] fx.kotlin.legacy.LegacyKt.locals:(I)Ljava/lang/String;
+0019ac: 2200 0c00                              |0000: new-instance v0, Lfx/kotlin/legacy/LegacyKt$locals$o$1; // type@000c
+0019b0: 7020 0f00 e000                         |0002: invoke-direct {v0, v14}, Lfx/kotlin/legacy/LegacyKt$locals$o$1;.<init>:(I)V // method@000f
+0019b6: 1301 0a00                              |0005: const/16 v1, #int 10 // #a
+0019ba: 7120 3900 1e00                         |0007: invoke-static {v14, v1}, Lfx/kotlin/legacy/LegacyKt;.locals$go:(II)I // method@0039
+0019c0: 0a01                                   |000a: move-result v1
+0019c2: 1212                                   |000b: const/4 v2, #int 1 // #1
+0019c4: 6e20 1000 2000                         |000c: invoke-virtual {v0, v2}, Lfx/kotlin/legacy/LegacyKt$locals$o$1;.compareTo:(I)I // method@0010
+0019ca: 0a03                                   |000f: move-result v3
+0019cc: 7100 4400 0000                         |0010: invoke-static {}, Lfx/kotlin/legacy/Mode;.getEntries:()Lkotlin/enums/EnumEntries; // method@0044
+0019d2: 0c04                                   |0013: move-result-object v4
+0019d4: 0745                                   |0014: move-object v5, v4
+0019d6: 1f05 2500                              |0015: check-cast v5, Ljava/lang/Iterable; // type@0025
+0019da: 6204 0500                              |0017: sget-object v4, Lfx/kotlin/legacy/LegacyKt$locals$1;.INSTANCE:Lfx/kotlin/legacy/LegacyKt$locals$1; // field@0005
+0019de: 074b                                   |0019: move-object v11, v4
+0019e0: 1f0b 3c00                              |001a: check-cast v11, Lkotlin/jvm/functions/Function1; // type@003c
+0019e4: 130c 1f00                              |001c: const/16 v12, #int 31 // #1f
+0019e8: 120d                                   |001e: const/4 v13, #int 0 // #0
+0019ea: 1206                                   |001f: const/4 v6, #int 0 // #0
+0019ec: 1207                                   |0020: const/4 v7, #int 0 // #0
+0019ee: 1208                                   |0021: const/4 v8, #int 0 // #0
+0019f0: 1209                                   |0022: const/4 v9, #int 0 // #0
+0019f2: 120a                                   |0023: const/4 v10, #int 0 // #0
+0019f4: 7709 7500 0500                         |0024: invoke-static/range {v5, v6, v7, v8, v9, v10, v11, v12, v13}, Lkotlin/collections/CollectionsKt;.joinToString$default:(Ljava/lang/Iterable;Ljava/lang/CharSequence;Ljava/lang/CharSequence;Ljava/lang/CharSequence;ILjava/lang/CharSequence;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ljava/lang/String; // method@0075
+0019fa: 0c04                                   |0027: move-result-object v4
+0019fc: 2205 1c00                              |0028: new-instance v5, Lfx/kotlin/legacy/Pair2; // type@001c
+001a00: 1a06 0b01                              |002a: const-string v6, "x" // string@010b
+001a04: 7030 4900 2506                         |002c: invoke-direct {v5, v2, v6}, Lfx/kotlin/legacy/Pair2;.<init>:(ILjava/lang/String;)V // method@0049
+001a0a: 1222                                   |002f: const/4 v2, #int 2 // #2
+001a0c: 1206                                   |0030: const/4 v6, #int 0 // #0
+001a0e: 7156 4d00 2526                         |0031: invoke-static {v5, v2, v6, v2, v6}, Lfx/kotlin/legacy/Pair2;.copy$default:(Lfx/kotlin/legacy/Pair2;ILjava/lang/String;ILjava/lang/Object;)Lfx/kotlin/legacy/Pair2; // method@004d
+001a14: 0c02                                   |0034: move-result-object v2
+001a16: 2205 2b00                              |0035: new-instance v5, Ljava/lang/StringBuilder; // type@002b
+001a1a: 7010 6600 0500                         |0037: invoke-direct {v5}, Ljava/lang/StringBuilder;.<init>:()V // method@0066
+001a20: 6e20 6700 1500                         |003a: invoke-virtual {v5, v1}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0067
+001a26: 0c01                                   |003d: move-result-object v1
+001a28: 1a05 0f00                              |003e: const-string v5, " " // string@000f
+001a2c: 6e20 6900 5100                         |0040: invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0069
+001a32: 0c01                                   |0043: move-result-object v1
+001a34: 6e20 6700 3100                         |0044: invoke-virtual {v1, v3}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0067
+001a3a: 0c01                                   |0047: move-result-object v1
+001a3c: 6e20 6900 5100                         |0048: invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0069
+001a42: 0c01                                   |004b: move-result-object v1
+001a44: 6e20 6900 4100                         |004c: invoke-virtual {v1, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0069
+001a4a: 0c01                                   |004f: move-result-object v1
+001a4c: 6e20 6900 5100                         |0050: invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0069
+001a52: 0c01                                   |0053: move-result-object v1
+001a54: 6e20 6800 2100                         |0054: invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0068
+001a5a: 0c01                                   |0057: move-result-object v1
+001a5c: 6e10 6a00 0100                         |0058: invoke-virtual {v1}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@006a
+001a62: 0c01                                   |005b: move-result-object v1
+001a64: 1101                                   |005c: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=74
+        0x0005 line=77
+      locals        :
+        0x0005 - 0x005d reg=0 o Lfx/kotlin/legacy/LegacyKt$locals$o$1;
+        0x0000 - 0x005d reg=14 n I
+
+    #2              : (in Lfx/kotlin/legacy/LegacyKt;)
+      name          : 'locals$go'
+      type          : '(II)I'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 2
+      insns size    : 12 16-bit code units
+001804:                                        |[001804] fx.kotlin.legacy.LegacyKt.locals$go:(II)I
+001814: 3c02 0400                              |0000: if-gtz v2, 0004 // +0004
+001818: 1200                                   |0002: const/4 v0, #int 0 // #0
+00181a: 2808                                   |0003: goto 000b // +0008
+00181c: 9100 0201                              |0004: sub-int v0, v2, v1
+001820: 7120 3900 0100                         |0006: invoke-static {v1, v0}, Lfx/kotlin/legacy/LegacyKt;.locals$go:(II)I // method@0039
+001826: 0a00                                   |0009: move-result v0
+001828: b020                                   |000a: add-int/2addr v0, v2
+00182a: 0f00                                   |000b: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=73
+      locals        :
+        0x0000 - 0x000c reg=1 $n I
+        0x0000 - 0x000c reg=2 i I
+
+    #3              : (in Lfx/kotlin/legacy/LegacyKt;)
+      name          : 'main'
+      type          : '()V'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 10 16-bit code units
+001e74:                                        |[001e74] fx.kotlin.legacy.LegacyKt.main:()V
+001e84: 7100 4000 0000                         |0000: invoke-static {}, Lfx/kotlin/legacy/LegacyKt;.useAll:()Ljava/lang/String; // method@0040
+001e8a: 0c00                                   |0003: move-result-object v0
+001e8c: 6201 1d00                              |0004: sget-object v1, Ljava/lang/System;.out:Ljava/io/PrintStream; // field@001d
+001e90: 6e20 5a00 0100                         |0006: invoke-virtual {v1, v0}, Ljava/io/PrintStream;.println:(Ljava/lang/Object;)V // method@005a
+001e96: 0e00                                   |0009: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=83
+        0x0009 line=84
+      locals        :
+
+    #4              : (in Lfx/kotlin/legacy/LegacyKt;)
+      name          : 'main'
+      type          : '([Ljava/lang/String;)V'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 4 16-bit code units
+001e98:                                        |[001e98] fx.kotlin.legacy.LegacyKt.main:([Ljava/lang/String;)V
+001ea8: 7100 3a00 0000                         |0000: invoke-static {}, Lfx/kotlin/legacy/LegacyKt;.main:()V // method@003a
+001eae: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #5              : (in Lfx/kotlin/legacy/LegacyKt;)
+      name          : 'references'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 19
+      ins           : 0
+      outs          : 3
+      insns size    : 228 16-bit code units
+001a68:                                        |[001a68] fx.kotlin.legacy.LegacyKt.references:()Ljava/lang/String;
+001a78: 6200 0a00                              |0000: sget-object v0, Lfx/kotlin/legacy/LegacyKt$references$top$1;.INSTANCE:Lfx/kotlin/legacy/LegacyKt$references$top$1; // field@000a
+001a7c: 1f00 4300                              |0002: check-cast v0, Lkotlin/reflect/KFunction; // type@0043
+001a80: 2201 0d00                              |0004: new-instance v1, Lfx/kotlin/legacy/LegacyKt$references$bound$1; // type@000d
+001a84: 2202 1d00                              |0006: new-instance v2, Lfx/kotlin/legacy/Scaler; // type@001d
+001a88: 1233                                   |0008: const/4 v3, #int 3 // #3
+001a8a: 7020 5300 3200                         |0009: invoke-direct {v2, v3}, Lfx/kotlin/legacy/Scaler;.<init>:(I)V // method@0053
+001a90: 7020 1200 2100                         |000c: invoke-direct {v1, v2}, Lfx/kotlin/legacy/LegacyKt$references$bound$1;.<init>:(Ljava/lang/Object;)V // method@0012
+001a96: 1f01 4300                              |000f: check-cast v1, Lkotlin/reflect/KFunction; // type@0043
+001a9a: 6202 0b00                              |0011: sget-object v2, Lfx/kotlin/legacy/LegacyKt$references$unbound$1;.INSTANCE:Lfx/kotlin/legacy/LegacyKt$references$unbound$1; // field@000b
+001a9e: 1f02 4300                              |0013: check-cast v2, Lkotlin/reflect/KFunction; // type@0043
+001aa2: 6203 0800                              |0015: sget-object v3, Lfx/kotlin/legacy/LegacyKt$references$ctor$1;.INSTANCE:Lfx/kotlin/legacy/LegacyKt$references$ctor$1; // field@0008
+001aa6: 1f03 4300                              |0017: check-cast v3, Lkotlin/reflect/KFunction; // type@0043
+001aaa: 6204 0900                              |0019: sget-object v4, Lfx/kotlin/legacy/LegacyKt$references$prop$1;.INSTANCE:Lfx/kotlin/legacy/LegacyKt$references$prop$1; // field@0009
+001aae: 1f04 4400                              |001b: check-cast v4, Lkotlin/reflect/KProperty1; // type@0044
+001ab2: 0705                                   |001d: move-object v5, v0
+001ab4: 1f05 3c00                              |001e: check-cast v5, Lkotlin/jvm/functions/Function1; // type@003c
+001ab8: 1246                                   |0020: const/4 v6, #int 4 // #4
+001aba: 7110 5e00 0600                         |0021: invoke-static {v6}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+001ac0: 0c06                                   |0024: move-result-object v6
+001ac2: 7220 7a00 6500                         |0025: invoke-interface {v5, v6}, Lkotlin/jvm/functions/Function1;.invoke:(Ljava/lang/Object;)Ljava/lang/Object; // method@007a
+001ac8: 0c05                                   |0028: move-result-object v5
+001aca: 0717                                   |0029: move-object v7, v1
+001acc: 1f07 3c00                              |002a: check-cast v7, Lkotlin/jvm/functions/Function1; // type@003c
+001ad0: 7220 7a00 6700                         |002c: invoke-interface {v7, v6}, Lkotlin/jvm/functions/Function1;.invoke:(Ljava/lang/Object;)Ljava/lang/Object; // method@007a
+001ad6: 0c06                                   |002f: move-result-object v6
+001ad8: 0727                                   |0030: move-object v7, v2
+001ada: 1f07 3d00                              |0031: check-cast v7, Lkotlin/jvm/functions/Function2; // type@003d
+001ade: 2208 1d00                              |0033: new-instance v8, Lfx/kotlin/legacy/Scaler; // type@001d
+001ae2: 1259                                   |0035: const/4 v9, #int 5 // #5
+001ae4: 7020 5300 9800                         |0036: invoke-direct {v8, v9}, Lfx/kotlin/legacy/Scaler;.<init>:(I)V // method@0053
+001aea: 1229                                   |0039: const/4 v9, #int 2 // #2
+001aec: 7110 5e00 0900                         |003a: invoke-static {v9}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+001af2: 0c09                                   |003d: move-result-object v9
+001af4: 7230 7b00 8709                         |003e: invoke-interface {v7, v8, v9}, Lkotlin/jvm/functions/Function2;.invoke:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object; // method@007b
+001afa: 0c07                                   |0041: move-result-object v7
+001afc: 0738                                   |0042: move-object v8, v3
+001afe: 1f08 3c00                              |0043: check-cast v8, Lkotlin/jvm/functions/Function1; // type@003c
+001b02: 127a                                   |0045: const/4 v10, #int 7 // #7
+001b04: 7110 5e00 0a00                         |0046: invoke-static {v10}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+001b0a: 0c0a                                   |0049: move-result-object v10
+001b0c: 7220 7a00 a800                         |004a: invoke-interface {v8, v10}, Lkotlin/jvm/functions/Function1;.invoke:(Ljava/lang/Object;)Ljava/lang/Object; // method@007a
+001b12: 0c08                                   |004d: move-result-object v8
+001b14: 1f08 1d00                              |004e: check-cast v8, Lfx/kotlin/legacy/Scaler; // type@001d
+001b18: 6e10 5400 0800                         |0050: invoke-virtual {v8}, Lfx/kotlin/legacy/Scaler;.getF:()I // method@0054
+001b1e: 0a08                                   |0053: move-result v8
+001b20: 220a 1c00                              |0054: new-instance v10, Lfx/kotlin/legacy/Pair2; // type@001c
+001b24: 1a0b f200                              |0056: const-string v11, "pb" // string@00f2
+001b28: 121c                                   |0058: const/4 v12, #int 1 // #1
+001b2a: 7030 4900 ca0b                         |0059: invoke-direct {v10, v12, v11}, Lfx/kotlin/legacy/Pair2;.<init>:(ILjava/lang/String;)V // method@0049
+001b30: 7220 8300 a400                         |005c: invoke-interface {v4, v10}, Lkotlin/reflect/KProperty1;.invoke:(Ljava/lang/Object;)Ljava/lang/Object; // method@0083
+001b36: 0c0a                                   |005f: move-result-object v10
+001b38: 7110 5e00 0c00                         |0060: invoke-static {v12}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+001b3e: 0c0b                                   |0063: move-result-object v11
+001b40: 2420 4a00 9b00                         |0064: filled-new-array {v11, v9}, [Ljava/lang/Integer; // type@004a
+001b46: 0c09                                   |0067: move-result-object v9
+001b48: 7110 7600 0900                         |0068: invoke-static {v9}, Lkotlin/collections/CollectionsKt;.listOf:([Ljava/lang/Object;)Ljava/util/List; // method@0076
+001b4e: 0c09                                   |006b: move-result-object v9
+001b50: 1f09 2500                              |006c: check-cast v9, Ljava/lang/Iterable; // type@0025
+001b54: 120b                                   |006e: const/4 v11, #int 0 // #0
+001b56: 220c 2d00                              |006f: new-instance v12, Ljava/util/ArrayList; // type@002d
+001b5a: 130d 0a00                              |0071: const/16 v13, #int 10 // #a
+001b5e: 7120 7400 d900                         |0073: invoke-static {v9, v13}, Lkotlin/collections/CollectionsKt;.collectionSizeOrDefault:(Ljava/lang/Iterable;I)I // method@0074
+001b64: 0a0d                                   |0076: move-result v13
+001b66: 7020 6b00 dc00                         |0077: invoke-direct {v12, v13}, Ljava/util/ArrayList;.<init>:(I)V // method@006b
+001b6c: 1f0c 2e00                              |007a: check-cast v12, Ljava/util/Collection; // type@002e
+001b70: 079d                                   |007c: move-object v13, v9
+001b72: 120e                                   |007d: const/4 v14, #int 0 // #0
+001b74: 7210 5f00 0d00                         |007e: invoke-interface {v13}, Ljava/lang/Iterable;.iterator:()Ljava/util/Iterator; // method@005f
+001b7a: 0c0f                                   |0081: move-result-object v15
+001b7c: 7210 6f00 0f00                         |0082: invoke-interface {v15}, Ljava/util/Iterator;.hasNext:()Z // method@006f
+001b82: 0a10                                   |0085: move-result v16
+001b84: 3810 2000                              |0086: if-eqz v16, 00a6 // +0020
+001b88: 7210 7000 0f00                         |0088: invoke-interface {v15}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@0070
+001b8e: 0c10                                   |008b: move-result-object v16
+001b90: 0811 1000                              |008c: move-object/from16 v17, v16
+001b94: 1f11 2700                              |008e: check-cast v17, Ljava/lang/Number; // type@0027
+001b98: 7401 6000 1100                         |0090: invoke-virtual/range {v17}, Ljava/lang/Number;.intValue:()I // method@0060
+001b9e: 0a11                                   |0093: move-result v17
+001ba0: 1312 0000                              |0094: const/16 v18, #int 0 // #0
+001ba4: 7701 3f00 1100                         |0096: invoke-static/range {v17}, Lfx/kotlin/legacy/LegacyKt;.twice:(I)I // method@003f
+001baa: 0a11                                   |0099: move-result v17
+001bac: 0812 0000                              |009a: move-object/from16 v18, v0
+001bb0: 7701 5e00 1100                         |009c: invoke-static/range {v17}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@005e
+001bb6: 0c00                                   |009f: move-result-object v0
+001bb8: 7220 6c00 0c00                         |00a0: invoke-interface {v12, v0}, Ljava/util/Collection;.add:(Ljava/lang/Object;)Z // method@006c
+001bbe: 0800 1200                              |00a3: move-object/from16 v0, v18
+001bc2: 28dd                                   |00a5: goto 0082 // -0023
+001bc4: 0812 0000                              |00a6: move-object/from16 v18, v0
+001bc8: 07c0                                   |00a8: move-object v0, v12
+001bca: 1f00 3200                              |00a9: check-cast v0, Ljava/util/List; // type@0032
+001bce: 0000                                   |00ab: nop // spacer
+001bd0: 2209 2b00                              |00ac: new-instance v9, Ljava/lang/StringBuilder; // type@002b
+001bd4: 7010 6600 0900                         |00ae: invoke-direct {v9}, Ljava/lang/StringBuilder;.<init>:()V // method@0066
+001bda: 6e20 6800 5900                         |00b1: invoke-virtual {v9, v5}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0068
+001be0: 0c05                                   |00b4: move-result-object v5
+001be2: 1a09 0f00                              |00b5: const-string v9, " " // string@000f
+001be6: 6e20 6900 9500                         |00b7: invoke-virtual {v5, v9}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0069
+001bec: 0c05                                   |00ba: move-result-object v5
+001bee: 6e20 6800 6500                         |00bb: invoke-virtual {v5, v6}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0068
+001bf4: 0c05                                   |00be: move-result-object v5
+001bf6: 6e20 6900 9500                         |00bf: invoke-virtual {v5, v9}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0069
+001bfc: 0c05                                   |00c2: move-result-object v5
+001bfe: 6e20 6800 7500                         |00c3: invoke-virtual {v5, v7}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0068
+001c04: 0c05                                   |00c6: move-result-object v5
+001c06: 6e20 6900 9500                         |00c7: invoke-virtual {v5, v9}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0069
+001c0c: 0c05                                   |00ca: move-result-object v5
+001c0e: 6e20 6700 8500                         |00cb: invoke-virtual {v5, v8}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0067
+001c14: 0c05                                   |00ce: move-result-object v5
+001c16: 6e20 6900 9500                         |00cf: invoke-virtual {v5, v9}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0069
+001c1c: 0c05                                   |00d2: move-result-object v5
+001c1e: 6e20 6800 a500                         |00d3: invoke-virtual {v5, v10}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0068
+001c24: 0c05                                   |00d6: move-result-object v5
+001c26: 6e20 6900 9500                         |00d7: invoke-virtual {v5, v9}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0069
+001c2c: 0c05                                   |00da: move-result-object v5
+001c2e: 6e20 6800 0500                         |00db: invoke-virtual {v5, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0068
+001c34: 0c00                                   |00de: move-result-object v0
+001c36: 6e10 6a00 0000                         |00df: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@006a
+001c3c: 0c00                                   |00e2: move-result-object v0
+001c3e: 1100                                   |00e3: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=63
+        0x0004 line=64
+        0x0011 line=65
+        0x0015 line=66
+        0x0019 line=67
+        0x001d line=68
+        0x006f line=90
+        0x007e line=91
+        0x008c line=92
+        0x0096 line=68
+        0x00a0 line=92
+        0x00a6 line=93
+        0x00ab line=90
+        0x00e3 line=68
+      locals        :
+        0x0004 - 0x009c reg=0 top Lkotlin/reflect/KFunction;
+        0x0094 - 0x009c reg=17 p0 I
+        0x0096 - 0x009c reg=18 $i$a$-map-LegacyKt$references$1 I
+        0x008c - 0x00a6 reg=16 item$iv$iv Ljava/lang/Object;
+        0x009c - 0x00a6 reg=18 top Lkotlin/reflect/KFunction;
+        0x00a6 - 0x00a8 reg=0 top Lkotlin/reflect/KFunction;
+        0x007c - 0x00a8 reg=12 destination$iv$iv Ljava/util/Collection;
+        0x007d - 0x00a8 reg=13 $this$mapTo$iv$iv Ljava/lang/Iterable;
+        0x007e - 0x00a8 reg=14 $i$f$mapTo I
+        0x006e - 0x00ac reg=9 $this$map$iv Ljava/lang/Iterable;
+        0x006f - 0x00ac reg=11 $i$f$map I
+        0x0011 - 0x00e4 reg=1 bound Lkotlin/reflect/KFunction;
+        0x0015 - 0x00e4 reg=2 unbound Lkotlin/reflect/KFunction;
+        0x0019 - 0x00e4 reg=3 ctor Lkotlin/reflect/KFunction;
+        0x001d - 0x00e4 reg=4 prop Lkotlin/reflect/KProperty1;
+        0x00a8 - 0x00e4 reg=18 top Lkotlin/reflect/KFunction;
+
+    #6              : (in Lfx/kotlin/legacy/LegacyKt;)
+      name          : 'sams'
+      type          : '(I)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 10
+      ins           : 1
+      outs          : 4
+      insns size    : 155 16-bit code units
+001c40:                                        |[001c40] fx.kotlin.legacy.LegacyKt.sams:(I)Ljava/lang/String;
+001c50: 6200 1b00                              |0000: sget-object v0, Lfx/kotlin/legacy/Store;.INSTANCE:Lfx/kotlin/legacy/Store; // field@001b
+001c54: 6201 1500                              |0002: sget-object v1, Lfx/kotlin/legacy/Mode;.ADD:Lfx/kotlin/legacy/Mode; // field@0015
+001c58: 6202 0c00                              |0004: sget-object v2, Lfx/kotlin/legacy/LegacyKt$sams$1;.INSTANCE:Lfx/kotlin/legacy/LegacyKt$sams$1; // field@000c
+001c5c: 1f02 1b00                              |0006: check-cast v2, Lfx/kotlin/legacy/Op; // type@001b
+001c60: 6e30 5800 1002                         |0008: invoke-virtual {v0, v1, v2}, Lfx/kotlin/legacy/Store;.put:(Lfx/kotlin/legacy/Mode;Lfx/kotlin/legacy/Op;)V // method@0058
+001c66: 6200 1b00                              |000b: sget-object v0, Lfx/kotlin/legacy/Store;.INSTANCE:Lfx/kotlin/legacy/Store; // field@001b
+001c6a: 6201 1600                              |000d: sget-object v1, Lfx/kotlin/legacy/Mode;.MUL:Lfx/kotlin/legacy/Mode; // field@0016
+001c6e: 2202 1300                              |000f: new-instance v2, Lfx/kotlin/legacy/LegacyKt$sams$2; // type@0013
+001c72: 7020 2700 9200                         |0011: invoke-direct {v2, v9}, Lfx/kotlin/legacy/LegacyKt$sams$2;.<init>:(I)V // method@0027
+001c78: 1f02 1b00                              |0014: check-cast v2, Lfx/kotlin/legacy/Op; // type@001b
+001c7c: 6e30 5800 1002                         |0016: invoke-virtual {v0, v1, v2}, Lfx/kotlin/legacy/Store;.put:(Lfx/kotlin/legacy/Mode;Lfx/kotlin/legacy/Op;)V // method@0058
+001c82: 6200 1b00                              |0019: sget-object v0, Lfx/kotlin/legacy/Store;.INSTANCE:Lfx/kotlin/legacy/Store; // field@001b
+001c86: 6201 1700                              |001b: sget-object v1, Lfx/kotlin/legacy/Mode;.SUB:Lfx/kotlin/legacy/Mode; // field@0017
+001c8a: 6202 0e00                              |001d: sget-object v2, Lfx/kotlin/legacy/LegacyKt$sams$3;.INSTANCE:Lfx/kotlin/legacy/LegacyKt$sams$3; // field@000e
+001c8e: 1f02 1b00                              |001f: check-cast v2, Lfx/kotlin/legacy/Op; // type@001b
+001c92: 6e30 5800 1002                         |0021: invoke-virtual {v0, v1, v2}, Lfx/kotlin/legacy/Store;.put:(Lfx/kotlin/legacy/Mode;Lfx/kotlin/legacy/Op;)V // method@0058
+001c98: 2200 1700                              |0024: new-instance v0, Lfx/kotlin/legacy/LegacyKt$sams$r$1; // type@0017
+001c9c: 7020 3100 9000                         |0026: invoke-direct {v0, v9}, Lfx/kotlin/legacy/LegacyKt$sams$r$1;.<init>:(I)V // method@0031
+001ca2: 1f00 2900                              |0029: check-cast v0, Ljava/lang/Runnable; // type@0029
+001ca6: 7210 6300 0000                         |002b: invoke-interface {v0}, Ljava/lang/Runnable;.run:()V // method@0063
+001cac: 2201 1500                              |002e: new-instance v1, Lfx/kotlin/legacy/LegacyKt$sams$c$1; // type@0015
+001cb0: 7020 2c00 9100                         |0030: invoke-direct {v1, v9}, Lfx/kotlin/legacy/LegacyKt$sams$c$1;.<init>:(I)V // method@002c
+001cb6: 1f01 3400                              |0033: check-cast v1, Ljava/util/concurrent/Callable; // type@0034
+001cba: 1a02 ab00                              |0035: const-string v2, "a" // string@00ab
+001cbe: 1a03 b300                              |0037: const-string v3, "bb" // string@00b3
+001cc2: 1a04 b900                              |0039: const-string v4, "ccc" // string@00b9
+001cc6: 2430 4c00 2403                         |003b: filled-new-array {v4, v2, v3}, [Ljava/lang/String; // type@004c
+001ccc: 0c02                                   |003e: move-result-object v2
+001cce: 7110 7600 0200                         |003f: invoke-static {v2}, Lkotlin/collections/CollectionsKt;.listOf:([Ljava/lang/Object;)Ljava/util/List; // method@0076
+001cd4: 0c02                                   |0042: move-result-object v2
+001cd6: 1f02 2500                              |0043: check-cast v2, Ljava/lang/Iterable; // type@0025
+001cda: 6203 1200                              |0045: sget-object v3, Lfx/kotlin/legacy/LegacyKt$sams$sorted$1;.INSTANCE:Lfx/kotlin/legacy/LegacyKt$sams$sorted$1; // field@0012
+001cde: 1f03 2f00                              |0047: check-cast v3, Ljava/util/Comparator; // type@002f
+001ce2: 7120 7700 3200                         |0049: invoke-static {v2, v3}, Lkotlin/collections/CollectionsKt;.sortedWith:(Ljava/lang/Iterable;Ljava/util/Comparator;)Ljava/util/List; // method@0077
+001ce8: 0c02                                   |004c: move-result-object v2
+001cea: 6203 1b00                              |004d: sget-object v3, Lfx/kotlin/legacy/Store;.INSTANCE:Lfx/kotlin/legacy/Store; // field@001b
+001cee: 6204 1500                              |004f: sget-object v4, Lfx/kotlin/legacy/Mode;.ADD:Lfx/kotlin/legacy/Mode; // field@0015
+001cf2: 1225                                   |0051: const/4 v5, #int 2 // #2
+001cf4: 1236                                   |0052: const/4 v6, #int 3 // #3
+001cf6: 6e40 5900 4365                         |0053: invoke-virtual {v3, v4, v5, v6}, Lfx/kotlin/legacy/Store;.run:(Lfx/kotlin/legacy/Mode;II)I // method@0059
+001cfc: 0a03                                   |0056: move-result v3
+001cfe: 6204 1b00                              |0057: sget-object v4, Lfx/kotlin/legacy/Store;.INSTANCE:Lfx/kotlin/legacy/Store; // field@001b
+001d02: 6207 1600                              |0059: sget-object v7, Lfx/kotlin/legacy/Mode;.MUL:Lfx/kotlin/legacy/Mode; // field@0016
+001d06: 6e40 5900 7465                         |005b: invoke-virtual {v4, v7, v5, v6}, Lfx/kotlin/legacy/Store;.run:(Lfx/kotlin/legacy/Mode;II)I // method@0059
+001d0c: 0a04                                   |005e: move-result v4
+001d0e: 6207 1b00                              |005f: sget-object v7, Lfx/kotlin/legacy/Store;.INSTANCE:Lfx/kotlin/legacy/Store; // field@001b
+001d12: 6208 1700                              |0061: sget-object v8, Lfx/kotlin/legacy/Mode;.SUB:Lfx/kotlin/legacy/Mode; // field@0017
+001d16: 6e40 5900 8765                         |0063: invoke-virtual {v7, v8, v5, v6}, Lfx/kotlin/legacy/Store;.run:(Lfx/kotlin/legacy/Mode;II)I // method@0059
+001d1c: 0a05                                   |0066: move-result v5
+001d1e: 7210 7200 0100                         |0067: invoke-interface {v1}, Ljava/util/concurrent/Callable;.call:()Ljava/lang/Object; // method@0072
+001d24: 0c06                                   |006a: move-result-object v6
+001d26: 2207 2b00                              |006b: new-instance v7, Ljava/lang/StringBuilder; // type@002b
+001d2a: 7010 6600 0700                         |006d: invoke-direct {v7}, Ljava/lang/StringBuilder;.<init>:()V // method@0066
+001d30: 6e20 6700 3700                         |0070: invoke-virtual {v7, v3}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0067
+001d36: 0c03                                   |0073: move-result-object v3
+001d38: 1a07 0f00                              |0074: const-string v7, " " // string@000f
+001d3c: 6e20 6900 7300                         |0076: invoke-virtual {v3, v7}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0069
+001d42: 0c03                                   |0079: move-result-object v3
+001d44: 6e20 6700 4300                         |007a: invoke-virtual {v3, v4}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0067
+001d4a: 0c03                                   |007d: move-result-object v3
+001d4c: 6e20 6900 7300                         |007e: invoke-virtual {v3, v7}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0069
+001d52: 0c03                                   |0081: move-result-object v3
+001d54: 6e20 6700 5300                         |0082: invoke-virtual {v3, v5}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0067
+001d5a: 0c03                                   |0085: move-result-object v3
+001d5c: 6e20 6900 7300                         |0086: invoke-virtual {v3, v7}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0069
+001d62: 0c03                                   |0089: move-result-object v3
+001d64: 6e20 6800 6300                         |008a: invoke-virtual {v3, v6}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0068
+001d6a: 0c03                                   |008d: move-result-object v3
+001d6c: 6e20 6900 7300                         |008e: invoke-virtual {v3, v7}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0069
+001d72: 0c03                                   |0091: move-result-object v3
+001d74: 6e20 6800 2300                         |0092: invoke-virtual {v3, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0068
+001d7a: 0c03                                   |0095: move-result-object v3
+001d7c: 6e10 6a00 0300                         |0096: invoke-virtual {v3}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@006a
+001d82: 0c03                                   |0099: move-result-object v3
+001d84: 1103                                   |009a: return-object v3
+      catches       : (none)
+      positions     :
+        0x0000 line=45
+        0x000b line=46
+        0x0019 line=47
+        0x0024 line=48
+        0x002b line=49
+        0x002e line=50
+        0x0035 line=51
+        0x004d line=52
+      locals        :
+        0x002b - 0x009b reg=0 r Ljava/lang/Runnable;
+        0x0035 - 0x009b reg=1 c Ljava/util/concurrent/Callable;
+        0x004d - 0x009b reg=2 sorted Ljava/util/List;
+        0x0000 - 0x009b reg=9 k I
+
+    #7              : (in Lfx/kotlin/legacy/LegacyKt;)
+      name          : 'symbol'
+      type          : '(Lfx/kotlin/legacy/Mode;)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 42 16-bit code units
+001d88:                                        |[001d88] fx.kotlin.legacy.LegacyKt.symbol:(Lfx/kotlin/legacy/Mode;)Ljava/lang/String;
+001d98: 1a00 e300                              |0000: const-string v0, "m" // string@00e3
+001d9c: 7120 7f00 0200                         |0002: invoke-static {v2, v0}, Lkotlin/jvm/internal/Intrinsics;.checkNotNullParameter:(Ljava/lang/Object;Ljava/lang/String;)V // method@007f
+001da2: 6200 0000                              |0005: sget-object v0, Lfx/kotlin/legacy/LegacyKt$WhenMappings;.$EnumSwitchMapping$0:[I // field@0000
+001da6: 6e10 4500 0200                         |0007: invoke-virtual {v2}, Lfx/kotlin/legacy/Mode;.ordinal:()I // method@0045
+001dac: 0a01                                   |000a: move-result v1
+001dae: 4400 0001                              |000b: aget v0, v0, v1
+001db2: 2b00 1300 0000                         |000d: packed-switch v0, 00000020 // +00000013
+001db8: 2200 3600                              |0010: new-instance v0, Lkotlin/NoWhenBranchMatchedException; // type@0036
+001dbc: 7010 7300 0000                         |0012: invoke-direct {v0}, Lkotlin/NoWhenBranchMatchedException;.<init>:()V // method@0073
+001dc2: 2700                                   |0015: throw v0
+001dc4: 1a00 2b00                              |0016: const-string v0, "-" // string@002b
+001dc8: 2806                                   |0018: goto 001e // +0006
+001dca: 1a00 2800                              |0019: const-string v0, "*" // string@0028
+001dce: 2803                                   |001b: goto 001e // +0003
+001dd0: 1a00 2900                              |001c: const-string v0, "+" // string@0029
+001dd4: 1100                                   |001e: return-object v0
+001dd6: 0000                                   |001f: nop // spacer
+001dd8: 0001 0300 0100 0000 0f00 0000 0c00 ... |0020: packed-switch-data (10 units)
+      catches       : (none)
+      positions     :
+        0x0005 line=26
+        0x0016 line=29
+        0x0019 line=28
+        0x001c line=27
+        0x001e line=30
+      locals        :
+        0x0000 - 0x002a reg=2 m Lfx/kotlin/legacy/Mode;
+
+    #8              : (in Lfx/kotlin/legacy/LegacyKt;)
+      name          : 'twice'
+      type          : '(I)I'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+00182c:                                        |[00182c] fx.kotlin.legacy.LegacyKt.twice:(I)I
+00183c: da00 0102                              |0000: mul-int/lit8 v0, v1, #int 2 // #02
+001840: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=55
+      locals        :
+        0x0000 - 0x0003 reg=1 x I
+
+    #9              : (in Lfx/kotlin/legacy/LegacyKt;)
+      name          : 'useAll'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 5
+      ins           : 0
+      outs          : 2
+      insns size    : 59 16-bit code units
+001dec:                                        |[001dec] fx.kotlin.legacy.LegacyKt.useAll:()Ljava/lang/String;
+001dfc: 1230                                   |0000: const/4 v0, #int 3 // #3
+001dfe: 7110 3700 0000                         |0001: invoke-static {v0}, Lfx/kotlin/legacy/LegacyKt;.lambdas:(I)Ljava/lang/String; // method@0037
+001e04: 0c00                                   |0004: move-result-object v0
+001e06: 1221                                   |0005: const/4 v1, #int 2 // #2
+001e08: 7110 3d00 0100                         |0006: invoke-static {v1}, Lfx/kotlin/legacy/LegacyKt;.sams:(I)Ljava/lang/String; // method@003d
+001e0e: 0c01                                   |0009: move-result-object v1
+001e10: 7100 3c00 0000                         |000a: invoke-static {}, Lfx/kotlin/legacy/LegacyKt;.references:()Ljava/lang/String; // method@003c
+001e16: 0c02                                   |000d: move-result-object v2
+001e18: 1243                                   |000e: const/4 v3, #int 4 // #4
+001e1a: 7110 3800 0300                         |000f: invoke-static {v3}, Lfx/kotlin/legacy/LegacyKt;.locals:(I)Ljava/lang/String; // method@0038
+001e20: 0c03                                   |0012: move-result-object v3
+001e22: 2204 2b00                              |0013: new-instance v4, Ljava/lang/StringBuilder; // type@002b
+001e26: 7010 6600 0400                         |0015: invoke-direct {v4}, Ljava/lang/StringBuilder;.<init>:()V // method@0066
+001e2c: 6e20 6900 0400                         |0018: invoke-virtual {v4, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0069
+001e32: 0c00                                   |001b: move-result-object v0
+001e34: 1a04 0e00                              |001c: const-string v4, "\n" // string@000e
+001e38: 6e20 6900 4000                         |001e: invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0069
+001e3e: 0c00                                   |0021: move-result-object v0
+001e40: 6e20 6900 1000                         |0022: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0069
+001e46: 0c00                                   |0025: move-result-object v0
+001e48: 6e20 6900 4000                         |0026: invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0069
+001e4e: 0c00                                   |0029: move-result-object v0
+001e50: 6e20 6900 2000                         |002a: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0069
+001e56: 0c00                                   |002d: move-result-object v0
+001e58: 6e20 6900 4000                         |002e: invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0069
+001e5e: 0c00                                   |0031: move-result-object v0
+001e60: 6e20 6900 3000                         |0032: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0069
+001e66: 0c00                                   |0035: move-result-object v0
+001e68: 6e10 6a00 0000                         |0036: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@006a
+001e6e: 0c00                                   |0039: move-result-object v0
+001e70: 1100                                   |003a: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=80
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 75 (Legacy.kt)
+
+Class #20            -
+  Class descriptor  : 'Lfx/kotlin/legacy/Mode;'
+  Access flags      : 0x4011 (PUBLIC FINAL ENUM)
+  Superclass        : 'Ljava/lang/Enum;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/kotlin/legacy/Mode;)
+      name          : '$ENTRIES'
+      type          : 'Lkotlin/enums/EnumEntries;'
+      access        : 0x101a (PRIVATE STATIC FINAL SYNTHETIC)
+    #1              : (in Lfx/kotlin/legacy/Mode;)
+      name          : '$VALUES'
+      type          : '[Lfx/kotlin/legacy/Mode;'
+      access        : 0x101a (PRIVATE STATIC FINAL SYNTHETIC)
+    #2              : (in Lfx/kotlin/legacy/Mode;)
+      name          : 'ADD'
+      type          : 'Lfx/kotlin/legacy/Mode;'
+      access        : 0x4019 (PUBLIC STATIC FINAL ENUM)
+    #3              : (in Lfx/kotlin/legacy/Mode;)
+      name          : 'MUL'
+      type          : 'Lfx/kotlin/legacy/Mode;'
+      access        : 0x4019 (PUBLIC STATIC FINAL ENUM)
+    #4              : (in Lfx/kotlin/legacy/Mode;)
+      name          : 'SUB'
+      type          : 'Lfx/kotlin/legacy/Mode;'
+      access        : 0x4019 (PUBLIC STATIC FINAL ENUM)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/legacy/Mode;)
+      name          : '$values'
+      type          : '()[Lfx/kotlin/legacy/Mode;'
+      access        : 0x101a (PRIVATE STATIC FINAL SYNTHETIC)
+      code          -
+      registers     : 3
+      ins           : 0
+      outs          : 3
+      insns size    : 11 16-bit code units
+001ed4:                                        |[001ed4] fx.kotlin.legacy.Mode.$values:()[Lfx/kotlin/legacy/Mode;
+001ee4: 6200 1500                              |0000: sget-object v0, Lfx/kotlin/legacy/Mode;.ADD:Lfx/kotlin/legacy/Mode; // field@0015
+001ee8: 6201 1600                              |0002: sget-object v1, Lfx/kotlin/legacy/Mode;.MUL:Lfx/kotlin/legacy/Mode; // field@0016
+001eec: 6202 1700                              |0004: sget-object v2, Lfx/kotlin/legacy/Mode;.SUB:Lfx/kotlin/legacy/Mode; // field@0017
+001ef0: 2430 4800 1002                         |0006: filled-new-array {v0, v1, v2}, [Lfx/kotlin/legacy/Mode; // type@0048
+001ef6: 0c00                                   |0009: move-result-object v0
+001ef8: 1100                                   |000a: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/legacy/Mode;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 3
+      ins           : 0
+      outs          : 3
+      insns size    : 47 16-bit code units
+001f38:                                        |[001f38] fx.kotlin.legacy.Mode.<clinit>:()V
+001f48: 2200 1a00                              |0000: new-instance v0, Lfx/kotlin/legacy/Mode; // type@001a
+001f4c: 1a01 3400                              |0002: const-string v1, "ADD" // string@0034
+001f50: 1202                                   |0004: const/4 v2, #int 0 // #0
+001f52: 7030 4300 1002                         |0005: invoke-direct {v0, v1, v2}, Lfx/kotlin/legacy/Mode;.<init>:(Ljava/lang/String;I)V // method@0043
+001f58: 6900 1500                              |0008: sput-object v0, Lfx/kotlin/legacy/Mode;.ADD:Lfx/kotlin/legacy/Mode; // field@0015
+001f5c: 2200 1a00                              |000a: new-instance v0, Lfx/kotlin/legacy/Mode; // type@001a
+001f60: 1a01 9300                              |000c: const-string v1, "MUL" // string@0093
+001f64: 1212                                   |000e: const/4 v2, #int 1 // #1
+001f66: 7030 4300 1002                         |000f: invoke-direct {v0, v1, v2}, Lfx/kotlin/legacy/Mode;.<init>:(Ljava/lang/String;I)V // method@0043
+001f6c: 6900 1600                              |0012: sput-object v0, Lfx/kotlin/legacy/Mode;.MUL:Lfx/kotlin/legacy/Mode; // field@0016
+001f70: 2200 1a00                              |0014: new-instance v0, Lfx/kotlin/legacy/Mode; // type@001a
+001f74: 1a01 9600                              |0016: const-string v1, "SUB" // string@0096
+001f78: 1222                                   |0018: const/4 v2, #int 2 // #2
+001f7a: 7030 4300 1002                         |0019: invoke-direct {v0, v1, v2}, Lfx/kotlin/legacy/Mode;.<init>:(Ljava/lang/String;I)V // method@0043
+001f80: 6900 1700                              |001c: sput-object v0, Lfx/kotlin/legacy/Mode;.SUB:Lfx/kotlin/legacy/Mode; // field@0017
+001f84: 7100 4100 0000                         |001e: invoke-static {}, Lfx/kotlin/legacy/Mode;.$values:()[Lfx/kotlin/legacy/Mode; // method@0041
+001f8a: 0c00                                   |0021: move-result-object v0
+001f8c: 6900 1400                              |0022: sput-object v0, Lfx/kotlin/legacy/Mode;.$VALUES:[Lfx/kotlin/legacy/Mode; // field@0014
+001f90: 6200 1400                              |0024: sget-object v0, Lfx/kotlin/legacy/Mode;.$VALUES:[Lfx/kotlin/legacy/Mode; // field@0014
+001f94: 1f00 4900                              |0026: check-cast v0, [Ljava/lang/Enum; // type@0049
+001f98: 7110 7800 0000                         |0028: invoke-static {v0}, Lkotlin/enums/EnumEntriesKt;.enumEntries:([Ljava/lang/Enum;)Lkotlin/enums/EnumEntries; // method@0078
+001f9e: 0c00                                   |002b: move-result-object v0
+001fa0: 6900 1300                              |002c: sput-object v0, Lfx/kotlin/legacy/Mode;.$ENTRIES:Lkotlin/enums/EnumEntries; // field@0013
+001fa4: 0e00                                   |002e: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=10
+      locals        :
+
+    #2              : (in Lfx/kotlin/legacy/Mode;)
+      name          : '<init>'
+      type          : '(Ljava/lang/String;I)V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 3
+      insns size    : 4 16-bit code units
+001fa8:                                        |[001fa8] fx.kotlin.legacy.Mode.<init>:(Ljava/lang/String;I)V
+001fb8: 7030 5b00 1002                         |0000: invoke-direct {v0, v1, v2}, Ljava/lang/Enum;.<init>:(Ljava/lang/String;I)V // method@005b
+001fbe: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=10
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/kotlin/legacy/Mode;
+        0x0000 - 0x0004 reg=1 $enum$name Ljava/lang/String;
+        0x0000 - 0x0004 reg=2 $enum$ordinal I
+
+    #3              : (in Lfx/kotlin/legacy/Mode;)
+      name          : 'getEntries'
+      type          : '()Lkotlin/enums/EnumEntries;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 3 16-bit code units
+001f20:                                        |[001f20] fx.kotlin.legacy.Mode.getEntries:()Lkotlin/enums/EnumEntries;
+001f30: 6200 1300                              |0000: sget-object v0, Lfx/kotlin/legacy/Mode;.$ENTRIES:Lkotlin/enums/EnumEntries; // field@0013
+001f34: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #4              : (in Lfx/kotlin/legacy/Mode;)
+      name          : 'valueOf'
+      type          : '(Ljava/lang/String;)Lfx/kotlin/legacy/Mode;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 9 16-bit code units
+001eb0:                                        |[001eb0] fx.kotlin.legacy.Mode.valueOf:(Ljava/lang/String;)Lfx/kotlin/legacy/Mode;
+001ec0: 1c00 1a00                              |0000: const-class v0, Lfx/kotlin/legacy/Mode; // type@001a
+001ec4: 7120 5c00 1000                         |0002: invoke-static {v0, v1}, Ljava/lang/Enum;.valueOf:(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/Enum; // method@005c
+001eca: 0c00                                   |0005: move-result-object v0
+001ecc: 1f00 1a00                              |0006: check-cast v0, Lfx/kotlin/legacy/Mode; // type@001a
+001ed0: 1100                                   |0008: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #5              : (in Lfx/kotlin/legacy/Mode;)
+      name          : 'values'
+      type          : '()[Lfx/kotlin/legacy/Mode;'
+      access        : 0x0009 (PUBLIC STATIC)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 9 16-bit code units
+001efc:                                        |[001efc] fx.kotlin.legacy.Mode.values:()[Lfx/kotlin/legacy/Mode;
+001f0c: 6200 1400                              |0000: sget-object v0, Lfx/kotlin/legacy/Mode;.$VALUES:[Lfx/kotlin/legacy/Mode; // field@0014
+001f10: 6e10 6200 0000                         |0002: invoke-virtual {v0}, Ljava/lang/Object;.clone:()Ljava/lang/Object; // method@0062
+001f16: 0c00                                   |0005: move-result-object v0
+001f18: 1f00 4800                              |0006: check-cast v0, [Lfx/kotlin/legacy/Mode; // type@0048
+001f1c: 1100                                   |0008: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+  source_file_idx   : 75 (Legacy.kt)
+
+Class #21            -
+  Class descriptor  : 'Lfx/kotlin/legacy/Pair2;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/legacy/Pair2;)
+      name          : 'a'
+      type          : 'I'
+      access        : 0x0012 (PRIVATE FINAL)
+    #1              : (in Lfx/kotlin/legacy/Pair2;)
+      name          : 'b'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0012 (PRIVATE FINAL)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/legacy/Pair2;)
+      name          : '<init>'
+      type          : '(ILjava/lang/String;)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 4
+      ins           : 3
+      outs          : 2
+      insns size    : 13 16-bit code units
+00215c:                                        |[00215c] fx.kotlin.legacy.Pair2.<init>:(ILjava/lang/String;)V
+00216c: 1a00 b200                              |0000: const-string v0, "b" // string@00b2
+002170: 7120 7f00 0300                         |0002: invoke-static {v3, v0}, Lkotlin/jvm/internal/Intrinsics;.checkNotNullParameter:(Ljava/lang/Object;Ljava/lang/String;)V // method@007f
+002176: 7010 6100 0100                         |0005: invoke-direct {v1}, Ljava/lang/Object;.<init>:()V // method@0061
+00217c: 5912 1800                              |0008: iput v2, v1, Lfx/kotlin/legacy/Pair2;.a:I // field@0018
+002180: 5b13 1900                              |000a: iput-object v3, v1, Lfx/kotlin/legacy/Pair2;.b:Ljava/lang/String; // field@0019
+002184: 0e00                                   |000c: return-void
+      catches       : (none)
+      positions     :
+        0x0005 line=13
+      locals        :
+        0x0000 - 0x000d reg=1 this Lfx/kotlin/legacy/Pair2;
+        0x0000 - 0x000d reg=2 a I
+        0x0000 - 0x000d reg=3 b Ljava/lang/String;
+
+    #1              : (in Lfx/kotlin/legacy/Pair2;)
+      name          : 'copy$default'
+      type          : '(Lfx/kotlin/legacy/Pair2;ILjava/lang/String;ILjava/lang/Object;)Lfx/kotlin/legacy/Pair2;'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 5
+      ins           : 5
+      outs          : 3
+      insns size    : 17 16-bit code units
+002010:                                        |[002010] fx.kotlin.legacy.Pair2.copy$default:(Lfx/kotlin/legacy/Pair2;ILjava/lang/String;ILjava/lang/Object;)Lfx/kotlin/legacy/Pair2;
+002020: dd04 0301                              |0000: and-int/lit8 v4, v3, #int 1 // #01
+002024: 3804 0400                              |0002: if-eqz v4, 0006 // +0004
+002028: 5201 1800                              |0004: iget v1, v0, Lfx/kotlin/legacy/Pair2;.a:I // field@0018
+00202c: dd03 0302                              |0006: and-int/lit8 v3, v3, #int 2 // #02
+002030: 3803 0400                              |0008: if-eqz v3, 000c // +0004
+002034: 5402 1900                              |000a: iget-object v2, v0, Lfx/kotlin/legacy/Pair2;.b:Ljava/lang/String; // field@0019
+002038: 6e30 4c00 1002                         |000c: invoke-virtual {v0, v1, v2}, Lfx/kotlin/legacy/Pair2;.copy:(ILjava/lang/String;)Lfx/kotlin/legacy/Pair2; // method@004c
+00203e: 0c00                                   |000f: move-result-object v0
+002040: 1100                                   |0010: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/legacy/Pair2;)
+      name          : 'component1'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+00206c:                                        |[00206c] fx.kotlin.legacy.Pair2.component1:()I
+00207c: 5210 1800                              |0000: iget v0, v1, Lfx/kotlin/legacy/Pair2;.a:I // field@0018
+002080: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/legacy/Pair2;)
+      name          : 'component2'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0020cc:                                        |[0020cc] fx.kotlin.legacy.Pair2.component2:()Ljava/lang/String;
+0020dc: 5410 1900                              |0000: iget-object v0, v1, Lfx/kotlin/legacy/Pair2;.b:Ljava/lang/String; // field@0019
+0020e0: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lfx/kotlin/legacy/Pair2;)
+      name          : 'copy'
+      type          : '(ILjava/lang/String;)Lfx/kotlin/legacy/Pair2;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 4
+      ins           : 3
+      outs          : 3
+      insns size    : 11 16-bit code units
+002044:                                        |[002044] fx.kotlin.legacy.Pair2.copy:(ILjava/lang/String;)Lfx/kotlin/legacy/Pair2;
+002054: 1a00 b200                              |0000: const-string v0, "b" // string@00b2
+002058: 7120 7f00 0300                         |0002: invoke-static {v3, v0}, Lkotlin/jvm/internal/Intrinsics;.checkNotNullParameter:(Ljava/lang/Object;Ljava/lang/String;)V // method@007f
+00205e: 2200 1c00                              |0005: new-instance v0, Lfx/kotlin/legacy/Pair2; // type@001c
+002062: 7030 4900 2003                         |0007: invoke-direct {v0, v2, v3}, Lfx/kotlin/legacy/Pair2;.<init>:(ILjava/lang/String;)V // method@0049
+002068: 1100                                   |000a: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #3              : (in Lfx/kotlin/legacy/Pair2;)
+      name          : 'equals'
+      type          : '(Ljava/lang/Object;)Z'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 7
+      ins           : 2
+      outs          : 2
+      insns size    : 32 16-bit code units
+001fc0:                                        |[001fc0] fx.kotlin.legacy.Pair2.equals:(Ljava/lang/Object;)Z
+001fd0: 1210                                   |0000: const/4 v0, #int 1 // #1
+001fd2: 3365 0300                              |0001: if-ne v5, v6, 0004 // +0003
+001fd6: 0f00                                   |0003: return v0
+001fd8: 2061 1c00                              |0004: instance-of v1, v6, Lfx/kotlin/legacy/Pair2; // type@001c
+001fdc: 1202                                   |0006: const/4 v2, #int 0 // #0
+001fde: 3901 0300                              |0007: if-nez v1, 000a // +0003
+001fe2: 0f02                                   |0009: return v2
+001fe4: 0761                                   |000a: move-object v1, v6
+001fe6: 1f01 1c00                              |000b: check-cast v1, Lfx/kotlin/legacy/Pair2; // type@001c
+001fea: 5253 1800                              |000d: iget v3, v5, Lfx/kotlin/legacy/Pair2;.a:I // field@0018
+001fee: 5214 1800                              |000f: iget v4, v1, Lfx/kotlin/legacy/Pair2;.a:I // field@0018
+001ff2: 3243 0300                              |0011: if-eq v3, v4, 0014 // +0003
+001ff6: 0f02                                   |0013: return v2
+001ff8: 5453 1900                              |0014: iget-object v3, v5, Lfx/kotlin/legacy/Pair2;.b:Ljava/lang/String; // field@0019
+001ffc: 5411 1900                              |0016: iget-object v1, v1, Lfx/kotlin/legacy/Pair2;.b:Ljava/lang/String; // field@0019
+002000: 7120 7e00 1300                         |0018: invoke-static {v3, v1}, Lkotlin/jvm/internal/Intrinsics;.areEqual:(Ljava/lang/Object;Ljava/lang/Object;)Z // method@007e
+002006: 0a01                                   |001b: move-result v1
+002008: 3901 0300                              |001c: if-nez v1, 001f // +0003
+00200c: 0f02                                   |001e: return v2
+00200e: 0f00                                   |001f: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #4              : (in Lfx/kotlin/legacy/Pair2;)
+      name          : 'getA'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+002084:                                        |[002084] fx.kotlin.legacy.Pair2.getA:()I
+002094: 5210 1800                              |0000: iget v0, v1, Lfx/kotlin/legacy/Pair2;.a:I // field@0018
+002098: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=13
+      locals        :
+        0x0000 - 0x0003 reg=1 this Lfx/kotlin/legacy/Pair2;
+
+    #5              : (in Lfx/kotlin/legacy/Pair2;)
+      name          : 'getB'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0020e4:                                        |[0020e4] fx.kotlin.legacy.Pair2.getB:()Ljava/lang/String;
+0020f4: 5410 1900                              |0000: iget-object v0, v1, Lfx/kotlin/legacy/Pair2;.b:Ljava/lang/String; // field@0019
+0020f8: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=13
+      locals        :
+        0x0000 - 0x0003 reg=1 this Lfx/kotlin/legacy/Pair2;
+
+    #6              : (in Lfx/kotlin/legacy/Pair2;)
+      name          : 'hashCode'
+      type          : '()I'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 1
+      insns size    : 16 16-bit code units
+00209c:                                        |[00209c] fx.kotlin.legacy.Pair2.hashCode:()I
+0020ac: 5230 1800                              |0000: iget v0, v3, Lfx/kotlin/legacy/Pair2;.a:I // field@0018
+0020b0: 7110 5d00 0000                         |0002: invoke-static {v0}, Ljava/lang/Integer;.hashCode:(I)I // method@005d
+0020b6: 0a00                                   |0005: move-result v0
+0020b8: da01 001f                              |0006: mul-int/lit8 v1, v0, #int 31 // #1f
+0020bc: 5432 1900                              |0008: iget-object v2, v3, Lfx/kotlin/legacy/Pair2;.b:Ljava/lang/String; // field@0019
+0020c0: 6e10 6400 0200                         |000a: invoke-virtual {v2}, Ljava/lang/String;.hashCode:()I // method@0064
+0020c6: 0a02                                   |000d: move-result v2
+0020c8: b021                                   |000e: add-int/2addr v1, v2
+0020ca: 0f01                                   |000f: return v1
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #7              : (in Lfx/kotlin/legacy/Pair2;)
+      name          : 'toString'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 5
+      ins           : 1
+      outs          : 2
+      insns size    : 40 16-bit code units
+0020fc:                                        |[0020fc] fx.kotlin.legacy.Pair2.toString:()Ljava/lang/String;
+00210c: 5240 1800                              |0000: iget v0, v4, Lfx/kotlin/legacy/Pair2;.a:I // field@0018
+002110: 5441 1900                              |0002: iget-object v1, v4, Lfx/kotlin/legacy/Pair2;.b:Ljava/lang/String; // field@0019
+002114: 2202 2b00                              |0004: new-instance v2, Ljava/lang/StringBuilder; // type@002b
+002118: 7010 6600 0200                         |0006: invoke-direct {v2}, Ljava/lang/StringBuilder;.<init>:()V // method@0066
+00211e: 1a03 9400                              |0009: const-string v3, "Pair2(a=" // string@0094
+002122: 6e20 6900 3200                         |000b: invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0069
+002128: 0c02                                   |000e: move-result-object v2
+00212a: 6e20 6700 0200                         |000f: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0067
+002130: 0c00                                   |0012: move-result-object v0
+002132: 1a02 2a00                              |0013: const-string v2, ", b=" // string@002a
+002136: 6e20 6900 2000                         |0015: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0069
+00213c: 0c00                                   |0018: move-result-object v0
+00213e: 6e20 6900 1000                         |0019: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0069
+002144: 0c00                                   |001c: move-result-object v0
+002146: 1a01 2700                              |001d: const-string v1, ")" // string@0027
+00214a: 6e20 6900 1000                         |001f: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0069
+002150: 0c00                                   |0022: move-result-object v0
+002152: 6e10 6a00 0000                         |0023: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@006a
+002158: 0c00                                   |0026: move-result-object v0
+00215a: 1100                                   |0027: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 75 (Legacy.kt)
+
+Class #22            -
+  Class descriptor  : 'Lfx/kotlin/legacy/Scaler;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/legacy/Scaler;)
+      name          : 'f'
+      type          : 'I'
+      access        : 0x0012 (PRIVATE FINAL)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/legacy/Scaler;)
+      name          : '<init>'
+      type          : '(I)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+0021b8:                                        |[0021b8] fx.kotlin.legacy.Scaler.<init>:(I)V
+0021c8: 7010 6100 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0061
+0021ce: 5901 1a00                              |0003: iput v1, v0, Lfx/kotlin/legacy/Scaler;.f:I // field@001a
+0021d2: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=57
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lfx/kotlin/legacy/Scaler;
+        0x0000 - 0x0006 reg=1 f I
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/legacy/Scaler;)
+      name          : 'getF'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+002188:                                        |[002188] fx.kotlin.legacy.Scaler.getF:()I
+002198: 5210 1a00                              |0000: iget v0, v1, Lfx/kotlin/legacy/Scaler;.f:I // field@001a
+00219c: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=57
+      locals        :
+        0x0000 - 0x0003 reg=1 this Lfx/kotlin/legacy/Scaler;
+
+    #1              : (in Lfx/kotlin/legacy/Scaler;)
+      name          : 'scale'
+      type          : '(I)I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 0
+      insns size    : 4 16-bit code units
+0021a0:                                        |[0021a0] fx.kotlin.legacy.Scaler.scale:(I)I
+0021b0: 5210 1a00                              |0000: iget v0, v1, Lfx/kotlin/legacy/Scaler;.f:I // field@001a
+0021b4: b220                                   |0002: mul-int/2addr v0, v2
+0021b6: 0f00                                   |0003: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=58
+      locals        :
+        0x0000 - 0x0004 reg=1 this Lfx/kotlin/legacy/Scaler;
+        0x0000 - 0x0004 reg=2 x I
+
+  source_file_idx   : 75 (Legacy.kt)
+
+Class #23            -
+  Class descriptor  : 'Lfx/kotlin/legacy/Store;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/kotlin/legacy/Store;)
+      name          : 'INSTANCE'
+      type          : 'Lfx/kotlin/legacy/Store;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+    #1              : (in Lfx/kotlin/legacy/Store;)
+      name          : 'ops'
+      type          : 'Ljava/util/HashMap;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/legacy/Store;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 15 16-bit code units
+002210:                                        |[002210] fx.kotlin.legacy.Store.<clinit>:()V
+002220: 2200 1e00                              |0000: new-instance v0, Lfx/kotlin/legacy/Store; // type@001e
+002224: 7010 5700 0000                         |0002: invoke-direct {v0}, Lfx/kotlin/legacy/Store;.<init>:()V // method@0057
+00222a: 6900 1b00                              |0005: sput-object v0, Lfx/kotlin/legacy/Store;.INSTANCE:Lfx/kotlin/legacy/Store; // field@001b
+00222e: 2200 3000                              |0007: new-instance v0, Ljava/util/HashMap; // type@0030
+002232: 7010 6d00 0000                         |0009: invoke-direct {v0}, Ljava/util/HashMap;.<init>:()V // method@006d
+002238: 6900 1c00                              |000c: sput-object v0, Lfx/kotlin/legacy/Store;.ops:Ljava/util/HashMap; // field@001c
+00223c: 0e00                                   |000e: return-void
+      catches       : (none)
+      positions     :
+        0x0007 line=16
+      locals        :
+
+    #1              : (in Lfx/kotlin/legacy/Store;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+002240:                                        |[002240] fx.kotlin.legacy.Store.<init>:()V
+002250: 7010 6100 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0061
+002256: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=15
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lfx/kotlin/legacy/Store;
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/legacy/Store;)
+      name          : 'put'
+      type          : '(Lfx/kotlin/legacy/Mode;Lfx/kotlin/legacy/Op;)V'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 4
+      ins           : 3
+      outs          : 3
+      insns size    : 18 16-bit code units
+002258:                                        |[002258] fx.kotlin.legacy.Store.put:(Lfx/kotlin/legacy/Mode;Lfx/kotlin/legacy/Op;)V
+002268: 1a00 e300                              |0000: const-string v0, "m" // string@00e3
+00226c: 7120 7f00 0200                         |0002: invoke-static {v2, v0}, Lkotlin/jvm/internal/Intrinsics;.checkNotNullParameter:(Ljava/lang/Object;Ljava/lang/String;)V // method@007f
+002272: 1a00 ea00                              |0005: const-string v0, "op" // string@00ea
+002276: 7120 7f00 0300                         |0007: invoke-static {v3, v0}, Lkotlin/jvm/internal/Intrinsics;.checkNotNullParameter:(Ljava/lang/Object;Ljava/lang/String;)V // method@007f
+00227c: 6200 1c00                              |000a: sget-object v0, Lfx/kotlin/legacy/Store;.ops:Ljava/util/HashMap; // field@001c
+002280: 1f00 3300                              |000c: check-cast v0, Ljava/util/Map; // type@0033
+002284: 7230 7100 2003                         |000e: invoke-interface {v0, v2, v3}, Ljava/util/Map;.put:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object; // method@0071
+00228a: 0e00                                   |0011: return-void
+      catches       : (none)
+      positions     :
+        0x000a line=19
+        0x0011 line=20
+      locals        :
+        0x0000 - 0x0012 reg=1 this Lfx/kotlin/legacy/Store;
+        0x0000 - 0x0012 reg=2 m Lfx/kotlin/legacy/Mode;
+        0x0000 - 0x0012 reg=3 op Lfx/kotlin/legacy/Op;
+
+    #1              : (in Lfx/kotlin/legacy/Store;)
+      name          : 'run'
+      type          : '(Lfx/kotlin/legacy/Mode;II)I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 5
+      ins           : 4
+      outs          : 3
+      insns size    : 22 16-bit code units
+0021d4:                                        |[0021d4] fx.kotlin.legacy.Store.run:(Lfx/kotlin/legacy/Mode;II)I
+0021e4: 1a00 e300                              |0000: const-string v0, "m" // string@00e3
+0021e8: 7120 7f00 0200                         |0002: invoke-static {v2, v0}, Lkotlin/jvm/internal/Intrinsics;.checkNotNullParameter:(Ljava/lang/Object;Ljava/lang/String;)V // method@007f
+0021ee: 6200 1c00                              |0005: sget-object v0, Lfx/kotlin/legacy/Store;.ops:Ljava/util/HashMap; // field@001c
+0021f2: 6e20 6e00 2000                         |0007: invoke-virtual {v0, v2}, Ljava/util/HashMap;.get:(Ljava/lang/Object;)Ljava/lang/Object; // method@006e
+0021f8: 0c00                                   |000a: move-result-object v0
+0021fa: 1f00 1b00                              |000b: check-cast v0, Lfx/kotlin/legacy/Op; // type@001b
+0021fe: 3800 0700                              |000d: if-eqz v0, 0014 // +0007
+002202: 7230 4800 3004                         |000f: invoke-interface {v0, v3, v4}, Lfx/kotlin/legacy/Op;.apply:(II)I // method@0048
+002208: 0a00                                   |0012: move-result v0
+00220a: 2802                                   |0013: goto 0015 // +0002
+00220c: 1200                                   |0014: const/4 v0, #int 0 // #0
+00220e: 0f00                                   |0015: return v0
+      catches       : (none)
+      positions     :
+        0x0005 line=22
+      locals        :
+        0x0000 - 0x0016 reg=1 this Lfx/kotlin/legacy/Store;
+        0x0000 - 0x0016 reg=2 m Lfx/kotlin/legacy/Mode;
+        0x0000 - 0x0016 reg=3 a I
+        0x0000 - 0x0016 reg=4 b I
+
+  source_file_idx   : 75 (Legacy.kt)
+

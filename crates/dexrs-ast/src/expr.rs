@@ -3,6 +3,10 @@
 use dexrs_ir::{CallSiteId, InvokeKind, InvokeTarget, MethodHandleId};
 use dexrs_model::{ClassId, CodeUnit, FieldId, MethodId, ProtoId, TypeId};
 
+use crate::kotlin::{
+    ElvisDefault, KBlock, KCall, KCatch, KLambda, KType, LambdaOrigin, PropRef, RangeKind,
+    RefTarget, TemplatePart, WhenCond, WhenExpr,
+};
 use crate::literal::Literal;
 use crate::stmt::Stmt;
 use crate::ty::JType;
@@ -140,6 +144,27 @@ impl Expr {
     /// Calls `f` on each direct sub-expression mutably, in evaluation order.
     pub fn for_each_child_mut(&mut self, mut f: impl FnMut(&mut Self)) {
         self.kind.for_each_child_mut(&mut f);
+    }
+
+    /// Calls `f` on each [`KBlock`] this expression holds directly (the arms and `else` of a
+    /// `when`, the branches of an `if` expression, the body and catch clauses of a `try`
+    /// expression, the block of `run` and of `remember`, a Kotlin lambda's body), in source
+    /// order. [`for_each_child`](Self::for_each_child) does not enter them; a `try`
+    /// expression's `finally` is [`ExprKind::stmt_lists`].
+    pub fn for_each_block(&self, mut f: impl FnMut(&KBlock)) {
+        self.kind.for_each_block(&mut f);
+    }
+
+    /// Calls `f` on each [`KBlock`] this expression holds directly, mutably.
+    pub fn for_each_block_mut(&mut self, mut f: impl FnMut(&mut KBlock)) {
+        self.kind.for_each_block_mut(&mut f);
+    }
+
+    /// Whether the expression is a variable for Kotlin: a [variable](Self::is_variable) or
+    /// a property ([`ExprKind::PropertyRead`]).
+    #[must_use]
+    pub const fn is_kotlin_variable(&self) -> bool {
+        self.is_variable() || matches!(self.kind, ExprKind::PropertyRead { .. })
     }
 }
 
@@ -338,6 +363,9 @@ pub enum ExprKind {
         typed_params: bool,
         /// The body.
         body: LambdaBody,
+        /// What the lambda was folded from (`docs/KOTLIN.md` §8), for the verifier's Java
+        /// lowering; the Java printer ignores it.
+        origin: LambdaOrigin,
     },
     /// A method reference `Q::m`, `Q::new` or `T[]::new`.
     MethodRef {
@@ -362,6 +390,113 @@ pub enum ExprKind {
     MethodHandleConst(MethodHandleId),
     /// Raw, no Java form: a `const-method-type`.
     MethodTypeConst(ProtoId),
+    /// Kotlin: `recv?.call`, where `call` is a [`Call`](Self::Call), [`KCall`](Self::KCall),
+    /// [`ExternCall`](Self::ExternCall), [`Field`](Self::Field) or
+    /// [`PropertyRead`](Self::PropertyRead) whose own receiver slot is empty: `recv` fills
+    /// it. No Java form.
+    SafeCall {
+        /// The receiver, evaluated once and tested for `null`.
+        recv: Box<Expr>,
+        /// The access, with an empty receiver slot.
+        call: Box<Expr>,
+    },
+    /// Kotlin: `value ?: default`. No Java form.
+    Elvis {
+        /// The value.
+        value: Box<Expr>,
+        /// What runs when it is `null`.
+        default: Box<ElvisDefault>,
+    },
+    /// Kotlin: `e!!`. No Java form.
+    NotNull(Box<Expr>),
+    /// Kotlin: a string template `"a${b}c"`. No Java form.
+    StringTemplate(Vec<TemplatePart>),
+    /// Kotlin: `when`. No Java form.
+    When(Box<WhenExpr>),
+    /// Kotlin: `if (cond) then else else_` as an expression. No Java form.
+    IfExpr {
+        /// The condition.
+        cond: Box<Expr>,
+        /// The branch when true.
+        then: Box<KBlock>,
+        /// The branch when false.
+        else_: Box<KBlock>,
+    },
+    /// Kotlin: `try { .. } catch (..) { .. } finally { .. }` as an expression. No Java form.
+    TryExpr {
+        /// The protected block.
+        body: Box<KBlock>,
+        /// The catch clauses, in handler order.
+        catches: Vec<KCatch>,
+        /// The `finally` block.
+        finally: Option<Vec<Stmt>>,
+    },
+    /// Kotlin: `run { stmts; value }`. No Java form.
+    Run(Box<KBlock>),
+    /// Kotlin: `from..to`, `from..<to`, `from downTo to`, with an optional `step`. No Java
+    /// form.
+    Range {
+        /// The start.
+        from: Box<Expr>,
+        /// The end.
+        to: Box<Expr>,
+        /// The kind.
+        kind: RangeKind,
+        /// The step.
+        step: Option<Box<Expr>>,
+    },
+    /// Kotlin: `e in range` or `e !in range`. No Java form.
+    In {
+        /// The value.
+        e: Box<Expr>,
+        /// The range or collection.
+        range: Box<Expr>,
+        /// Whether it is `!in`.
+        negated: bool,
+    },
+    /// Kotlin: `e as? T`. No Java form.
+    SafeCast {
+        /// The operand.
+        e: Box<Expr>,
+        /// The type.
+        ty: Box<KType>,
+    },
+    /// Kotlin: a call in its Kotlin form (named arguments, defaults, suspend and composable
+    /// calls). No Java form.
+    KCall(Box<KCall>),
+    /// Kotlin: a lambda literal. No Java form.
+    KLambda(Box<KLambda>),
+    /// Kotlin: a callable reference `X::f`, `x::f`, `::X`, `X::p`. No Java form.
+    CallableRef {
+        /// The bound receiver, `None` for an unbound or static reference.
+        recv: Option<Box<Expr>>,
+        /// What it refers to.
+        target: RefTarget,
+        /// The reference class folded (`docs/KOTLIN.md` §4.3).
+        origin: Option<ClassId>,
+    },
+    /// Kotlin: a property read `recv.p` (a write is an [`Assign`](Self::Assign) to it). No
+    /// Java form.
+    PropertyRead {
+        /// The receiver, `None` for a top-level property or one of `this`'s class printed
+        /// unqualified.
+        recv: Option<Box<Expr>>,
+        /// The property.
+        prop: PropRef,
+    },
+    /// Kotlin: the object `X` for `X.INSTANCE`, `Outer.Companion` for `Outer.Companion`. No
+    /// Java form.
+    ObjectRef(TypeId),
+    /// Kotlin: `coroutineContext` (`docs/KOTLIN.md` §4.2 (E7)). No Java form.
+    CoroutineContext,
+    /// Kotlin Compose: `remember(keys) { calc }` (`docs/KOTLIN.md` §4.4, §11 D10). No Java
+    /// form.
+    Remember {
+        /// The keys.
+        keys: Vec<Expr>,
+        /// The calculation.
+        calc: Box<KBlock>,
+    },
 }
 
 impl ExprKind {
@@ -407,8 +542,47 @@ impl ExprKind {
             }
             Self::MethodHandleConst(_) => Some("const-method-handle"),
             Self::MethodTypeConst(_) => Some("const-method-type"),
-            _ => None,
+            _ => self.kotlin_name(),
         }
+    }
+
+    /// The name of a Kotlin node (`kotlin: <node>`), the raw name it has for Java; `None` for
+    /// every node of the Java vocabulary.
+    #[must_use]
+    pub const fn kotlin_name(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::SafeCall { .. } => "kotlin: safe call",
+            Self::Elvis { .. } => "kotlin: elvis",
+            Self::NotNull(_) => "kotlin: not-null assertion",
+            Self::StringTemplate(_) => "kotlin: string template",
+            Self::When(_) => "kotlin: when",
+            Self::IfExpr { .. } => "kotlin: if expression",
+            Self::TryExpr { .. } => "kotlin: try expression",
+            Self::Run(_) => "kotlin: run",
+            Self::Range { .. } => "kotlin: range",
+            Self::In { .. } => "kotlin: in",
+            Self::SafeCast { .. } => "kotlin: safe cast",
+            Self::KCall(_) => "kotlin: call",
+            Self::KLambda(_) => "kotlin: lambda",
+            Self::CallableRef { .. } => "kotlin: callable reference",
+            Self::PropertyRead { .. } => "kotlin: property",
+            Self::ObjectRef(_) => "kotlin: object",
+            Self::CoroutineContext => "kotlin: coroutine context",
+            Self::Remember { .. } => "kotlin: remember",
+            _ => return None,
+        })
+    }
+
+    /// The raw name of a node with neither a Java nor a Kotlin form, for the Kotlin check
+    /// ([`verify_kotlin`](crate::verify_kotlin)): an `invoke-custom` call site, a method
+    /// handle or method type constant, and an `invoke-super` on another object than
+    /// `this`. `None` for every other node.
+    #[must_use]
+    pub fn kotlin_raw_name(&self) -> Option<&'static str> {
+        if self.kotlin_name().is_some() {
+            return None;
+        }
+        self.raw_name()
     }
 
     fn for_each_child(&self, f: &mut impl FnMut(&Expr)) {
@@ -422,7 +596,12 @@ impl ExprKind {
             | Self::ClassLit(_)
             | Self::ExternField { .. }
             | Self::MethodHandleConst(_)
-            | Self::MethodTypeConst(_) => {}
+            | Self::MethodTypeConst(_)
+            | Self::TryExpr { .. }
+            | Self::Run(_)
+            | Self::KLambda(_)
+            | Self::ObjectRef(_)
+            | Self::CoroutineContext => {}
             Self::Field { obj, .. } => {
                 if let Some(o) = obj {
                     f(o);
@@ -454,7 +633,11 @@ impl ExprKind {
                 }
             }
             Self::ArrayLit(elems) | Self::CallSite { args: elems, .. } => elems.iter().for_each(f),
-            Self::Unary { e, .. } | Self::Cast { e, .. } | Self::InstanceOf { e, .. } => f(e),
+            Self::Unary { e, .. }
+            | Self::Cast { e, .. }
+            | Self::InstanceOf { e, .. }
+            | Self::NotNull(e)
+            | Self::SafeCast { e, .. } => f(e),
             Self::Binary { l, r, .. } => {
                 f(l);
                 f(r);
@@ -478,6 +661,69 @@ impl ExprKind {
                     f(e);
                 }
             }
+            Self::SafeCall { recv, call } => {
+                f(recv);
+                f(call);
+            }
+            Self::Elvis { value, default } => {
+                f(value);
+                match &**default {
+                    ElvisDefault::Expr(e)
+                    | ElvisDefault::Throw(e)
+                    | ElvisDefault::Return(Some(e)) => {
+                        f(e);
+                    }
+                    ElvisDefault::Return(None)
+                    | ElvisDefault::Break(_)
+                    | ElvisDefault::Continue(_) => {}
+                }
+            }
+            Self::StringTemplate(parts) => {
+                for p in parts {
+                    if let TemplatePart::Expr(e) = p {
+                        f(e);
+                    }
+                }
+            }
+            Self::When(w) => {
+                if let Some(s) = &w.subject {
+                    f(&s.e);
+                }
+                for arm in &w.arms {
+                    for c in &arm.conds {
+                        match c {
+                            WhenCond::Value(e) | WhenCond::In { range: e, .. } => f(e),
+                            WhenCond::Null | WhenCond::Is { .. } => {}
+                        }
+                    }
+                }
+            }
+            Self::IfExpr { cond, .. } => f(cond),
+            Self::Range { from, to, step, .. } => {
+                f(from);
+                f(to);
+                if let Some(s) = step {
+                    f(s);
+                }
+            }
+            Self::In { e, range, .. } => {
+                f(e);
+                f(range);
+            }
+            Self::KCall(c) => {
+                if let Some(r) = &c.recv {
+                    f(r);
+                }
+                for a in &c.args {
+                    f(&a.value);
+                }
+            }
+            Self::CallableRef { recv, .. } | Self::PropertyRead { recv, .. } => {
+                if let Some(r) = recv {
+                    f(r);
+                }
+            }
+            Self::Remember { keys, .. } => keys.iter().for_each(f),
         }
     }
 
@@ -492,7 +738,12 @@ impl ExprKind {
             | Self::ClassLit(_)
             | Self::ExternField { .. }
             | Self::MethodHandleConst(_)
-            | Self::MethodTypeConst(_) => {}
+            | Self::MethodTypeConst(_)
+            | Self::TryExpr { .. }
+            | Self::Run(_)
+            | Self::KLambda(_)
+            | Self::ObjectRef(_)
+            | Self::CoroutineContext => {}
             Self::Field { obj, .. } => {
                 if let Some(o) = obj {
                     f(o);
@@ -526,7 +777,11 @@ impl ExprKind {
             Self::ArrayLit(elems) | Self::CallSite { args: elems, .. } => {
                 elems.iter_mut().for_each(f);
             }
-            Self::Unary { e, .. } | Self::Cast { e, .. } | Self::InstanceOf { e, .. } => f(e),
+            Self::Unary { e, .. }
+            | Self::Cast { e, .. }
+            | Self::InstanceOf { e, .. }
+            | Self::NotNull(e)
+            | Self::SafeCast { e, .. } => f(e),
             Self::Binary { l, r, .. } => {
                 f(l);
                 f(r);
@@ -550,7 +805,134 @@ impl ExprKind {
                     f(e);
                 }
             }
+            Self::SafeCall { recv, call } => {
+                f(recv);
+                f(call);
+            }
+            Self::Elvis { value, default } => {
+                f(value);
+                match &mut **default {
+                    ElvisDefault::Expr(e)
+                    | ElvisDefault::Throw(e)
+                    | ElvisDefault::Return(Some(e)) => {
+                        f(e);
+                    }
+                    ElvisDefault::Return(None)
+                    | ElvisDefault::Break(_)
+                    | ElvisDefault::Continue(_) => {}
+                }
+            }
+            Self::StringTemplate(parts) => {
+                for p in parts {
+                    if let TemplatePart::Expr(e) = p {
+                        f(e);
+                    }
+                }
+            }
+            Self::When(w) => {
+                if let Some(s) = &mut w.subject {
+                    f(&mut s.e);
+                }
+                for arm in &mut w.arms {
+                    for c in &mut arm.conds {
+                        match c {
+                            WhenCond::Value(e) | WhenCond::In { range: e, .. } => f(e),
+                            WhenCond::Null | WhenCond::Is { .. } => {}
+                        }
+                    }
+                }
+            }
+            Self::IfExpr { cond, .. } => f(cond),
+            Self::Range { from, to, step, .. } => {
+                f(from);
+                f(to);
+                if let Some(s) = step {
+                    f(s);
+                }
+            }
+            Self::In { e, range, .. } => {
+                f(e);
+                f(range);
+            }
+            Self::KCall(c) => {
+                if let Some(r) = &mut c.recv {
+                    f(r);
+                }
+                for a in &mut c.args {
+                    f(&mut a.value);
+                }
+            }
+            Self::CallableRef { recv, .. } | Self::PropertyRead { recv, .. } => {
+                if let Some(r) = recv {
+                    f(r);
+                }
+            }
+            Self::Remember { keys, .. } => keys.iter_mut().for_each(f),
         }
+    }
+
+    fn for_each_block(&self, f: &mut impl FnMut(&KBlock)) {
+        match self {
+            Self::When(w) => {
+                for arm in &w.arms {
+                    f(&arm.body);
+                }
+                if let Some(e) = &w.else_ {
+                    f(e);
+                }
+            }
+            Self::IfExpr { then, else_, .. } => {
+                f(then);
+                f(else_);
+            }
+            Self::TryExpr { body, catches, .. } => {
+                f(body);
+                for c in catches {
+                    f(&c.body);
+                }
+            }
+            Self::Run(b) | Self::Remember { calc: b, .. } => f(b),
+            Self::KLambda(l) => f(&l.body),
+            _ => {}
+        }
+    }
+
+    fn for_each_block_mut(&mut self, f: &mut impl FnMut(&mut KBlock)) {
+        match self {
+            Self::When(w) => {
+                for arm in &mut w.arms {
+                    f(&mut arm.body);
+                }
+                if let Some(e) = &mut w.else_ {
+                    f(e);
+                }
+            }
+            Self::IfExpr { then, else_, .. } => {
+                f(then);
+                f(else_);
+            }
+            Self::TryExpr { body, catches, .. } => {
+                f(body);
+                for c in catches {
+                    f(&mut c.body);
+                }
+            }
+            Self::Run(b) | Self::Remember { calc: b, .. } => f(b),
+            Self::KLambda(l) => f(&mut l.body),
+            _ => {}
+        }
+    }
+
+    /// The statement lists held directly by this expression outside its
+    /// [`KBlock`]s: a `try` expression's `finally`.
+    pub fn stmt_lists(&self) -> impl Iterator<Item = &[Stmt]> {
+        let finally = match self {
+            Self::TryExpr {
+                finally: Some(f), ..
+            } => Some(f.as_slice()),
+            _ => None,
+        };
+        finally.into_iter()
     }
 }
 

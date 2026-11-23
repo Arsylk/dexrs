@@ -1,0 +1,4 @@
+# JVM target 1.8 (the last -jvm-target wins): kotlinc compiles templates inline, into
+# StringBuilder chains, instead of the invokedynamic concat of target 9 and later.
+-jvm-target
+1.8

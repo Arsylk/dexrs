@@ -23,8 +23,14 @@
 //! parameter count that still differs, or erases to another type is ignored for that
 //! member, which keeps its descriptor types, and the reason is listed in
 //! [`UnitSignatures::ignored`].
+//!
+//! For a Kotlin unit the builder also keeps the Kotlin facts of the methods and fields it
+//! names ([`SignaturesBuilder::kotlin_methods`], [`SignaturesBuilder::kotlin_fields`]) and
+//! the members the runtime map resolved to a null-check role
+//! ([`SignaturesBuilder::null_checks`]), in `dexrs-types` vocabulary (`docs/KOTLIN.md`
+//! §2.3); inference reads them for the nullability of a Kotlin method.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::OnceLock;
 
 use dexrs_ir::{
@@ -35,6 +41,7 @@ use dexrs_model::{
     Subtype, TypeId,
 };
 
+use crate::declared::{KotlinDecl, KotlinSlot};
 use crate::error::Error;
 use crate::framework::resolve_framework_method;
 use crate::lattice::{
@@ -221,10 +228,19 @@ pub struct UnitSignatures {
     externs: BTreeMap<ExternMethod, ExternGeneric>,
     fields: BTreeMap<FieldId, FieldGeneric>,
     ignored: Vec<IgnoredSignature>,
+    /// The Kotlin facts of the methods the unit names (`docs/KOTLIN.md` §2.3).
+    kotlin_methods: BTreeMap<MethodId, KotlinDecl>,
+    /// The Kotlin facts of the fields the unit names.
+    kotlin_fields: BTreeMap<FieldId, KotlinSlot>,
+    /// The members resolved to a null-check role, sorted and without duplicates.
+    null_checks: Vec<MethodId>,
     /// `java.lang.Object` of the program the set was built over; `None` for an empty set.
     object: Option<TypeId>,
     /// Whether the builder ran out of work units.
     exhausted: bool,
+    /// Whether the Kotlin facts were cut short by the work limit (they never mark the
+    /// set [`exhausted`](Self::budget_exhausted)).
+    kotlin_exhausted: bool,
     /// The start of a walk up the hierarchy of each class with more than [`LAZY_START`]
     /// direct supertypes, computed on the first walk (the set is read-only by then).
     starts: OnceLock<BTreeMap<TypeId, StartWalk>>,
@@ -348,7 +364,13 @@ impl UnitSignatures {
             missing: HashSet::new(),
             in_progress: Vec::new(),
             walked: HashSet::new(),
+            named_methods: BTreeSet::new(),
+            named_fields: BTreeSet::new(),
+            queried_methods: BTreeSet::new(),
+            queried_fields: BTreeSet::new(),
+            null_checks: BTreeSet::new(),
             work: 0,
+            kotlin_work: 0,
             limit: BUILD_LIMIT,
         }
     }
@@ -415,11 +437,50 @@ impl UnitSignatures {
         &self.ignored
     }
 
+    /// The Kotlin facts of method `m` the builder was given
+    /// ([`SignaturesBuilder::kotlin_methods`]): what a call of `m` takes its result's
+    /// nullability from. `None` for a Java method and for a set built without them.
+    #[must_use]
+    pub fn kotlin_method(&self, m: MethodId) -> Option<&KotlinDecl> {
+        self.kotlin_methods.get(&m)
+    }
+
+    /// The Kotlin facts of field `f` the builder was given
+    /// ([`SignaturesBuilder::kotlin_fields`]).
+    #[must_use]
+    pub fn kotlin_field(&self, f: FieldId) -> Option<&KotlinSlot> {
+        self.kotlin_fields.get(&f)
+    }
+
+    /// Whether `m` is a member the runtime map resolved to a null-check role
+    /// ([`SignaturesBuilder::null_checks`]): a call of it proves its first argument
+    /// non-null once it returns.
+    #[must_use]
+    pub fn is_null_check(&self, m: MethodId) -> bool {
+        self.null_checks.binary_search(&m).is_ok()
+    }
+
+    /// The null-check members, sorted.
+    #[must_use]
+    pub fn null_checks(&self) -> &[MethodId] {
+        &self.null_checks
+    }
+
     /// Whether the builder ran out of work units ([`SignaturesBuilder::with_limit`]):
     /// the declarations it had not reached are used by their erasure.
     #[must_use]
     pub fn budget_exhausted(&self) -> bool {
         self.exhausted
+    }
+
+    /// Whether the Kotlin facts ([`SignaturesBuilder::kotlin_methods`],
+    /// [`kotlin_fields`](SignaturesBuilder::kotlin_fields),
+    /// [`null_checks`](SignaturesBuilder::null_checks)) were cut short by the work limit:
+    /// the members not asked about have no Kotlin facts, so their values are `Unknown`.
+    /// Unlike [`budget_exhausted`](Self::budget_exhausted) it changes no type.
+    #[must_use]
+    pub fn kotlin_exhausted(&self) -> bool {
+        self.kotlin_exhausted
     }
 
     /// The declaration of type variable `v`, when its owner is described.
@@ -1377,7 +1438,20 @@ pub struct SignaturesBuilder<'p, 'a> {
     missing: HashSet<TypeId>,
     in_progress: Vec<TypeId>,
     walked: HashSet<TypeId>,
+    /// Every method the builder was given (own or callee), for the Kotlin facts.
+    named_methods: BTreeSet<MethodId>,
+    /// Every field the builder was given.
+    named_fields: BTreeSet<FieldId>,
+    /// The methods [`kotlin_methods`](Self::kotlin_methods) already asked about.
+    queried_methods: BTreeSet<MethodId>,
+    /// The fields [`kotlin_fields`](Self::kotlin_fields) already asked about.
+    queried_fields: BTreeSet<FieldId>,
+    /// Null-check members accumulated across [`null_checks`](Self::null_checks) calls.
+    null_checks: BTreeSet<MethodId>,
     work: u64,
+    /// The work units the Kotlin facts spent, kept apart from [`work`](Self::work) so
+    /// that they never change what the declarations' budget decides.
+    kotlin_work: u64,
     limit: u64,
 }
 
@@ -1448,6 +1522,9 @@ impl SignaturesBuilder<'_, '_> {
     /// Adds the declaration of method `m` as its own definition declares it (a method
     /// of the unit), with its class.
     pub fn add_method(&mut self, m: MethodId) {
+        if !self.out.exhausted {
+            self.named_methods.insert(m);
+        }
         if self.out.methods.contains_key(&m) {
             return;
         }
@@ -1463,6 +1540,9 @@ impl SignaturesBuilder<'_, '_> {
     /// Adds the declaration that a call of kind `kind` to `m` reaches through resolution
     /// (a callee), with the class that declares it and the class the reference names.
     pub fn add_callee(&mut self, m: MethodId, kind: InvokeKind) {
+        if !self.out.exhausted {
+            self.named_methods.insert(m);
+        }
         if self.out.methods.contains_key(&m) {
             return;
         }
@@ -1479,6 +1559,9 @@ impl SignaturesBuilder<'_, '_> {
     /// Adds the declaration of field `f` that resolution reaches, with its class and the
     /// class of its type.
     pub fn add_field(&mut self, f: FieldId) {
+        if !self.out.exhausted {
+            self.named_fields.insert(f);
+        }
         if self.out.fields.contains_key(&f) {
             return;
         }
@@ -1664,19 +1747,122 @@ impl SignaturesBuilder<'_, '_> {
         }
     }
 
+    /// Charges `n` work units of the Kotlin facts; `false` (and the facts marked cut
+    /// short) once the builder's limit is passed counting the declarations' work too.
+    /// It never marks the set exhausted, so the declarations and types are what they are
+    /// without Kotlin facts.
+    fn charge_kotlin(&mut self, n: usize) -> bool {
+        self.kotlin_work = self
+            .kotlin_work
+            .saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
+        if self.work.saturating_add(self.kotlin_work) > self.limit {
+            self.out.kotlin_exhausted = true;
+        }
+        !self.out.kotlin_exhausted
+    }
+
+    /// Keeps the Kotlin facts `facts` gives for every method the builder has been given so
+    /// far, its own ([`add_method`](Self::add_method)) and the callees
+    /// ([`add_callee`](Self::add_callee)), [`add_ir`](Self::add_ir)'s included, asked in
+    /// `MethodId` order (`docs/KOTLIN.md` §2.3: the driver's closure over the Kotlin plan).
+    ///
+    /// Call it after the `add_*` calls: a method added later is asked about only by a
+    /// further call, which asks only about the methods not asked yet. A callee is asked
+    /// about under the `MethodId` its invoke names, resolved or not (a library callee
+    /// that only `--kotlin-lib` describes has no declaration in the program). Each
+    /// question charges one work unit and each kept slot one more, apart from the
+    /// declarations' work; past the builder's limit nothing more is asked and
+    /// [`UnitSignatures::kotlin_exhausted`] says so.
+    pub fn kotlin_methods(&mut self, facts: &dyn Fn(MethodId) -> Option<KotlinDecl>) {
+        if self.out.kotlin_exhausted {
+            return;
+        }
+        let todo: Vec<MethodId> = self
+            .named_methods
+            .difference(&self.queried_methods)
+            .copied()
+            .collect();
+        for m in todo {
+            if !self.charge_kotlin(1) {
+                return;
+            }
+            self.queried_methods.insert(m);
+            if let Some(decl) = facts(m) {
+                let slots = decl
+                    .params
+                    .len()
+                    .saturating_add(decl.fields.len())
+                    .saturating_add(1);
+                if !self.charge_kotlin(slots) {
+                    return;
+                }
+                self.out.kotlin_methods.insert(m, decl);
+            }
+        }
+    }
+
+    /// Keeps the Kotlin facts `facts` gives for every field the builder has been given so
+    /// far ([`add_field`](Self::add_field), [`add_ir`](Self::add_ir)'s included), asked in
+    /// `FieldId` order, on the terms of [`kotlin_methods`](Self::kotlin_methods): a field
+    /// is asked about under the `FieldId` its access names.
+    pub fn kotlin_fields(&mut self, facts: &dyn Fn(FieldId) -> Option<KotlinSlot>) {
+        if self.out.kotlin_exhausted {
+            return;
+        }
+        let todo: Vec<FieldId> = self
+            .named_fields
+            .difference(&self.queried_fields)
+            .copied()
+            .collect();
+        for f in todo {
+            if !self.charge_kotlin(1) {
+                return;
+            }
+            self.queried_fields.insert(f);
+            if let Some(slot) = facts(f) {
+                self.out.kotlin_fields.insert(f, slot);
+            }
+        }
+    }
+
+    /// Adds `members` to the null-check members: the methods the runtime map resolved to
+    /// a null-check role (`checkNotNullParameter`, `checkNotNullExpressionValue`,
+    /// `checkNotNull` and their pre-1.4 forms, `docs/KOTLIN.md` §2.2), each of which
+    /// returns only when its first argument is not `null`. Empty for a Java unit. Kept
+    /// sorted and without duplicates, whatever the order given; several calls
+    /// accumulate. One work unit per member, on the terms of
+    /// [`kotlin_methods`](Self::kotlin_methods): past the limit the list is not extended.
+    pub fn null_checks(&mut self, members: Vec<MethodId>) {
+        if self.out.kotlin_exhausted || members.is_empty() || !self.charge_kotlin(members.len()) {
+            return;
+        }
+        self.null_checks.extend(members);
+    }
+
     /// The finished set.
     #[must_use]
-    pub fn finish(self) -> UnitSignatures {
+    pub fn finish(mut self) -> UnitSignatures {
+        self.out.null_checks = self.null_checks.into_iter().collect();
         self.out
     }
 
     /// The finished set, its work charged to `fuel`; when `fuel` holds less, the set is
     /// marked exhausted ([`UnitSignatures::budget_exhausted`]) and `fuel` is emptied.
     #[must_use]
-    pub fn finish_charged(self, fuel: &mut Fuel) -> UnitSignatures {
+    pub fn finish_charged(mut self, fuel: &mut Fuel) -> UnitSignatures {
+        self.out.null_checks = self.null_checks.into_iter().collect();
         let mut out = self.out;
         if fuel.consume(self.work).is_err() {
             out.exhausted = true;
+        }
+        // The Kotlin facts' work comes after the declarations', and too little fuel for it
+        // marks only the facts (`kotlin_work` is 0 for a Java unit).
+        if self.kotlin_work > 0 {
+            let have = fuel.remaining();
+            if have < self.kotlin_work {
+                out.kotlin_exhausted = true;
+            }
+            let _ = fuel.consume(self.kotlin_work.min(have));
         }
         out
     }

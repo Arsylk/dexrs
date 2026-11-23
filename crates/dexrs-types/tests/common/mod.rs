@@ -64,17 +64,9 @@ pub fn android_set() -> Option<&'static ClassSet> {
     SET.as_ref()
 }
 
-fn build_android_set() -> Option<ClassSet> {
-    let path = Path::new(ANDROID_JAR);
-    if !path.exists() {
-        eprintln!("no framework class set: {ANDROID_JAR} is missing");
-        return None;
-    }
-    let t = Instant::now();
+fn add_jar(builder: &mut ClassSetBuilder, path: &Path) -> usize {
     let bytes = std::fs::read(path).unwrap();
     let zip = ZipArchive::parse(&bytes).unwrap();
-    let mut builder = ClassSetBuilder::new();
-    builder.set_label("android-37.0/android.jar");
     let mut n = 0;
     for entry in zip.entries() {
         let entry = entry.unwrap();
@@ -91,12 +83,41 @@ fn build_android_set() -> Option<ClassSet> {
             n += 1;
         }
     }
+    n
+}
+
+fn build_android_set() -> Option<ClassSet> {
+    let path = Path::new(ANDROID_JAR);
+    if !path.exists() {
+        eprintln!("no framework class set: {ANDROID_JAR} is missing");
+        return None;
+    }
+    let t = Instant::now();
+    let mut builder = ClassSetBuilder::new();
+    builder.set_label("android-37.0/android.jar");
+    let n = add_jar(&mut builder, path);
     let set = ClassSet::from_bytes(builder.build().unwrap()).unwrap();
     eprintln!(
         "framework class set: {n} classes of android.jar in {:.2} s",
         t.elapsed().as_secs_f64()
     );
     Some(set)
+}
+
+/// Builds a framework class set combining `android.jar` and `extra_jars` (such as a Kotlin
+/// fixture set's recorded classpath jars).
+pub fn class_set_with_jars(extra_jars: &[std::path::PathBuf]) -> Option<ClassSet> {
+    let path = Path::new(ANDROID_JAR);
+    if !path.exists() {
+        return None;
+    }
+    let mut builder = ClassSetBuilder::new();
+    builder.set_label("android-37.0/android.jar+classpath");
+    add_jar(&mut builder, path);
+    for jar in extra_jars {
+        add_jar(&mut builder, jar);
+    }
+    Some(ClassSet::from_bytes(builder.build().unwrap()).unwrap())
 }
 
 fn text(u: CpUtf8<'_>) -> Option<String> {

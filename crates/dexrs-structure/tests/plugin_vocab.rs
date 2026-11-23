@@ -451,10 +451,7 @@ fn texts_and_externs_type_structure_print_and_recompile() {
         });
     }
     class.members.push(dexrs_ast::MemberAst::Method(m));
-    let unit = UnitAst {
-        top: host,
-        classes: vec![class],
-    };
+    let unit = UnitAst::new(host, vec![class]);
     // check_types and java_type over the extern calls.
     let lift = |_| None;
     let facts = UnitFacts {
@@ -1427,10 +1424,7 @@ fn structure_and_print(p: &Program<'_>, ir: &MethodIr) -> (dexrs_structure::Stru
         });
     }
     c.members.push(dexrs_ast::MemberAst::Method(m));
-    let unit = UnitAst {
-        top: class,
-        classes: vec![c],
-    };
+    let unit = UnitAst::new(class, vec![c]);
     let options = dexrs_ast::PrintOptions::default();
     let ctx = PrintContext {
         symbols: s,

@@ -223,6 +223,19 @@ pub enum Error {
     },
 }
 
+impl Error {
+    /// The error's kind, the variant's name (`UnsupportedVersion`, `Truncated`, ...): the
+    /// key under which the Kotlin plan counts decode errors in the report.
+    #[must_use]
+    pub fn kind_name(&self) -> String {
+        let debug = format!("{self:?}");
+        let end = debug
+            .find(|c: char| !c.is_ascii_alphanumeric())
+            .unwrap_or(debug.len());
+        debug.get(..end).unwrap_or("Error").to_owned()
+    }
+}
+
 impl From<dexrs_format::Error> for Error {
     fn from(e: dexrs_format::Error) -> Self {
         Self::Format(e)

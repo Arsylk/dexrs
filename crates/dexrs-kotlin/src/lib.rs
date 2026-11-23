@@ -73,17 +73,29 @@
 )]
 
 pub mod bit_encoding;
+mod check;
+pub(crate) mod coroutines;
+pub mod cx;
 mod dex;
 pub mod error;
+pub mod kir;
 pub mod km;
 mod metadata;
 mod names;
+pub mod pass;
+pub mod plan;
 mod read;
 pub mod schema;
 pub mod wire;
 
+pub use check::{
+    KotlinTypeError, KotlinTypeErrorKind, cast_prints_non_null, check_kotlin, check_kotlin_expr,
+    check_kotlin_with_fuel, kotlin_member_name, kotlin_type, kotlin_type_with_fuel, legalise,
+};
+pub use cx::{FALLBACK_PREFIX, KotlinRefusal, KotlinStage, OwnerSet, PlanCx};
 pub use dex::{MAX_HEADER_SIZE, METADATA_DESCRIPTOR, read_header, read_metadata};
 pub use error::{Error, Result};
+pub use kir::{DeletedRole, Inversion, KirOf, invert, kir_of};
 pub use km::{
     JvmFieldSignature, JvmMethodSignature, KmAnnotation, KmAnnotationArgument, KmClass,
     KmClassFlags, KmClassKind, KmClassifier, KmCompilerPluginData, KmConstantValue, KmConstructor,
@@ -102,5 +114,15 @@ pub use metadata::{
     SYNTHETIC_CLASS_KIND,
 };
 pub use names::{JvmNameResolver, PREDEFINED_STRINGS};
+pub use pass::{KotlinRow, NoOpRow, RowPlace, RowScope, early, late, passes};
+pub use plan::{
+    CandidateCounts, Census, CensusEntry, ClassMeta, Construct, DefaultStub, DefaultStubKind,
+    Instance, JudgedCensus, JudgedCounts, KotlinBudgets, KotlinOptions, KotlinPlanned,
+    KotlinProgram, KotlinUnits, LibraryDecl, LibraryMetadata, LiftOther, MAX_CLASS_FILE,
+    MachineClass, MachineKind, MappingClass, MemberDecl, MemberDeclKind, MetadataIndex,
+    ProgramFacts, PropertyGroup, ResolvedBy, RoleMember, RoleReport, RoleResolution, RuntimeMap,
+    RuntimeRole, SingletonGetter, SingletonHolder, UnitLanguage, count_concat, judge_unit,
+    languages, plan,
+};
 pub use read::{DEFAULT_MODULE_NAME, class_descriptor};
 pub use schema::MAX_DECODED_SIZE;

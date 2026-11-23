@@ -846,15 +846,28 @@ fn positions(dex: &Dex<'_>, code: &Code<'_>) -> Vec<Vec<u8>> {
     };
     match dex.debug_info(at) {
         Ok(info) => {
+            // dexdump stops emitting positions once the address passes the last
+            // instruction's start offset, which R8's shared pc2pc debug_info items rely
+            // on when shorter methods share a longer table.
+            let last_start = dexrs_insn::insns(code.insns)
+                .take_while(Result::is_ok)
+                .filter_map(Result::ok)
+                .last()
+                .map_or_else(|| code.insns_size(), |i| i.at().0);
             for p in info.positions() {
-                out.push(
-                    match p {
-                        // ART keeps the line in a u32 and dexdump prints it with %d.
-                        Ok(p) => format!("        0x{:04x} line={}", p.address.0, p.line as i32),
-                        Err(e) => format!("        <dex-rs error: {e}>"),
+                match p {
+                    // ART keeps the line in a u32 and dexdump prints it with %d.
+                    Ok(p) => {
+                        if p.address.0 > last_start {
+                            break;
+                        }
+                        out.push(
+                            format!("        0x{:04x} line={}", p.address.0, p.line as i32)
+                                .into_bytes(),
+                        );
                     }
-                    .into_bytes(),
-                );
+                    Err(e) => out.push(format!("        <dex-rs error: {e}>").into_bytes()),
+                }
             }
         }
         Err(e) => out.push(format!("        <dex-rs error: {e}>").into_bytes()),

@@ -225,3 +225,60 @@ fn the_binary_runs_both_commands() {
         .unwrap();
     assert_eq!(o.status.code(), Some(1));
 }
+
+#[cfg(feature = "smart-naming")]
+#[test]
+fn kotlin_export_with_smart_naming_is_deterministic() {
+    use std::collections::BTreeMap;
+
+    fn read_tree(dir: &std::path::Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
+        let mut out = BTreeMap::new();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.file_name().is_some_and(|n| n != "report.json") {
+                    let rel = p.strip_prefix(dir).unwrap().to_path_buf();
+                    out.insert(rel, std::fs::read(&p).unwrap());
+                }
+            }
+        }
+        out
+    }
+
+    let bin = env!("CARGO_BIN_EXE_dexrs");
+    let scratch = ScratchDir::new("dexrs-kt-smart-naming-det");
+    let fx = fixture("kotlin-classes.dex");
+    let mut trees = Vec::new();
+    for threads in ["1", "3"] {
+        let out = scratch.join(format!("t{threads}"));
+        let o = Command::new(bin)
+            .args([
+                "export",
+                "--target",
+                "kotlin",
+                "--plugins",
+                "smart-naming",
+                "--threads",
+                threads,
+                "-o",
+            ])
+            .arg(&out)
+            .arg(&fx)
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "threads={threads}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        trees.push(read_tree(&out));
+    }
+    assert!(!trees[0].is_empty(), "expected exported files");
+    assert_eq!(
+        trees[0], trees[1],
+        "--target kotlin --plugins smart-naming output differs between 1 and 3 threads"
+    );
+}

@@ -1,0 +1,502 @@
+# compiler: R8
+# compiler_version: 9.5.28
+# min_api: 26
+# common_typos_disable
+# {"id":"com.android.tools.r8.mapping","version":"2.2"}
+# pg_map_id: c4d60f26520866b37b91e3270d481a2b15d8980dfff36c46c5cd415ccf3c52bd
+# pg_map_hash: SHA-256 c4d60f26520866b37b91e3270d481a2b15d8980dfff36c46c5cd415ccf3c52bd
+fx.kotlin.lambdas.LambdasKt -> fx.kotlin.lambdas.LambdasKt:
+# {"id":"sourceFile","fileName":"Lambdas.kt"}
+    kotlin.jvm.functions.Function1 square -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Ll;"}
+    kotlin.jvm.functions.Function2 add -> b
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Lm;"}
+    kotlin.jvm.functions.Function0 noArgs -> c
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Lm;"}
+    kotlin.jvm.functions.Function1 unitLambda -> d
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Ll;"}
+    kotlin.jvm.functions.Function1 anon -> e
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Ll;"}
+    1:8:kotlin.jvm.functions.Function1 getSquare():11:11 -> <clinit>
+    1:8:void <clinit>():11 -> <clinit>
+    9:15:kotlin.jvm.functions.Function2 getAdd():12:12 -> <clinit>
+    9:15:void <clinit>():12 -> <clinit>
+    16:23:kotlin.jvm.functions.Function0 getNoArgs():13:13 -> <clinit>
+    16:23:void <clinit>():13 -> <clinit>
+    24:30:kotlin.jvm.functions.Function1 getUnitLambda():14:14 -> <clinit>
+    24:30:void <clinit>():14 -> <clinit>
+    31:39:long accumulate(java.util.List):92:92 -> <clinit>
+    31:39:void <clinit>():92 -> <clinit>
+    4:33:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):2199:2199 -> accumulate
+    4:33:long accumulate(java.util.List):33 -> accumulate
+    4:22:int applyTwice(int,kotlin.jvm.functions.Function1):18:18 -> applyTwice
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(ILe;)I"}
+    1:6:long accumulate(java.util.List):40:40 -> callable
+    1:6:java.util.concurrent.Callable callable(int):40 -> callable
+    1:1:int combine(int,int,kotlin.jvm.functions.Function2):20:20 -> combine
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(IILf;)I"}
+    1:2:kotlin.jvm.functions.Function0 counterClosure():24:24 -> counterClosure
+      # {"id":"com.android.tools.r8.residualsignature","signature":"()Ld;"}
+    3:5:long accumulate(java.util.List):40:40 -> counterClosure
+    3:5:void kotlin.jvm.internal.Ref$IntRef.<init>():40 -> counterClosure
+    3:5:kotlin.jvm.functions.Function0 counterClosure():24 -> counterClosure
+    6:11:kotlin.jvm.functions.Function0 counterClosure():25:25 -> counterClosure
+    1:6:long accumulate(java.util.List):77:77 -> curried
+    1:6:kotlin.jvm.functions.Function1 curried(int):77 -> curried
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(I)Le;"}
+    4:10:long accumulate(java.util.List):61:61 -> exclaim
+    4:10:java.lang.String exclaim(java.lang.String):61 -> exclaim
+    4:30:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):296:296 -> firstBig
+    4:30:int firstBig(java.util.List):80 -> firstBig
+    31:41:long accumulate(java.util.List):80:80 -> firstBig
+    31:41:int firstBig(java.util.List):80 -> firstBig
+    1:3:kotlin.jvm.functions.Function2 getAdd():12:12 -> getAdd
+      # {"id":"com.android.tools.r8.residualsignature","signature":"()Lf;"}
+    1:3:long accumulate(java.util.List):92:92 -> getAnon
+    1:3:kotlin.jvm.functions.Function1 getAnon():92 -> getAnon
+      # {"id":"com.android.tools.r8.residualsignature","signature":"()Le;"}
+    1:3:kotlin.jvm.functions.Function0 getNoArgs():13:13 -> getNoArgs
+      # {"id":"com.android.tools.r8.residualsignature","signature":"()Ld;"}
+    1:2:Function1 getNullableFn():0:0 -> getNullableFn
+      # {"id":"com.android.tools.r8.synthesized"}
+      # {"id":"com.android.tools.r8.residualsignature","signature":"()Le;"}
+    1:3:kotlin.jvm.functions.Function1 getSquare():11:11 -> getSquare
+      # {"id":"com.android.tools.r8.residualsignature","signature":"()Le;"}
+    1:3:kotlin.jvm.functions.Function1 getUnitLambda():14:14 -> getUnitLambda
+      # {"id":"com.android.tools.r8.residualsignature","signature":"()Le;"}
+    1:8:long accumulate(java.util.List):54:54 -> isEven
+    1:8:boolean isEven(int):54 -> isEven
+    4:29:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):2199:2199 -> labeled
+    4:29:int labeled(java.util.List):84 -> labeled
+    1:10:long accumulate(java.util.List):115:115 -> main
+    1:10:void main():115 -> main
+    11:11:void main(java.lang.String[]):0:0 -> main
+    1:1:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):777:777 -> references
+    1:1:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):64 -> references
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Ljava/util/List;Lp;)Ljava/lang/String;"}
+    2:2:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):873:873 -> references
+    2:2:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):64 -> references
+    3:3:long accumulate(java.util.List):64:64 -> references
+    3:3:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):64 -> references
+    4:4:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):873:873 -> references
+    4:4:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):64 -> references
+    5:5:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1745:1745 -> references
+    5:5:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):65 -> references
+    6:6:long accumulate(java.util.List):39:39 -> references
+    6:6:int kotlin.collections.CollectionsKt__IterablesKt.collectionSizeOrDefault(java.lang.Iterable,int):39 -> references
+    6:6:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):123 -> references
+    7:7:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1745:1745 -> references
+    7:7:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):65 -> references
+    8:9:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1820:1821 -> references
+    8:9:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):65 -> references
+    10:10:long accumulate(java.util.List):65:65 -> references
+    10:10:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):65 -> references
+    11:11:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1821:1821 -> references
+    11:11:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):65 -> references
+    12:12:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1745:1745 -> references
+    12:12:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):66 -> references
+    13:13:long accumulate(java.util.List):39:39 -> references
+    13:13:int kotlin.collections.CollectionsKt__IterablesKt.collectionSizeOrDefault(java.lang.Iterable,int):39 -> references
+    13:13:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):128 -> references
+    14:14:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1745:1745 -> references
+    14:14:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):66 -> references
+    15:16:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1820:1821 -> references
+    15:16:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):66 -> references
+    17:17:long accumulate(java.util.List):66:66 -> references
+    17:17:java.lang.Object fx.kotlin.lambdas.LambdasKt$references$unbound$1.invoke(java.lang.Object,java.lang.Object):66 -> references
+    17:17:int references$lambda$0$0(kotlin.reflect.KFunction,fx.kotlin.lambdas.Scaler,int):66 -> references
+    17:17:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):130 -> references
+    18:18:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1821:1821 -> references
+    18:18:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):66 -> references
+    19:19:long accumulate(java.util.List):67:67 -> references
+    19:19:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):67 -> references
+    20:20:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1745:1745 -> references
+    20:20:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):67 -> references
+    21:21:long accumulate(java.util.List):39:39 -> references
+    21:21:int kotlin.collections.CollectionsKt__IterablesKt.collectionSizeOrDefault(java.lang.Iterable,int):39 -> references
+    21:21:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):132 -> references
+    22:22:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1745:1745 -> references
+    22:22:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):67 -> references
+    23:24:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1820:1821 -> references
+    23:24:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):67 -> references
+    25:25:long accumulate(java.util.List):67:67 -> references
+    25:25:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):67 -> references
+    26:26:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1821:1821 -> references
+    26:26:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):67 -> references
+    27:27:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1745:1745 -> references
+    27:27:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):68 -> references
+    28:28:long accumulate(java.util.List):39:39 -> references
+    28:28:int kotlin.collections.CollectionsKt__IterablesKt.collectionSizeOrDefault(java.lang.Iterable,int):39 -> references
+    28:28:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):136 -> references
+    29:29:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1745:1745 -> references
+    29:29:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):68 -> references
+    30:31:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1820:1821 -> references
+    30:31:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):68 -> references
+    32:32:long accumulate(java.util.List):58:58 -> references
+    32:32:java.lang.String fx.kotlin.lambdas.Scaler.getLabel():58 -> references
+    32:32:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):68 -> references
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(2)"]}
+    33:33:long accumulate(java.util.List):58:58 -> references
+    33:33:java.lang.String fx.kotlin.lambdas.Scaler.getLabel():58 -> references
+    33:33:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):68 -> references
+    34:34:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1821:1821 -> references
+    34:34:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):68 -> references
+    35:35:long accumulate(java.util.List):69:69 -> references
+    35:35:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):69 -> references
+    36:36:java.util.List kotlin.collections.CollectionsKt__CollectionsJVMKt.listOf(java.lang.Object):21:21 -> references
+    36:36:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):69 -> references
+    37:37:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1745:1745 -> references
+    37:37:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):69 -> references
+    38:38:long accumulate(java.util.List):39:39 -> references
+    38:38:int kotlin.collections.CollectionsKt__IterablesKt.collectionSizeOrDefault(java.lang.Iterable,int):39 -> references
+    38:38:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):140 -> references
+    39:39:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1745:1745 -> references
+    39:39:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):69 -> references
+    40:41:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1820:1821 -> references
+    40:41:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):69 -> references
+    42:42:long accumulate(java.util.List):69:69 -> references
+    42:42:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):69 -> references
+    43:43:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1821:1821 -> references
+    43:43:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):69 -> references
+    44:44:long accumulate(java.util.List):70:70 -> references
+    44:44:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):70 -> references
+    45:45:java.util.List kotlin.collections.CollectionsKt__CollectionsJVMKt.listOf(java.lang.Object):21:21 -> references
+    45:45:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):70 -> references
+    46:46:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1745:1745 -> references
+    46:46:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):70 -> references
+    47:47:long accumulate(java.util.List):39:39 -> references
+    47:47:int kotlin.collections.CollectionsKt__IterablesKt.collectionSizeOrDefault(java.lang.Iterable,int):39 -> references
+    47:47:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):144 -> references
+    48:48:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1745:1745 -> references
+    48:48:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):70 -> references
+    49:50:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1820:1821 -> references
+    49:50:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):70 -> references
+    51:51:long accumulate(java.util.List):70:70 -> references
+    51:51:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):70 -> references
+    52:52:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1821:1821 -> references
+    52:52:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):70 -> references
+    53:53:long accumulate(java.util.List):71:71 -> references
+    53:53:java.lang.String references(java.util.List,fx.kotlin.lambdas.Scaler):71 -> references
+    4:15:long accumulate(java.util.List):43:43 -> runLater
+    4:15:java.lang.Thread runLater(kotlin.jvm.functions.Function0):43 -> runLater
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Ld;)Ljava/lang/Thread;"}
+    4:10:long accumulate(java.util.List):38:38 -> runnable
+    4:10:java.lang.Runnable runnable(java.lang.String):38 -> runnable
+    4:8:long accumulate(java.util.List):46:46 -> sortedByLength
+    4:8:java.util.List sortedByLength(java.util.List):46 -> sortedByLength
+    9:16:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.sortedWith(java.lang.Iterable,java.util.Comparator):1258:1258 -> sortedByLength
+    9:16:java.util.List sortedByLength(java.util.List):46 -> sortedByLength
+    17:24:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.toList(java.lang.Iterable):1503:1503 -> sortedByLength
+    17:24:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.sortedWith(java.lang.Iterable,java.util.Comparator):1258 -> sortedByLength
+    17:24:java.util.List sortedByLength(java.util.List):46 -> sortedByLength
+    25:30:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.toMutableList(java.util.Collection):1525:1525 -> sortedByLength
+    25:30:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.toList(java.lang.Iterable):1506 -> sortedByLength
+    25:30:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.sortedWith(java.lang.Iterable,java.util.Comparator):1258 -> sortedByLength
+    25:30:java.util.List sortedByLength(java.util.List):46 -> sortedByLength
+    31:34:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.toList(java.lang.Iterable):1505:1505 -> sortedByLength
+    31:34:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.sortedWith(java.lang.Iterable,java.util.Comparator):1258 -> sortedByLength
+    31:34:java.util.List sortedByLength(java.util.List):46 -> sortedByLength
+    35:42:java.util.List kotlin.collections.CollectionsKt__CollectionsJVMKt.listOf(java.lang.Object):21:21 -> sortedByLength
+    35:42:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.toList(java.lang.Iterable):1505 -> sortedByLength
+    35:42:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.sortedWith(java.lang.Iterable,java.util.Comparator):1258 -> sortedByLength
+    35:42:java.util.List sortedByLength(java.util.List):46 -> sortedByLength
+    43:45:long accumulate(java.util.List):46:46 -> sortedByLength
+    43:45:java.util.List sortedByLength(java.util.List):46 -> sortedByLength
+    46:51:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.sortedWith(java.lang.Iterable,java.util.Comparator):4167:4167 -> sortedByLength
+    46:51:java.util.List sortedByLength(java.util.List):46 -> sortedByLength
+    52:54:void kotlin.collections.ArraysKt___ArraysJvmKt.sortWith(java.lang.Object[],java.util.Comparator):0:0 -> sortedByLength
+    52:54:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.sortedWith(java.lang.Iterable,java.util.Comparator):1260 -> sortedByLength
+    52:54:java.util.List sortedByLength(java.util.List):46 -> sortedByLength
+    55:60:void kotlin.collections.ArraysKt___ArraysJvmKt.sortWith(java.lang.Object[],java.util.Comparator):2206:2206 -> sortedByLength
+    55:60:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.sortedWith(java.lang.Iterable,java.util.Comparator):1260 -> sortedByLength
+    55:60:java.util.List sortedByLength(java.util.List):46 -> sortedByLength
+    61:64:kotlin.jvm.functions.Function0 getNoArgs():13:13 -> sortedByLength
+    61:64:java.util.List kotlin.collections.ArraysUtilJVM.asList(java.lang.Object[]):13 -> sortedByLength
+    61:64:java.util.List kotlin.collections.ArraysKt___ArraysJvmKt.asList(java.lang.Object[]):134 -> sortedByLength
+    61:64:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.sortedWith(java.lang.Iterable,java.util.Comparator):1260 -> sortedByLength
+    61:64:java.util.List sortedByLength(java.util.List):46 -> sortedByLength
+    65:68:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):1821:1821 -> sortedByLength
+    65:68:java.util.List kotlin.collections.ArraysKt___ArraysJvmKt.asList(java.lang.Object[]):67 -> sortedByLength
+    65:68:java.util.List kotlin.collections.CollectionsKt___CollectionsKt.sortedWith(java.lang.Iterable,java.util.Comparator):1260 -> sortedByLength
+    65:68:java.util.List sortedByLength(java.util.List):46 -> sortedByLength
+    7:22:long accumulate(java.util.List):49:49 -> transformAll
+    7:22:int[] transformAll(int[],fx.kotlin.lambdas.Transformer):49 -> transformAll
+      # {"id":"com.android.tools.r8.residualsignature","signature":"([ILq;)[I"}
+    1:1:long accumulate(java.util.List):101:101 -> useAll
+    1:1:java.lang.String useAll():101 -> useAll
+    2:2:long accumulate(java.util.List):102:102 -> useAll
+    2:2:java.lang.String useAll():102 -> useAll
+    3:3:long accumulate(java.util.List):103:103 -> useAll
+    3:3:java.lang.String useAll():103 -> useAll
+    4:4:long accumulate(java.util.List):104:104 -> useAll
+    4:4:java.lang.String useAll():104 -> useAll
+    5:5:long accumulate(java.util.List):105:105 -> useAll
+    5:5:java.lang.String useAll():105 -> useAll
+    6:6:long accumulate(java.util.List):107:107 -> useAll
+    6:6:java.lang.String useAll():107 -> useAll
+    7:7:long accumulate(java.util.List):106:106 -> useAll
+    7:7:java.lang.String useAll():106 -> useAll
+    8:8:long accumulate(java.util.List):107:107 -> useAll
+    8:8:java.lang.String useAll():107 -> useAll
+    9:9:long accumulate(java.util.List):108:108 -> useAll
+    9:9:java.lang.String useAll():108 -> useAll
+    10:10:long accumulate(java.util.List):107:107 -> useAll
+    10:10:java.lang.String useAll():107 -> useAll
+    11:11:long accumulate(java.util.List):108:108 -> useAll
+    11:11:java.lang.String useAll():108 -> useAll
+    12:12:long accumulate(java.util.List):109:109 -> useAll
+    12:12:java.lang.String useAll():109 -> useAll
+    13:13:int kotlin.collections.ArraysKt___ArraysKt.sum(int[]):27963:27963 -> useAll
+    13:13:java.lang.String useAll():109 -> useAll
+    14:14:long accumulate(java.util.List):109:109 -> useAll
+    14:14:java.lang.String useAll():109 -> useAll
+    15:15:long accumulate(java.util.List):110:110 -> useAll
+    15:15:java.lang.String useAll():110 -> useAll
+    16:16:long accumulate(java.util.List):111:111 -> useAll
+    16:16:java.lang.String useAll():111 -> useAll
+    4:14:long accumulate(java.util.List):51:51 -> useTransformer
+    4:14:int[] useTransformer(int[]):51 -> useTransformer
+    1:3:long accumulate(java.util.List):75:75 -> withReceiver
+    1:3:java.lang.String withReceiver():75 -> withReceiver
+fx.kotlin.lambdas.LambdasKt$0 -> g:
+# {"id":"sourceFile","fileName":"R8$$SyntheticClass"}
+# {"id":"com.android.tools.r8.synthesized"}
+    kotlin.jvm.internal.Ref$IntRef fx.kotlin.lambdas.LambdasKt$$InternalSyntheticLambda$1$0637eb8f8b00c14f77d2af0a8e9e037c42bf8e6357d85cb9cc79c12d5383b218$0.f$0 -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Lo;"}
+      # {"id":"com.android.tools.r8.synthesized"}
+    1:6:void LambdasKt$0.<init>(Ref$IntRef):0:0 -> <init>
+      # {"id":"com.android.tools.r8.synthesized"}
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Lo;)V"}
+    1:8:int fx.kotlin.lambdas.LambdasKt.counterClosure$lambda$0(kotlin.jvm.internal.Ref$IntRef):25:25 -> a
+    1:8:java.lang.Object LambdasKt$0.invoke():0 -> a
+      # {"id":"com.android.tools.r8.synthesized"}
+    9:13:java.lang.Object LambdasKt$0.invoke():0:0 -> a
+fx.kotlin.lambdas.LambdasKt$1 -> l:
+# {"id":"sourceFile","fileName":"R8$$SyntheticClass"}
+# {"id":"com.android.tools.r8.synthesized"}
+    byte LambdasKt$1.$r8$classId -> a
+      # {"id":"com.android.tools.r8.synthesized"}
+    1:6:void LambdasKt$1.<init>(byte):0:0 -> <init>
+      # {"id":"com.android.tools.r8.synthesized"}
+    21:23:kotlin.Unit fx.kotlin.lambdas.LambdasKt.unitLambda$lambda$0(java.lang.String):0:0 -> a
+    21:23:java.lang.Object LambdasKt$1.invoke(java.lang.Object):0 -> a
+      # {"id":"com.android.tools.r8.synthesized"}
+    24:31:kotlin.Unit fx.kotlin.lambdas.LambdasKt.unitLambda$lambda$0(java.lang.String):14:14 -> a
+    24:31:java.lang.Object LambdasKt$1.invoke(java.lang.Object):0 -> a
+    32:44:java.lang.Object LambdasKt$1.invoke(java.lang.Object):0:0 -> a
+fx.kotlin.lambdas.LambdasKt$10 -> h:
+# {"id":"sourceFile","fileName":"R8$$SyntheticClass"}
+# {"id":"com.android.tools.r8.synthesized"}
+    byte LambdasKt$10.$r8$classId -> a
+      # {"id":"com.android.tools.r8.synthesized"}
+    java.lang.String fx.kotlin.lambdas.LambdasKt$$InternalSyntheticLambda$1$73eb588a8f3212cdb6eeef55e90fa825b216541c6392551f0c6f0df7576103e7$0.f$0 -> b
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Ljava/lang/Object;"}
+      # {"id":"com.android.tools.r8.synthesized"}
+    1:8:void LambdasKt$10.<init>(java.lang.Object,byte):0:0 -> <init>
+      # {"id":"com.android.tools.r8.synthesized"}
+    10:13:void fx.kotlin.lambdas.LambdasKt.runLater$lambda$0(kotlin.jvm.functions.Function0):43:43 -> run
+    10:13:void LambdasKt$10.run():0 -> run
+      # {"id":"com.android.tools.r8.synthesized"}
+    14:15:void LambdasKt$10.run():0:0 -> run
+    16:22:void fx.kotlin.lambdas.LambdasKt.runnable$lambda$0(java.lang.String):38:38 -> run
+    16:22:void LambdasKt$10.run():0 -> run
+fx.kotlin.lambdas.LambdasKt$11 -> i:
+# {"id":"sourceFile","fileName":"R8$$SyntheticClass"}
+# {"id":"com.android.tools.r8.synthesized"}
+    5:14:int fx.kotlin.lambdas.LambdasKt.sortedByLength$lambda$0(java.lang.String,java.lang.String):46:46 -> compare
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Ljava/lang/Object;Ljava/lang/Object;)I"}
+fx.kotlin.lambdas.LambdasKt$12 -> j:
+# {"id":"sourceFile","fileName":"R8$$SyntheticClass"}
+# {"id":"com.android.tools.r8.synthesized"}
+    int fx.kotlin.lambdas.LambdasKt$$InternalSyntheticLambda$1$b0dce9898cebdc438ae9b3be3bb09e39fa50efe333c46753e00e0749e02cd554$0.f$0 -> a
+      # {"id":"com.android.tools.r8.synthesized"}
+    1:6:void LambdasKt$12.<init>(int):0:0 -> <init>
+      # {"id":"com.android.tools.r8.synthesized"}
+    7:14:kotlin.jvm.functions.Function1 fx.kotlin.lambdas.LambdasKt.curried$lambda$0(int,int):77:77 -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Ljava/lang/Object;)Ljava/lang/Object;"}
+fx.kotlin.lambdas.LambdasKt$13 -> k:
+# {"id":"sourceFile","fileName":"R8$$SyntheticClass"}
+# {"id":"com.android.tools.r8.synthesized"}
+    int fx.kotlin.lambdas.LambdasKt$$InternalSyntheticLambda$2$eb01bce18edf7a2637b0e233b43b75f56c42c60bce3fb00e588a48a75eb812e1$0.f$0 -> a
+      # {"id":"com.android.tools.r8.synthesized"}
+    int fx.kotlin.lambdas.LambdasKt$$InternalSyntheticLambda$2$eb01bce18edf7a2637b0e233b43b75f56c42c60bce3fb00e588a48a75eb812e1$0.f$1 -> b
+      # {"id":"com.android.tools.r8.synthesized"}
+    1:8:void LambdasKt$13.<init>(int,int):0:0 -> <init>
+      # {"id":"com.android.tools.r8.synthesized"}
+    7:12:int fx.kotlin.lambdas.LambdasKt.curried$lambda$0$0(int,int,int):77:77 -> a
+    7:12:java.lang.Object LambdasKt$13.invoke(java.lang.Object):0 -> a
+      # {"id":"com.android.tools.r8.synthesized"}
+    13:17:java.lang.Object LambdasKt$13.invoke(java.lang.Object):0:0 -> a
+fx.kotlin.lambdas.LambdasKt$2 -> m:
+# {"id":"sourceFile","fileName":"R8$$SyntheticClass"}
+# {"id":"com.android.tools.r8.synthesized"}
+    byte LambdasKt$2.$r8$classId -> a
+      # {"id":"com.android.tools.r8.synthesized"}
+    1:6:void LambdasKt$2.<init>(byte):0:0 -> <init>
+      # {"id":"com.android.tools.r8.synthesized"}
+    6:15:kotlin.Unit fx.kotlin.lambdas.LambdasKt.useAll$lambda$0():105:105 -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"()Ljava/lang/Object;"}
+    16:18:java.lang.String fx.kotlin.lambdas.LambdasKt.noArgs$lambda$0():13:13 -> a
+    1:18:java.lang.Integer LambdasKt$2.invoke(java.lang.Object,java.lang.Object):0:0 -> b
+      # {"id":"com.android.tools.r8.synthesized"}
+fx.kotlin.lambdas.LambdasKt$7 -> n:
+# {"id":"sourceFile","fileName":"R8$$SyntheticClass"}
+# {"id":"com.android.tools.r8.synthesized"}
+    int fx.kotlin.lambdas.LambdasKt$$InternalSyntheticLambda$1$44123a956422d1766c2526ae6b686c30a24178e46b3968aa249ecb11d55ba43d$0.f$0 -> a
+      # {"id":"com.android.tools.r8.synthesized"}
+    1:6:void LambdasKt$7.<init>(int):0:0 -> <init>
+      # {"id":"com.android.tools.r8.synthesized"}
+    5:9:java.lang.Integer fx.kotlin.lambdas.LambdasKt.callable$lambda$0(int):40:40 -> call
+      # {"id":"com.android.tools.r8.residualsignature","signature":"()Ljava/lang/Object;"}
+fx.kotlin.lambdas.LambdasKt$references$unbound$1 -> R8$$REMOVED$$CLASS$$0:
+# {"id":"sourceFile","fileName":"Lambdas.kt"}
+fx.kotlin.lambdas.Scaler -> p:
+# {"id":"sourceFile","fileName":"Lambdas.kt"}
+    int k -> a
+    1:6:void <init>(int):56:56 -> <init>
+fx.kotlin.lambdas.Transformer -> q:
+# {"id":"sourceFile","fileName":"Lambdas.kt"}
+kotlin.Metadata -> kotlin.Metadata:
+# {"id":"sourceFile","fileName":"Metadata.kt"}
+kotlin.Unit -> r:
+# {"id":"sourceFile","fileName":"Unit.kt"}
+    kotlin.Unit INSTANCE -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Lr;"}
+    3:5:void <init>():13:13 -> <clinit>
+    3:5:void <clinit>():0 -> <clinit>
+    6:8:void <clinit>():0:0 -> <clinit>
+    1:3:java.lang.String toString():14:14 -> toString
+kotlin.collections.ArraysKt___ArraysJvmKt -> R8$$REMOVED$$CLASS$$1:
+# {"id":"sourceFile","fileName":"_ArraysJvm.kt"}
+kotlin.collections.ArraysKt___ArraysKt -> R8$$REMOVED$$CLASS$$2:
+# {"id":"sourceFile","fileName":"_Arrays.kt"}
+kotlin.collections.ArraysUtilJVM -> R8$$REMOVED$$CLASS$$3:
+# {"id":"sourceFile","fileName":"ArraysUtilJVM.java"}
+kotlin.collections.CollectionsKt__IterablesKt -> R8$$REMOVED$$CLASS$$4:
+# {"id":"sourceFile","fileName":"Iterables.kt"}
+kotlin.collections.CollectionsKt___CollectionsKt -> R8$$REMOVED$$CLASS$$5:
+# {"id":"sourceFile","fileName":"_Collections.kt"}
+kotlin.collections.EmptyIterator -> b:
+# {"id":"sourceFile","fileName":"Collections.kt"}
+    kotlin.collections.EmptyIterator INSTANCE -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Lb;"}
+    3:5:void <init>():16:16 -> <clinit>
+    3:5:void <clinit>():0 -> <clinit>
+    6:8:void <clinit>():0:0 -> <clinit>
+    1:8:void add(java.lang.Object):0:0 -> add
+    1:2:boolean hasNext():17:17 -> hasNext
+    1:2:boolean hasPrevious():18:18 -> hasPrevious
+    1:6:java.lang.Void next():21:21 -> next
+    1:6:java.lang.Object next():16 -> next
+    1:2:int nextIndex():19:19 -> nextIndex
+    1:6:java.lang.Void previous():22:22 -> previous
+    1:6:java.lang.Object previous():16 -> previous
+    1:2:int previousIndex():20:20 -> previousIndex
+    1:8:void remove():0:0 -> remove
+    1:8:void set(java.lang.Object):0:0 -> set
+kotlin.collections.EmptyList -> c:
+# {"id":"sourceFile","fileName":"Collections.kt"}
+    kotlin.collections.EmptyList INSTANCE -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Lc;"}
+    3:5:void <init>():25:25 -> <clinit>
+    3:5:void <clinit>():0 -> <clinit>
+    6:8:void <clinit>():0:0 -> <clinit>
+    1:8:void add(int,java.lang.Object):0:0 -> add
+    9:9:boolean add(java.lang.Object):0:0 -> add
+    1:8:boolean addAll(int,java.util.Collection):0:0 -> addAll
+    9:9:boolean addAll(java.util.Collection):0:0 -> addAll
+    1:8:void clear():0:0 -> clear
+    1:2:boolean contains(java.lang.Object):25:25 -> contains
+    4:8:boolean containsAll(java.util.Collection):35:35 -> containsAll
+    1:16:boolean equals(java.lang.Object):28:28 -> equals
+    1:25:java.lang.Void get(int):37:37 -> get
+    1:25:java.lang.Object get(int):25 -> get
+    1:2:int hashCode():29:29 -> hashCode
+    1:2:int indexOf(java.lang.Object):25:25 -> indexOf
+    1:2:boolean isEmpty():33:33 -> isEmpty
+    1:3:java.util.Iterator iterator():41:41 -> iterator
+    1:2:int lastIndexOf(java.lang.Object):25:25 -> lastIndexOf
+    3:5:java.util.ListIterator listIterator(int):45:45 -> listIterator
+    6:25:java.util.ListIterator listIterator(int):44:44 -> listIterator
+    26:26:java.util.ListIterator listIterator():42:42 -> listIterator
+    1:8:java.lang.Object remove(int):0:0 -> remove
+    9:9:boolean remove(java.lang.Object):0:0 -> remove
+    1:8:boolean removeAll(java.util.Collection):0:0 -> removeAll
+    1:8:boolean retainAll(java.util.Collection):0:0 -> retainAll
+    1:8:java.lang.Object set(int,java.lang.Object):0:0 -> set
+    1:2:int getSize():32:32 -> size
+    1:2:int size():25 -> size
+    6:33:java.util.List subList(int,int):50:50 -> subList
+    1:3:java.lang.Object[] toArray(java.lang.Object[]):0:0 -> toArray
+    4:11:java.lang.Object[] kotlin.jvm.internal.CollectionToArray.toArray(java.util.Collection,java.lang.Object[]):111:111 -> toArray
+    4:11:java.lang.Object[] toArray(java.lang.Object[]):0 -> toArray
+    12:17:java.lang.Object[] kotlin.jvm.internal.CollectionToArray.toArray(java.util.Collection,java.lang.Object[]):40:40 -> toArray
+    12:17:java.lang.Object[] toArray(java.lang.Object[]):0 -> toArray
+    18:21:java.lang.Object[] kotlin.jvm.internal.CollectionToArray.toArray(java.util.Collection,java.lang.Object[]):113:113 -> toArray
+    18:21:java.lang.Object[] toArray(java.lang.Object[]):0 -> toArray
+    22:27:java.lang.Object[] kotlin.jvm.internal.CollectionToArray.toArray(java.util.Collection,java.lang.Object[]):114:114 -> toArray
+    22:27:java.lang.Object[] toArray(java.lang.Object[]):0 -> toArray
+    28:33:java.lang.Object[] kotlin.jvm.internal.CollectionToArray.toArray(java.util.Collection,java.lang.Object[]):40:40 -> toArray
+    28:33:java.lang.Object[] toArray(java.lang.Object[]):0 -> toArray
+    34:57:java.lang.Object[] kotlin.jvm.internal.CollectionToArray.toArray(java.util.Collection,java.lang.Object[]):45:45 -> toArray
+    34:57:java.lang.Object[] toArray(java.lang.Object[]):0 -> toArray
+    58:63:java.lang.Object[] kotlin.jvm.internal.CollectionToArray.toArray(java.util.Collection,java.lang.Object[]):119:119 -> toArray
+    58:63:java.lang.Object[] toArray(java.lang.Object[]):0 -> toArray
+    64:66:java.lang.Object[] kotlin.jvm.internal.CollectionToArray.toArray(java.util.Collection,java.lang.Object[]):120:120 -> toArray
+    64:66:java.lang.Object[] toArray(java.lang.Object[]):0 -> toArray
+    67:87:java.lang.Object[] kotlin.jvm.internal.CollectionToArray.toArray(java.util.Collection,java.lang.Object[]):121:121 -> toArray
+    67:87:java.lang.Object[] toArray(java.lang.Object[]):0 -> toArray
+    88:93:java.lang.Object[] kotlin.jvm.internal.CollectionToArray.toArray(java.util.Collection,java.lang.Object[]):127:127 -> toArray
+    88:93:java.lang.Object[] toArray(java.lang.Object[]):0 -> toArray
+    94:99:java.lang.Object[] kotlin.jvm.internal.CollectionToArray.toArray(java.util.Collection,java.lang.Object[]):130:130 -> toArray
+    94:99:java.lang.Object[] toArray(java.lang.Object[]):0 -> toArray
+    100:107:java.lang.Object[] kotlin.jvm.internal.CollectionToArray.toArray(java.util.Collection,java.lang.Object[]):132:132 -> toArray
+    100:107:java.lang.Object[] toArray(java.lang.Object[]):0 -> toArray
+    108:110:java.lang.Object[] kotlin.jvm.internal.CollectionToArray.toArray(java.util.Collection,java.lang.Object[]):49:49 -> toArray
+    108:110:java.lang.Object[] toArray(java.lang.Object[]):0 -> toArray
+    111:115:java.lang.Object[] kotlin.jvm.internal.CollectionToArray.toArray(java.util.Collection,java.lang.Object[]):52:52 -> toArray
+    111:115:java.lang.Object[] toArray(java.lang.Object[]):0 -> toArray
+    116:116:java.lang.Object[] kotlin.jvm.internal.CollectionToArray.toArray(java.util.Collection):89:89 -> toArray
+    116:116:java.lang.Object[] toArray():0 -> toArray
+    117:118:java.lang.Object[] kotlin.jvm.internal.CollectionToArray.toArray(java.util.Collection):91:92 -> toArray
+    117:118:java.lang.Object[] toArray():0 -> toArray
+    119:119:java.lang.Object[] kotlin.jvm.internal.CollectionToArray.toArray(java.util.Collection):27:27 -> toArray
+    119:119:java.lang.Object[] toArray():0 -> toArray
+    120:120:java.lang.Object[] kotlin.jvm.internal.CollectionToArray.toArray(java.util.Collection):25:25 -> toArray
+    120:120:java.lang.Object[] toArray():0 -> toArray
+    121:123:java.lang.Object[] kotlin.jvm.internal.CollectionToArray.toArray(java.util.Collection):97:99 -> toArray
+    121:123:java.lang.Object[] toArray():0 -> toArray
+    124:124:java.lang.Object[] kotlin.jvm.internal.CollectionToArray.toArray(java.util.Collection):105:105 -> toArray
+    124:124:java.lang.Object[] toArray():0 -> toArray
+    125:125:java.lang.Object[] kotlin.jvm.internal.CollectionToArray.toArray(java.util.Collection):108:108 -> toArray
+    125:125:java.lang.Object[] toArray():0 -> toArray
+    126:126:java.lang.Object[] kotlin.jvm.internal.CollectionToArray.toArray(java.util.Collection):110:110 -> toArray
+    126:126:java.lang.Object[] toArray():0 -> toArray
+    127:127:java.lang.Object[] kotlin.jvm.internal.CollectionToArray.toArray(java.util.Collection):26:26 -> toArray
+    127:127:java.lang.Object[] toArray():0 -> toArray
+    1:3:java.lang.String toString():30:30 -> toString
+kotlin.jvm.functions.Function0 -> d:
+# {"id":"sourceFile","fileName":"Functions.kt"}
+    java.lang.Object invoke() -> a
+kotlin.jvm.functions.Function1 -> e:
+# {"id":"sourceFile","fileName":"Functions.kt"}
+    java.lang.Object invoke(java.lang.Object) -> a
+kotlin.jvm.functions.Function2 -> f:
+# {"id":"sourceFile","fileName":"Functions.kt"}
+    java.lang.Object invoke(java.lang.Object,java.lang.Object) -> b
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Integer;"}
+kotlin.jvm.internal.CollectionToArray -> a:
+# {"id":"sourceFile","fileName":"CollectionToArray.kt"}
+    java.lang.Object[] EMPTY -> a
+    2:6:void <clinit>():14:14 -> <clinit>
+    1:3:java.util.List kotlin.collections.CollectionsKt__CollectionsKt.listOf(java.lang.Object[]):81:81 -> a
+    4:7:java.util.List kotlin.collections.ArraysUtilJVM.asList(java.lang.Object[]):13:13 -> a
+    4:7:java.util.List kotlin.collections.ArraysKt___ArraysJvmKt.asList(java.lang.Object[]):134 -> a
+    4:7:java.util.List kotlin.collections.CollectionsKt__CollectionsKt.listOf(java.lang.Object[]):81 -> a
+    8:11:java.util.List kotlin.collections.ArraysKt___ArraysJvmKt.asList(java.lang.Object[]):134:134 -> a
+    8:11:java.util.List kotlin.collections.CollectionsKt__CollectionsKt.listOf(java.lang.Object[]):81 -> a
+    12:14:java.util.List kotlin.collections.CollectionsKt__CollectionsKt.listOf(java.lang.Object[]):81:81 -> a
+kotlin.jvm.internal.Ref$IntRef -> o:
+# {"id":"sourceFile","fileName":"Ref.java"}
+    int element -> a
+    1:7:java.lang.String toString():45:45 -> toString

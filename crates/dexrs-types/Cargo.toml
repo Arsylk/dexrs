@@ -17,6 +17,7 @@ dexrs-lift = { workspace = true }
 dexrs-container = { workspace = true }
 dexrs-classfile = { workspace = true }
 dexrs-testkit = { workspace = true }
+dexrs-json = { workspace = true }
 
 [lints]
 workspace = true

@@ -1,0 +1,2 @@
+# The JVM-default mode of mobywatel's 266 interfaces: default methods only, no DefaultImpls.
+-jvm-default=no-compatibility

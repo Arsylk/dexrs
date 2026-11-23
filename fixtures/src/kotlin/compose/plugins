@@ -1,0 +1,3 @@
+# kotlinc compiler plugins (-Xplugin), jar names under the lib directory of the kotlinc that
+# builds the fixtures: the Compose compiler plugin bundled with kotlinc 2.4.21.
+compose-compiler-plugin.jar

@@ -1,0 +1,4 @@
+# The class path kotlinc, d8 and R8 were given for kotlin-lambdas (the stdlib first), as Maven
+# coordinates (@aar: the classes.jar of the Android archive) with the SHA-256 of each jar.
+# The .r8o and .r8s variants took these jars as program input.
+org.jetbrains.kotlin:kotlin-stdlib:2.4.21 bd8250210584cb659847dce9cda660f8e9906e5def7fbebcea93dc6dcb6a88a3

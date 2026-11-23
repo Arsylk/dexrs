@@ -1,0 +1,74 @@
+# compiler: R8
+# compiler_version: 9.5.28
+# min_api: 26
+# common_typos_disable
+# {"id":"com.android.tools.r8.mapping","version":"2.2"}
+# pg_map_id: df9f8664fcac7b22b657105d5cd063daf6afc3bebbf36c5d33303a864931246a
+# pg_map_hash: SHA-256 df9f8664fcac7b22b657105d5cd063daf6afc3bebbf36c5d33303a864931246a
+fx.kotlin.basics.Account -> R8$$REMOVED$$CLASS$$0:
+# {"id":"sourceFile","fileName":"Basics.kt"}
+fx.kotlin.basics.BasicsKt -> fx.kotlin.basics.BasicsKt:
+# {"id":"sourceFile","fileName":"Basics.kt"}
+    int counter -> a
+    1:2:int add(int,int):0:0 -> add
+    1:7:int scopes(java.lang.String):85:85 -> bump
+    1:7:void bump():85 -> bump
+    1:9:int clampToLimit(int):0:0 -> clampToLimit
+    3:5:java.lang.String describe(java.lang.Object):43:43 -> describe
+    6:9:java.lang.String describe(java.lang.Object):45:45 -> describe
+    10:30:java.lang.String describe(java.lang.Object):46:46 -> describe
+    31:35:java.lang.String describe(java.lang.Object):48:48 -> describe
+    4:22:java.lang.Character kotlin.text.StringsKt___StringsKt.firstOrNull(java.lang.CharSequence):124:124 -> firstUpper
+    4:22:java.lang.Character firstUpper(java.lang.String):27 -> firstUpper
+    23:36:java.lang.Character firstUpper(java.lang.String):27:27 -> firstUpper
+    1:8:int forceLength(java.lang.String):30:30 -> forceLength
+    1:3:int getCounter():5:5 -> getCounter
+    1:5:int getDoubled():7:7 -> getDoubled
+    1:3:java.lang.String getGreeting():4:4 -> getGreeting
+    3:9:int lengthOrZero(java.lang.String):24:24 -> lengthOrZero
+    1:1:int scopes(java.lang.String):89:89 -> main
+    1:1:void main():89 -> main
+    2:2:java.lang.CharSequence kotlin.text.StringsKt__StringsKt.trim(java.lang.CharSequence):1773:1773 -> main
+    2:2:void fx.kotlin.basics.Account.setLabel(java.lang.String):71 -> main
+    2:2:void main():92 -> main
+    3:3:java.lang.CharSequence kotlin.text.StringsKt__StringsKt.trim(java.lang.CharSequence):1775:1775 -> main
+    3:3:void fx.kotlin.basics.Account.setLabel(java.lang.String):71 -> main
+    3:3:void main():92 -> main
+    4:4:boolean kotlin.text.CharsKt__CharJVMKt.isWhitespace(char):103:103 -> main
+    4:4:java.lang.CharSequence kotlin.text.StringsKt__StringsKt.trim(java.lang.CharSequence):175 -> main
+    4:4:void fx.kotlin.basics.Account.setLabel(java.lang.String):71 -> main
+    4:4:void main():92 -> main
+    5:5:java.lang.CharSequence kotlin.text.StringsKt__StringsKt.trim(java.lang.CharSequence):1790:1790 -> main
+    5:5:void fx.kotlin.basics.Account.setLabel(java.lang.String):71 -> main
+    5:5:void main():92 -> main
+    6:6:int scopes(java.lang.String):71:71 -> main
+    6:6:void fx.kotlin.basics.Account.setLabel(java.lang.String):71 -> main
+    6:6:void main():92 -> main
+    7:7:int scopes(java.lang.String):93:93 -> main
+    7:7:void main():93 -> main
+    8:8:int scopes(java.lang.String):94:94 -> main
+    8:8:void main():94 -> main
+    9:9:int scopes(java.lang.String):69:69 -> main
+    9:9:java.lang.String fx.kotlin.basics.Account.getLabel():69 -> main
+    9:9:void main():95 -> main
+    10:10:int scopes(java.lang.String):95:95 -> main
+    10:10:void main():95 -> main
+    11:11:void main(java.lang.String[]):0:0 -> main
+    5:9:int nameOrEarly(java.lang.String):37:37 -> nameOrEarly
+    1:1:int scopes(java.lang.String):61:61 -> nullableInt
+    1:1:java.lang.Integer nullableInt(java.lang.Integer,java.lang.Integer):61 -> nullableInt
+    4:11:java.lang.String requireName(java.lang.String):33:33 -> requireName
+    3:8:int scopes(java.lang.String):53:53 -> scopes
+    9:16:int scopes(java.lang.String):54:54 -> scopes
+    17:26:int scopes(java.lang.String):55:55 -> scopes
+    27:32:int scopes(java.lang.String):57:57 -> scopes
+    1:3:int getCounter():5:5 -> setCounter
+    1:3:void setCounter(int):5 -> setCounter
+kotlin.Metadata -> kotlin.Metadata:
+# {"id":"sourceFile","fileName":"Metadata.kt"}
+kotlin.text.CharsKt__CharJVMKt -> R8$$REMOVED$$CLASS$$1:
+# {"id":"sourceFile","fileName":"CharJVM.kt"}
+kotlin.text.StringsKt__StringsKt -> R8$$REMOVED$$CLASS$$2:
+# {"id":"sourceFile","fileName":"Strings.kt"}
+kotlin.text.StringsKt___StringsKt -> R8$$REMOVED$$CLASS$$3:
+# {"id":"sourceFile","fileName":"_Strings.kt"}

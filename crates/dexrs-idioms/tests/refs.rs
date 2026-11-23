@@ -198,10 +198,7 @@ fn unit() -> UnitAst {
             MemberKey::Method(M1),
         ));
     }
-    UnitAst {
-        top: top.id,
-        classes: vec![top, anon, member, local],
-    }
+    UnitAst::new(top.id, vec![top, anon, member, local])
 }
 
 /// Runs `f` with the symbols of an empty program, which name none of the toy ids.
@@ -354,10 +351,7 @@ fn static_member_qualifiers_keep_their_class() {
             MemberAst::Class(ClassId(1)),
             MemberAst::Class(ClassId(2)),
         ];
-        let mut u = UnitAst {
-            top: ClassId(0),
-            classes: vec![top, g, leaf],
-        };
+        let mut u = UnitAst::new(ClassId(0), vec![top, g, leaf]);
         let refs = printed_refs(&u, symbols);
         assert!(refs.methods.contains(&size) && refs.fields.contains(&weight));
         assert!(
@@ -437,10 +431,7 @@ fn a_class_own_code_does_not_keep_it_printed() {
             ],
         )];
         top.members = vec![MemberAst::Class(ClassId(2))];
-        let mut u = UnitAst {
-            top: ClassId(0),
-            classes: vec![top, leaf, anon],
-        };
+        let mut u = UnitAst::new(ClassId(0), vec![top, leaf, anon]);
         let all = printed_refs(&u, symbols);
         assert!(
             all.refers_to(&u, MemberKey::Class(ClassId(2))),
@@ -504,10 +495,7 @@ fn annotation_values_are_references() {
         }];
         let mut top = ClassAst::new(ClassId(0), w.ty(G), AccessFlags::PUBLIC);
         top.members = vec![MemberAst::Method(decl)];
-        let u = UnitAst {
-            top: ClassId(0),
-            classes: vec![top],
-        };
+        let u = UnitAst::new(ClassId(0), vec![top]);
         let refs = printed_refs(&u, symbols);
         assert!(refs.fields.contains(&weight), "an enum-constant value");
         for t in [ann_a, ann_b, ann_c, w.ty(LEAF), w.ty(BOX), w.ty(REF)] {

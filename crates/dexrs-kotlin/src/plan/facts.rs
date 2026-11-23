@@ -1,0 +1,1359 @@
+//! Program-wide pass facts (`docs/KOTLIN.md` §2.1): sealed hierarchies, `$WhenMappings`
+//! classes, coroutine state-machine classes, lambda-shaped classes, `$default` stubs and
+//! constructors, companions and objects, property groups, Compose singleton holders,
+//! composables and R8 coroutine-error outlines.
+//!
+//! Computed once in [`crate::plan()`] from the metadata index, the runtime map, `xrefs` and
+//! bounded lifts of mapping-class and singleton-holder `<clinit>`s, in `ClassId`/`MethodId`
+//! order so the result does not depend on the number of threads.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use dexrs_ir::{FieldTarget, InvokeKind, InvokeTarget, MethodIr, Op, Terminator, ValueId};
+use dexrs_model::{ClassDef, ClassId, FieldId, MethodId, Program, StringId, TypeId};
+
+use super::index::{MemberDeclKind, MetadataIndex, properties};
+use super::lift::Lifter;
+use super::runtime::{RuntimeMap, RuntimeRole};
+use super::shape;
+use crate::km::{KmClassKind, KmModality};
+use crate::metadata::KotlinMetadata;
+
+/// What kind of coroutine state machine a class is (`docs/KOTLIN.md` §4.2, §6.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MachineKind {
+    /// A `ContinuationImpl` subclass: the continuation of a named `suspend` function.
+    Continuation,
+    /// A `SuspendLambda` subclass: a suspend lambda.
+    SuspendLambda,
+    /// A `RestrictedContinuationImpl` subclass.
+    RestrictedContinuation,
+    /// A `RestrictedSuspendLambda` subclass (`sequence { }`, `iterator { }`).
+    RestrictedSuspendLambda,
+}
+
+impl MachineKind {
+    /// Whether this machine is a suspend lambda (restricted or not).
+    #[must_use]
+    pub const fn is_suspend_lambda(self) -> bool {
+        matches!(self, Self::SuspendLambda | Self::RestrictedSuspendLambda)
+    }
+
+    /// Whether this machine is a named-function continuation (restricted or not).
+    #[must_use]
+    pub const fn is_continuation(self) -> bool {
+        matches!(self, Self::Continuation | Self::RestrictedContinuation)
+    }
+}
+
+/// One coroutine state-machine class in the program.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MachineClass {
+    /// The state-machine class.
+    pub class: ClassId,
+    /// Its kind.
+    pub kind: MachineKind,
+    /// The nearest runtime base on its superclass chain.
+    pub base: TypeId,
+    /// For a continuation class, the named `suspend` function its `invokeSuspend` calls back
+    /// into, when uniquely identifiable without lifting.
+    pub owner_function: Option<MethodId>,
+}
+
+/// One `$WhenMappings`-shaped class (`docs/KOTLIN.md` §4.6, §6.3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MappingClass {
+    /// The mapping class.
+    pub class: ClassId,
+    /// Its static `int[]` mapping fields, in class order.
+    pub fields: Vec<FieldId>,
+    /// Whether the class carries decoded `kotlin.Metadata` (`when_mapping` census row).
+    pub has_metadata: bool,
+}
+
+/// Whether a `$default` stub belongs to a function or a constructor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DefaultStubKind {
+    /// A `static synthetic` `$default` function stub.
+    Function,
+    /// A `synthetic` `<init>` constructor stub ending in `DefaultConstructorMarker`.
+    Constructor,
+}
+
+/// One `$default` stub and the target method or constructor it forwards to (`docs/KOTLIN.md`
+/// §4.5, §6.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DefaultStub {
+    /// The stub method.
+    pub stub: MethodId,
+    /// The target method or constructor of the same class.
+    pub target: MethodId,
+    /// Function or constructor.
+    pub kind: DefaultStubKind,
+    /// Number of `int` mask parameters (`m >= 1`).
+    pub mask_count: u32,
+}
+
+/// The resolved JVM members of one `KmProperty` (`docs/KOTLIN.md` §4.9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PropertyGroup {
+    /// The class or facade whose metadata declares the property.
+    pub class: ClassId,
+    /// Its index in that metadata's `properties` list.
+    pub index: u32,
+    /// Backing field, if resolved.
+    pub field: Option<FieldId>,
+    /// Getter method, if resolved.
+    pub getter: Option<MethodId>,
+    /// Setter method, if resolved.
+    pub setter: Option<MethodId>,
+    /// Synthetic `$annotations` holder method, if resolved.
+    pub annotations: Option<MethodId>,
+    /// Synthetic `$delegate` method, if resolved.
+    pub delegate: Option<MethodId>,
+}
+
+/// One getter of a Compose singleton holder (`docs/KOTLIN.md` §4.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SingletonGetter {
+    /// The getter method on the holder.
+    pub getter: MethodId,
+    /// The static field the getter returns.
+    pub field: FieldId,
+    /// The capturing-nothing lambda block class wrapped in `composableLambdaInstance`.
+    pub block_class: ClassId,
+}
+
+/// A `ComposableSingletons$<File>Kt`-shaped holder class (`docs/KOTLIN.md` §4.4, §6.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SingletonHolder {
+    /// The holder class.
+    pub class: ClassId,
+    /// Its `INSTANCE` static field, if present.
+    pub instance_field: Option<FieldId>,
+    /// Its getters, in method order.
+    pub getters: Vec<SingletonGetter>,
+}
+
+/// The program-wide pass facts of `docs/KOTLIN.md` §2.1.
+#[derive(Clone, Debug, Default)]
+pub struct ProgramFacts {
+    sealed_subclasses: BTreeMap<ClassId, Vec<ClassId>>,
+    mapping_classes: BTreeMap<ClassId, MappingClass>,
+    machines: BTreeMap<ClassId, MachineClass>,
+    d8_lambdas: BTreeSet<ClassId>,
+    kotlin_class_lambdas: BTreeSet<ClassId>,
+    function_references: BTreeSet<ClassId>,
+    default_stubs: BTreeMap<MethodId, DefaultStub>,
+    objects: BTreeSet<ClassId>,
+    companions: BTreeMap<ClassId, ClassId>,
+    property_groups: BTreeMap<ClassId, Vec<PropertyGroup>>,
+    singleton_holders: BTreeMap<ClassId, SingletonHolder>,
+    singleton_getters: BTreeMap<MethodId, ClassId>,
+    composables: BTreeSet<MethodId>,
+    composable_callers: BTreeSet<MethodId>,
+    resume_before_invoke_outlines: BTreeSet<MethodId>,
+}
+
+impl ProgramFacts {
+    /// Direct sealed subclasses of sealed class/interface `class`.
+    #[must_use]
+    pub fn sealed_subclasses(&self, class: ClassId) -> &[ClassId] {
+        self.sealed_subclasses
+            .get(&class)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// All `$WhenMappings`-shaped classes, by id.
+    #[must_use]
+    pub fn mapping_classes(&self) -> &BTreeMap<ClassId, MappingClass> {
+        &self.mapping_classes
+    }
+
+    /// Whether `class` is a `$WhenMappings`-shaped class.
+    #[must_use]
+    pub fn is_mapping_class(&self, class: ClassId) -> bool {
+        self.mapping_classes.contains_key(&class)
+    }
+
+    /// All coroutine state-machine classes, by id.
+    #[must_use]
+    pub fn machines(&self) -> &BTreeMap<ClassId, MachineClass> {
+        &self.machines
+    }
+
+    /// The state-machine record for `class`, if it is one.
+    #[must_use]
+    pub fn machine(&self, class: ClassId) -> Option<&MachineClass> {
+        self.machines.get(&class)
+    }
+
+    /// All d8/R8 synthetic lambda-shaped classes (the `lambda.d8` census shape).
+    #[must_use]
+    pub fn d8_lambdas(&self) -> &BTreeSet<ClassId> {
+        &self.d8_lambdas
+    }
+
+    /// All concrete subclasses of the `Lambda` role (`lambda.kotlin_class`).
+    #[must_use]
+    pub fn kotlin_class_lambdas(&self) -> &BTreeSet<ClassId> {
+        &self.kotlin_class_lambdas
+    }
+
+    /// All concrete subclasses of a `FunctionReferenceImpl`-role base (`function_reference`).
+    #[must_use]
+    pub fn function_references(&self) -> &BTreeSet<ClassId> {
+        &self.function_references
+    }
+
+    /// Whether `class` is any kind of lambda-shaped class (d8/R8, `Lambda`, or function
+    /// reference).
+    #[must_use]
+    pub fn is_lambda_class(&self, class: ClassId) -> bool {
+        self.d8_lambdas.contains(&class)
+            || self.kotlin_class_lambdas.contains(&class)
+            || self.function_references.contains(&class)
+    }
+
+    /// All `$default` function and constructor stubs, by stub method id.
+    #[must_use]
+    pub fn default_stubs(&self) -> &BTreeMap<MethodId, DefaultStub> {
+        &self.default_stubs
+    }
+
+    /// The `$default` stub record for `m`, if it is one.
+    #[must_use]
+    pub fn default_stub(&self, m: MethodId) -> Option<DefaultStub> {
+        self.default_stubs.get(&m).copied()
+    }
+
+    /// All `object` / `data object` classes (by metadata or shape).
+    #[must_use]
+    pub fn objects(&self) -> &BTreeSet<ClassId> {
+        &self.objects
+    }
+
+    /// Companion object classes mapped to their enclosing outer class.
+    #[must_use]
+    pub fn companions(&self) -> &BTreeMap<ClassId, ClassId> {
+        &self.companions
+    }
+
+    /// The property groups declared by `class`'s metadata.
+    #[must_use]
+    pub fn property_groups(&self, class: ClassId) -> &[PropertyGroup] {
+        self.property_groups.get(&class).map_or(&[], Vec::as_slice)
+    }
+
+    /// All Compose singleton holders, by class id.
+    #[must_use]
+    pub fn singleton_holders(&self) -> &BTreeMap<ClassId, SingletonHolder> {
+        &self.singleton_holders
+    }
+
+    /// The holder class that defines singleton getter `m`, if any.
+    #[must_use]
+    pub fn holder_of_getter(&self, m: MethodId) -> Option<ClassId> {
+        self.singleton_getters.get(&m).copied()
+    }
+
+    /// Whether `class` is a Compose singleton holder.
+    #[must_use]
+    pub fn is_singleton_holder(&self, class: ClassId) -> bool {
+        self.singleton_holders.contains_key(&class)
+    }
+
+    /// All program methods recognised as composables (or composable lambda block methods).
+    #[must_use]
+    pub fn composables(&self) -> &BTreeSet<MethodId> {
+        &self.composables
+    }
+
+    /// Whether `m` is a program composable (or composable lambda block method).
+    #[must_use]
+    pub fn is_composable(&self, m: MethodId) -> bool {
+        self.composables.contains(&m)
+    }
+
+    /// All program methods that call a composable or a composable-lambda factory.
+    #[must_use]
+    pub fn composable_callers(&self) -> &BTreeSet<MethodId> {
+        &self.composable_callers
+    }
+
+    /// Static methods holding `"call to 'resume' before 'invoke' with coroutine"` (R8's
+    /// outlined throw helpers, `docs/KOTLIN.md` §4.2, §6.3).
+    #[must_use]
+    pub fn resume_before_invoke_outlines(&self) -> &BTreeSet<MethodId> {
+        &self.resume_before_invoke_outlines
+    }
+
+    /// Whether `class` is hidden by a fold along with its `<clinit>` (`docs/KOTLIN.md` §6.2:
+    /// mapping class, lambda class, continuation/state-machine class, Compose singleton
+    /// holder).
+    #[must_use]
+    pub fn is_fold_hidden_class(&self, class: ClassId) -> bool {
+        self.is_mapping_class(class)
+            || self.is_lambda_class(class)
+            || self.machines.contains_key(&class)
+            || self.is_singleton_holder(class)
+    }
+}
+
+/// The string of a coroutine dispatch default throw (`docs/KOTLIN.md` §4.2, §6.3).
+pub(crate) const RESUME_BEFORE_INVOKE: &str = "call to 'resume' before 'invoke' with coroutine";
+
+/// Computes all program-wide pass facts in deterministic id order.
+pub(crate) fn compute(
+    program: &Program<'_>,
+    index: &MetadataIndex,
+    runtime: &RuntimeMap,
+    lifter: &mut Lifter<'_>,
+) -> ProgramFacts {
+    let mut facts = ProgramFacts::default();
+
+    let lambda_bases: BTreeSet<TypeId> = runtime.types(RuntimeRole::Lambda).into_iter().collect();
+    let ref_bases: BTreeSet<TypeId> = runtime
+        .types(RuntimeRole::FunctionReferenceImpl)
+        .into_iter()
+        .collect();
+    let family: BTreeSet<TypeId> = runtime
+        .types(RuntimeRole::FunctionFamily)
+        .into_iter()
+        .collect();
+    let composers: BTreeSet<TypeId> = runtime.types(RuntimeRole::Composer).into_iter().collect();
+    let marker_types: BTreeSet<TypeId> = runtime
+        .types(RuntimeRole::DefaultConstructorMarker)
+        .into_iter()
+        .collect();
+    let machine_bases = runtime.machine_bases();
+    let int_array = program.symbols().lookup_type("[I");
+    let int_ty = program.symbols().lookup_type("I");
+    let obj_ty = program.object_type();
+
+    // Precompute concrete subclasses of machine_bases, lambda_bases, and ref_bases via
+    // downward BFS from the base sets (`program.subclasses`) in O(subclasses) time instead of
+    // walking `superclass_chain` upward per class.
+    let machine_subclasses = collect_nearest_base_subclasses(program, machine_bases, lifter);
+    let lambda_subclasses = collect_strict_subclasses(program, &lambda_bases, lifter);
+    let ref_subclasses = collect_strict_subclasses(program, &ref_bases, lifter);
+
+    // Classes in ClassId order.
+    let mut classes: Vec<&ClassDef> = program.classes().collect();
+    classes.sort_by_key(|c| c.id);
+
+    for def in &classes {
+        let cid = def.id;
+
+        // 1. Metadata-driven facts: sealed subclasses, objects, companions, property groups.
+        if let Some(meta) = index.metadata(cid) {
+            if let KotlinMetadata::Class(k) = &meta.metadata {
+                if k.flags.modality() == KmModality::Sealed {
+                    let subs = sealed_subs(program, def, &k.sealed_subclasses);
+                    facts.sealed_subclasses.insert(cid, subs);
+                }
+                match k.flags.kind() {
+                    Some(KmClassKind::Object) => {
+                        facts.objects.insert(cid);
+                    }
+                    Some(KmClassKind::CompanionObject) => {
+                        // Outer class resolved below if outer metadata names it; also derive
+                        // from descriptor `$Name` when possible.
+                        if let Some(outer) = outer_from_desc(program, def.ty) {
+                            facts.companions.entry(cid).or_insert(outer);
+                        }
+                    }
+                    _ => {}
+                }
+                if let Some(comp_name) = &k.companion_object {
+                    if let Some(comp_id) = nested_class(program, def.ty, comp_name) {
+                        facts.companions.insert(comp_id, cid);
+                    }
+                }
+            }
+
+            let props = properties(&meta.metadata);
+            if !props.is_empty() {
+                let mut groups: Vec<PropertyGroup> = (0..props.len())
+                    .map(|i| PropertyGroup {
+                        class: cid,
+                        index: u32::try_from(i).unwrap_or(u32::MAX),
+                        field: None,
+                        getter: None,
+                        setter: None,
+                        annotations: None,
+                        delegate: None,
+                    })
+                    .collect();
+                for m in &def.methods {
+                    if let Some(d) = index.method(m.id) {
+                        if d.class == cid {
+                            attach_method_to_group(&mut groups, d.kind, m.id);
+                        }
+                    }
+                }
+                for f in &def.fields {
+                    if let Some(d) = index.field(f.id) {
+                        if d.class == cid {
+                            if let MemberDeclKind::Field(i) = d.kind {
+                                if let Some(g) = groups.get_mut(i as usize) {
+                                    g.field = Some(f.id);
+                                }
+                            }
+                        }
+                    }
+                }
+                facts.property_groups.insert(cid, groups);
+            }
+        } else {
+            // Shape-based object detection when metadata is absent.
+            if is_object_shape(program, def) {
+                facts.objects.insert(cid);
+            }
+        }
+
+        // 2. State-machine classes.
+        if !def.access.is_abstract() && !def.access.is_interface() {
+            if let Some(&base) = machine_subclasses.get(&cid) {
+                let kind = classify_machine(runtime, def, base, &family);
+                let owner_function = if kind.is_continuation() {
+                    find_continuation_owner(program, def, runtime)
+                } else {
+                    None
+                };
+                facts.machines.insert(
+                    cid,
+                    MachineClass {
+                        class: cid,
+                        kind,
+                        base,
+                        owner_function,
+                    },
+                );
+            }
+        }
+
+        // 3. Lambda subclasses and function references (concrete classes).
+        if !def.access.is_abstract() && !def.access.is_interface() {
+            if lambda_subclasses.contains(&cid) {
+                facts.kotlin_class_lambdas.insert(cid);
+            }
+            if ref_subclasses.contains(&cid) {
+                facts.function_references.insert(cid);
+            }
+        }
+
+        // 4. d8 / R8 synthetic lambda classes (KOTLIN §6.3 `lambda.d8`).
+        if is_d8_lambda_shape(program, index, def, obj_ty) {
+            facts.d8_lambdas.insert(cid);
+        }
+
+        // 5. `$WhenMappings` classes.
+        if let Some(mc) = detect_mapping_class(program, index, def, int_array) {
+            facts.mapping_classes.insert(cid, mc);
+        }
+
+        // 6. `$default` function stubs and `$default` constructors.
+        if let Some(int_ty) = int_ty {
+            collect_default_stubs(
+                program,
+                def,
+                int_ty,
+                obj_ty,
+                &marker_types,
+                &mut facts.default_stubs,
+            );
+        }
+
+        // 7. Composables on this class.
+        if !composers.is_empty() {
+            if let Some(int_ty) = int_ty {
+                collect_composables(
+                    program,
+                    index,
+                    def,
+                    &composers,
+                    int_ty,
+                    &mut facts.composables,
+                );
+            }
+        }
+    }
+
+    // 8. Companion backing fields moved to outer classes: fill PropertyGroup::field for companions.
+    let comp_pairs: Vec<(ClassId, ClassId)> = facts
+        .companions
+        .iter()
+        .map(|(&comp, &outer)| (comp, outer))
+        .collect();
+    for (comp, outer) in comp_pairs {
+        if let Some(outer_def) = program.get_class_by_id(outer) {
+            if let Some(groups) = facts.property_groups.get_mut(&comp) {
+                for f in &outer_def.fields {
+                    if let Some(d) = index.field(f.id) {
+                        if d.class == comp {
+                            if let MemberDeclKind::Field(i) = d.kind {
+                                if let Some(g) = groups.get_mut(i as usize) {
+                                    g.field = Some(f.id);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 9. Compose singleton holders.
+    collect_singleton_holders(program, runtime, lifter, &mut facts);
+
+    // 10. Composable callers (callers of composables or composable-lambda factories).
+    if !composers.is_empty() {
+        for &m in &facts.composables {
+            for site in program.xrefs_to_method(m) {
+                facts.composable_callers.insert(site.method);
+            }
+        }
+        for role in [
+            RuntimeRole::RememberComposableLambda,
+            RuntimeRole::ComposableLambda,
+            RuntimeRole::ComposableLambdaInstance,
+        ] {
+            for m in runtime.methods(role) {
+                for site in program.xrefs_to_method(m) {
+                    facts.composable_callers.insert(site.method);
+                }
+            }
+        }
+        for &getter in facts.singleton_getters.keys() {
+            for site in program.xrefs_to_method(getter) {
+                facts.composable_callers.insert(site.method);
+            }
+        }
+    }
+
+    // 11. R8's outlined resume-before-invoke helpers (`docs/KOTLIN.md` §4.2, §6.3):
+    // tiny throw-only (or exception-factory) static helpers that are not themselves suspend
+    // functions.
+    if let Some(s) = program.symbols().lookup_string(RESUME_BEFORE_INVOKE) {
+        let cont_types: BTreeSet<TypeId> = runtime
+            .types(RuntimeRole::Continuation)
+            .into_iter()
+            .collect();
+        let ise_ty = program
+            .symbols()
+            .lookup_type("Ljava/lang/IllegalStateException;");
+        let mut methods: BTreeSet<MethodId> = BTreeSet::new();
+        for site in program.xrefs_to_string(s) {
+            methods.insert(site.method);
+        }
+        for m in methods {
+            if is_resume_before_invoke_outline(
+                program,
+                index,
+                &facts,
+                &cont_types,
+                ise_ty,
+                s,
+                m,
+                lifter,
+            ) {
+                facts.resume_before_invoke_outlines.insert(m);
+            }
+        }
+    }
+
+    facts
+}
+
+/// Downward BFS from `bases`, recording for every non-base subclass its nearest ancestor in
+/// `bases`. Each class is visited at most once in O(subclasses) time, charged to `lifter`.
+fn collect_nearest_base_subclasses(
+    program: &Program<'_>,
+    bases: &BTreeSet<TypeId>,
+    lifter: &mut Lifter<'_>,
+) -> BTreeMap<ClassId, TypeId> {
+    let mut out: BTreeMap<ClassId, TypeId> = BTreeMap::new();
+    if bases.is_empty() {
+        return out;
+    }
+    let mut visited: BTreeSet<TypeId> = bases.iter().copied().collect();
+    let mut queue: VecDeque<(TypeId, TypeId)> = bases.iter().map(|&b| (b, b)).collect();
+    while let Some((ty, nearest_base)) = queue.pop_front() {
+        if !lifter.charge(1) {
+            break;
+        }
+        for &sub_cid in program.subclasses(ty) {
+            let Some(sub_def) = program.get_class_by_id(sub_cid) else {
+                continue;
+            };
+            if bases.contains(&sub_def.ty) || !visited.insert(sub_def.ty) {
+                continue;
+            }
+            out.insert(sub_cid, nearest_base);
+            queue.push_back((sub_def.ty, nearest_base));
+        }
+    }
+    out
+}
+
+/// Downward BFS from `bases`, returning all strict subclasses (excluding the bases themselves).
+fn collect_strict_subclasses(
+    program: &Program<'_>,
+    bases: &BTreeSet<TypeId>,
+    lifter: &mut Lifter<'_>,
+) -> BTreeSet<ClassId> {
+    let mut out: BTreeSet<ClassId> = BTreeSet::new();
+    if bases.is_empty() {
+        return out;
+    }
+    let mut visited: BTreeSet<TypeId> = bases.iter().copied().collect();
+    let mut queue: VecDeque<TypeId> = bases.iter().copied().collect();
+    while let Some(ty) = queue.pop_front() {
+        if !lifter.charge(1) {
+            break;
+        }
+        for &sub_cid in program.subclasses(ty) {
+            let Some(sub_def) = program.get_class_by_id(sub_cid) else {
+                continue;
+            };
+            if !visited.insert(sub_def.ty) {
+                continue;
+            }
+            out.insert(sub_cid);
+            queue.push_back(sub_def.ty);
+        }
+    }
+    out
+}
+
+/// Maximum code units of an R8 `resume_before_invoke` outlined throw helper.
+const MAX_RBI_OUTLINE_CODE_UNITS: usize = 16;
+
+#[allow(clippy::too_many_arguments)]
+fn is_resume_before_invoke_outline(
+    program: &Program<'_>,
+    index: &MetadataIndex,
+    facts: &ProgramFacts,
+    cont_types: &BTreeSet<TypeId>,
+    ise_ty: Option<TypeId>,
+    rbi_str: StringId,
+    m: MethodId,
+    lifter: &mut Lifter<'_>,
+) -> bool {
+    let Some((class, def)) = shape::method_def(program, m) else {
+        return false;
+    };
+    if !def.access.is_static() || facts.machines.contains_key(&class.id) {
+        return false;
+    }
+    // Exclude suspend functions (top-level `suspend fun`, `@JvmStatic suspend fun`, `$suspendImpl`).
+    if index
+        .method(m)
+        .and_then(|d| index.function(d))
+        .is_some_and(|f| f.flags.is_suspend())
+    {
+        return false;
+    }
+    if let Some((params, _)) = shape::signature(program, m) {
+        if !cont_types.is_empty() && params.last().is_some_and(|t| cont_types.contains(t)) {
+            return false;
+        }
+    }
+    if shape::code_units(program, def, class).is_none_or(|n| n > MAX_RBI_OUTLINE_CODE_UNITS) {
+        return false;
+    }
+    let Some(ise_ty) = ise_ty else {
+        return false;
+    };
+    let Some(ir) = lifter.lift(m) else {
+        return false;
+    };
+    // No dispatch or branching inside a pure throw/exception-factory outline.
+    if ir
+        .blocks
+        .iter()
+        .any(|b| matches!(b.term, Terminator::Switch { .. } | Terminator::If { .. }))
+    {
+        return false;
+    }
+    let has_str = shape::strings(&ir).any(|s| s == rbi_str);
+    let creates_ise = shape::new_types(&ir).any(|t| t == ise_ty);
+    if !has_str || !creates_ise {
+        return false;
+    }
+    // Only call allowed is `IllegalStateException.<init>(Ljava/lang/String;)V`.
+    let mut saw_ise_init = false;
+    for (kind, callee, _, _) in shape::calls(&ir) {
+        if kind == InvokeKind::Direct
+            && program.symbols().method(callee).class == ise_ty
+            && shape::name(program, callee) == "<init>"
+            && shape::proto_desc(program, callee) == "(Ljava/lang/String;)V"
+        {
+            saw_ise_init = true;
+        } else {
+            return false;
+        }
+    }
+    if !saw_ise_init {
+        return false;
+    }
+    // Either throws the ISE directly, or returns the constructed ISE.
+    if shape::throws(&ir) && !shape::returns(&ir) {
+        return true;
+    }
+    if shape::returns(&ir) && !shape::throws(&ir) {
+        return shape::returned(&ir).all(
+            |v| matches!(shape::def_op(&ir, v), Some(Op::NewInstance { ty, .. }) if *ty == ise_ty),
+        );
+    }
+    false
+}
+
+fn attach_method_to_group(groups: &mut [PropertyGroup], kind: MemberDeclKind, m: MethodId) {
+    match kind {
+        MemberDeclKind::Getter(i) => {
+            if let Some(g) = groups.get_mut(i as usize) {
+                g.getter = Some(m);
+            }
+        }
+        MemberDeclKind::Setter(i) => {
+            if let Some(g) = groups.get_mut(i as usize) {
+                g.setter = Some(m);
+            }
+        }
+        MemberDeclKind::Annotations(i) => {
+            if let Some(g) = groups.get_mut(i as usize) {
+                g.annotations = Some(m);
+            }
+        }
+        MemberDeclKind::Delegate(i) => {
+            if let Some(g) = groups.get_mut(i as usize) {
+                g.delegate = Some(m);
+            }
+        }
+        MemberDeclKind::Function(_) | MemberDeclKind::Constructor(_) | MemberDeclKind::Field(_) => {
+        }
+    }
+}
+
+fn sealed_subs(program: &Program<'_>, def: &ClassDef, names: &[String]) -> Vec<ClassId> {
+    let mut subs = Vec::new();
+    if names.is_empty() {
+        if def.access.is_interface() {
+            subs.extend(program.implementers(def.ty).iter().copied());
+        } else {
+            subs.extend(program.subclasses(def.ty).iter().copied());
+        }
+    } else {
+        for n in names {
+            let desc = crate::class_descriptor(n);
+            if let Some(cid) = program
+                .symbols()
+                .lookup_type(&desc)
+                .and_then(|t| program.class_id(t))
+            {
+                subs.push(cid);
+            }
+        }
+    }
+    subs.sort_unstable();
+    subs.dedup();
+    subs
+}
+
+fn nested_class(program: &Program<'_>, outer: TypeId, name: &str) -> Option<ClassId> {
+    let desc = program.symbols().type_desc(outer);
+    let stem = desc.strip_suffix(';')?;
+    let nested = format!("{stem}${name};");
+    let ty = program.symbols().lookup_type(&nested)?;
+    program.class_id(ty)
+}
+
+fn outer_from_desc(program: &Program<'_>, ty: TypeId) -> Option<ClassId> {
+    let desc = program.symbols().type_desc(ty);
+    let stem = desc.strip_suffix(';')?;
+    let idx = stem.rfind('$')?;
+    let outer = format!("{};", &stem[..idx]);
+    let outer_ty = program.symbols().lookup_type(&outer)?;
+    program.class_id(outer_ty)
+}
+
+fn is_object_shape(program: &Program<'_>, def: &ClassDef) -> bool {
+    if !def.access.is_final() || def.access.is_interface() || def.access.is_enum() {
+        return false;
+    }
+    let has_instance = def
+        .fields
+        .iter()
+        .any(|f| f.is_static && f.access.is_final() && program.symbols().field(f.id).ty == def.ty);
+    let has_private_ctor = def.methods.iter().any(|m| {
+        shape::name(program, m.id) == "<init>"
+            && shape::proto_desc(program, m.id) == "()V"
+            && m.access.is_private()
+    });
+    let all_ctors_private = def
+        .methods
+        .iter()
+        .filter(|m| shape::name(program, m.id) == "<init>")
+        .all(|m| m.access.is_private());
+    has_instance && has_private_ctor && all_ctors_private
+}
+
+fn classify_machine(
+    runtime: &RuntimeMap,
+    def: &ClassDef,
+    base: TypeId,
+    family: &BTreeSet<TypeId>,
+) -> MachineKind {
+    match runtime.role_of_type(base) {
+        Some(RuntimeRole::SuspendLambda) => MachineKind::SuspendLambda,
+        Some(RuntimeRole::ContinuationImpl) => MachineKind::Continuation,
+        Some(RuntimeRole::RestrictedSuspendLambda) => MachineKind::RestrictedSuspendLambda,
+        Some(RuntimeRole::RestrictedContinuationImpl) => MachineKind::RestrictedContinuation,
+        _ => {
+            if def.interfaces.iter().any(|i| family.contains(i)) {
+                MachineKind::SuspendLambda
+            } else {
+                MachineKind::Continuation
+            }
+        }
+    }
+}
+
+fn find_continuation_owner(
+    program: &Program<'_>,
+    def: &ClassDef,
+    runtime: &RuntimeMap,
+) -> Option<MethodId> {
+    let obj = program.object_type();
+    let cont_types: BTreeSet<TypeId> = runtime
+        .types(RuntimeRole::Continuation)
+        .into_iter()
+        .collect();
+    let invoke_suspend = def.methods.iter().find(|m| {
+        !m.access.is_static()
+            && !m.access.is_abstract()
+            && m.code.is_some()
+            && shape::signature(program, m.id).is_some_and(|(ps, r)| ps == [obj] && r == obj)
+    })?;
+    let mut candidates = Vec::new();
+    for (_, callee, _) in program.callees(invoke_suspend.id) {
+        if let Some((ps, r)) = shape::signature(program, callee) {
+            if r == obj
+                && ps
+                    .last()
+                    .is_some_and(|t| cont_types.contains(t) || *t == def.ty)
+            {
+                candidates.push(callee);
+            }
+        }
+    }
+    candidates.sort_unstable();
+    candidates.dedup();
+    if let [only] = candidates.as_slice() {
+        Some(*only)
+    } else {
+        None
+    }
+}
+
+/// Checks whether `def` has a `Ldalvik/annotation/InnerClass;` annotation.
+fn has_inner_class_annotation(program: &Program<'_>, def: &ClassDef) -> bool {
+    let Some(dex) = program.get_dex(def.dex) else {
+        return false;
+    };
+    let Ok(item) = dex.class_def(def.def_idx) else {
+        return false;
+    };
+    let Ok(Some(dir)) = dex.annotations_directory(&item) else {
+        return false;
+    };
+    let Ok(Some(set)) = dir.class_annotations() else {
+        return false;
+    };
+    matches!(set.find(dex, "Ldalvik/annotation/InnerClass;"), Ok(Some(_)))
+}
+
+/// `docs/KOTLIN.md` §6.3 `lambda.d8` shape:
+/// no metadata; synthetic and final; no `InnerClass` annotation; one interface; one
+/// constructor; only synthetic final instance fields; no method but the constructor, the
+/// methods implementing the interface's and their bridges.
+fn is_d8_lambda_shape(
+    program: &Program<'_>,
+    index: &MetadataIndex,
+    def: &ClassDef,
+    obj_ty: TypeId,
+) -> bool {
+    if index.metadata(def.id).is_some() || index.error(def.id).is_some() {
+        return false;
+    }
+    if !def.access.is_synthetic()
+        || !def.access.is_final()
+        || def.access.is_interface()
+        || def.access.is_enum()
+        || def.superclass != Some(obj_ty)
+        || def.interfaces.len() != 1
+    {
+        return false;
+    }
+    // Only synthetic final instance fields (or no fields).
+    for f in &def.fields {
+        if f.is_static || !f.access.is_synthetic() || !f.access.is_final() {
+            return false;
+        }
+    }
+    let mut ctors = 0u32;
+    let mut impl_methods = 0u32;
+    for m in &def.methods {
+        let name = shape::name(program, m.id);
+        if name == "<init>" {
+            ctors += 1;
+        } else if name == "<clinit>" || m.access.is_static() {
+            return false;
+        } else {
+            impl_methods += 1;
+        }
+    }
+    if ctors != 1 || impl_methods == 0 {
+        return false;
+    }
+    // Check interface methods match (when the interface is in the program) or at least
+    // non-bridge virtual methods exist.
+    let Some(&iface) = def.interfaces.first() else {
+        return false;
+    };
+    if let Some(ic) = program.class(iface) {
+        let iface_names: BTreeSet<&str> = ic
+            .methods
+            .iter()
+            .filter(|m| !m.access.is_static())
+            .map(|m| shape::name(program, m.id))
+            .collect();
+        if !iface_names.is_empty() {
+            for m in &def.methods {
+                let name = shape::name(program, m.id);
+                if name == "<init>" {
+                    continue;
+                }
+                if !m.access.is_bridge() && !iface_names.contains(name) {
+                    return false;
+                }
+            }
+        }
+    }
+    !has_inner_class_annotation(program, def)
+}
+
+fn detect_mapping_class(
+    program: &Program<'_>,
+    index: &MetadataIndex,
+    def: &ClassDef,
+    int_array: Option<TypeId>,
+) -> Option<MappingClass> {
+    let int_array = int_array?;
+    if def.access.is_interface() || def.access.is_enum() || def.access.is_annotation() {
+        return None;
+    }
+    // KOTLIN §4.6: `$WhenMappings` is a synthetic class (or `k = 3` SyntheticClass).
+    let is_synthetic_class = def.access.is_synthetic()
+        || matches!(
+            index.metadata(def.id).map(|m| &m.metadata),
+            Some(KotlinMetadata::SyntheticClass(_))
+        );
+    if !is_synthetic_class {
+        return None;
+    }
+    if def.fields.is_empty() {
+        return None;
+    }
+    let mut fields = Vec::new();
+    for f in &def.fields {
+        if !f.is_static || !f.access.is_synthetic() || program.symbols().field(f.id).ty != int_array
+        {
+            return None;
+        }
+        fields.push(f.id);
+    }
+    let mut clinit = None;
+    for m in &def.methods {
+        let n = shape::name(program, m.id);
+        if n == "<clinit>" {
+            clinit = Some(m.id);
+        } else if n != "<init>" {
+            return None;
+        }
+    }
+    let clinit = clinit?;
+    let calls_ordinal = program.callees(clinit).any(|(_, c, _)| {
+        shape::name(program, c) == "ordinal" && shape::proto_desc(program, c) == "()I"
+    });
+    if !calls_ordinal {
+        return None;
+    }
+    let writes_any = fields
+        .iter()
+        .any(|&f| program.field_writes(f).any(|s| s.method == clinit));
+    if !writes_any {
+        return None;
+    }
+    Some(MappingClass {
+        class: def.id,
+        fields,
+        has_metadata: index.is_kotlin_class(def.id),
+    })
+}
+
+fn collect_default_stubs(
+    program: &Program<'_>,
+    def: &ClassDef,
+    int_ty: TypeId,
+    obj_ty: TypeId,
+    marker_types: &BTreeSet<TypeId>,
+    out: &mut BTreeMap<MethodId, DefaultStub>,
+) {
+    for m in &def.methods {
+        if !m.access.is_synthetic() || m.code.is_none() {
+            continue;
+        }
+        let Some((stub_params, stub_ret)) = shape::signature(program, m.id) else {
+            continue;
+        };
+        if stub_params.len() < 2 {
+            continue;
+        }
+        let m_name = shape::name(program, m.id);
+        let Some(&last) = stub_params.last() else {
+            continue;
+        };
+
+        if m_name == "<init>" {
+            if !marker_types.contains(&last) {
+                continue;
+            }
+            // Must call another `<init>` of the same class whose params equal stub_params
+            // without trailing `m >= 1` ints and the marker.
+            if let Some((target, mask_count)) =
+                find_default_ctor_target(program, def, m.id, stub_params, int_ty)
+            {
+                out.insert(
+                    m.id,
+                    DefaultStub {
+                        stub: m.id,
+                        target,
+                        kind: DefaultStubKind::Constructor,
+                        mask_count,
+                    },
+                );
+            }
+        } else if m.access.is_static() && last == obj_ty {
+            if let Some((target, mask_count)) =
+                find_default_fun_target(program, def, m.id, stub_params, stub_ret, int_ty)
+            {
+                out.insert(
+                    m.id,
+                    DefaultStub {
+                        stub: m.id,
+                        target,
+                        kind: DefaultStubKind::Function,
+                        mask_count,
+                    },
+                );
+            }
+        }
+    }
+}
+
+fn find_default_ctor_target(
+    program: &Program<'_>,
+    def: &ClassDef,
+    stub: MethodId,
+    stub_params: &[TypeId],
+    int_ty: TypeId,
+) -> Option<(MethodId, u32)> {
+    let mut found: Option<(MethodId, u32)> = None;
+    for (_, callee, _) in program.callees(stub) {
+        if callee == stub {
+            continue;
+        }
+        let Some((c_def, _)) = shape::method_def(program, callee) else {
+            continue;
+        };
+        if c_def.id != def.id || shape::name(program, callee) != "<init>" {
+            continue;
+        }
+        let Some((t_params, _)) = shape::signature(program, callee) else {
+            continue;
+        };
+        if stub_params.len() < t_params.len() + 2 {
+            continue;
+        }
+        if stub_params.get(..t_params.len()) != Some(t_params) {
+            continue;
+        }
+        let Some(masks) = stub_params.get(t_params.len()..stub_params.len() - 1) else {
+            continue;
+        };
+        if !masks.is_empty() && masks.iter().all(|&t| t == int_ty) {
+            let count = u32::try_from(masks.len()).unwrap_or(u32::MAX);
+            match found {
+                None => found = Some((callee, count)),
+                Some((prev, _)) if prev == callee => {}
+                Some(_) => return None,
+            }
+        }
+    }
+    found
+}
+
+fn find_default_fun_target(
+    program: &Program<'_>,
+    def: &ClassDef,
+    stub: MethodId,
+    stub_params: &[TypeId],
+    stub_ret: TypeId,
+    int_ty: TypeId,
+) -> Option<(MethodId, u32)> {
+    let mut found: Option<(MethodId, u32)> = None;
+    for (_, callee, _) in program.callees(stub) {
+        if callee == stub {
+            continue;
+        }
+        let Some((c_def, c_method)) = shape::method_def(program, callee) else {
+            continue;
+        };
+        if c_def.id != def.id || shape::name(program, callee) == "<init>" {
+            continue;
+        }
+        let Some((t_params, t_ret)) = shape::signature(program, callee) else {
+            continue;
+        };
+        if t_ret != stub_ret {
+            continue;
+        }
+        let (prefix_len, matches_prefix) = if c_method.access.is_static() {
+            let n = t_params.len();
+            (
+                n,
+                stub_params.len() >= n + 2 && stub_params.get(..n) == Some(t_params),
+            )
+        } else {
+            let n = t_params.len() + 1;
+            (
+                n,
+                stub_params.len() >= n + 2
+                    && stub_params.first() == Some(&def.ty)
+                    && stub_params.get(1..n) == Some(t_params),
+            )
+        };
+        if !matches_prefix {
+            continue;
+        }
+        let Some(masks) = stub_params.get(prefix_len..stub_params.len() - 1) else {
+            continue;
+        };
+        if !masks.is_empty() && masks.iter().all(|&t| t == int_ty) {
+            let count = u32::try_from(masks.len()).unwrap_or(u32::MAX);
+            match found {
+                None => found = Some((callee, count)),
+                Some((prev, _)) if prev == callee => {}
+                Some(_) => return None,
+            }
+        }
+    }
+    found
+}
+
+fn collect_composables(
+    program: &Program<'_>,
+    index: &MetadataIndex,
+    def: &ClassDef,
+    composers: &BTreeSet<TypeId>,
+    int_ty: TypeId,
+    out: &mut BTreeSet<MethodId>,
+) {
+    for m in &def.methods {
+        let Some((params, _)) = shape::signature(program, m.id) else {
+            continue;
+        };
+        // Check if parameters end with `[Composer, int+]` (one or more trailing ints after Composer).
+        let trailing_ints = params.iter().rev().take_while(|&&t| t == int_ty).count();
+        if trailing_ints == 0 || trailing_ints >= params.len() {
+            continue;
+        }
+        let composer_pos = params.len() - trailing_ints - 1;
+        if !params
+            .get(composer_pos)
+            .is_some_and(|t| composers.contains(t))
+        {
+            continue;
+        }
+        // If there is a KmFunction, verify that its declared parameters do not already account
+        // for the Composer and trailing mask parameters (KOTLIN §4.4).
+        if let Some(decl) = index.method(m.id) {
+            if let Some(km_fn) = index.function(decl) {
+                let declared = km_fn.value_parameters.len()
+                    + usize::from(km_fn.receiver_parameter_type.is_some())
+                    + km_fn.context_parameters.len();
+                if declared <= composer_pos {
+                    out.insert(m.id);
+                }
+                continue;
+            }
+        }
+        // Otherwise (e.g., composable lambda block method or synthetic method without KmFunction)
+        // the `[Composer, int+]` tail marks it as a composable block.
+        out.insert(m.id);
+    }
+}
+
+fn collect_singleton_holders(
+    program: &Program<'_>,
+    runtime: &RuntimeMap,
+    lifter: &mut Lifter<'_>,
+    facts: &mut ProgramFacts,
+) {
+    let factories: BTreeSet<MethodId> = runtime
+        .methods(RuntimeRole::ComposableLambdaInstance)
+        .into_iter()
+        .collect();
+    if factories.is_empty() {
+        return;
+    }
+    // Candidate classes: those whose `<clinit>` calls `composableLambdaInstance`.
+    let mut candidates: BTreeSet<(ClassId, MethodId)> = BTreeSet::new();
+    for &f in &factories {
+        for site in program.xrefs_to_method(f) {
+            if shape::name(program, site.method) == "<clinit>" {
+                if let Some((class, _)) = shape::method_def(program, site.method) {
+                    candidates.insert((class.id, site.method));
+                }
+            }
+        }
+    }
+    for (cid, clinit) in candidates {
+        let Some(def) = program.get_class_by_id(cid) else {
+            continue;
+        };
+        let Some(ir) = lifter.lift(clinit) else {
+            continue;
+        };
+        let instance_field = def
+            .fields
+            .iter()
+            .find(|f| f.is_static && program.symbols().field(f.id).ty == def.ty)
+            .map(|f| f.id);
+        let field_blocks = parse_holder_clinit(program, &ir, def.ty, &factories);
+        if field_blocks.is_empty() {
+            continue;
+        }
+        let mut getters = Vec::new();
+        for m in &def.methods {
+            let n = shape::name(program, m.id);
+            if n == "<clinit>" || n == "<init>" || m.code.is_none() {
+                continue;
+            }
+            let Some((ps, _)) = shape::signature(program, m.id) else {
+                continue;
+            };
+            if !ps.is_empty() {
+                continue;
+            }
+            let Some(g_ir) = lifter.lift(m.id) else {
+                continue;
+            };
+            if let Some(field) = getter_returned_static_field(&g_ir) {
+                if let Some(&block_class) = field_blocks.get(&field) {
+                    getters.push(SingletonGetter {
+                        getter: m.id,
+                        field,
+                        block_class,
+                    });
+                }
+            }
+        }
+        if !getters.is_empty() {
+            for g in &getters {
+                facts.singleton_getters.insert(g.getter, cid);
+            }
+            facts.singleton_holders.insert(
+                cid,
+                SingletonHolder {
+                    class: cid,
+                    instance_field,
+                    getters,
+                },
+            );
+        }
+    }
+}
+
+/// Maps each static field of `holder_ty` written in `<clinit>` by `composableLambdaInstance`
+/// to the block class passed as its 3rd argument.
+fn parse_holder_clinit(
+    program: &Program<'_>,
+    ir: &MethodIr,
+    holder_ty: TypeId,
+    factories: &BTreeSet<MethodId>,
+) -> BTreeMap<FieldId, ClassId> {
+    let mut call_block: BTreeMap<ValueId, ClassId> = BTreeMap::new();
+    for inst in &ir.insts {
+        let Op::Invoke {
+            dst: Some(dst),
+            target: InvokeTarget::Method(m),
+            args,
+            ..
+        } = inst.op
+        else {
+            continue;
+        };
+        if !factories.contains(&m) {
+            continue;
+        }
+        let args = ir.operands_of(args);
+        let Some(&block_val) = args.get(2) else {
+            continue;
+        };
+        let block_ty = match shape::def_op(ir, block_val) {
+            Some(Op::NewInstance { ty, .. }) => Some(*ty),
+            Some(Op::StaticGet {
+                field: FieldTarget::Field(f),
+                ..
+            }) => Some(program.symbols().field(*f).class),
+            _ => None,
+        };
+        if let Some(cid) = block_ty.and_then(|t| program.class_id(t)) {
+            call_block.insert(dst, cid);
+        }
+    }
+    let mut field_blocks = BTreeMap::new();
+    for inst in &ir.insts {
+        if let Op::StaticPut { field, value, .. } = inst.op {
+            if program.symbols().field(field).class == holder_ty {
+                if let Some(&block_cid) = call_block.get(&value) {
+                    field_blocks.insert(field, block_cid);
+                }
+            }
+        }
+    }
+    field_blocks
+}
+
+fn getter_returned_static_field(ir: &MethodIr) -> Option<FieldId> {
+    let mut found = None;
+    for v in shape::returned(ir) {
+        let Some(Op::StaticGet {
+            field: FieldTarget::Field(f),
+            ..
+        }) = shape::def_op(ir, v)
+        else {
+            return None;
+        };
+        match found {
+            None => found = Some(*f),
+            Some(prev) if prev == *f => {}
+            Some(_) => return None,
+        }
+    }
+    found
+}

@@ -1,0 +1,772 @@
+Processing 'fixtures/dex/kotlin-concat18.r8.dex'...
+Opened 'fixtures/dex/kotlin-concat18.r8.dex', DEX version '038'
+DEX file header:
+magic               : 'dex\n038\0'
+checksum            : f983a17d
+signature           : 4ba3...08d9
+file_size           : 6396
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 142
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 32
+type_ids_off        : 680 (0x0002a8)
+proto_ids_size      : 30
+proto_ids_off       : 808 (0x000328)
+field_ids_size      : 4
+field_ids_off       : 1168 (0x000490)
+method_ids_size     : 46
+method_ids_off      : 1200 (0x0004b0)
+class_defs_size     : 3
+class_defs_off      : 1568 (0x000620)
+data_size           : 4732
+data_off            : 1664 (0x000680)
+
+Class #0            -
+  Class descriptor  : 'Lfx/kotlin/concat18/Box;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lfx/kotlin/concat18/Box;)
+      name          : 'v'
+      type          : 'I'
+      access        : 0x0012 (PRIVATE FINAL)
+  Direct methods    -
+    #0              : (in Lfx/kotlin/concat18/Box;)
+      name          : '<init>'
+      type          : '(I)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+0006d4:                                        |[0006d4] fx.kotlin.concat18.Box.<init>:(I)V
+0006e4: 7010 1900 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0019
+0006ea: 5901 0000                              |0003: iput v1, v0, Lfx/kotlin/concat18/Box;.v:I // field@0000
+0006ee: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=30
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lfx/kotlin/concat18/Box;
+        0x0000 - 0x0006 reg=1 (null) I
+
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/concat18/Box;)
+      name          : 'getV'
+      type          : '()I'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+000680:                                        |[000680] fx.kotlin.concat18.Box.getV:()I
+000690: 5200 0000                              |0000: iget v0, v0, Lfx/kotlin/concat18/Box;.v:I // field@0000
+000694: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=30
+      locals        :
+        0x0000 - 0x0003 reg=0 this Lfx/kotlin/concat18/Box;
+
+    #1              : (in Lfx/kotlin/concat18/Box;)
+      name          : 'toString'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 22 16-bit code units
+000698:                                        |[000698] fx.kotlin.concat18.Box.toString:()Ljava/lang/String;
+0006a8: 2200 1200                              |0000: new-instance v0, Ljava/lang/StringBuilder; // type@0012
+0006ac: 1a01 1900                              |0002: const-string v1, "Box(" // string@0019
+0006b0: 7020 1e00 1000                         |0004: invoke-direct {v0, v1}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@001e
+0006b6: 5222 0000                              |0007: iget v2, v2, Lfx/kotlin/concat18/Box;.v:I // field@0000
+0006ba: 6e20 2200 2000                         |0009: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0022
+0006c0: 1302 2900                              |000c: const/16 v2, #int 41 // #29
+0006c4: 6e20 1f00 2000                         |000e: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@001f
+0006ca: 6e10 2800 0000                         |0011: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0028
+0006d0: 0c02                                   |0014: move-result-object v2
+0006d2: 1102                                   |0015: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=31
+      locals        :
+        0x0000 - 0x0016 reg=2 this Lfx/kotlin/concat18/Box;
+
+  source_file_idx   : 68 (SourceFile)
+
+Class #1            -
+  Class descriptor  : 'Lfx/kotlin/concat18/ConcatKt$0;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lkotlin/jvm/functions/Function1;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lfx/kotlin/concat18/ConcatKt$0;)
+      name          : 'invoke'
+      type          : '(Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 11 16-bit code units
+0006f0:                                        |[0006f0] fx.kotlin.concat18.ConcatKt$0.invoke:(Ljava/lang/Object;)Ljava/lang/Object;
+000700: 1f01 0e00                              |0000: check-cast v1, Ljava/lang/Integer; // type@000e
+000704: 6e10 1700 0100                         |0002: invoke-virtual {v1}, Ljava/lang/Integer;.intValue:()I // method@0017
+00070a: 0a00                                   |0005: move-result v0
+00070c: 7110 0400 0000                         |0006: invoke-static {v0}, Lfx/kotlin/concat18/ConcatKt;.$r8$lambda$SJeWrHvgQtM7E8VnhtGG-jgmziU:(I)Ljava/lang/CharSequence; // method@0004
+000712: 0c00                                   |0009: move-result-object v0
+000714: 1100                                   |000a: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+  source_file_idx   : 68 (SourceFile)
+
+Class #2            -
+  Class descriptor  : 'Lfx/kotlin/concat18/ConcatKt;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lfx/kotlin/concat18/ConcatKt;)
+      name          : 'trace'
+      type          : 'Ljava/lang/StringBuilder;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lfx/kotlin/concat18/ConcatKt;)
+      name          : '$r8$lambda$SJeWrHvgQtM7E8VnhtGG-jgmziU'
+      type          : '(I)Ljava/lang/CharSequence;'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+00073c:                                        |[00073c] fx.kotlin.concat18.ConcatKt.$r8$lambda$SJeWrHvgQtM7E8VnhtGG-jgmziU:(I)Ljava/lang/CharSequence;
+00074c: 7110 0e00 0000                         |0000: invoke-static {v0}, Lfx/kotlin/concat18/ConcatKt;.nested$lambda$0:(I)Ljava/lang/CharSequence; // method@000e
+000752: 0c00                                   |0003: move-result-object v0
+000754: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lfx/kotlin/concat18/ConcatKt;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 8 16-bit code units
+000da8:                                        |[000da8] fx.kotlin.concat18.ConcatKt.<clinit>:()V
+000db8: 2200 1200                              |0000: new-instance v0, Ljava/lang/StringBuilder; // type@0012
+000dbc: 7010 1d00 0000                         |0002: invoke-direct {v0}, Ljava/lang/StringBuilder;.<init>:()V // method@001d
+000dc2: 6900 0100                              |0005: sput-object v0, Lfx/kotlin/concat18/ConcatKt;.trace:Ljava/lang/StringBuilder; // field@0001
+000dc6: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=4
+      locals        :
+
+    #2              : (in Lfx/kotlin/concat18/ConcatKt;)
+      name          : 'counters'
+      type          : '(I)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 2
+      insns size    : 37 16-bit code units
+000788:                                        |[000788] fx.kotlin.concat18.ConcatKt.counters:(I)Ljava/lang/String;
+000798: 2200 1200                              |0000: new-instance v0, Ljava/lang/StringBuilder; // type@0012
+00079c: 7010 1d00 0000                         |0002: invoke-direct {v0}, Ljava/lang/StringBuilder;.<init>:()V // method@001d
+0007a2: d801 0301                              |0005: add-int/lit8 v1, v3, #int 1 // #01
+0007a6: 6e20 2200 3000                         |0007: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0022
+0007ac: 1302 2d00                              |000a: const/16 v2, #int 45 // #2d
+0007b0: 6e20 1f00 2000                         |000c: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@001f
+0007b6: 6e20 2200 1000                         |000f: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0022
+0007bc: 6e20 1f00 2000                         |0012: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@001f
+0007c2: d803 0303                              |0015: add-int/lit8 v3, v3, #int 3 // #03
+0007c6: 6e20 2200 3000                         |0017: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0022
+0007cc: 6e20 1f00 2000                         |001a: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@001f
+0007d2: 6e20 2200 3000                         |001d: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0022
+0007d8: 6e10 2800 0000                         |0020: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0028
+0007de: 0c03                                   |0023: move-result-object v3
+0007e0: 1103                                   |0024: return-object v3
+      catches       : (none)
+      positions     :
+        0x0000 line=22
+      locals        :
+        0x0000 - 0x0025 reg=3 (null) I
+
+    #3              : (in Lfx/kotlin/concat18/ConcatKt;)
+      name          : 'effects'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 0
+      outs          : 2
+      insns size    : 60 16-bit code units
+0007e4:                                        |[0007e4] fx.kotlin.concat18.ConcatKt.effects:()Ljava/lang/String;
+0007f4: 2200 1200                              |0000: new-instance v0, Ljava/lang/StringBuilder; // type@0012
+0007f8: 1a01 4e00                              |0002: const-string v1, "a=" // string@004e
+0007fc: 7020 1e00 1000                         |0004: invoke-direct {v0, v1}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@001e
+000802: 1a01 1300                              |0007: const-string v1, "1" // string@0013
+000806: 1212                                   |0009: const/4 v2, #int 1 // #1
+000808: 7120 1200 2100                         |000a: invoke-static {v1, v2}, Lfx/kotlin/concat18/ConcatKt;.tick:(Ljava/lang/String;I)I // method@0012
+00080e: 0a01                                   |000d: move-result v1
+000810: 6e20 2200 1000                         |000e: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0022
+000816: 1a01 0300                              |0011: const-string v1, " b=" // string@0003
+00081a: 6e20 2500 1000                         |0013: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+000820: 1a01 1400                              |0016: const-string v1, "2" // string@0014
+000824: 1222                                   |0018: const/4 v2, #int 2 // #2
+000826: 7120 1200 2100                         |0019: invoke-static {v1, v2}, Lfx/kotlin/concat18/ConcatKt;.tick:(Ljava/lang/String;I)I // method@0012
+00082c: 0a01                                   |001c: move-result v1
+00082e: 6e20 2200 1000                         |001d: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0022
+000834: 1a01 0d00                              |0020: const-string v1, " s=" // string@000d
+000838: 6e20 2500 1000                         |0022: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+00083e: 1a01 8800                              |0025: const-string v1, "x" // string@0088
+000842: 7110 1400 0100                         |0027: invoke-static {v1}, Lfx/kotlin/concat18/ConcatKt;.word:(Ljava/lang/String;)Ljava/lang/String; // method@0014
+000848: 0c01                                   |002a: move-result-object v1
+00084a: 6e20 2500 1000                         |002b: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+000850: 1a01 8b00                              |002e: const-string v1, "y" // string@008b
+000854: 7110 1400 0100                         |0030: invoke-static {v1}, Lfx/kotlin/concat18/ConcatKt;.word:(Ljava/lang/String;)Ljava/lang/String; // method@0014
+00085a: 0c01                                   |0033: move-result-object v1
+00085c: 6e20 2500 1000                         |0034: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+000862: 6e10 2800 0000                         |0037: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0028
+000868: 0c00                                   |003a: move-result-object v0
+00086a: 1100                                   |003b: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=17
+      locals        :
+
+    #4              : (in Lfx/kotlin/concat18/ConcatKt;)
+      name          : 'getTrace'
+      type          : '()Ljava/lang/StringBuilder;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 3 16-bit code units
+000d90:                                        |[000d90] fx.kotlin.concat18.ConcatKt.getTrace:()Ljava/lang/StringBuilder;
+000da0: 6200 0100                              |0000: sget-object v0, Lfx/kotlin/concat18/ConcatKt;.trace:Ljava/lang/StringBuilder; // field@0001
+000da4: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=4
+      locals        :
+
+    #5              : (in Lfx/kotlin/concat18/ConcatKt;)
+      name          : 'long'
+      type          : '(I)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 95 16-bit code units
+00086c:                                        |[00086c] fx.kotlin.concat18.ConcatKt.long:(I)Ljava/lang/String;
+00087c: 2200 1200                              |0000: new-instance v0, Ljava/lang/StringBuilder; // type@0012
+000880: 1a01 7200                              |0002: const-string v1, "p0=" // string@0072
+000884: 7020 1e00 1000                         |0004: invoke-direct {v0, v1}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@001e
+00088a: 6e20 2200 2000                         |0007: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0022
+000890: 1a01 0500                              |000a: const-string v1, " p1=" // string@0005
+000894: 6e20 2500 1000                         |000c: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+00089a: d801 0201                              |000f: add-int/lit8 v1, v2, #int 1 // #01
+00089e: 6e20 2200 1000                         |0011: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0022
+0008a4: 1a01 0600                              |0014: const-string v1, " p2=" // string@0006
+0008a8: 6e20 2500 1000                         |0016: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+0008ae: d801 0202                              |0019: add-int/lit8 v1, v2, #int 2 // #02
+0008b2: 6e20 2200 1000                         |001b: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0022
+0008b8: 1a01 0700                              |001e: const-string v1, " p3=" // string@0007
+0008bc: 6e20 2500 1000                         |0020: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+0008c2: d801 0203                              |0023: add-int/lit8 v1, v2, #int 3 // #03
+0008c6: 6e20 2200 1000                         |0025: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0022
+0008cc: 1a01 0800                              |0028: const-string v1, " p4=" // string@0008
+0008d0: 6e20 2500 1000                         |002a: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+0008d6: d801 0204                              |002d: add-int/lit8 v1, v2, #int 4 // #04
+0008da: 6e20 2200 1000                         |002f: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0022
+0008e0: 1a01 0900                              |0032: const-string v1, " p5=" // string@0009
+0008e4: 6e20 2500 1000                         |0034: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+0008ea: d801 0205                              |0037: add-int/lit8 v1, v2, #int 5 // #05
+0008ee: 6e20 2200 1000                         |0039: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0022
+0008f4: 1a01 0a00                              |003c: const-string v1, " p6=" // string@000a
+0008f8: 6e20 2500 1000                         |003e: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+0008fe: d801 0206                              |0041: add-int/lit8 v1, v2, #int 6 // #06
+000902: 6e20 2200 1000                         |0043: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0022
+000908: 1a01 0b00                              |0046: const-string v1, " p7=" // string@000b
+00090c: 6e20 2500 1000                         |0048: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+000912: d801 0207                              |004b: add-int/lit8 v1, v2, #int 7 // #07
+000916: 6e20 2200 1000                         |004d: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0022
+00091c: 1a01 0c00                              |0050: const-string v1, " p8=" // string@000c
+000920: 6e20 2500 1000                         |0052: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+000926: d802 0208                              |0055: add-int/lit8 v2, v2, #int 8 // #08
+00092a: 6e20 2200 2000                         |0057: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0022
+000930: 6e10 2800 0000                         |005a: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0028
+000936: 0c02                                   |005d: move-result-object v2
+000938: 1102                                   |005e: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=41
+      locals        :
+        0x0000 - 0x005f reg=2 (null) I
+
+    #6              : (in Lfx/kotlin/concat18/ConcatKt;)
+      name          : 'loop'
+      type          : '(I)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 2
+      insns size    : 46 16-bit code units
+00093c:                                        |[00093c] fx.kotlin.concat18.ConcatKt.loop:(I)Ljava/lang/String;
+00094c: 1a00 0000                              |0000: const-string v0, "" // string@0000
+000950: 1201                                   |0002: const/4 v1, #int 0 // #0
+000952: 3531 2a00                              |0003: if-ge v1, v3, 002d // +002a
+000956: 2202 1200                              |0005: new-instance v2, Ljava/lang/StringBuilder; // type@0012
+00095a: 7020 1e00 0200                         |0007: invoke-direct {v2, v0}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@001e
+000960: 1300 5b00                              |000a: const/16 v0, #int 91 // #5b
+000964: 6e20 1f00 0200                         |000c: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@001f
+00096a: 6e20 2200 1200                         |000f: invoke-virtual {v2, v1}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0022
+000970: 1300 3a00                              |0012: const/16 v0, #int 58 // #3a
+000974: 6e20 1f00 0200                         |0014: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@001f
+00097a: 1a00 2100                              |0017: const-string v0, "L" // string@0021
+00097e: 7120 1200 1000                         |0019: invoke-static {v0, v1}, Lfx/kotlin/concat18/ConcatKt;.tick:(Ljava/lang/String;I)I // method@0012
+000984: 0a00                                   |001c: move-result v0
+000986: b210                                   |001d: mul-int/2addr v0, v1
+000988: 6e20 2200 0200                         |001e: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0022
+00098e: 1300 5d00                              |0021: const/16 v0, #int 93 // #5d
+000992: 6e20 1f00 0200                         |0023: invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@001f
+000998: 6e10 2800 0200                         |0026: invoke-virtual {v2}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0028
+00099e: 0c00                                   |0029: move-result-object v0
+0009a0: d801 0101                              |002a: add-int/lit8 v1, v1, #int 1 // #01
+0009a4: 28d7                                   |002c: goto 0003 // -0029
+0009a6: 1100                                   |002d: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=46
+      locals        :
+        0x0000 - 0x002e reg=3 (null) I
+
+    #7              : (in Lfx/kotlin/concat18/ConcatKt;)
+      name          : 'main'
+      type          : '()V'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 10 16-bit code units
+000dc8:                                        |[000dc8] fx.kotlin.concat18.ConcatKt.main:()V
+000dd8: 7100 1300 0000                         |0000: invoke-static {}, Lfx/kotlin/concat18/ConcatKt;.useAll:()Ljava/lang/String; // method@0013
+000dde: 0c00                                   |0003: move-result-object v0
+000de0: 6201 0200                              |0004: sget-object v1, Ljava/lang/System;.out:Ljava/io/PrintStream; // field@0002
+000de4: 6e20 1500 0100                         |0006: invoke-virtual {v1, v0}, Ljava/io/PrintStream;.println:(Ljava/lang/Object;)V // method@0015
+000dea: 0e00                                   |0009: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=71
+      locals        :
+
+    #8              : (in Lfx/kotlin/concat18/ConcatKt;)
+      name          : 'main'
+      type          : '([Ljava/lang/String;)V'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 4 16-bit code units
+000dec:                                        |[000dec] fx.kotlin.concat18.ConcatKt.main:([Ljava/lang/String;)V
+000dfc: 7100 0b00 0000                         |0000: invoke-static {}, Lfx/kotlin/concat18/ConcatKt;.main:()V // method@000b
+000e02: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #9              : (in Lfx/kotlin/concat18/ConcatKt;)
+      name          : 'nested'
+      type          : '(Ljava/util/List;)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 12
+      ins           : 1
+      outs          : 9
+      insns size    : 65 16-bit code units
+0009a8:                                        |[0009a8] fx.kotlin.concat18.ConcatKt.nested:(Ljava/util/List;)Ljava/lang/String;
+0009b8: 6e10 1a00 0b00                         |0000: invoke-virtual {v11}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@001a
+0009be: 2200 1200                              |0003: new-instance v0, Ljava/lang/StringBuilder; // type@0012
+0009c2: 1a01 7000                              |0005: const-string v1, "outer[" // string@0070
+0009c6: 7020 1e00 1000                         |0007: invoke-direct {v0, v1}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@001e
+0009cc: 2208 0800                              |000a: new-instance v8, Lfx/kotlin/concat18/ConcatKt$0; // type@0008
+0009d0: 7010 1900 0800                         |000c: invoke-direct {v8}, Ljava/lang/Object;.<init>:()V // method@0019
+0009d6: 1309 1f00                              |000f: const/16 v9, #int 31 // #1f
+0009da: 120a                                   |0011: const/4 v10, #int 0 // #0
+0009dc: 1203                                   |0012: const/4 v3, #int 0 // #0
+0009de: 1204                                   |0013: const/4 v4, #int 0 // #0
+0009e0: 1205                                   |0014: const/4 v5, #int 0 // #0
+0009e2: 1206                                   |0015: const/4 v6, #int 0 // #0
+0009e4: 1207                                   |0016: const/4 v7, #int 0 // #0
+0009e6: 07b2                                   |0017: move-object v2, v11
+0009e8: 7709 2b00 0200                         |0018: invoke-static/range {v2, v3, v4, v5, v6, v7, v8, v9, v10}, Lkotlin/collections/CollectionsKt;.joinToString$default:(Ljava/lang/Iterable;Ljava/lang/CharSequence;Ljava/lang/CharSequence;Ljava/lang/CharSequence;ILjava/lang/CharSequence;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ljava/lang/String; // method@002b
+0009ee: 0c0b                                   |001b: move-result-object v11
+0009f0: 6e20 2500 b000                         |001c: invoke-virtual {v0, v11}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+0009f6: 1a0b 4c00                              |001f: const-string v11, "] " // string@004c
+0009fa: 6e20 2500 b000                         |0021: invoke-virtual {v0, v11}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+000a00: 220b 0700                              |0024: new-instance v11, Lfx/kotlin/concat18/Box; // type@0007
+000a04: 7210 2a00 0200                         |0026: invoke-interface {v2}, Ljava/util/List;.size:()I // method@002a
+000a0a: 0a01                                   |0029: move-result v1
+000a0c: 7020 0000 1b00                         |002a: invoke-direct {v11, v1}, Lfx/kotlin/concat18/Box;.<init>:(I)V // method@0000
+000a12: 6e20 2400 b000                         |002d: invoke-virtual {v0, v11}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0024
+000a18: 130b 2000                              |0030: const/16 v11, #int 32 // #20
+000a1c: 6e20 1f00 b000                         |0032: invoke-virtual {v0, v11}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@001f
+000a22: 7110 2d00 0200                         |0035: invoke-static {v2}, Lkotlin/collections/CollectionsKt;.sumOfInt:(Ljava/lang/Iterable;)I // method@002d
+000a28: 0a0b                                   |0038: move-result v11
+000a2a: 6e20 2200 b000                         |0039: invoke-virtual {v0, v11}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0022
+000a30: 6e10 2800 0000                         |003c: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0028
+000a36: 0c0b                                   |003f: move-result-object v11
+000a38: 110b                                   |0040: return-object v11
+      catches       : (none)
+      positions     :
+        0x0003 line=34
+      locals        :
+        0x0000 - 0x0041 reg=11 (null) Ljava/util/List;
+
+    #10              : (in Lfx/kotlin/concat18/ConcatKt;)
+      name          : 'nested$lambda$0'
+      type          : '(I)Ljava/lang/CharSequence;'
+      access        : 0x001a (PRIVATE STATIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 15 16-bit code units
+000758:                                        |[000758] fx.kotlin.concat18.ConcatKt.nested$lambda$0:(I)Ljava/lang/CharSequence;
+000768: 2200 1200                              |0000: new-instance v0, Ljava/lang/StringBuilder; // type@0012
+00076c: 1a01 5e00                              |0002: const-string v1, "in" // string@005e
+000770: 7020 1e00 1000                         |0004: invoke-direct {v0, v1}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@001e
+000776: 6e20 2200 2000                         |0007: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0022
+00077c: 6e10 2800 0000                         |000a: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0028
+000782: 0c02                                   |000d: move-result-object v2
+000784: 1102                                   |000e: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=34
+      locals        :
+        0x0000 - 0x000f reg=2 (null) I
+
+    #11              : (in Lfx/kotlin/concat18/ConcatKt;)
+      name          : 'plus'
+      type          : '(Ljava/lang/String;I)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 4
+      ins           : 2
+      outs          : 2
+      insns size    : 35 16-bit code units
+000a3c:                                        |[000a3c] fx.kotlin.concat18.ConcatKt.plus:(Ljava/lang/String;I)Ljava/lang/String;
+000a4c: 6e10 1a00 0200                         |0000: invoke-virtual {v2}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@001a
+000a52: 2200 1200                              |0003: new-instance v0, Ljava/lang/StringBuilder; // type@0012
+000a56: 7010 1d00 0000                         |0005: invoke-direct {v0}, Ljava/lang/StringBuilder;.<init>:()V // method@001d
+000a5c: 6e20 2500 2000                         |0008: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+000a62: 6e20 2200 3000                         |000b: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0022
+000a68: 1301 2100                              |000e: const/16 v1, #int 33 // #21
+000a6c: 6e20 1f00 1000                         |0010: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@001f
+000a72: 6e20 2500 2000                         |0013: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+000a78: 6e20 2200 3000                         |0016: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0022
+000a7e: d803 0301                              |0019: add-int/lit8 v3, v3, #int 1 // #01
+000a82: 6e20 2200 3000                         |001b: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0022
+000a88: 6e10 2800 0000                         |001e: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0028
+000a8e: 0c02                                   |0021: move-result-object v2
+000a90: 1102                                   |0022: return-object v2
+      catches       : (none)
+      positions     :
+        0x0003 line=37
+      locals        :
+        0x0000 - 0x0023 reg=2 (null) Ljava/lang/String;
+        0x0000 - 0x0023 reg=3 (null) I
+
+    #12              : (in Lfx/kotlin/concat18/ConcatKt;)
+      name          : 'primitives'
+      type          : '(BSIJFDCZLjava/lang/String;)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 12
+      ins           : 11
+      outs          : 3
+      insns size    : 81 16-bit code units
+000a94:                                        |[000a94] fx.kotlin.concat18.ConcatKt.primitives:(BSIJFDCZLjava/lang/String;)Ljava/lang/String;
+000aa4: 2200 1200                              |0000: new-instance v0, Ljava/lang/StringBuilder; // type@0012
+000aa8: 7010 1d00 0000                         |0002: invoke-direct {v0}, Ljava/lang/StringBuilder;.<init>:()V // method@001d
+000aae: 6e20 2200 1000                         |0005: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0022
+000ab4: 1301 7c00                              |0008: const/16 v1, #int 124 // #7c
+000ab8: 6e20 1f00 1000                         |000a: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@001f
+000abe: 6e20 2200 2000                         |000d: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0022
+000ac4: 6e20 1f00 1000                         |0010: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@001f
+000aca: 6e20 2200 3000                         |0013: invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0022
+000ad0: 6e20 1f00 1000                         |0016: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@001f
+000ad6: 6e30 2300 4005                         |0019: invoke-virtual {v0, v4, v5}, Ljava/lang/StringBuilder;.append:(J)Ljava/lang/StringBuilder; // method@0023
+000adc: 6e20 1f00 1000                         |001c: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@001f
+000ae2: 6e20 2100 6000                         |001f: invoke-virtual {v0, v6}, Ljava/lang/StringBuilder;.append:(F)Ljava/lang/StringBuilder; // method@0021
+000ae8: 6e20 1f00 1000                         |0022: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@001f
+000aee: 6e30 2000 7008                         |0025: invoke-virtual {v0, v7, v8}, Ljava/lang/StringBuilder;.append:(D)Ljava/lang/StringBuilder; // method@0020
+000af4: 6e20 1f00 1000                         |0028: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@001f
+000afa: 6e20 1f00 9000                         |002b: invoke-virtual {v0, v9}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@001f
+000b00: 6e20 1f00 1000                         |002e: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@001f
+000b06: 6e20 2600 a000                         |0031: invoke-virtual {v0, v10}, Ljava/lang/StringBuilder;.append:(Z)Ljava/lang/StringBuilder; // method@0026
+000b0c: 6e20 1f00 1000                         |0034: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@001f
+000b12: 6e20 2500 b000                         |0037: invoke-virtual {v0, v11}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+000b18: 6e20 1f00 1000                         |003a: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@001f
+000b1e: 380b 0b00                              |003d: if-eqz v11, 0048 // +000b
+000b22: 6e10 1b00 0b00                         |003f: invoke-virtual {v11}, Ljava/lang/String;.length:()I // method@001b
+000b28: 0a01                                   |0042: move-result v1
+000b2a: 7110 1800 0100                         |0043: invoke-static {v1}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@0018
+000b30: 0c01                                   |0046: move-result-object v1
+000b32: 2802                                   |0047: goto 0049 // +0002
+000b34: 1201                                   |0048: const/4 v1, #int 0 // #0
+000b36: 6e20 2400 1000                         |0049: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0024
+000b3c: 6e10 2800 0000                         |004c: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0028
+000b42: 0c01                                   |004f: move-result-object v1
+000b44: 1101                                   |0050: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=27
+      locals        :
+        0x0000 - 0x0051 reg=1 (null) B
+        0x0000 - 0x0051 reg=2 (null) S
+        0x0000 - 0x0051 reg=3 (null) I
+        0x0000 - 0x0051 reg=4 (null) J
+        0x0000 - 0x0051 reg=6 (null) F
+        0x0000 - 0x0051 reg=7 (null) D
+        0x0000 - 0x0051 reg=9 (null) C
+        0x0000 - 0x0051 reg=10 (null) Z
+        0x0000 - 0x0051 reg=11 (null) Ljava/lang/String;
+
+    #13              : (in Lfx/kotlin/concat18/ConcatKt;)
+      name          : 'throwing'
+      type          : '(I)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 50 16-bit code units
+000b48:                                        |[000b48] fx.kotlin.concat18.ConcatKt.throwing:(I)Ljava/lang/String;
+000b58: 1a00 8400                              |0000: const-string v0, "v=" // string@0084
+000b5c: 2201 1200                              |0002: new-instance v1, Ljava/lang/StringBuilder; // type@0012
+000b60: 7020 1e00 0100                         |0004: invoke-direct {v1, v0}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@001e
+000b66: 3a02 0f00                              |0007: if-ltz v2, 0016 // +000f
+000b6a: 6e20 2200 2100                         |0009: invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0022
+000b70: 1a02 0400                              |000c: const-string v2, " end" // string@0004
+000b74: 6e20 2500 2100                         |000e: invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+000b7a: 6e10 2800 0100                         |0011: invoke-virtual {v1}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0028
+000b80: 0c02                                   |0014: move-result-object v2
+000b82: 1102                                   |0015: return-object v2
+000b84: 2202 0d00                              |0016: new-instance v2, Ljava/lang/IllegalStateException; // type@000d
+000b88: 1a00 6b00                              |0018: const-string v0, "negative" // string@006b
+000b8c: 7020 1600 0200                         |001a: invoke-direct {v2, v0}, Ljava/lang/IllegalStateException;.<init>:(Ljava/lang/String;)V // method@0016
+000b92: 2702                                   |001d: throw v2
+000b94: 0d02                                   |001e: move-exception v2
+000b96: 2200 1200                              |001f: new-instance v0, Ljava/lang/StringBuilder; // type@0012
+000b9a: 1a01 5200                              |0021: const-string v1, "caught " // string@0052
+000b9e: 7020 1e00 1000                         |0023: invoke-direct {v0, v1}, Ljava/lang/StringBuilder;.<init>:(Ljava/lang/String;)V // method@001e
+000ba4: 6e10 2900 0200                         |0026: invoke-virtual {v2}, Ljava/lang/Throwable;.getMessage:()Ljava/lang/String; // method@0029
+000baa: 0c02                                   |0029: move-result-object v2
+000bac: 6e20 2500 2000                         |002a: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+000bb2: 6e10 2800 0000                         |002d: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0028
+000bb8: 0c02                                   |0030: move-result-object v2
+000bba: 1102                                   |0031: return-object v2
+      catches       : 1
+        0x0002 - 0x001e
+          Ljava/lang/IllegalStateException; -> 0x001e
+      positions     :
+        0x0000 line=51
+        0x0002 line=52
+        0x001f line=54
+      locals        :
+        0x0000 - 0x0032 reg=2 (null) I
+
+    #14              : (in Lfx/kotlin/concat18/ConcatKt;)
+      name          : 'tick'
+      type          : '(Ljava/lang/String;I)I'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 2
+      insns size    : 9 16-bit code units
+000718:                                        |[000718] fx.kotlin.concat18.ConcatKt.tick:(Ljava/lang/String;I)I
+000728: 6e10 1a00 0100                         |0000: invoke-virtual {v1}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@001a
+00072e: 6200 0100                              |0003: sget-object v0, Lfx/kotlin/concat18/ConcatKt;.trace:Ljava/lang/StringBuilder; // field@0001
+000732: 6e20 2500 1000                         |0005: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+000738: 0f02                                   |0008: return v2
+      catches       : (none)
+      positions     :
+        0x0003 line=7
+      locals        :
+        0x0000 - 0x0009 reg=1 (null) Ljava/lang/String;
+        0x0000 - 0x0009 reg=2 (null) I
+
+    #15              : (in Lfx/kotlin/concat18/ConcatKt;)
+      name          : 'useAll'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 16
+      ins           : 0
+      outs          : 11
+      insns size    : 194 16-bit code units
+000bc8:                                        |[000bc8] fx.kotlin.concat18.ConcatKt.useAll:()Ljava/lang/String;
+000bd8: 6200 0100                              |0000: sget-object v0, Lfx/kotlin/concat18/ConcatKt;.trace:Ljava/lang/StringBuilder; // field@0001
+000bdc: 1201                                   |0002: const/4 v1, #int 0 // #0
+000bde: 6e20 2700 1000                         |0003: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.setLength:(I)V // method@0027
+000be4: 7100 0700 0000                         |0006: invoke-static {}, Lfx/kotlin/concat18/ConcatKt;.effects:()Ljava/lang/String; // method@0007
+000bea: 0c01                                   |0009: move-result-object v1
+000bec: 1252                                   |000a: const/4 v2, #int 5 // #5
+000bee: 7110 0600 0200                         |000b: invoke-static {v2}, Lfx/kotlin/concat18/ConcatKt;.counters:(I)Ljava/lang/String; // method@0006
+000bf4: 0c02                                   |000e: move-result-object v2
+000bf6: 2203 1200                              |000f: new-instance v3, Ljava/lang/StringBuilder; // type@0012
+000bfa: 7010 1d00 0300                         |0011: invoke-direct {v3}, Ljava/lang/StringBuilder;.<init>:()V // method@001d
+000c00: 121d                                   |0014: const/4 v13, #int 1 // #1
+000c02: 120e                                   |0015: const/4 v14, #int 0 // #0
+000c04: 1214                                   |0016: const/4 v4, #int 1 // #1
+000c06: 1225                                   |0017: const/4 v5, #int 2 // #2
+000c08: 1236                                   |0018: const/4 v6, #int 3 // #3
+000c0a: 1607 0400                              |0019: const-wide/16 v7, #int 4 // #4
+000c0e: 1509 b040                              |001b: const/high16 v9, #int 1085276160 // #40b0
+000c12: 190a 1940                              |001d: const-wide/high16 v10, #long 4618722892845154304 // #4019
+000c16: 130c 6300                              |001f: const/16 v12, #int 99 // #63
+000c1a: 770b 1000 0400                         |0021: invoke-static/range {v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14}, Lfx/kotlin/concat18/ConcatKt;.primitives:(BSIJFDCZLjava/lang/String;)Ljava/lang/String; // method@0010
+000c20: 0c04                                   |0024: move-result-object v4
+000c22: 6e20 2500 4300                         |0025: invoke-virtual {v3, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+000c28: 120e                                   |0028: const/4 v14, #int 0 // #0
+000c2a: 1a0f 6e00                              |0029: const-string v15, "nn" // string@006e
+000c2e: 12f5                                   |002b: const/4 v5, #int -1 // #ff
+000c30: 12e6                                   |002c: const/4 v6, #int -2 // #fe
+000c32: 12d7                                   |002d: const/4 v7, #int -3 // #fd
+000c34: 1608 fcff                              |002e: const-wide/16 v8, #int -4 // #fffc
+000c38: 120a                                   |0030: const/4 v10, #int 0 // #0
+000c3a: 190b 0080                              |0031: const-wide/high16 v11, #long -9223372036854775808 // #8000
+000c3e: 130d 7a00                              |0033: const/16 v13, #int 122 // #7a
+000c42: 770b 1000 0500                         |0035: invoke-static/range {v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15}, Lfx/kotlin/concat18/ConcatKt;.primitives:(BSIJFDCZLjava/lang/String;)Ljava/lang/String; // method@0010
+000c48: 0c04                                   |0038: move-result-object v4
+000c4a: 6e20 2500 4300                         |0039: invoke-virtual {v3, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+000c50: 6e10 2800 0300                         |003c: invoke-virtual {v3}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0028
+000c56: 0c03                                   |003f: move-result-object v3
+000c58: 1214                                   |0040: const/4 v4, #int 1 // #1
+000c5a: 7110 1800 0400                         |0041: invoke-static {v4}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@0018
+000c60: 0c05                                   |0044: move-result-object v5
+000c62: 1226                                   |0045: const/4 v6, #int 2 // #2
+000c64: 7110 1800 0600                         |0046: invoke-static {v6}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@0018
+000c6a: 0c06                                   |0049: move-result-object v6
+000c6c: 1237                                   |004a: const/4 v7, #int 3 // #3
+000c6e: 7110 1800 0700                         |004b: invoke-static {v7}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@0018
+000c74: 0c08                                   |004e: move-result-object v8
+000c76: 2430 1d00 6508                         |004f: filled-new-array {v5, v6, v8}, [Ljava/lang/Integer; // type@001d
+000c7c: 0c05                                   |0052: move-result-object v5
+000c7e: 7110 2c00 0500                         |0053: invoke-static {v5}, Lkotlin/collections/CollectionsKt;.listOf:([Ljava/lang/Object;)Ljava/util/List; // method@002c
+000c84: 0c05                                   |0056: move-result-object v5
+000c86: 7110 0d00 0500                         |0057: invoke-static {v5}, Lfx/kotlin/concat18/ConcatKt;.nested:(Ljava/util/List;)Ljava/lang/String; // method@000d
+000c8c: 0c05                                   |005a: move-result-object v5
+000c8e: 1a06 7600                              |005b: const-string v6, "q" // string@0076
+000c92: 1308 0900                              |005d: const/16 v8, #int 9 // #9
+000c96: 7120 0f00 8600                         |005f: invoke-static {v6, v8}, Lfx/kotlin/concat18/ConcatKt;.plus:(Ljava/lang/String;I)Ljava/lang/String; // method@000f
+000c9c: 0c06                                   |0062: move-result-object v6
+000c9e: 1308 0a00                              |0063: const/16 v8, #int 10 // #a
+000ca2: 7110 0900 0800                         |0065: invoke-static {v8}, Lfx/kotlin/concat18/ConcatKt;.long:(I)Ljava/lang/String; // method@0009
+000ca8: 0c09                                   |0068: move-result-object v9
+000caa: 7110 0a00 0700                         |0069: invoke-static {v7}, Lfx/kotlin/concat18/ConcatKt;.loop:(I)Ljava/lang/String; // method@000a
+000cb0: 0c07                                   |006c: move-result-object v7
+000cb2: 220a 1200                              |006d: new-instance v10, Ljava/lang/StringBuilder; // type@0012
+000cb6: 7010 1d00 0a00                         |006f: invoke-direct {v10}, Ljava/lang/StringBuilder;.<init>:()V // method@001d
+000cbc: 7110 1100 0400                         |0072: invoke-static {v4}, Lfx/kotlin/concat18/ConcatKt;.throwing:(I)Ljava/lang/String; // method@0011
+000cc2: 0c04                                   |0075: move-result-object v4
+000cc4: 6e20 2500 4a00                         |0076: invoke-virtual {v10, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+000cca: 12f4                                   |0079: const/4 v4, #int -1 // #ff
+000ccc: 7110 1100 0400                         |007a: invoke-static {v4}, Lfx/kotlin/concat18/ConcatKt;.throwing:(I)Ljava/lang/String; // method@0011
+000cd2: 0c04                                   |007d: move-result-object v4
+000cd4: 6e20 2500 4a00                         |007e: invoke-virtual {v10, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+000cda: 6e10 2800 0a00                         |0081: invoke-virtual {v10}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0028
+000ce0: 0c04                                   |0084: move-result-object v4
+000ce2: 220a 1200                              |0085: new-instance v10, Ljava/lang/StringBuilder; // type@0012
+000ce6: 7010 1d00 0a00                         |0087: invoke-direct {v10}, Ljava/lang/StringBuilder;.<init>:()V // method@001d
+000cec: 6e20 2500 1a00                         |008a: invoke-virtual {v10, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+000cf2: 6e20 1f00 8a00                         |008d: invoke-virtual {v10, v8}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@001f
+000cf8: 6e20 2500 2a00                         |0090: invoke-virtual {v10, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+000cfe: 6e20 1f00 8a00                         |0093: invoke-virtual {v10, v8}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@001f
+000d04: 6e20 2500 3a00                         |0096: invoke-virtual {v10, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+000d0a: 6e20 1f00 8a00                         |0099: invoke-virtual {v10, v8}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@001f
+000d10: 6e20 2500 5a00                         |009c: invoke-virtual {v10, v5}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+000d16: 6e20 1f00 8a00                         |009f: invoke-virtual {v10, v8}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@001f
+000d1c: 6e20 2500 6a00                         |00a2: invoke-virtual {v10, v6}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+000d22: 6e20 1f00 8a00                         |00a5: invoke-virtual {v10, v8}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@001f
+000d28: 6e20 2500 9a00                         |00a8: invoke-virtual {v10, v9}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+000d2e: 6e20 1f00 8a00                         |00ab: invoke-virtual {v10, v8}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@001f
+000d34: 6e20 2500 7a00                         |00ae: invoke-virtual {v10, v7}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+000d3a: 6e20 1f00 8a00                         |00b1: invoke-virtual {v10, v8}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@001f
+000d40: 6e20 2500 4a00                         |00b4: invoke-virtual {v10, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+000d46: 6e20 1f00 8a00                         |00b7: invoke-virtual {v10, v8}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@001f
+000d4c: 6e20 2400 0a00                         |00ba: invoke-virtual {v10, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder; // method@0024
+000d52: 6e10 2800 0a00                         |00bd: invoke-virtual {v10}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0028
+000d58: 0c00                                   |00c0: move-result-object v0
+000d5a: 1100                                   |00c1: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=58
+        0x0006 line=59
+        0x000b line=60
+        0x000f line=61
+        0x0041 line=62
+        0x005b line=63
+        0x0065 line=64
+        0x0069 line=65
+        0x006d line=66
+        0x0085 line=67
+      locals        :
+
+    #16              : (in Lfx/kotlin/concat18/ConcatKt;)
+      name          : 'word'
+      type          : '(Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 18 16-bit code units
+000d5c:                                        |[000d5c] fx.kotlin.concat18.ConcatKt.word:(Ljava/lang/String;)Ljava/lang/String;
+000d6c: 6e10 1a00 0100                         |0000: invoke-virtual {v1}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@001a
+000d72: 6200 0100                              |0003: sget-object v0, Lfx/kotlin/concat18/ConcatKt;.trace:Ljava/lang/StringBuilder; // field@0001
+000d76: 6e20 2500 1000                         |0005: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0025
+000d7c: 6200 0300                              |0008: sget-object v0, Ljava/util/Locale;.ROOT:Ljava/util/Locale; // field@0003
+000d80: 6e20 1c00 0100                         |000a: invoke-virtual {v1, v0}, Ljava/lang/String;.toUpperCase:(Ljava/util/Locale;)Ljava/lang/String; // method@001c
+000d86: 0c01                                   |000d: move-result-object v1
+000d88: 6e10 1a00 0100                         |000e: invoke-virtual {v1}, Ljava/lang/Object;.getClass:()Ljava/lang/Class; // method@001a
+000d8e: 1101                                   |0011: return-object v1
+      catches       : (none)
+      positions     :
+        0x0003 line=12
+        0x0008 line=13
+      locals        :
+        0x0000 - 0x0012 reg=1 (null) Ljava/lang/String;
+
+  Virtual methods   -
+  source_file_idx   : 68 (SourceFile)
+

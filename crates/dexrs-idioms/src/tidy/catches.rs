@@ -301,7 +301,13 @@ impl<'c, 'a> Throws<'c, 'a> {
             | ExprKind::Lambda { .. }
             | ExprKind::MethodRef { .. }
             | ExprKind::MethodHandleConst(_)
-            | ExprKind::MethodTypeConst(_) => return true,
+            | ExprKind::MethodTypeConst(_)
+            | ExprKind::KCall(_)
+            | ExprKind::KLambda(_)
+            | ExprKind::CallableRef { .. }
+            | ExprKind::PropertyRead { .. }
+            | ExprKind::SafeCall { .. }
+            | ExprKind::StringTemplate(_) => return true,
             ExprKind::Binary {
                 op: JBinOp::Add,
                 l,
@@ -603,7 +609,7 @@ pub(crate) fn names_in(stmts: &[Stmt], mut f: impl FnMut(LocalId)) -> walk::Walk
         stmts,
         &mut |x| match x {
             Stmt::Declare { local, .. } => (f.borrow_mut())(*local),
-            Stmt::ForEach { var, .. } => (f.borrow_mut())(*var),
+            Stmt::ForEach { var, .. } | Stmt::ForIn { var, .. } => (f.borrow_mut())(*var),
             Stmt::Try {
                 resources, catches, ..
             } => {
@@ -623,6 +629,21 @@ pub(crate) fn names_in(stmts: &[Stmt], mut f: impl FnMut(LocalId)) -> walk::Walk
                     (f.borrow_mut())(*p);
                 }
             }
+            ExprKind::KLambda(kl) => {
+                for p in &kl.params {
+                    (f.borrow_mut())(p.local);
+                }
+            }
+            ExprKind::When(wx) => {
+                if let Some(b) = wx.subject.as_ref().and_then(|s| s.binding) {
+                    (f.borrow_mut())(b);
+                }
+            }
+            ExprKind::TryExpr { catches, .. } => {
+                for c in catches {
+                    (f.borrow_mut())(c.param);
+                }
+            }
             _ => {}
         },
     )
@@ -638,8 +659,14 @@ pub(crate) fn assignment_of(s: &Stmt, x: LocalId) -> Option<&Expr> {
     let mut names = false;
     let w = walk::for_each_expr_in(value, &mut |e| {
         names |= matches!(e.kind, ExprKind::Local(l) if l == x);
-        if let ExprKind::Lambda { params, .. } = &e.kind {
-            names |= params.contains(&x);
+        match &e.kind {
+            ExprKind::Lambda { params, .. } => names |= params.contains(&x),
+            ExprKind::KLambda(kl) => names |= kl.params.iter().any(|p| p.local == x),
+            ExprKind::When(wx) => {
+                names |= wx.subject.as_ref().and_then(|s| s.binding) == Some(x);
+            }
+            ExprKind::TryExpr { catches, .. } => names |= catches.iter().any(|c| c.param == x),
+            _ => {}
         }
     });
     (!names && !w.truncated).then_some(value)

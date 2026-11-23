@@ -278,7 +278,14 @@ fn mutated_metadata_and_files_never_panic() {
     let (mut total, mut total_ok, mut total_err, mut total_files) = (0, 0, 0, 0);
     for h in handles {
         let (name, n, ok, err, files) = h.join().unwrap();
-        assert_eq!(n, 1100, "{name}: mutations");
+        if name.strip_suffix(".r8s").is_some() {
+            assert_eq!(
+                n, 0,
+                "{name}: metadata-stripped variant should have 0 mutations"
+            );
+        } else {
+            assert_eq!(n, 1100, "{name}: mutations");
+        }
         total += n;
         total_ok += ok;
         total_err += err;

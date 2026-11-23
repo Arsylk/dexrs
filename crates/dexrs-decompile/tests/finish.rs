@@ -738,6 +738,9 @@ mod tests {
                 throws: 1,
                 deobf: 1,
                 deobf_plan: 1,
+                kotlin_plan: 1,
+                kotlin: 1,
+                verify: 1,
             };
             let opts = DecompileOptions {
                 budgets: tiny,

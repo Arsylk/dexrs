@@ -62,11 +62,21 @@ Fixture sets:
   run the classes as javac wrote them). Built like the Java sets (d8
   `--debug`, d8 `--release`, R8 keep-all) at `--min-api 21`, with a
   `manifest.tsv` of expected folds (`docs/DEOBF.md` §13).
-- `kotlin/`: idioms the Kotlin passes must recover (properties, data classes,
-  lambdas, when, safe calls, string templates, coroutines, sealed classes,
-  companions, extension functions, inline classes, default arguments,
-  Compose-free). Compiled with `kotlinc` then `d8 --debug` and, separately,
-  R8 release with a keep-all-but-optimise config into `<name>.r8.dex`.
+- `kotlin/`: 20 sets (11 original: `basics`, `classes`, `collections`,
+  `control`, `coroutines`, `delegation`, `functions`, `generics`, `lambdas`,
+  `special`, `strings`; 9 added in Phase 4 stage K0: `compose`, `concat18`,
+  `coroutinesx`, `jvmdefault`, `jvmdisable`, `legacy` at `-language-version 2.0
+  -api-version 2.0` -> metadata version `2.0.0` because kotlinc 2.4.21 rejects
+  1.9, `multifile`, `objects`, `runtime`). Compiled with `kotlinc` (with each
+  set's `kotlinc.flags`, `plugins` and `classpath`) into four DEX variants per
+  set (80 Kotlin DEX files total, `docs/KOTLIN.md` §10.1): `kotlin-<set>.dex`
+  (`d8 --debug`), `kotlin-<set>.r8.dex` (R8 keep-all, `-dontobfuscate`,
+  `-keepkotlinmetadata`), `kotlin-<set>.r8o.dex` (R8 obfuscating with stdlib
+  and set libraries as program input, per-set `keep.cfg`, `-keepkotlinmetadata`,
+  recording `fixtures/ref/kotlin-<set>.r8o.mapping.txt` and class-file archive
+  `fixtures/dex/kotlin-<set>.r8o.jar` via `-applymapping`), and
+  `kotlin-<set>.r8s.dex` (same without metadata). Each set records its jar
+  coordinates and SHA-256 digests in `fixtures/ref/kotlin-<set>.classpath`.
 - `smali/`: hand-written edge cases (unreachable code, odd register use, all
   payload forms, every opcode at least once, deep try nesting, shared
   handlers, exotic MUTF-8), plus `v040`, the only DEX 040 file in the corpus.
@@ -456,9 +466,10 @@ and `dexrs_testkit::find_ref(stem, suffix)` finds them.
   constructors, functions, properties and type aliases with their JVM
   signatures, nested classes, companion, sealed subclasses, enum entries,
   lambdas, and every type as a Kotlin type string. Fixtures without Kotlin
-  classes get `{}`; the 22 `kotlin-*` fixtures hold 210 classes, all read
-  strictly. `dexrs-kotlin` decodes the same annotations with its own protobuf
-  reader and compares its structures with these. `KmDump --self-test` checks
+  classes get `{}`; the 80 `kotlin-*` fixtures (60 with metadata; all 20 `.r8s`
+  variants hold `{}`) hold 577 classes (49 at `mv 2.0.0` in `legacy`, 528 at
+  `mv 2.4.0`), all read strictly. `dexrs-kotlin` decodes the same annotations
+  with its own protobuf reader and compares its structures with these. `KmDump --self-test` checks
   the escaping, the layout, the type strings, the flag lists, the selection of
   archive entries, the walk over a container's logical files, the error
   entries of metadata that cannot be written out or overflows the stack, and a
@@ -927,3 +938,50 @@ tests. The pieces:
   reason, as every Phase 3 oracle does, and the crackme test reports its
   counts without asserting (`docs/DEOBF.md` §13.4); the other manifest rows,
   neutrality and determinism run everywhere.
+
+## Phase 4 oracles
+
+`docs/KOTLIN.md` §10 is the contract. The tooling mirrors Phase 3's
+`tools/javacheck`:
+
+- **`tools/ktcheck`**: Java wrapper built by `tools/ktcheck/build.sh` against
+  `/usr/share/kotlin/lib/kotlin-compiler.jar` (never
+  `kotlin-compiler-embeddable`, so the bundled `compose-compiler-plugin.jar`
+  loads in process). Commands: `version`, `parse` (`KotlinLightParser` with
+  UTF-16 offsets and `factory = "SYNTAX"`), `compile` (`K2JVMCompiler.exec`
+  with `-no-stdlib -no-reflect -Xrender-internal-diagnostic-names`, passing
+  flags/`-Xplugin`/`-Xstring-concat`, staging `.class` output cleanly so failed
+  compiles never pollute `-d`), `self-test` (52 checks, including two
+  `@Composable` rounds with `compose-compiler-plugin.jar`), and `serve` (the
+  same line-JSON protocol as `tools/javacheck`).
+- **`dexrs-testkit`'s `ktcheck` module**: `kotlin_toolchain()` discovers the
+  compiler jar and Compose plugin; `ktcheck()` / `ktcheck_or_skip(test)` build
+  and pool up to `RUST_TEST_THREADS` long-lived `ktcheck serve` JVMs (30 s idle
+  retirement, automatic drop and restart on timeout or exit status 3;
+  `DEXRS_KTCHECK_ONESHOT=1` forces one-shot mode via `KtcheckMode`). Helpers
+  `kotlin_fixture_sets`, `kotlin_fixture_sources`, `kotlin_fixture_kotlinc_flags`,
+  `kotlin_fixture_plugins`, `kotlin_fixture_classpath_entries`,
+  `kotlin_fixture_classpath` (verifying recorded SHA-256 digests) and
+  `compile_kotlin_fixture` feed the Kotlin oracles.
+- **Test harnesses**:
+  - `dexrs-kotlin`: `tests/oracle_diff.rs` (577 Kotlin metadata classes across
+    192 fixtures vs `kmdump` JSON), `tests/runtime_map.rs` (runtime map checked
+    against R8 ProGuard mappings on all 20 `.r8o` variants and 0 candidates on
+    all 20 `.r8s` variants), `tests/plan.rs`, `tests/apk_plan.rs` (`#[ignore]`,
+    real-APK runtime map and census), `tests/check.rs` and
+    `tests/check_kotlinc.rs` (kotlinc 2.4.21 + `javap -c` ground-truth tests of
+    `check_kotlin` and legalise).
+  - `dexrs-ast`: `tests/kotlin.rs` (every §5.1–§5.6 printer rule, all 37 mapped
+    JDK builtins verified with `javap -c`, nested `/*` escaping, and Compose
+    forms compiled with `compose-compiler-plugin.jar`).
+  - `dexrs-decompile`: `tests/kotlin_pipeline.rs` (Java-unchanged & `--verify
+    report` neutrality, COMMON fold records, 80-variant Kotlin export
+    determinism, `Pass::targets`, smart-naming under Kotlin, `VerifyMode`),
+    `tests/kotlin_recompile.rs` (kotlinc recompile oracle over `ktcheck serve` +
+    `javacheck` on d8, `.r8`, and `compose --compose-plain`; respects
+    `DEXRS_ORACLE_SETS`, `DEXRS_KOTLIN_VARIANTS` and `DEXRS_ORACLE_FRESH`), and
+    `tests/kotlin_apk.rs` (`#[ignore]`, real-APK `--target kotlin` exports and
+    determinism on hink and mobywatel).
+  - `scripts/check.sh --neutrality` checks plugin neutrality on all 192
+    fixtures for `--target java` and on all 80 `kotlin-*.dex` fixtures for
+    `--target kotlin`.

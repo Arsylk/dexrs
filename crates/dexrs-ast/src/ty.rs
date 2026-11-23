@@ -210,6 +210,31 @@ impl JType {
         }
     }
 
+    /// Whether the type nests at most `limit` levels as the Kotlin printer counts them:
+    /// unlike Java's flat `T[][]`, Kotlin writes each non-primitive array dimension as a
+    /// nested `Array<...>`, so each non-primitive array layer consumes one level.
+    #[must_use]
+    pub(crate) fn fits_kotlin_depth(&self, limit: usize) -> bool {
+        let Some(rest) = limit.checked_sub(1) else {
+            return false;
+        };
+        match self {
+            Self::Prim(_) | Self::TypeVar { .. } | Self::Null => true,
+            Self::Class { args, outer, .. } => {
+                outer.as_deref().is_none_or(|o| o.fits_kotlin_depth(rest))
+                    && args
+                        .iter()
+                        .all(|a| a.ty().is_none_or(|t| t.fits_kotlin_depth(rest)))
+            }
+            Self::Array(elem) => match &**elem {
+                Self::Prim(_) => true,
+                e => e.fits_kotlin_depth(rest),
+            },
+            Self::Wildcard(a) => a.ty().is_none_or(|t| t.fits_kotlin_depth(rest)),
+            Self::Intersection(parts) => parts.iter().all(|p| p.fits_kotlin_depth(rest)),
+        }
+    }
+
     /// The same type without type arguments: classes raw, arrays of raw components, and
     /// an intersection reduced to its first component. Type variables and the other
     /// non-class types are kept, since erasing them needs their bounds.

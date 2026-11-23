@@ -54,6 +54,13 @@ pub trait Pass: Send + Sync {
     /// charges `fuel` for work beyond one visit of the unit (the driver charges that) and
     /// stops, leaving the unit consistent, when a charge fails.
     fn run(&self, unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool;
+
+    /// The targets in whose units a plugin pass runs (`docs/KOTLIN.md` §7): only Java's by
+    /// default. `dexrs-decompile`'s pass sets filter the plugin passes by it; the built-in
+    /// passes are placed by `docs/KOTLIN.md` §3.2, not by this method.
+    fn targets(&self) -> &'static [IdiomTarget] {
+        &[IdiomTarget::Java]
+    }
 }
 
 /// The most rounds the fixpoint runs.
@@ -93,19 +100,35 @@ pub const JAVA_ORDER: &[&str] = &["records"];
 pub const LEGALISE: &str = "legalise";
 
 /// The output target, which selects the target's own pass list after `COMMON`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// `dexrs-decompile` maps its `OutputTarget` to it (`docs/KOTLIN.md` §3.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum IdiomTarget {
     /// Java source (`JAVA`: records).
     Java,
+    /// Kotlin source (`docs/KOTLIN.md` §3.2). Its own rows are `dexrs-kotlin`'s `KOTLIN`
+    /// passes, which this crate cannot name: `dexrs-decompile`'s pass sets place them, so
+    /// [`order`](Self::order) lists none, and the `JAVA` rows (records) do not run.
+    Kotlin,
 }
 
 impl IdiomTarget {
-    /// The row names of the target's own list.
+    /// The row names of the target's own list that this crate registers: `JAVA`'s for
+    /// Java, none for Kotlin.
     #[must_use]
     pub const fn order(self) -> &'static [&'static str] {
         match self {
             Self::Java => JAVA_ORDER,
+            Self::Kotlin => &[],
+        }
+    }
+
+    /// The target's name as `--target` spells it: `java` or `kotlin`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Java => "java",
+            Self::Kotlin => "kotlin",
         }
     }
 }
@@ -392,7 +415,7 @@ pub fn run_fixpoint(
     r.report
 }
 
-/// Runs legalise once over `unit` (no-op when the expression module registers none).
+/// Runs Java's legalise once over `unit` (no-op when the expression module registers none).
 pub fn run_legalise(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> FixpointReport {
     let Some(pass) = legalise_pass() else {
         return FixpointReport {
@@ -400,6 +423,19 @@ pub fn run_legalise(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) 
             ..FixpointReport::default()
         };
     };
+    run_legalise_with(unit, facts, pass, fuel)
+}
+
+/// Runs the legalise pass `pass` once over `unit`, as [`run_legalise`] runs Java's: the
+/// driver charges the unit's size first and records the run in round 0
+/// (`docs/KOTLIN.md` §3.2). Finish calls it with `dexrs-kotlin`'s Kotlin legalise for a
+/// Kotlin unit wherever it calls [`run_legalise`] for a Java one.
+pub fn run_legalise_with(
+    unit: &mut UnitAst,
+    facts: &UnitFacts<'_>,
+    pass: &dyn Pass,
+    fuel: &mut Fuel,
+) -> FixpointReport {
     let mut r = Runner::new(unit, true);
     let size = unit_size(unit);
     r.run(pass, 0, unit, facts, fuel, size);
@@ -485,6 +521,20 @@ mod tests {
         assert_eq!(
             names(ordered(&all, IdiomTarget::Java.order(), false)),
             ["records"]
+        );
+    }
+
+    #[test]
+    fn a_pass_runs_in_java_units_unless_it_says_otherwise() {
+        assert_eq!(FOR_LOOPS.targets(), &[IdiomTarget::Java]);
+        assert!(IdiomTarget::Kotlin.order().is_empty());
+        assert_eq!(IdiomTarget::Java.order(), JAVA_ORDER);
+        assert_eq!(IdiomTarget::Kotlin.name(), "kotlin");
+        // The Kotlin list of this crate is COMMON's: records do not run.
+        assert!(
+            pass_list(IdiomTarget::Kotlin)
+                .iter()
+                .all(|p| !JAVA_ORDER.contains(&p.name()))
         );
     }
 

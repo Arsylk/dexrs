@@ -1,0 +1,328 @@
+# compiler: R8
+# compiler_version: 9.5.28
+# min_api: 26
+# common_typos_disable
+# {"id":"com.android.tools.r8.mapping","version":"2.2"}
+# pg_map_id: 87a177695b239e717113c60092777ab652424b144a5d582e822349ce41136ae4
+# pg_map_hash: SHA-256 87a177695b239e717113c60092777ab652424b144a5d582e822349ce41136ae4
+fx.kotlin.functions.FunctionsKt -> fx.kotlin.functions.FunctionsKt:
+# {"id":"sourceFile","fileName":"Functions.kt"}
+    7:17:java.lang.String greet(java.lang.String,char,int):65:65 -> a
+    7:17:int localFunctions$fib(int):65 -> a
+    1:6:java.lang.String greet(java.lang.String,char,int):98:98 -> adder
+    1:6:kotlin.jvm.functions.Function1 adder(int):98 -> adder
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(I)Lb;"}
+    1:1:java.lang.String greet(java.lang.String,char,int):102:102 -> applyN
+    1:1:int applyN(int,kotlin.jvm.functions.Function1,int):102 -> applyN
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(ILb;I)I"}
+    4:16:java.lang.String greet(java.lang.String,char,int):113:113 -> buildText
+    4:16:java.lang.String buildText(kotlin.jvm.functions.Function1):113 -> buildText
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Lb;)Ljava/lang/String;"}
+    7:12:java.lang.String greet(java.lang.String,char,int):96:96 -> compose
+    7:12:kotlin.jvm.functions.Function1 compose(kotlin.jvm.functions.Function1,kotlin.jvm.functions.Function1):96 -> compose
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Lb;Lb;)Lb;"}
+    1:9:long countDown(int,long):0:0 -> countDown
+    7:11:java.lang.String greet(java.lang.String,char,int):73:73 -> countDown$default
+    7:11:long countDown$default(int,long,int,java.lang.Object):73 -> countDown$default
+    4:9:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):2118:2118 -> countOf
+    4:9:int countOf(java.util.List):91 -> countOf
+    10:24:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):2120:2120 -> countOf
+    10:24:int countOf(java.util.List):91 -> countOf
+    25:32:void kotlin.jvm.internal.Intrinsics.throwUndefinedForReified(java.lang.String):209:209 -> countOf
+    25:32:void kotlin.jvm.internal.Intrinsics.throwUndefinedForReified():203 -> countOf
+    25:32:void kotlin.jvm.internal.Intrinsics.reifiedOperationMarker(int,java.lang.String):213 -> countOf
+    25:32:int countOf(java.util.List):91 -> countOf
+    4:9:java.lang.String greet(java.lang.String,char,int):120:120 -> fail
+    4:9:java.lang.Void fail(java.lang.String):120 -> fail
+    4:23:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):2199:2199 -> firstEven
+    4:23:java.lang.Integer firstEven(java.util.List):108 -> firstEven
+    24:34:java.lang.String greet(java.lang.String,char,int):108:108 -> firstEven
+    24:34:java.lang.Integer firstEven(java.util.List):108 -> firstEven
+    7:8:java.lang.String greet(java.lang.String,char,int):71:71 -> gcd
+    7:8:int gcd(int,int):71 -> gcd
+    7:16:java.lang.Character kotlin.text.StringsKt___StringsKt.find(java.lang.CharSequence,kotlin.jvm.functions.Function1):1128:1128 -> getVowels
+    7:16:int getVowels(java.lang.String):24 -> getVowels
+    17:18:java.lang.String greet(java.lang.String,char,int):24:24 -> getVowels
+    17:18:int getVowels(java.lang.String):24 -> getVowels
+    19:30:int kotlin.text.StringsKt__StringsKt.indexOf(java.lang.CharSequence,char,int,boolean):1134:1134 -> getVowels
+    19:30:int kotlin.text.StringsKt__StringsKt.indexOf$default(java.lang.CharSequence,char,int,boolean,int,java.lang.Object):1130 -> getVowels
+    19:30:boolean kotlin.text.StringsKt__StringsKt.contains(java.lang.CharSequence,char,boolean):1206 -> getVowels
+    19:30:boolean kotlin.text.StringsKt__StringsKt.contains$default(java.lang.CharSequence,char,boolean,int,java.lang.Object):1205 -> getVowels
+    19:30:int getVowels(java.lang.String):24 -> getVowels
+    1:3:java.lang.String greet(java.lang.String,char,int):5:7 -> greet
+    1:1:java.lang.String greet$default(java.lang.String,char,int,int,java.lang.Object):4:4 -> greet$default
+    5:12:java.lang.String greet(java.lang.String,char,int):67:67 -> localFunctions
+    5:12:int localFunctions(int):67 -> localFunctions
+    1:9:java.lang.String greet(java.lang.String,char,int):137:137 -> main
+    1:9:void main():137 -> main
+    10:27:java.lang.String greet(java.lang.String,char,int):138:138 -> main
+    10:27:void main():138 -> main
+    28:30:java.lang.String greet(java.lang.String,char,int):121:121 -> main
+    28:30:void kotlin.KotlinNothingValueException.<init>():121 -> main
+    28:30:void main():138 -> main
+    31:31:java.lang.String greet(java.lang.String,char,int):138:138 -> main
+    31:31:void main():138 -> main
+    32:32:void main(java.lang.String[]):0:0 -> main
+    4:7:java.lang.String greet(java.lang.String,char,int):77:77 -> measure
+    4:7:java.lang.Object measure(kotlin.jvm.functions.Function0):77 -> measure
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(La;)Ljava/lang/Object;"}
+    8:11:java.lang.String greet(java.lang.String,char,int):78:78 -> measure
+    8:11:java.lang.Object measure(kotlin.jvm.functions.Function0):78 -> measure
+    12:23:java.lang.String greet(java.lang.String,char,int):79:79 -> measure
+    12:23:java.lang.Object measure(kotlin.jvm.functions.Function0):79 -> measure
+    24:29:java.lang.String greet(java.lang.String,char,int):80:80 -> measure
+    24:29:java.lang.Object measure(kotlin.jvm.functions.Function0):80 -> measure
+    1:8:void kotlin.jvm.internal.Intrinsics.throwUndefinedForReified(java.lang.String):209:209 -> nameOf
+    1:8:void kotlin.jvm.internal.Intrinsics.throwUndefinedForReified():203 -> nameOf
+    1:8:void kotlin.jvm.internal.Intrinsics.reifiedOperationMarker(int,java.lang.String):213 -> nameOf
+    1:8:java.lang.String nameOf():93 -> nameOf
+    3:5:java.lang.String greet(java.lang.String,char,int):27:27 -> orDash
+    3:5:java.lang.String orDash(java.lang.String):27 -> orDash
+    1:9:int pow(int,int):0:0 -> pow
+    4:18:java.lang.String greet(java.lang.String,char,int):30:30 -> secondOrNull
+    4:18:java.lang.Object secondOrNull(java.util.List):30 -> secondOrNull
+    4:19:java.lang.String greet(java.lang.String,char,int):23:23 -> shout
+    4:19:java.lang.String shout(java.lang.String):23 -> shout
+    5:12:java.lang.String greet(java.lang.String,char,int):117:117 -> sideEffect
+    5:12:void sideEffect(java.util.List):117 -> sideEffect
+    4:16:java.lang.String greet(java.lang.String,char,int):16:16 -> sum
+    4:16:int sum(int[],int):16 -> sum
+    6:10:java.lang.String greet(java.lang.String,char,int):14:14 -> sum$default
+    6:10:int sum$default(int[],int,int,java.lang.Object):14 -> sum$default
+    7:12:java.lang.String greet(java.lang.String,char,int):87:87 -> twice
+    7:12:kotlin.jvm.functions.Function1 twice(kotlin.jvm.functions.Function1,kotlin.jvm.functions.Function1):87 -> twice
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Lb;Lb;)Lb;"}
+    1:1:java.lang.String greet(java.lang.String,char,int):125:125 -> useAll
+    1:1:java.lang.String useAll():125 -> useAll
+    2:2:java.lang.String greet(java.lang.String,char,int):123:123 -> useAll
+    2:2:java.lang.String useAll():123 -> useAll
+    3:3:java.lang.String greet(java.lang.String,char,int):127:127 -> useAll
+    3:3:java.lang.String useAll():127 -> useAll
+    4:4:java.lang.String greet(java.lang.String,char,int):123:123 -> useAll
+    4:4:java.lang.String useAll():123 -> useAll
+    5:5:java.lang.String greet(java.lang.String,char,int):77:77 -> useAll
+    5:5:java.lang.String useAll():124 -> useAll
+    6:6:java.lang.String greet(java.lang.String,char,int):124:124 -> useAll
+    6:6:java.lang.String useAll():124 -> useAll
+    7:7:java.lang.String greet(java.lang.String,char,int):79:79 -> useAll
+    7:7:java.lang.String useAll():124 -> useAll
+    8:8:java.lang.String greet(java.lang.String,char,int):126:126 -> useAll
+    8:8:java.lang.String useAll():126 -> useAll
+    9:9:java.lang.String greet(java.lang.String,char,int):127:127 -> useAll
+    9:9:java.lang.String useAll():127 -> useAll
+    10:10:java.lang.String greet(java.lang.String,char,int):13:13 -> useAll
+    10:10:java.util.List kotlin.collections.ArraysUtilJVM.asList(java.lang.Object[]):13 -> useAll
+    10:10:java.util.List kotlin.collections.ArraysKt___ArraysJvmKt.asList(java.lang.Object[]):134 -> useAll
+    10:10:java.util.List kotlin.collections.CollectionsKt__CollectionsKt.listOf(java.lang.Object[]):81 -> useAll
+    10:10:java.lang.String useAll():127 -> useAll
+    11:11:java.lang.String greet(java.lang.String,char,int):134:134 -> useAll
+    11:11:java.util.List kotlin.collections.ArraysKt___ArraysJvmKt.asList(java.lang.Object[]):134 -> useAll
+    11:11:java.util.List kotlin.collections.CollectionsKt__CollectionsKt.listOf(java.lang.Object[]):81 -> useAll
+    11:11:java.lang.String useAll():127 -> useAll
+    12:12:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):2118:2118 -> useAll
+    12:12:java.lang.String useAll():127 -> useAll
+    13:13:java.lang.Object kotlin.collections.CollectionsKt___CollectionsKt.find(java.lang.Iterable,kotlin.jvm.functions.Function1):2120:2120 -> useAll
+    13:13:java.lang.String useAll():127 -> useAll
+    14:14:java.lang.String greet(java.lang.String,char,int):91:91 -> useAll
+    14:14:java.lang.String useAll():127 -> useAll
+    15:15:void kotlin.collections.CollectionsKt__CollectionsKt.throwCountOverflow():487:487 -> useAll
+    15:15:java.lang.String useAll():161 -> useAll
+    16:16:java.lang.String greet(java.lang.String,char,int):93:93 -> useAll
+    16:16:java.lang.String useAll():127 -> useAll
+    17:17:java.lang.String greet(java.lang.String,char,int):127:127 -> useAll
+    17:17:java.lang.String useAll():127 -> useAll
+    18:18:java.lang.String greet(java.lang.String,char,int):128:128 -> useAll
+    18:18:java.lang.String useAll():128 -> useAll
+    19:19:java.lang.String greet(java.lang.String,char,int):129:129 -> useAll
+    19:19:java.lang.String useAll():129 -> useAll
+    20:20:java.lang.String greet(java.lang.String,char,int):130:130 -> useAll
+    20:20:java.lang.String useAll():130 -> useAll
+    21:21:java.lang.String greet(java.lang.String,char,int):131:131 -> useAll
+    21:21:java.lang.String useAll():131 -> useAll
+    22:22:java.lang.String greet(java.lang.String,char,int):132:132 -> useAll
+    22:22:java.lang.String useAll():132 -> useAll
+    23:23:java.lang.String greet(java.lang.String,char,int):13:13 -> useAll
+    23:23:java.util.List kotlin.collections.ArraysUtilJVM.asList(java.lang.Object[]):13 -> useAll
+    23:23:java.util.List kotlin.collections.ArraysKt___ArraysJvmKt.asList(java.lang.Object[]):134 -> useAll
+    23:23:java.util.List kotlin.collections.CollectionsKt__CollectionsKt.listOf(java.lang.Object[]):81 -> useAll
+    23:23:java.lang.String useAll():132 -> useAll
+    24:24:java.lang.String greet(java.lang.String,char,int):134:134 -> useAll
+    24:24:java.util.List kotlin.collections.ArraysKt___ArraysJvmKt.asList(java.lang.Object[]):134 -> useAll
+    24:24:java.util.List kotlin.collections.CollectionsKt__CollectionsKt.listOf(java.lang.Object[]):81 -> useAll
+    24:24:java.lang.String useAll():132 -> useAll
+    25:25:java.lang.String greet(java.lang.String,char,int):132:132 -> useAll
+    25:25:java.lang.String useAll():132 -> useAll
+    26:26:java.lang.String greet(java.lang.String,char,int):133:133 -> useAll
+    26:26:java.lang.String useAll():133 -> useAll
+    27:27:java.lang.String greet(java.lang.String,char,int):13:13 -> useAll
+    27:27:java.util.List kotlin.collections.ArraysUtilJVM.asList(java.lang.Object[]):13 -> useAll
+    27:27:java.util.List kotlin.collections.ArraysKt___ArraysJvmKt.asList(java.lang.Object[]):134 -> useAll
+    27:27:java.util.List kotlin.collections.CollectionsKt__CollectionsKt.listOf(java.lang.Object[]):81 -> useAll
+    27:27:java.lang.String useAll():133 -> useAll
+    28:28:java.lang.String greet(java.lang.String,char,int):134:134 -> useAll
+    28:28:java.util.List kotlin.collections.ArraysKt___ArraysJvmKt.asList(java.lang.Object[]):134 -> useAll
+    28:28:java.util.List kotlin.collections.CollectionsKt__CollectionsKt.listOf(java.lang.Object[]):81 -> useAll
+    28:28:java.lang.String useAll():133 -> useAll
+    29:29:java.lang.String greet(java.lang.String,char,int):133:133 -> useAll
+    29:29:java.lang.String useAll():133 -> useAll
+    30:30:java.lang.String greet(java.lang.String,char,int):80:80 -> useAll
+    30:30:java.lang.String useAll():124 -> useAll
+    3:10:java.lang.String greet(java.lang.String,char,int):11:11 -> useNamed
+    3:10:java.lang.String useNamed():11 -> useNamed
+    7:57:java.lang.String greet(java.lang.String,char,int):41:41 -> useOperators
+    7:57:fx.kotlin.functions.Vec fx.kotlin.functions.Vec.plus(fx.kotlin.functions.Vec):41 -> useOperators
+    7:57:int useOperators(fx.kotlin.functions.Vec,fx.kotlin.functions.Vec):53 -> useOperators
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Li;Li;)I"}
+    5:33:java.lang.String greet(java.lang.String,char,int):20:20 -> useVararg
+    5:33:int useVararg(int[]):20 -> useVararg
+    34:35:java.lang.String greet(java.lang.String,char,int):14:14 -> useVararg
+    34:35:void kotlin.jvm.internal.PrimitiveSpreadBuilder.<init>(int):14 -> useVararg
+    34:35:void kotlin.jvm.internal.IntSpreadBuilder.<init>(int):96 -> useVararg
+    34:35:int useVararg(int[]):20 -> useVararg
+    36:39:java.lang.String greet(java.lang.String,char,int):97:97 -> useVararg
+    36:39:void kotlin.jvm.internal.IntSpreadBuilder.<init>(int):97 -> useVararg
+    36:39:int useVararg(int[]):20 -> useVararg
+    40:43:java.lang.String greet(java.lang.String,char,int):101:101 -> useVararg
+    40:43:void kotlin.jvm.internal.IntSpreadBuilder.add(int):101 -> useVararg
+    40:43:int useVararg(int[]):20 -> useVararg
+    44:47:java.lang.String greet(java.lang.String,char,int):17:17 -> useVararg
+    44:47:void kotlin.jvm.internal.PrimitiveSpreadBuilder.addSpread(java.lang.Object):17 -> useVararg
+    44:47:int useVararg(int[]):20 -> useVararg
+    48:55:java.lang.String greet(java.lang.String,char,int):101:101 -> useVararg
+    48:55:void kotlin.jvm.internal.IntSpreadBuilder.add(int):101 -> useVararg
+    48:55:int useVararg(int[]):20 -> useVararg
+    56:59:java.lang.String greet(java.lang.String,char,int):23:23 -> useVararg
+    56:59:int kotlin.jvm.internal.PrimitiveSpreadBuilder.size():23 -> useVararg
+    56:59:int[] kotlin.jvm.internal.IntSpreadBuilder.toArray():104 -> useVararg
+    56:59:int useVararg(int[]):20 -> useVararg
+    60:61:java.lang.String greet(java.lang.String,char,int):96:96 -> useVararg
+    60:61:int kotlin.jvm.internal.IntSpreadBuilder.getSize(java.lang.Object):96 -> useVararg
+    60:61:int kotlin.jvm.internal.PrimitiveSpreadBuilder.size():23 -> useVararg
+    60:61:int[] kotlin.jvm.internal.IntSpreadBuilder.toArray():104 -> useVararg
+    60:61:int useVararg(int[]):20 -> useVararg
+    62:70:java.lang.String greet(java.lang.String,char,int):98:98 -> useVararg
+    62:70:int kotlin.jvm.internal.IntSpreadBuilder.getSize(int[]):98 -> useVararg
+    62:70:int kotlin.jvm.internal.IntSpreadBuilder.getSize(java.lang.Object):96 -> useVararg
+    62:70:int kotlin.jvm.internal.PrimitiveSpreadBuilder.size():23 -> useVararg
+    62:70:int[] kotlin.jvm.internal.IntSpreadBuilder.toArray():104 -> useVararg
+    62:70:int useVararg(int[]):20 -> useVararg
+    71:77:java.lang.String greet(java.lang.String,char,int):104:104 -> useVararg
+    71:77:int[] kotlin.jvm.internal.IntSpreadBuilder.toArray():104 -> useVararg
+    71:77:int useVararg(int[]):20 -> useVararg
+    78:85:java.lang.String greet(java.lang.String,char,int):32:32 -> useVararg
+    78:85:java.lang.Object kotlin.jvm.internal.PrimitiveSpreadBuilder.toArray(java.lang.Object,java.lang.Object):32 -> useVararg
+    78:85:int[] kotlin.jvm.internal.IntSpreadBuilder.toArray():104 -> useVararg
+    78:85:int useVararg(int[]):20 -> useVararg
+    86:89:java.lang.String greet(java.lang.String,char,int):35:35 -> useVararg
+    86:89:java.lang.Object kotlin.jvm.internal.PrimitiveSpreadBuilder.toArray(java.lang.Object,java.lang.Object):35 -> useVararg
+    86:89:int[] kotlin.jvm.internal.IntSpreadBuilder.toArray():104 -> useVararg
+    86:89:int useVararg(int[]):20 -> useVararg
+    90:92:java.lang.String greet(java.lang.String,char,int):96:96 -> useVararg
+    90:92:int kotlin.jvm.internal.IntSpreadBuilder.getSize(java.lang.Object):96 -> useVararg
+    90:92:java.lang.Object kotlin.jvm.internal.PrimitiveSpreadBuilder.toArray(java.lang.Object,java.lang.Object):38 -> useVararg
+    90:92:int[] kotlin.jvm.internal.IntSpreadBuilder.toArray():104 -> useVararg
+    90:92:int useVararg(int[]):20 -> useVararg
+    93:93:java.lang.String greet(java.lang.String,char,int):98:98 -> useVararg
+    93:93:int kotlin.jvm.internal.IntSpreadBuilder.getSize(int[]):98 -> useVararg
+    93:93:int kotlin.jvm.internal.IntSpreadBuilder.getSize(java.lang.Object):96 -> useVararg
+    93:93:java.lang.Object kotlin.jvm.internal.PrimitiveSpreadBuilder.toArray(java.lang.Object,java.lang.Object):38 -> useVararg
+    93:93:int[] kotlin.jvm.internal.IntSpreadBuilder.toArray():104 -> useVararg
+    93:93:int useVararg(int[]):20 -> useVararg
+    94:110:java.lang.String greet(java.lang.String,char,int):39:39 -> useVararg
+    94:110:java.lang.Object kotlin.jvm.internal.PrimitiveSpreadBuilder.toArray(java.lang.Object,java.lang.Object):39 -> useVararg
+    94:110:int[] kotlin.jvm.internal.IntSpreadBuilder.toArray():104 -> useVararg
+    94:110:int useVararg(int[]):20 -> useVararg
+    111:113:java.lang.String greet(java.lang.String,char,int):45:45 -> useVararg
+    111:113:java.lang.Object kotlin.jvm.internal.PrimitiveSpreadBuilder.toArray(java.lang.Object,java.lang.Object):45 -> useVararg
+    111:113:int[] kotlin.jvm.internal.IntSpreadBuilder.toArray():104 -> useVararg
+    111:113:int useVararg(int[]):20 -> useVararg
+    114:119:java.lang.String greet(java.lang.String,char,int):20:20 -> useVararg
+    114:119:int useVararg(int[]):20 -> useVararg
+fx.kotlin.functions.FunctionsKt$0 -> c:
+# {"id":"sourceFile","fileName":"R8$$SyntheticClass"}
+# {"id":"com.android.tools.r8.synthesized"}
+    3:5:kotlin.Unit fx.kotlin.functions.FunctionsKt.useAll$lambda$3(java.lang.StringBuilder):0:0 -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Ljava/lang/Object;)Ljava/lang/Object;"}
+    6:17:kotlin.Unit fx.kotlin.functions.FunctionsKt.useAll$lambda$3(java.lang.StringBuilder):128:128 -> a
+fx.kotlin.functions.FunctionsKt$1 -> d:
+# {"id":"sourceFile","fileName":"R8$$SyntheticClass"}
+# {"id":"com.android.tools.r8.synthesized"}
+    kotlin.jvm.functions.Function1 fx.kotlin.functions.FunctionsKt$$InternalSyntheticLambda$1$89dfc99badab800685e09c0aee01f5d391155acf63d4fc916c33b817f5904df7$0.f$0 -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Lb;"}
+      # {"id":"com.android.tools.r8.synthesized"}
+    kotlin.jvm.functions.Function1 fx.kotlin.functions.FunctionsKt$$InternalSyntheticLambda$1$89dfc99badab800685e09c0aee01f5d391155acf63d4fc916c33b817f5904df7$0.f$1 -> b
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Lb;"}
+      # {"id":"com.android.tools.r8.synthesized"}
+    1:8:void FunctionsKt$1.<init>(Function1,Function1):0:0 -> <init>
+      # {"id":"com.android.tools.r8.synthesized"}
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Lb;Lb;)V"}
+    6:23:int fx.kotlin.functions.FunctionsKt.compose$lambda$0(kotlin.jvm.functions.Function1,kotlin.jvm.functions.Function1,int):96:96 -> a
+    6:23:java.lang.Object FunctionsKt$1.invoke(java.lang.Object):0 -> a
+      # {"id":"com.android.tools.r8.synthesized"}
+    24:28:java.lang.Object FunctionsKt$1.invoke(java.lang.Object):0:0 -> a
+fx.kotlin.functions.FunctionsKt$2 -> e:
+# {"id":"sourceFile","fileName":"R8$$SyntheticClass"}
+# {"id":"com.android.tools.r8.synthesized"}
+    int fx.kotlin.functions.FunctionsKt$$InternalSyntheticLambda$1$e053c5bcb9461beb492780d91a2ffd983aca62d505eb33c66adc50648d9b2bc9$0.f$0 -> a
+      # {"id":"com.android.tools.r8.synthesized"}
+    1:6:void FunctionsKt$2.<init>(int):0:0 -> <init>
+      # {"id":"com.android.tools.r8.synthesized"}
+    7:9:int fx.kotlin.functions.FunctionsKt.adder$lambda$0(int,int):98:98 -> a
+    7:9:java.lang.Object FunctionsKt$2.invoke(java.lang.Object):0 -> a
+      # {"id":"com.android.tools.r8.synthesized"}
+    10:14:java.lang.Object FunctionsKt$2.invoke(java.lang.Object):0:0 -> a
+fx.kotlin.functions.FunctionsKt$twice$1 -> f:
+# {"id":"sourceFile","fileName":"Functions.kt"}
+    kotlin.jvm.functions.Function1 $f -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Lb;"}
+    kotlin.jvm.functions.Function1 $h -> b
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Lb;"}
+    1:8:void <init>(kotlin.jvm.functions.Function1,kotlin.jvm.functions.Function1):0:0 -> <init>
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Lb;Lb;)V"}
+    1:6:java.lang.Object invoke(java.lang.Object):87:87 -> a
+    7:48:java.lang.Integer invoke(int):87:87 -> a
+    7:48:java.lang.Object invoke(java.lang.Object):87 -> a
+fx.kotlin.functions.Vec -> i:
+# {"id":"sourceFile","fileName":"Functions.kt"}
+    int x -> a
+    int y -> b
+    1:8:void <init>(int,int):40:40 -> <init>
+    5:27:boolean equals(java.lang.Object):0:0 -> equals
+    1:16:int hashCode():0:0 -> hashCode
+    1:32:java.lang.String toString():0:0 -> toString
+kotlin.KotlinNothingValueException -> g:
+# {"id":"sourceFile","fileName":"ExceptionsH.kt"}
+kotlin.Metadata -> kotlin.Metadata:
+# {"id":"sourceFile","fileName":"Metadata.kt"}
+kotlin.Unit -> h:
+# {"id":"sourceFile","fileName":"Unit.kt"}
+    kotlin.Unit INSTANCE -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Lh;"}
+    3:5:void <init>():13:13 -> <clinit>
+    3:5:void <clinit>():0 -> <clinit>
+    6:8:void <clinit>():0:0 -> <clinit>
+    1:3:java.lang.String toString():14:14 -> toString
+kotlin.collections.ArraysKt___ArraysJvmKt -> R8$$REMOVED$$CLASS$$0:
+# {"id":"sourceFile","fileName":"_ArraysJvm.kt"}
+kotlin.collections.ArraysUtilJVM -> R8$$REMOVED$$CLASS$$1:
+# {"id":"sourceFile","fileName":"ArraysUtilJVM.java"}
+kotlin.collections.CollectionsKt__CollectionsKt -> R8$$REMOVED$$CLASS$$2:
+# {"id":"sourceFile","fileName":"Collections.kt"}
+kotlin.collections.CollectionsKt___CollectionsKt -> R8$$REMOVED$$CLASS$$3:
+# {"id":"sourceFile","fileName":"_Collections.kt"}
+kotlin.jvm.functions.Function0 -> a:
+# {"id":"sourceFile","fileName":"Functions.kt"}
+    java.lang.Object invoke() -> a
+kotlin.jvm.functions.Function1 -> b:
+# {"id":"sourceFile","fileName":"Functions.kt"}
+    java.lang.Object invoke(java.lang.Object) -> a
+kotlin.jvm.internal.IntSpreadBuilder -> R8$$REMOVED$$CLASS$$4:
+# {"id":"sourceFile","fileName":"PrimitiveSpreadBuilders.kt"}
+kotlin.jvm.internal.Intrinsics -> R8$$REMOVED$$CLASS$$5:
+# {"id":"sourceFile","fileName":"Intrinsics.java"}
+kotlin.jvm.internal.PrimitiveSpreadBuilder -> R8$$REMOVED$$CLASS$$6:
+# {"id":"sourceFile","fileName":"PrimitiveSpreadBuilders.kt"}
+kotlin.text.StringsKt__StringsKt -> R8$$REMOVED$$CLASS$$7:
+# {"id":"sourceFile","fileName":"Strings.kt"}
+kotlin.text.StringsKt___StringsKt -> R8$$REMOVED$$CLASS$$8:
+# {"id":"sourceFile","fileName":"_Strings.kt"}

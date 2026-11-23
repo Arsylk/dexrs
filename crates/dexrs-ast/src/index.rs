@@ -305,6 +305,7 @@ mod tests {
         UnitAst {
             top: ClassId(1),
             classes: vec![a, b, c],
+            kotlin: None,
         }
     }
 

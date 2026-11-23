@@ -541,7 +541,7 @@ pub fn build_unit(
     }
     BuiltUnit {
         id,
-        unit: UnitAst { top, classes: asts },
+        unit: UnitAst::new(top, asts),
         sigs,
         methods: facts,
     }

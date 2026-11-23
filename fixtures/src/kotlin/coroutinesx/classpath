@@ -1,0 +1,4 @@
+# Libraries on the class path of kotlinc, d8 and R8 after the stdlib (Maven coordinates; @aar
+# takes the classes.jar of an Android archive). The .r8o and .r8s variants take them as program
+# input instead.
+org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.10.2

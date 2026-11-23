@@ -207,7 +207,7 @@ impl Written {
             self.nodes = self.nodes.saturating_add(1);
             match s {
                 Stmt::Declare { local, .. } => self.locals.push(*local),
-                Stmt::ForEach { var, .. } => self.locals.push(*var),
+                Stmt::ForEach { var, .. } | Stmt::ForIn { var, .. } => self.locals.push(*var),
                 Stmt::Try {
                     resources, catches, ..
                 } => {
@@ -236,6 +236,15 @@ impl Written {
                 self.locals.extend(walk::as_local(x));
             }
             ExprKind::Lambda { params, .. } => self.locals.extend(params.iter().copied()),
+            ExprKind::KLambda(kl) => self.locals.extend(kl.params.iter().map(|p| p.local)),
+            ExprKind::When(wx) => {
+                if let Some(b) = wx.subject.as_ref().and_then(|s| s.binding) {
+                    self.locals.push(b);
+                }
+            }
+            ExprKind::TryExpr { catches, .. } => {
+                self.locals.extend(catches.iter().map(|c| c.param));
+            }
             _ => {}
         }
         walk::expr_parts(e, &mut |p| match p {

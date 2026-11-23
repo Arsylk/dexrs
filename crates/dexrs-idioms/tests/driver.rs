@@ -40,10 +40,7 @@ fn unit() -> UnitAst {
             dexrs_ast::JType::VOID,
         )));
     }
-    UnitAst {
-        top: c.id,
-        classes: vec![c],
-    }
+    UnitAst::new(c.id, vec![c])
 }
 
 fn comments(u: &UnitAst, m: MethodId) -> usize {
@@ -279,10 +276,10 @@ fn the_budget_stops_the_fixpoint_and_is_reported() {
         assert_eq!(comments(&u, A), 2);
         // A budget the work uses up exactly is not exhausted: one empty class (driver charge
         // 1) and a pass that changes nothing converge in one round.
-        let mut one = UnitAst {
-            top: ClassId(0),
-            classes: vec![ClassAst::new(ClassId(0), TypeId(0), AccessFlags::PUBLIC)],
-        };
+        let mut one = UnitAst::new(
+            ClassId(0),
+            vec![ClassAst::new(ClassId(0), TypeId(0), AccessFlags::PUBLIC)],
+        );
         let idle = UpTo(A, 0, "idle");
         let mut fuel = Fuel::new(1);
         let r = run_fixpoint(&mut one, facts, &[&idle], &mut fuel);

@@ -214,10 +214,7 @@ mod tests {
         a.members = vec![method(3), field(5), method(1)];
         // A repeated id: the first class in unit order wins, as the scans answer.
         b.members = vec![field(4), method(1), method(2)];
-        UnitAst {
-            top: ClassId(0),
-            classes: vec![a, b],
-        }
+        UnitAst::new(ClassId(0), vec![a, b])
     }
 
     #[test]

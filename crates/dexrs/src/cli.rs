@@ -16,6 +16,7 @@ use crate::commands::export::ExportArgs;
 use crate::commands::info::InfoOptions;
 use crate::jdkhelper::JdkChoice;
 use crate::{Error, Result};
+use dexrs_decompile::{OutputTarget, VerifyMode};
 
 /// The top-level usage text.
 pub const USAGE: &str = "\
@@ -173,6 +174,15 @@ options:
   --no-tidy            leave out the readability passes (labeled blocks,
                        boolean values, negations, constant locals, ...): the
                        code as compiled, without them
+  --target <lang>      java (the default) or kotlin: under kotlin, a unit whose
+                       top-level class has Kotlin metadata prints as Kotlin
+                       where it has a Kotlin form, every other one as Java
+  --kotlin-lib <jar>   a class-path jar whose Kotlin metadata describes the
+                       library classes the program calls; may be repeated
+  --compose-plain      under --target kotlin, print every unit that declares or
+                       calls a composable as Java instead of eliding Compose
+  --verify <mode>      off, report or enforce: run the re-lowering verifier
+                       (default: off for java, enforce for kotlin)
   -h, --help           this text";
 
 /// The usage text of `export`.
@@ -215,6 +225,17 @@ options:
   --no-tidy                leave out the readability passes (labeled blocks,
                            boolean values, negations, constant locals, ...):
                            the code as compiled, without them
+  --target <lang>          java (the default) or kotlin: under kotlin, a unit
+                           whose top-level class has Kotlin metadata prints as
+                           Kotlin (.kt, one file per source file) where it has
+                           a Kotlin form, every other one as Java
+  --kotlin-lib <jar>       a class-path jar whose Kotlin metadata describes the
+                           library classes the program calls; may be repeated
+  --compose-plain          under --target kotlin, print every unit that
+                           declares or calls a composable as Java instead of
+                           eliding Compose
+  --verify <mode>          off, report or enforce: run the re-lowering verifier
+                           (default: off for java, enforce for kotlin)
   -h, --help               this text";
 
 /// The usage text of `plugins`.
@@ -472,6 +493,10 @@ fn parse_decompile(args: &[String]) -> Result<Command> {
     options.keep_stage_irs = plugins.keep_stage_irs;
     options.jdk = plugins.jdk();
     options.tidy = !plugins.no_tidy;
+    options.target = plugins.target.unwrap_or_default();
+    options.kotlin_libraries = plugins.kotlin_libraries;
+    options.compose_plain = plugins.compose_plain;
+    options.verify = plugins.verify;
     Ok(Command::Decompile(options))
 }
 
@@ -491,6 +516,14 @@ struct PluginFlags {
     jdk: Option<JdkChoice>,
     /// `--no-tidy` (not a plugin flag, but shared by the same two commands).
     no_tidy: bool,
+    /// `--target`, `None` before the flag.
+    target: Option<OutputTarget>,
+    /// `--kotlin-lib`, in order.
+    kotlin_libraries: Vec<PathBuf>,
+    /// `--compose-plain`.
+    compose_plain: bool,
+    /// `--verify`, `None` before the flag.
+    verify: Option<VerifyMode>,
 }
 
 impl PluginFlags {
@@ -526,6 +559,43 @@ impl PluginFlags {
             "--no-tidy" => {
                 no_value(name, inline)?;
                 self.no_tidy = true;
+            }
+            "--target" => {
+                let v = take_value(name, inline, rest)?;
+                let t = match v {
+                    "java" => OutputTarget::Java,
+                    "kotlin" => OutputTarget::Kotlin,
+                    _ => {
+                        return Err(usage(format!(
+                            "--target needs `java` or `kotlin`, not `{v}`"
+                        )));
+                    }
+                };
+                if self.target.replace(t).is_some() {
+                    return Err(usage("give --target once"));
+                }
+            }
+            "--kotlin-lib" => {
+                let v = take_value(name, inline, rest)?;
+                if v.is_empty() {
+                    return Err(usage("--kotlin-lib needs the path of a jar"));
+                }
+                self.kotlin_libraries.push(PathBuf::from(v));
+            }
+            "--compose-plain" => {
+                no_value(name, inline)?;
+                self.compose_plain = true;
+            }
+            "--verify" => {
+                let v = take_value(name, inline, rest)?;
+                let mode = VerifyMode::parse(v).ok_or_else(|| {
+                    usage(format!(
+                        "--verify needs `off`, `report` or `enforce`, not `{v}`"
+                    ))
+                })?;
+                if self.verify.replace(mode).is_some() {
+                    return Err(usage("give --verify once"));
+                }
             }
             "--keep-stage-irs" => {
                 let v = take_value(name, inline, rest)?;
@@ -642,6 +712,10 @@ fn parse_export(args: &[String]) -> Result<Command> {
     options.keep_stage_irs = plugins.keep_stage_irs;
     options.jdk = plugins.jdk();
     options.tidy = !plugins.no_tidy;
+    options.target = plugins.target.unwrap_or_default();
+    options.kotlin_libraries = plugins.kotlin_libraries;
+    options.compose_plain = plugins.compose_plain;
+    options.verify = plugins.verify;
     Ok(Command::Export(options))
 }
 
@@ -984,6 +1058,85 @@ mod tests {
                     parse_err(&with(twice)),
                     "give one of --jdk and --no-jdk-helper, once"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn kotlin_flags_of_decompile_and_export() {
+        // Java, no library, no plain Compose and the target's verifier default unless asked
+        // (docs/KOTLIN.md §1.1, §2.1, §11 D5, D8).
+        let Command::Decompile(d) = parse_ok(&["decompile", "a.dex"]) else {
+            panic!("decompile")
+        };
+        assert_eq!(d.target, OutputTarget::Java);
+        assert!(d.kotlin_libraries.is_empty() && !d.compose_plain && d.verify.is_none());
+        let Command::Decompile(d) = parse_ok(&[
+            "decompile",
+            "--target",
+            "kotlin",
+            "--kotlin-lib",
+            "a.jar",
+            "--kotlin-lib=b.jar",
+            "--compose-plain",
+            "--verify=report",
+            "a.dex",
+        ]) else {
+            panic!("decompile")
+        };
+        assert_eq!(d.target, OutputTarget::Kotlin);
+        assert_eq!(
+            d.kotlin_libraries,
+            [PathBuf::from("a.jar"), PathBuf::from("b.jar")]
+        );
+        assert!(d.compose_plain);
+        assert_eq!(d.verify, Some(VerifyMode::Report));
+        let Command::Export(e) = parse_ok(&[
+            "export",
+            "-o",
+            "out",
+            "--verify",
+            "enforce",
+            "--target=java",
+            "a.dex",
+        ]) else {
+            panic!("export")
+        };
+        assert_eq!(e.target, OutputTarget::Java);
+        assert_eq!(e.verify, Some(VerifyMode::Enforce));
+        let with = |extra: &[&'static str]| -> Vec<&'static str> {
+            let mut v = vec!["export", "-o", "out"];
+            v.extend_from_slice(extra);
+            v.push("a.dex");
+            v
+        };
+        assert_eq!(
+            parse_err(&with(&["--target", "scala"])),
+            "--target needs `java` or `kotlin`, not `scala`"
+        );
+        assert_eq!(
+            parse_err(&with(&["--target", "java", "--target", "kotlin"])),
+            "give --target once"
+        );
+        assert_eq!(
+            parse_err(&with(&["--verify", "on"])),
+            "--verify needs `off`, `report` or `enforce`, not `on`"
+        );
+        assert_eq!(
+            parse_err(&with(&["--verify", "off", "--verify", "off"])),
+            "give --verify once"
+        );
+        assert_eq!(
+            parse_err(&with(&["--kotlin-lib="])),
+            "--kotlin-lib needs the path of a jar"
+        );
+        assert_eq!(
+            parse_err(&with(&["--compose-plain=1"])),
+            "option `--compose-plain` takes no value"
+        );
+        for usage in [DECOMPILE_USAGE, EXPORT_USAGE] {
+            for flag in ["--target", "--kotlin-lib", "--compose-plain", "--verify"] {
+                assert!(usage.contains(flag), "{flag}");
             }
         }
     }

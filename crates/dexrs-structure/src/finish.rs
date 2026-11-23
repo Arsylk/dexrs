@@ -185,6 +185,8 @@ fn for_each_list_mut(s: &mut Stmt, f: &mut impl FnMut(&mut Vec<Stmt>)) {
         Stmt::While { body, .. }
         | Stmt::DoWhile { body, .. }
         | Stmt::ForEach { body, .. }
+        | Stmt::ForIn { body, .. }
+        | Stmt::ComposeKey { body, .. }
         | Stmt::Synchronized { body, .. }
         | Stmt::Nested(body) => f(body),
         Stmt::For { init, body, .. } => {
@@ -1123,6 +1125,12 @@ impl Da {
                 iter,
                 body,
                 label,
+            }
+            | Stmt::ForIn {
+                var,
+                range: iter,
+                body,
+                label,
             } => {
                 self.reads(iter, &cur);
                 let key = self.enter(label.or(own), true);
@@ -1184,6 +1192,13 @@ impl Da {
                 self.reads(lock, &cur);
                 self.list(body, cur)
             }
+            // Kotlin's `key(..) { }` runs its body once, like a block.
+            Stmt::ComposeKey { keys, body } => {
+                for k in keys {
+                    self.reads(k, &cur);
+                }
+                self.list(body, cur)
+            }
             Stmt::CtorCall { outer, args, .. } => {
                 if let Some(o) = outer {
                     self.reads(o, &cur);
@@ -1228,6 +1243,7 @@ impl Da {
                 | Stmt::DoWhile { .. }
                 | Stmt::For { .. }
                 | Stmt::ForEach { .. }
+                | Stmt::ForIn { .. }
                 | Stmt::Switch { .. }) => self.stmt(inner, Some(*label), cur),
                 other => {
                     let full = self.full();

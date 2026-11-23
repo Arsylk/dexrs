@@ -32,6 +32,7 @@ mod classset;
 mod deobf;
 mod javacheck;
 mod jdkhelper;
+mod ktcheck;
 /// The JSON reader and writer, which lives in `dexrs-json` (strings as UTF-16 code units).
 pub use dexrs_json as json;
 
@@ -58,6 +59,12 @@ pub use jdkhelper::{
     JdkHelperBuild, jdkhelper, jdkhelper_dir, jdkhelper_or_skip, jdkhelper_sources,
 };
 pub use json::{JsonError, JsonValue, MAX_JSON_DEPTH};
+pub use ktcheck::{
+    KotlinClasspathEntry, KotlinToolchain, Ktcheck, KtcheckMode, compile_kotlin_fixture,
+    kotlin_fixture_classpath, kotlin_fixture_classpath_entries, kotlin_fixture_kotlinc_flags,
+    kotlin_fixture_plugins, kotlin_fixture_sets, kotlin_fixture_sources, kotlin_toolchain, ktcheck,
+    ktcheck_or_skip, resolve_kotlin_coord,
+};
 
 /// Absolute path of the workspace root (the directory holding `Cargo.toml`).
 pub fn workspace_root() -> PathBuf {
