@@ -32,6 +32,7 @@ use dexrs_model::{MethodId, Symbols};
 use super::{PrintContext, Printer};
 use crate::env::NameEnv;
 use crate::kotlin::KotlinUnit;
+use crate::nav::{NavKind, NavSpan, NavSpans, NavTarget, kotlin_import_ident_range, utf16_len};
 use crate::source_map::SourceMap;
 use crate::unit::{MemberKey, UnitAst};
 
@@ -76,6 +77,13 @@ pub struct KotlinOutput {
     /// Kotlin form (`docs/KOTLIN.md` §5.2, §6.2): its unit falls back to Java. A method or
     /// field entry drops that member a tier (§6.1).
     pub no_form: Vec<(MemberKey, Box<str>)>,
+    /// Identifier navigation spans relative to [`body`](Self::body) (matching
+    /// [`source_map`](Self::source_map)), in canonical order, when
+    /// [`PrintOptions::nav`](crate::PrintOptions::nav) is `true`; `None` when `false`.
+    pub nav: Option<NavSpans>,
+    /// Resolved navigation targets for entries in [`imports`](Self::imports), sorted by
+    /// import path. Empty when [`PrintOptions::nav`](crate::PrintOptions::nav) is `false`.
+    pub import_targets: Vec<(String, NavTarget)>,
 }
 
 impl KotlinOutput {
@@ -99,6 +107,64 @@ impl KotlinOutput {
             s.end = s.end.saturating_add(shift);
         }
         m
+    }
+
+    /// The navigation spans of [`file_text`](Self::file_text): header
+    /// [`NavKind::Import`] spans combined with [`nav`](Self::nav) moved past the header,
+    /// in canonical order. Returns `None` when [`nav`](Self::nav) is `None`.
+    #[must_use]
+    pub fn file_nav(&self) -> Option<NavSpans> {
+        let body_nav = self.nav.as_ref()?;
+        let mut out = NavSpans::new();
+        let mut pos: u32 = 0;
+        for a in &self.file_annotations {
+            pos = pos.saturating_add(utf16_len(a)).saturating_add(1);
+        }
+        if !self.file_annotations.is_empty() {
+            pos = pos.saturating_add(1);
+        }
+        if !self.package.is_empty() {
+            pos = pos
+                .saturating_add(utf16_len("package "))
+                .saturating_add(utf16_len(&names::escape_path(&self.package)))
+                .saturating_add(2);
+        }
+        for i in &self.imports {
+            pos = pos.saturating_add(utf16_len("import "));
+            let path_start = pos;
+            pos = pos.saturating_add(utf16_len(i)).saturating_add(1);
+            if let Ok(idx) = self
+                .import_targets
+                .binary_search_by(|(k, _)| k.as_str().cmp(i.as_str()))
+            {
+                if let Some((_, target)) = self.import_targets.get(idx) {
+                    let (rs, re) = kotlin_import_ident_range(i);
+                    let start = path_start.saturating_add(rs);
+                    let end = path_start.saturating_add(re);
+                    if start < end {
+                        out.spans.push(NavSpan {
+                            start,
+                            end,
+                            kind: NavKind::Import,
+                            target: *target,
+                        });
+                    }
+                }
+            }
+        }
+        if !self.imports.is_empty() {
+            pos = pos.saturating_add(1);
+        }
+        for s in &body_nav.spans {
+            out.spans.push(NavSpan {
+                start: s.start.saturating_add(pos),
+                end: s.end.saturating_add(pos),
+                kind: s.kind,
+                target: s.target,
+            });
+        }
+        out.normalize();
+        Some(out)
     }
 
     /// The file annotations, the package header and the imports, each followed by a
@@ -388,10 +454,12 @@ pub fn print_kotlin(unit: &UnitAst, ctx: &PrintContext<'_>) -> KotlinOutput {
     dry.kt_unit();
     let referenced = std::mem::take(&mut dry.referenced);
     let mut heads = std::mem::take(&mut dry.heads);
+    let top_targets = std::mem::take(&mut dry.top_targets);
     drop(dry);
 
     let mut p = Printer::new(unit, ctx, true);
     p.kt = true;
+    p.top_targets = top_targets;
     p.kt_decide_imports(&referenced);
     heads.extend(p.unit_names.iter().cloned());
     heads.extend(p.type_params.iter().cloned());
@@ -403,6 +471,11 @@ pub fn print_kotlin(unit: &UnitAst, ctx: &PrintContext<'_>) -> KotlinOutput {
         synthesised: std::mem::take(&mut p.out.synthesised),
     };
     source_map.normalize();
+    let nav = p.out.nav.take().map(|spans| {
+        let mut ns = NavSpans { spans };
+        ns.normalize();
+        ns
+    });
     let path = p.kt_path();
     KotlinOutput {
         file_annotations: p.kt_file_annotations(),
@@ -415,6 +488,8 @@ pub fn print_kotlin(unit: &UnitAst, ctx: &PrintContext<'_>) -> KotlinOutput {
         obscured: std::mem::take(&mut p.obscured_names).into_iter().collect(),
         qualified: std::mem::take(&mut p.ktp.qualified).into_iter().collect(),
         no_form: std::mem::take(&mut p.ktp.no_form).into_iter().collect(),
+        nav,
+        import_targets: std::mem::take(&mut p.ktp.import_targets),
     }
 }
 
@@ -425,6 +500,8 @@ pub(super) struct KtPrint<'a> {
     pub qualified: BTreeSet<String>,
     /// The members with a "no Kotlin form" marker.
     pub no_form: BTreeSet<(MemberKey, Box<str>)>,
+    /// Resolved targets for emitted imports, sorted by import string (only when `nav`).
+    pub import_targets: Vec<(String, NavTarget)>,
     /// The enclosing jump targets, innermost last ([`stmt`]).
     pub(self) jumps: Vec<stmt::Jump<'a>>,
     /// The labels of the enclosing lambdas, innermost last, for `return@label`.

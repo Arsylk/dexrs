@@ -12,7 +12,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use dexrs_ast::{ClassNesting, JType, MethodKind, PrintOptions, SourceMap, Tier, UnitAst};
+use dexrs_ast::{
+    ClassNesting, JType, MethodKind, NavSpans, NavTarget, PrintOptions, SourceMap, Tier, UnitAst,
+};
 use dexrs_idioms::{IdiomTarget, MethodFacts, Plan, StagePlan, UnitId};
 use dexrs_ir::{Fuel, MethodIr};
 use dexrs_kotlin::{Inversion, PlanCx, kir_of};
@@ -52,6 +54,12 @@ pub struct KotlinUnitOutput {
     pub body_source_map: SourceMap,
     /// Simple names printed qualified (used by `export` to test group splits).
     pub qualified: Vec<String>,
+    /// Identifier navigation spans relative to [`body`](Self::body), `Some` only when
+    /// [`DecompileOptions::nav`] is enabled.
+    pub body_nav: Option<NavSpans>,
+    /// Resolved navigation targets for [`imports`](Self::imports), sorted by import string;
+    /// empty unless [`DecompileOptions::nav`] is enabled.
+    pub import_targets: Vec<(String, NavTarget)>,
 }
 
 /// What decompiling one unit produced (`docs/DECOMPILE.md` §12).
@@ -67,6 +75,9 @@ pub struct UnitOutput {
     pub text: String,
     /// The source map of the text.
     pub source_map: SourceMap,
+    /// Identifier navigation spans relative to [`text`](Self::text), `Some` only when
+    /// [`DecompileOptions::nav`] (or [`PrintOptions::nav`]) is enabled.
+    pub nav: Option<NavSpans>,
     /// The file's path relative to the export root (`com/x/Top.java` or `com/x/Top.kt`); the
     /// source map goes to the same path with `.map` appended.
     pub path: String,
@@ -220,6 +231,11 @@ pub(crate) struct Cx<'p, 'a> {
     /// Coroutine inversions produced by `kir_of` for methods of this unit (`docs/KOTLIN.md`
     /// §3.1); empty for Java units.
     pub inversions: BTreeMap<MethodId, Inversion>,
+    /// Whether `finish::print` should compute standalone `KotlinOutput::file_nav()` for
+    /// `UnitOutput::nav`. `true` for single-unit callers (`decompile_unit`, `decompile_units`);
+    /// `false` during `export` where Kotlin units are assembled via `assemble_group` using
+    /// `KotlinUnitOutput::{body_nav, import_targets}` directly.
+    pub build_kotlin_file_nav: bool,
 }
 
 impl Cx<'_, '_> {
@@ -347,8 +363,39 @@ pub(crate) fn decompile_checked(
     opts: &DecompileOptions,
     hooks: &Hooks<'_>,
 ) -> Result<UnitOutput, DecompileError> {
+    decompile_checked_with(program, plan, unit, opts, hooks, true)
+}
+
+/// [`decompile_checked`] for `export`, skipping eager `KotlinOutput::file_nav()` computation
+/// because `export_units_kotlin` builds file-level nav spans in `assemble_group`.
+pub(crate) fn decompile_for_export(
+    program: &Program<'_>,
+    plan: &Plan,
+    unit: UnitId,
+    opts: &DecompileOptions,
+    hooks: &Hooks<'_>,
+) -> Result<UnitOutput, DecompileError> {
+    decompile_checked_with(program, plan, unit, opts, hooks, false)
+}
+
+fn decompile_checked_with(
+    program: &Program<'_>,
+    plan: &Plan,
+    unit: UnitId,
+    opts: &DecompileOptions,
+    hooks: &Hooks<'_>,
+    build_kotlin_file_nav: bool,
+) -> Result<UnitOutput, DecompileError> {
     let irs = StageIrs::new(StageRun::of(plan), opts, hooks);
-    let out = unit_output(program, plan, unit, opts, hooks, &irs);
+    let out = unit_output(
+        program,
+        plan,
+        unit,
+        opts,
+        hooks,
+        &irs,
+        build_kotlin_file_nav,
+    );
     match irs.failure() {
         Some(f) => Err(DecompileError::Stage(f.to_string().into())),
         None => Ok(out),
@@ -363,6 +410,7 @@ fn unit_output(
     opts: &DecompileOptions,
     hooks: &Hooks<'_>,
     irs: &StageIrs<'_>,
+    build_kotlin_file_nav: bool,
 ) -> UnitOutput {
     let Some(up) = plan.unit(unit) else {
         return empty_output(unit);
@@ -584,6 +632,7 @@ fn unit_output(
         // The printing forms of the tidy passes (`docs/DECOMPILE.md` §8.1) follow
         // `DecompileOptions::tidy`, whatever `opts.print` says.
         tidy: opts.tidy,
+        nav: opts.nav || opts.print.nav,
         ..opts.print.clone()
     };
     let mut cx = Cx {
@@ -603,6 +652,7 @@ fn unit_output(
         target,
         verify: opts.verify_mode(),
         inversions,
+        build_kotlin_file_nav,
     };
     let done = finish::run(&mut cx, &mut states, &mut budgets_hit);
     // The signatures and the classes' information were built for the whole unit: their
@@ -642,6 +692,7 @@ fn unit_output(
         ast: done.ast,
         text: done.output.text,
         source_map: done.output.source_map,
+        nav: done.output.nav,
         path: done.output.path,
         methods,
         classes,
@@ -661,6 +712,7 @@ fn empty_output(unit: UnitId) -> UnitOutput {
         ast: UnitAst::new(ClassId(u32::MAX), Vec::new()),
         text: String::new(),
         source_map: SourceMap::default(),
+        nav: None,
         path: String::new(),
         methods: Vec::new(),
         classes: Vec::new(),

@@ -9,6 +9,7 @@ use dexrs_model::TypeId;
 
 use super::{Frame, Printer};
 use crate::alias::ClassNesting;
+use crate::nav::{NavKind, NavTarget};
 use crate::ty::{JType, JTypeArg};
 
 /// How a type prints.
@@ -102,17 +103,31 @@ impl Printer<'_> {
             }
         }
         let steps = self.obscured_imports(referenced, field_obscured, &chosen, &locked, own);
-        for (pkg, simple) in &self.simple_types {
+        let mut import_targets: Vec<(String, Option<NavTarget>)> = Vec::new();
+        for entry in referenced {
+            if !self.simple_types.contains(entry) {
+                continue;
+            }
+            let (pkg, simple) = entry;
             // `java.lang` is imported on demand, unless a type of the unit's package has the
             // name, which only a single-type import shadows (JLS §6.4.1).
             let implicit = pkg == &self.pkg
                 || pkg.is_empty()
                 || (pkg == "java.lang" && !self.env.package_has(&self.pkg, simple));
             if !implicit {
-                self.imports.push(format!("{pkg}.{simple}"));
+                let imp = format!("{pkg}.{simple}");
+                if self.nav_enabled {
+                    let target = self.top_targets.get(entry).copied();
+                    import_targets.push((imp.clone(), target));
+                }
+                self.imports.push(imp);
             }
         }
         self.imports.sort();
+        if self.nav_enabled {
+            import_targets.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+            self.import_targets = import_targets;
+        }
         steps
     }
 
@@ -278,15 +293,36 @@ impl Printer<'_> {
             self.out.nl();
         }
         if !self.imports.is_empty() {
-            let imports = std::mem::take(&mut self.imports);
-            for i in &imports {
-                self.out.w("import ");
-                self.ident_path(i);
-                self.out.w(";");
-                self.out.nl();
+            if self.out.nav_enabled() {
+                let entries = std::mem::take(&mut self.import_targets);
+                for (i, target) in &entries {
+                    self.out.w("import ");
+                    if let Some(target) = *target {
+                        if let Some((pkg, simple)) = i.rsplit_once('.') {
+                            self.ident_path(pkg);
+                            self.out.w(".");
+                            self.ident_nav(simple, NavKind::Import, target);
+                        } else {
+                            self.ident_nav(i, NavKind::Import, target);
+                        }
+                    } else {
+                        self.ident_path(i);
+                    }
+                    self.out.w(";");
+                    self.out.nl();
+                }
+                self.import_targets = entries;
+            } else {
+                let imports = std::mem::take(&mut self.imports);
+                for i in &imports {
+                    self.out.w("import ");
+                    self.ident_path(i);
+                    self.out.w(";");
+                    self.out.nl();
+                }
+                self.imports = imports;
             }
             self.out.nl();
-            self.imports = imports;
         }
     }
 
@@ -304,6 +340,12 @@ impl Printer<'_> {
     /// [`crate::verify()`] checks too; past it the printer writes a type name javac cannot
     /// resolve.
     pub(super) fn ty(&mut self, t: &JType, mode: TyMode) {
+        self.ty_nav(t, mode, NavKind::Type);
+    }
+
+    /// Writes a type, tagging its primary class identifier with `kind` when navigation
+    /// collection is enabled.
+    pub(super) fn ty_nav(&mut self, t: &JType, mode: TyMode, kind: NavKind) {
         if self.ty_depth >= crate::MAX_TYPE_DEPTH {
             self.mark_too_deep(None);
             self.out
@@ -316,13 +358,13 @@ impl Printer<'_> {
             JType::Class { ty, args, outer } => {
                 match outer {
                     Some(o) if !matches!(mode, TyMode::Raw | TyMode::Expr) => {
-                        self.ty(o, TyMode::Decl);
+                        self.ty_nav(o, TyMode::Decl, NavKind::Type);
                         self.out.w(".");
                         let name = self.aliases.class_name(self.symbols, *ty);
                         let simple = name.simple.into_owned();
-                        self.ident(&simple);
+                        self.ident_nav(&simple, kind, NavTarget::Type(*ty));
                     }
-                    _ => self.class_ref(*ty, mode == TyMode::Expr),
+                    _ => self.class_ref_nav(*ty, mode == TyMode::Expr, kind),
                 }
                 if !args.is_empty() && !matches!(mode, TyMode::Raw | TyMode::Expr) {
                     self.type_args(args);
@@ -335,7 +377,7 @@ impl Printer<'_> {
                     mode
                 };
                 // Dimensions print in a loop: an array of 255 dimensions is one level.
-                self.ty(t.element(), inner);
+                self.ty_nav(t.element(), inner, kind);
                 for _ in 0..t.array_dims() {
                     self.out.w("[]");
                 }
@@ -349,10 +391,10 @@ impl Printer<'_> {
                         if i > 0 {
                             self.out.w(" & ");
                         }
-                        self.ty(p, TyMode::Decl);
+                        self.ty_nav(p, TyMode::Decl, kind);
                     }
                 } else if let Some(first) = parts.first() {
-                    self.ty(first, mode);
+                    self.ty_nav(first, mode, kind);
                 } else {
                     self.top_level("java.lang", "Object", mode == TyMode::Expr);
                 }
@@ -375,15 +417,15 @@ impl Printer<'_> {
 
     fn type_arg(&mut self, a: &JTypeArg) {
         match a {
-            JTypeArg::Type(t) => self.ty(t, TyMode::Decl),
+            JTypeArg::Type(t) => self.ty_nav(t, TyMode::Decl, NavKind::TypeArg),
             JTypeArg::Any => self.out.w("?"),
             JTypeArg::Extends(t) => {
                 self.out.w("? extends ");
-                self.ty(t, TyMode::Decl);
+                self.ty_nav(t, TyMode::Decl, NavKind::TypeArg);
             }
             JTypeArg::Super(t) => {
                 self.out.w("? super ");
-                self.ty(t, TyMode::Decl);
+                self.ty_nav(t, TyMode::Decl, NavKind::TypeArg);
             }
         }
     }
@@ -392,7 +434,33 @@ impl Printer<'_> {
     /// its simple name, another member type as `Outer.Inner`, a top-level type as decided
     /// for imports.
     pub(super) fn class_ref(&mut self, ty: TypeId, expr_ctx: bool) {
-        self.class_ref_at(ty, expr_ctx, 0);
+        self.class_ref_at(ty, expr_ctx, 0, NavKind::Type, NavTarget::Type(ty));
+    }
+
+    /// Like [`class_ref`](Self::class_ref), tagging the final class identifier with `kind`.
+    pub(super) fn class_ref_nav(&mut self, ty: TypeId, expr_ctx: bool, kind: NavKind) {
+        self.class_ref_at(ty, expr_ctx, 0, kind, NavTarget::Type(ty));
+    }
+
+    /// Writes the raw class name of `ty` (respecting `MAX_TYPE_DEPTH`), tagging its final
+    /// identifier with `(kind, target)` (used for `new Foo(...)` where the target may be
+    /// the constructor's `MethodId`).
+    pub(super) fn class_ref_target(
+        &mut self,
+        ty: TypeId,
+        expr_ctx: bool,
+        kind: NavKind,
+        target: NavTarget,
+    ) {
+        if self.ty_depth >= crate::MAX_TYPE_DEPTH {
+            self.mark_too_deep(None);
+            self.out
+                .w("/* dex-rs: type nesting too deep */ dexrs$TooDeep");
+            return;
+        }
+        self.ty_depth += 1;
+        self.class_ref_at(ty, expr_ctx, 0, kind, target);
+        self.ty_depth = self.ty_depth.saturating_sub(1);
     }
 
     /// Writes the qualifier of a static member of class `ty`, with its dot: `Cls.` where
@@ -408,7 +476,11 @@ impl Printer<'_> {
         } else if method && self.is_interface(ty) {
             if self.emit() {
                 let name = self.display_name(ty);
-                self.obscured_marker(&name, "is obscured by a field and takes no cast");
+                self.obscured_marker(
+                    &name,
+                    "is obscured by a field and takes no cast",
+                    Some((NavKind::Type, NavTarget::Type(ty))),
+                );
             } else {
                 // The dry run records the names the cast would print.
                 self.class_ref(ty, false);
@@ -508,7 +580,14 @@ impl Printer<'_> {
         }
     }
 
-    fn class_ref_at(&mut self, ty: TypeId, expr_ctx: bool, level: usize) {
+    fn class_ref_at(
+        &mut self,
+        ty: TypeId,
+        expr_ctx: bool,
+        level: usize,
+        kind: NavKind,
+        target: NavTarget,
+    ) {
         let name = self.aliases.class_name(self.symbols, ty);
         let simple = name.simple.clone().into_owned();
         match (name.nesting, name.outer) {
@@ -517,10 +596,10 @@ impl Printer<'_> {
                 if expr_ctx && self.obscured(&simple) {
                     // A variable of that name wins over the type (JLS §6.5.2) and a local
                     // class has no qualified name to fall back on.
-                    self.obscured_marker(&simple, "is obscured by a field");
+                    self.obscured_marker(&simple, "is obscured by a field", Some((kind, target)));
                     return;
                 }
-                self.ident(&simple);
+                self.ident_nav(&simple, kind, target);
             }
             (ClassNesting::Member, Some(outer)) if level < MAX_NESTING => {
                 // Where an expression name may stand, a variable of the same name obscures
@@ -529,19 +608,30 @@ impl Printer<'_> {
                 // then mean.
                 if self.member_visible(outer, &simple) && !(expr_ctx && self.obscured(&simple)) {
                     self.heads.insert(simple.as_str().into());
-                    self.ident(&simple);
+                    self.ident_nav(&simple, kind, target);
                 } else if expr_ctx && self.is_field_of(outer, &simple) {
                     let name = self.display_name(ty);
-                    self.obscured_marker(&name, "is obscured by a field");
+                    self.obscured_marker(&name, "is obscured by a field", Some((kind, target)));
                 } else {
-                    self.class_ref_at(outer, expr_ctx, level + 1);
+                    self.class_ref_at(
+                        outer,
+                        expr_ctx,
+                        level + 1,
+                        NavKind::Type,
+                        NavTarget::Type(outer),
+                    );
                     self.out.w(".");
-                    self.ident(&simple);
+                    self.ident_nav(&simple, kind, target);
                 }
             }
             _ => {
                 let pkg = name.package.into_owned();
-                self.top_level(&pkg, &simple, expr_ctx);
+                self.top_level_nav(
+                    &pkg,
+                    &simple,
+                    expr_ctx,
+                    Some((kind, target, NavTarget::Type(ty))),
+                );
             }
         }
     }
@@ -574,8 +664,25 @@ impl Printer<'_> {
     /// expression context, a variable), which the import decision could not avoid, it
     /// writes a marker javac rejects and lists the type in [`crate::JavaOutput::obscured`].
     pub(super) fn top_level(&mut self, pkg: &str, simple: &str, expr_ctx: bool) {
+        self.top_level_nav(pkg, simple, expr_ctx, None);
+    }
+
+    fn top_level_nav(
+        &mut self,
+        pkg: &str,
+        simple: &str,
+        expr_ctx: bool,
+        nav: Option<(NavKind, NavTarget, NavTarget)>,
+    ) {
         if !self.emit() {
             self.referenced.insert((pkg.to_owned(), simple.to_owned()));
+            if self.nav_enabled {
+                if let Some((_, _, import_target)) = nav {
+                    self.top_targets
+                        .entry((pkg.to_owned(), simple.to_owned()))
+                        .or_insert(import_target);
+                }
+            }
             self.heads.insert(simple.into());
             if let Some(root) = root_of(pkg) {
                 self.heads.insert(root.into());
@@ -589,33 +696,50 @@ impl Printer<'_> {
         let simple_ok = pkg.is_empty() || self.prints_simple(pkg, simple);
         let field = expr_ctx && self.obscured(simple);
         if simple_ok && !field {
-            self.ident(simple);
+            match nav {
+                Some((kind, target, _)) => self.ident_nav(simple, kind, target),
+                None => self.ident(simple),
+            }
             return;
         }
         if pkg.is_empty() {
-            self.obscured_marker(simple, "is obscured by a field");
+            self.obscured_marker(
+                simple,
+                "is obscured by a field",
+                nav.map(|(k, t, _)| (k, t)),
+            );
             return;
         }
         if let Some(root) = root_of(pkg).filter(|_| self.root_obscured(pkg, expr_ctx)) {
             let reason = format!("is obscured by the name {root}");
-            self.obscured_marker(&format!("{pkg}.{simple}"), &reason);
+            self.obscured_marker(
+                &format!("{pkg}.{simple}"),
+                &reason,
+                nav.map(|(k, t, _)| (k, t)),
+            );
             return;
         }
         self.ident_path(pkg);
         self.out.w(".");
-        self.ident(simple);
+        match nav {
+            Some((kind, target, _)) => self.ident_nav(simple, kind, target),
+            None => self.ident(simple),
+        }
     }
 
     /// Writes, in place of a class name that no name reaches where it prints, something
     /// javac rejects: a comment naming the class `name` and why, and a name javac cannot
     /// resolve. Lists `name` in [`crate::JavaOutput::obscured`]: the plan must rename the
     /// class or what obscures it (`docs/DECOMPILE.md` §7).
-    fn obscured_marker(&mut self, name: &str, why: &str) {
+    fn obscured_marker(&mut self, name: &str, why: &str, nav: Option<(NavKind, NavTarget)>) {
         if self.emit() {
             self.obscured_names.insert(name.to_owned());
         }
         self.comment_inline(&format!("dex-rs: class {name} {why}"));
-        self.out.w("dexrs$obscured");
+        match nav {
+            Some((kind, target)) => self.out.w_nav("dexrs$obscured", kind, target),
+            None => self.out.w("dexrs$obscured"),
+        }
     }
 
     /// Whether a variable named `name` is in scope where an expression name may stand: a

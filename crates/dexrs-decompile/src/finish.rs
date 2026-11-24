@@ -42,10 +42,10 @@ use std::time::{Duration, Instant};
 
 use dexrs_ast::{
     Body, ClassNesting, Expr, ExprKind, HiddenReason, HideKind, JType, KInit, KLocal, KNull, KType,
-    KotlinBodyCx, KotlinHide, LocalDecl, LocalRole, MemberAst, MemberKey, MethodKind, NameHint,
-    PrintContext, RESTRICTED_IDENTIFIERS, SourceMap, Stmt, Tier, UnitAst, is_java_identifier,
-    print_java, print_kotlin, verify, verify_kotlin, verify_kotlin_class, verify_kotlin_method,
-    verify_method,
+    KotlinBodyCx, KotlinHide, LocalDecl, LocalRole, MemberAst, MemberKey, MethodKind, NameEnv,
+    NameHint, NavSpans, PrintContext, PropRef, PropertyId, RESTRICTED_IDENTIFIERS, RefTarget,
+    SourceMap, Stmt, Tier, UnitAst, is_java_identifier, print_java, print_kotlin, verify,
+    verify_kotlin, verify_kotlin_class, verify_kotlin_method, verify_method,
 };
 use dexrs_idioms::{
     COMMON_ORDER, FixpointReport, IdiomTarget, Pass, Scope, UnitFacts, UnitIndex, check_expr,
@@ -83,6 +83,7 @@ pub struct FinishRounds {
 pub(crate) struct PrintedOutput {
     pub text: String,
     pub source_map: SourceMap,
+    pub nav: Option<NavSpans>,
     pub path: String,
     pub too_deep: Vec<MemberKey>,
     pub obscured: Vec<String>,
@@ -1168,6 +1169,9 @@ fn print(cx: &Cx<'_, '_>, ast: &UnitAst) -> PrintedOutput {
                 &refs.types,
                 &mut env,
             );
+            if cx.print.nav {
+                add_kotlin_property_nav_members(cx.program, aliases, planned, ast, &mut env);
+            }
         }
         let ctx = PrintContext {
             symbols: s,
@@ -1178,9 +1182,15 @@ fn print(cx: &Cx<'_, '_>, ast: &UnitAst) -> PrintedOutput {
         let ko = print_kotlin(ast, &ctx);
         let text = ko.file_text();
         let source_map = ko.file_source_map();
+        let nav = if cx.build_kotlin_file_nav {
+            ko.file_nav()
+        } else {
+            None
+        };
         return PrintedOutput {
             text,
             source_map,
+            nav,
             path: ko.path,
             too_deep: ko.too_deep,
             obscured: ko.obscured,
@@ -1192,6 +1202,8 @@ fn print(cx: &Cx<'_, '_>, ast: &UnitAst) -> PrintedOutput {
                 body: ko.body,
                 body_source_map: ko.source_map,
                 qualified: ko.qualified,
+                body_nav: ko.nav,
+                import_targets: ko.import_targets,
             }),
         };
     }
@@ -1205,12 +1217,264 @@ fn print(cx: &Cx<'_, '_>, ast: &UnitAst) -> PrintedOutput {
     PrintedOutput {
         text: jo.text,
         source_map: jo.source_map,
+        nav: jo.nav,
         path: jo.path,
         too_deep: jo.too_deep,
         obscured: jo.obscured,
         no_form: Vec::new(),
         kotlin: None,
     }
+}
+
+/// Populates backing field / getter / setter ids on `env` for cross-unit `PropRef::Kotlin(p)`
+/// references when `nav` is enabled so the Kotlin printer emits exact navigation spans for
+/// them. Never runs when `nav` is false.
+fn add_kotlin_property_nav_members(
+    program: &dexrs_model::Program<'_>,
+    aliases: &dexrs_ast::AliasTable,
+    planned: &dexrs_kotlin::KotlinPlanned,
+    ast: &UnitAst,
+    env: &mut NameEnv,
+) {
+    let mut props: BTreeSet<PropertyId> = BTreeSet::new();
+    let mut collect_prop = |e: &Expr| match &e.kind {
+        ExprKind::PropertyRead {
+            prop: PropRef::Kotlin(p),
+            ..
+        }
+        | ExprKind::CallableRef {
+            target: RefTarget::Property(PropRef::Kotlin(p)),
+            ..
+        } => {
+            props.insert(*p);
+        }
+        _ => {}
+    };
+    for c in &ast.classes {
+        for m in &c.members {
+            match m {
+                MemberAst::Method(x) => {
+                    walk::for_each_expr(&x.body.stmts, &mut collect_prop);
+                    if let Some(kf) = &x.kotlin {
+                        for p in &kf.params {
+                            if let Some(def) = &p.default {
+                                walk::for_each_expr_in(def, &mut collect_prop);
+                            }
+                        }
+                    }
+                }
+                MemberAst::Synth(s) => {
+                    walk::for_each_expr(&s.body.stmts, &mut collect_prop);
+                }
+                MemberAst::Field(f) => {
+                    if let Some(init) = &f.init {
+                        walk::for_each_expr_in(init, &mut collect_prop);
+                    }
+                }
+                MemberAst::Class(_) => {}
+            }
+        }
+        for k in &c.enum_constants {
+            for a in &k.args {
+                walk::for_each_expr_in(a, &mut collect_prop);
+            }
+        }
+        for (_, k) in &c.named_enum_constants {
+            for a in &k.args {
+                walk::for_each_expr_in(a, &mut collect_prop);
+            }
+        }
+        if let Some(kd) = &c.kotlin {
+            if let Some(primary) = &kd.primary {
+                for p in &primary.params {
+                    if let Some(def) = &p.default {
+                        walk::for_each_expr_in(def, &mut collect_prop);
+                    }
+                }
+                if let Some(deleg) = &primary.delegation {
+                    for e in deleg {
+                        walk::for_each_expr_in(e, &mut collect_prop);
+                    }
+                }
+            }
+            for prop in &kd.properties {
+                if let Some(e) = &prop.init {
+                    walk::for_each_expr_in(e, &mut collect_prop);
+                }
+                if let Some(e) = &prop.delegate {
+                    walk::for_each_expr_in(e, &mut collect_prop);
+                }
+                if let Some(b) = &prop.get_body {
+                    walk::for_each_expr(&b.stmts, &mut collect_prop);
+                }
+                if let Some(b) = &prop.set_body {
+                    walk::for_each_expr(&b.stmts, &mut collect_prop);
+                }
+            }
+            for init in &kd.init_order {
+                if let KInit::Block(stmts) = init {
+                    walk::for_each_expr(stmts, &mut collect_prop);
+                }
+            }
+        }
+    }
+    let kp = &planned.program;
+    for p in props {
+        let (field, getter, setter) = resolve_kotlin_property_members(program, aliases, kp, p);
+        if field.is_some() || getter.is_some() || setter.is_some() {
+            env.add_kotlin_property_members(p, field, getter, setter);
+        }
+    }
+}
+
+/// Resolves the `(field, getter, setter)` JVM members for Kotlin property `p`:
+///
+/// 1. Queries `kp.facts().property_groups(p.class)` first (O(1), already resolves own members
+///    and companion backing fields moved onto the enclosing outer class).
+/// 2. For any remaining `None` member, falls back to metadata signature lookup across `p.class`,
+///    its enclosing outer class (for companion objects), and its same-package `k = 4` facade class
+///    (for `MultiFileClassPart`), validating own definitions on candidate classes before falling
+///    back to raw symbol lookup on `p.class`.
+pub(crate) fn resolve_kotlin_property_members(
+    program: &dexrs_model::Program<'_>,
+    aliases: &dexrs_ast::AliasTable,
+    kp: &dexrs_kotlin::KotlinProgram,
+    p: PropertyId,
+) -> (Option<FieldId>, Option<MethodId>, Option<MethodId>) {
+    let idx = usize::try_from(p.index).ok();
+    let (mut field, mut getter, mut setter) = idx
+        .and_then(|i| kp.facts().property_groups(p.class).get(i))
+        .map_or((None, None, None), |g| (g.field, g.getter, g.setter));
+
+    if field.is_some() && getter.is_some() && setter.is_some() {
+        return (field, getter, setter);
+    }
+
+    let Some(owner_ty) = program.get_class_by_id(p.class).map(|d| d.ty) else {
+        return (field, getter, setter);
+    };
+    let Some(meta) = kp.metadata(p.class) else {
+        return (field, getter, setter);
+    };
+    let Some(i) = idx else {
+        return (field, getter, setter);
+    };
+    let s = program.symbols();
+    let (prop, facade_ty, is_companion) = match &meta.metadata {
+        dexrs_kotlin::KotlinMetadata::Class(c) => (
+            c.properties.get(i),
+            None,
+            c.flags.kind() == Some(dexrs_kotlin::KmClassKind::CompanionObject),
+        ),
+        dexrs_kotlin::KotlinMetadata::FileFacade(pkg) => (pkg.properties.get(i), None, false),
+        dexrs_kotlin::KotlinMetadata::MultiFileClassPart {
+            package: pkg,
+            facade_class_name,
+        } => {
+            let facade_desc = format!("L{facade_class_name};");
+            let fty = s.lookup_type(&facade_desc).filter(|&ty| {
+                let Some(fcid) = program.class_id(ty) else {
+                    return false;
+                };
+                if !matches!(
+                    kp.metadata(fcid).map(|fm| &fm.metadata),
+                    Some(dexrs_kotlin::KotlinMetadata::MultiFileClassFacade(_))
+                ) {
+                    return false;
+                }
+                desc_package(s.type_desc(owner_ty)) == desc_package(&facade_desc)
+            });
+            (pkg.properties.get(i), fty, false)
+        }
+        _ => (None, None, false),
+    };
+    let Some(prop) = prop else {
+        return (field, getter, setter);
+    };
+
+    if field.is_none() {
+        if let Some(fs) = &prop.field_signature {
+            let outer_ty = kp
+                .facts()
+                .companions()
+                .get(&p.class)
+                .and_then(|&outer| program.get_class_by_id(outer))
+                .map(|d| d.ty)
+                .or_else(|| {
+                    is_companion
+                        .then(|| aliases.class(owner_ty).and_then(|a| a.outer))
+                        .flatten()
+                });
+            let candidates = [Some(owner_ty), outer_ty, facade_ty];
+            field = candidates
+                .into_iter()
+                .flatten()
+                .find_map(|ty| own_field(program, ty, fs))
+                .or_else(|| {
+                    s.lookup_type(&fs.descriptor)
+                        .and_then(|ty| s.lookup_field(owner_ty, &fs.name, ty))
+                });
+        }
+    }
+    if getter.is_none() {
+        if let Some(ms) = &prop.getter_signature {
+            let candidates = [Some(owner_ty), facade_ty];
+            getter = candidates
+                .into_iter()
+                .flatten()
+                .find_map(|ty| own_method(program, ty, ms))
+                .or_else(|| {
+                    s.lookup_proto_desc(&ms.descriptor)
+                        .and_then(|proto| s.lookup_method(owner_ty, &ms.name, proto))
+                });
+        }
+    }
+    if setter.is_none() {
+        if let Some(ms) = &prop.setter_signature {
+            let candidates = [Some(owner_ty), facade_ty];
+            setter = candidates
+                .into_iter()
+                .flatten()
+                .find_map(|ty| own_method(program, ty, ms))
+                .or_else(|| {
+                    s.lookup_proto_desc(&ms.descriptor)
+                        .and_then(|proto| s.lookup_method(owner_ty, &ms.name, proto))
+                });
+        }
+    }
+    (field, getter, setter)
+}
+
+fn own_field(
+    program: &dexrs_model::Program<'_>,
+    class: dexrs_model::TypeId,
+    sig: &dexrs_kotlin::JvmFieldSignature,
+) -> Option<FieldId> {
+    let s = program.symbols();
+    let ty = s.lookup_type(&sig.descriptor)?;
+    let f = s.lookup_field(class, &sig.name, ty)?;
+    let (def, _) = program.field_def(f)?;
+    (def.ty == class).then_some(f)
+}
+
+fn own_method(
+    program: &dexrs_model::Program<'_>,
+    class: dexrs_model::TypeId,
+    sig: &dexrs_kotlin::JvmMethodSignature,
+) -> Option<MethodId> {
+    let s = program.symbols();
+    let proto = s.lookup_proto_desc(&sig.descriptor)?;
+    let m = s.lookup_method(class, &sig.name, proto)?;
+    let (def, _) = program.method_def(m)?;
+    (def.ty == class).then_some(m)
+}
+
+fn desc_package(desc: &str) -> &str {
+    let inner = desc
+        .strip_prefix('L')
+        .and_then(|s| s.strip_suffix(';'))
+        .unwrap_or(desc);
+    inner.rsplit_once('/').map_or("", |(pkg, _)| pkg)
 }
 
 /// Places every class of the unit that no pass placed and that is not hidden
@@ -2585,5 +2849,290 @@ mod tests {
         assert!(ix.regenerated.contains(&getter_m));
         assert!(ix.regenerated.contains(&data_m));
         assert!(!ix.regenerated.contains(&lambda_m));
+    }
+
+    #[test]
+    #[allow(clippy::expect_used, clippy::panic)]
+    fn resolve_kotlin_property_members_finds_companion_and_multifile_backing_fields() {
+        use dexrs_container::Artifact;
+        use dexrs_model::{Program, Role};
+        use dexrs_plugin::Hooks;
+        use dexrs_structure::OutputTarget;
+
+        use crate::options::DecompileOptions;
+
+        let framework = crate::embedded_framework().expect("embedded framework");
+        for fixture in [
+            "kotlin-objects.dex",
+            "kotlin-multifile.dex",
+            "kotlin-classes.dex",
+            "kotlin-special.dex",
+        ] {
+            let path = dexrs_testkit::fixtures_dir().join(fixture);
+            let artifact = Artifact::open(&path).unwrap();
+            let entries = artifact.dex_entries().unwrap();
+            let mut program = Program::new();
+            program.set_framework(&framework).unwrap();
+            for e in &entries {
+                let dex = e.open().unwrap();
+                program
+                    .add_dex_with(&e.to_string(), dex, Role::Primary, e.is_art_loadable())
+                    .unwrap();
+            }
+            program.finish().unwrap();
+            program.build_xrefs();
+
+            let opts = DecompileOptions {
+                target: OutputTarget::Kotlin,
+                threads: 1,
+                ..DecompileOptions::default()
+            };
+            let plan = crate::plan(&program, &opts, &Hooks::none());
+            let planned = crate::kotlin_plan::of(&plan).expect("kotlin plan");
+            let kp = &planned.program;
+            let s = program.symbols();
+
+            // Every backing field mapped by MetadataIndex must also be resolved by
+            // `resolve_kotlin_property_members` (catching moved companion outer-class fields
+            // and MultiFileClassPart k=4 facade fields).
+            let mut checked = 0usize;
+            for def in program.classes() {
+                for f in &def.fields {
+                    let Some(decl) = kp.decl_of_field(f.id) else {
+                        continue;
+                    };
+                    let dexrs_kotlin::MemberDeclKind::Field(idx) = decl.kind else {
+                        continue;
+                    };
+                    let pid = dexrs_ast::PropertyId {
+                        class: decl.class,
+                        index: idx,
+                    };
+                    let (resolved_field, _, _) =
+                        super::resolve_kotlin_property_members(&program, plan.aliases(), kp, pid);
+                    assert_eq!(
+                        resolved_field,
+                        Some(f.id),
+                        "{fixture}: property {pid:?} missed backing field {} on {}",
+                        s.field_descriptor(f.id),
+                        s.type_desc(def.ty),
+                    );
+                    checked += 1;
+                }
+            }
+            assert!(checked > 0, "{fixture}: expected Kotlin property fields");
+
+            if fixture == "kotlin-objects.dex" {
+                let maker_ty = s.lookup_type("Lfx/kotlin/objects/Token$Maker;").unwrap();
+                let maker_cid = program.class_id(maker_ty).unwrap();
+                let empty_pid = dexrs_ast::PropertyId {
+                    class: maker_cid,
+                    index: 0,
+                };
+                let (empty_field, _, _) =
+                    super::resolve_kotlin_property_members(&program, plan.aliases(), kp, empty_pid);
+                let empty_field =
+                    empty_field.expect("Token$Maker.EMPTY must resolve to Token;->EMPTY");
+                assert_eq!(
+                    s.field_descriptor(empty_field),
+                    "Lfx/kotlin/objects/Token;->EMPTY:Lfx/kotlin/objects/Token;"
+                );
+
+                // Find Counter$Companion.total (companion var with moved field + getter/setter).
+                let comp_ty = s
+                    .lookup_type("Lfx/kotlin/objects/Counter$Companion;")
+                    .unwrap();
+                let comp_cid = program.class_id(comp_ty).unwrap();
+                let comp_props = match &kp.metadata(comp_cid).unwrap().metadata {
+                    dexrs_kotlin::KotlinMetadata::Class(c) => &c.properties,
+                    other => panic!("expected Class metadata, got {other:?}"),
+                };
+                let total_idx = comp_props
+                    .iter()
+                    .position(|p| p.name == "total")
+                    .expect("Counter$Companion.total");
+                let total_pid = dexrs_ast::PropertyId {
+                    class: comp_cid,
+                    index: u32::try_from(total_idx).unwrap(),
+                };
+                let (total_field, total_getter, _) =
+                    super::resolve_kotlin_property_members(&program, plan.aliases(), kp, total_pid);
+                let total_field =
+                    total_field.expect("Counter$Companion.total must resolve to Counter;->total");
+                assert_eq!(
+                    s.field_descriptor(total_field),
+                    "Lfx/kotlin/objects/Counter;->total:I"
+                );
+                assert!(
+                    total_getter.is_some(),
+                    "Counter$Companion.total has a getter"
+                );
+
+                // End-to-end check: cross-unit PropRef::Kotlin in a method body AND in
+                // `named_enum_constants` populates `NameEnv` and makes `print_kotlin` emit
+                // exact `FieldRead`/`FieldWrite` spans targeting the moved outer-class fields.
+                let caller_ty = s.lookup_type("Lfx/kotlin/objects/Idle;").unwrap();
+                let caller_cid = program.class_id(caller_ty).unwrap();
+                let mut caller_cls = ClassAst::new(caller_cid, caller_ty, AccessFlags::PUBLIC);
+                let mut caller_m = MethodAst::new(
+                    MethodId(0),
+                    MethodKind::Static,
+                    AccessFlags::PUBLIC | AccessFlags::STATIC,
+                    JType::VOID,
+                );
+                let empty_read = dexrs_ast::Expr::synth(
+                    dexrs_ast::ExprKind::PropertyRead {
+                        recv: None,
+                        prop: dexrs_ast::PropRef::Kotlin(empty_pid),
+                    },
+                    JType::class(s.lookup_type("Lfx/kotlin/objects/Token;").unwrap()),
+                );
+                let total_read = dexrs_ast::Expr::synth(
+                    dexrs_ast::ExprKind::PropertyRead {
+                        recv: None,
+                        prop: dexrs_ast::PropRef::Kotlin(total_pid),
+                    },
+                    JType::INT,
+                );
+                let total_write = dexrs_ast::Expr::synth(
+                    dexrs_ast::ExprKind::Assign {
+                        target: Box::new(total_read.clone()),
+                        op: None,
+                        value: Box::new(dexrs_ast::Expr::lit(
+                            dexrs_ast::Literal::Int(1),
+                            JType::INT,
+                        )),
+                    },
+                    JType::INT,
+                );
+                caller_m.body.stmts = vec![
+                    Stmt::Expr(empty_read.clone()),
+                    Stmt::Expr(total_read),
+                    Stmt::Expr(total_write),
+                ];
+                caller_cls
+                    .members
+                    .push(dexrs_ast::MemberAst::Method(caller_m));
+                let ast = dexrs_ast::UnitAst::new(caller_cid, vec![caller_cls]);
+
+                let mut env = dexrs_ast::NameEnv::default();
+                env.add_kotlin_property(empty_pid, "EMPTY");
+                env.add_kotlin_property_owner(empty_pid, maker_ty);
+                env.add_kotlin_property(total_pid, "total");
+                env.add_kotlin_property_owner(total_pid, comp_ty);
+                super::add_kotlin_property_nav_members(
+                    &program,
+                    plan.aliases(),
+                    planned,
+                    &ast,
+                    &mut env,
+                );
+                assert_eq!(
+                    env.kotlin_property_members(empty_pid),
+                    Some((Some(empty_field), None, None))
+                );
+                assert_eq!(
+                    env.kotlin_property_members(total_pid).unwrap().0,
+                    Some(total_field)
+                );
+
+                let print_opts = dexrs_ast::PrintOptions {
+                    nav: true,
+                    ..dexrs_ast::PrintOptions::default()
+                };
+                let ctx = dexrs_ast::PrintContext {
+                    symbols: s,
+                    aliases: plan.aliases(),
+                    env: &env,
+                    options: &print_opts,
+                };
+                let ko = dexrs_ast::print_kotlin(&ast, &ctx);
+                let nav = ko.nav.expect("print_kotlin nav");
+                assert!(
+                    nav.spans.iter().any(|sp| {
+                        sp.kind == dexrs_ast::NavKind::FieldRead
+                            && sp.target == dexrs_ast::NavTarget::Field(empty_field)
+                    }),
+                    "expected FieldRead for Token;->EMPTY in {:?}",
+                    nav.spans
+                );
+                assert!(
+                    nav.spans.iter().any(|sp| {
+                        sp.kind == dexrs_ast::NavKind::FieldRead
+                            && sp.target == dexrs_ast::NavTarget::Field(total_field)
+                    }),
+                    "expected FieldRead for Counter;->total in {:?}",
+                    nav.spans
+                );
+                assert!(
+                    nav.spans.iter().any(|sp| {
+                        sp.kind == dexrs_ast::NavKind::FieldWrite
+                            && sp.target == dexrs_ast::NavTarget::Field(total_field)
+                    }),
+                    "expected FieldWrite for Counter;->total in {:?}",
+                    nav.spans
+                );
+
+                // Also verify `named_enum_constants` arguments are walked by
+                // `add_kotlin_property_nav_members`.
+                let mut enum_cls = ClassAst::new(caller_cid, caller_ty, AccessFlags::PUBLIC);
+                enum_cls.named_enum_constants.push((
+                    0,
+                    dexrs_ast::JEnumConstantNamed {
+                        name: "A".into(),
+                        args: vec![empty_read],
+                        body: None,
+                        locals: Vec::new(),
+                        annotations: Vec::new(),
+                        comments: Vec::new(),
+                    },
+                ));
+                let enum_ast = dexrs_ast::UnitAst::new(caller_cid, vec![enum_cls]);
+                let mut enum_env = dexrs_ast::NameEnv::default();
+                super::add_kotlin_property_nav_members(
+                    &program,
+                    plan.aliases(),
+                    planned,
+                    &enum_ast,
+                    &mut enum_env,
+                );
+                assert_eq!(
+                    enum_env.kotlin_property_members(empty_pid),
+                    Some((Some(empty_field), None, None))
+                );
+            }
+            if fixture == "kotlin-multifile.dex" {
+                let part_ty = s
+                    .lookup_type("Lfx/kotlin/multifile/Multi__PartAKt;")
+                    .unwrap();
+                let part_cid = program.class_id(part_ty).unwrap();
+                let props = match &kp.metadata(part_cid).unwrap().metadata {
+                    dexrs_kotlin::KotlinMetadata::MultiFileClassPart { package, .. } => {
+                        &package.properties
+                    }
+                    other => panic!("expected MultiFileClassPart, got {other:?}"),
+                };
+                let part_a_idx = props
+                    .iter()
+                    .position(|p| p.name == "PART_A")
+                    .expect("PART_A property");
+                let part_a_pid = dexrs_ast::PropertyId {
+                    class: part_cid,
+                    index: u32::try_from(part_a_idx).unwrap(),
+                };
+                let (part_a_field, _, _) = super::resolve_kotlin_property_members(
+                    &program,
+                    plan.aliases(),
+                    kp,
+                    part_a_pid,
+                );
+                let part_a_field =
+                    part_a_field.expect("Multi__PartAKt.PART_A must resolve to Multi;->PART_A");
+                assert_eq!(
+                    s.field_descriptor(part_a_field),
+                    "Lfx/kotlin/multifile/Multi;->PART_A:Ljava/lang/String;"
+                );
+            }
+        }
     }
 }

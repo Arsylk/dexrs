@@ -448,7 +448,9 @@ method carries `hidden: Option<HiddenReason>`.
   others. Wherever no name reaches a class, the printer writes a marker javac
   rejects, `/* dex-rs: class <name> is obscured .. */ dexrs$obscured`, never
   a name javac would read as another type or variable, and lists the class in
-  `JavaOutput::obscured`. That covers a missing alias, a method reference or
+  `JavaOutput::obscured` (when `PrintOptions::nav` is enabled, the
+  `dexrs$obscured` marker emits a navigation span for the obscured target).
+  That covers a missing alias, a method reference or
   annotation value naming a class a field obscures, and an interface's static
   method. Finish reports a unit that lists one.
 - **Literals.** Exact values: Java escapes for chars and strings (printable
@@ -491,6 +493,43 @@ method carries `hidden: Option<HiddenReason>`.
   class's id) is also marked synthesised, a `synthesised` record repeating its
   span (`dexrs_ast::SourceMap`); a map without one has no such record. Export
   writes it as `<Unit>.java.map` beside the source.
+- **Navigation spans (Java and Kotlin printers).** `PrintOptions::nav: bool`
+  (default `false`) enables opt-in exact identifier navigation spans in both
+  the Java and Kotlin printers (`dexrs_ast::nav`, re-exported at
+  `dexrs_ast::*`). When `false`, the printers allocate zero navigation state
+  and preserve byte-identical text and `SourceMap` output. When `true`, they
+  record canonical sorted half-open UTF-16 code-unit ranges `[start, end)` on
+  every printed symbol identifier (including `dexrs$obscured` markers when a
+  class name is obscured) using:
+  - `NavKind` (14 variants, `as_str()` wire tags): `Call` (`"call"`),
+    `FieldRead` (`"field_read"`), `FieldWrite` (`"field_write"`), `New`
+    (`"new"`), `Cast` (`"cast"`), `InstanceOf` (`"instanceof"`), `ClassLit`
+    (`"class_lit"`), `Catch` (`"catch"`), `Type` (`"type"`), `Import`
+    (`"import"`), `TypeArg` (`"type_arg"`), `DeclClass` (`"decl_class"`),
+    `DeclField` (`"decl_field"`), and `DeclMethod` (`"decl_method"`).
+  - `NavTarget` (`tag()` / `raw_id()`): `Type(TypeId)` (`"t"`),
+    `Class(ClassId)` (`"c"`), `Field(FieldId)` (`"f"`), and
+    `Method(MethodId)` (`"m"`).
+  - `NavSpan { start: u32, end: u32, kind: NavKind, target: NavTarget }`
+    (`contains(pos)`) and `NavSpans { spans: Vec<NavSpan> }` (`new`,
+    `is_empty`, `len`, `normalize`, `shift`, `shifted`, `at`), normalized by
+    `(start, end, kind.as_str(), target.tag(), target.raw_id())` and
+    deduplicated.
+  - `JavaOutput::nav: Option<NavSpans>` (relative to `text`, `None` when
+    `nav` is `false`); `KotlinOutput::nav: Option<NavSpans>` (relative to
+    `body`, mirroring `source_map`; `None` when `false`),
+    `KotlinOutput::import_targets: Vec<(String, NavTarget)>` (sorted by import
+    path; empty when `false`), and `KotlinOutput::file_nav(&self) ->
+    Option<NavSpans>` (combining header `NavKind::Import` spans via
+    `kotlin_import_ident_range(&str) -> (u32, u32)` with `self.nav` shifted
+    past `self.header()`, normalized; `kotlin_import_ident_range` handles
+    packages, backtick-quoted segments, `as` aliases and non-BMP Unicode).
+  - Supporting `dexrs-ast` helpers: `AliasTable::{class_rename, field_rename,
+    method_rename, is_empty}` for O(log N) rename provenance extraction
+    (`Option<(&str, &str)>` of `(printed, original)` when `renamed_from` is
+    `Some`), and `NameEnv::{add_kotlin_property_members,
+    kotlin_property_members}` for resolving cross-unit `PropRef::Kotlin`
+    navigation targets to their backing field, getter, or setter.
 
 ## 8. Idiom passes
 
@@ -886,23 +925,28 @@ drops a method one tier at a time.
 ## 12. Driver and CLI
 
 ```rust
+pub const REPORT_FILE: &str = "report.json";
+pub const NAV_FILE: &str = "nav.jsonl";
 pub fn embedded_framework() -> Result<ClassSet>;
 pub fn plan(program: &Program<'_>, opts: &DecompileOptions, hooks: &Hooks<'_>) -> Plan;
 pub fn decompile_unit(program: &Program<'_>, plan: &Plan, unit: UnitId, opts: &DecompileOptions, hooks: &Hooks<'_>) -> Result<UnitOutput, DecompileError>;
 pub fn decompile_units<E: From<DecompileError>>(program: &Program<'_>, plan: &Plan, units: &[UnitId], opts: &DecompileOptions, hooks: &Hooks<'_>, each: impl FnMut(UnitOutput) -> Result<(), E>) -> Result<(), E>;
 pub fn export(program: &Program<'_>, plan: &Plan, out_dir: &Path, opts: &DecompileOptions, hooks: &Hooks<'_>) -> ExportReport; // rayon over units
+pub fn export_with_progress(program: &Program<'_>, plan: &Plan, out_dir: &Path, opts: &DecompileOptions, hooks: &Hooks<'_>, progress: Option<&(dyn Fn(ExportProgress) + Sync)>) -> ExportReport;
 ```
 
 `Hooks` is `dexrs-plugin`'s set of enabled plugin hooks (`docs/PLUGINS.md`
-§3); `Hooks::none()` gives the Phase 3 pipeline, and all four functions
-take it (`dexrs decompile` calls `decompile_units`). `decompile_unit` and
+§3); `Hooks::none()` gives the Phase 3 pipeline, and all five driver functions
+take it (`dexrs decompile` calls `decompile_units`, and `export` delegates to
+`export_with_progress` with `None`). `decompile_unit` and
 `decompile_units` return `DecompileError::HooksMismatch` when the hooks'
 plugins, options, pipelines or helper identity differ from what the plan
 recorded, and `DecompileError::Stage` when the plan holds a fatal JVM helper
 failure or `ir_of` returns a `JdkFailure` (a lift failure inside `ir_of` is a
-method's fallback reason, as today); `export` checks both before writing
-anything and records either as its report's first error (`docs/PLUGINS.md`
-§3.2, §3.3, `docs/DEOBF.md` §3.4). With `Hooks::none()` neither can occur.
+method's fallback reason, as today); `export` and `export_with_progress` check
+both before writing anything and record either as their report's first error
+(`docs/PLUGINS.md` §3.2, §3.3, `docs/DEOBF.md` §3.4). With `Hooks::none()`
+neither can occur.
 `DecompileError` is a new enum of `dexrs-decompile` beside its `Error`:
 `HooksMismatch`, and `Stage(Box<str>)`, the message of the plan's fatal
 failure or of the `JdkFailure` that `ir_of` returned (`JdkFailure`
@@ -914,20 +958,34 @@ and their options, `docs/PLUGINS.md` §5), `rename_short: bool` (§2),
 tidy passes of §8.1, on by default), `target: OutputTarget` (`Java` default,
 `Kotlin` for Phase 4), `kotlin_libraries: Vec<PathBuf>` (`--kotlin-lib` jars,
 `docs/KOTLIN.md` §2.1), `compose_plain: bool` (`--compose-plain`,
-`docs/KOTLIN.md` §4.4) and `verify: Option<VerifyMode>` (`None` selects the
-target's default via `verify_mode()`: `Off` for Java, `Enforce` for Kotlin);
+`docs/KOTLIN.md` §4.4), `verify: Option<VerifyMode>` (`None` selects the
+target's default via `verify_mode()`: `Off` for Java, `Enforce` for Kotlin),
+`nav: bool` (default `false`; collects navigation spans at print time and
+writes `nav.jsonl` beside `report.json` during export), and
+`input_sha256: Option<String>` (default `None`; lowercase hex SHA-256 of the
+input artifact written into the `nav.jsonl` header when `nav` is enabled, `""`
+when `None`, ignored when `nav` is `false`);
 `Budgets` includes `deobf`, `deobf_plan`, `kotlin_plan`, `kotlin` and `verify`;
-`PrintOptions` includes `number_duplicates` (§7) and `tidy` (the printing forms
-of §8.1, which the driver sets from `DecompileOptions::tidy`); `MethodReport`
+`PrintOptions` includes `number_duplicates` (§7), `tidy` (the printing forms
+of §8.1, which the driver sets from `DecompileOptions::tidy`) and `nav` (§7,
+which the driver sets from `DecompileOptions::nav`); `MethodReport`
 includes `deobf: Option<Box<str>>`, the stage's outcome for the method
 (`docs/DEOBF.md` §1.1), which is not one of its fallback `reasons`.
 
-`UnitOutput` carries `ast`, `text`, `source_map`, `methods`, `classes`,
+`UnitOutput` carries `ast`, `text`, `source_map`, `nav: Option<NavSpans>`
+(relative to `text`, `Some` only when `DecompileOptions::nav` or
+`PrintOptions::nav` is enabled), `methods`, `classes`,
 `budgets_hit`, `rounds`, `obscured`, `verify: Option<UnitVerdicts>`,
-`kotlin_output: Option<KotlinUnitOutput>` and `kotlin_unit:
-Option<KotlinUnitSummary>`. `UnitSummary` carries `verify` and `kotlin_unit`
-alongside its method and class reports, and `ExportReport` carries `kotlin:
-Option<KotlinReport>` and `verify: Option<VerifyReport>`.
+`kotlin_output: Option<KotlinUnitOutput>` (carrying `body_nav: Option<NavSpans>`
+and `import_targets: Vec<(String, NavTarget)>` for merged `.kt` file-group
+assembly) and `kotlin_unit: Option<KotlinUnitSummary>`. `UnitSummary` carries
+`verify` and `kotlin_unit` alongside its method and class reports, and
+`ExportReport` carries `kotlin: Option<KotlinReport>` and `verify:
+Option<VerifyReport>`. `ExportProgress { phase: &'static str, done: usize,
+total: usize }` (`new`, `to_json_line()`) reports throttled, strictly
+monotonic progress across rayon workers to `export_with_progress`'s callback,
+emitting its final update after `nav.jsonl` and `report.json` are flushed (when
+`progress` is `None`, no progress tracking runs).
 
 `dexrs decompile <file> [--class <name>] [--framework <dxcs>|--no-framework]`
 prints one unit (the one containing `--class`) or all; `dexrs export <file>
@@ -965,6 +1023,58 @@ section after `kotlin` (whenever `VerifyMode` is not `Off`, `docs/VERIFY.md`
 covers the output target, Kotlin libraries, compose-plain and verify settings,
 the plugins with their versions and options, the helper's identity or absence
 and the pipelines with their versions (`docs/ARCHITECTURE.md` §4.10).
+
+**Opt-in navigation, progress, and disassembly offset flags (standing zero-cost
+rule).** Editor-support flags are strictly opt-in: without them, every exported
+file (`.java`, `.kt`, `.map`, `report.json`), disassembly output, export wall
+time, and peak RSS are unchanged (no `nav.jsonl` is written, no input SHA-256
+is computed for export, no nav spans are collected, and no progress tracking
+runs):
+- `dexrs export --nav`: collects navigation spans at print time and writes
+  `nav.jsonl` (`NAV_FILE`) beside `report.json` for both Java and Kotlin
+  exports (including merged `.kt` file groups).
+- `dexrs export --progress=json` (also `--progress json`): writes valid,
+  monotonically non-decreasing NDJSON progress lines
+  (`{"phase":"plan"|"export","done":<n>,"total":<m>}`) to stderr without
+  altering stdout or exported files; any other value or a duplicate
+  `--progress` flag exits with status 2.
+- `dexrs disasm --offsets`: enables `dexrs_smali::Options::with_offsets(true)`
+  to append `# @0x<hex>` (or `# @0x<hex>; <existing>` on float/double literal
+  hint lines) DEX code-unit offset comments to every instruction and payload
+  header line (`docs/ARCHITECTURE.md` §4.4).
+
+**`nav.jsonl` v1 format.** UTF-8, `\n`-terminated deterministic JSON lines
+(escaped identically to `dexrs-json`, byte-identical at 1 and 16 threads):
+1. **Header** (line 1):
+   `{"kind":"header","format":"dexrs-nav","version":1,"input_sha256":"<64-hex>","target":"java"|"kotlin"}`
+   (`input_sha256` is `""` when `DecompileOptions::input_sha256` is `None`).
+2. **ID-to-descriptor tables**, emitted in section order and sorted by `id`
+   ascending within each section, covering every ID appearing in any exported
+   `.java.map`/`.kt.map` or `nav.jsonl` record (with every emitted `class_id`'s
+   `TypeId` also closed into `type_id`):
+   - `{"kind":"class_id","id":<u32>,"desc":"<descriptor>"}`
+   - `{"kind":"type_id","id":<u32>,"desc":"<descriptor>"}`
+   - `{"kind":"field_id","id":<u32>,"owner":"<descriptor>","name":"<name>","desc":"<descriptor>"}`
+   - `{"kind":"method_id","id":<u32>,"owner":"<descriptor>","name":"<name>","desc":"<proto-descriptor>"}`
+3. **Per-file `unit` records**, sorted by relative `path` ascending (one line
+   per exported `.java` or `.kt` file, combining merged Kotlin file-group
+   units):
+   `{"kind":"unit","path":"<rel-path>","target":"java"|"kotlin","tiers":[...],"renames":[...],"folds":[...],"refs":[...]}`
+   - `tiers`: sorted by `method` ascending; each object has `"method"`,
+     `"tier"` (`"expr"|"stmt"|"listing"|"bytecode"`), `"has_code"`,
+     `"hidden"` (string or `null`), `"bottom"`, and `"reasons"`.
+   - `renames`: sorted by `(kind, id)` ascending (`"kind"` in
+     `"class"|"field"|"method"`, `"id"` as `TypeId`/`FieldId`/`MethodId`),
+     for declared symbols with `AliasTable::renamed_from`; each object has
+     `"kind"`, `"id"`, `"printed"`, and `"original"`.
+   - `folds`: sorted by `(method, at, start)` ascending (tie-broken by `end`
+     and fold index) from `stage_records(plan)`; each object has `"method"`,
+     `"at"`, `"start"` / `"end"` (the innermost non-empty `SpanId::Expr`
+     UTF-16 range `[start, end)` in the file's `SourceMap`, or `null` when
+     none survived printing), and `"fold"` (`FoldRecord::to_json`).
+   - `refs`: sorted and deduplicated by `(s, e, k, t, id)` ascending; each
+     object `{"s":<u32>,"e":<u32>,"k":"<NavKind::as_str>","t":"t"|"c"|"f"|"m","id":<u32>}`
+     gives an exact half-open UTF-16 identifier range `[s, e)` (§7).
 
 ## 13. Oracles and acceptance
 

@@ -1,5 +1,6 @@
 //! The output buffer: text, its length in UTF-16 code units, indentation and spans.
 
+use crate::nav::{NavKind, NavSpan, NavTarget};
 use crate::source_map::{SourceSpan, SpanId};
 
 /// Four spaces per level.
@@ -21,10 +22,13 @@ pub(crate) struct Out {
     /// The spans of synthesised members the source map marks
     /// ([`SourceMap::synthesised`](crate::SourceMap)).
     pub synthesised: Vec<SourceSpan>,
+    /// Optional identifier navigation spans; `None` when `PrintOptions::nav` is false or
+    /// during a dry run.
+    pub nav: Option<Vec<NavSpan>>,
 }
 
 impl Out {
-    pub(crate) fn new(emit: bool) -> Self {
+    pub(crate) fn new(emit: bool, nav: bool) -> Self {
         Self {
             buf: String::new(),
             pos: 0,
@@ -33,6 +37,42 @@ impl Out {
             at_line_start: true,
             spans: Vec::new(),
             synthesised: Vec::new(),
+            nav: (emit && nav).then(Vec::new),
+        }
+    }
+
+    /// Whether identifier navigation spans are being collected.
+    #[inline]
+    pub(crate) const fn nav_enabled(&self) -> bool {
+        self.nav.is_some()
+    }
+
+    /// Records an identifier navigation span from `start` to the current position when
+    /// navigation collection is enabled.
+    #[inline]
+    pub(crate) fn nav_span(&mut self, start: u32, kind: NavKind, target: NavTarget) {
+        if let Some(ref mut v) = self.nav {
+            if start < self.pos {
+                v.push(NavSpan {
+                    start,
+                    end: self.pos,
+                    kind,
+                    target,
+                });
+            }
+        }
+    }
+
+    /// Writes `s` and records an identifier navigation span covering it when navigation
+    /// collection is enabled.
+    #[inline]
+    pub(crate) fn w_nav(&mut self, s: &str, kind: NavKind, target: NavTarget) {
+        if self.nav.is_some() && !s.is_empty() {
+            let start = self.start();
+            self.w(s);
+            self.nav_span(start, kind, target);
+        } else {
+            self.w(s);
         }
     }
 
@@ -129,7 +169,7 @@ mod tests {
 
     #[test]
     fn positions_count_utf16_units_after_indentation() {
-        let mut o = Out::new(true);
+        let mut o = Out::new(true, false);
         o.indent = 1;
         let s = o.start();
         assert_eq!(s, 4);
@@ -138,13 +178,40 @@ mod tests {
         o.nl();
         assert_eq!(o.spans[0].end, 4 + 5);
         assert_eq!(o.buf, "    \"é😀\"\n");
-        let mut deep = Out::new(true);
+        assert!(o.nav.is_none());
+        let mut deep = Out::new(true, false);
         deep.indent = 1000;
         deep.w("x");
         assert_eq!(deep.buf.len(), MAX_INDENT * INDENT.len() + 1);
-        let mut dry = Out::new(false);
+        let mut dry = Out::new(false, true);
         dry.w("abc");
         assert_eq!(dry.start(), 0);
         assert!(dry.buf.is_empty());
+        assert!(dry.nav.is_none());
+    }
+
+    #[test]
+    fn empty_w_nav_at_line_start_does_not_flush_indent() {
+        let mut off = Out::new(true, false);
+        off.indent = 1;
+        off.w_nav(
+            "",
+            NavKind::DeclField,
+            NavTarget::Field(dexrs_model::FieldId(0)),
+        );
+        off.nl();
+
+        let mut on = Out::new(true, true);
+        on.indent = 1;
+        on.w_nav(
+            "",
+            NavKind::DeclField,
+            NavTarget::Field(dexrs_model::FieldId(0)),
+        );
+        on.nl();
+
+        assert_eq!(on.buf, off.buf);
+        assert_eq!(on.buf, "\n");
+        assert!(on.nav.as_ref().is_some_and(Vec::is_empty));
     }
 }

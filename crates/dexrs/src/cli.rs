@@ -105,6 +105,8 @@ options:
                           other debug directives
   --no-accessor-comments  leave out the comments on calls of synthetic
                           accessors
+  --offsets               tag every instruction and payload line with its DEX
+                          code-unit offset (# @0x<hex>)
   -h, --help              this text";
 
 /// The usage text of `classset`.
@@ -236,6 +238,10 @@ options:
                            eliding Compose
   --verify <mode>          off, report or enforce: run the re-lowering verifier
                            (default: off for java, enforce for kotlin)
+  --nav                    write nav.jsonl beside report.json with exact
+                           identifier spans, id tables, tiers, renames and folds
+  --progress <format>      write machine-readable progress lines to stderr
+                           (only `json` is supported)
   -h, --help               this text";
 
 /// The usage text of `plugins`.
@@ -455,6 +461,10 @@ fn parse_disasm(args: &[String]) -> Result<Command> {
             "--no-accessor-comments" => {
                 no_value(name, inline)?;
                 options.accessor_comments = false;
+            }
+            "--offsets" => {
+                no_value(name, inline)?;
+                options.offsets = true;
             }
             _ => return Err(usage(format!("unknown option `{name}` for disasm"))),
         }
@@ -700,6 +710,20 @@ fn parse_export(args: &[String]) -> Result<Command> {
             }
             "--qualify-all" => {
                 options.qualify_all = Some(PathBuf::from(take_value(name, inline, &mut rest)?));
+            }
+            "--nav" => {
+                no_value(name, inline)?;
+                options.nav = true;
+            }
+            "--progress" => {
+                let v = take_value(name, inline, &mut rest)?;
+                if v != "json" {
+                    return Err(usage(format!("--progress needs `json`, not `{v}`")));
+                }
+                if options.progress_json {
+                    return Err(usage("give --progress once"));
+                }
+                options.progress_json = true;
             }
             _ if plugins.take(name, inline, &mut rest)? => {}
             _ => return Err(usage(format!("unknown option `{name}` for export"))),
@@ -1321,5 +1345,66 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn n1_flags_of_export_and_disasm() {
+        let Command::Export(e) = parse_ok(&["export", "-o", "out", "a.dex"]) else {
+            panic!("export")
+        };
+        assert!(!e.nav);
+        assert!(!e.progress_json);
+
+        let Command::Export(e) =
+            parse_ok(&["export", "--nav", "--progress=json", "-o", "out", "a.dex"])
+        else {
+            panic!("export")
+        };
+        assert!(e.nav);
+        assert!(e.progress_json);
+
+        let Command::Export(e) = parse_ok(&["export", "--progress", "json", "-o", "out", "a.dex"])
+        else {
+            panic!("export")
+        };
+        assert!(!e.nav);
+        assert!(e.progress_json);
+
+        assert_eq!(
+            parse_err(&["export", "--nav=1", "-o", "out", "a.dex"]),
+            "option `--nav` takes no value"
+        );
+        assert_eq!(
+            parse_err(&["export", "--progress=xml", "-o", "out", "a.dex"]),
+            "--progress needs `json`, not `xml`"
+        );
+        assert_eq!(
+            parse_err(&[
+                "export",
+                "--progress=json",
+                "--progress=json",
+                "-o",
+                "out",
+                "a.dex"
+            ]),
+            "give --progress once"
+        );
+
+        let Command::Disasm(d) = parse_ok(&["disasm", "a.dex"]) else {
+            panic!("disasm")
+        };
+        assert!(!d.offsets);
+        let Command::Disasm(d) = parse_ok(&["disasm", "--offsets", "a.dex"]) else {
+            panic!("disasm")
+        };
+        assert!(d.offsets);
+        assert_eq!(
+            parse_err(&["disasm", "--offsets=1", "a.dex"]),
+            "option `--offsets` takes no value"
+        );
+
+        assert!(EXPORT_USAGE.contains("--nav"));
+        assert!(EXPORT_USAGE.contains("--progress"));
+        assert!(DISASM_USAGE.contains("--offsets"));
     }
 }

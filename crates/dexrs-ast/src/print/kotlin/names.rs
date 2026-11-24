@@ -3,6 +3,7 @@
 
 use dexrs_model::{ProtoId, Symbols, TypeId};
 
+use crate::nav::{NavKind, NavTarget};
 use crate::print::Printer;
 use crate::unit::MemberKey;
 
@@ -233,6 +234,23 @@ impl Printer<'_> {
         } else {
             self.kt_no_form(None, "unprintable name");
             self.out.w("`dexrs$unprintable`");
+        }
+    }
+
+    /// Like [`kt_ident`](Self::kt_ident), recording a navigation span when `PrintOptions::nav`
+    /// is enabled and the name is printable.
+    pub(in crate::print) fn kt_ident_nav(&mut self, name: &str, kind: NavKind, target: NavTarget) {
+        if self.out.nav_enabled() {
+            if let Some(n) = kotlin_name(name) {
+                let start = self.out.start();
+                self.out.w(&n);
+                self.out.nav_span(start, kind, target);
+            } else {
+                self.kt_no_form(None, "unprintable name");
+                self.out.w("`dexrs$unprintable`");
+            }
+        } else {
+            self.kt_ident(name);
         }
     }
 

@@ -111,6 +111,7 @@ fn command_line_options() {
             sequential_labels: false,
             debug_info: false,
             accessor_comments: false,
+            offsets: false,
         })
     );
     assert_eq!(

@@ -7,6 +7,7 @@ use super::Printer;
 use super::types::TyMode;
 use crate::expr::{Expr, ExprKind, JBinOp, JRefQualifier, JUnOp, LambdaBody, Provenance};
 use crate::literal::{LitCtx, LitForm, Literal};
+use crate::nav::{NavKind, NavTarget};
 use crate::source_map::SpanId;
 use crate::ty::JType;
 
@@ -203,7 +204,9 @@ impl<'a> Printer<'a> {
                 self.class_ref(*t, false);
                 self.out.w(".super");
             }
-            ExprKind::Field { obj, field } => self.field_access(obj.as_deref(), *field, false),
+            ExprKind::Field { obj, field } => {
+                self.field_access(obj.as_deref(), *field, false, NavKind::FieldRead);
+            }
             ExprKind::ArrayIndex { arr, idx } => {
                 self.receiver(arr);
                 self.out.w("[");
@@ -244,10 +247,11 @@ impl<'a> Printer<'a> {
             ExprKind::New {
                 outer,
                 ty,
+                ctor,
                 args,
                 body,
-                ..
             } => {
+                let ctor_target = if body.is_some() { None } else { *ctor };
                 if let Some(o) = outer {
                     self.receiver(o);
                     self.out.w(".new ");
@@ -256,19 +260,23 @@ impl<'a> Printer<'a> {
                             ty: c, args: targs, ..
                         } => {
                             let simple = self.simple_name(*c);
-                            self.ident(&simple);
+                            let target = ctor_target.map_or(NavTarget::Type(*c), NavTarget::Method);
+                            self.ident_nav(&simple, NavKind::New, target);
                             self.new_type_args(targs);
                         }
-                        other => self.ty(other, TyMode::Raw),
+                        other => self.ty_nav(other, TyMode::Raw, NavKind::New),
                     }
                 } else {
                     self.out.w("new ");
                     match ty {
-                        JType::Class { args: targs, .. } => {
-                            self.ty(ty, TyMode::Raw);
+                        JType::Class {
+                            ty: c, args: targs, ..
+                        } => {
+                            let target = ctor_target.map_or(NavTarget::Type(*c), NavTarget::Method);
+                            self.class_ref_target(*c, false, NavKind::New, target);
                             self.new_type_args(targs);
                         }
-                        other => self.ty(other, TyMode::Raw),
+                        other => self.ty_nav(other, TyMode::Raw, NavKind::New),
                     }
                 }
                 self.args(args);
@@ -282,7 +290,7 @@ impl<'a> Printer<'a> {
             ExprKind::NewArray { ty, dims, init } => {
                 let total = ty.array_dims();
                 self.out.w("new ");
-                self.ty(ty.element(), TyMode::Raw);
+                self.ty_nav(ty.element(), TyMode::Raw, NavKind::New);
                 if let Some(items) = init {
                     for _ in 0..total.max(1) {
                         self.out.w("[]");
@@ -302,7 +310,7 @@ impl<'a> Printer<'a> {
             ExprKind::ArrayLit(items) => {
                 if matches!(e.ty, JType::Array(_)) {
                     self.out.w("new ");
-                    self.ty(&e.ty, TyMode::Raw);
+                    self.ty_nav(&e.ty, TyMode::Raw, NavKind::New);
                 }
                 self.array_items(&e.ty, items, None);
             }
@@ -367,7 +375,7 @@ impl<'a> Printer<'a> {
             }
             ExprKind::Cast { ty, e: x } => {
                 self.out.w("(");
-                self.ty(ty, TyMode::Cast);
+                self.ty_nav(ty, TyMode::Cast, NavKind::Cast);
                 self.out.w(") ");
                 let signed = !ty.is_primitive()
                     && (starts_with_sign(x, true, self.tidy)
@@ -385,7 +393,7 @@ impl<'a> Printer<'a> {
             ExprKind::InstanceOf { e: x, ty } => {
                 self.expr(x, P_RELATIONAL);
                 self.out.w(" instanceof ");
-                self.ty(ty, TyMode::Raw);
+                self.ty_nav(ty, TyMode::Raw, NavKind::InstanceOf);
             }
             ExprKind::Lambda {
                 params,
@@ -450,16 +458,16 @@ impl<'a> Printer<'a> {
                     Some(m) => {
                         let name = self.aliases.method_name(self.symbols, *m);
                         if name == "<init>" {
-                            self.out.w("new");
+                            self.out.w_nav("new", NavKind::New, NavTarget::Method(*m));
                         } else {
-                            self.ident(name);
+                            self.ident_nav(name, NavKind::Call, NavTarget::Method(*m));
                         }
                     }
                     None => self.out.w("new"),
                 }
             }
             ExprKind::ClassLit(t) => {
-                self.ty(t, TyMode::Raw);
+                self.ty_nav(t, TyMode::Raw, NavKind::ClassLit);
                 self.out.w(".class");
             }
             ExprKind::CallSite { site, args } => {
@@ -510,7 +518,7 @@ impl<'a> Printer<'a> {
             if i > 0 {
                 self.out.w(", ");
             }
-            self.ty(t, TyMode::Decl);
+            self.ty_nav(t, TyMode::Decl, NavKind::TypeArg);
         }
         self.out.w(">");
     }
@@ -540,7 +548,7 @@ impl<'a> Printer<'a> {
                 return;
             }
             let start = self.out.start();
-            self.field_access(obj.as_deref(), *field, plain);
+            self.field_access(obj.as_deref(), *field, plain, NavKind::FieldWrite);
             self.span(start, e.prov);
             self.leave();
         } else {
@@ -548,7 +556,13 @@ impl<'a> Printer<'a> {
         }
     }
 
-    fn field_access(&mut self, obj: Option<&'a Expr>, field: FieldId, plain_target: bool) {
+    fn field_access(
+        &mut self,
+        obj: Option<&'a Expr>,
+        field: FieldId,
+        plain_target: bool,
+        nav_kind: NavKind,
+    ) {
         let name = self.aliases.field_name(self.symbols, field);
         if let Some(o) = obj {
             self.receiver(o);
@@ -563,7 +577,7 @@ impl<'a> Printer<'a> {
                 }
             }
         }
-        self.ident(name);
+        self.ident_nav(name, nav_kind, NavTarget::Field(field));
     }
 
     /// A call of a synthesised method of class `class`: unqualified inside that class,
@@ -623,7 +637,7 @@ impl<'a> Printer<'a> {
         }
         if let Some(m) = method {
             let name = self.aliases.method_name(self.symbols, m);
-            self.ident(name);
+            self.ident_nav(name, NavKind::Call, NavTarget::Method(m));
         } else {
             if let InvokeTarget::CallSite(site) = target {
                 self.comment_inline(&format!("invoke-custom {site}"));

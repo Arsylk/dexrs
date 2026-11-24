@@ -39,7 +39,10 @@ use crate::Printer;
 use crate::accessor;
 use crate::code::{ArrayData, Ins, OdexFormat, OdexInsn, Op, Packed, Sparse, sweep};
 use crate::error::{Error, Result};
-use crate::number::{write_double_comment, write_float_comment};
+use crate::number::{
+    write_double_comment, write_double_comment_with_offset, write_float_comment,
+    write_float_comment_with_offset,
+};
 use crate::out::Out;
 use crate::text::{
     write_escaped, write_field_ref, write_hex, write_int_or_long, write_method_ref, write_proto,
@@ -1488,12 +1491,18 @@ impl<'a> Printer<'_, 'a> {
         match ins.op {
             Op::Unknown(original) => {
                 write!(out, "#unknown opcode: 0x{original:x}\nnop")?;
+                if self.options.offsets {
+                    write!(out, "    # @0x{:x}", ins.at)?;
+                }
                 Ok(())
             }
             Op::Odex(o) => {
                 out.write_str("#disallowed odex opcode\n#")?;
                 write_odex(out, regs, &o)?;
                 out.write_str("\nnop")?;
+                if self.options.offsets {
+                    write!(out, "    # @0x{:x}", ins.at)?;
+                }
                 Ok(())
             }
             Op::Insn(insn) if insn.is_payload() => self.write_payload(out, code, &insn, addr),
@@ -1555,6 +1564,7 @@ impl<'a> Printer<'_, 'a> {
                 (None, None) => Ok(()),
             }
         };
+        let mut wrote_offset = false;
         let va = i64::from(insn.va());
         let vb = i64::from(insn.vb());
         match insn.format() {
@@ -1589,11 +1599,13 @@ impl<'a> Printer<'_, 'a> {
                 regs.write(out, va)?;
                 out.write_str(", ")?;
                 write_int_or_long(out, insn.literal())?;
+                let off = (self.options.offsets && !comment_out).then_some(insn.at().0);
                 if insn.is_wide_dest() {
-                    write_double_comment(out, insn.literal())?;
+                    write_double_comment_with_offset(out, insn.literal(), off)?;
                 } else {
-                    write_float_comment(out, insn.literal() as i32)?;
+                    write_float_comment_with_offset(out, insn.literal() as i32, off)?;
                 }
+                wrote_offset = off.is_some();
             }
             Format::F21t | Format::F31t => {
                 out.write_char(' ')?;
@@ -1667,6 +1679,11 @@ impl<'a> Printer<'_, 'a> {
         }
         if comment_out {
             out.write_str("\nnop")?;
+            if self.options.offsets {
+                write!(out, "    # @0x{:x}", insn.at().0)?;
+            }
+        } else if self.options.offsets && !wrote_offset {
+            write!(out, "    # @0x{:x}", insn.at().0)?;
         }
         Ok(())
     }
@@ -1722,6 +1739,9 @@ impl<'a> Printer<'_, 'a> {
                 }
                 out.write_str(".packed-switch ")?;
                 write_hex(out, if p.len > 0 { i64::from(p.first_key) } else { 0 }, "")?;
+                if self.options.offsets {
+                    write!(out, "    # @0x{pos:x}")?;
+                }
                 out.indent(4);
                 out.write_char('\n')?;
                 for i in 0..p.len {
@@ -1744,7 +1764,11 @@ impl<'a> Printer<'_, 'a> {
                 if !referenced {
                     out.begin_comment();
                 }
-                out.write_str(".sparse-switch\n")?;
+                out.write_str(".sparse-switch")?;
+                if self.options.offsets {
+                    write!(out, "    # @0x{pos:x}")?;
+                }
+                out.write_char('\n')?;
                 out.indent(4);
                 for i in 0..s.len {
                     let entry = s.entry(i);
@@ -1778,7 +1802,11 @@ impl<'a> Printer<'_, 'a> {
                         what: "array-data element width other than 1, 2, 4 or 8",
                     });
                 }
-                writeln!(out, ".array-data {width}")?;
+                write!(out, ".array-data {width}")?;
+                if self.options.offsets {
+                    write!(out, "    # @0x{pos:x}")?;
+                }
+                out.write_char('\n')?;
                 out.indent(4);
                 let suffix = match width {
                     1 => "t",

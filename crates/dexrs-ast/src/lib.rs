@@ -166,6 +166,7 @@ mod expr;
 mod index;
 mod kotlin;
 mod literal;
+pub mod nav;
 mod print;
 pub mod source_map;
 mod stmt;
@@ -190,6 +191,7 @@ pub use kotlin::{
     RefTarget, RestartTail, TemplatePart, WhenArm, WhenCond, WhenExpr, WhenOrigin, WhenSubject,
 };
 pub use literal::{JString, Literal, escape_comment, is_printable};
+pub use nav::{NavKind, NavSpan, NavSpans, NavTarget, kotlin_import_ident_range};
 pub use print::{
     BuiltinForm, JavaOutput, KOTLIN_HARD_KEYWORDS, KotlinOutput, MappedBuiltin, PrintContext,
     PrintOptions, can_complete_normally, is_kotlin_hard_keyword, is_kotlin_identifier,

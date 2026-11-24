@@ -146,16 +146,23 @@ pub struct Options {
     /// member it accesses (`# getter for: ...`), as baksmali does by
     /// default. On by default.
     pub accessor_comments: bool,
+    /// Append `# @0x<hex>` DEX code-unit offset comments to every instruction
+    /// and payload line. When an instruction line already has a trailing
+    /// `# <comment>` (a float or double literal hint), emits
+    /// `# @0x<hex>; <comment>` so valid smali syntax is preserved. Off by
+    /// default (byte-identical to baksmali).
+    pub offsets: bool,
 }
 
 impl Options {
-    /// The defaults: sequential labels, debug info, accessor comments.
+    /// The defaults: sequential labels, debug info, accessor comments, offsets off.
     #[must_use]
     pub const fn new() -> Self {
         Self {
             sequential_labels: true,
             debug_info: true,
             accessor_comments: true,
+            offsets: false,
         }
     }
 
@@ -177,6 +184,13 @@ impl Options {
     #[must_use]
     pub const fn with_accessor_comments(mut self, on: bool) -> Self {
         self.accessor_comments = on;
+        self
+    }
+
+    /// With DEX code-unit offset comments on or off.
+    #[must_use]
+    pub const fn with_offsets(mut self, on: bool) -> Self {
+        self.offsets = on;
         self
     }
 }
@@ -332,11 +346,12 @@ mod tests {
     #[test]
     fn options_default_to_the_reference_settings() {
         let o = Options::default();
-        assert!(o.sequential_labels && o.debug_info && o.accessor_comments);
+        assert!(o.sequential_labels && o.debug_info && o.accessor_comments && !o.offsets);
         let o = Options::new()
             .with_sequential_labels(false)
             .with_debug_info(false)
-            .with_accessor_comments(false);
-        assert!(!o.sequential_labels && !o.debug_info && !o.accessor_comments);
+            .with_accessor_comments(false)
+            .with_offsets(true);
+        assert!(!o.sequential_labels && !o.debug_info && !o.accessor_comments && o.offsets);
     }
 }

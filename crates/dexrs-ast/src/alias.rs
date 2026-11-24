@@ -187,6 +187,36 @@ impl AliasTable {
         self.methods.iter().map(|(k, v)| (*k, v))
     }
 
+    /// Returns `Some((printed_simple, original))` when class `ty` was renamed
+    /// (`renamed_from: Some(..)`).
+    #[must_use]
+    pub fn class_rename(&self, ty: TypeId) -> Option<(&str, &str)> {
+        let a = self.classes.get(&ty)?;
+        Some((&a.simple, a.renamed_from.as_deref()?))
+    }
+
+    /// Returns `Some((printed_name, original))` when field `id` was renamed
+    /// (`renamed_from: Some(..)`).
+    #[must_use]
+    pub fn field_rename(&self, id: FieldId) -> Option<(&str, &str)> {
+        let a = self.fields.get(&id)?;
+        Some((&a.name, a.renamed_from.as_deref()?))
+    }
+
+    /// Returns `Some((printed_name, original))` when method `id` was renamed
+    /// (`renamed_from: Some(..)`).
+    #[must_use]
+    pub fn method_rename(&self, id: MethodId) -> Option<(&str, &str)> {
+        let a = self.methods.get(&id)?;
+        Some((&a.name, a.renamed_from.as_deref()?))
+    }
+
+    /// Whether the table holds no class, field, or method entries.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.classes.is_empty() && self.fields.is_empty() && self.methods.is_empty()
+    }
+
     /// The printed identity of class `ty`: its entry, or else its descriptor split into a
     /// package and a top-level simple name. A descriptor that is not a class descriptor
     /// (or an id foreign to `symbols`) gives its whole text as the simple name.

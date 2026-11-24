@@ -7,6 +7,7 @@ use super::names::{addr, init_is_inline};
 use super::types::TyMode;
 use crate::expr::{Expr, ExprKind};
 use crate::literal::Literal;
+use crate::nav::{NavKind, NavTarget};
 use crate::stmt::{Case, CaseLabel, CtorKind, LabelId, Stmt};
 use crate::ty::JType;
 
@@ -187,7 +188,7 @@ impl<'a> Printer<'a> {
                         if i > 0 {
                             self.out.w(" | ");
                         }
-                        self.ty(t, TyMode::Decl);
+                        self.ty_nav(t, TyMode::Decl, NavKind::Catch);
                     }
                     if c.types.is_empty() {
                         self.top_level("java.lang", "Throwable", false);
@@ -213,9 +214,9 @@ impl<'a> Printer<'a> {
             Stmt::CtorCall {
                 kind,
                 outer,
+                ctor,
                 args,
                 implicit,
-                ..
             } => {
                 if *implicit {
                     self.pending_labels.clear();
@@ -226,10 +227,15 @@ impl<'a> Printer<'a> {
                     self.receiver(o);
                     self.out.w(".");
                 }
-                self.out.w(match kind {
+                let kw = match kind {
                     CtorKind::Super => "super",
                     CtorKind::This => "this",
-                });
+                };
+                if let Some(m) = *ctor {
+                    self.out.w_nav(kw, NavKind::Call, NavTarget::Method(m));
+                } else {
+                    self.out.w(kw);
+                }
                 self.args(args);
                 self.out.w(";");
                 Flow::normal()
@@ -509,7 +515,7 @@ impl<'a> Printer<'a> {
                     CaseLabel::Lit(lit) => self.literal(lit),
                     CaseLabel::Enum(f) => {
                         let name = self.aliases.field_name(self.symbols, *f);
-                        self.ident(name);
+                        self.ident_nav(name, NavKind::FieldRead, NavTarget::Field(*f));
                     }
                 }
                 self.out.w(":");

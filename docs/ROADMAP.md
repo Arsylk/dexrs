@@ -509,11 +509,11 @@ comes from what the pipeline already holds at print time: the AST's ids, the sou
 ranges, the plan's alias table and the stage's fold records. No pass, analysis or extra
 lifting runs for it.
 
-With `--nav`, the export adds one versioned file beside `report.json` (`nav`), for Java and
-Kotlin output alike. It holds:
+With `--nav`, the export adds one versioned file beside `report.json` (`nav.jsonl`), for
+Java and Kotlin output alike. It holds:
 - the input's SHA-256 and the file format version;
-- an id-to-descriptor table for every class, field and method the maps name, defined or
-  referenced;
+- an id-to-descriptor table for every class, type, field and method the maps or `nav.jsonl`
+  name, defined or referenced;
 - for every printed reference, the resolved target and the exact range of its printed
   identifier. References are calls, field reads and writes, `new`, casts, `instanceof`,
   class literals, catch types, type uses in declarations and bodies, imports and generic
@@ -524,9 +524,10 @@ Kotlin output alike. It holds:
 - every string-decrypt fold's range and record: the original call, the folded value and
   the assumptions.
 
-The format is documented in `docs/DECOMPILE.md`. It is deterministic at 1 and 16 threads
-and byte-identical across runs. Also opt-in, and outside the export path:
-- `dexrs disasm --offsets` tags each smali line with its code-unit offset;
+The format is documented in `docs/DECOMPILE.md` (§7, §12). It is deterministic at 1 and 16
+threads and byte-identical across runs. Also opt-in, and outside the export path:
+- `dexrs disasm --offsets` tags each smali instruction and payload line with its code-unit
+  offset;
 - `dexrs export --progress=json` writes machine-readable progress on stderr: the phase,
   and units done out of the total.
 
@@ -535,12 +536,45 @@ Acceptance:
   is byte-identical to the base, and export time and peak memory are within measurement
   noise of the base. The gate measures them back to back on the same machine.
 - **With `--nav`:**
-  - every reference the plugin's current index finds is in `nav` with the same target, and
-    the plugin's `[approx]` hits are 0 when it reads `nav`;
+  - every reference the plugin's current index finds is in `nav.jsonl` with the same target,
+    and the plugin's `[approx]` hits are 0 when it reads `nav.jsonl`;
   - the added export time is stated, and stays under 10% on mobywatel.
 - `--offsets` lines match each method's instruction count.
-- The Neovim plugin moves to reading `nav` and drops its own interning, in its own
+- The Neovim plugin moves to reading `nav.jsonl` and drops its own interning, in its own
   repository, after N1 lands.
+
+**Done (2026-11-24; gate report `.orchestration/plugins/reports/N1/stagegate-N1-1.json`).**
+Passed on the first gate attempt (`passed: true`, `failures: []`):
+- **Neutrality & zero-cost standing rule (vs `k1-base` `e671d0e`):** 192/192 fixtures (Java
+  default, 80/80 Kotlin, 192/192 `disasm`), hink (5,303/5,303 files) and mobywatel
+  (90,759/90,759 files) are byte-identical with 0 diffs and no `nav.jsonl`. Back-to-back
+  interleaved release timing on mobywatel (`--nav off` vs `k1-base`, 2 rounds, `--threads 3`):
+  `-1.33%` wall (`216.28 s -> 213.40 s`), `-0.66%` CPU (`465.34 s -> 462.25 s`), `-0.21%` RSS
+  (`650.56 MB -> 649.21 MB`).
+- **`--nav` overhead & streaming:** mobywatel across 3 release rounds (`--threads 3`):
+  `+9.11%` wall (`222.42 s -> 242.68 s`) and `+5.04%` CPU (`464.43 s -> 487.84 s`), both
+  under the 10% budget (`nav.jsonl` 492.93 MB, 1,091,797 lines, 0 leftover spool files); hink
+  `+0.36%` wall in `apk_nav_real_applications` (`12.08 s -> 12.12 s`, 24.91 MB `nav.jsonl`).
+- **Determinism & UTF-16 slice exactness:** byte-identical `nav.jsonl` at 1 vs 16 threads
+  across 13 Java and Kotlin fixtures and hink (24,912,363 bytes); `0` bad UTF-16 slices
+  across 5,190 fixture refs and 328,500 hink refs (all 2,651 files, all 14 `NavKind`s, 100%
+  ID-table completeness, plus verified rename provenance and string-decrypt folds on
+  `java-naming.dex`, `deobf-overhaul.dex`, and `AliCrackme_1.apk`).
+- **`dexrs.nvim` cross-check (`dexrs-nav`):** 233/233 exact on 5 Java fixtures (196 queries)
+  and `121,682/121,682` exact bytecode refs (100%, 0 missing) across all 39,445 declared
+  classes, methods and fields of hink, with `0` `[approx]` hits when reading `nav.jsonl`
+  (down from 14,591).
+- **`disasm --offsets` and `export --progress=json`:** `disasm --offsets` matches decoded
+  instructions and payloads 1:1 across fixtures and hink (22,050/22,050 methods, 472,779
+  tagged lines, 0 non-monotonic; stripping tags reproduces plain disasm byte-for-byte);
+  `export --progress=json` emits valid, monotonically non-decreasing NDJSON (`phase`, `done`,
+  `total`) on stderr without altering stdout or exported files.
+- **Test suites:** 2,757 debug tests, 365 release `dexrs-deobf` tests, and 44 apk tests pass
+  (the 3 load-sensitive wall-clock tests — `anon_scale` in 18.49 s, `javacheck` server pool
+  in 10.63 s, and `apk_embedded_set_loads_and_joins_within_budget` in 41.4 ms — all pass in
+  isolation), with `fmt`, `clippy --all-targets -- -D warnings`, `rustdoc -D warnings`, and
+  plugin neutrality clean. Follow-up: switch `/opt/github/dexrs.nvim` to read `nav.jsonl` and
+  drop its own ID interning.
 
 ## Phase 5: daemon and performance
 

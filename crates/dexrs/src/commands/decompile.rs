@@ -186,6 +186,17 @@ pub fn with_program<T>(
     framework: &FrameworkChoice,
     f: impl FnOnce(&Program<'_>) -> Result<T>,
 ) -> Result<T> {
+    with_program_sha256(path, framework, false, |program, _| f(program))
+}
+
+/// Like [`with_program`], also passing the artifact's lowercase hex SHA-256 when
+/// `compute_sha256` is true (skipped otherwise, so non-`--nav` runs do not hash the input).
+pub(crate) fn with_program_sha256<T>(
+    path: &Path,
+    framework: &FrameworkChoice,
+    compute_sha256: bool,
+    f: impl FnOnce(&Program<'_>, Option<String>) -> Result<T>,
+) -> Result<T> {
     let set: Option<ClassSet> =
         match framework {
             FrameworkChoice::Embedded => Some(dexrs_decompile::embedded_framework().map_err(
@@ -198,6 +209,7 @@ pub fn with_program<T>(
             FrameworkChoice::None => None,
         };
     let artifact = Artifact::open(path)?;
+    let sha256 = compute_sha256.then(|| artifact.sha256_hex());
     let entries = artifact.dex_entries()?;
     let mut program = Program::new();
     let model_error = |label: String, source: dexrs_model::Error| Error::ClassSet {
@@ -220,7 +232,7 @@ pub fn with_program<T>(
         .finish()
         .map_err(|e| model_error(path.display().to_string(), e))?;
     program.build_xrefs();
-    f(&program)
+    f(&program, sha256)
 }
 
 /// The class a descriptor (`Lcom/foo/Bar;`) or dotted binary name (`com.foo.Bar$In`)

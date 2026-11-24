@@ -272,6 +272,14 @@ baksmali comments it out as a duplicate. The decompiler's bytecode tier uses
 it (`docs/DECOMPILE.md` §11); the caller passes `MethodDef::idx`. Its oracle
 is every method block of the baksmali references of the fixtures.
 
+`Options::offsets: bool` (default `false`, configurable via
+`Options::with_offsets(bool)`) enables opt-in DEX code-unit offset comments
+(`dexrs disasm --offsets`): every instruction and payload header line gets a
+trailing `# @0x<hex>` comment, or `# @0x<hex>; <existing>` when the line
+already ends in a float or double literal hint comment, matching decoded
+instructions and payloads 1:1 while preserving valid smali syntax. When
+`false`, output is byte-identical to baksmali.
+
 ### 4.5 `dexrs-model`
 
 One program across many DEX files. Interns every class, string, proto, field
@@ -330,8 +338,13 @@ forms to `dexrs-kotlin` passes). Expression formation inlines single-use values
 in Java's evaluation order. The AST is language-neutral and typed; the printers
 own precedence, imports, local naming, escaping and formatting, and the field
 qualification javac needs belongs to legalise (`docs/DECOMPILE.md` §8). Every
-expression keeps its provenance so navigation and source maps are free. The
-contract is `docs/STRUCTURE.md`.
+expression keeps its provenance so navigation and source maps are free.
+`dexrs-ast` also provides an opt-in identifier navigation span collector
+(`PrintOptions::nav`, default `false`): when enabled, the Java and Kotlin
+printers record canonical sorted UTF-16 `[start, end)` `NavSpans` across all
+14 `NavKind`s on `JavaOutput::nav` and `KotlinOutput::{nav, import_targets,
+file_nav()}` (`docs/DECOMPILE.md` §7); when disabled, no navigation state is
+allocated. The contract is `docs/STRUCTURE.md`.
 
 `dexrs-idioms` exposes `IdiomTarget::Kotlin`, `Pass::targets` (defaulting to
 `&[IdiomTarget::Java]`), `run_legalise_with` (so finish runs target-specific

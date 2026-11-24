@@ -15,6 +15,7 @@ use dexrs_model::{Prim, TypeId};
 use super::names::type_descriptor;
 use crate::alias::ClassNesting;
 use crate::kotlin::{KFunType, KType, KTypeArg};
+use crate::nav::{NavKind, NavTarget};
 use crate::print::Printer;
 use crate::ty::{JType, JTypeArg};
 
@@ -239,21 +240,49 @@ impl Printer<'_> {
             if !implicit {
                 let ident = super::names::kotlin_name(simple)
                     .unwrap_or_else(|| "`dexrs$unprintable`".to_owned());
-                if pkg.is_empty() {
-                    self.imports.push(ident);
+                let imp = if pkg.is_empty() {
+                    ident
                 } else {
-                    self.imports
-                        .push(format!("{}.{ident}", super::names::escape_path(pkg)));
+                    format!("{}.{ident}", super::names::escape_path(pkg))
+                };
+                if self.nav_enabled {
+                    if let Some(&target) =
+                        self.top_targets.get(&(pkg.to_owned(), simple.to_owned()))
+                    {
+                        self.ktp.import_targets.push((imp.clone(), target));
+                    }
                 }
+                self.imports.push(imp);
             }
         }
         self.imports.sort();
+        if self.nav_enabled {
+            self.ktp.import_targets.sort_by(|a, b| a.0.cmp(&b.0));
+        }
     }
 
     /// Writes the top-level type `pkg.simple` by its simple name or qualified.
     pub(in crate::print) fn kt_top_level(&mut self, pkg: &str, simple: &str) {
+        self.kt_top_level_nav(pkg, simple, None);
+    }
+
+    /// Like [`kt_top_level`](Self::kt_top_level), recording a navigation span (and import
+    /// target during dry run) when `nav` is `Some((kind, use_target, import_target))`.
+    pub(in crate::print) fn kt_top_level_nav(
+        &mut self,
+        pkg: &str,
+        simple: &str,
+        nav: Option<(NavKind, NavTarget, NavTarget)>,
+    ) {
         if !self.emit() {
             self.referenced.insert((pkg.to_owned(), simple.to_owned()));
+            if self.nav_enabled {
+                if let Some((_, _, import_target)) = nav {
+                    self.top_targets
+                        .entry((pkg.to_owned(), simple.to_owned()))
+                        .or_insert(import_target);
+                }
+            }
             self.heads.insert(simple.into());
             if let Some(root) = pkg.split('.').next().filter(|r| !r.is_empty()) {
                 self.heads.insert(root.into());
@@ -265,21 +294,30 @@ impl Printer<'_> {
             .contains(&(pkg.to_owned(), simple.to_owned()))
             || (pkg == self.pkg && (pkg.is_empty() || self.top_simple.as_deref() == Some(simple)))
         {
-            self.kt_ident(simple);
+            match nav {
+                Some((kind, target, _)) => self.kt_ident_nav(simple, kind, target),
+                None => self.kt_ident(simple),
+            }
             return;
         }
         if pkg.is_empty() {
             // A root-package declaration referenced from a named package cannot be qualified
             // in Kotlin; if it could not be imported, record it as obscured.
             self.obscured_names.insert(simple.to_owned());
-            self.kt_ident(simple);
+            match nav {
+                Some((kind, target, _)) => self.kt_ident_nav(simple, kind, target),
+                None => self.kt_ident(simple),
+            }
             return;
         }
         self.ktp.qualified.insert(simple.to_owned());
         let path = super::names::escape_path(pkg);
         self.out.w(&path);
         self.out.w(".");
-        self.kt_ident(simple);
+        match nav {
+            Some((kind, target, _)) => self.kt_ident_nav(simple, kind, target),
+            None => self.kt_ident(simple),
+        }
     }
 
     /// Writes the name of class `ty` (no type arguments): a local or anonymous class by
@@ -287,10 +325,21 @@ impl Printer<'_> {
     /// decided. A JDK type Kotlin maps prints by its Java name, qualified
     /// (`java.lang.Integer`): only its statics and its class literal name it so.
     pub(in crate::print) fn kt_class_ref(&mut self, ty: TypeId) {
-        self.kt_class_ref_at(ty, 0);
+        self.kt_class_ref_at(ty, 0, NavKind::Type, NavTarget::Type(ty));
     }
 
-    fn kt_class_ref_at(&mut self, ty: TypeId, level: usize) {
+    /// Like [`kt_class_ref`](Self::kt_class_ref), tagging the final class identifier with
+    /// `(kind, target)`.
+    pub(in crate::print) fn kt_class_ref_target(
+        &mut self,
+        ty: TypeId,
+        kind: NavKind,
+        target: NavTarget,
+    ) {
+        self.kt_class_ref_at(ty, 0, kind, target);
+    }
+
+    fn kt_class_ref_at(&mut self, ty: TypeId, level: usize, kind: NavKind, target: NavTarget) {
         if self.kt_is_mapped(ty) {
             let d = self.kt_desc(ty).to_owned();
             let name = d
@@ -298,7 +347,18 @@ impl Printer<'_> {
                 .and_then(|x| x.strip_suffix(';'))
                 .unwrap_or("java/lang/Object")
                 .replace(['/', '$'], ".");
-            self.out.w(&super::names::escape_path(&name));
+            let escaped = super::names::escape_path(&name);
+            if self.out.nav_enabled() {
+                if let Some((prefix, last)) = escaped.rsplit_once('.') {
+                    self.out.w(prefix);
+                    self.out.w(".");
+                    self.out.w_nav(last, kind, target);
+                } else {
+                    self.out.w_nav(&escaped, kind, target);
+                }
+            } else {
+                self.out.w(&escaped);
+            }
             return;
         }
         let name = self.aliases.class_name(self.symbols, ty);
@@ -306,16 +366,16 @@ impl Printer<'_> {
         match (name.nesting, name.outer) {
             (ClassNesting::Local | ClassNesting::Anonymous, _) => {
                 self.heads.insert(simple.as_str().into());
-                self.kt_ident(&simple);
+                self.kt_ident_nav(&simple, kind, target);
             }
             (ClassNesting::Member, Some(outer)) if level < MAX_NESTING => {
-                self.kt_class_ref_at(outer, level + 1);
+                self.kt_class_ref_at(outer, level + 1, NavKind::Type, NavTarget::Type(outer));
                 self.out.w(".");
-                self.kt_ident(&simple);
+                self.kt_ident_nav(&simple, kind, target);
             }
             _ => {
                 let pkg = name.package.into_owned();
-                self.kt_top_level(&pkg, &simple);
+                self.kt_top_level_nav(&pkg, &simple, Some((kind, target, NavTarget::Type(ty))));
             }
         }
     }
@@ -323,6 +383,16 @@ impl Printer<'_> {
     /// Writes a builtin Kotlin type by its simple name, or qualified when the unit or its
     /// package declares a type of that name (`kotlin.String`).
     pub(in crate::print) fn kt_builtin(&mut self, qualified: &str) {
+        self.kt_builtin_nav(qualified, None);
+    }
+
+    /// Like [`kt_builtin`](Self::kt_builtin), tagging the final identifier segment with
+    /// `(kind, target)` when `nav` is `Some`.
+    pub(in crate::print) fn kt_builtin_nav(
+        &mut self,
+        qualified: &str,
+        nav: Option<(NavKind, NavTarget)>,
+    ) {
         let simple = qualified.rsplit('.').next().unwrap_or(qualified);
         // `Map.Entry`, `MutableMap.MutableEntry`: the first segment after the package decides.
         let first = qualified
@@ -330,19 +400,35 @@ impl Printer<'_> {
             .or_else(|| qualified.strip_prefix("kotlin."))
             .unwrap_or(simple);
         let head = first.split('.').next().unwrap_or(first);
-        if self.unit_names.contains(head)
+        let written = if self.unit_names.contains(head)
             || self.type_params.contains(head)
             || self.env.package_has(&self.pkg, head)
         {
-            self.out.w(qualified);
+            qualified
         } else {
-            self.out.w(first);
+            first
+        };
+        if let Some((kind, target)) = nav.filter(|_| self.out.nav_enabled()) {
+            if let Some((prefix, last)) = written.rsplit_once('.') {
+                self.out.w(prefix);
+                self.out.w(".");
+                self.out.w_nav(last, kind, target);
+            } else {
+                self.out.w_nav(written, kind, target);
+            }
+        } else {
+            self.out.w(written);
         }
     }
 
     /// Writes source type `t` as a Kotlin type, `?` added to a reference type when `null`
     /// is [`KtNull::Nullable`]. Types nest on [`crate::MAX_TYPE_DEPTH`] as in Java.
     pub(in crate::print) fn kt_ty(&mut self, t: &JType, null: KtNull) {
+        self.kt_ty_nav(t, null, NavKind::Type);
+    }
+
+    /// Like [`kt_ty`](Self::kt_ty), tagging its primary class identifier with `kind`.
+    pub(in crate::print) fn kt_ty_nav(&mut self, t: &JType, null: KtNull, kind: NavKind) {
         if self.ty_depth >= crate::MAX_TYPE_DEPTH {
             self.mark_too_deep(None);
             self.out
@@ -364,7 +450,14 @@ impl Printer<'_> {
                         self.out.w(")?");
                     }
                 } else {
-                    self.kt_class_type(*ty, args, outer.as_deref(), true);
+                    self.kt_class_type_nav(
+                        *ty,
+                        args,
+                        outer.as_deref(),
+                        true,
+                        kind,
+                        NavTarget::Type(*ty),
+                    );
                     if q {
                         self.out.w("?");
                     }
@@ -376,7 +469,7 @@ impl Printer<'_> {
                     e => {
                         self.kt_builtin("kotlin.Array");
                         self.out.w("<");
-                        self.kt_ty(e, KtNull::Nullable);
+                        self.kt_ty_nav(e, KtNull::Nullable, NavKind::TypeArg);
                         self.out.w(">");
                     }
                 }
@@ -391,7 +484,7 @@ impl Printer<'_> {
                 }
             }
             JType::Wildcard(a) => match &**a {
-                JTypeArg::Extends(b) | JTypeArg::Type(b) => self.kt_ty(b, null),
+                JTypeArg::Extends(b) | JTypeArg::Type(b) => self.kt_ty_nav(b, null, kind),
                 JTypeArg::Super(_) | JTypeArg::Any => {
                     self.kt_builtin("kotlin.Any");
                     self.out.w("?");
@@ -400,7 +493,7 @@ impl Printer<'_> {
             JType::Null => self.out.w("Nothing?"),
             JType::Intersection(parts) => {
                 if let Some(p) = parts.first() {
-                    self.kt_ty(p, null);
+                    self.kt_ty_nav(p, null, kind);
                 } else {
                     self.kt_builtin("kotlin.Any");
                     if q {
@@ -415,12 +508,14 @@ impl Printer<'_> {
     /// Writes class type `ty` with type arguments `args` (Java's), its enclosing type
     /// `outer` when parameterized: a mapped type under its Kotlin name, mutable when
     /// `mutable`; a raw generic type with star projections.
-    fn kt_class_type(
+    pub(in crate::print) fn kt_class_type_nav(
         &mut self,
         ty: TypeId,
         args: &[JTypeArg],
         outer: Option<&JType>,
         mutable: bool,
+        kind: NavKind,
+        target: NavTarget,
     ) {
         if let Some(m) = self.kt_mapped(ty) {
             let name = if mutable {
@@ -428,14 +523,14 @@ impl Printer<'_> {
             } else {
                 m.kotlin
             };
-            self.kt_builtin(name);
+            self.kt_builtin_nav(name, Some((kind, target)));
         } else if let Some(o) = outer {
-            self.kt_ty(o, KtNull::NotNull);
+            self.kt_ty_nav(o, KtNull::NotNull, NavKind::Type);
             self.out.w(".");
             let simple = self.simple_name(ty);
-            self.kt_ident(&simple);
+            self.kt_ident_nav(&simple, kind, target);
         } else {
-            self.kt_class_ref(ty);
+            self.kt_class_ref_target(ty, kind, target);
         }
         if args.is_empty() {
             self.kt_star_args(ty);
@@ -487,15 +582,15 @@ impl Printer<'_> {
 
     fn kt_type_arg(&mut self, a: &JTypeArg) {
         match a {
-            JTypeArg::Type(t) => self.kt_ty(t, KtNull::NotNull),
+            JTypeArg::Type(t) => self.kt_ty_nav(t, KtNull::NotNull, NavKind::TypeArg),
             JTypeArg::Any => self.out.w("*"),
             JTypeArg::Extends(t) => {
                 self.out.w("out ");
-                self.kt_ty(t, KtNull::NotNull);
+                self.kt_ty_nav(t, KtNull::NotNull, NavKind::TypeArg);
             }
             JTypeArg::Super(t) => {
                 self.out.w("in ");
-                self.kt_ty(t, KtNull::NotNull);
+                self.kt_ty_nav(t, KtNull::NotNull, NavKind::TypeArg);
             }
         }
     }
@@ -507,11 +602,11 @@ impl Printer<'_> {
             if i > 0 {
                 self.out.w(", ");
             }
-            self.kt_ty(bound_of(a), KtNull::NotNull);
+            self.kt_ty_nav(bound_of(a), KtNull::NotNull, NavKind::TypeArg);
         }
         self.out.w(") -> ");
         match args.get(n) {
-            Some(r) => self.kt_ty(bound_of(r), KtNull::NotNull),
+            Some(r) => self.kt_ty_nav(bound_of(r), KtNull::NotNull, NavKind::TypeArg),
             None => self.out.w("Unit"),
         }
     }
@@ -520,8 +615,13 @@ impl Printer<'_> {
     /// else its source type with its mutability and type-argument facts, `?` when nullable
     /// or platform.
     pub(in crate::print) fn kt_ktype(&mut self, k: &KType) {
+        self.kt_ktype_nav(k, NavKind::Type);
+    }
+
+    /// Like [`kt_ktype`](Self::kt_ktype), tagging its primary class identifier with `kind`.
+    pub(in crate::print) fn kt_ktype_nav(&mut self, k: &KType, kind: NavKind) {
         let q = k.nullable || k.flexible;
-        // Delegate plain non-function, non-special KTypes straight to `kt_ty` so `ty_depth`
+        // Delegate plain non-function, non-special KTypes straight to `kt_ty_nav` so `ty_depth`
         // is charged once per level, matching `KType::fits_depth`.
         if k.fun_type.is_none() {
             let special = match &k.ty {
@@ -531,7 +631,11 @@ impl Printer<'_> {
                 _ => false,
             };
             if !special {
-                self.kt_ty(&k.ty, if q { KtNull::Nullable } else { KtNull::NotNull });
+                self.kt_ty_nav(
+                    &k.ty,
+                    if q { KtNull::Nullable } else { KtNull::NotNull },
+                    kind,
+                );
                 return;
             }
         }
@@ -556,7 +660,14 @@ impl Printer<'_> {
                     if !k.args.is_empty() || self.kt_mapped(*ty).is_some() =>
                 {
                     if k.args.is_empty() {
-                        self.kt_class_type(*ty, args, outer.as_deref(), k.mutable);
+                        self.kt_class_type_nav(
+                            *ty,
+                            args,
+                            outer.as_deref(),
+                            k.mutable,
+                            kind,
+                            NavTarget::Type(*ty),
+                        );
                     } else {
                         if let Some(m) = self.kt_mapped(*ty) {
                             let name = if k.mutable {
@@ -564,14 +675,14 @@ impl Printer<'_> {
                             } else {
                                 m.kotlin
                             };
-                            self.kt_builtin(name);
+                            self.kt_builtin_nav(name, Some((kind, NavTarget::Type(*ty))));
                         } else if let Some(o) = outer {
-                            self.kt_ty(o, KtNull::NotNull);
+                            self.kt_ty_nav(o, KtNull::NotNull, NavKind::Type);
                             self.out.w(".");
                             let simple = self.simple_name(*ty);
-                            self.kt_ident(&simple);
+                            self.kt_ident_nav(&simple, kind, NavTarget::Type(*ty));
                         } else {
-                            self.kt_class_ref(*ty);
+                            self.kt_class_ref_target(*ty, kind, NavTarget::Type(*ty));
                         }
                         self.out.w("<");
                         for (i, a) in k.args.iter().enumerate() {
@@ -582,13 +693,13 @@ impl Printer<'_> {
                                 KTypeArg::Star => self.out.w("*"),
                                 KTypeArg::In(t) => {
                                     self.out.w("in ");
-                                    self.kt_ktype(t);
+                                    self.kt_ktype_nav(t, NavKind::TypeArg);
                                 }
                                 KTypeArg::Out(t) => {
                                     self.out.w("out ");
-                                    self.kt_ktype(t);
+                                    self.kt_ktype_nav(t, NavKind::TypeArg);
                                 }
-                                KTypeArg::Type(t) => self.kt_ktype(t),
+                                KTypeArg::Type(t) => self.kt_ktype_nav(t, NavKind::TypeArg),
                             }
                         }
                         self.out.w(">");
@@ -601,14 +712,14 @@ impl Printer<'_> {
                     self.kt_builtin("kotlin.Array");
                     self.out.w("<");
                     match k.args.first() {
-                        Some(KTypeArg::Type(t)) => self.kt_ktype(t),
+                        Some(KTypeArg::Type(t)) => self.kt_ktype_nav(t, NavKind::TypeArg),
                         Some(KTypeArg::Out(t)) => {
                             self.out.w("out ");
-                            self.kt_ktype(t);
+                            self.kt_ktype_nav(t, NavKind::TypeArg);
                         }
                         Some(KTypeArg::In(t)) => {
                             self.out.w("in ");
-                            self.kt_ktype(t);
+                            self.kt_ktype_nav(t, NavKind::TypeArg);
                         }
                         Some(KTypeArg::Star) | None => self.out.w("*"),
                     }
@@ -621,7 +732,7 @@ impl Printer<'_> {
                     self.out.w(kotlin_prim(*p));
                     self.out.w("?");
                 }
-                t => self.kt_ty(t, if q { KtNull::Nullable } else { KtNull::NotNull }),
+                t => self.kt_ty_nav(t, if q { KtNull::Nullable } else { KtNull::NotNull }, kind),
             }
         }
         self.ty_depth = self.ty_depth.saturating_sub(1);

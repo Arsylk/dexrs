@@ -16,14 +16,17 @@
 //! The command prints one summary line, the report's path and the files that could not be
 //! written; the first of those is the error it fails with.
 
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::PathBuf;
 
-use dexrs_decompile::{DecompileOptions, ExportReport, OutputTarget, REPORT_FILE, VerifyMode};
+use dexrs_decompile::{
+    DecompileOptions, ExportProgress, ExportReport, OutputTarget, REPORT_FILE, VerifyMode,
+};
 use dexrs_plugin::PluginOptions;
 
 use crate::commands::decompile::{
-    FrameworkChoice, read_class_list, read_method_list, start_helper, with_helper, with_program,
+    FrameworkChoice, read_class_list, read_method_list, start_helper, with_helper,
+    with_program_sha256,
 };
 use crate::jdkhelper::JdkChoice;
 use crate::{Error, Result};
@@ -68,6 +71,11 @@ pub struct ExportArgs {
     /// `--verify off|report|enforce`, `None` for the target's default
     /// ([`DecompileOptions::verify`]).
     pub verify: Option<VerifyMode>,
+    /// `--nav`: collect navigation spans and write `nav.jsonl` beside `report.json`
+    /// ([`DecompileOptions::nav`]).
+    pub nav: bool,
+    /// `--progress=json`: emit newline-delimited JSON progress lines to standard error.
+    pub progress_json: bool,
 }
 
 impl ExportArgs {
@@ -91,6 +99,8 @@ impl ExportArgs {
             kotlin_libraries: Vec::new(),
             compose_plain: false,
             verify: None,
+            nav: false,
+            progress_json: false,
         }
     }
 }
@@ -104,7 +114,9 @@ impl ExportArgs {
 /// written. Files that could not be written are in the report's errors.
 pub fn export(args: &ExportArgs, out: &mut dyn Write) -> Result<ExportReport> {
     let report = dexrs_decompile::with_threads(args.threads, || {
-        with_program(&args.path, &args.framework, |program| run(args, program))
+        with_program_sha256(&args.path, &args.framework, args.nav, |program, sha256| {
+            run(args, program, sha256)
+        })
     })?;
     let t = &report.tiers;
     writeln!(
@@ -126,9 +138,20 @@ pub fn export(args: &ExportArgs, out: &mut dyn Write) -> Result<ExportReport> {
     Ok(report)
 }
 
+/// Writes one JSON progress line to standard error.
+fn emit_progress(p: ExportProgress) {
+    let mut err = io::stderr().lock();
+    let _ = writeln!(err, "{}", p.to_json_line());
+    let _ = err.flush();
+}
+
 /// Plans and exports `program` with the options of `args`, on the current thread pool,
 /// which already has `--threads` threads.
-fn run(args: &ExportArgs, program: &dexrs_model::Program<'_>) -> Result<ExportReport> {
+fn run(
+    args: &ExportArgs,
+    program: &dexrs_model::Program<'_>,
+    input_sha256: Option<String>,
+) -> Result<ExportReport> {
     let mut opts = DecompileOptions {
         plugins: args.plugins.clone(),
         rename_short: args.rename_short,
@@ -138,6 +161,8 @@ fn run(args: &ExportArgs, program: &dexrs_model::Program<'_>) -> Result<ExportRe
         kotlin_libraries: args.kotlin_libraries.clone(),
         compose_plain: args.compose_plain,
         verify: args.verify,
+        nav: args.nav,
+        input_sha256,
         ..DecompileOptions::default()
     };
     // The JVM helper, before the plan, when string-decrypt is enabled (docs/DEOBF.md §3.4).
@@ -158,12 +183,22 @@ fn run(args: &ExportArgs, program: &dexrs_model::Program<'_>) -> Result<ExportRe
         input: args.out_dir.display().to_string(),
         reason: e.to_string(),
     })?;
+    if args.progress_json {
+        emit_progress(ExportProgress::new("plan", 0, 0));
+    }
     let plan = dexrs_decompile::plan(program, &opts, &hooks);
-    Ok(dexrs_decompile::export(
+    if args.progress_json {
+        emit_progress(ExportProgress::new("plan", 1, 1));
+    }
+    let progress_cb = emit_progress;
+    let progress: Option<&(dyn Fn(ExportProgress) + Sync)> =
+        args.progress_json.then_some(&progress_cb);
+    Ok(dexrs_decompile::export_with_progress(
         program,
         &plan,
         &args.out_dir,
         &opts,
         &hooks,
+        progress,
     ))
 }

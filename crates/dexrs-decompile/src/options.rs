@@ -154,6 +154,13 @@ pub struct DecompileOptions {
     /// The verifier's mode (`--verify off|report|enforce`, `docs/VERIFY.md` §7); `None` is
     /// the target's default ([`verify_mode`](Self::verify_mode)).
     pub verify: Option<VerifyMode>,
+    /// Collect identifier navigation spans at print time and write `nav.jsonl` beside
+    /// `report.json` during [`export`](crate::export()) (`--nav`, `docs/DECOMPILE.md` §12).
+    /// Off by default; when off, no navigation data is collected or written.
+    pub nav: bool,
+    /// Lowercase hex SHA-256 of the input artifact bytes, written into the `nav.jsonl` header
+    /// when [`nav`](Self::nav) is enabled (`""` when `None`). Ignored when `nav` is false.
+    pub input_sha256: Option<String>,
 }
 
 impl DecompileOptions {
@@ -191,6 +198,8 @@ impl Default for DecompileOptions {
             kotlin_libraries: Vec::new(),
             compose_plain: false,
             verify: None,
+            nav: false,
+            input_sha256: None,
         }
     }
 }

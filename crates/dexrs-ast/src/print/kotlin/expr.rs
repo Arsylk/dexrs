@@ -16,6 +16,7 @@ use crate::kotlin::{
     WhenCond, WhenExpr,
 };
 use crate::literal::Literal;
+use crate::nav::{NavKind, NavTarget};
 use crate::print::Printer;
 use crate::source_map::SpanId;
 use crate::ty::{JType, JTypeArg};
@@ -253,7 +254,7 @@ impl<'a> Printer<'a> {
             ExprKind::OuterThis(ty) => {
                 self.out.w("this@");
                 let simple = self.simple_name(*ty);
-                self.kt_ident(&simple);
+                self.kt_ident_nav(&simple, NavKind::Type, NavTarget::Type(*ty));
             }
             ExprKind::OuterSuper(ty) => {
                 if self.env.is_interface(*ty) {
@@ -263,7 +264,7 @@ impl<'a> Printer<'a> {
                 } else {
                     self.out.w("super@");
                     let simple = self.simple_name(*ty);
-                    self.kt_ident(&simple);
+                    self.kt_ident_nav(&simple, NavKind::Type, NavTarget::Type(*ty));
                 }
             }
             ExprKind::Unary { op, e: inner } => self.kt_unary(*op, inner),
@@ -291,16 +292,16 @@ impl<'a> Printer<'a> {
                     } else {
                         KtNull::Nullable
                     };
-                    self.kt_ty(ty, null);
+                    self.kt_ty_nav(ty, null, NavKind::Cast);
                 }
             }
             ExprKind::InstanceOf { e: inner, ty } => {
                 self.kt_expr(inner, P_NAMED);
                 self.out.w(" is ");
-                self.kt_ty(ty, KtNull::NotNull);
+                self.kt_ty_nav(ty, KtNull::NotNull, NavKind::InstanceOf);
             }
             ExprKind::Field { obj, field } => {
-                self.kt_field_access(obj.as_deref(), *field, false);
+                self.kt_field_access(obj.as_deref(), *field, false, NavKind::FieldRead);
             }
             ExprKind::ExternField { class, name, .. } => {
                 self.kt_class_ref(*class);
@@ -349,7 +350,11 @@ impl<'a> Printer<'a> {
                                 } else {
                                     self.out.w("super@");
                                     let simple = self.simple_name(*outer);
-                                    self.kt_ident(&simple);
+                                    self.kt_ident_nav(
+                                        &simple,
+                                        NavKind::Type,
+                                        NavTarget::Type(*outer),
+                                    );
                                     self.out.w(".");
                                 }
                             }
@@ -398,10 +403,10 @@ impl<'a> Printer<'a> {
             ExprKind::New {
                 ty,
                 outer,
+                ctor,
                 args,
                 body,
-                ..
-            } => self.kt_new(ty, outer.as_deref(), args, *body),
+            } => self.kt_new(ty, outer.as_deref(), *ctor, args, *body),
             ExprKind::NewArray { ty, dims, init } => {
                 self.kt_new_array(ty, dims, init.as_deref());
             }
@@ -449,7 +454,7 @@ impl<'a> Printer<'a> {
                     self.out.w(" catch (");
                     self.kt_local_name(c.param);
                     self.out.w(": ");
-                    self.kt_ty(&c.ty, KtNull::NotNull);
+                    self.kt_ty_nav(&c.ty, KtNull::NotNull, NavKind::Catch);
                     self.out.w(") ");
                     self.kt_kblock_braced(&c.body);
                 }
@@ -502,7 +507,7 @@ impl<'a> Printer<'a> {
             ExprKind::SafeCast { e: inner, ty } => {
                 self.kt_expr(inner, P_AS);
                 self.out.w(" as? ");
-                self.kt_ktype(ty);
+                self.kt_ktype_nav(ty, NavKind::Cast);
             }
             ExprKind::KCall(k) => self.kt_kcall(k, false),
             ExprKind::KLambda(l) => self.kt_klambda(l),
@@ -510,7 +515,7 @@ impl<'a> Printer<'a> {
                 self.kt_callable_ref(recv.as_deref(), target);
             }
             ExprKind::PropertyRead { recv, prop } => {
-                self.kt_property_access(recv.as_deref(), prop, None, false);
+                self.kt_property_access(recv.as_deref(), prop, None, false, false);
             }
             ExprKind::ObjectRef(ty) => self.kt_class_ref(*ty),
             ExprKind::CoroutineContext => {
@@ -538,7 +543,7 @@ impl<'a> Printer<'a> {
                 if let ExprKind::InstanceOf { e: x, ty } = &inner.kind {
                     self.kt_expr(x, P_NAMED);
                     self.out.w(" !is ");
-                    self.kt_ty(ty, KtNull::NotNull);
+                    self.kt_ty_nav(ty, KtNull::NotNull, NavKind::InstanceOf);
                     return;
                 }
                 self.out.w("!");
@@ -584,18 +589,18 @@ impl<'a> Printer<'a> {
             }
             JUnOp::PreInc => {
                 self.out.w("++");
-                self.kt_expr(inner, P_PREFIX);
+                self.kt_write_target(inner, P_PREFIX);
             }
             JUnOp::PreDec => {
                 self.out.w("--");
-                self.kt_expr(inner, P_PREFIX);
+                self.kt_write_target(inner, P_PREFIX);
             }
             JUnOp::PostInc => {
-                self.kt_expr(inner, P_POSTFIX);
+                self.kt_write_target(inner, P_POSTFIX);
                 self.out.w("++");
             }
             JUnOp::PostDec => {
-                self.kt_expr(inner, P_POSTFIX);
+                self.kt_write_target(inner, P_POSTFIX);
                 self.out.w("--");
             }
         }
@@ -670,21 +675,67 @@ impl<'a> Printer<'a> {
         self.kt_expr_hex(rhs, p + 1, hex_rhs);
     }
 
+    /// Writes the target of an assignment or increment/decrement, tagging a field or
+    /// property target as a write when navigation collection is enabled.
+    fn kt_write_target(&mut self, e: &'a Expr, min_prec: u8) {
+        match &e.kind {
+            ExprKind::Field { obj, field } => {
+                if !self.enter() {
+                    self.out.w("/* dex-rs: nesting too deep */ `dexrs$tooDeep`");
+                    return;
+                }
+                let paren = kt_prec(e) < min_prec;
+                if paren {
+                    self.out.w("(");
+                }
+                let start = self.out.start();
+                self.kt_field_access(obj.as_deref(), *field, false, NavKind::FieldWrite);
+                if let Some(prov) = e.prov {
+                    self.out.span(start, SpanId::Expr(prov));
+                }
+                if paren {
+                    self.out.w(")");
+                }
+                self.leave();
+            }
+            ExprKind::PropertyRead { recv, prop } => {
+                if !self.enter() {
+                    self.out.w("/* dex-rs: nesting too deep */ `dexrs$tooDeep`");
+                    return;
+                }
+                let paren = kt_prec(e) < min_prec;
+                if paren {
+                    self.out.w("(");
+                }
+                let start = self.out.start();
+                self.kt_property_access(recv.as_deref(), prop, None, false, true);
+                if let Some(prov) = e.prov {
+                    self.out.span(start, SpanId::Expr(prov));
+                }
+                if paren {
+                    self.out.w(")");
+                }
+                self.leave();
+            }
+            _ => self.kt_expr(e, min_prec),
+        }
+    }
+
     fn kt_assign(&mut self, target: &'a Expr, op: Option<JBinOp>, value: &'a Expr) {
         if op.is_none() {
             if let ExprKind::PropertyRead { recv, prop } = &target.kind {
-                self.kt_property_access(recv.as_deref(), prop, Some(value), false);
+                self.kt_property_access(recv.as_deref(), prop, Some(value), false, true);
                 return;
             }
         }
         match op {
             None => {
-                self.kt_expr(target, P_POSTFIX);
+                self.kt_write_target(target, P_POSTFIX);
                 self.out.w(" = ");
                 self.kt_expr(value, P_NONE);
             }
             Some(JBinOp::Add | JBinOp::Sub | JBinOp::Mul | JBinOp::Div | JBinOp::Rem) => {
-                self.kt_expr(target, P_POSTFIX);
+                self.kt_write_target(target, P_POSTFIX);
                 let tok = match op {
                     Some(JBinOp::Add) => " += ",
                     Some(JBinOp::Sub) => " -= ",
@@ -705,7 +756,7 @@ impl<'a> Printer<'a> {
                     return;
                 }
                 let hex = matches!(bit_op, JBinOp::And | JBinOp::Or | JBinOp::Xor);
-                self.kt_expr(target, P_POSTFIX);
+                self.kt_write_target(target, P_POSTFIX);
                 self.out.w(" = ");
                 self.kt_expr(target, P_INFIX + 1);
                 self.out.w(match bit_op {
@@ -750,16 +801,23 @@ impl<'a> Printer<'a> {
         }
     }
 
-    fn kt_field_access(&mut self, obj: Option<&'a Expr>, field: FieldId, no_recv: bool) {
+    fn kt_field_access(
+        &mut self,
+        obj: Option<&'a Expr>,
+        field: FieldId,
+        no_recv: bool,
+        nav_kind: NavKind,
+    ) {
         let name = self.aliases.field_name(self.symbols, field);
+        let nav_target = NavTarget::Field(field);
         if no_recv {
-            self.kt_ident(name);
+            self.kt_ident_nav(name, nav_kind, nav_target);
             return;
         }
         if let Some(o) = obj {
             self.kt_expr(o, P_POSTFIX);
             self.out.w(".");
-            self.kt_ident(name);
+            self.kt_ident_nav(name, nav_kind, nav_target);
             return;
         }
         if let Some(c) = self.symbols.get_field(field).map(|f| f.class) {
@@ -769,7 +827,7 @@ impl<'a> Printer<'a> {
                     .class_name(self.symbols, c)
                     .package
                     .into_owned();
-                self.kt_top_level(&pkg, name);
+                self.kt_top_level_nav(&pkg, name, Some((nav_kind, nav_target, nav_target)));
                 return;
             }
             if !self.is_current(c) {
@@ -777,7 +835,7 @@ impl<'a> Printer<'a> {
                 self.out.w(".");
             }
         }
-        self.kt_ident(name);
+        self.kt_ident_nav(name, nav_kind, nav_target);
     }
 
     /// Writes `super.`, `super<I>.`, or `super@Outer.` for an `InvokeKind::Super` call.
@@ -793,7 +851,7 @@ impl<'a> Printer<'a> {
                     } else {
                         self.out.w("super@");
                         let simple = self.simple_name(*outer);
-                        self.kt_ident(&simple);
+                        self.kt_ident_nav(&simple, NavKind::Type, NavTarget::Type(*outer));
                         self.out.w(".");
                     }
                 }
@@ -838,6 +896,7 @@ impl<'a> Printer<'a> {
             self.kt_marker("non-method call target");
             return;
         };
+        let nav_target = NavTarget::Method(target);
         if kind != InvokeKind::Static {
             if let Some(b) = mapped_builtin(self.symbols, self.env, target) {
                 match b.form {
@@ -852,7 +911,7 @@ impl<'a> Printer<'a> {
                                 self.out.w(".");
                             }
                         }
-                        self.out.w(b.name);
+                        self.out.w_nav(b.name, NavKind::Call, nav_target);
                         return;
                     }
                     BuiltinForm::Call => {
@@ -866,7 +925,7 @@ impl<'a> Printer<'a> {
                                 self.out.w(".");
                             }
                         }
-                        self.out.w(b.name);
+                        self.out.w_nav(b.name, NavKind::Call, nav_target);
                         self.kt_args(args);
                         return;
                     }
@@ -878,7 +937,11 @@ impl<'a> Printer<'a> {
                                     Some(ExprKind::OuterSuper(outer)) => {
                                         self.out.w("this@");
                                         let simple = self.simple_name(*outer);
-                                        self.kt_ident(&simple);
+                                        self.kt_ident_nav(
+                                            &simple,
+                                            NavKind::Type,
+                                            NavTarget::Type(*outer),
+                                        );
                                     }
                                     Some(ExprKind::Super) | None => self.out.w("this"),
                                     _ => {
@@ -896,7 +959,7 @@ impl<'a> Printer<'a> {
                             self.out.w(java_cls);
                             self.out.w(").");
                         }
-                        self.out.w(b.name);
+                        self.out.w_nav(b.name, NavKind::Call, nav_target);
                         self.kt_args(args);
                         return;
                     }
@@ -905,7 +968,7 @@ impl<'a> Printer<'a> {
         }
         let name = self.aliases.method_name(self.symbols, target);
         if no_recv {
-            self.kt_ident(name);
+            self.kt_ident_nav(name, NavKind::Call, nav_target);
             self.kt_jtype_arg_list(type_args);
             self.kt_args(args);
             return;
@@ -915,7 +978,7 @@ impl<'a> Printer<'a> {
                 if !self.kt_super_prefix(recv, target) {
                     return;
                 }
-                self.kt_ident(name);
+                self.kt_ident_nav(name, NavKind::Call, nav_target);
             }
             InvokeKind::Static => {
                 if let Some(c) = self.symbols.get_method(target).map(|m| m.class) {
@@ -925,7 +988,11 @@ impl<'a> Printer<'a> {
                             .class_name(self.symbols, c)
                             .package
                             .into_owned();
-                        self.kt_top_level(&pkg, name);
+                        self.kt_top_level_nav(
+                            &pkg,
+                            name,
+                            Some((NavKind::Call, nav_target, nav_target)),
+                        );
                         self.kt_jtype_arg_list(type_args);
                         self.kt_args(args);
                         return;
@@ -935,7 +1002,7 @@ impl<'a> Printer<'a> {
                         self.out.w(".");
                     }
                 }
-                self.kt_ident(name);
+                self.kt_ident_nav(name, NavKind::Call, nav_target);
             }
             _ => {
                 if let Some(r) = recv {
@@ -950,7 +1017,7 @@ impl<'a> Printer<'a> {
                         self.out.w(".");
                     }
                 }
-                self.kt_ident(name);
+                self.kt_ident_nav(name, NavKind::Call, nav_target);
             }
         }
         self.kt_jtype_arg_list(type_args);
@@ -958,6 +1025,7 @@ impl<'a> Printer<'a> {
     }
 
     fn kt_kcall(&mut self, k: &'a KCall, no_recv: bool) {
+        let nav_target = NavTarget::Method(k.target);
         let plain_args = k.args.iter().all(|a| a.name.is_none())
             && k.default.is_none()
             && !k.suspend
@@ -976,7 +1044,7 @@ impl<'a> Printer<'a> {
                                 self.out.w(".");
                             }
                         }
-                        self.out.w(b.name);
+                        self.out.w_nav(b.name, NavKind::Call, nav_target);
                         return;
                     }
                     BuiltinForm::Call => {
@@ -990,7 +1058,7 @@ impl<'a> Printer<'a> {
                                 self.out.w(".");
                             }
                         }
-                        self.out.w(b.name);
+                        self.out.w_nav(b.name, NavKind::Call, nav_target);
                         self.kt_kargs(&k.args);
                         return;
                     }
@@ -1002,7 +1070,11 @@ impl<'a> Printer<'a> {
                                     Some(ExprKind::OuterSuper(outer)) => {
                                         self.out.w("this@");
                                         let simple = self.simple_name(*outer);
-                                        self.kt_ident(&simple);
+                                        self.kt_ident_nav(
+                                            &simple,
+                                            NavKind::Type,
+                                            NavTarget::Type(*outer),
+                                        );
                                     }
                                     Some(ExprKind::Super) | None => self.out.w("this"),
                                     _ => {
@@ -1020,7 +1092,7 @@ impl<'a> Printer<'a> {
                             self.out.w(java_cls);
                             self.out.w(").");
                         }
-                        self.out.w(b.name);
+                        self.out.w_nav(b.name, NavKind::Call, nav_target);
                         self.kt_kargs(&k.args);
                         return;
                     }
@@ -1029,7 +1101,7 @@ impl<'a> Printer<'a> {
         }
         let name = self.aliases.method_name(self.symbols, k.target);
         if no_recv {
-            self.kt_ident(name);
+            self.kt_ident_nav(name, NavKind::Call, nav_target);
             self.kt_kargs(&k.args);
             return;
         }
@@ -1038,7 +1110,7 @@ impl<'a> Printer<'a> {
                 if !self.kt_super_prefix(k.recv.as_ref(), k.target) {
                     return;
                 }
-                self.kt_ident(name);
+                self.kt_ident_nav(name, NavKind::Call, nav_target);
             }
             InvokeKind::Static => {
                 if let Some(c) = self.symbols.get_method(k.target).map(|m| m.class) {
@@ -1048,7 +1120,11 @@ impl<'a> Printer<'a> {
                             .class_name(self.symbols, c)
                             .package
                             .into_owned();
-                        self.kt_top_level(&pkg, name);
+                        self.kt_top_level_nav(
+                            &pkg,
+                            name,
+                            Some((NavKind::Call, nav_target, nav_target)),
+                        );
                         self.kt_kargs(&k.args);
                         return;
                     }
@@ -1057,7 +1133,7 @@ impl<'a> Printer<'a> {
                         self.out.w(".");
                     }
                 }
-                self.kt_ident(name);
+                self.kt_ident_nav(name, NavKind::Call, nav_target);
             }
             _ => {
                 if let Some(r) = &k.recv {
@@ -1071,7 +1147,7 @@ impl<'a> Printer<'a> {
                         self.out.w(".");
                     }
                 }
-                self.kt_ident(name);
+                self.kt_ident_nav(name, NavKind::Call, nav_target);
             }
         }
         self.kt_kargs(&k.args);
@@ -1101,7 +1177,7 @@ impl<'a> Printer<'a> {
             if i > 0 {
                 self.out.w(", ");
             }
-            self.kt_ty(t, KtNull::NotNull);
+            self.kt_ty_nav(t, KtNull::NotNull, NavKind::TypeArg);
         }
         self.out.w(">");
     }
@@ -1122,7 +1198,8 @@ impl<'a> Printer<'a> {
                         self.out.w("?.let { (it as ");
                         self.out.w(java_cls);
                         self.out.w(").");
-                        self.out.w(b.name);
+                        self.out
+                            .w_nav(b.name, NavKind::Call, NavTarget::Method(*target));
                         self.kt_args(args);
                         self.out.w(" }");
                         return;
@@ -1145,9 +1222,11 @@ impl<'a> Printer<'a> {
                 self.kt_ident(name);
                 self.kt_args(args);
             }
-            ExprKind::Field { field, .. } => self.kt_field_access(None, *field, true),
+            ExprKind::Field { field, .. } => {
+                self.kt_field_access(None, *field, true, NavKind::FieldRead);
+            }
             ExprKind::PropertyRead { prop, .. } => {
-                self.kt_property_access(Some(recv), prop, None, true);
+                self.kt_property_access(Some(recv), prop, None, true, false);
             }
             _ => self.kt_expr(call, P_POSTFIX),
         }
@@ -1172,12 +1251,13 @@ impl<'a> Printer<'a> {
         &mut self,
         ty: &JType,
         outer: Option<&'a Expr>,
+        ctor: Option<MethodId>,
         args: &'a [Expr],
         body: Option<dexrs_model::ClassId>,
     ) {
         if let Some(anon_id) = body {
             self.out.w("object : ");
-            self.kt_new_type(ty);
+            self.kt_new_type(ty, None);
             let is_iface = ty.class_id().is_some_and(|t| self.env.is_interface(t));
             if !is_iface || !args.is_empty() {
                 self.kt_args(args);
@@ -1196,40 +1276,56 @@ impl<'a> Printer<'a> {
             } = ty
             {
                 let simple = self.simple_name(*id);
-                self.kt_ident(&simple);
+                let target = ctor.map_or(NavTarget::Type(*id), NavTarget::Method);
+                self.kt_ident_nav(&simple, NavKind::New, target);
                 self.kt_new_type_args(*id, ta);
             } else {
-                self.kt_ty(ty, KtNull::NotNull);
+                self.kt_ty_nav(ty, KtNull::NotNull, NavKind::New);
             }
             self.kt_args(args);
             return;
         }
-        self.kt_new_type(ty);
+        self.kt_new_type(ty, ctor);
         self.kt_args(args);
     }
 
     /// Writes the type in a construction `C<A>(..)` (using `<Any?>` for a raw generic type).
-    fn kt_new_type(&mut self, ty: &JType) {
+    fn kt_new_type(&mut self, ty: &JType, ctor: Option<MethodId>) {
         if let JType::Class {
             ty: id,
             args,
             outer,
         } = ty
         {
+            let target = ctor.map_or(NavTarget::Type(*id), NavTarget::Method);
             if args.is_empty() {
                 if let Some(o) = outer {
-                    self.kt_ty(o, KtNull::NotNull);
+                    self.kt_ty_nav(o, KtNull::NotNull, NavKind::Type);
                     self.out.w(".");
                     let simple = self.simple_name(*id);
-                    self.kt_ident(&simple);
+                    self.kt_ident_nav(&simple, NavKind::New, target);
                 } else {
-                    self.kt_class_ref(*id);
+                    self.kt_class_ref_target(*id, NavKind::New, target);
                 }
                 self.kt_any_args(*id);
                 return;
             }
+            let fun =
+                super::types::function_arity(self.kt_desc(*id)).filter(|n| args.len() == n + 1);
+            if fun.is_none() {
+                if self.ty_depth >= crate::MAX_TYPE_DEPTH {
+                    self.mark_too_deep(None);
+                    self.out
+                        .w("/* dex-rs: type nesting too deep */ `dexrs$tooDeep`");
+                    return;
+                }
+                self.ty_depth += 1;
+                self.kt_class_type_nav(*id, args, outer.as_deref(), true, NavKind::New, target);
+                self.ty_depth = self.ty_depth.saturating_sub(1);
+                return;
+            }
         }
-        self.kt_ty(ty, KtNull::NotNull);
+        self.kt_ty_nav(ty, KtNull::NotNull, NavKind::New);
     }
 
     fn kt_new_type_args(&mut self, id: TypeId, args: &[JTypeArg]) {
@@ -1244,7 +1340,7 @@ impl<'a> Printer<'a> {
             }
             match a {
                 JTypeArg::Type(t) | JTypeArg::Extends(t) | JTypeArg::Super(t) => {
-                    self.kt_ty(t, KtNull::NotNull);
+                    self.kt_ty_nav(t, KtNull::NotNull, NavKind::TypeArg);
                 }
                 JTypeArg::Any => {
                     self.kt_builtin("kotlin.Any");
@@ -1302,7 +1398,7 @@ impl<'a> Printer<'a> {
                 }
                 t => {
                     self.out.w("arrayOfNulls<");
-                    self.kt_ty(t, KtNull::NotNull);
+                    self.kt_ty_nav(t, KtNull::NotNull, NavKind::TypeArg);
                     self.out.w(">(");
                     self.kt_expr(only, P_NONE);
                     self.out.w(")");
@@ -1332,7 +1428,7 @@ impl<'a> Printer<'a> {
                 return;
             }
             self.out.w("arrayOf<");
-            self.kt_ty(elem, KtNull::Nullable);
+            self.kt_ty_nav(elem, KtNull::Nullable, NavKind::TypeArg);
             self.out.w(">");
             self.kt_args(items);
             return;
@@ -1363,7 +1459,7 @@ impl<'a> Printer<'a> {
             }
             JType::Class { ty, .. } => {
                 if let Some(box_kt) = box_kotlin_name(self.kt_desc(*ty)) {
-                    self.kt_builtin(box_kt);
+                    self.kt_builtin_nav(box_kt, Some((NavKind::ClassLit, NavTarget::Type(*ty))));
                     self.out.w("::class.javaObjectType");
                     return;
                 }
@@ -1375,7 +1471,7 @@ impl<'a> Printer<'a> {
                 self.out.w("::class.java");
             }
             other => {
-                self.kt_ty(other, KtNull::NotNull);
+                self.kt_ty_nav(other, KtNull::NotNull, NavKind::ClassLit);
                 self.out.w("::class.java");
             }
         }
@@ -1526,7 +1622,8 @@ impl<'a> Printer<'a> {
             self.out.w(" as ");
             self.out.w(java_cls);
             self.out.w(").");
-            self.out.w(member_name);
+            self.out
+                .w_nav(member_name, NavKind::Call, NavTarget::Method(m));
             self.out.w("(");
             for i in 0..param_count {
                 if i > 0 {
@@ -1542,7 +1639,8 @@ impl<'a> Printer<'a> {
             self.out.w("(it as ");
             self.out.w(java_cls);
             self.out.w(").");
-            self.out.w(member_name);
+            self.out
+                .w_nav(member_name, NavKind::Call, NavTarget::Method(m));
             self.out.w("() }");
         } else {
             self.out.w("r");
@@ -1552,7 +1650,8 @@ impl<'a> Printer<'a> {
             self.out.w(" -> (r as ");
             self.out.w(java_cls);
             self.out.w(").");
-            self.out.w(member_name);
+            self.out
+                .w_nav(member_name, NavKind::Call, NavTarget::Method(m));
             self.out.w("(");
             for i in 0..param_count {
                 if i > 0 {
@@ -1577,14 +1676,14 @@ impl<'a> Printer<'a> {
                         }
                         e => {
                             self.out.w("{ arrayOfNulls<");
-                            self.kt_ty(e, KtNull::NotNull);
+                            self.kt_ty_nav(e, KtNull::NotNull, NavKind::TypeArg);
                             self.out.w(">(it) }");
                         }
                     }
                     return;
                 }
                 self.out.w("::");
-                self.kt_class_literal_ty(t);
+                self.kt_class_literal_ty_nav(t, NavKind::New, method.map(NavTarget::Method));
                 return;
             }
         }
@@ -1615,10 +1714,14 @@ impl<'a> Printer<'a> {
         }
         self.out.w("::");
         if let Some(b) = builtin {
-            self.out.w(b.name);
+            if let Some(m) = method {
+                self.out.w_nav(b.name, NavKind::Call, NavTarget::Method(m));
+            } else {
+                self.out.w(b.name);
+            }
         } else if let Some(m) = method {
             let name = self.aliases.method_name(self.symbols, m);
-            self.kt_ident(name);
+            self.kt_ident_nav(name, NavKind::Call, NavTarget::Method(m));
         }
     }
 
@@ -1628,25 +1731,31 @@ impl<'a> Printer<'a> {
                 if let Some(sym) = self.symbols.get_method(*m) {
                     let cname = self.aliases.class_name(self.symbols, sym.class);
                     let simple = cname.simple.into_owned();
+                    let nav_target = NavTarget::Method(*m);
                     if let Some(r) = recv {
                         self.kt_expr(r, P_POSTFIX);
                         self.out.w("::");
-                        self.kt_ident(&simple);
+                        self.kt_ident_nav(&simple, NavKind::New, nav_target);
                     } else if let (crate::alias::ClassNesting::Member, Some(outer)) =
                         (cname.nesting, cname.outer)
                     {
                         self.kt_class_ref(outer);
                         self.out.w("::");
-                        self.kt_ident(&simple);
+                        self.kt_ident_nav(&simple, NavKind::New, nav_target);
                     } else {
                         self.out.w("::");
-                        self.kt_class_literal_ty(&JType::class(sym.class));
+                        self.kt_class_literal_ty_nav(
+                            &JType::class(sym.class),
+                            NavKind::New,
+                            Some(nav_target),
+                        );
                     }
                 } else {
                     self.out.w("::`dexrs$unknown`");
                 }
             }
             RefTarget::Method(m) => {
+                let nav_target = NavTarget::Method(*m);
                 let builtin = mapped_builtin(self.symbols, self.env, *m);
                 if let Some(b) = builtin {
                     if let BuiltinForm::JavaReceiver(java_cls) = b.form {
@@ -1664,7 +1773,11 @@ impl<'a> Printer<'a> {
                                 .package
                                 .into_owned();
                             self.out.w("::");
-                            self.kt_top_level(&pkg, name);
+                            self.kt_top_level_nav(
+                                &pkg,
+                                name,
+                                Some((NavKind::Call, nav_target, nav_target)),
+                            );
                             return;
                         }
                     }
@@ -1676,18 +1789,19 @@ impl<'a> Printer<'a> {
                 }
                 self.out.w("::");
                 if let Some(b) = builtin {
-                    self.out.w(b.name);
+                    self.out.w_nav(b.name, NavKind::Call, nav_target);
                 } else {
-                    self.kt_ident(name);
+                    self.kt_ident_nav(name, NavKind::Call, nav_target);
                 }
             }
             RefTarget::Property(prop) => match prop {
                 PropRef::Kotlin(pid) => {
                     let name = self.kt_property_name(*pid);
+                    let prop_nav = self.kt_property_nav(*pid, false);
                     if let Some(r) = recv {
                         self.kt_expr(r, P_POSTFIX);
                         self.out.w("::");
-                        self.kt_ident(&name);
+                        self.kt_ident_opt_nav(&name, prop_nav);
                         return;
                     }
                     let owner_ty = self
@@ -1703,13 +1817,14 @@ impl<'a> Printer<'a> {
                                 .package
                                 .into_owned();
                             self.out.w("::");
-                            self.kt_top_level(&pkg, &name);
+                            let top_nav = prop_nav.map(|(k, t)| (k, t, t));
+                            self.kt_top_level_nav(&pkg, &name, top_nav);
                             return;
                         }
                         self.kt_ty(&JType::class(ty), KtNull::NotNull);
                     }
                     self.out.w("::");
-                    self.kt_ident(&name);
+                    self.kt_ident_opt_nav(&name, prop_nav);
                 }
                 PropRef::JavaGetter { get, .. } => {
                     if let Some(r) = recv {
@@ -1722,9 +1837,51 @@ impl<'a> Printer<'a> {
                     let is_bool = self.method_returns_boolean(*get);
                     let pname =
                         java_property_name(gname, is_bool).unwrap_or_else(|| gname.to_owned());
-                    self.kt_ident(&pname);
+                    self.kt_ident_nav(&pname, NavKind::Call, NavTarget::Method(*get));
                 }
             },
+        }
+    }
+
+    /// Writes `name` via `kt_ident_nav` when `nav` is `Some`, else `kt_ident`.
+    fn kt_ident_opt_nav(&mut self, name: &str, nav: Option<(NavKind, NavTarget)>) {
+        match nav {
+            Some((kind, target)) => self.kt_ident_nav(name, kind, target),
+            None => self.kt_ident(name),
+        }
+    }
+
+    /// Resolves the navigation `(kind, target)` for a Kotlin property access (`is_write`
+    /// selects `FieldWrite` / setter over `FieldRead` / getter).
+    fn kt_property_nav(&self, pid: PropertyId, is_write: bool) -> Option<(NavKind, NavTarget)> {
+        if !self.nav_enabled {
+            return None;
+        }
+        let (field, getter, setter) = if let Some(c) = self.classes.get(&pid.class) {
+            c.kotlin
+                .as_deref()
+                .and_then(|decl| {
+                    usize::try_from(pid.index)
+                        .ok()
+                        .and_then(|i| decl.properties.get(i))
+                })
+                .map(|p| (p.field, p.getter, p.setter))?
+        } else {
+            self.env.kotlin_property_members(pid)?
+        };
+        if let Some(f) = field {
+            let kind = if is_write {
+                NavKind::FieldWrite
+            } else {
+                NavKind::FieldRead
+            };
+            Some((kind, NavTarget::Field(f)))
+        } else if is_write {
+            setter
+                .or(getter)
+                .map(|m| (NavKind::Call, NavTarget::Method(m)))
+        } else {
+            getter.map(|m| (NavKind::Call, NavTarget::Method(m)))
         }
     }
 
@@ -1735,16 +1892,19 @@ impl<'a> Printer<'a> {
         prop: &PropRef,
         assign_rhs: Option<&'a Expr>,
         no_recv: bool,
+        is_write: bool,
     ) {
+        let writing = is_write || assign_rhs.is_some();
         match prop {
             PropRef::Kotlin(pid) => {
                 let name = self.kt_property_name(*pid);
+                let prop_nav = self.kt_property_nav(*pid, writing);
                 if no_recv {
-                    self.kt_ident(&name);
+                    self.kt_ident_opt_nav(&name, prop_nav);
                 } else if let Some(r) = recv {
                     self.kt_expr(r, P_POSTFIX);
                     self.out.w(".");
-                    self.kt_ident(&name);
+                    self.kt_ident_opt_nav(&name, prop_nav);
                 } else {
                     let owner_ty = self
                         .classes
@@ -1758,16 +1918,17 @@ impl<'a> Printer<'a> {
                                 .class_name(self.symbols, ty)
                                 .package
                                 .into_owned();
-                            self.kt_top_level(&pkg, &name);
+                            let top_nav = prop_nav.map(|(k, t)| (k, t, t));
+                            self.kt_top_level_nav(&pkg, &name, top_nav);
                         } else if !self.is_current(ty) {
                             self.kt_class_ref(ty);
                             self.out.w(".");
-                            self.kt_ident(&name);
+                            self.kt_ident_opt_nav(&name, prop_nav);
                         } else {
-                            self.kt_ident(&name);
+                            self.kt_ident_opt_nav(&name, prop_nav);
                         }
                     } else {
-                        self.kt_ident(&name);
+                        self.kt_ident_opt_nav(&name, prop_nav);
                     }
                 }
                 if let Some(rhs) = assign_rhs {
@@ -1792,7 +1953,8 @@ impl<'a> Printer<'a> {
                             self.out.w(".");
                         }
                     }
-                    self.kt_ident(&pname);
+                    let target_m = if writing { set.unwrap_or(*get) } else { *get };
+                    self.kt_ident_nav(&pname, NavKind::Call, NavTarget::Method(target_m));
                     if let Some(rhs) = assign_rhs {
                         self.out.w(" = ");
                         self.kt_expr(rhs, P_NONE);
@@ -1807,12 +1969,12 @@ impl<'a> Printer<'a> {
                     }
                     if let (Some(rhs), Some(setter)) = (assign_rhs, set) {
                         let sname = self.aliases.method_name(self.symbols, *setter);
-                        self.kt_ident(sname);
+                        self.kt_ident_nav(sname, NavKind::Call, NavTarget::Method(*setter));
                         self.out.w("(");
                         self.kt_expr(rhs, P_NONE);
                         self.out.w(")");
                     } else {
-                        self.kt_ident(gname);
+                        self.kt_ident_nav(gname, NavKind::Call, NavTarget::Method(*get));
                         self.out.w("()");
                     }
                 }
@@ -1929,7 +2091,7 @@ impl<'a> Printer<'a> {
                     }
                     WhenCond::Is { ty, negated } => {
                         self.out.w(if *negated { "!is " } else { "is " });
-                        self.kt_ktype(ty);
+                        self.kt_ktype_nav(ty, NavKind::InstanceOf);
                     }
                 }
             }

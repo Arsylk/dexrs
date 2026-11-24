@@ -387,10 +387,26 @@ pub(crate) fn is_likely_double(value: i64) -> bool {
 /// Writes baksmali's `    # ...` comment for a 32-bit literal that is
 /// likely a float, or nothing.
 pub(crate) fn write_float_comment(out: &mut dyn fmt::Write, value: i32) -> fmt::Result {
+    write_float_comment_with_offset(out, value, None)
+}
+
+/// Like [`write_float_comment`], optionally prepending `@0x<hex>` (or emitting
+/// `    # @0x<hex>` alone when `value` is not likely a float).
+pub(crate) fn write_float_comment_with_offset(
+    out: &mut dyn fmt::Write,
+    value: i32,
+    offset: Option<u32>,
+) -> fmt::Result {
     if !is_likely_float(value) {
+        if let Some(at) = offset {
+            write!(out, "    # @0x{at:x}")?;
+        }
         return Ok(());
     }
-    out.write_str("    # ")?;
+    match offset {
+        Some(at) => write!(out, "    # @0x{at:x}; ")?,
+        None => out.write_str("    # ")?,
+    }
     let f = f32::from_bits(value as u32);
     if f == f32::INFINITY {
         out.write_str("Float.POSITIVE_INFINITY")
@@ -413,10 +429,26 @@ pub(crate) fn write_float_comment(out: &mut dyn fmt::Write, value: i32) -> fmt::
 /// Writes baksmali's `    # ...` comment for a 64-bit literal that is
 /// likely a double, or nothing.
 pub(crate) fn write_double_comment(out: &mut dyn fmt::Write, value: i64) -> fmt::Result {
+    write_double_comment_with_offset(out, value, None)
+}
+
+/// Like [`write_double_comment`], optionally prepending `@0x<hex>` (or emitting
+/// `    # @0x<hex>` alone when `value` is not likely a double).
+pub(crate) fn write_double_comment_with_offset(
+    out: &mut dyn fmt::Write,
+    value: i64,
+    offset: Option<u32>,
+) -> fmt::Result {
     if !is_likely_double(value) {
+        if let Some(at) = offset {
+            write!(out, "    # @0x{at:x}")?;
+        }
         return Ok(());
     }
-    out.write_str("    # ")?;
+    match offset {
+        Some(at) => write!(out, "    # @0x{at:x}; ")?,
+        None => out.write_str("    # ")?,
+    }
     let d = f64::from_bits(value as u64);
     if d == f64::INFINITY {
         out.write_str("Double.POSITIVE_INFINITY")

@@ -14,11 +14,15 @@
 //! replace another's.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use dexrs_ast::{
-    ClassAst, GroupId, PrintContext, SourceMap, Tier, UnitAst, kotlin_name, print_java,
+    ClassAst, GroupId, NavKind, NavSpan, NavSpans, NavTarget, PrintContext, SourceMap, Tier,
+    UnitAst, kotlin_import_ident_range, kotlin_name, print_java,
 };
 use dexrs_idioms::{FrameworkInfo, Plan, UnitId};
 use dexrs_model::{ClassId, Program};
@@ -26,18 +30,124 @@ use dexrs_plugin::{Hooks, StageReport};
 use dexrs_verify::{UnitVerdicts, VerifyReport};
 use rayon::prelude::*;
 
-use crate::driver::{KotlinUnitOutput, UnitOutput, decompile_checked};
+use crate::driver::{KotlinUnitOutput, UnitOutput, decompile_checked, decompile_for_export};
 use crate::error::{DecompileError, Error};
 use crate::finish::FinishRounds;
 use crate::json::Writer;
 use crate::kotlin_plan;
 use crate::kotlin_report::{KotlinReport, KotlinUnitSummary};
+use crate::nav::{NAV_FILE, NavSpool, prepare_nav_unit};
 use crate::options::DecompileOptions;
 use crate::report::{ClassReport, MethodReport, TierCounts};
 use crate::stage::{HooksRecord, StageRun};
 
 /// The name of the report file at the export root.
 pub const REPORT_FILE: &str = "report.json";
+
+/// Progress update emitted during an opt-in progress-reporting export
+/// (`dexrs export --progress=json`, `docs/DECOMPILE.md` §12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExportProgress {
+    /// Current phase (`"plan"` or `"export"`).
+    pub phase: &'static str,
+    /// Items finished so far in this phase.
+    pub done: usize,
+    /// Total items in this phase (`0` when unknown or for a phase start marker).
+    pub total: usize,
+}
+
+impl ExportProgress {
+    /// Creates a progress update.
+    #[must_use]
+    pub const fn new(phase: &'static str, done: usize, total: usize) -> Self {
+        Self { phase, done, total }
+    }
+
+    /// Formats this update as a single compact JSON object line (without trailing `\n`).
+    #[must_use]
+    pub fn to_json_line(&self) -> String {
+        let mut out = String::with_capacity(64);
+        out.push_str("{\"phase\":");
+        crate::json::string(&mut out, self.phase);
+        let _ = write!(out, ",\"done\":{},\"total\":{}}}", self.done, self.total);
+        out
+    }
+}
+
+/// Monotonic, throttled progress tracker shared across rayon worker threads during export.
+///
+/// Only constructed when [`export_with_progress`] is given `Some(cb)`; the fast path per unit is
+/// a single relaxed atomic increment and only acquires the mutex on throttled boundaries (at most
+/// ~200 times per export), calling `cb` while holding the mutex so emitted `done` counts are
+/// strictly monotonic across threads.
+struct ProgressTracker<'a> {
+    cb: &'a (dyn Fn(ExportProgress) + Sync),
+    total: usize,
+    step: usize,
+    done: AtomicUsize,
+    last_emitted: Mutex<usize>,
+}
+
+impl<'a> ProgressTracker<'a> {
+    fn new(cb: &'a (dyn Fn(ExportProgress) + Sync), total: usize) -> Self {
+        cb(ExportProgress::new("export", 0, total));
+        Self {
+            cb,
+            total,
+            step: (total / 200).max(1),
+            done: AtomicUsize::new(0),
+            last_emitted: Mutex::new(0),
+        }
+    }
+
+    fn unit_done(&self) {
+        let done = self.done.fetch_add(1, Ordering::Relaxed) + 1;
+        if done < self.total && done % self.step == 0 {
+            let mut last = self
+                .last_emitted
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let cur = self.done.load(Ordering::Relaxed);
+            if cur > *last && cur < self.total {
+                *last = cur;
+                (self.cb)(ExportProgress::new("export", cur, self.total));
+            }
+        }
+    }
+
+    fn finish(&self, completed: usize) {
+        let mut last = self
+            .last_emitted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let done = completed.min(self.total).max(*last);
+        *last = done;
+        (self.cb)(ExportProgress::new("export", done, self.total));
+    }
+}
+
+/// Formats one file's `unit` JSONL line lock-free and appends it to `spool`.
+#[allow(clippy::too_many_arguments)]
+fn spool_nav_unit(
+    spool: &Mutex<NavSpool>,
+    program: &Program<'_>,
+    plan: &Plan,
+    path: String,
+    target: &'static str,
+    units: &[UnitId],
+    classes: &[&ClassReport],
+    methods: &[&MethodReport],
+    source_map: &SourceMap,
+    refs: &NavSpans,
+) {
+    let prepared = prepare_nav_unit(
+        program, plan, path, target, units, methods, source_map, refs,
+    );
+    let mut guard = spool
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.record_unit(program, prepared, classes, methods, source_map, refs);
+}
 
 /// How many of the slowest methods the report lists.
 const SLOWEST: usize = 20;
@@ -451,6 +561,19 @@ pub fn export(
     opts: &DecompileOptions,
     hooks: &Hooks<'_>,
 ) -> ExportReport {
+    export_with_progress(program, plan, out_dir, opts, hooks, None)
+}
+
+/// Like [`export`], with an opt-in progress callback (`docs/DECOMPILE.md` §12). When
+/// `progress` is `None`, no progress tracking runs.
+pub fn export_with_progress(
+    program: &Program<'_>,
+    plan: &Plan,
+    out_dir: &Path,
+    opts: &DecompileOptions,
+    hooks: &Hooks<'_>,
+    progress: Option<&(dyn Fn(ExportProgress) + Sync)>,
+) -> ExportReport {
     if let Err(e) = crate::stage::check(plan, opts, hooks) {
         return ExportReport {
             framework: plan.framework().cloned(),
@@ -460,8 +583,36 @@ pub fn export(
         };
     }
     let start = Instant::now();
-    let run = || export_units(program, plan, out_dir, opts, hooks);
-    let (units, mut errors, stopped) = if opts.threads > 0 {
+    let total_units = plan.unit_ids().count();
+    let tracker = progress.map(|cb| ProgressTracker::new(cb, total_units));
+    let mut init_errors = Vec::new();
+    if let Err(e) = std::fs::create_dir_all(out_dir) {
+        init_errors.push((out_dir.to_path_buf(), e.to_string()));
+    }
+    let mut nav_create_err: Option<String> = None;
+    let nav_spool: Option<Mutex<NavSpool>> = if opts.nav {
+        match NavSpool::create(program, out_dir) {
+            Ok(s) => Some(Mutex::new(s)),
+            Err(e) => {
+                nav_create_err = Some(e.to_string());
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let run = || {
+        export_units(
+            program,
+            plan,
+            out_dir,
+            opts,
+            hooks,
+            tracker.as_ref(),
+            nav_spool.as_ref(),
+        )
+    };
+    let (units, unit_errors, stopped) = if opts.threads > 0 {
         match rayon::ThreadPoolBuilder::new()
             .num_threads(opts.threads)
             .build()
@@ -472,6 +623,8 @@ pub fn export(
     } else {
         run()
     };
+    let mut errors = init_errors;
+    errors.extend(unit_errors);
     let record = StageRun::of(plan);
     let mut report = ExportReport {
         framework: plan.framework().cloned(),
@@ -539,6 +692,23 @@ pub fn export(
     slowest_units.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
     slowest_units.truncate(SLOWEST);
     report.units = units;
+    if opts.nav && report.stopped.is_none() {
+        if let Some(spool) = nav_spool {
+            let spool = spool
+                .into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Err(e) =
+                spool.finish(program, out_dir, opts.target, opts.input_sha256.as_deref())
+            {
+                errors.push((out_dir.join(NAV_FILE), e.to_string()));
+            }
+        } else if let Some(msg) = nav_create_err {
+            errors.push((out_dir.join(NAV_FILE), msg));
+        }
+    } else {
+        // Ensure any temporary spool file is deleted before report.json and final progress.
+        drop(nav_spool);
+    }
     report.timings = ExportTimings {
         total: Duration::ZERO,
         slowest,
@@ -552,11 +722,14 @@ pub fn export(
     if let Err(e) = std::fs::write(&path, report.to_json(true)) {
         report.errors.push((path, e.to_string()));
     }
+    if let Some(t) = tracker {
+        t.finish(report.units.len());
+    }
     report
 }
 
-/// What [`export_units`] returns: the summaries in unit order, the write errors, and the
-/// first unit's failure in unit order.
+/// What [`export_units`] returns: the summaries in unit order, the write errors, and the first
+/// unit's failure in unit order.
 type Exported = (
     Vec<UnitSummary>,
     Vec<(PathBuf, String)>,
@@ -575,15 +748,14 @@ fn export_units(
     out_dir: &Path,
     opts: &DecompileOptions,
     hooks: &Hooks<'_>,
+    tracker: Option<&ProgressTracker<'_>>,
+    nav_spool: Option<&Mutex<NavSpool>>,
 ) -> Exported {
     if plan.kotlin().is_some() {
-        return export_units_kotlin(program, plan, out_dir, opts, hooks);
+        return export_units_kotlin(program, plan, out_dir, opts, hooks, tracker, nav_spool);
     }
     let ids: Vec<UnitId> = plan.unit_ids().collect();
     let mut errors = Vec::new();
-    if let Err(e) = std::fs::create_dir_all(out_dir) {
-        errors.push((out_dir.to_path_buf(), e.to_string()));
-    }
     let fold = !case_sensitive(out_dir);
     let planned: Vec<String> = ids
         .par_iter()
@@ -595,7 +767,7 @@ fn export_units(
         .zip(&paths)
         .map(|(&id, path)| {
             let start = Instant::now();
-            let out = decompile_checked(program, plan, id, opts, hooks)?;
+            let out = decompile_for_export(program, plan, id, opts, hooks)?;
             let mut errors = Vec::new();
             write_unit(
                 out_dir,
@@ -604,6 +776,26 @@ fn export_units(
                 &out.source_map.to_text(),
                 &mut errors,
             );
+            if let Some(spool) = nav_spool {
+                if !path.is_empty() {
+                    let class_refs: Vec<&ClassReport> = out.classes.iter().collect();
+                    let method_refs: Vec<&MethodReport> = out.methods.iter().collect();
+                    let empty_nav = NavSpans::new();
+                    let nav_refs = out.nav.as_ref().unwrap_or(&empty_nav);
+                    spool_nav_unit(
+                        spool,
+                        program,
+                        plan,
+                        path.clone(),
+                        "java",
+                        &[id],
+                        &class_refs,
+                        &method_refs,
+                        &out.source_map,
+                        nav_refs,
+                    );
+                }
+            }
             let summary = UnitSummary {
                 unit: id,
                 top: out.top,
@@ -617,6 +809,9 @@ fn export_units(
                 kotlin_unit: out.kotlin_unit,
                 time: start.elapsed(),
             };
+            if let Some(t) = tracker {
+                t.unit_done();
+            }
             Ok((summary, errors))
         })
         .collect();
@@ -653,7 +848,7 @@ struct ExportedKotlinUnit {
     facade_simple: Option<String>,
     kotlin_output: Option<KotlinUnitOutput>,
     /// Populated only when `kotlin_output` is `None` (defensive fallback).
-    fallback_text: Option<(String, SourceMap)>,
+    fallback_text: Option<(String, SourceMap, Option<NavSpans>)>,
     methods: Vec<crate::report::MethodReport>,
     classes: Vec<crate::report::ClassReport>,
     budgets_hit: Vec<&'static str>,
@@ -685,10 +880,10 @@ impl ExportedKotlinUnit {
                 })
             })
             .filter(|s| !s.is_empty());
-        let fallback_text = out
-            .kotlin_output
-            .is_none()
-            .then_some((out.text, out.source_map));
+        let fallback_text =
+            out.kotlin_output
+                .is_none()
+                .then_some((out.text, out.source_map, out.nav));
         // `out.ast` is dropped here (and standalone `text`/`source_map` when `kotlin_output`
         // is present) before collecting across the parallel batch.
         Self {
@@ -736,12 +931,11 @@ fn export_units_kotlin(
     out_dir: &Path,
     opts: &DecompileOptions,
     hooks: &Hooks<'_>,
+    tracker: Option<&ProgressTracker<'_>>,
+    nav_spool: Option<&Mutex<NavSpool>>,
 ) -> Exported {
     let ids: Vec<UnitId> = plan.unit_ids().collect();
     let mut errors = Vec::new();
-    if let Err(e) = std::fs::create_dir_all(out_dir) {
-        errors.push((out_dir.to_path_buf(), e.to_string()));
-    }
     let fold = !case_sensitive(out_dir);
     let Some(kplan) = plan.kotlin() else {
         return (Vec::new(), errors, None);
@@ -771,7 +965,7 @@ fn export_units_kotlin(
             .zip(&paths)
             .map(|(&id, path)| {
                 let start = Instant::now();
-                let out = decompile_checked(program, plan, id, opts, hooks)?;
+                let out = decompile_for_export(program, plan, id, opts, hooks)?;
                 let mut errs = Vec::new();
                 write_unit(
                     out_dir,
@@ -780,6 +974,26 @@ fn export_units_kotlin(
                     &out.source_map.to_text(),
                     &mut errs,
                 );
+                if let Some(spool) = nav_spool {
+                    if !path.is_empty() {
+                        let class_refs: Vec<&ClassReport> = out.classes.iter().collect();
+                        let method_refs: Vec<&MethodReport> = out.methods.iter().collect();
+                        let empty_nav = NavSpans::new();
+                        let nav_refs = out.nav.as_ref().unwrap_or(&empty_nav);
+                        spool_nav_unit(
+                            spool,
+                            program,
+                            plan,
+                            path.clone(),
+                            "java",
+                            &[id],
+                            &class_refs,
+                            &method_refs,
+                            &out.source_map,
+                            nav_refs,
+                        );
+                    }
+                }
                 let summary = UnitSummary {
                     unit: id,
                     top: out.top,
@@ -793,6 +1007,9 @@ fn export_units_kotlin(
                     kotlin_unit: out.kotlin_unit,
                     time: start.elapsed(),
                 };
+                if let Some(t) = tracker {
+                    t.unit_done();
+                }
                 Ok((summary, errs))
             })
             .collect();
@@ -861,7 +1078,10 @@ fn export_units_kotlin(
                 .par_iter()
                 .map(|&id| {
                     let start = Instant::now();
-                    let out = decompile_checked(program, plan, id, opts, hooks)?;
+                    let out = decompile_for_export(program, plan, id, opts, hooks)?;
+                    if let Some(t) = tracker {
+                        t.unit_done();
+                    }
                     Ok(ExportedKotlinUnit::from_output(
                         program,
                         plan,
@@ -902,8 +1122,31 @@ fn export_units_kotlin(
                     let planned_path = group_file_path(program, plan, &outs);
                     let p = claim_kt(&planned_path, first_id);
                     let stem = crate::kotlin_plan::kt_file_stem(&p);
-                    let (text, map) = assemble_group(&outs, stem);
+                    let (text, map, nav) = assemble_group(&outs, stem, opts.nav);
                     write_unit(out_dir, &p, &text, &map.to_text(), &mut errors);
+                    if let Some(spool) = nav_spool {
+                        if !p.is_empty() {
+                            let unit_ids: Vec<UnitId> = outs.iter().map(|o| o.unit).collect();
+                            let class_refs: Vec<&ClassReport> =
+                                outs.iter().flat_map(|o| o.classes.iter()).collect();
+                            let method_refs: Vec<&MethodReport> =
+                                outs.iter().flat_map(|o| o.methods.iter()).collect();
+                            let empty_nav = NavSpans::new();
+                            let nav_refs = nav.as_ref().unwrap_or(&empty_nav);
+                            spool_nav_unit(
+                                spool,
+                                program,
+                                plan,
+                                p.clone(),
+                                "kotlin",
+                                &unit_ids,
+                                &class_refs,
+                                &method_refs,
+                                &map,
+                                nav_refs,
+                            );
+                        }
+                    }
                     p
                 } else {
                     String::new()
@@ -925,10 +1168,55 @@ fn export_units_kotlin(
                         let p = claim_kt(&out.path, unit_id);
                         if out.kotlin_output.is_some() {
                             let stem = crate::kotlin_plan::kt_file_stem(&p);
-                            let (text, map) = assemble_group(std::slice::from_ref(&out), stem);
+                            let (text, map, nav) =
+                                assemble_group(std::slice::from_ref(&out), stem, opts.nav);
                             write_unit(out_dir, &p, &text, &map.to_text(), &mut errors);
-                        } else if let Some((ref text, ref map)) = out.fallback_text {
+                            if let Some(spool) = nav_spool {
+                                if !p.is_empty() {
+                                    let class_refs: Vec<&ClassReport> =
+                                        out.classes.iter().collect();
+                                    let method_refs: Vec<&MethodReport> =
+                                        out.methods.iter().collect();
+                                    let empty_nav = NavSpans::new();
+                                    let nav_refs = nav.as_ref().unwrap_or(&empty_nav);
+                                    spool_nav_unit(
+                                        spool,
+                                        program,
+                                        plan,
+                                        p.clone(),
+                                        "kotlin",
+                                        &[unit_id],
+                                        &class_refs,
+                                        &method_refs,
+                                        &map,
+                                        nav_refs,
+                                    );
+                                }
+                            }
+                        } else if let Some((ref text, ref map, ref nav)) = out.fallback_text {
                             write_unit(out_dir, &p, text, &map.to_text(), &mut errors);
+                            if let Some(spool) = nav_spool {
+                                if !p.is_empty() {
+                                    let class_refs: Vec<&ClassReport> =
+                                        out.classes.iter().collect();
+                                    let method_refs: Vec<&MethodReport> =
+                                        out.methods.iter().collect();
+                                    let empty_nav = NavSpans::new();
+                                    let nav_refs = nav.as_ref().unwrap_or(&empty_nav);
+                                    spool_nav_unit(
+                                        spool,
+                                        program,
+                                        plan,
+                                        p.clone(),
+                                        "kotlin",
+                                        &[unit_id],
+                                        &class_refs,
+                                        &method_refs,
+                                        map,
+                                        nav_refs,
+                                    );
+                                }
+                            }
                         }
                         p
                     };
@@ -1078,7 +1366,11 @@ fn group_file_path(program: &Program<'_>, plan: &Plan, outs: &[ExportedKotlinUni
 /// injecting `@file:JvmName` when a file facade's class name differs from kotlinc's default
 /// for `final_stem`, and offsetting each unit's `body`-relative source map in O(total bytes)
 /// (`docs/KOTLIN.md` §1.3).
-fn assemble_group(outs: &[ExportedKotlinUnit], final_stem: &str) -> (String, SourceMap) {
+fn assemble_group(
+    outs: &[ExportedKotlinUnit],
+    final_stem: &str,
+    collect_nav: bool,
+) -> (String, SourceMap, Option<NavSpans>) {
     let parts: Vec<(&ExportedKotlinUnit, &KotlinUnitOutput)> = outs
         .iter()
         .filter_map(|u| {
@@ -1087,10 +1379,15 @@ fn assemble_group(outs: &[ExportedKotlinUnit], final_stem: &str) -> (String, Sou
         })
         .collect();
     let Some(&(_, first)) = parts.first() else {
-        return (String::new(), SourceMap::default());
+        return (
+            String::new(),
+            SourceMap::default(),
+            collect_nav.then(NavSpans::new),
+        );
     };
     let mut annotations: BTreeSet<String> = BTreeSet::new();
     let mut imports: BTreeSet<&str> = BTreeSet::new();
+    let mut import_targets: BTreeMap<&str, NavTarget> = BTreeMap::new();
     let package = first.package.as_str();
     for &(u, k) in &parts {
         for a in &k.file_annotations {
@@ -1103,6 +1400,11 @@ fn assemble_group(outs: &[ExportedKotlinUnit], final_stem: &str) -> (String, Sou
         }
         for i in &k.imports {
             imports.insert(i.as_str());
+        }
+        if collect_nav {
+            for (imp, target) in &k.import_targets {
+                import_targets.entry(imp.as_str()).or_insert(*target);
+            }
         }
     }
     let mut text = String::new();
@@ -1127,15 +1429,48 @@ fn assemble_group(outs: &[ExportedKotlinUnit], final_stem: &str) -> (String, Sou
         }
         text.push_str("\n\n");
     }
+    let mut nav = collect_nav.then(NavSpans::new);
+    let mut utf16_len = if collect_nav {
+        text.encode_utf16().count()
+    } else {
+        0
+    };
     for i in &imports {
+        let path_start = if collect_nav {
+            u32::try_from(utf16_len.saturating_add(7)).unwrap_or(u32::MAX)
+        } else {
+            0
+        };
         text.push_str("import ");
         text.push_str(i);
         text.push('\n');
+        if let Some(ref mut nav_spans) = nav {
+            if let Some(&target) = import_targets.get(*i) {
+                let (rs, re) = kotlin_import_ident_range(i);
+                if re > rs {
+                    nav_spans.spans.push(NavSpan {
+                        start: path_start.saturating_add(rs),
+                        end: path_start.saturating_add(re),
+                        kind: NavKind::Import,
+                        target,
+                    });
+                }
+            }
+            utf16_len = utf16_len
+                .saturating_add(7)
+                .saturating_add(i.encode_utf16().count())
+                .saturating_add(1);
+        }
     }
     if !imports.is_empty() {
         text.push('\n');
+        if collect_nav {
+            utf16_len = utf16_len.saturating_add(1);
+        }
     }
-    let mut utf16_len = text.encode_utf16().count();
+    if !collect_nav {
+        utf16_len = text.encode_utf16().count();
+    }
     let mut map = SourceMap::default();
     for (idx, &(_, k)) in parts.iter().enumerate() {
         if idx > 0 {
@@ -1164,9 +1499,22 @@ fn assemble_group(outs: &[ExportedKotlinUnit], final_stem: &str) -> (String, Sou
         for &(hidden, owner) in &k.body_source_map.absorbed {
             map.absorbed.push((hidden, owner));
         }
+        if let (Some(nav_spans), Some(body_nav)) = (nav.as_mut(), k.body_nav.as_ref()) {
+            for s in &body_nav.spans {
+                nav_spans.spans.push(NavSpan {
+                    start: s.start.saturating_add(shift),
+                    end: s.end.saturating_add(shift),
+                    kind: s.kind,
+                    target: s.target,
+                });
+            }
+        }
     }
     map.normalize();
-    (text, map)
+    if let Some(ref mut nav_spans) = nav {
+        nav_spans.normalize();
+    }
+    (text, map, nav)
 }
 
 /// The file the printer gives unit `id`: the package path and name of its top-level class
@@ -1316,6 +1664,8 @@ mod tests {
                 body: body.to_owned(),
                 body_source_map: map,
                 qualified: qualified.iter().map(|s| (*s).to_owned()).collect(),
+                body_nav: None,
+                import_targets: Vec::new(),
             }),
             fallback_text: None,
             methods: Vec::new(),
@@ -1351,7 +1701,8 @@ mod tests {
         );
         let outs = vec![a, b];
         assert!(can_merge_group(&outs));
-        let (text, map) = assemble_group(&outs, "Combined");
+        let (text, map, nav) = assemble_group(&outs, "Combined", false);
+        assert!(nav.is_none());
         assert!(text.contains("package com.example\n\n"));
         assert!(text.contains("import java.io.File\nimport java.util.List\n\n"));
         assert!(text.ends_with("class A // 😀\n\nclass B\n"));
@@ -1389,7 +1740,7 @@ mod tests {
         // Merged group `MyFile.kt` containing class A + facade `BarKt` must get @file:JvmName("BarKt").
         let cls = fake_kotlin_unit(0, "p", &[], &[], "class A\n", 7, None);
         let fac = fake_kotlin_unit(1, "p", &[], &[], "fun helper() {}\n", 15, Some("BarKt"));
-        let (merged, _) = assemble_group(&[cls, fac], "MyFile");
+        let (merged, _, _) = assemble_group(&[cls, fac], "MyFile", false);
         assert!(
             merged.starts_with("@file:JvmName(\"BarKt\")\n\n"),
             "expected @file:JvmName(\"BarKt\") in:\n{merged}"
@@ -1397,14 +1748,14 @@ mod tests {
 
         // Collision-renamed lone facade `Foo$unit1.kt` for `FooKt` must get @file:JvmName("FooKt").
         let lone = fake_kotlin_unit(2, "p", &[], &[], "fun f() {}\n", 10, Some("FooKt"));
-        let (renamed, _) = assemble_group(std::slice::from_ref(&lone), "Foo$unit1");
+        let (renamed, _, _) = assemble_group(std::slice::from_ref(&lone), "Foo$unit1", false);
         assert!(
             renamed.starts_with("@file:JvmName(\"FooKt\")\n\n"),
             "expected @file:JvmName(\"FooKt\") in:\n{renamed}"
         );
 
         // Matching lone stem `Foo.kt` for `FooKt` omits @file:JvmName.
-        let (normal, _) = assemble_group(std::slice::from_ref(&lone), "Foo");
+        let (normal, _, _) = assemble_group(std::slice::from_ref(&lone), "Foo", false);
         assert!(
             !normal.contains("@file:JvmName"),
             "unexpected @file:JvmName in:\n{normal}"
@@ -1421,5 +1772,111 @@ mod tests {
         assert!(!is_safe_kt_filename("a/b.kt"));
         assert!(!is_safe_kt_filename(&format!("{}.kt", "a".repeat(250))));
         assert!(!is_safe_kt_filename(".kt"));
+    }
+
+    #[test]
+    fn assemble_group_collects_import_and_shifted_body_nav_spans() {
+        let mut a = fake_kotlin_unit(
+            0,
+            "com.example",
+            &["java.io.File"],
+            &[],
+            "class A // 😀\n",
+            7,
+            None,
+        );
+        if let Some(ko) = a.kotlin_output.as_mut() {
+            ko.import_targets = vec![(
+                "java.io.File".to_owned(),
+                NavTarget::Type(dexrs_model::TypeId(10)),
+            )];
+            ko.body_nav = Some(NavSpans {
+                spans: vec![NavSpan {
+                    start: 6,
+                    end: 7,
+                    kind: NavKind::DeclClass,
+                    target: NavTarget::Class(ClassId(0)),
+                }],
+            });
+        }
+        let mut b = fake_kotlin_unit(
+            1,
+            "com.example",
+            &["java.util.List"],
+            &[],
+            "class B\n",
+            7,
+            None,
+        );
+        if let Some(ko) = b.kotlin_output.as_mut() {
+            ko.import_targets = vec![(
+                "java.util.List".to_owned(),
+                NavTarget::Type(dexrs_model::TypeId(11)),
+            )];
+            ko.body_nav = Some(NavSpans {
+                spans: vec![NavSpan {
+                    start: 6,
+                    end: 7,
+                    kind: NavKind::DeclClass,
+                    target: NavTarget::Class(ClassId(1)),
+                }],
+            });
+        }
+        let (text, _, nav) = assemble_group(&[a, b], "Combined", true);
+        let nav = nav.expect("nav spans");
+        let utf16: Vec<u16> = text.encode_utf16().collect();
+        let slice = |s: u32, e: u32| String::from_utf16(&utf16[s as usize..e as usize]).unwrap();
+        let items: Vec<(String, NavKind, NavTarget)> = nav
+            .spans
+            .iter()
+            .map(|sp| (slice(sp.start, sp.end), sp.kind, sp.target))
+            .collect();
+        assert_eq!(
+            items,
+            vec![
+                (
+                    "File".to_owned(),
+                    NavKind::Import,
+                    NavTarget::Type(dexrs_model::TypeId(10))
+                ),
+                (
+                    "List".to_owned(),
+                    NavKind::Import,
+                    NavTarget::Type(dexrs_model::TypeId(11))
+                ),
+                (
+                    "A".to_owned(),
+                    NavKind::DeclClass,
+                    NavTarget::Class(ClassId(0))
+                ),
+                (
+                    "B".to_owned(),
+                    NavKind::DeclClass,
+                    NavTarget::Class(ClassId(1))
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn export_progress_json_line_parses() {
+        let p = ExportProgress::new("export", 3, 10);
+        let line = p.to_json_line();
+        assert_eq!(line, "{\"phase\":\"export\",\"done\":3,\"total\":10}");
+        let v = dexrs_json::JsonValue::parse(&line).unwrap();
+        assert_eq!(
+            v.get("phase")
+                .and_then(dexrs_json::JsonValue::as_string)
+                .as_deref(),
+            Some("export")
+        );
+        assert_eq!(
+            v.get("done").and_then(dexrs_json::JsonValue::as_i64),
+            Some(3)
+        );
+        assert_eq!(
+            v.get("total").and_then(dexrs_json::JsonValue::as_i64),
+            Some(10)
+        );
     }
 }

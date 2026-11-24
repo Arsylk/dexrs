@@ -44,7 +44,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use dexrs_model::{MethodId, TypeId};
+use dexrs_model::{FieldId, MethodId, TypeId};
 
 use crate::kotlin::{KType, PropertyId};
 
@@ -66,6 +66,9 @@ pub struct NameEnv {
     kotlin: KotlinEnv,
 }
 
+/// Backing field, getter, and setter of a cross-unit Kotlin property.
+type PropertyMembers = (Option<FieldId>, Option<MethodId>, Option<MethodId>);
+
 /// The facts only the Kotlin printer reads (`docs/KOTLIN.md` §5); unset, every query
 /// answers as for a Java class.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -76,6 +79,7 @@ struct KotlinEnv {
     facades: BTreeSet<TypeId>,
     properties: BTreeMap<PropertyId, Box<str>>,
     property_owners: BTreeMap<PropertyId, TypeId>,
+    property_members: BTreeMap<PropertyId, PropertyMembers>,
 }
 
 impl NameEnv {
@@ -97,6 +101,7 @@ impl NameEnv {
                 facades: BTreeSet::new(),
                 properties: BTreeMap::new(),
                 property_owners: BTreeMap::new(),
+                property_members: BTreeMap::new(),
             },
         }
     }
@@ -179,6 +184,31 @@ impl NameEnv {
     #[must_use]
     pub fn kotlin_property_owner(&self, p: PropertyId) -> Option<TypeId> {
         self.kotlin.property_owners.get(&p).copied()
+    }
+
+    /// Kotlin: records the backing field, getter, and setter for cross-unit property `p` so
+    /// navigation spans on [`PropRef::Kotlin`](crate::PropRef::Kotlin) resolve to its
+    /// underlying member.
+    pub fn add_kotlin_property_members(
+        &mut self,
+        p: PropertyId,
+        field: Option<FieldId>,
+        getter: Option<MethodId>,
+        setter: Option<MethodId>,
+    ) {
+        self.kotlin
+            .property_members
+            .insert(p, (field, getter, setter));
+    }
+
+    /// The backing field, getter, and setter recorded for cross-unit property `p`
+    /// ([`NameEnv::add_kotlin_property_members`]).
+    #[must_use]
+    pub fn kotlin_property_members(
+        &self,
+        p: PropertyId,
+    ) -> Option<(Option<FieldId>, Option<MethodId>, Option<MethodId>)> {
+        self.kotlin.property_members.get(&p).copied()
     }
 
     /// Records `ty` as an interface (an annotation type included).

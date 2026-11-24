@@ -8,6 +8,7 @@ use super::types::TyMode;
 use super::{CodeFrame, Frame, Printer};
 use crate::expr::{Expr, LocalId};
 use crate::literal::Literal;
+use crate::nav::{NavKind, NavTarget};
 use crate::source_map::SpanId;
 use crate::stmt::Body;
 use crate::stmt::LocalDecl;
@@ -82,7 +83,7 @@ impl<'a> Printer<'a> {
             JClassKind::Record => "record ",
         });
         let simple = self.simple_name(c.ty);
-        self.ident(&simple);
+        self.ident_nav(&simple, NavKind::DeclClass, NavTarget::Class(c.id));
         // The header lies outside the class body, where the class's own member types are
         // not in scope (JLS §6.3): its frame is pushed for the body only, so that a member
         // type named in the header prints `Self.Inner`.
@@ -149,7 +150,7 @@ impl<'a> Printer<'a> {
             }
             self.out.w(" ");
             let name = self.aliases.field_name(self.symbols, comp.field);
-            self.ident(name);
+            self.ident_nav(name, NavKind::DeclField, NavTarget::Field(comp.field));
         }
         self.out.w(")");
     }
@@ -344,7 +345,7 @@ impl<'a> Printer<'a> {
         self.ty(&f.ty, TyMode::Decl);
         self.out.w(" ");
         let name = self.aliases.field_name(self.symbols, f.id);
-        self.ident(name);
+        self.ident_nav(name, NavKind::DeclField, NavTarget::Field(f.id));
         if let Some(init) = &f.init {
             self.push_code(&f.locals, &[], &[], &[init], true, &[]);
             self.out.w(" = ");
@@ -379,7 +380,7 @@ impl<'a> Printer<'a> {
         match k {
             JEnumConstantRef::Field(x) => {
                 let name = self.aliases.field_name(self.symbols, x.field);
-                self.ident(name);
+                self.ident_nav(name, NavKind::DeclField, NavTarget::Field(x.field));
             }
             JEnumConstantRef::Named(x) => self.ident(&x.name),
         }
@@ -483,12 +484,12 @@ impl<'a> Printer<'a> {
             }
             if m.kind == MethodKind::Constructor {
                 let simple = self.simple_name(c.ty);
-                self.ident(&simple);
+                self.ident_nav(&simple, NavKind::DeclMethod, NavTarget::Method(m.id));
             } else {
                 self.ty(&m.ret, TyMode::Decl);
                 self.out.w(" ");
                 let name = self.aliases.method_name(self.symbols, m.id);
-                self.ident(name);
+                self.ident_nav(name, NavKind::DeclMethod, NavTarget::Method(m.id));
             }
             // A compact constructor declares its parameters implicitly, from the record
             // header, and has no `throws` clause (`can_be_compact`).
@@ -705,7 +706,11 @@ impl<'a> Printer<'a> {
                         Some(alias) => alias.name.to_string(),
                         None => e.name.to_string(),
                     };
-                    self.ident(&name);
+                    if let Some(m) = e.method {
+                        self.ident_nav(&name, NavKind::Call, NavTarget::Method(m));
+                    } else {
+                        self.ident(&name);
+                    }
                     self.out.w(" = ");
                     self.element_value(&e.value);
                 }
@@ -722,7 +727,7 @@ impl<'a> Printer<'a> {
         match v {
             JElementValue::Lit(l) => self.literal(l),
             JElementValue::Class(t) => {
-                self.ty(t, TyMode::Raw);
+                self.ty_nav(t, TyMode::Raw, NavKind::ClassLit);
                 self.out.w(".class");
             }
             JElementValue::Enum(f) => {
@@ -731,7 +736,7 @@ impl<'a> Printer<'a> {
                     self.out.w(".");
                 }
                 let name = self.aliases.field_name(self.symbols, *f);
-                self.ident(name);
+                self.ident_nav(name, NavKind::FieldRead, NavTarget::Field(*f));
             }
             JElementValue::Annotation(a) => self.annotation(a),
             JElementValue::Array(items) => {

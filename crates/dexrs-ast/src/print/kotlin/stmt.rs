@@ -7,6 +7,7 @@ use super::types::KtNull;
 use crate::expr::{Expr, ExprKind, JUnOp, LambdaBody};
 use crate::kotlin::{ElvisDefault, KBlock};
 use crate::literal::Literal;
+use crate::nav::{NavKind, NavTarget};
 use crate::print::Printer;
 use crate::stmt::{Case, CaseLabel, LabelId, Stmt};
 use crate::ty::JType;
@@ -605,7 +606,7 @@ impl<'a> Printer<'a> {
                     self.out.w(".");
                 }
                 let name = self.aliases.field_name(self.symbols, *f);
-                self.kt_ident(name);
+                self.kt_ident_nav(name, NavKind::FieldRead, NavTarget::Field(*f));
             }
         }
     }
@@ -821,7 +822,7 @@ impl<'a> Printer<'a> {
                     self.out.w(" catch (");
                     self.kt_local_name(c.param);
                     self.out.w(": ");
-                    self.kt_ty(ty, KtNull::NotNull);
+                    self.kt_ty_nav(ty, KtNull::NotNull, NavKind::Catch);
                     self.out.w(") ");
                     self.kt_body_block(&c.body);
                 }

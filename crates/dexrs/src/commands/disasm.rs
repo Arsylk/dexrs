@@ -67,6 +67,8 @@ pub struct DisasmOptions {
     pub debug_info: bool,
     /// Comment the calls of synthetic accessors with what they access.
     pub accessor_comments: bool,
+    /// Tag every instruction and payload line with its DEX code-unit offset (`# @0x<hex>`).
+    pub offsets: bool,
 }
 
 impl DisasmOptions {
@@ -80,6 +82,7 @@ impl DisasmOptions {
             sequential_labels: true,
             debug_info: true,
             accessor_comments: true,
+            offsets: false,
         }
     }
 
@@ -90,6 +93,7 @@ impl DisasmOptions {
             .with_sequential_labels(self.sequential_labels)
             .with_debug_info(self.debug_info)
             .with_accessor_comments(self.accessor_comments)
+            .with_offsets(self.offsets)
     }
 }
 

@@ -20,6 +20,7 @@ use dexrs_model::{ClassId, Symbols, TypeId};
 
 use crate::alias::{AliasTable, ClassNesting};
 use crate::env::NameEnv;
+use crate::nav::{NavKind, NavSpans, NavTarget};
 use crate::source_map::SourceMap;
 use crate::stmt::LocalDecl;
 use crate::unit::{ClassAst, MemberKey, UnitAst};
@@ -73,6 +74,10 @@ pub struct PrintOptions {
     /// to the same method (JLS §15.12.1). `false`, the default, prints as before the tidy
     /// passes existed.
     pub tidy: bool,
+    /// Collect exact UTF-16 identifier navigation spans ([`JavaOutput::nav`],
+    /// [`KotlinOutput::nav`]). Default `false`: when `false`, printing performs zero
+    /// navigation work and allocates nothing for it.
+    pub nav: bool,
 }
 
 /// Everything the printer reads besides the unit.
@@ -122,6 +127,9 @@ pub struct JavaOutput {
     /// §15.12.3), a method reference or annotation value naming a class a field obscures.
     /// The plan's aliases are to prevent them; a unit that lists one does not compile.
     pub obscured: Vec<String>,
+    /// Identifier navigation spans relative to [`text`](Self::text), in canonical order,
+    /// when [`PrintOptions::nav`] is `true`; `None` when `false`.
+    pub nav: Option<NavSpans>,
 }
 
 /// Prints `unit` as one Java compilation unit with its source map.
@@ -132,9 +140,11 @@ pub fn print_java(unit: &UnitAst, ctx: &PrintContext<'_>) -> JavaOutput {
     let referenced = std::mem::take(&mut dry.referenced);
     let field_obscured = std::mem::take(&mut dry.field_obscured);
     let mut heads = std::mem::take(&mut dry.heads);
+    let top_targets = std::mem::take(&mut dry.top_targets);
     drop(dry);
 
     let mut p = Printer::new(unit, ctx, true);
+    p.top_targets = top_targets;
     let _ = p.decide_imports(&referenced, &field_obscured);
     heads.extend(p.unit_names.iter().cloned());
     heads.extend(p.type_params.iter().cloned());
@@ -146,6 +156,11 @@ pub fn print_java(unit: &UnitAst, ctx: &PrintContext<'_>) -> JavaOutput {
         synthesised: std::mem::take(&mut p.out.synthesised),
     };
     source_map.normalize();
+    let nav = p.out.nav.take().map(|spans| {
+        let mut ns = NavSpans { spans };
+        ns.normalize();
+        ns
+    });
     let path = p.path();
     JavaOutput {
         text: std::mem::take(&mut p.out.buf),
@@ -153,6 +168,7 @@ pub fn print_java(unit: &UnitAst, ctx: &PrintContext<'_>) -> JavaOutput {
         path,
         too_deep: std::mem::take(&mut p.too_deep).into_iter().collect(),
         obscured: std::mem::take(&mut p.obscured_names).into_iter().collect(),
+        nav,
     }
 }
 
@@ -198,12 +214,19 @@ struct Printer<'a> {
     number_duplicates: bool,
     /// Whether the tidy printing forms are on ([`PrintOptions::tidy`]).
     tidy: bool,
+    /// Whether identifier navigation spans are enabled ([`PrintOptions::nav`]).
+    nav_enabled: bool,
     /// Import decisions: the top-level types that print by simple name.
     simple_types: HashSet<(String, String)>,
     /// The simple names of `simple_types`.
     simple_names: HashSet<Box<str>>,
     /// The imports to write.
     imports: Vec<String>,
+    /// Dry run (only when `nav_enabled`): resolved targets for referenced top-level names.
+    top_targets: HashMap<(String, String), NavTarget>,
+    /// Emit run (only when `nav_enabled`): Java imports paired with their resolved target,
+    /// in the same sorted order as `imports`.
+    import_targets: Vec<(String, Option<NavTarget>)>,
     /// Dry run: the top-level types named, as (package, simple name).
     referenced: BTreeSet<(String, String)>,
     /// Dry run: the first identifiers of every printed type name.
@@ -323,14 +346,17 @@ impl<'a> Printer<'a> {
             env: ctx.env,
             classes,
             by_type,
-            out: Out::new(emit),
+            out: Out::new(emit, ctx.options.nav),
             pkg,
             qualify_all: ctx.options.qualify_all.contains(&unit.top),
             number_duplicates: ctx.options.number_duplicates,
             tidy: ctx.options.tidy,
+            nav_enabled: ctx.options.nav,
             simple_types: HashSet::new(),
             simple_names: HashSet::new(),
             imports: Vec::new(),
+            top_targets: HashMap::new(),
+            import_targets: Vec::new(),
             referenced: BTreeSet::new(),
             heads: HashSet::new(),
             field_obscured: BTreeSet::new(),
@@ -579,6 +605,18 @@ impl<'a> Printer<'a> {
             self.out.w(name);
         } else {
             self.out.w(&sanitize_ident(name));
+        }
+    }
+
+    /// Writes an identifier and records a navigation span for it when `PrintOptions::nav`
+    /// is enabled.
+    fn ident_nav(&mut self, name: &str, kind: NavKind, target: NavTarget) {
+        if self.out.nav_enabled() && !name.is_empty() {
+            let start = self.out.start();
+            self.ident(name);
+            self.out.nav_span(start, kind, target);
+        } else {
+            self.ident(name);
         }
     }
 }

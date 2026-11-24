@@ -1412,3 +1412,39 @@ fn write_method_prints_the_block_the_class_holds() {
     assert!(blocks[1].contains(" greylist-max-o "), "{whole}");
     assert!(blocks[3].contains(" greylist-max-p test-api "), "{whole}");
 }
+
+#[test]
+fn offsets_tag_accessors_floats_and_unknown_opcodes() {
+    // Accessor comment stays on its own line; invoke-static carries `# @0x1`.
+    let bytes = accessor_file().build();
+    let dex = Dex::open(&bytes).unwrap();
+    let mut p = Printer::new(&dex, Options::new().with_offsets(true));
+    let text = p.class_text(ClassDefIdx(0)).unwrap();
+    assert!(
+        text.contains("    # getter for: Lfx/Outer;->x:I\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("    invoke-static {v0}, Lfx/Outer;->access$000(Lfx/Outer;)I    # @0x1\n"),
+        "{text}"
+    );
+    assert!(text.contains("    const/4 v0, 0x0    # @0x0\n"), "{text}");
+    assert!(text.contains("    move-result v0    # @0x4\n"), "{text}");
+    assert!(text.contains("    return v0    # @0x5\n"), "{text}");
+
+    // Float literal comment combines cleanly as `# @0x0; 1.0f`, unknown opcode tags `nop`.
+    // const v0, 0x3f800000 (3 units: 0x0014, 0x0000, 0x3f80); unused 0x003e (1 unit); return-void
+    let bytes = one_method(&[0x0014, 0x0000, 0x3f80, 0x003e, 0x000e], vec![], vec![]);
+    let dex = Dex::open(&bytes).unwrap();
+    let mut p = Printer::new(&dex, Options::new().with_offsets(true));
+    let text = p.class_text(ClassDefIdx(0)).unwrap();
+    assert!(
+        text.contains("    const v0, 0x3f800000    # @0x0; 1.0f\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("    #unknown opcode: 0x3e\n    nop    # @0x3\n"),
+        "{text}"
+    );
+    assert!(text.contains("    return-void    # @0x4\n"), "{text}");
+}

@@ -56,6 +56,7 @@ mod kotlin_passes;
 mod kotlin_plan;
 mod kotlin_report;
 mod names;
+mod nav;
 mod options;
 mod plan;
 mod record_order;
@@ -70,10 +71,12 @@ mod verifier;
 pub use driver::{KotlinUnitOutput, UnitOutput, decompile_unit};
 pub use error::{DecompileError, Error, Result};
 pub use export::{
-    ExportReport, ExportTimings, REPORT_FILE, UnitSummary, decompile_units, export, with_threads,
+    ExportProgress, ExportReport, ExportTimings, REPORT_FILE, UnitSummary, decompile_units, export,
+    export_with_progress, with_threads,
 };
 pub use finish::FinishRounds;
 pub use kotlin_report::{CensusRowReport, KotlinReport, KotlinUnitSummary, PassLogSummary};
+pub use nav::NAV_FILE;
 pub use options::{Budgets, DecompileOptions};
 pub use plan::{plan, plan_units};
 pub use report::{ClassReport, MethodReport, TierCounts};
