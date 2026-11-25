@@ -1,30 +1,36 @@
-//! `docs/KOTLIN.md` §4.3, Lambdas, references and SAM conversions: its rows, which stage K3 fills
-//! (`docs/ROADMAP.md` Phase 4). In K1 each row is a no-op under its final name, scope and
-//! place, and [`fold_at_site`] fixes the creation-site fold's signature while folding nothing.
+//! `docs/KOTLIN.md` §4.3, Lambdas, references and SAM conversions: the 6 rows of §4.3's table
+//! and the shared creation-site fold [`fold_at_site`], which §4.3's class-lambda row, §4.4's
+//! composable-lambda row and K4's suspend-lambda row call.
+
+mod captured_var;
+mod class_lambda;
+pub(crate) mod fold;
+mod func_ref;
+mod kotlin_lambda;
+mod sam;
 
 use dexrs_ast::{Body, Expr, KotlinHide, UnitAst};
 use dexrs_idioms::UnitFacts;
 use dexrs_ir::Fuel;
 use dexrs_model::ClassId;
 
-crate::pass::no_op_rows! {
-    "4.3":
-    late Body KOTLIN_LAMBDA "Kotlin lambda";
-    late Body CAPTURED_VAR "captured var";
-    early Class CLASS_LAMBDA "class lambda";
-    late Class FUNCTION_REFERENCE "function reference";
-    late Body SAM_FORM "SAM form";
-    late Class OBJECT_EXPRESSION "object expression";
-}
+use crate::pass::{KotlinRow, RowScope};
+
+/// This section's rows, in the order of `docs/KOTLIN.md` §4.3's table.
+pub(crate) static ROWS: &[KotlinRow] = &[
+    KotlinRow::late(&kotlin_lambda::KOTLIN_LAMBDA, RowScope::Body, "4.3"),
+    KotlinRow::late(&captured_var::CAPTURED_VAR, RowScope::Body, "4.3"),
+    KotlinRow::early(&class_lambda::CLASS_LAMBDA, RowScope::Class, "4.3"),
+    KotlinRow::late(&func_ref::FUNCTION_REFERENCE, RowScope::Class, "4.3"),
+    KotlinRow::late(&sam::SAM_FORM, RowScope::Body, "4.3"),
+    KotlinRow::late(&sam::OBJECT_EXPRESSION, RowScope::Class, "4.3"),
+];
 
 /// Folds a single-site lambda or suspend-lambda `class` at its creation site (`new C(captures)`
 /// or `C.INSTANCE`) in `unit` (`docs/KOTLIN.md` §4.3), calling `make` with the enclosing
 /// method's [`Body`] and the capture expressions to build the replacement expression and hiding
 /// `class` with `hide`.
-///
-/// K1 fixes the signature and folds nothing (returns `false`); stage K3 fills it in and stage
-/// K4's suspend-lambda row calls it too.
-#[allow(dead_code)] // K3's class-lambda / composable-lambda rows and K4's suspend-lambda row call this.
+#[allow(dead_code)] // Crate-internal K1 seam called by K3's lambdas and K4's suspend-lambda row.
 #[must_use]
 pub(crate) fn fold_at_site(
     unit: &mut UnitAst,
@@ -34,6 +40,5 @@ pub(crate) fn fold_at_site(
     make: impl FnOnce(&mut Body, &[Expr]) -> Option<Expr>,
     fuel: &mut Fuel,
 ) -> bool {
-    let _ = (unit, facts, class, hide, make, fuel);
-    false
+    fold::fold_at_site(unit, facts, class, hide, make, fuel)
 }

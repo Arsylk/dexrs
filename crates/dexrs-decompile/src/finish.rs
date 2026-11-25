@@ -682,7 +682,32 @@ fn rebuild(
     drop_orphan_synths(&mut ast, rebuilt);
     for &m in rebuilt {
         let fresh = state(states, m).and_then(|st| crate::skeleton::method(cx, st));
-        if let (Some(fresh), Some(slot)) = (fresh, ast.method_mut(m)) {
+        if let (Some(mut fresh), Some(slot)) = (fresh, ast.method_mut(m)) {
+            if cx.target == IdiomTarget::Kotlin {
+                if let Some(mut kf) = slot.kotlin.take() {
+                    let off = usize::from(kf.receiver.is_some());
+                    if kf.receiver.is_some() {
+                        kf.receiver_local = fresh.params.first().map(|p| p.local);
+                    }
+                    if fresh.params.len() == off + kf.params.len() {
+                        for (i, kp) in kf.params.iter_mut().enumerate() {
+                            if let Some(fp) = fresh.params.get(off + i) {
+                                kp.local = fp.local;
+                                if let Some(ld) = fresh.body.local_mut(fp.local) {
+                                    if ld.kotlin.is_none() && !kp.vararg {
+                                        ld.kotlin = Some(KLocal {
+                                            ty: kp.ty.clone(),
+                                            null: kp.ty.null(),
+                                            explicit_type: false,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        fresh.kotlin = Some(kf);
+                    }
+                }
+            }
             *slot = fresh;
         }
     }

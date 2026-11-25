@@ -553,6 +553,15 @@ pub(crate) fn add_kotlin_facts(
             if is_facade && plan.unit_of(cid).is_some_and(|u| ku.is_kotlin_unit(u)) {
                 env.add_kotlin_facade(ty);
             }
+        } else if kp.library().metadata(ty).is_some_and(|m| {
+            matches!(
+                m.metadata,
+                dexrs_kotlin::KotlinMetadata::FileFacade(_)
+                    | dexrs_kotlin::KotlinMetadata::MultiFileClassFacade(_)
+                    | dexrs_kotlin::KotlinMetadata::MultiFileClassPart { .. }
+            )
+        }) {
+            env.add_kotlin_facade(ty);
         }
     }
     // 3. `override` marks for methods of the unit's classes (`docs/KOTLIN.md` §5.2).
@@ -737,6 +746,9 @@ pub(crate) fn add_kotlin_facts(
         });
         if let Some(name) = name {
             env.add_kotlin_property(p, name);
+            if let Some(def) = program.get_class_by_id(p.class) {
+                env.add_kotlin_property_owner(p, def.ty);
+            }
         }
     }
 }

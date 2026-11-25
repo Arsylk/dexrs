@@ -335,10 +335,20 @@ name = "dexrs-verify"
 version = "0.1.0"
 dependencies = [
  "dexrs-ast",
+ "dexrs-classfile",
+ "dexrs-container",
+ "dexrs-decompile",
+ "dexrs-format",
  "dexrs-idioms",
  "dexrs-ir",
  "dexrs-json",
+ "dexrs-lift",
  "dexrs-model",
+ "dexrs-plugin",
+ "dexrs-structure",
+ "dexrs-testkit",
+ "dexrs-types",
+ "miniz_oxide",
 ]
 
 [[package]]
