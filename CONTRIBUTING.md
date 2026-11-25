@@ -18,6 +18,7 @@ Thank you for your interest in contributing to `dexrs`!
 4. **Strict determinism** — output must be byte-identical at `1` and `16` threads (never iterate a `HashMap`/`HashSet` into emitted output).
 5. **Zero-cost optional features** — plugins, `--nav`, `--progress=json`, and `disasm --offsets` must leave default output and performance unchanged when disabled.
 6. **MSRV 1.85** — keep compatibility with Rust 1.85 (`clippy` enforces `incompatible_msrv`).
+7. **Keep Markdown docs in sync** — every approved feature or behavior change updates `README.md` and the relevant `docs/*.md` contracts in the same change before committing, so documentation never drifts from the code.
 
 ## Running Checks
 

@@ -4,7 +4,7 @@
 
 **From-scratch Android DEX/APK disassembler, program-analysis engine, and Java/Kotlin decompiler in safe Rust.**
 
-*Zero-copy Dalvik parsing · Single SSA IR · Built-in constant & reflection deobfuscation · Re-lowering equivalence verifier*
+*Zero-copy Dalvik parsing · Single SSA IR · Zero-overhead plugin architecture (`string-decrypt`, `smart-naming`) · Re-lowering equivalence verifier*
 
 [![Rust 1.85+](https://img.shields.io/badge/Rust-1.85%2B-orange?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![CI](https://github.com/Arsylk/dexrs/actions/workflows/ci.yml/badge.svg)](https://github.com/Arsylk/dexrs/actions/workflows/ci.yml)
@@ -12,7 +12,7 @@
 [![Unsafe: Forbidden](https://img.shields.io/badge/unsafe-forbid-brightgreen.svg)](docs/CONVENTIONS.md)
 [![Crates: 21](https://img.shields.io/badge/workspace-21%20crates-informational.svg)](docs/ARCHITECTURE.md)
 
-[Quickstart](#-quickstart) · [Highlights](#-why-dexrs) · [Deobfuscation](#-deobfuscation-in-action) · [Architecture](#-architecture) · [Roadmap](#-roadmap) · [Acknowledgements](#-acknowledgements)
+[Quickstart](#-quickstart) · [Highlights](#-why-dexrs) · [Plugins in Action](#-plugins-in-action-string-decrypt--smart-naming) · [Architecture](#-architecture) · [Roadmap](#-roadmap) · [Acknowledgements](#-acknowledgements)
 
 </div>
 
@@ -29,7 +29,9 @@
 
 - **Memory-safe & hostile-input hardened** — `#![forbid(unsafe_code)]` across library crates (only `memmap2` in `dexrs-container`), only **4 external runtime dependencies** (`memmap2`, `miniz_oxide`, `sha2`, `rayon`), bounded fuel on every stage, and zero panics on truncated or mutated DEX/APK inputs.
 - **Deterministic & fast at production scale** — Exports a **112,887-class / 7.0M-instruction** production Kotlin APK (`151 MB`, 10 DEX files) in **~52 s** on 16 threads, **byte-identical at 1 vs 16 threads**.
-- **Built-in static deobfuscation (`string-decrypt` & `smart-naming`)** — Fuel-bounded constant & key-table evaluator, emulated JDK/JCE decryption (`Cipher`, `Mac`, `MessageDigest`, `Base64`, `BigInteger`), reflective call/field de-indirection, and hierarchy-aware identifier naming — strictly neutral (byte-identical output) when disabled.
+- **Extensible, zero-cost plugin architecture (`dexrs-plugin`)** — Ships with two first-party plugins wired through optional Cargo features (`--no-default-features` compiles them out cleanly) and strictly neutral (byte-identical output) when disabled:
+  - **`string-decrypt` plugin (`dexrs-deobf`)** — Fuel-bounded constant & key-table evaluator, emulated JDK/JCE decryption (`Cipher`, `Mac`, `MessageDigest`, `Base64`, `BigInteger`), and reflective call/field de-indirection.
+  - **`smart-naming` plugin (`dexrs-naming`)** — Hierarchy-aware variable, field, class, and accessor naming via pluggable name providers.
 - **First-class Kotlin recovery (`--target kotlin`)** — Decodes `kotlin.Metadata`, resolves R8-obfuscated Kotlin runtime roles by structure (not name), recovers properties, `data class` / `object` / `companion` / `by` delegation, default arguments, `when`, string templates, lambdas, and Jetpack Compose boilerplate.
 - **Semantic verification (`--verify`)** — Re-lowers emitted AST back to SSA independently and checks simulation-based equivalence against the original IR (`100%` tier-1 acceptance across Java fixtures, `1,278/1,278` mutation-test kill rate). Never silently drops semantics: unrecoverable methods degrade through explicit fallback tiers (`expr → stmt → IR listing → smali`).
 - **Editor-ready without slowing down the decompiler** — Opt-in `--nav` exports exact UTF-16 identifier cross-references, per-method tiers, rename provenance, and fold records (`nav.jsonl`), paired with `disasm --offsets` and `--progress=json` (zero overhead when off).
@@ -59,7 +61,7 @@ dexrs info app.apk
 # Disassemble a class to reassemblable smali (optionally with DEX code-unit offsets)
 dexrs disasm app.apk --class com.example.Auth --offsets
 
-# Decompile one class to Java with built-in deobfuscation and smart naming
+# Decompile one class to Java with the string-decrypt and smart-naming plugins enabled
 dexrs decompile app.apk --class com.example.Auth \
   --plugins string-decrypt,smart-naming \
   -P string-decrypt.min-sdk=21
@@ -73,9 +75,9 @@ dexrs plugins
 
 ---
 
-## 🔬 Deobfuscation in Action
+## 🔬 Plugins in Action (`string-decrypt` + `smart-naming`)
 
-On `AliCrackme_1.apk` (`k2015.a1.Check`) — protected with XOR string tables, `BigInteger` division decoding, and chained reflection (`Class.forName` / `getMethod` / `getField` / `invoke`) — `dexrs` collapses **5,578 lines** of obfuscated bytecode down to **68 lines** of clean, recompilable Java:
+On `AliCrackme_1.apk` (`k2015.a1.Check`) — protected with XOR string tables, `BigInteger` division decoding, and chained reflection (`Class.forName` / `getMethod` / `getField` / `invoke`) — enabling the `string-decrypt` and `smart-naming` plugins collapses **5,578 lines** of obfuscated bytecode down to **68 lines** of clean, recompilable Java:
 
 ```java
 /*
@@ -240,7 +242,7 @@ See [`docs/TESTING.md`](docs/TESTING.md) and [`CONTRIBUTING.md`](CONTRIBUTING.md
 
 A deep and heartfelt thank-you to **[skylot](https://github.com/skylot)**, the author of **[jadx](https://github.com/skylot/jadx)**, and the entire jadx community.
 
-`jadx` has been the cornerstone of open-source Android, DEX, and Java reverse engineering for over a decade — setting the bar for decompiler quality, usability, and real-world resilience against Android toolchains and obfuscators. `dexrs`'s built-in `smart-naming` and `string-decrypt` plugins originated from custom jadx plugins, and much of our understanding of Dalvik/d8/R8 corner cases owes a direct debt to skylot's extraordinary work and open-source stewardship.
+`jadx` has been the cornerstone of open-source Android, DEX, and Java reverse engineering for over a decade — setting the bar for decompiler quality, usability, and real-world resilience against Android toolchains and obfuscators. `dexrs`'s `smart-naming` and `string-decrypt` plugins originated from custom jadx plugins, and much of our understanding of Dalvik/d8/R8 corner cases owes a direct debt to skylot's extraordinary work and open-source stewardship.
 
 ---
 

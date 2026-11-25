@@ -8,4 +8,4 @@
 - [ ] No panics / unchecked indexing on untrusted input; bounded by `Fuel`
 - [ ] Positive and negative tests added for every new rule or bug fix
 - [ ] `scripts/check.sh` passes cleanly (`fmt`, `clippy -D warnings`, tests, `doc`, plugin neutrality)
-- [ ] Relevant contract docs under `docs/` updated (if public API or behavior changed)
+- [ ] Relevant `.md` docs (`README.md` and `docs/*.md`) updated before commit so documentation stays in sync with code
