@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Architecture & Design Contracts
+    url: https://github.com/Arsylk/dexrs/blob/master/docs/ARCHITECTURE.md
+    about: Read the crate graph, invariants, and per-crate contracts.
+  - name: Roadmap & Phase Status
+    url: https://github.com/Arsylk/dexrs/blob/master/docs/ROADMAP.md
+    about: Check planned phases and acceptance criteria.

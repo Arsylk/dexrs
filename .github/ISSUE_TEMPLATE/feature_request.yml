@@ -1,0 +1,24 @@
+name: Feature Request
+description: Propose a new decompilation pass, deobfuscation rule, or CLI capability
+title: "[feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Motivation
+      description: What bytecode pattern, obfuscation technique, or workflow is hard today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Design & Soundness Conditions
+      description: Describe the desired output and the conditions under which the rewrite is semantically exact.
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Example Input / Output
+      description: Optional before/after snippet.

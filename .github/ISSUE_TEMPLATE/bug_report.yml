@@ -1,0 +1,49 @@
+name: Bug Report
+description: Report a panic, wrong decompilation, verifier mismatch, or CLI error
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for reporting an issue! Minimal smali/Java/Kotlin reproducers make fixes fast.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - DEX format / container / disasm (smali)
+        - SSA lift / type inference / structuring
+        - Java decompiler output
+        - Kotlin decompiler output (`--target kotlin`)
+        - Deobfuscation (`string-decrypt`) / naming (`smart-naming`)
+        - Re-lowering verifier (`--verify`)
+        - Navigation export (`--nav`, `--offsets`, `--progress`)
+        - CLI / build / other
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the panic, wrong output, compile error, or unexpected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal Reproducer & CLI Command
+      description: Exact `dexrs` command (flags, plugins, target) and a minimal smali/Java/Kotlin snippet or DEX.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Output / Behavior
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      placeholder: "Commit SHA, OS, Rust version, JDK/kotlinc version (if applicable)"

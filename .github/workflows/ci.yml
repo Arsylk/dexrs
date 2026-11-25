@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTDOCFLAGS: "-D warnings"
+
+jobs:
+  check:
+    name: Format, Clippy, Docs & Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (all targets, -D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Rustdoc (-D warnings)
+        run: cargo doc --workspace --no-deps
+
+      - name: Build release CLI (default & no-default-features)
+        run: |
+          cargo build --release -p dexrs --bin dexrs
+          cargo build --release -p dexrs --bin dexrs --no-default-features
+
+      - name: Unit & pure-Rust tests (core crates)
+        run: >
+          cargo test
+          -p dexrs-json
+          -p dexrs-insn
+          -p dexrs-format
+          -p dexrs-container
+          -p dexrs-classfile
+          -p dexrs-model
+          -p dexrs-ir
+          -p dexrs-lift
+          -p dexrs-smali
+          -p dexrs-plugin
+          -p dexrs-ast
+          -p dexrs-types
+          -p dexrs-structure
+          -p dexrs-verify
+          --lib
