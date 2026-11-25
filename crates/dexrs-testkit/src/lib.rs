@@ -33,6 +33,7 @@ mod deobf;
 mod javacheck;
 mod jdkhelper;
 mod ktcheck;
+mod timing;
 /// The JSON reader and writer, which lives in `dexrs-json` (strings as UTF-16 code units).
 pub use dexrs_json as json;
 
@@ -65,6 +66,7 @@ pub use ktcheck::{
     kotlin_fixture_plugins, kotlin_fixture_sets, kotlin_fixture_sources, kotlin_toolchain, ktcheck,
     ktcheck_or_skip, resolve_kotlin_coord,
 };
+pub use timing::{CpuTimer, Measured, process_cpu_time, strict_wall_clock, thread_cpu_time};
 
 /// Absolute path of the workspace root (the directory holding `Cargo.toml`).
 pub fn workspace_root() -> PathBuf {

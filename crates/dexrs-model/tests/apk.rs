@@ -25,7 +25,7 @@ mod common;
 use std::time::Instant;
 
 use dexrs_model::{Anomaly, ExternalKind, InvokeKind, Resolution, Subtype};
-use dexrs_testkit::real_apks;
+use dexrs_testkit::{CpuTimer, real_apks, strict_wall_clock};
 
 /// Resets `VmHWM` to the current `VmRSS` (Linux 4.0 and later); false
 /// where the kernel or a sandbox does not allow it.
@@ -48,7 +48,10 @@ fn memory() -> (u64, u64) {
 }
 
 const ADD_AND_FINISH_BUDGET: f64 = 1.0;
-const XREFS_BUDGET: f64 = 0.5;
+const XREFS_WALL_BUDGET: f64 = 0.5;
+/// Process CPU-time budget for `build_xrefs` summed across all rayon worker threads (invariant to
+/// host contention and `RAYON_NUM_THREADS`; mobywatel measures ~0.8 s CPU).
+const XREFS_CPU_BUDGET: f64 = 2.5;
 const MEMORY_BUDGET_MIB: f64 = 400.0;
 
 #[test]
@@ -68,17 +71,23 @@ fn apk_model_budgets() {
         let reset = reset_peak();
         let (rss0, _) = memory();
 
-        let t = Instant::now();
+        let t = CpuTimer::start_process();
         let mut program = common::load(&entries);
-        let add = t.elapsed().as_secs_f64();
-        let t = Instant::now();
+        let add_m = t.finish();
+        let t = CpuTimer::start_process();
         program.finish().unwrap();
-        let finish = t.elapsed().as_secs_f64();
+        let finish_m = t.finish();
         let (rss1, _) = memory();
-        let t = Instant::now();
+        let t = CpuTimer::start_process();
         program.build_xrefs();
-        let xrefs = t.elapsed().as_secs_f64();
+        let xrefs_m = t.finish();
         let (rss2, hwm) = memory();
+
+        let add = add_m.wall.as_secs_f64();
+        let finish = finish_m.wall.as_secs_f64();
+        let xrefs = xrefs_m.wall.as_secs_f64();
+        let add_finish_cpu = (add_m.cpu_or_wall() + finish_m.cpu_or_wall()).as_secs_f64();
+        let xrefs_cpu = xrefs_m.cpu_or_wall().as_secs_f64();
 
         let s = program.symbols();
         let stats = program.xref_stats().unwrap();
@@ -117,9 +126,10 @@ fn apk_model_budgets() {
             stats.method_handle_sites
         );
         println!(
-            "  extract {extract:.3} s; add_dex {add:.3} s + finish {finish:.3} s = {:.3} s \
-             (budget {ADD_AND_FINISH_BUDGET} s); build_xrefs {xrefs:.3} s on {} threads (budget \
-             {XREFS_BUDGET} s)",
+            "  extract {extract:.3} s; add_dex {add:.3} s + finish {finish:.3} s = {:.3} s wall, \
+             {add_finish_cpu:.3} s cpu (budget {ADD_AND_FINISH_BUDGET} s); build_xrefs \
+             {xrefs:.3} s wall, {xrefs_cpu:.3} s cpu on {} threads (cpu budget \
+             {XREFS_CPU_BUDGET} s, strict wall budget {XREFS_WALL_BUDGET} s)",
             add + finish,
             rayon::current_num_threads()
         );
@@ -204,11 +214,27 @@ fn apk_model_budgets() {
         );
 
         if program.dex_count() >= 10 {
-            if add + finish > ADD_AND_FINISH_BUDGET {
-                over.push(format!("{context}: add_dex + finish {:.3} s", add + finish));
+            if add_finish_cpu > ADD_AND_FINISH_BUDGET {
+                over.push(format!(
+                    "{context}: add_dex + finish cpu {add_finish_cpu:.3} s (wall {:.3} s)",
+                    add + finish
+                ));
             }
-            if xrefs > XREFS_BUDGET {
-                over.push(format!("{context}: build_xrefs {xrefs:.3} s"));
+            if xrefs_cpu > XREFS_CPU_BUDGET {
+                over.push(format!(
+                    "{context}: build_xrefs cpu {xrefs_cpu:.3} s (wall {xrefs:.3} s)"
+                ));
+            }
+            if strict_wall_clock() {
+                if add + finish > ADD_AND_FINISH_BUDGET {
+                    over.push(format!(
+                        "{context}: add_dex + finish strict wall {:.3} s",
+                        add + finish
+                    ));
+                }
+                if xrefs > XREFS_WALL_BUDGET {
+                    over.push(format!("{context}: build_xrefs strict wall {xrefs:.3} s"));
+                }
             }
             if model_mib > MEMORY_BUDGET_MIB {
                 over.push(format!("{context}: {model_mib:.1} MiB"));

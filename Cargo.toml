@@ -90,6 +90,9 @@ dbg_macro = "deny"
 print_stdout = "warn"
 print_stderr = "warn"
 
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 lto = "thin"
 codegen-units = 4
@@ -98,12 +101,13 @@ debug = 1
 [profile.bench]
 inherits = "release"
 
-# The release test steps of scripts/check.sh (dexrs-deobf's tests and the apk tests) build with
-# `cargo test --profile release-test`: the release profile (opt-level 3, debug assertions and
-# overflow checks off) without LTO and with more codegen units, which builds about 3.5 times
-# faster. `cargo build --release`, the shipped binary that the neutrality check runs, keeps
-# `release` (docs/TESTING.md, "Profiles").
+# The release test steps of scripts/check.sh (the heavy whole-corpus oracles, dexrs-deobf's
+# tests and the apk tests) build with `cargo test --profile release-test`: the release profile
+# (opt-level 3, debug assertions and overflow checks off) without LTO and with more codegen
+# units, which builds about 3.5 times faster. `cargo build --release`, the shipped binary that
+# the neutrality check runs, keeps `release` (docs/TESTING.md, "Profiles").
 [profile.release-test]
 inherits = "release"
 lto = false
 codegen-units = 16
+debug = "line-tables-only"

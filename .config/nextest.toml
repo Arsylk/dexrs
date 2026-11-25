@@ -52,14 +52,16 @@ filter = """
     | binary_id(dexrs-smali::roundtrip)
     | binary_id(dexrs-deobf::stubs) | binary_id(dexrs-deobf::helper)
     | binary_id(dexrs-deobf::helper_fix) | binary_id(dexrs-deobf::helper_samples)
+    | binary_id(dexrs-kotlin::check_kotlinc) | binary_id(dexrs-kotlin::k2a_fixes)
+    | binary_id(dexrs-kotlin::k2b_expressions)
     | binary_id(dexrs::jdkhelper) | binary_id(dexrs::deobf_crackme)
     | binary_id(dexrs::deobf_p5_counts) | binary_id(dexrs::deobf_samples)
 """
 test-group = 'jvm'
 
-# Tests that time themselves against a wall-clock bound run alone: with other tests beside them
-# their ratios and budgets measure the machine, not the code (`apk_model_budgets` met 2.3 s
-# against its 1 s budget while three other apk tests ran).
+# Scale and budget tests run alone: they gate on CPU time (and wall clock when
+# DEXRS_STRICT_WALL_CLOCK=1), and isolating them keeps wall-clock telemetry and VmHWM peak
+# memory measurements free from concurrent test noise.
 [[profile.default.overrides]]
 filter = 'test(/linear/) | test(/_within_budget$/) | test(/apk_model_budgets$/)'
 threads-required = "num-test-threads"

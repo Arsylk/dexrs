@@ -690,8 +690,9 @@ mod tests {
         let scratch = dexrs_testkit::ScratchDir::new("dexrs-nav-kt-props");
 
         // 1. kotlin-objects.dex: cross-unit companion @JvmField (Token.EMPTY) and moved-field
-        //    companion properties with getters (Counter.total, Counter.created, Holder.names,
-        //    Holder.initialised) must emit FieldRead spans pointing at the outer class's field.
+        //    companion properties (Counter.total, Counter.created, Holder.names, Holder.initialised)
+        //    must emit decl_field spans pointing at the outer class's backing field, and properties
+        //    read in tier-1 Kotlin bodies (Counter.total, Counter.created) must emit field_read spans.
         let obj_path = dexrs_testkit::fixtures_dir().join("kotlin-objects.dex");
         let obj_art = common::open(&obj_path);
         let obj_sha = obj_art.sha256_hex();
@@ -730,15 +731,24 @@ mod tests {
                 }
             }
         }
-        assert!(
-            decl_fields.contains(&("Lfx/kotlin/objects/Token;".to_owned(), "EMPTY".to_owned())),
-            "missing decl_field for Lfx/kotlin/objects/Token;->EMPTY; saw {decl_fields:?}"
-        );
         for expected in [
+            ("Lfx/kotlin/objects/Token;", "EMPTY"),
             ("Lfx/kotlin/objects/Counter;", "total"),
             ("Lfx/kotlin/objects/Counter;", "created"),
             ("Lfx/kotlin/objects/Holder;", "names"),
             ("Lfx/kotlin/objects/Holder;", "initialised"),
+        ] {
+            assert!(
+                decl_fields.contains(&(expected.0.to_owned(), expected.1.to_owned())),
+                "missing companion decl_field for {}->{}; saw {:?}",
+                expected.0,
+                expected.1,
+                decl_fields
+            );
+        }
+        for expected in [
+            ("Lfx/kotlin/objects/Counter;", "total"),
+            ("Lfx/kotlin/objects/Counter;", "created"),
         ] {
             assert!(
                 field_reads.contains(&(expected.0.to_owned(), expected.1.to_owned())),

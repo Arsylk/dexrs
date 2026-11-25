@@ -145,10 +145,23 @@ full in `fixtures/README.md`:
 ## Running
 
 ```
-scripts/check.sh            # fmt --check, clippy -D warnings, test, doc
-scripts/check.sh --apk      # also the env-gated real-APK tests
-scripts/build-fixtures.sh   # regenerate fixtures and references
+scripts/check.sh                     # fmt --check, clippy -D warnings, test, doc, neutrality
+scripts/check.sh --apk               # also the env-gated real-application tests
+scripts/check.sh --skip-if-unchanged # reuse a passing receipt when the git tree is unchanged
+scripts/build-fixtures.sh            # regenerate fixtures and references
 ```
+
+### Tree-fingerprint receipt (`--skip-if-unchanged`)
+
+At the start of a full run, `check.sh` computes a deterministic SHA-256 fingerprint over
+`git rev-parse HEAD`, `git diff --binary HEAD`, and the sorted paths and SHA-256 digests of all
+untracked non-ignored files (`git ls-files --others --exclude-standard`). When the run exits 0
+and the fingerprint at completion still matches the start (the tree was not edited mid-run),
+`check.sh` writes a JSON receipt to `--receipt <path>` (default:
+`${CARGO_TARGET_DIR:-target}/check-receipt.json`) holding `tree_hash`, `apk`, `exit`,
+`elapsed_s`, `timestamp`, and the `== result (...)` lines. Passing `--skip-if-unchanged` checks
+that receipt first and exits 0 immediately (replaying the cached result lines) when
+`tree_hash` matches, `exit == 0`, and `apk == 1` whenever `--apk` was requested.
 
 ### Test runner
 
@@ -157,31 +170,41 @@ and under `cargo test` otherwise. `DEXRS_NEXTEST=0` (or `false`, `no`, `off`)
 forces `cargo test`, and so does a nextest that cannot use
 `.config/nextest.toml` (it exits with 96, or 92 when it is older than the
 0.9.152 the file requires, before building anything; `check.sh` says so and
-goes on with `cargo test`). Both runners select the same tests:
+goes on with `cargo test`). Both runners cover the exact same workspace test set:
 
-- `cargo nextest run --workspace` and then `cargo test --workspace --doc`, since
-  nextest does not run doctests (they run even when nextest failed, so the
-  step's counts are complete). The release step is the same with
-  `--cargo-profile release-test -p dexrs-deobf` (`cargo test --doc --profile
-  release-test -p dexrs-deobf`).
+- Under nextest, `test (dev)` runs `cargo nextest run --workspace -E "not ($HEAVY_ORACLES)"` at
+  the `dev` profile (`opt-level = 0`, keeping every unit test, every stack-depth overflow test
+  such as `dexrs-deobf::budget`, and all non-oracle `dexrs-deobf` tests in debug) followed by
+  `cargo test --doc --workspace`.
+- `test (release: oracles & deobf)` runs `cargo nextest run --cargo-profile release-test
+  -p dexrs -p dexrs-deobf ... -E "($HEAVY_ORACLES) | package(dexrs-deobf)"` (the 11 packages
+  holding those binaries) followed by `cargo test --doc --profile release-test -p dexrs-deobf`.
+  Heavy whole-corpus integration oracle, fuzz, and scale binaries (`HEAVY_ORACLES` in
+  `scripts/check.sh`) run once at `opt-level = 3`, while all other `dexrs-deobf` tests run in
+  both `dev` and `release-test` (checking evaluator arithmetic under the optimiser).
 - The apk step is `cargo nextest run --workspace --profile apk --cargo-profile
   release-test --run-ignored only -E 'test(apk)'`, the ignored tests whose
   names contain `apk`, as `cargo test --workspace --profile release-test --
-  --ignored apk` selects them (40 tests either way on 084afe7; no doctest is
-  ignored).
-- Under `cargo test` the release steps are `cargo test --profile release-test
-  -p dexrs-deobf` and the apk command above.
+  --ignored apk` selects them (no doctest is ignored).
+- Under `cargo test` (`DEXRS_NEXTEST=0` or nextest config fallback), `check.sh` runs
+  `cargo test --workspace` in `dev`, `cargo test --profile release-test -p dexrs-deobf`, and
+  the apk command above.
 
-Concurrency, in `.config/nextest.toml`:
+Concurrency, in `.config/nextest.toml` and `scripts/check.sh`:
 
 - At most 8 tests at once by default. nextest reads `NEXTEST_TEST_THREADS` (or
   `-j`), not `RUST_TEST_THREADS`; `check.sh` exports
   `NEXTEST_TEST_THREADS=$RUST_TEST_THREADS` when only the latter is set, so
   `RUST_TEST_THREADS=4 scripts/check.sh` runs at most 4 tests at once under
   either runner. `check.sh` takes no `-j`; set the variable instead.
+- To avoid nested rayon thread oversubscription across parallel nextest slots, `check.sh`
+  defaults `RAYON_NUM_THREADS` to `2` during `test (dev)` and `test (release: oracles & deobf)`,
+  and to `4` during `apk tests` (which caps `max-threads = 2`). Callers can override
+  `RAYON_NUM_THREADS` explicitly; tests that build explicit `rayon::ThreadPoolBuilder` pools
+  (such as the 1-vs-16-thread determinism oracles) are unaffected.
 - At most 3 at once from the binaries whose tests start long-lived or several
   JVMs (the `jvm` group: the oracle protocols and every binary that calls
-  javacheck, the JDK helper's tests, smali's round trip). Each such test may
+  javacheck or ktcheck, the JDK helper's tests, smali's round trip). Each such test may
   hold a javacheck server of 150 to about 500 MB (507 MB seen), exec's child
   JVM of up to 512 MB (2 GB when it re-runs a failure), and
   `DEXRS_ORACLE_JOBS` calls at once in the oracles. Tests that run javac or
@@ -190,10 +213,15 @@ Concurrency, in `.config/nextest.toml`:
   whatever `NEXTEST_TEST_THREADS` says. Each loads, decompiles and exports
   whole APKs with its own thread pools, and some compile a whole export with
   javac.
-- Tests that time themselves against a wall-clock bound (names with `linear`,
-  ending in `_within_budget`, and `apk_model_budgets`) run alone
-  (`threads-required = "num-test-threads"`): beside other tests their ratios
-  and budgets measure the machine, not the code.
+- Scale and budget tests (names with `linear`, ending in `_within_budget`, and
+  `apk_model_budgets`) run alone (`threads-required = "num-test-threads"`) to keep wall-clock
+  telemetry and `VmHWM` peak memory clean. On Linux, `anon_scale`,
+  `apk_embedded_set_loads_and_joins_within_budget`, and `apk_model_budgets` gate on
+  load-independent CPU time via `dexrs_testkit::CpuTimer` (`/proc/thread-self/schedstat` for
+  nanosecond single-thread CPU time, `/proc/self/stat` for whole-process CPU time across rayon
+  workers; falling back to wall time on non-Linux) while keeping hard memory budgets
+  (`VmRSS`/`VmHWM`) unchanged. Setting `DEXRS_STRICT_WALL_CLOCK=1` additionally enforces the
+  wall-clock bounds.
 - A test still running after 5 minutes is reported (`SLOW`), and one still
   running after 2 hours is killed with its process group (its javacheck
   servers and their child JVMs) and fails (`TIMEOUT`). The longest test seen
@@ -236,7 +264,9 @@ Every test step of `check.sh` ends with one line:
 == result (<step>): <P> passed, <F> failed, <S> skipped; <runner>, exit <N>
 ```
 
-`<step>` is `test`, `test (release: dexrs-deobf)` or `apk tests`. The counts
+`<step>` is `test (dev)` (or `test` under `cargo test`),
+`test (release: oracles & deobf)` (or `test (release: dexrs-deobf)` under `cargo test`),
+or `apk tests`. The counts
 add up nextest's `Summary [...] N tests run: ...` line (failed counts
 `failed`, `exec failed` and `timed out`; skipped counts ignored tests and,
 in the apk step, every test outside the filter) and the `test result:` lines
@@ -317,27 +347,28 @@ bound, and its equivalence test runs every request in both modes.
   3`) changes nothing measurable: the time is in the workspace's own crates
   (`dexrs-deobf`'s `mutation` 2,431 s of CPU against 2,348 s,
   `dexrs-format`'s 1,132 s against 1,163 s). It is not set.
+- `[profile.dev]` sets `debug = "line-tables-only"` (inherited by `[profile.test]`, leaving
+  `opt-level = 0`, debug assertions, and overflow checks intact). Full `file:line` backtraces
+  remain available while cutting `target-*` disk usage substantially and speeding up linking.
 - `cargo test --release` uses the `release` profile (thin LTO, codegen-units
-  4), not `bench`. `check.sh`'s two release test steps (the `dexrs-deobf`
-  tests and the apk tests) use `--profile release-test` instead
+  4, `debug = 1`), not `bench`. `check.sh`'s release test steps (the heavy whole-corpus
+  oracles + `dexrs-deobf` and the apk tests) use `--profile release-test` instead
   (`[profile.release-test]` in `Cargo.toml`: `inherits = "release"`, `lto =
-  false`, `codegen-units = 16`; output in `target/release-test/`). Opt-level 3
+  false`, `codegen-units = 16`, `debug = "line-tables-only"`; output in
+  `target/release-test/`). Opt-level 3
   stays, with debug assertions and overflow checks off, so tests still tell a
   release build by `cfg!(debug_assertions)` and the evaluator's arithmetic is
   still checked optimised (P2's NaN canonicalisation); the check no longer
   covers what LTO alone changes. A clean `cargo test -p dexrs-deobf --no-run`
   at 2 jobs takes 18 min (1,894 s of CPU) in `release` and 5.4 min (525 s) in
   `release-test`. The neutrality check keeps `cargo build --release`: it
-  checks the shipped binary. The release-only wall-clock budgets (the embedded
+  checks the shipped binary. The release-only budgets (the embedded
   class set's 50 ms, `apk_model_budgets`) run on code built without LTO,
   which can only make them stricter.
-- `check.sh --apk` compiles 22 of its release test units twice:
-  `-p dexrs-deobf` builds `dexrs` without its default features (through
-  `dexrs-testkit`'s `classset` feature), and `--workspace` with them, so
-  `dexrs-testkit` and all 21 `dexrs-deobf` test targets are built again.
-  `-p dexrs-deobf -p dexrs` would share them but also run `dexrs`'s tests in
-  release, which costs more than it saves; `--features dexrs/default` is
-  refused for a package that is not selected. Left as it is.
+- Because `test (release: oracles & deobf)` includes `-p dexrs` (default features enabled),
+  its unified feature set matches `apk tests` (`--workspace`), reusing all `dexrs-deobf`
+  release-test targets without compiling them twice while skipping unrelated non-oracle crates'
+  test binaries on non-`--apk` runs.
 - Under nextest the debug build of the test binaries runs at most
   `CARGO_BUILD_JOBS` rustc processes at once as before; the largest
   (`dexrs_idioms`) peaks at about 1.1 GB.

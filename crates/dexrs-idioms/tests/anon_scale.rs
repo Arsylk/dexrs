@@ -26,12 +26,12 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use dexrs_container::Artifact;
 use dexrs_decompile::{DecompileOptions, Hooks};
 use dexrs_model::{Program, Role};
-use dexrs_testkit::ScratchDir;
+use dexrs_testkit::{CpuTimer, Measured, ScratchDir, strict_wall_clock};
 
 /// The jadx distribution's library directory, holding the smali jar (`SMALI_LIB` overrides
 /// it).
@@ -77,8 +77,8 @@ fn assemble(name: &str, classes: &[(String, String)]) -> Option<(ScratchDir, Pat
 }
 
 /// The (path, text) of every unit of `dex`, with the embedded framework (a method of
-/// `Runnable` is known public), and the time the units took.
-fn decompile(dex: &Path) -> (Vec<(String, String)>, Duration) {
+/// `Runnable` is known public), and the wall and CPU time the units took.
+fn decompile(dex: &Path) -> (Vec<(String, String)>, Measured) {
     let set = dexrs_decompile::embedded_framework().expect("embedded framework");
     let artifact = Artifact::open(dex).expect("open");
     let entries = artifact.dex_entries().expect("entries");
@@ -100,14 +100,14 @@ fn decompile(dex: &Path) -> (Vec<(String, String)>, Duration) {
     let opts = DecompileOptions::default();
     let hooks = Hooks::none();
     let plan = dexrs_decompile::plan(&program, &opts, &hooks);
-    let start = Instant::now();
+    let timer = CpuTimer::start_process();
     let mut out = Vec::new();
     for unit in plan.unit_ids() {
         let o =
             dexrs_decompile::decompile_unit(&program, &plan, unit, &opts, &hooks).expect("unit");
         out.push((o.path, o.text));
     }
-    (out, start.elapsed())
+    (out, timer.finish())
 }
 
 /// A smali file for class `name` (`h/Big$1`).
@@ -224,17 +224,43 @@ fn many_chain_reads(reads: usize, creations: usize) -> Vec<(String, String)> {
     ]
 }
 
+/// Maximum allowed CPU-time ratio for an 8x input size increase (`n` vs `8 * n`): linear work
+/// scales by ~8x, whereas quadratic work scales by ~64x. Using a ratio catches algorithmic
+/// regressions even when SMT/cache contention or CPU frequency throttling stretches absolute CPU
+/// times on a heavily loaded host.
+const MAX_8X_RATIO: f64 = 24.0;
+
 #[test]
 fn many_held_anonymous_classes_are_inlined_in_linear_time() {
     // Before the fix, 8000 classes took 7.44 s in a release build against 2.45 s at the base
     // (the uses of every candidate read through the whole class); in a debug build, 136 s
     // against 14 s after it.
+    let n_small = 1000;
     let n = 8000;
+    let Some((_scratch_small, dex_small)) = assemble("anon-many-held-1k", &many_held(n_small))
+    else {
+        return;
+    };
     let Some((_scratch, dex)) = assemble("anon-many-held", &many_held(n)) else {
         return;
     };
-    let (units, t) = decompile(&dex);
-    println!("anon-many-held {n}: the units {:.2} s", t.as_secs_f64());
+    let (_, m_small) = decompile(&dex_small);
+    let (units, m) = decompile(&dex);
+    let small_cpu = m_small.cpu_or_wall().max(Duration::from_millis(50));
+    let large_cpu = m.cpu_or_wall();
+    let ratio = large_cpu.as_secs_f64() / small_cpu.as_secs_f64();
+    let cpu_str = m
+        .cpu
+        .map_or_else(|| "n/a".to_owned(), |c| format!("{:.2} s", c.as_secs_f64()));
+    let small_cpu_str = m_small
+        .cpu
+        .map_or_else(|| "n/a".to_owned(), |c| format!("{:.2} s", c.as_secs_f64()));
+    println!(
+        "anon-many-held {n_small}: wall {:.2} s, cpu {small_cpu_str}; {n}: wall {:.2} s, cpu \
+         {cpu_str} (8x ratio {ratio:.2}x, max {MAX_8X_RATIO}x)",
+        m_small.wall.as_secs_f64(),
+        m.wall.as_secs_f64()
+    );
     let big = units
         .iter()
         .find(|(p, _)| p.ends_with("h/Big.java"))
@@ -248,7 +274,29 @@ fn many_held_anonymous_classes_are_inlined_in_linear_time() {
         &big[..2000]
     );
     assert!(!big.contains("anonymous class placed"), "{}", &big[..2000]);
-    assert!(t < Duration::from_secs(60), "anon-many-held: {t:?}");
+    assert!(
+        ratio < MAX_8X_RATIO,
+        "anon-many-held superlinear scaling: {n_small}={small_cpu:?}, {n}={large_cpu:?}, ratio \
+         {ratio:.2}x (max {MAX_8X_RATIO}x)"
+    );
+    let budget = if cfg!(debug_assertions) {
+        Duration::from_secs(60)
+    } else {
+        Duration::from_secs(30)
+    };
+    assert!(
+        large_cpu < budget,
+        "anon-many-held cpu={:?} wall={:?} (budget {budget:?})",
+        m.cpu,
+        m.wall
+    );
+    if strict_wall_clock() {
+        assert!(
+            m.wall < budget,
+            "anon-many-held wall={:?} (strict wall budget {budget:?})",
+            m.wall
+        );
+    }
 }
 
 #[test]
@@ -256,12 +304,33 @@ fn many_chain_reads_of_many_creations_are_proved_in_linear_time() {
     // Before the fix, 32,000 reads of 32,000 creations took 10.59 s in a release build
     // against 2.26 s at the base (the chain field proved once per read, each proof reading
     // every creation); in a debug build, 72 s against 4.5 s after it.
+    let n_small = 4_000;
     let n = 32_000;
+    let Some((_scratch_small, dex_small)) =
+        assemble("anon-chain-reads-4k", &many_chain_reads(n_small, n_small))
+    else {
+        return;
+    };
     let Some((_scratch, dex)) = assemble("anon-chain-reads", &many_chain_reads(n, n)) else {
         return;
     };
-    let (units, t) = decompile(&dex);
-    println!("anon-chain-reads {n}: the units {:.2} s", t.as_secs_f64());
+    let (_, m_small) = decompile(&dex_small);
+    let (units, m) = decompile(&dex);
+    let small_cpu = m_small.cpu_or_wall().max(Duration::from_millis(50));
+    let large_cpu = m.cpu_or_wall();
+    let ratio = large_cpu.as_secs_f64() / small_cpu.as_secs_f64();
+    let cpu_str = m
+        .cpu
+        .map_or_else(|| "n/a".to_owned(), |c| format!("{:.2} s", c.as_secs_f64()));
+    let small_cpu_str = m_small
+        .cpu
+        .map_or_else(|| "n/a".to_owned(), |c| format!("{:.2} s", c.as_secs_f64()));
+    println!(
+        "anon-chain-reads {n_small}: wall {:.2} s, cpu {small_cpu_str}; {n}: wall {:.2} s, cpu \
+         {cpu_str} (8x ratio {ratio:.2}x, max {MAX_8X_RATIO}x)",
+        m_small.wall.as_secs_f64(),
+        m.wall.as_secs_f64()
+    );
     let outer = units
         .iter()
         .find(|(p, _)| p.ends_with("h/Outer.java"))
@@ -270,5 +339,27 @@ fn many_chain_reads_of_many_creations_are_proved_in_linear_time() {
     // The chain reads as the outer instance, and the outer fields are gone.
     assert!(outer.contains("Outer.this.x"), "{}", &outer[..2000]);
     assert!(!outer.contains("this$"), "{}", &outer[..2000]);
-    assert!(t < Duration::from_secs(30), "anon-chain-reads: {t:?}");
+    assert!(
+        ratio < MAX_8X_RATIO,
+        "anon-chain-reads superlinear scaling: {n_small}={small_cpu:?}, {n}={large_cpu:?}, ratio \
+         {ratio:.2}x (max {MAX_8X_RATIO}x)"
+    );
+    let budget = if cfg!(debug_assertions) {
+        Duration::from_secs(30)
+    } else {
+        Duration::from_secs(25)
+    };
+    assert!(
+        large_cpu < budget,
+        "anon-chain-reads cpu={:?} wall={:?} (budget {budget:?})",
+        m.cpu,
+        m.wall
+    );
+    if strict_wall_clock() {
+        assert!(
+            m.wall < budget,
+            "anon-chain-reads wall={:?} (strict wall budget {budget:?})",
+            m.wall
+        );
+    }
 }
