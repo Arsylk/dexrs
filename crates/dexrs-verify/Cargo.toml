@@ -15,8 +15,20 @@ authors.workspace = true
 dexrs-json = { workspace = true }
 dexrs-idioms = { workspace = true }
 dexrs-ast = { workspace = true }
+dexrs-types = { workspace = true }
 dexrs-ir = { workspace = true }
 dexrs-model = { workspace = true }
+
+[dev-dependencies]
+miniz_oxide = { workspace = true }
+dexrs-decompile = { workspace = true }
+dexrs-plugin = { workspace = true }
+dexrs-structure = { workspace = true }
+dexrs-testkit = { workspace = true }
+dexrs-container = { workspace = true }
+dexrs-format = { workspace = true }
+dexrs-lift = { workspace = true }
+dexrs-classfile = { workspace = true }
 
 [lints]
 workspace = true

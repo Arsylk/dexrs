@@ -1,0 +1,5060 @@
+//! IR-level Compose elision analysis (`docs/KOTLIN.md` §4.4, §6.2; `docs/VERIFY.md` §6.3).
+//!
+//! [`analyze_method`] is a pure function of `ir_of(m)`, the runtime map, the plan facts, and
+//! the (provisional or final) unit languages provided by [`PlanCx`]. It computes both the
+//! [`ComposeElision`] record stored in `MethodAst::compose` and the structured rewrite facts
+//! that §4.4's AST passes apply, guaranteeing that `plan_check` and the AST passes agree.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use dexrs_ast::{ComposeElision, ComposeRole, RestartTail};
+use dexrs_ir::{
+    BinOp, BlockId, Cond, ConstValue, EdgeKind, FieldTarget, InstId, InvokeKind, InvokeTarget,
+    MethodIr, Op, Terminator, ValueId,
+};
+use dexrs_model::{ClassId, CodeUnit, MethodId, Program, TypeId};
+
+use super::roles::ComposeRoles;
+use crate::cx::{KotlinRefusal, PlanCx};
+use crate::plan::RuntimeRole;
+
+/// Which Kotlin parameter or receiver occupies one `$changed` slot (3 bits per slot, 10 slots
+/// per `$changed` word).
+///
+/// Settled §9 slot order (kotlinc 2.4.21 Compose plugin):
+/// `context parameters -> extension receiver -> value parameters -> dispatch receiver (this)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ParamSlotKind {
+    /// A context parameter (JVM param index, excluding `this`).
+    Context(usize),
+    /// The extension receiver (`this` inside an extension composable).
+    ExtensionReceiver,
+    /// A Kotlin value parameter (0-based index in `KmFunction::value_parameters`).
+    ValueParam(usize),
+    /// The dispatch receiver (`this` of a member composable; `this@C` in a member extension).
+    DispatchReceiver,
+    /// A synthetic lambda block parameter (0-based JVM param index).
+    LambdaParam(usize),
+}
+
+/// One parameter slot in `$changed` order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ParamSlot {
+    /// Its 0-based slot index across `$changed` words (`w = slot / 10, j = slot % 10`).
+    pub slot: u32,
+    /// The `ValueId` in `ir.params`.
+    pub value: ValueId,
+    /// Its 0-based index in `MethodAst::params` (`None` for dispatch receiver `this`).
+    pub ast_param_index: Option<usize>,
+    /// What kind of parameter/receiver it is.
+    pub kind: ParamSlotKind,
+    /// Whether metadata declares a default value for this parameter (refused for intrinsic
+    /// `remember`, `docs/KOTLIN.md` §4.4).
+    pub has_default: bool,
+}
+
+/// One key of a `remember(...) { calc }` expression recovered from `ir`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RememberKeySpec {
+    /// Explicit keyed test `c.changed(k)` / `c.changedInstance(k)` at code unit `at`.
+    Keyed {
+        /// Code unit of the `changed` / `changedInstance` invoke.
+        at: CodeUnit,
+    },
+    /// Intrinsic test `($dirty_w & (7 << s)) == (2 << s)` mapped back to parameter `slot`.
+    Intrinsic {
+        /// Parameter slot (`10*w + j`).
+        slot: u32,
+        /// Code unit of the `And` instruction.
+        at: CodeUnit,
+    },
+}
+
+/// One recognised `remember` site in `ir`.
+#[derive(Clone, Debug)]
+pub(crate) struct RememberSite {
+    /// Code unit of `c.rememberedValue()`.
+    pub remembered_at: CodeUnit,
+    /// Code unit of `c.updateRememberedValue(v)`.
+    pub update_at: CodeUnit,
+    /// Ordered keys (empty for `remember { calc }`).
+    pub keys: Vec<RememberKeySpec>,
+}
+
+/// One recognised composable call (or `@Composable` function value invocation) in `ir`.
+#[derive(Clone, Debug)]
+pub(crate) struct ComposableCallSite {
+    /// Code unit of the invoke instruction.
+    pub at: CodeUnit,
+    /// Target method (or `FunctionN.invoke`).
+    pub target: MethodId,
+    /// Number of real arguments before `Composer` (excluding receiver).
+    pub real_arg_count: usize,
+    /// Number of leading arguments before the first `$default`-indexed value parameter
+    /// (context parameters + extension receiver).
+    pub ext_offset: usize,
+    /// Constant `$default` mask values (empty when callee has no defaults).
+    pub default_masks: Vec<i32>,
+}
+
+/// One recognised `key(k_1, ..) { body }` movable group in `ir`.
+#[derive(Clone, Debug)]
+pub(crate) struct MovableGroupSite {
+    /// Code unit of `startMovableGroup`.
+    pub start_at: CodeUnit,
+    /// Code unit of its unique matching `endMovableGroup`.
+    pub end_at: CodeUnit,
+    /// Code units of all `joinKey` calls forming the key tree (empty for 1 key).
+    pub join_key_ats: Vec<CodeUnit>,
+}
+
+/// Full result of analysing one method `m` over `ir_of(m)`.
+#[derive(Clone, Debug)]
+pub(crate) struct AnalyzedCompose {
+    /// Whether `m` is a composable lambda block method (no restart group).
+    pub is_lambda_block: bool,
+    /// The `ComposeElision` record stored in `MethodAst::compose`.
+    pub elision: ComposeElision,
+    /// Resolved Compose roles (including CFG-disambiguated obfuscated sub-roles).
+    pub roles: ComposeRoles,
+    /// Real parameter/receiver slots in `$changed` order.
+    pub slots: Vec<ParamSlot>,
+    /// Number of `$changed` trailing parameters.
+    pub changed_count: usize,
+    /// Number of `$default` trailing parameters.
+    pub default_count: usize,
+    /// Index in `MethodAst::params` of the `Composer` parameter (when `is_composable`).
+    pub composer_ast_param: Option<usize>,
+    /// Code units of every instruction in `elision.deleted_insts` mapped to its role.
+    pub deleted_ats: BTreeMap<CodeUnit, ComposeRole>,
+    /// Recognised `remember` sites.
+    pub remembers: Vec<RememberSite>,
+    /// Recognised composable call sites.
+    pub calls: Vec<ComposableCallSite>,
+    /// Recognised `key(...) { }` movable groups.
+    pub movable_groups: Vec<MovableGroupSite>,
+}
+
+/// Computes `ComposeElision` for `m` over `ir` (`docs/KOTLIN.md` §4.4).
+#[allow(dead_code)] // Called by `compose::elision` seam.
+pub(crate) fn elision(
+    cx: &PlanCx<'_>,
+    m: MethodId,
+    ir: &MethodIr,
+) -> Result<ComposeElision, KotlinRefusal> {
+    if cx.kotlin().options().compose_plain {
+        return Err(KotlinRefusal::new("compose"));
+    }
+    analyze_method(cx, m, ir).map(|a| a.elision)
+}
+
+/// Plan check for a composable, composable lambda block, or composable caller `m`
+/// (`docs/KOTLIN.md` §6.2).
+#[must_use]
+pub(crate) fn plan_check(cx: &PlanCx<'_>, m: MethodId) -> Option<KotlinRefusal> {
+    if cx.kotlin().options().compose_plain {
+        return Some(KotlinRefusal::new("compose"));
+    }
+    let Some(ir) = cx.lift(m) else {
+        return if cx.exhausted() {
+            Some(KotlinRefusal::new("budget"))
+        } else {
+            // Method has no code (e.g. abstract interface composable): no boilerplate to elide.
+            None
+        };
+    };
+    analyze_method(cx, m, &ir).err()
+}
+
+/// Analyses method `m` over `ir`, returning [`AnalyzedCompose`] or the first [`KotlinRefusal`].
+pub(crate) fn analyze_method(
+    cx: &PlanCx<'_>,
+    m: MethodId,
+    ir: &MethodIr,
+) -> Result<AnalyzedCompose, KotlinRefusal> {
+    if cx.kotlin().options().compose_plain {
+        return Err(KotlinRefusal::new("compose"));
+    }
+    let kp = cx.kotlin();
+    let program = cx.program();
+    let is_comp = kp.facts().is_composable(m);
+
+    if !is_comp {
+        return analyze_non_composable_caller(cx, m, ir);
+    }
+
+    // Restart lambda implementation helpers (`F$lambda$0(args.., $changed, Composer, int)Unit`)
+    // have no `KmFunction`, call `updateChangedFlags`, and call back into their composable `F`:
+    // they are hidden with `KotlinHide::ComposeRestart` by `restart group` and have no Compose
+    // scaffolding of their own to elide.
+    if kp.decl_of_method(m).is_none() && is_restart_lambda_helper(cx, ir) {
+        return Ok(AnalyzedCompose {
+            is_lambda_block: true,
+            elision: ComposeElision::default(),
+            roles: ComposeRoles::from_runtime(program, kp.runtime()),
+            slots: Vec::new(),
+            changed_count: 0,
+            default_count: 0,
+            composer_ast_param: None,
+            deleted_ats: BTreeMap::new(),
+            remembers: Vec::new(),
+            calls: Vec::new(),
+            movable_groups: Vec::new(),
+        });
+    }
+
+    let (is_static, proto_params) = method_sig_info(program, m)
+        .ok_or_else(|| KotlinRefusal::new("compose: missing method signature"))?;
+    let int_ty = program
+        .symbols()
+        .lookup_type("I")
+        .ok_or_else(|| KotlinRefusal::new("compose: missing int type"))?;
+    let composer_types_rt: BTreeSet<TypeId> = kp
+        .runtime()
+        .types(RuntimeRole::Composer)
+        .into_iter()
+        .collect();
+
+    let trailing_ints = proto_params
+        .iter()
+        .rev()
+        .take_while(|&&t| t == int_ty)
+        .count();
+    if trailing_ints == 0 || trailing_ints >= proto_params.len() {
+        return Err(KotlinRefusal::new("compose: invalid composable signature"));
+    }
+    let composer_pos = proto_params.len() - trailing_ints - 1;
+    if !proto_params
+        .get(composer_pos)
+        .is_some_and(|t| composer_types_rt.contains(t))
+    {
+        return Err(KotlinRefusal::new("compose: missing Composer parameter"));
+    }
+
+    let this_offset = usize::from(!is_static);
+    let composer_ir_idx = this_offset + composer_pos;
+    let composer_param = *ir
+        .params
+        .get(composer_ir_idx)
+        .ok_or_else(|| KotlinRefusal::new("compose: Composer param out of bounds"))?;
+
+    // Build parameter slot layout (settled §9 fact: context -> ext receiver -> value params -> dispatch receiver).
+    let (slots, changed_count, default_count, is_lambda_block) =
+        build_param_slots(cx, m, ir, is_static, composer_pos, trailing_ints)?;
+
+    let mut changed_params = Vec::with_capacity(changed_count);
+    for w in 0..changed_count {
+        let v = *ir
+            .params
+            .get(composer_ir_idx + 1 + w)
+            .ok_or_else(|| KotlinRefusal::new("compose: $changed param out of bounds"))?;
+        changed_params.push(v);
+    }
+    let mut default_params = Vec::with_capacity(default_count);
+    for d in 0..default_count {
+        let v = *ir
+            .params
+            .get(composer_ir_idx + 1 + changed_count + d)
+            .ok_or_else(|| KotlinRefusal::new("compose: $default param out of bounds"))?;
+        default_params.push(v);
+    }
+
+    let roles = ComposeRoles::for_method(cx, ir, Some(composer_param), default_count > 0)?;
+
+    let mut state = AnalysisState::new(AnalysisParams {
+        cx,
+        method: m,
+        ir,
+        roles,
+        composer_param,
+        changed_params,
+        default_params,
+        slots,
+        is_lambda_block,
+    })?;
+
+    state.collect_composer_aliases()?;
+    state.analyze_restart_group()?;
+    state.analyze_dirty_and_skip()?;
+    state.analyze_defaults_group()?;
+    state.analyze_trace()?;
+    state.analyze_remembers()?;
+    state.analyze_composable_calls_and_lambdas()?;
+    state.analyze_replace_groups()?;
+    state.analyze_movable_groups()?;
+    state.finalize_and_verify()
+}
+
+/// Analyses a non-composable method (like `Host.onCreate()`) that calls a composable-lambda
+/// factory or singleton getter (`docs/KOTLIN.md` §6.2).
+fn analyze_non_composable_caller(
+    cx: &PlanCx<'_>,
+    m: MethodId,
+    ir: &MethodIr,
+) -> Result<AnalyzedCompose, KotlinRefusal> {
+    let kp = cx.kotlin();
+    let program = cx.program();
+    let roles = ComposeRoles::from_runtime(program, kp.runtime());
+    let mut has_rewrites = false;
+
+    // A d8/R8 synthetic lambda class, `Lambda` subclass, or Kotlin 2.x `FunctionN` composable
+    // lambda class (`Foo$0.invoke(Object, Object)`) that invokes a composable lambda block
+    // method, restart lambda helper, or calls back into a composable directly is absorbed/hidden
+    // by `restart group`, `composable lambda`, or `singleton holder` — not a user non-composable
+    // caller.
+    let family: BTreeSet<TypeId> = kp
+        .runtime()
+        .types(RuntimeRole::FunctionFamily)
+        .into_iter()
+        .collect();
+    let in_lambda_class = program.method_def(m).is_some_and(|(c, _)| {
+        kp.facts().is_lambda_class(c.id) || c.interfaces.iter().any(|i| family.contains(i))
+    });
+
+    for inst in &ir.insts {
+        let Op::Invoke {
+            target: InvokeTarget::Method(callee),
+            args,
+            ..
+        } = inst.op
+        else {
+            continue;
+        };
+        if kp.facts().is_composable(callee) {
+            if in_lambda_class {
+                continue;
+            }
+            return Err(KotlinRefusal::new(
+                "compose: composable call outside composable",
+            ));
+        }
+        if kp.facts().holder_of_getter(callee).is_some() {
+            has_rewrites = true;
+            continue;
+        }
+        if roles.is_composable_lambda_factory(callee) {
+            let ops = ir.operands_of(args);
+            validate_composable_lambda_call(cx, m, ir, &roles, callee, ops, None, None)?;
+            has_rewrites = true;
+        }
+    }
+
+    let _ = has_rewrites;
+    Ok(AnalyzedCompose {
+        is_lambda_block: false,
+        elision: ComposeElision::default(),
+        roles,
+        slots: Vec::new(),
+        changed_count: 0,
+        default_count: 0,
+        composer_ast_param: None,
+        deleted_ats: BTreeMap::new(),
+        remembers: Vec::new(),
+        calls: Vec::new(),
+        movable_groups: Vec::new(),
+    })
+}
+
+/// Returns true if `ir` is a Compose restart lambda helper (`F$lambda$n`) that only calls
+/// `updateChangedFlags`, calls a composable, and returns `Unit.INSTANCE` — or a 1-call static
+/// synthetic `$r8$lambda$` forwarder to such a helper or composable lambda block.
+fn is_restart_lambda_helper(cx: &PlanCx<'_>, ir: &MethodIr) -> bool {
+    let kp = cx.kotlin();
+    let program = cx.program();
+    let ucf: BTreeSet<MethodId> = kp
+        .runtime()
+        .methods(RuntimeRole::UpdateChangedFlags)
+        .into_iter()
+        .collect();
+    if ucf.is_empty() {
+        return false;
+    }
+    let mut saw_ucf = false;
+    let mut saw_composable = false;
+    let mut callees = Vec::new();
+    for inst in &ir.insts {
+        if let Op::Invoke {
+            target: InvokeTarget::Method(c),
+            ..
+        } = inst.op
+        {
+            callees.push(c);
+            if ucf.contains(&c) {
+                saw_ucf = true;
+            } else if kp.facts().is_composable(c) {
+                saw_composable = true;
+            } else {
+                return false;
+            }
+        }
+    }
+    if saw_ucf && saw_composable {
+        return true;
+    }
+    // 1-call static synthetic `$r8$lambda$` forwarder to a restart helper (e.g. `La2/g3;->k` -> `La2/g3;->x` -> `updateChangedFlags` + `q`).
+    if let [only] = callees.as_slice() {
+        if kp.facts().is_composable(*only)
+            && kp.decl_of_method(*only).is_none()
+            && program
+                .callees(*only)
+                .any(|(_, inner, _)| ucf.contains(&inner))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn method_sig_info(program: &Program<'_>, m: MethodId) -> Option<(bool, Vec<TypeId>)> {
+    let (cls, idx) = program.method_def(m)?;
+    let def = cls.methods.get(idx)?;
+    let s = program.symbols();
+    let proto = s.get_proto(s.method(m).proto)?;
+    Some((def.access.is_static(), proto.params.to_vec()))
+}
+
+/// Builds the `$changed` slot table in kotlinc 2.4.21 Compose plugin order:
+/// `[context params..., extension receiver, value params..., dispatch receiver (this)]`.
+fn build_param_slots(
+    cx: &PlanCx<'_>,
+    m: MethodId,
+    ir: &MethodIr,
+    is_static: bool,
+    composer_pos: usize,
+    trailing_ints: usize,
+) -> Result<(Vec<ParamSlot>, usize, usize, bool), KotlinRefusal> {
+    let kp = cx.kotlin();
+    let this_offset = usize::from(!is_static);
+
+    if let Some(decl) = kp.decl_of_method(m) {
+        if let Some(km_fn) = kp.index().function(decl) {
+            let ctx_n = km_fn.context_parameters.len();
+            let has_ext = km_fn.receiver_parameter_type.is_some();
+            let val_n = km_fn.value_parameters.len();
+            let real_non_this = ctx_n + usize::from(has_ext) + val_n;
+            if real_non_this != composer_pos {
+                return Err(KotlinRefusal::new("compose: parameter count mismatch"));
+            }
+            let total_slots = real_non_this + this_offset;
+            let changed_count = total_slots.div_ceil(10).max(1);
+            let default_count = trailing_ints
+                .checked_sub(changed_count)
+                .ok_or_else(|| KotlinRefusal::new("compose: missing $changed parameter"))?;
+            let max_defaults = if val_n == 0 { 0 } else { val_n.div_ceil(31) };
+            if default_count > max_defaults {
+                return Err(KotlinRefusal::new("compose: unexpected $default count"));
+            }
+
+            let mut slots = Vec::with_capacity(total_slots);
+            let mut slot_idx = 0u32;
+            let mut jvm_idx = 0usize;
+
+            for ci in 0..ctx_n {
+                let v = *ir
+                    .params
+                    .get(this_offset + jvm_idx)
+                    .ok_or_else(|| KotlinRefusal::new("compose: param out of bounds"))?;
+                slots.push(ParamSlot {
+                    slot: slot_idx,
+                    value: v,
+                    ast_param_index: Some(jvm_idx),
+                    kind: ParamSlotKind::Context(ci),
+                    has_default: false,
+                });
+                slot_idx += 1;
+                jvm_idx += 1;
+            }
+            if has_ext {
+                let v = *ir
+                    .params
+                    .get(this_offset + jvm_idx)
+                    .ok_or_else(|| KotlinRefusal::new("compose: ext receiver out of bounds"))?;
+                slots.push(ParamSlot {
+                    slot: slot_idx,
+                    value: v,
+                    ast_param_index: Some(jvm_idx),
+                    kind: ParamSlotKind::ExtensionReceiver,
+                    has_default: false,
+                });
+                slot_idx += 1;
+                jvm_idx += 1;
+            }
+            for (vi, vp) in km_fn.value_parameters.iter().enumerate() {
+                let v = *ir
+                    .params
+                    .get(this_offset + jvm_idx)
+                    .ok_or_else(|| KotlinRefusal::new("compose: value param out of bounds"))?;
+                slots.push(ParamSlot {
+                    slot: slot_idx,
+                    value: v,
+                    ast_param_index: Some(jvm_idx),
+                    kind: ParamSlotKind::ValueParam(vi),
+                    has_default: vp.flags.declares_default_value(),
+                });
+                slot_idx += 1;
+                jvm_idx += 1;
+            }
+            if !is_static {
+                let v = *ir
+                    .params
+                    .first()
+                    .ok_or_else(|| KotlinRefusal::new("compose: missing this param"))?;
+                slots.push(ParamSlot {
+                    slot: slot_idx,
+                    value: v,
+                    ast_param_index: None,
+                    kind: ParamSlotKind::DispatchReceiver,
+                    has_default: false,
+                });
+            }
+            return Ok((slots, changed_count, default_count, false));
+        }
+    }
+
+    // Composable lambda block method (no `KmFunction`, e.g., `Capturing$lambda$0`).
+    let total_slots = composer_pos + this_offset;
+    let changed_count = trailing_ints.min(total_slots.div_ceil(10).max(1));
+    let default_count = trailing_ints.saturating_sub(changed_count);
+    let mut slots = Vec::with_capacity(total_slots);
+    for i in 0..composer_pos {
+        let v = *ir
+            .params
+            .get(this_offset + i)
+            .ok_or_else(|| KotlinRefusal::new("compose: lambda param out of bounds"))?;
+        slots.push(ParamSlot {
+            slot: u32::try_from(i).unwrap_or(u32::MAX),
+            value: v,
+            ast_param_index: Some(i),
+            kind: ParamSlotKind::LambdaParam(i),
+            has_default: false,
+        });
+    }
+    if !is_static {
+        if let Some(&v) = ir.params.first() {
+            slots.push(ParamSlot {
+                slot: u32::try_from(composer_pos).unwrap_or(u32::MAX),
+                value: v,
+                ast_param_index: None,
+                kind: ParamSlotKind::DispatchReceiver,
+                has_default: false,
+            });
+        }
+    }
+    Ok((slots, changed_count, default_count, true))
+}
+
+/// Validates a `rememberComposableLambda` / `composableLambda` / `composableLambdaInstance`
+/// call's arguments, verifying constant `key`/`tracked`, single use of the block value, single
+/// creation site of the block lambda class, and no Composer/mask leaks into non-scaffolding slots.
+#[allow(clippy::too_many_arguments)] // Internal validator called from both composable and non-composable callers.
+fn validate_composable_lambda_call(
+    cx: &PlanCx<'_>,
+    caller: MethodId,
+    ir: &MethodIr,
+    roles: &ComposeRoles,
+    callee: MethodId,
+    ops: &[ValueId],
+    call_ii: Option<InstId>,
+    forbidden_non_composer: Option<(&BTreeSet<ValueId>, &BTreeSet<ValueId>)>,
+) -> Result<ClassId, KotlinRefusal> {
+    // Signature variants:
+    // - rememberComposableLambda(int key, boolean tracked, Object block, Composer c, int changed)
+    // - composableLambda(Composer c, int key, boolean tracked, Object block)
+    // - composableLambdaInstance(int key, boolean tracked, Object block)
+    let (key_idx, tracked_idx, block_idx) = if roles.composable_lambda.contains(&callee) {
+        (1, 2, 3)
+    } else {
+        (0, 1, 2)
+    };
+    let key_v = *ops
+        .get(key_idx)
+        .ok_or_else(|| KotlinRefusal::new("compose: malformed composable lambda call"))?;
+    let tracked_v = *ops
+        .get(tracked_idx)
+        .ok_or_else(|| KotlinRefusal::new("compose: malformed composable lambda call"))?;
+    let block_v = *ops
+        .get(block_idx)
+        .ok_or_else(|| KotlinRefusal::new("compose: malformed composable lambda call"))?;
+
+    // Verify composer/mask values appear strictly in the expected Composer/changed slots.
+    if let Some((composer_vals, mask_vals)) = forbidden_non_composer {
+        if composer_vals.contains(&key_v)
+            || mask_vals.contains(&key_v)
+            || composer_vals.contains(&tracked_v)
+            || mask_vals.contains(&tracked_v)
+            || composer_vals.contains(&block_v)
+            || mask_vals.contains(&block_v)
+        {
+            return Err(KotlinRefusal::new(
+                "compose: composer or mask leaked into composable lambda argument",
+            ));
+        }
+        if roles.composable_lambda.contains(&callee) {
+            if !ops.first().is_some_and(|v| composer_vals.contains(v)) {
+                return Err(KotlinRefusal::new(
+                    "compose: composableLambda missing Composer operand",
+                ));
+            }
+        } else if roles.remember_composable_lambda.contains(&callee) {
+            if !ops.get(3).is_some_and(|v| composer_vals.contains(v)) {
+                return Err(KotlinRefusal::new(
+                    "compose: rememberComposableLambda missing Composer operand",
+                ));
+            }
+        } else if roles.composable_lambda_instance.contains(&callee)
+            && ops
+                .iter()
+                .any(|v| composer_vals.contains(v) || mask_vals.contains(v))
+        {
+            return Err(KotlinRefusal::new(
+                "compose: composer or mask passed to composableLambdaInstance",
+            ));
+        }
+    }
+
+    if ir_const_i32(ir, key_v).is_none() || ir_const_i32(ir, tracked_v).is_none() {
+        return Err(KotlinRefusal::new(
+            "compose: non-constant composable lambda key",
+        ));
+    }
+    let block_def_op = ir_def_op(ir, block_v).copied();
+    let block_ty = match block_def_op {
+        Some(Op::NewInstance { ty, .. }) => Some(ty),
+        Some(Op::StaticGet {
+            field: FieldTarget::Field(f),
+            ..
+        }) => Some(cx.program().symbols().field(f).class),
+        _ => None,
+    }
+    .ok_or_else(|| KotlinRefusal::new("compose: non-lambda block in composable lambda"))?;
+
+    let block_cid = cx
+        .program()
+        .class_id(block_ty)
+        .ok_or_else(|| KotlinRefusal::new("compose: external composable lambda block"))?;
+    let is_k2_func_lambda = cx.program().get_class_by_id(block_cid).is_some_and(|def| {
+        let obj = cx.program().object_type();
+        let super_ok = def.superclass.is_none() || def.superclass == Some(obj);
+        let family: BTreeSet<TypeId> = cx
+            .kotlin()
+            .runtime()
+            .types(RuntimeRole::FunctionFamily)
+            .into_iter()
+            .collect();
+        super_ok
+            && def.interfaces.len() == 1
+            && def.interfaces.first().is_some_and(|t| family.contains(t))
+    });
+    if !cx.kotlin().facts().is_lambda_class(block_cid) && !is_k2_func_lambda {
+        return Err(KotlinRefusal::new(
+            "compose: composable lambda block is not a lambda class",
+        ));
+    }
+
+    // Verify single use of `block_v` in `ir`: no terminator uses, and only this factory call
+    // (plus its `<init>` if created via `NewInstance`) may use `block_v`.
+    let s = cx.program().symbols();
+    for b in &ir.blocks {
+        if b.term.uses().into_iter().flatten().any(|u| u == block_v) {
+            return Err(KotlinRefusal::new(
+                "compose: composable lambda block escapes into terminator",
+            ));
+        }
+    }
+    let mut non_init_uses = 0usize;
+    let mut init_uses = 0usize;
+    for (raw, inst) in ir.insts.iter().enumerate() {
+        let ii = InstId(u32::try_from(raw).unwrap_or(u32::MAX));
+        if !ir.uses_of(inst).any(|u| u == block_v) {
+            continue;
+        }
+        if Some(ii) == call_ii {
+            non_init_uses += 1;
+            continue;
+        }
+        if matches!(block_def_op, Some(Op::NewInstance { .. })) {
+            if let Op::Invoke {
+                kind: InvokeKind::Direct,
+                target: InvokeTarget::Method(cm),
+                args,
+                ..
+            } = inst.op
+            {
+                let c_ops = ir.operands_of(args);
+                if s.get_string(s.method(cm).name) == Some("<init>")
+                    && c_ops.first() == Some(&block_v)
+                    && c_ops.iter().skip(1).all(|&u| u != block_v)
+                {
+                    init_uses += 1;
+                    continue;
+                }
+            }
+        }
+        // When `call_ii` is None (from `analyze_non_composable_caller`), count this factory call.
+        if call_ii.is_none()
+            && matches!(
+                inst.op,
+                Op::Invoke { target: InvokeTarget::Method(m), .. } if m == callee
+            )
+        {
+            non_init_uses += 1;
+            continue;
+        }
+        return Err(KotlinRefusal::new(
+            "compose: composable lambda block used outside factory call",
+        ));
+    }
+    if non_init_uses != 1 || init_uses > 1 {
+        return Err(KotlinRefusal::new(
+            "compose: composable lambda block used multiple times",
+        ));
+    }
+
+    // Verify single creation site of `block_cid` across the program (`xrefs`): every reference to
+    // `block_ty` outside `block_cid` itself must be in `caller`, and `ir` must only create/read
+    // `block_ty` once.
+    if let Some(bdef) = cx.program().get_class_by_id(block_cid) {
+        let block_methods: BTreeSet<MethodId> = bdef.methods.iter().map(|m| m.id).collect();
+        for site in cx.program().xrefs_to_type(block_ty) {
+            if site.method != caller && !block_methods.contains(&site.method) {
+                return Err(KotlinRefusal::new(
+                    "compose: composable lambda block created at multiple sites",
+                ));
+            }
+        }
+        // Also ensure `ir` itself creates/reads `block_ty` only once.
+        let mut creations_in_ir = 0usize;
+        for inst in &ir.insts {
+            match inst.op {
+                Op::NewInstance { ty, .. } if ty == block_ty => {
+                    creations_in_ir += 1;
+                }
+                Op::StaticGet {
+                    field: FieldTarget::Field(f),
+                    ..
+                } if s.field(f).class == block_ty => {
+                    creations_in_ir += 1;
+                }
+                _ => {}
+            }
+        }
+        if creations_in_ir > 1 {
+            return Err(KotlinRefusal::new(
+                "compose: composable lambda block created at multiple sites",
+            ));
+        }
+    }
+
+    Ok(block_cid)
+}
+
+fn edge_key(bid: BlockId, ek: EdgeKind) -> (u32, u8, i32) {
+    let (tag, payload) = match ek {
+        EdgeKind::Fallthrough => (0u8, 0i32),
+        EdgeKind::Jump => (1, 0),
+        EdgeKind::IfTrue => (2, 0),
+        EdgeKind::IfFalse => (3, 0),
+        EdgeKind::Switch(k) => (4, k),
+        EdgeKind::SwitchDefault => (5, 0),
+        EdgeKind::Catch(ty) => (6, ty.map_or(-1, |t| i32::try_from(t.0).unwrap_or(i32::MAX))),
+    };
+    (bid.0, tag, payload)
+}
+
+struct AnalysisParams<'a, 'p> {
+    cx: &'a PlanCx<'p>,
+    method: MethodId,
+    ir: &'a MethodIr,
+    roles: ComposeRoles,
+    composer_param: ValueId,
+    changed_params: Vec<ValueId>,
+    default_params: Vec<ValueId>,
+    slots: Vec<ParamSlot>,
+    is_lambda_block: bool,
+}
+
+struct AnalysisState<'a, 'p> {
+    cx: &'a PlanCx<'p>,
+    method: MethodId,
+    ir: &'a MethodIr,
+    roles: ComposeRoles,
+    composer_vals: BTreeSet<ValueId>,
+    changed_params: Vec<ValueId>,
+    default_params: Vec<ValueId>,
+    slots: Vec<ParamSlot>,
+    is_lambda_block: bool,
+    restart_key: Option<i32>,
+    /// Instructions marked for deletion with their `ComposeRole`.
+    deleted_insts: BTreeMap<InstId, ComposeRole>,
+    /// Edges marked for deletion (deduplicated in insertion order).
+    deleted_edges: Vec<(BlockId, EdgeKind)>,
+    /// O(log E) lookup set mirroring `deleted_edges`.
+    deleted_edges_set: BTreeSet<(u32, u8, i32)>,
+    /// Restart tails collected.
+    restart_tails: Vec<RestartTail>,
+    /// Values derived ONLY from `$changed_w` (word index `w`) through `I_d`.
+    dirty_word_of: BTreeMap<ValueId, usize>,
+    /// All mask values (`$changed`, `$dirty`, arithmetic over them, boxed masks).
+    mask_vals: BTreeSet<ValueId>,
+    /// Validated `($default & bit)` `And` instructions for parameter defaults (kept in canonical IR).
+    allowed_default_and_insts: BTreeSet<InstId>,
+    /// Blocks testing `($default & bit)` solely for `$dirty` updates (scaffolding tests).
+    dirty_default_test_bbs: BTreeSet<BlockId>,
+    /// Remember sites.
+    remembers: Vec<RememberSite>,
+    /// Composable call sites.
+    calls: Vec<ComposableCallSite>,
+    /// Composable call insts (allowed to use `composer_vals` and `mask_vals`).
+    composable_call_insts: BTreeSet<InstId>,
+    /// Composable lambda factory call insts (allowed to use `composer_vals` and `mask_vals`).
+    composable_lambda_insts: BTreeSet<InstId>,
+    /// Movable group sites.
+    movable_groups: Vec<MovableGroupSite>,
+    /// Map from `InstId` to its containing `BlockId`.
+    inst_block: Vec<BlockId>,
+    /// Map from `ValueId` to the instructions that use it.
+    value_uses: BTreeMap<ValueId, Vec<InstId>>,
+    /// Map from `ValueId` to the blocks whose terminator uses it.
+    term_uses: BTreeMap<ValueId, Vec<BlockId>>,
+}
+
+impl<'a, 'p> AnalysisState<'a, 'p> {
+    fn new(p: AnalysisParams<'a, 'p>) -> Result<Self, KotlinRefusal> {
+        let base_cost =
+            u64::try_from(p.ir.insts.len().saturating_add(p.ir.blocks.len())).unwrap_or(u64::MAX);
+        if !p.cx.charge(base_cost.max(1)) {
+            return Err(KotlinRefusal::new("budget"));
+        }
+        let mut inst_block = vec![BlockId(0); p.ir.insts.len()];
+        let mut value_uses: BTreeMap<ValueId, Vec<InstId>> = BTreeMap::new();
+        let mut term_uses: BTreeMap<ValueId, Vec<BlockId>> = BTreeMap::new();
+        for (bi, b) in p.ir.blocks.iter().enumerate() {
+            let bid = BlockId(u32::try_from(bi).unwrap_or(u32::MAX));
+            for &ii in &b.insts {
+                if let Some(slot) = inst_block.get_mut(ii.index()) {
+                    *slot = bid;
+                }
+                if let Some(inst) = p.ir.inst(ii) {
+                    for u in p.ir.uses_of(inst) {
+                        value_uses.entry(u).or_default().push(ii);
+                    }
+                }
+            }
+            for u in b.term.uses().into_iter().flatten() {
+                term_uses.entry(u).or_default().push(bid);
+            }
+        }
+        let mut dirty_word_of = BTreeMap::new();
+        let mut mask_vals = BTreeSet::new();
+        for (w, &cp) in p.changed_params.iter().enumerate() {
+            dirty_word_of.insert(cp, w);
+            mask_vals.insert(cp);
+        }
+        let mut composer_vals = BTreeSet::new();
+        composer_vals.insert(p.composer_param);
+        Ok(Self {
+            cx: p.cx,
+            method: p.method,
+            ir: p.ir,
+            roles: p.roles,
+            composer_vals,
+            changed_params: p.changed_params,
+            default_params: p.default_params,
+            slots: p.slots,
+            is_lambda_block: p.is_lambda_block,
+            restart_key: None,
+            deleted_insts: BTreeMap::new(),
+            deleted_edges: Vec::new(),
+            deleted_edges_set: BTreeSet::new(),
+            restart_tails: Vec::new(),
+            dirty_word_of,
+            mask_vals,
+            allowed_default_and_insts: BTreeSet::new(),
+            dirty_default_test_bbs: BTreeSet::new(),
+            remembers: Vec::new(),
+            calls: Vec::new(),
+            composable_call_insts: BTreeSet::new(),
+            composable_lambda_insts: BTreeSet::new(),
+            movable_groups: Vec::new(),
+            inst_block,
+            value_uses,
+            term_uses,
+        })
+    }
+
+    fn charge(&self, units: u64) -> Result<(), KotlinRefusal> {
+        if self.cx.charge(units) {
+            Ok(())
+        } else {
+            Err(KotlinRefusal::new("budget"))
+        }
+    }
+
+    fn mark_inst(&mut self, ii: InstId, role: ComposeRole) {
+        self.deleted_insts.entry(ii).or_insert(role);
+    }
+
+    fn mark_edge(&mut self, bid: BlockId, ek: EdgeKind) {
+        if self.deleted_edges_set.insert(edge_key(bid, ek)) {
+            self.deleted_edges.push((bid, ek));
+        }
+    }
+
+    fn is_edge_deleted(&self, bid: BlockId, ek: EdgeKind) -> bool {
+        self.deleted_edges_set.contains(&edge_key(bid, ek))
+    }
+
+    fn collect_composer_aliases(&mut self) -> Result<(), KotlinRefusal> {
+        // Worklist propagation over `self.value_uses` (`O(N)` instead of `O(N^2)`).
+        let mut work: Vec<ValueId> = self.composer_vals.iter().copied().collect();
+        while let Some(v) = work.pop() {
+            self.charge(1)?;
+            let uses = match self.value_uses.get(&v) {
+                Some(us) => us.clone(),
+                None => continue,
+            };
+            for ii in uses {
+                let Some(inst) = self.ir.inst(ii) else {
+                    continue;
+                };
+                match inst.op {
+                    Op::CheckCast { obj, ty, dst } if obj == v => {
+                        if self.roles.composer_types.contains(&ty) && self.composer_vals.insert(dst)
+                        {
+                            self.mark_inst(ii, ComposeRole::Mask);
+                            work.push(dst);
+                        }
+                    }
+                    Op::Invoke {
+                        dst: Some(dst),
+                        target: InvokeTarget::Method(m),
+                        args,
+                        ..
+                    } if self.roles.start_restart_group.contains(&m) => {
+                        let ops = self.ir.operands_of(args);
+                        if ops.first() == Some(&v) && self.composer_vals.insert(dst) {
+                            work.push(dst);
+                        }
+                    }
+                    Op::Phi { dst, args } => {
+                        let ops = self.ir.operands_of(args);
+                        if !ops.is_empty()
+                            && ops.iter().all(|o| self.composer_vals.contains(o))
+                            && self.composer_vals.insert(dst)
+                        {
+                            self.mark_inst(ii, ComposeRole::Mask);
+                            work.push(dst);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn analyze_restart_group(&mut self) -> Result<(), KotlinRefusal> {
+        let mut start_count = 0usize;
+        for (idx, inst) in self.ir.insts.iter().enumerate() {
+            let ii = InstId(u32::try_from(idx).unwrap_or(u32::MAX));
+            let Op::Invoke {
+                target: InvokeTarget::Method(m),
+                args,
+                ..
+            } = inst.op
+            else {
+                continue;
+            };
+            if self.roles.start_restart_group.contains(&m) {
+                let ops = self.ir.operands_of(args);
+                let key = ops
+                    .get(1)
+                    .and_then(|&v| ir_const_i32(self.ir, v))
+                    .ok_or_else(|| {
+                        KotlinRefusal::new("compose: non-constant startRestartGroup key")
+                    })?;
+                self.restart_key = Some(key);
+                self.mark_inst(ii, ComposeRole::StartRestartGroup);
+                start_count += 1;
+            }
+        }
+        if start_count > 1 {
+            return Err(KotlinRefusal::new("compose: multiple startRestartGroup"));
+        }
+
+        // Analyse every `endRestartGroup()` call.
+        let end_insts: Vec<(InstId, Option<ValueId>)> = self
+            .ir
+            .insts
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, inst)| {
+                let Op::Invoke {
+                    dst,
+                    target: InvokeTarget::Method(m),
+                    ..
+                } = inst.op
+                else {
+                    return None;
+                };
+                self.roles
+                    .end_restart_group
+                    .contains(&m)
+                    .then_some((InstId(u32::try_from(idx).ok()?), dst))
+            })
+            .collect();
+
+        if start_count == 1 && end_insts.is_empty() {
+            return Err(KotlinRefusal::new(
+                "compose: startRestartGroup without endRestartGroup",
+            ));
+        }
+        if start_count == 0 && !end_insts.is_empty() {
+            return Err(KotlinRefusal::new(
+                "compose: endRestartGroup without startRestartGroup",
+            ));
+        }
+
+        for (end_ii, scope_dst) in end_insts {
+            self.charge(1)?;
+            self.mark_inst(end_ii, ComposeRole::EndRestartGroup);
+            let end_bb = *self
+                .inst_block
+                .get(end_ii.index())
+                .ok_or_else(|| KotlinRefusal::new("compose: invalid block"))?;
+
+            let Some(scope_v) = scope_dst else {
+                return Err(KotlinRefusal::new("compose: unused endRestartGroup"));
+            };
+            // Find the null test on `scope_v` (`if (scope != null) { updateScope(new Tail(..)) }`).
+            let Some(test_bb) = self
+                .term_uses
+                .get(&scope_v)
+                .and_then(|bs| bs.first())
+                .copied()
+            else {
+                return Err(KotlinRefusal::new(
+                    "compose: missing null test on endRestartGroup",
+                ));
+            };
+            let Some(tb) = self.ir.block(test_bb) else {
+                return Err(KotlinRefusal::new("compose: invalid block"));
+            };
+            let Terminator::If {
+                cond,
+                lhs,
+                rhs: None,
+                then_,
+                else_,
+            } = tb.term
+            else {
+                return Err(KotlinRefusal::new(
+                    "compose: endRestartGroup test is not null check",
+                ));
+            };
+            if lhs != scope_v {
+                return Err(KotlinRefusal::new("compose: endRestartGroup test mismatch"));
+            }
+            let (non_null_edge, non_null_bb) = match cond {
+                Cond::Ne => (EdgeKind::IfTrue, then_),
+                Cond::Eq => (EdgeKind::IfFalse, else_),
+                _ => {
+                    return Err(KotlinRefusal::new(
+                        "compose: unexpected endRestartGroup condition",
+                    ));
+                }
+            };
+            self.mark_edge(test_bb, non_null_edge);
+
+            // Verify composer is not used after `endRestartGroup` in `end_bb` OR any successor
+            // block reachable from `end_bb` (excluding the deleted restart-tail edge).
+            self.verify_no_composer_after(end_bb, end_ii)?;
+
+            // Inspect `non_null_bb`: must create restart lambda and pass to `updateScope` (or
+            // R8-inlined `ScopeUpdateScope` field store).
+            let tail = self.analyze_restart_tail_block(non_null_bb, scope_v)?;
+            self.restart_tails.push(tail);
+        }
+
+        Ok(())
+    }
+
+    fn verify_no_composer_after(
+        &self,
+        end_bb: BlockId,
+        end_ii: InstId,
+    ) -> Result<(), KotlinRefusal> {
+        if let Some(blk) = self.ir.block(end_bb) {
+            let mut seen_end = false;
+            for &ii in &blk.insts {
+                if ii == end_ii {
+                    seen_end = true;
+                    continue;
+                }
+                if seen_end {
+                    if let Some(inst) = self.ir.inst(ii) {
+                        if self
+                            .ir
+                            .uses_of(inst)
+                            .any(|u| self.composer_vals.contains(&u))
+                        {
+                            return Err(KotlinRefusal::new(
+                                "compose: composer used after endRestartGroup",
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        let mut visited: BTreeSet<BlockId> = BTreeSet::new();
+        let mut queue: VecDeque<BlockId> = VecDeque::new();
+        visited.insert(end_bb);
+        for (ek, succ) in block_edges(self.ir, end_bb) {
+            if !self.is_edge_deleted(end_bb, ek) && visited.insert(succ) {
+                queue.push_back(succ);
+            }
+        }
+        while let Some(bid) = queue.pop_front() {
+            self.charge(1)?;
+            let Some(blk) = self.ir.block(bid) else {
+                continue;
+            };
+            for &ii in &blk.insts {
+                if let Some(inst) = self.ir.inst(ii) {
+                    if self
+                        .ir
+                        .uses_of(inst)
+                        .any(|u| self.composer_vals.contains(&u))
+                    {
+                        return Err(KotlinRefusal::new(
+                            "compose: composer used after endRestartGroup",
+                        ));
+                    }
+                }
+            }
+            if blk
+                .term
+                .uses()
+                .into_iter()
+                .flatten()
+                .any(|u| self.composer_vals.contains(&u))
+            {
+                return Err(KotlinRefusal::new(
+                    "compose: composer used after endRestartGroup",
+                ));
+            }
+            for (ek, succ) in block_edges(self.ir, bid) {
+                if !self.is_edge_deleted(bid, ek) && visited.insert(succ) {
+                    queue.push_back(succ);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn analyze_restart_tail_block(
+        &mut self,
+        start_bb: BlockId,
+        scope_v: ValueId,
+    ) -> Result<RestartTail, KotlinRefusal> {
+        let mut tail_class: Option<ClassId> = None;
+        let mut tail_new_val: Option<ValueId> = None;
+        let mut ctor_id: Option<MethodId> = None;
+        let mut ctor_args: Vec<ValueId> = Vec::new();
+        let mut saw_update_scope = false;
+        let mut scope_aliases: BTreeSet<ValueId> = BTreeSet::new();
+        scope_aliases.insert(scope_v);
+        let s = self.cx.program().symbols();
+
+        // Follow single-edge `Goto` chains (up to 6 blocks, e.g., when a try range splits
+        // `NewInstance`, `<init>`, and `updateScope` into consecutive blocks).
+        let mut cur = start_bb;
+        let mut visited = BTreeSet::new();
+        for _ in 0..6 {
+            self.charge(1)?;
+            if !visited.insert(cur) {
+                break;
+            }
+            let blk = self
+                .ir
+                .block(cur)
+                .ok_or_else(|| KotlinRefusal::new("compose: missing restart tail block"))?;
+            for &ii in &blk.insts {
+                let Some(inst) = self.ir.inst(ii) else {
+                    continue;
+                };
+                match inst.op {
+                    Op::NewInstance { ty, dst } => {
+                        let cid = self.cx.program().class_id(ty).ok_or_else(|| {
+                            KotlinRefusal::new("compose: external restart lambda")
+                        })?;
+                        tail_class = Some(cid);
+                        tail_new_val = Some(dst);
+                        self.mark_inst(ii, ComposeRole::RestartLambda);
+                    }
+                    Op::StaticGet {
+                        field: FieldTarget::Field(f),
+                        ..
+                    } if tail_class.is_none() => {
+                        let f_ty = s.field(f).ty;
+                        if let Some(cid) = self.cx.program().class_id(f_ty) {
+                            if self.cx.kotlin().facts().is_lambda_class(cid) {
+                                tail_class = Some(cid);
+                                self.mark_inst(ii, ComposeRole::RestartLambda);
+                                continue;
+                            }
+                        }
+                        return Err(KotlinRefusal::new(
+                            "compose: unexpected static read in restart tail",
+                        ));
+                    }
+                    Op::Invoke {
+                        kind: InvokeKind::Direct,
+                        target: InvokeTarget::Method(cm),
+                        args,
+                        ..
+                    } if s.get_string(s.method(cm).name) == Some("<init>") => {
+                        let ops = self.ir.operands_of(args);
+                        if tail_new_val.is_some() && ops.first() == tail_new_val.as_ref() {
+                            ctor_id = Some(cm);
+                            ctor_args = ops.get(1..).unwrap_or(&[]).to_vec();
+                        }
+                        self.mark_inst(ii, ComposeRole::RestartLambda);
+                    }
+                    Op::Invoke {
+                        target: InvokeTarget::Method(um),
+                        args,
+                        ..
+                    } if self.roles.update_scope.contains(&um)
+                        && self
+                            .ir
+                            .operands_of(args)
+                            .first()
+                            .is_some_and(|v| scope_aliases.contains(v)) =>
+                    {
+                        saw_update_scope = true;
+                        self.mark_inst(ii, ComposeRole::UpdateScope);
+                    }
+                    Op::InstancePut { obj, field, .. }
+                        if scope_aliases.contains(&obj)
+                            && self.roles.scope_types.contains(&s.field(field).class) =>
+                    {
+                        // R8 inlined `updateScope` directly into a field store on `RecomposeScopeImpl`.
+                        saw_update_scope = true;
+                        self.mark_inst(ii, ComposeRole::UpdateScope);
+                    }
+                    Op::CheckCast { obj, dst, .. } => {
+                        if scope_aliases.contains(&obj) {
+                            scope_aliases.insert(dst);
+                        }
+                        self.mark_inst(ii, ComposeRole::Const);
+                    }
+                    Op::Const { .. } => {
+                        self.mark_inst(ii, ComposeRole::Const);
+                    }
+                    Op::Phi { .. } => {
+                        self.mark_inst(ii, ComposeRole::Mask);
+                    }
+                    _ => {
+                        return Err(KotlinRefusal::new(
+                            "compose: unexpected instruction in restart tail",
+                        ));
+                    }
+                }
+            }
+            if saw_update_scope {
+                break;
+            }
+            if let Terminator::Goto(next) = blk.term {
+                cur = next;
+            } else {
+                break;
+            }
+        }
+        let tail_cid =
+            tail_class.ok_or_else(|| KotlinRefusal::new("compose: missing restart lambda"))?;
+        if !saw_update_scope {
+            return Err(KotlinRefusal::new("compose: missing updateScope call"));
+        }
+
+        // Verify the restart lambda calls `self.method` back (directly or through one private/
+        // package-private static implementation method `F$lambda$n`), has no extra effects,
+        // passes arguments in order with `updateChangedFlags($changed | 1)`, returns `Unit`,
+        // and has exclusive `xrefs` (`docs/VERIFY.md` §6.3 check 5).
+        let impl_method = self.verify_restart_lambda_class(tail_cid, ctor_id, &ctor_args)?;
+        Ok(RestartTail {
+            class: tail_cid,
+            implementation: impl_method,
+        })
+    }
+
+    fn verify_restart_lambda_class(
+        &self,
+        tail_cid: ClassId,
+        ctor_id: Option<MethodId>,
+        ctor_args: &[ValueId],
+    ) -> Result<Option<MethodId>, KotlinRefusal> {
+        self.charge(1)?;
+        let program = self.cx.program();
+        let def = program
+            .get_class_by_id(tail_cid)
+            .ok_or_else(|| KotlinRefusal::new("compose: missing restart lambda class"))?;
+        let s = program.symbols();
+        let my_class = s.method(self.method).class;
+        let my_name = s.get_string(s.method(self.method).name);
+        let my_proto = s.method(self.method).proto;
+
+        let is_target_composable = |callee: MethodId| -> bool {
+            if callee == self.method {
+                return true;
+            }
+            let csym = s.method(callee);
+            csym.proto == my_proto
+                && s.get_string(csym.name) == my_name
+                && program.is_subtype(my_class, csym.class) == dexrs_model::Subtype::Yes
+        };
+
+        let inv_methods: Vec<MethodId> = def
+            .methods
+            .iter()
+            .filter(|m| {
+                !m.access.is_static()
+                    && !m.access.is_abstract()
+                    && m.code.is_some()
+                    && s.get_string(s.method(m.id).name) != Some("<init>")
+            })
+            .map(|m| m.id)
+            .collect();
+        if inv_methods.is_empty() {
+            return Err(KotlinRefusal::new("compose: restart lambda has no invoke"));
+        }
+
+        // Map `tail_cid`'s capture fields to their `<init>` capture argument index (and thus
+        // to the `ValueId` in `self.ir` passed to `new Tail(ctor_args...)`).
+        let mut field_to_capture: BTreeMap<dexrs_model::FieldId, ValueId> = BTreeMap::new();
+        if let Some(cm) = ctor_id {
+            if let Some(ctor_ir) = self.cx.lift(cm) {
+                for inst in &ctor_ir.insts {
+                    if let Op::InstancePut {
+                        obj, field, value, ..
+                    } = inst.op
+                    {
+                        if ctor_ir.params.first() == Some(&obj) {
+                            if let Some(pos) =
+                                ctor_ir.params.iter().skip(1).position(|&p| p == value)
+                            {
+                                if let Some(&cap_v) = ctor_args.get(pos) {
+                                    field_to_capture.insert(field, cap_v);
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if self.cx.exhausted() {
+                return Err(KotlinRefusal::new("budget"));
+            }
+        }
+
+        // Select the primary `invoke` method (prefer non-bridge typed `invoke`).
+        let primary_inv = inv_methods
+            .iter()
+            .copied()
+            .find(|&m| {
+                program
+                    .method_def(m)
+                    .and_then(|(c, idx)| c.methods.get(idx))
+                    .is_some_and(|md| !md.access.is_bridge())
+            })
+            .or_else(|| inv_methods.first().copied())
+            .ok_or_else(|| KotlinRefusal::new("compose: restart lambda has no invoke"))?;
+
+        let inv_ir = self.cx.lift(primary_inv).ok_or_else(|| {
+            if self.cx.exhausted() {
+                KotlinRefusal::new("budget")
+            } else {
+                KotlinRefusal::new("compose: cannot lift restart lambda invoke")
+            }
+        })?;
+
+        // Check whether `tail_cid` is an R8 merged lambda group (`switch (this.classId)`).
+        let is_lambda_group = inv_ir
+            .blocks
+            .iter()
+            .any(|b| matches!(b.term, Terminator::Switch { .. }));
+
+        // Exclusive `xrefs` check (`docs/VERIFY.md` §6.3 check 5): for a dedicated restart lambda
+        // class (non-group), nothing outside `self.method` and `tail_cid`'s own methods may name it.
+        let tail_methods: BTreeSet<MethodId> = def.methods.iter().map(|m| m.id).collect();
+        if !is_lambda_group {
+            for site in program.xrefs_to_type(def.ty) {
+                if site.method != self.method && !tail_methods.contains(&site.method) {
+                    return Err(KotlinRefusal::new(
+                        "compose: restart lambda referenced outside composable",
+                    ));
+                }
+            }
+            for &tm in &tail_methods {
+                for site in program.xrefs_to_method(tm) {
+                    if site.method != self.method && !tail_methods.contains(&site.method) {
+                        return Err(KotlinRefusal::new(
+                            "compose: restart lambda method referenced outside composable",
+                        ));
+                    }
+                }
+            }
+        }
+
+        // Trace from `inv_ir` to the leaf body calling `self.method` (0, 1, or 2 hops through
+        // `my_class`'s synthetic `F$lambda$n` / `$r8$lambda$` helper), tracking capture values.
+        let mut cur_ir = inv_ir;
+        // Map `cur_ir`'s `ValueId`s to what they represent in `self.ir`:
+        // - `Some(v)` -> captured value `v` from `self.ir`
+        // - Composer param from `invoke` tracked separately in `cur_composer_vals`.
+        let mut val_origin: BTreeMap<ValueId, ValueId> = BTreeMap::new();
+        let mut cur_composer_vals: BTreeSet<ValueId> = BTreeSet::new();
+        // `invoke(this, composer, int)` -> param 1 is Composer!
+        if let Some(&cp) = cur_ir.params.get(1) {
+            cur_composer_vals.insert(cp);
+        }
+        let mut impl_method: Option<MethodId> = None;
+        let mut forwarder_methods: Vec<MethodId> = Vec::new();
+        let mut allowed_callers: BTreeSet<MethodId> = tail_methods.clone();
+        allowed_callers.insert(self.method);
+
+        for hop in 0..3 {
+            self.charge(1)?;
+            // Propagate capture origins and composer aliases within `cur_ir` (single linear scan
+            // per hop over SSA defs).
+            let mut changed_map: BTreeSet<ValueId> = BTreeSet::new();
+            for inst in &cur_ir.insts {
+                match inst.op {
+                    Op::InstanceGet {
+                        obj, field, dst, ..
+                    } if cur_ir.params.first() == Some(&obj) => {
+                        if let Some(&cap_v) = field_to_capture.get(&field) {
+                            val_origin.insert(dst, cap_v);
+                        }
+                    }
+                    Op::CheckCast { obj, dst, .. } => {
+                        if let Some(&orig) = val_origin.get(&obj) {
+                            val_origin.insert(dst, orig);
+                        }
+                        if cur_composer_vals.contains(&obj) {
+                            cur_composer_vals.insert(dst);
+                        }
+                    }
+                    Op::Invoke {
+                        dst: Some(dst),
+                        target: InvokeTarget::Method(m),
+                        args,
+                        ..
+                    } => {
+                        let ops = cur_ir.operands_of(args);
+                        if self.roles.update_changed_flags.contains(&m) {
+                            if let Some(&arg0) = ops.first() {
+                                if self.is_changed_or_one(&cur_ir, arg0, &val_origin) {
+                                    changed_map.insert(dst);
+                                }
+                            }
+                        } else if is_box_or_unbox(s, m) {
+                            if let Some(&a0) = ops.first() {
+                                if let Some(&orig) = val_origin.get(&a0) {
+                                    val_origin.insert(dst, orig);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            // If this is an R8 lambda group, restrict inspection to the case matching `ctor_args`.
+            let case_blocks = if hop == 0 && is_lambda_group {
+                self.extract_group_case_blocks(&cur_ir, &field_to_capture)
+            } else {
+                None
+            };
+
+            let mut target_call: Option<(MethodId, Vec<ValueId>)> = None;
+            let mut next_hop: Option<(MethodId, Vec<ValueId>)> = None;
+            let mut saw_ucf = false;
+
+            for (bi, blk) in cur_ir.blocks.iter().enumerate() {
+                let bid = BlockId(u32::try_from(bi).unwrap_or(u32::MAX));
+                if let Some(ref allowed_bbs) = case_blocks {
+                    if !allowed_bbs.contains(&bid) {
+                        continue;
+                    }
+                }
+                for &ii in &blk.insts {
+                    let Some(inst) = cur_ir.inst(ii) else {
+                        continue;
+                    };
+                    match inst.op {
+                        Op::Const { .. }
+                        | Op::Phi { .. }
+                        | Op::CheckCast { .. }
+                        | Op::InstanceGet { .. }
+                        | Op::Unary { .. }
+                        | Op::Binary { .. }
+                        | Op::Compare { .. } => {}
+                        Op::StaticGet {
+                            field: FieldTarget::Field(f),
+                            ..
+                        } => {
+                            // Allow `Unit.INSTANCE` static read (for returning `Unit`).
+                            let fty = s.field(f).ty;
+                            let is_unit = s.type_desc(fty) == "Lkotlin/Unit;"
+                                || self
+                                    .cx
+                                    .kotlin()
+                                    .runtime()
+                                    .types(RuntimeRole::Unit)
+                                    .contains(&fty);
+                            if !is_unit {
+                                return Err(KotlinRefusal::new(
+                                    "compose: restart lambda has unexpected static read",
+                                ));
+                            }
+                        }
+                        Op::Invoke {
+                            target: InvokeTarget::Method(cm),
+                            args,
+                            ..
+                        } => {
+                            let ops = cur_ir.operands_of(args).to_vec();
+                            if self.roles.update_changed_flags.contains(&cm) {
+                                saw_ucf = true;
+                            } else if is_box_or_unbox(s, cm) {
+                                // Allowed boxing/unboxing of bridge params.
+                            } else if is_target_composable(cm) {
+                                if target_call.is_some() {
+                                    return Err(KotlinRefusal::new(
+                                        "compose: restart lambda calls composable twice",
+                                    ));
+                                }
+                                target_call = Some((cm, ops));
+                            } else if hop < 2
+                                && next_hop.is_none()
+                                && target_call.is_none()
+                                && (s.method(cm).class == my_class || s.method(cm).class == def.ty)
+                            {
+                                next_hop = Some((cm, ops));
+                            } else {
+                                return Err(KotlinRefusal::new(
+                                    "compose: restart lambda has unexpected call",
+                                ));
+                            }
+                        }
+                        _ => {
+                            return Err(KotlinRefusal::new(
+                                "compose: restart lambda has side effect",
+                            ));
+                        }
+                    }
+                }
+            }
+
+            if let Some((_cm, call_ops)) = target_call {
+                if !saw_ucf && !self.roles.update_changed_flags.is_empty() {
+                    return Err(KotlinRefusal::new(
+                        "compose: restart lambda missing updateChangedFlags",
+                    ));
+                }
+                // Verify call arguments: real params in order, Composer, updateChangedFlags($changed|1),
+                // and captured `$default` masks.
+                self.verify_restart_call_args(
+                    &cur_ir,
+                    &call_ops,
+                    &val_origin,
+                    &cur_composer_vals,
+                    &changed_map,
+                )?;
+                // Verify exclusive `xrefs` for any helper method `F$lambda$n` / `$r8$lambda$`.
+                for &hm in &forwarder_methods {
+                    for site in program.xrefs_to_method(hm) {
+                        if !allowed_callers.contains(&site.method) {
+                            return Err(KotlinRefusal::new(
+                                "compose: restart helper referenced outside composable",
+                            ));
+                        }
+                    }
+                }
+                return Ok(impl_method);
+            }
+
+            if let Some((nh, nh_ops)) = next_hop {
+                // Follow 1-hop helper (`F$lambda$n` on `my_class` or typed `invoke` on `tail_cid`).
+                let nh_ir = self.cx.lift(nh).ok_or_else(|| {
+                    if self.cx.exhausted() {
+                        KotlinRefusal::new("budget")
+                    } else {
+                        KotlinRefusal::new("compose: cannot lift restart helper")
+                    }
+                })?;
+                if s.method(nh).class == my_class {
+                    impl_method = Some(nh);
+                    forwarder_methods.push(nh);
+                    allowed_callers.insert(nh);
+                }
+                let mut next_origin = BTreeMap::new();
+                let mut next_composer = BTreeSet::new();
+                for (arg_v, &param_v) in nh_ops.iter().zip(&nh_ir.params) {
+                    if let Some(&orig) = val_origin.get(arg_v) {
+                        next_origin.insert(param_v, orig);
+                    }
+                    if cur_composer_vals.contains(arg_v) {
+                        next_composer.insert(param_v);
+                    }
+                }
+                cur_ir = nh_ir;
+                val_origin = next_origin;
+                cur_composer_vals = next_composer;
+                continue;
+            }
+            break;
+        }
+
+        Err(KotlinRefusal::new(
+            "compose: restart lambda does not call composable",
+        ))
+    }
+
+    fn is_changed_or_one(
+        &self,
+        helper_ir: &MethodIr,
+        v: ValueId,
+        val_origin: &BTreeMap<ValueId, ValueId>,
+    ) -> bool {
+        // Accept `$changed_w | 1` (for `$changed_0`) or direct `$changed_w` (for higher words).
+        if let Some(&orig) = val_origin.get(&v) {
+            if self.changed_params.contains(&orig) {
+                return true;
+            }
+        }
+        if let Some(Op::Binary {
+            op: BinOp::Or,
+            lhs,
+            rhs,
+            ..
+        }) = ir_def_op(helper_ir, v)
+        {
+            let l_is_1 = ir_const_i32(helper_ir, *lhs) == Some(1);
+            let r_is_1 = ir_const_i32(helper_ir, *rhs) == Some(1);
+            let other = if r_is_1 {
+                Some(*lhs)
+            } else if l_is_1 {
+                Some(*rhs)
+            } else {
+                None
+            };
+            if let Some(o) = other {
+                if let Some(&orig) = val_origin.get(&o) {
+                    return self.changed_params.contains(&orig);
+                }
+            }
+        }
+        false
+    }
+
+    fn verify_restart_call_args(
+        &self,
+        helper_ir: &MethodIr,
+        call_ops: &[ValueId],
+        val_origin: &BTreeMap<ValueId, ValueId>,
+        cur_composer_vals: &BTreeSet<ValueId>,
+        changed_map: &BTreeSet<ValueId>,
+    ) -> Result<(), KotlinRefusal> {
+        if call_ops.len() != self.ir.params.len() {
+            return Err(KotlinRefusal::new(
+                "compose: restart lambda argument count mismatch",
+            ));
+        }
+        let changed_count = self.changed_params.len();
+        let default_count = self.default_params.len();
+        let composer_ir_idx = self
+            .ir
+            .params
+            .len()
+            .checked_sub(1 + changed_count + default_count)
+            .ok_or_else(|| KotlinRefusal::new("compose: invalid composable param layout"))?;
+
+        // 1. Check real parameters and dispatch receiver in exact order.
+        for (&expected_param, &actual_v) in self
+            .ir
+            .params
+            .iter()
+            .zip(call_ops.iter())
+            .take(composer_ir_idx)
+        {
+            let Some(&orig_v) = val_origin.get(&actual_v) else {
+                return Err(KotlinRefusal::new(
+                    "compose: restart lambda argument not captured from parameter",
+                ));
+            };
+            let is_defaulted = self
+                .slots
+                .iter()
+                .any(|ps| ps.value == expected_param && ps.has_default);
+            if orig_v != expected_param
+                && !self.is_param_or_default_phi(orig_v, expected_param, is_defaulted)
+            {
+                return Err(KotlinRefusal::new(
+                    "compose: restart lambda arguments out of order",
+                ));
+            }
+        }
+
+        // 2. Check Composer argument comes from `invoke`'s Composer parameter.
+        if !call_ops
+            .get(composer_ir_idx)
+            .is_some_and(|v| cur_composer_vals.contains(v))
+        {
+            return Err(KotlinRefusal::new(
+                "compose: restart lambda Composer argument mismatch",
+            ));
+        }
+
+        // 3. Check `$changed` arguments come from `updateChangedFlags($changed | 1)`.
+        if !self.roles.update_changed_flags.is_empty() {
+            for w in 0..changed_count {
+                let Some(&cv) = call_ops.get(composer_ir_idx + 1 + w) else {
+                    return Err(KotlinRefusal::new(
+                        "compose: restart lambda missing $changed argument",
+                    ));
+                };
+                if !changed_map.contains(&cv) {
+                    // Also allow `updateChangedFlags($changed_w | 1)` when `changed_map` didn't
+                    // see it due to an unboxed/casted intermediate.
+                    let ok = matches!(
+                        ir_def_op(helper_ir, cv),
+                        Some(Op::Invoke { target: InvokeTarget::Method(m), .. })
+                            if self.roles.update_changed_flags.contains(m)
+                    );
+                    if !ok {
+                        return Err(KotlinRefusal::new(
+                            "compose: restart lambda missing updateChangedFlags argument",
+                        ));
+                    }
+                }
+            }
+        }
+
+        // 4. Check `$default` arguments match captured `$default` parameters in order.
+        for d in 0..default_count {
+            let Some(&dv) = call_ops.get(composer_ir_idx + 1 + changed_count + d) else {
+                return Err(KotlinRefusal::new(
+                    "compose: restart lambda missing $default argument",
+                ));
+            };
+            if val_origin.get(&dv).copied() != self.default_params.get(d).copied() {
+                return Err(KotlinRefusal::new(
+                    "compose: restart lambda $default argument mismatch",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn is_param_or_default_phi(
+        &self,
+        v: ValueId,
+        expected_param: ValueId,
+        allow_default_phi: bool,
+    ) -> bool {
+        let mut cur = v;
+        for _ in 0..4 {
+            if cur == expected_param {
+                return true;
+            }
+            match ir_def_op(self.ir, cur) {
+                Some(Op::CheckCast { obj, .. }) => cur = *obj,
+                Some(Op::Phi { args, .. }) if allow_default_phi => {
+                    return self.ir.operands_of(*args).contains(&expected_param);
+                }
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    fn extract_group_case_blocks(
+        &self,
+        inv_ir: &MethodIr,
+        field_to_capture: &BTreeMap<dexrs_model::FieldId, ValueId>,
+    ) -> Option<BTreeSet<BlockId>> {
+        // Find the `Switch` on a field of `this` whose captured value is a constant `k`.
+        for blk in &inv_ir.blocks {
+            let Terminator::Switch {
+                key,
+                table,
+                default,
+            } = blk.term
+            else {
+                continue;
+            };
+            let Some(Op::InstanceGet { obj, field, .. }) = ir_def_op(inv_ir, key) else {
+                continue;
+            };
+            if inv_ir.params.first() != Some(obj) {
+                continue;
+            }
+            let &cap_v = field_to_capture.get(field)?;
+            let k = ir_const_i32(self.ir, cap_v)?;
+            let target = inv_ir
+                .switch_tables
+                .get(table.index())
+                .and_then(|st| st.cases.iter().find(|c| c.key == k).map(|c| c.target))
+                .unwrap_or(default);
+            let mut reachable = BTreeSet::new();
+            let mut q = VecDeque::new();
+            reachable.insert(target);
+            q.push_back(target);
+            while let Some(bid) = q.pop_front() {
+                for (_, succ) in block_edges(inv_ir, bid) {
+                    if reachable.insert(succ) {
+                        q.push_back(succ);
+                    }
+                }
+            }
+            return Some(reachable);
+        }
+        None
+    }
+
+    fn analyze_dirty_and_skip(&mut self) -> Result<(), KotlinRefusal> {
+        // Propagate `$dirty_w` / `mask_vals` and `changed` / `changedInstance` computations that
+        // build `$dirty` before the skip test using a worklist over `value_uses` (`O(N)`).
+        let remember_changed = self.find_remember_changed_insts()?;
+
+        let mut work: Vec<ValueId> = self.mask_vals.iter().copied().collect();
+        work.extend(&self.default_params);
+
+        // Seed worklist with non-remember `changed`/`changedInstance` calls and `$stable` reads.
+        for (idx, inst) in self.ir.insts.iter().enumerate() {
+            let ii = InstId(u32::try_from(idx).unwrap_or(u32::MAX));
+            if self.deleted_insts.contains_key(&ii) || remember_changed.contains(&ii) {
+                continue;
+            }
+            match inst.op {
+                Op::Invoke {
+                    dst: Some(dst),
+                    target: InvokeTarget::Method(m),
+                    args,
+                    ..
+                } if self.roles.is_changed(m)
+                    && self
+                        .ir
+                        .operands_of(args)
+                        .first()
+                        .is_some_and(|v| self.composer_vals.contains(v)) =>
+                {
+                    self.mark_inst(ii, ComposeRole::Changed);
+                    if self.mask_vals.insert(dst) {
+                        work.push(dst);
+                    }
+                }
+                Op::StaticGet {
+                    field: FieldTarget::Field(f),
+                    dst,
+                    ..
+                } if self.is_stable_field(f) && self.feeds_only_mask_or_call(dst) => {
+                    self.mark_inst(ii, ComposeRole::Mask);
+                    if self.mask_vals.insert(dst) {
+                        work.push(dst);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // Worklist fixpoint over `value_uses`: each instruction is visited only when one of its
+        // operands enters `mask_vals` (at most `O(arity)` times per instruction!).
+        while let Some(v) = work.pop() {
+            self.charge(1)?;
+            let uses = match self.value_uses.get(&v) {
+                Some(us) => us.clone(),
+                None => continue,
+            };
+            for ii in uses {
+                if self.deleted_insts.contains_key(&ii) || remember_changed.contains(&ii) {
+                    continue;
+                }
+                let Some(inst) = self.ir.inst(ii) else {
+                    continue;
+                };
+                match inst.op {
+                    Op::Binary {
+                        op: BinOp::And | BinOp::Or | BinOp::Shl | BinOp::Shr | BinOp::Ushr,
+                        lhs,
+                        rhs,
+                        dst,
+                        ..
+                    } => {
+                        if self.is_intrinsic_remember_and(ii, lhs, rhs) {
+                            continue;
+                        }
+                        if self.is_default_param_and(lhs, rhs)
+                            && !self.feeds_only_dirty_or_mask(dst)
+                        {
+                            continue;
+                        }
+                        let lhs_mask = self.mask_vals.contains(&lhs)
+                            || self.default_params.contains(&lhs)
+                            || self.is_stable_field_read(lhs);
+                        let rhs_mask = self.mask_vals.contains(&rhs)
+                            || self.default_params.contains(&rhs)
+                            || self.is_stable_field_read(rhs);
+                        let lhs_const =
+                            ir_const_i32(self.ir, lhs).is_some() || self.is_const_int_phi(lhs);
+                        let rhs_const =
+                            ir_const_i32(self.ir, rhs).is_some() || self.is_const_int_phi(rhs);
+                        if (lhs_mask && (rhs_mask || rhs_const))
+                            || (rhs_mask && (lhs_mask || lhs_const))
+                        {
+                            if self.is_const_int_phi(lhs) {
+                                if let Some(phi_ii) =
+                                    self.ir.value(lhs).and_then(|val| val.def.inst())
+                                {
+                                    self.mark_inst(phi_ii, ComposeRole::Mask);
+                                    if self.mask_vals.insert(lhs) {
+                                        work.push(lhs);
+                                    }
+                                }
+                            }
+                            if self.is_const_int_phi(rhs) {
+                                if let Some(phi_ii) =
+                                    self.ir.value(rhs).and_then(|val| val.def.inst())
+                                {
+                                    self.mark_inst(phi_ii, ComposeRole::Mask);
+                                    if self.mask_vals.insert(rhs) {
+                                        work.push(rhs);
+                                    }
+                                }
+                            }
+                            self.mark_inst(ii, ComposeRole::Mask);
+                            if let Some(w) = self.combine_dirty_word(lhs, rhs) {
+                                self.dirty_word_of.insert(dst, w);
+                            }
+                            if self.mask_vals.insert(dst) {
+                                work.push(dst);
+                            }
+                        }
+                    }
+                    Op::Phi { dst, args } => {
+                        let ops = self.ir.operands_of(args);
+                        if !ops.is_empty()
+                            && ops.iter().any(|o| self.mask_vals.contains(o))
+                            && ops.iter().all(|o| {
+                                self.mask_vals.contains(o) || ir_const_i32(self.ir, *o).is_some()
+                            })
+                        {
+                            self.mark_inst(ii, ComposeRole::Mask);
+                            let words: BTreeSet<usize> = ops
+                                .iter()
+                                .filter_map(|o| self.dirty_word_of.get(o).copied())
+                                .collect();
+                            if words.len() == 1 {
+                                if let Some(&w) = words.iter().next() {
+                                    self.dirty_word_of.insert(dst, w);
+                                }
+                            }
+                            if self.mask_vals.insert(dst) {
+                                work.push(dst);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // Find the skip test (`getSkipping()` or `shouldExecute()`) and mark its skipping branch.
+        for (bi, b) in self.ir.blocks.iter().enumerate() {
+            let bid = BlockId(u32::try_from(bi).unwrap_or(u32::MAX));
+            let Terminator::If {
+                cond,
+                lhs,
+                rhs: None,
+                then_,
+                else_,
+            } = b.term
+            else {
+                continue;
+            };
+            let Some(def_ii) = self.ir.value(lhs).and_then(|v| v.def.inst()) else {
+                continue;
+            };
+            let Some(Op::Invoke {
+                target: InvokeTarget::Method(cm),
+                ..
+            }) = self.ir.inst(def_ii).map(|i| i.op)
+            else {
+                continue;
+            };
+            if self.roles.get_skipping.contains(&cm) {
+                self.mark_inst(def_ii, ComposeRole::GetSkipping);
+                let (skip_edge, skip_bb) = match cond {
+                    Cond::Ne => (EdgeKind::IfTrue, then_),
+                    Cond::Eq => (EdgeKind::IfFalse, else_),
+                    _ => continue,
+                };
+                self.verify_and_mark_skip_block(bid, skip_edge, skip_bb)?;
+            } else if self.roles.should_execute.contains(&cm) {
+                self.mark_inst(def_ii, ComposeRole::GetSkipping);
+                // Mark `Phi(1, 0)` feeding `shouldExecute(cond, dirty & 1)`'s boolean operand.
+                if let Some(Op::Invoke { args, .. }) = self.ir.inst(def_ii).map(|i| i.op) {
+                    for &arg_v in self.ir.operands_of(args).iter().skip(1) {
+                        if self.is_const_int_phi(arg_v) {
+                            if let Some(phi_ii) = self.ir.value(arg_v).and_then(|v| v.def.inst()) {
+                                self.mark_inst(phi_ii, ComposeRole::Mask);
+                                self.mask_vals.insert(arg_v);
+                            }
+                        }
+                    }
+                }
+                let (skip_edge, skip_bb) = match cond {
+                    Cond::Eq => (EdgeKind::IfTrue, then_),
+                    Cond::Ne => (EdgeKind::IfFalse, else_),
+                    _ => continue,
+                };
+                self.verify_and_mark_skip_block(bid, skip_edge, skip_bb)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn verify_and_mark_skip_block(
+        &mut self,
+        test_bb: BlockId,
+        skip_edge: EdgeKind,
+        skip_bb: BlockId,
+    ) -> Result<(), KotlinRefusal> {
+        let blk = self
+            .ir
+            .block(skip_bb)
+            .ok_or_else(|| KotlinRefusal::new("compose: missing skip block"))?;
+        let mut saw_skip = false;
+        for &ii in &blk.insts {
+            let Some(inst) = self.ir.inst(ii) else {
+                continue;
+            };
+            match inst.op {
+                Op::Invoke {
+                    target: InvokeTarget::Method(m),
+                    ..
+                } if self.roles.skip_to_group_end.contains(&m) => {
+                    self.mark_inst(ii, ComposeRole::SkipToGroupEnd);
+                    saw_skip = true;
+                }
+                Op::Const { .. } => {
+                    self.mark_inst(ii, ComposeRole::Const);
+                }
+                Op::Phi { .. } => {
+                    self.mark_inst(ii, ComposeRole::Mask);
+                }
+                _ => {
+                    return Err(KotlinRefusal::new(
+                        "compose: skip branch holds non-skip instruction",
+                    ));
+                }
+            }
+        }
+        if !saw_skip {
+            return Err(KotlinRefusal::new(
+                "compose: skip branch missing skipToGroupEnd",
+            ));
+        }
+        self.mark_edge(test_bb, skip_edge);
+        Ok(())
+    }
+
+    fn analyze_defaults_group(&mut self) -> Result<(), KotlinRefusal> {
+        let mut start_defaults_bbs: Vec<(BlockId, InstId)> = Vec::new();
+        let mut end_defaults_bbs: BTreeSet<(BlockId, InstId)> = BTreeSet::new();
+        for (idx, inst) in self.ir.insts.iter().enumerate() {
+            let ii = InstId(u32::try_from(idx).unwrap_or(u32::MAX));
+            let Op::Invoke {
+                target: InvokeTarget::Method(m),
+                ..
+            } = inst.op
+            else {
+                continue;
+            };
+            if self.roles.start_defaults.contains(&m) {
+                self.mark_inst(ii, ComposeRole::StartDefaults);
+                if let Some(&bb) = self.inst_block.get(ii.index()) {
+                    start_defaults_bbs.push((bb, ii));
+                }
+            } else if self.roles.end_defaults.contains(&m) {
+                self.mark_inst(ii, ComposeRole::EndDefaults);
+                if let Some(&bb) = self.inst_block.get(ii.index()) {
+                    end_defaults_bbs.insert((bb, ii));
+                }
+            } else if self.roles.get_defaults_invalid.contains(&m) {
+                self.mark_inst(ii, ComposeRole::GetDefaultsInvalid);
+            }
+        }
+        // Mark the skipping branch of `getDefaultsInvalid()` (when false -> `skipToGroupEnd()`).
+        for (bi, b) in self.ir.blocks.iter().enumerate() {
+            let bid = BlockId(u32::try_from(bi).unwrap_or(u32::MAX));
+            let Terminator::If {
+                cond,
+                lhs,
+                rhs: None,
+                then_,
+                else_,
+            } = b.term
+            else {
+                continue;
+            };
+            let Some(def_ii) = self.ir.value(lhs).and_then(|v| v.def.inst()) else {
+                continue;
+            };
+            let Some(Op::Invoke {
+                target: InvokeTarget::Method(m),
+                ..
+            }) = self.ir.inst(def_ii).map(|i| i.op)
+            else {
+                continue;
+            };
+            if !self.roles.get_defaults_invalid.contains(&m) {
+                continue;
+            }
+            let (skip_edge, skip_bb, keep_bb) = match cond {
+                Cond::Eq => (EdgeKind::IfTrue, then_, else_),
+                Cond::Ne => (EdgeKind::IfFalse, else_, then_),
+                _ => continue,
+            };
+            // On the false side of `getDefaultsInvalid`, `skipToGroupEnd()` runs and optionally
+            // clears `$dirty` bits for defaulted parameters (possibly across an `if ((default & b) != 0) dirty &= ~mask`
+            // sub-branch inside the skipped arm).
+            if let Ok((skip_bbs, _)) = self.blocks_exclusive_to_taken(skip_bb, keep_bb) {
+                for sbid in skip_bbs {
+                    if let Some(sb) = self.ir.block(sbid) {
+                        for &ii in &sb.insts {
+                            if let Some(inst) = self.ir.inst(ii) {
+                                match inst.op {
+                                    Op::Invoke {
+                                        target: InvokeTarget::Method(sm),
+                                        ..
+                                    } if self.roles.skip_to_group_end.contains(&sm) => {
+                                        self.mark_inst(ii, ComposeRole::SkipToGroupEnd);
+                                    }
+                                    Op::Binary { .. } | Op::Phi { .. } => {
+                                        self.mark_inst(ii, ComposeRole::Mask);
+                                    }
+                                    Op::Const { .. } => {
+                                        self.mark_inst(ii, ComposeRole::Const);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                }
+                self.mark_edge(bid, skip_edge);
+            }
+        }
+
+        // Compute blocks currently reachable without `deleted_edges` so dead `($default & bit)`
+        // tests inside the deleted `getDefaultsInvalid` skip arm are ignored (already marked Mask).
+        let mut reachable_now: BTreeSet<BlockId> = BTreeSet::new();
+        let mut rq: VecDeque<BlockId> = VecDeque::new();
+        reachable_now.insert(BlockId(0));
+        rq.push_back(BlockId(0));
+        while let Some(bid) = rq.pop_front() {
+            for (ek, succ) in block_edges(self.ir, bid) {
+                if !self.is_edge_deleted(bid, ek) && reachable_now.insert(succ) {
+                    rq.push_back(succ);
+                }
+            }
+            if let Some(blk) = self.ir.block(bid) {
+                for c in &blk.catches {
+                    if reachable_now.insert(c.handler) {
+                        rq.push_back(c.handler);
+                    }
+                }
+            }
+        }
+
+        // Validate every remaining reachable `($default & bit)` test against `docs/KOTLIN.md` §6.2(d):
+        // - must test a single bit `(1 << bit)` naming a real value parameter `p_idx`
+        // - taken branch computes only a default expression reading earlier parameters, constants,
+        //   statics, and composable calls (with no arbitrary side effects)
+        // - merge block joins `p_idx` via a `Phi`
+        let mut default_region_insts: BTreeSet<InstId> = BTreeSet::new();
+        for (idx, inst) in self.ir.insts.iter().enumerate() {
+            let ii = InstId(u32::try_from(idx).unwrap_or(u32::MAX));
+            if self.deleted_insts.contains_key(&ii) {
+                continue;
+            }
+            if self
+                .inst_block
+                .get(ii.index())
+                .is_some_and(|bb| !reachable_now.contains(bb))
+            {
+                continue;
+            }
+            let Op::Binary {
+                op: BinOp::And,
+                lhs,
+                rhs,
+                dst,
+                ..
+            } = inst.op
+            else {
+                continue;
+            };
+            let Some((def_word, bit_mask)) = self.default_and_parts(lhs, rhs) else {
+                continue;
+            };
+            if bit_mask <= 0 || (bit_mask & (bit_mask - 1)) != 0 {
+                return Err(KotlinRefusal::new("compose: invalid $default bitmask"));
+            }
+            let bit = bit_mask.trailing_zeros() as usize;
+            let p_idx = def_word * 31 + bit;
+            let Some(param_slot) = self
+                .slots
+                .iter()
+                .find(|ps| matches!(ps.kind, ParamSlotKind::ValueParam(vi) if vi == p_idx))
+            else {
+                return Err(KotlinRefusal::new(
+                    "compose: $default bit names non-existent parameter",
+                ));
+            };
+            let param_val = param_slot.value;
+
+            // `dst` must be used ONLY by `If` terminators testing `dst != 0` / `dst == 0`:
+            // zero or more `$dirty`-update scaffolding branches (`if (v != 0) dirty |= const`)
+            // plus at most one real default-assignment branch (`if (v != 0) p = default_expr`).
+            if self.value_uses.contains_key(&dst) {
+                return Err(KotlinRefusal::new(
+                    "compose: $default test result used outside branch",
+                ));
+            }
+            let Some(tblocks) = self.term_uses.get(&dst).cloned() else {
+                return Err(KotlinRefusal::new("compose: unused $default bitmask test"));
+            };
+            if tblocks.is_empty() {
+                return Err(KotlinRefusal::new("compose: unused $default bitmask test"));
+            }
+            let mut real_default_branches = 0usize;
+            for test_bb in tblocks {
+                if !reachable_now.contains(&test_bb) {
+                    continue;
+                }
+                let Some(tb) = self.ir.block(test_bb) else {
+                    return Err(KotlinRefusal::new("compose: invalid default test block"));
+                };
+                let Terminator::If {
+                    cond: cond @ (Cond::Eq | Cond::Ne),
+                    lhs: tl,
+                    rhs: None,
+                    then_,
+                    else_,
+                } = tb.term
+                else {
+                    return Err(KotlinRefusal::new(
+                        "compose: $default test is not zero comparison",
+                    ));
+                };
+                if tl != dst {
+                    return Err(KotlinRefusal::new("compose: $default test mismatch"));
+                }
+                let (taken_bb, skip_bb) = match cond {
+                    Cond::Ne => (then_, else_),
+                    Cond::Eq => (else_, then_),
+                    _ => unreachable!(),
+                };
+                if self.is_dirty_only_default_branch(taken_bb, skip_bb)? {
+                    self.dirty_default_test_bbs.insert(test_bb);
+                    continue;
+                }
+                real_default_branches += 1;
+                if real_default_branches > 1 {
+                    return Err(KotlinRefusal::new(
+                        "compose: $default bitmask used in multiple branches",
+                    ));
+                }
+                self.validate_default_branch(
+                    taken_bb,
+                    skip_bb,
+                    p_idx,
+                    param_val,
+                    &reachable_now,
+                    &mut default_region_insts,
+                )?;
+            }
+            if real_default_branches == 0 {
+                self.mark_inst(ii, ComposeRole::Mask);
+            } else {
+                self.allowed_default_and_insts.insert(ii);
+                default_region_insts.insert(ii);
+            }
+        }
+
+        // If a defaults group (`startDefaults`..`endDefaults`) is present, verify that no
+        // non-default user statements sit inside it (`docs/KOTLIN.md` §4.4, §6.2(d)).
+        for (start_bb, start_ii) in start_defaults_bbs {
+            self.verify_defaults_group_body(
+                start_bb,
+                start_ii,
+                &end_defaults_bbs,
+                &default_region_insts,
+            )?;
+        }
+
+        Ok(())
+    }
+
+    /// Collects the exact set of blocks belonging to the `taken` branch of an `If` terminator:
+    /// every block reachable from `taken_bb` without entering any block reachable from `skip_bb`
+    /// (so the walk stops cleanly at the merge block even when `skip_bb` is a non-empty `else`
+    /// branch such as `else if (($changed & 48) == 0) { ... }`).
+    fn blocks_exclusive_to_taken(
+        &self,
+        taken_bb: BlockId,
+        skip_bb: BlockId,
+    ) -> Result<(Vec<BlockId>, BTreeSet<BlockId>), KotlinRefusal> {
+        let mut from_skip: BTreeSet<BlockId> = BTreeSet::new();
+        let mut q: VecDeque<BlockId> = VecDeque::new();
+        from_skip.insert(skip_bb);
+        q.push_back(skip_bb);
+        while let Some(bid) = q.pop_front() {
+            self.charge(1)?;
+            for (ek, succ) in block_edges(self.ir, bid) {
+                if !self.is_edge_deleted(bid, ek) && from_skip.insert(succ) {
+                    q.push_back(succ);
+                }
+            }
+        }
+
+        let mut branch_bbs: Vec<BlockId> = Vec::new();
+        let mut merge_bbs: BTreeSet<BlockId> = BTreeSet::new();
+        let mut visited: BTreeSet<BlockId> = BTreeSet::new();
+        if from_skip.contains(&taken_bb) {
+            merge_bbs.insert(taken_bb);
+            return Ok((branch_bbs, merge_bbs));
+        }
+        visited.insert(taken_bb);
+        q.push_back(taken_bb);
+        while let Some(bid) = q.pop_front() {
+            self.charge(1)?;
+            branch_bbs.push(bid);
+            for (ek, succ) in block_edges(self.ir, bid) {
+                if self.is_edge_deleted(bid, ek) {
+                    continue;
+                }
+                if from_skip.contains(&succ) {
+                    merge_bbs.insert(succ);
+                } else if visited.insert(succ) {
+                    q.push_back(succ);
+                }
+            }
+        }
+        Ok((branch_bbs, merge_bbs))
+    }
+
+    fn is_dirty_only_default_branch(
+        &self,
+        taken_bb: BlockId,
+        skip_bb: BlockId,
+    ) -> Result<bool, KotlinRefusal> {
+        let (branch_bbs, merge_bbs) = self.blocks_exclusive_to_taken(taken_bb, skip_bb)?;
+        if branch_bbs.is_empty() {
+            // `taken_bb` is also reachable from `skip_bb` (e.g. `($default & 4) == 0 && c.changed(p) ? 256 : 128`
+            // where both `($default & 4) != 0` and `!c.changed(p)` jump to the `Const(128)` block
+            // feeding a deleted `Phi(256, 128)`). Check whether `taken_bb` itself only loads
+            // constants/masks feeding `deleted_insts`, or directly holds only deleted Phis!
+            if let Some(tblk) = self.ir.block(taken_bb) {
+                let mut saw_deleted_or_const = false;
+                let mut all_ok = true;
+                for &ii in &tblk.insts {
+                    if self.deleted_insts.contains_key(&ii) {
+                        saw_deleted_or_const = true;
+                    } else if let Some(Op::Const { dst, .. }) = self.ir.inst(ii).map(|i| i.op) {
+                        let feeds_deleted = !self.term_uses.contains_key(&dst)
+                            && self.value_uses.get(&dst).is_some_and(|us| {
+                                !us.is_empty()
+                                    && us.iter().all(|u| self.deleted_insts.contains_key(u))
+                            });
+                        if feeds_deleted {
+                            saw_deleted_or_const = true;
+                        } else {
+                            all_ok = false;
+                            break;
+                        }
+                    } else {
+                        all_ok = false;
+                        break;
+                    }
+                }
+                if all_ok && saw_deleted_or_const {
+                    return Ok(true);
+                }
+            }
+            let mut saw_deleted_phi = false;
+            for mb in &merge_bbs {
+                if let Some(mblk) = self.ir.block(*mb) {
+                    for &ii in &mblk.insts {
+                        if matches!(self.ir.inst(ii).map(|i| i.op), Some(Op::Phi { .. })) {
+                            if self.deleted_insts.contains_key(&ii) {
+                                saw_deleted_phi = true;
+                            } else {
+                                return Ok(false);
+                            }
+                        }
+                    }
+                }
+            }
+            return Ok(saw_deleted_phi);
+        }
+        let mut saw_deleted = false;
+        let mut const_defs = Vec::new();
+        for bid in branch_bbs {
+            let Some(blk) = self.ir.block(bid) else {
+                return Ok(false);
+            };
+            if matches!(blk.term, Terminator::Return(_) | Terminator::Throw(_)) {
+                return Ok(false);
+            }
+            for &ii in &blk.insts {
+                if self.deleted_insts.contains_key(&ii) {
+                    saw_deleted = true;
+                    continue;
+                }
+                if let Some(Op::Const { dst, .. }) = self.ir.inst(ii).map(|i| i.op) {
+                    const_defs.push(dst);
+                    continue;
+                }
+                return Ok(false);
+            }
+        }
+        if saw_deleted {
+            return Ok(true);
+        }
+        // If the branch only loads constants (e.g., `256` in `($default & 4) == 0 && changed(p) ? 512 : 256`),
+        // it is a `$dirty`-only branch iff every loaded constant feeds ONLY deleted instructions!
+        let all_feed_deleted = !const_defs.is_empty()
+            && const_defs.iter().all(|d| {
+                !self.term_uses.contains_key(d)
+                    && self.value_uses.get(d).is_some_and(|us| {
+                        !us.is_empty() && us.iter().all(|u| self.deleted_insts.contains_key(u))
+                    })
+            });
+        Ok(all_feed_deleted)
+    }
+
+    fn default_and_parts(&self, lhs: ValueId, rhs: ValueId) -> Option<(usize, i32)> {
+        if let Some(w) = self.default_params.iter().position(|&d| d == lhs) {
+            return ir_const_i32(self.ir, rhs).map(|m| (w, m));
+        }
+        if let Some(w) = self.default_params.iter().position(|&d| d == rhs) {
+            return ir_const_i32(self.ir, lhs).map(|m| (w, m));
+        }
+        None
+    }
+
+    /// Validates that the taken branch of `if (($default & (1 << p_idx)) != 0)` computes a valid
+    /// default expression per `docs/KOTLIN.md` §6.2(d) (reading only earlier parameters,
+    /// receivers/context params, constants, statics, and composable calls; no arbitrary writes or
+    /// side-effecting non-default statements) and joins into a `Phi` with `param_val`.
+    fn validate_default_branch(
+        &self,
+        taken_bb: BlockId,
+        skip_bb: BlockId,
+        p_idx: usize,
+        param_val: ValueId,
+        reachable_now: &BTreeSet<BlockId>,
+        default_region_insts: &mut BTreeSet<InstId>,
+    ) -> Result<(), KotlinRefusal> {
+        let mut allowed_vals: BTreeSet<ValueId> = BTreeSet::new();
+        allowed_vals.extend(&self.composer_vals);
+        allowed_vals.extend(&self.mask_vals);
+        for ps in &self.slots {
+            let earlier = match ps.kind {
+                ParamSlotKind::Context(_)
+                | ParamSlotKind::ExtensionReceiver
+                | ParamSlotKind::DispatchReceiver => true,
+                ParamSlotKind::ValueParam(vi) => vi < p_idx,
+                ParamSlotKind::LambdaParam(li) => li < p_idx,
+            };
+            if earlier {
+                allowed_vals.insert(ps.value);
+            }
+        }
+        // Also allow values produced by earlier default phis for earlier parameters.
+        for inst in &self.ir.insts {
+            if let Op::Phi { dst, args } = inst.op {
+                let ops = self.ir.operands_of(args);
+                if ops.iter().any(|o| allowed_vals.contains(o)) {
+                    allowed_vals.insert(dst);
+                }
+            }
+        }
+
+        // Collect blocks strictly inside the taken branch (stopping at any merge block reachable
+        // from `skip_bb`).
+        let (branch_bbs, merge_bbs) = self.blocks_exclusive_to_taken(taken_bb, skip_bb)?;
+        for &bid in &branch_bbs {
+            let Some(blk) = self.ir.block(bid) else {
+                return Err(KotlinRefusal::new("compose: invalid default branch block"));
+            };
+            if matches!(blk.term, Terminator::Return(_) | Terminator::Throw(_)) {
+                return Err(KotlinRefusal::new("compose: default branch exits method"));
+            }
+        }
+
+        let kp = self.cx.kotlin();
+        let s = self.cx.program().symbols();
+        let mut local_defs: BTreeSet<ValueId> = BTreeSet::new();
+        for &bid in &branch_bbs {
+            let Some(blk) = self.ir.block(bid) else {
+                continue;
+            };
+            for &ii in &blk.insts {
+                if self.deleted_insts.contains_key(&ii) {
+                    if let Some(d) = self.ir.inst(ii).and_then(|i| i.op.dst()) {
+                        local_defs.insert(d);
+                    }
+                    continue;
+                }
+                let Some(inst) = self.ir.inst(ii) else {
+                    continue;
+                };
+                // Reject side-effecting writes inside a default branch.
+                match inst.op {
+                    Op::StaticPut { .. }
+                    | Op::ArrayPut { .. }
+                    | Op::MonitorEnter { .. }
+                    | Op::MonitorExit { .. } => {
+                        return Err(KotlinRefusal::new(
+                            "compose: default expression has disallowed side effect",
+                        ));
+                    }
+                    Op::InstancePut { obj, .. } => {
+                        // Only allow storing into a newly allocated object created inside this
+                        // default expression (never mutating an external/captured object).
+                        if !local_defs.contains(&obj) {
+                            return Err(KotlinRefusal::new(
+                                "compose: default expression mutates external object",
+                            ));
+                        }
+                    }
+                    Op::Invoke {
+                        dst,
+                        target: InvokeTarget::Method(callee),
+                        kind,
+                        ..
+                    } => {
+                        // A void non-constructor, non-composable call inside a default branch is
+                        // a side-effecting statement (e.g. `if (($default & 1) != 0) sideEffect()`),
+                        // not a value-producing default expression (`docs/KOTLIN.md` §6.2(d))!
+                        let is_ctor = kind == InvokeKind::Direct
+                            && s.get_string(s.method(callee).name) == Some("<init>");
+                        let is_comp_callee = kp.facts().is_composable(callee)
+                            || kp.library().method(callee).is_some()
+                            || self.roles.is_composable_lambda_factory(callee);
+                        if dst.is_none() && !is_ctor && !is_comp_callee {
+                            return Err(KotlinRefusal::new(
+                                "compose: default branch contains non-default statement",
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+                // Check every operand comes from earlier params, constants, statics, or local defs
+                // within the default expression (never a later parameter or unrelated user local).
+                // For `Op::Phi`, ignore dead operands on deleted edges or unreachable blocks
+                // (e.g. a shared `$dirty &= ~mask` tail reached from the deleted `getDefaultsInvalid`
+                // skip branch as well as the real default branch).
+                let check_operand = |u: ValueId| -> Result<(), KotlinRefusal> {
+                    let is_const_or_static = matches!(
+                        ir_def_op(self.ir, u),
+                        Some(Op::Const { .. } | Op::StaticGet { .. })
+                    );
+                    if !allowed_vals.contains(&u) && !local_defs.contains(&u) && !is_const_or_static
+                    {
+                        return Err(KotlinRefusal::new(
+                            "compose: default expression reads disallowed value",
+                        ));
+                    }
+                    Ok(())
+                };
+                if let Op::Phi { args, .. } = inst.op {
+                    let ops = self.ir.operands_of(args);
+                    if ops.len() == blk.preds.len() {
+                        for (pred, &u) in blk.preds.iter().zip(ops) {
+                            if !reachable_now.contains(&pred.block)
+                                || self.is_edge_deleted(pred.block, pred.edge)
+                            {
+                                continue;
+                            }
+                            check_operand(u)?;
+                        }
+                    } else {
+                        for &u in ops {
+                            check_operand(u)?;
+                        }
+                    }
+                } else {
+                    for u in self.ir.uses_of(inst) {
+                        check_operand(u)?;
+                    }
+                }
+                if let Some(d) = inst.op.dst() {
+                    local_defs.insert(d);
+                }
+                default_region_insts.insert(ii);
+            }
+        }
+
+        // Mark merge `Phi`s joining `param_val` with the default value in `merge_bbs`.
+        for merge_bb in merge_bbs {
+            if let Some(sb) = self.ir.block(merge_bb) {
+                for &ii in &sb.insts {
+                    if let Some(Op::Phi { args, .. }) = self.ir.inst(ii).map(|i| i.op) {
+                        if self.ir.operands_of(args).contains(&param_val) {
+                            default_region_insts.insert(ii);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn verify_defaults_group_body(
+        &self,
+        start_bb: BlockId,
+        start_ii: InstId,
+        end_defaults_bbs: &BTreeSet<(BlockId, InstId)>,
+        default_region_insts: &BTreeSet<InstId>,
+    ) -> Result<(), KotlinRefusal> {
+        let mut visited: BTreeSet<BlockId> = BTreeSet::new();
+        let mut queue: VecDeque<(BlockId, bool)> = VecDeque::new();
+        visited.insert(start_bb);
+        queue.push_back((start_bb, true));
+
+        while let Some((bid, is_start)) = queue.pop_front() {
+            self.charge(1)?;
+            let Some(blk) = self.ir.block(bid) else {
+                continue;
+            };
+            let mut active = !is_start;
+            let mut hit_end = false;
+            for &ii in &blk.insts {
+                if is_start && ii == start_ii {
+                    active = true;
+                    continue;
+                }
+                if !active {
+                    continue;
+                }
+                if end_defaults_bbs.contains(&(bid, ii)) {
+                    hit_end = true;
+                    break;
+                }
+                if self.deleted_insts.contains_key(&ii) || default_region_insts.contains(&ii) {
+                    continue;
+                }
+                if let Some(inst) = self.ir.inst(ii) {
+                    // Allow pure constants and Phis used by defaults/scaffolding.
+                    if matches!(inst.op, Op::Const { .. } | Op::Phi { .. }) {
+                        continue;
+                    }
+                    return Err(KotlinRefusal::new(
+                        "compose: defaults group contains non-default statement",
+                    ));
+                }
+            }
+            if hit_end {
+                continue;
+            }
+            for (ek, succ) in block_edges(self.ir, bid) {
+                if !self.is_edge_deleted(bid, ek) && visited.insert(succ) {
+                    queue.push_back((succ, false));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn analyze_trace(&mut self) -> Result<(), KotlinRefusal> {
+        for (bi, b) in self.ir.blocks.iter().enumerate() {
+            let bid = BlockId(u32::try_from(bi).unwrap_or(u32::MAX));
+            let Terminator::If {
+                cond,
+                lhs,
+                rhs: None,
+                then_,
+                else_,
+            } = b.term
+            else {
+                continue;
+            };
+            let Some(def_ii) = self.ir.value(lhs).and_then(|v| v.def.inst()) else {
+                continue;
+            };
+            let Some(Op::Invoke {
+                target: InvokeTarget::Method(tm),
+                ..
+            }) = self.ir.inst(def_ii).map(|i| i.op)
+            else {
+                continue;
+            };
+            if !self.roles.is_trace_in_progress.contains(&tm) {
+                continue;
+            }
+            self.mark_inst(def_ii, ComposeRole::IsTraceInProgress);
+            let (taken_edge, taken_bb) = match cond {
+                Cond::Ne => (EdgeKind::IfTrue, then_),
+                Cond::Eq => (EdgeKind::IfFalse, else_),
+                _ => continue,
+            };
+            let blk = self
+                .ir
+                .block(taken_bb)
+                .ok_or_else(|| KotlinRefusal::new("compose: missing trace block"))?;
+            let mut saw_trace = false;
+            for &ii in &blk.insts {
+                let Some(inst) = self.ir.inst(ii) else {
+                    continue;
+                };
+                match inst.op {
+                    Op::Invoke {
+                        target: InvokeTarget::Method(cm),
+                        args,
+                        ..
+                    } if self.roles.trace_event_start.contains(&cm) => {
+                        let ops = self.ir.operands_of(args);
+                        let key = ops
+                            .first()
+                            .and_then(|&v| ir_const_i32(self.ir, v))
+                            .ok_or_else(|| {
+                                KotlinRefusal::new("compose: non-constant traceEventStart key")
+                            })?;
+                        if let Some(rk) = self.restart_key {
+                            if key != rk {
+                                return Err(KotlinRefusal::new("compose: trace key mismatch"));
+                            }
+                        }
+                        self.mark_inst(ii, ComposeRole::TraceEventStart);
+                        saw_trace = true;
+                    }
+                    Op::Invoke {
+                        target: InvokeTarget::Method(cm),
+                        ..
+                    } if self.roles.trace_event_end.contains(&cm) => {
+                        self.mark_inst(ii, ComposeRole::TraceEventEnd);
+                        saw_trace = true;
+                    }
+                    Op::Const { .. } => {
+                        self.mark_inst(ii, ComposeRole::Const);
+                    }
+                    _ => {
+                        return Err(KotlinRefusal::new(
+                            "compose: unexpected instruction in trace block",
+                        ));
+                    }
+                }
+            }
+            if !saw_trace {
+                return Err(KotlinRefusal::new("compose: empty trace block"));
+            }
+            self.mark_edge(bid, taken_edge);
+        }
+        Ok(())
+    }
+
+    /// Identifies `changed`/`changedInstance` calls that belong to a `remember` key test
+    /// (rather than `$dirty` building), so `$dirty` propagation does not swallow them.
+    fn find_remember_changed_insts(&self) -> Result<BTreeSet<InstId>, KotlinRefusal> {
+        let mut out = BTreeSet::new();
+        for (idx, inst) in self.ir.insts.iter().enumerate() {
+            let ii = InstId(u32::try_from(idx).unwrap_or(u32::MAX));
+            let Op::Invoke {
+                dst: Some(dst),
+                target: InvokeTarget::Method(m),
+                args,
+                ..
+            } = inst.op
+            else {
+                continue;
+            };
+            if !self.roles.is_changed(m)
+                || !self
+                    .ir
+                    .operands_of(args)
+                    .first()
+                    .is_some_and(|v| self.composer_vals.contains(v))
+            {
+                continue;
+            }
+            if self.changed_feeds_remember(dst)? {
+                out.insert(ii);
+            }
+        }
+        Ok(out)
+    }
+
+    fn changed_feeds_remember(&self, v: ValueId) -> Result<bool, KotlinRefusal> {
+        // Check if `v` reaches an `Or` with a boolean / intrinsic test, or reaches an `If` whose
+        // body checks `Empty` / calls `updateRememberedValue` (not `dirty |= 4/2`).
+        let mut work = vec![v];
+        let mut seen = BTreeSet::new();
+        while let Some(cur) = work.pop() {
+            if !seen.insert(cur) {
+                continue;
+            }
+            self.charge(1)?;
+            if let Some(uses) = self.value_uses.get(&cur) {
+                for &ui in uses {
+                    if let Some(Op::Binary {
+                        op: BinOp::Or, dst, ..
+                    }) = self.ir.inst(ui).map(|i| i.op)
+                    {
+                        work.push(dst);
+                    }
+                }
+            }
+            if let Some(tblocks) = self.term_uses.get(&cur) {
+                for &tb in tblocks {
+                    if self.branch_checks_remember_empty(tb) {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    fn branch_checks_remember_empty(&self, test_bb: BlockId) -> bool {
+        let Some(b) = self.ir.block(test_bb) else {
+            return false;
+        };
+        let Terminator::If { then_, else_, .. } = b.term else {
+            return false;
+        };
+        for succ in [then_, else_] {
+            if let Some(sb) = self.ir.block(succ) {
+                for &ii in &sb.insts {
+                    if let Some(inst) = self.ir.inst(ii) {
+                        match inst.op {
+                            Op::Invoke {
+                                target: InvokeTarget::Method(m),
+                                ..
+                            } if self.roles.get_empty.contains(&m)
+                                || self.roles.update_remembered_value.contains(&m) =>
+                            {
+                                return true;
+                            }
+                            Op::StaticGet {
+                                field: FieldTarget::Field(f),
+                                ..
+                            } if self.roles.empty_fields.contains(&f) => {
+                                return true;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Detects whether `And(lhs, rhs)` at `ii` is an intrinsic `remember` test
+    /// `($dirty_w & (7 << s)) == (2 << s)` (distinguished from `($dirty >> 3) & 0xe` mask
+    /// forwarding into a composable call, whose result is NOT compared by an `If`!).
+    fn is_intrinsic_remember_and(&self, ii: InstId, lhs: ValueId, rhs: ValueId) -> bool {
+        let Some(dst) = self.ir.inst(ii).and_then(|i| i.op.dst()) else {
+            return false;
+        };
+        if self.value_uses.contains_key(&dst) {
+            return false;
+        }
+        let Some(tblocks) = self.term_uses.get(&dst) else {
+            return false;
+        };
+        if tblocks.len() != 1 {
+            return false;
+        }
+        let Some(mask) = ir_const_i32(self.ir, rhs).or_else(|| ir_const_i32(self.ir, lhs)) else {
+            return false;
+        };
+        let src = if ir_const_i32(self.ir, rhs).is_some() {
+            lhs
+        } else {
+            rhs
+        };
+        if !self.dirty_word_of.contains_key(&src) {
+            return false;
+        }
+        // Check if `mask` is `7 << (3*j + 1)` for `0 <= j < 10` (i.e. 0xe, 0x70, 0x380, ...)
+        // AND the sole terminator compares `dst` against a constant (`2 << s` or another
+        // constant — invalid intrinsic masks will be caught and refused in `parse_intrinsic_diamond`).
+        let is_slot_mask = (0..10).any(|j| mask == (7i32 << (3 * j + 1)));
+        if !is_slot_mask {
+            return false;
+        }
+        tblocks
+            .first()
+            .and_then(|&tb| self.ir.block(tb))
+            .is_some_and(|b| {
+                matches!(
+                    b.term,
+                    Terminator::If {
+                        cond: Cond::Eq | Cond::Ne,
+                        lhs: tl,
+                        rhs: Some(tr),
+                        ..
+                    } if (tl == dst && ir_const_i32(self.ir, tr).is_some())
+                        || (tr == dst && ir_const_i32(self.ir, tl).is_some())
+                )
+            })
+    }
+
+    fn is_default_param_and(&self, lhs: ValueId, rhs: ValueId) -> bool {
+        (self.default_params.contains(&lhs) && ir_const_i32(self.ir, rhs).is_some())
+            || (self.default_params.contains(&rhs) && ir_const_i32(self.ir, lhs).is_some())
+    }
+
+    fn feeds_only_dirty_or_mask(&self, v: ValueId) -> bool {
+        // Check if `v`'s `If` branch ONLY does `dirty |= const` (a `$dirty` update from `$default`,
+        // like `if ((default & 1) != 0) dirty |= 6`), vs assigning a real parameter `p = default_expr`.
+        let Some(tblocks) = self.term_uses.get(&v) else {
+            return false;
+        };
+        if tblocks.len() != 1 {
+            return false;
+        }
+        let Some(&tb) = tblocks.first() else {
+            return false;
+        };
+        let Some(b) = self.ir.block(tb) else {
+            return false;
+        };
+        let Terminator::If { then_, else_, .. } = b.term else {
+            return false;
+        };
+        // If either branch ONLY contains a `BinOp::Or` with a mask value, it's `$dirty` update.
+        let is_dirty_update_block = |bid: BlockId| -> bool {
+            self.ir.block(bid).is_some_and(|blk| {
+                !blk.insts.is_empty()
+                    && blk
+                        .insts
+                        .iter()
+                        .all(|&ii| match self.ir.inst(ii).map(|i| i.op) {
+                            Some(Op::Binary {
+                                op: BinOp::Or,
+                                lhs,
+                                rhs,
+                                ..
+                            }) => self.mask_vals.contains(&lhs) || self.mask_vals.contains(&rhs),
+                            Some(Op::Const { .. }) => true,
+                            _ => false,
+                        })
+            })
+        };
+        is_dirty_update_block(then_) || is_dirty_update_block(else_)
+    }
+
+    fn is_const_int_phi(&self, v: ValueId) -> bool {
+        let Some(Op::Phi { args, .. }) = ir_def_op(self.ir, v) else {
+            return false;
+        };
+        let ops = self.ir.operands_of(*args);
+        !ops.is_empty() && ops.iter().all(|&o| ir_const_i32(self.ir, o).is_some())
+    }
+
+    fn combine_dirty_word(&self, lhs: ValueId, rhs: ValueId) -> Option<usize> {
+        let rhs_neutral = ir_const_i32(self.ir, rhs).is_some()
+            || self.is_const_int_phi(rhs)
+            || (self.mask_vals.contains(&rhs) && !self.dirty_word_of.contains_key(&rhs));
+        let lhs_neutral = ir_const_i32(self.ir, lhs).is_some()
+            || self.is_const_int_phi(lhs)
+            || (self.mask_vals.contains(&lhs) && !self.dirty_word_of.contains_key(&lhs));
+        match (
+            self.dirty_word_of.get(&lhs).copied(),
+            self.dirty_word_of.get(&rhs).copied(),
+        ) {
+            (Some(w), None) if rhs_neutral => Some(w),
+            (None, Some(w)) if lhs_neutral => Some(w),
+            (Some(a), Some(b)) if a == b => Some(a),
+            _ => None,
+        }
+    }
+
+    fn is_stable_field(&self, f: dexrs_model::FieldId) -> bool {
+        let s = self.cx.program().symbols();
+        let sym = s.field(f);
+        if s.type_desc(sym.ty) != "I" {
+            return false;
+        }
+        if s.get_string(sym.name) == Some("$stable") {
+            return true;
+        }
+        // Obfuscated `$stable`: `public static final int` field on a Kotlin class not declared in
+        // metadata.
+        if let Some(cid) = self.cx.program().class_id(sym.class) {
+            if self.cx.kotlin().is_kotlin_class(cid) && self.cx.kotlin().decl_of_field(f).is_none()
+            {
+                if let Some(def) = self.cx.program().get_class_by_id(cid) {
+                    return def.fields.iter().any(|fd| {
+                        fd.id == f && fd.is_static && fd.access.is_public() && fd.access.is_final()
+                    });
+                }
+            }
+        }
+        false
+    }
+
+    fn is_stable_field_read(&self, v: ValueId) -> bool {
+        matches!(
+            ir_def_op(self.ir, v),
+            Some(Op::StaticGet {
+                field: FieldTarget::Field(f),
+                ..
+            }) if self.is_stable_field(*f)
+        )
+    }
+
+    fn feeds_only_mask_or_call(&self, v: ValueId) -> bool {
+        if self.term_uses.contains_key(&v) {
+            return false;
+        }
+        let Some(uses) = self.value_uses.get(&v) else {
+            return false;
+        };
+        !uses.is_empty()
+            && uses.iter().all(|&ui| match self.ir.inst(ui).map(|i| i.op) {
+                Some(Op::Binary {
+                    op: BinOp::Shl | BinOp::Shr | BinOp::Or | BinOp::And,
+                    ..
+                }) => true,
+                Some(Op::Invoke {
+                    target: InvokeTarget::Method(cm),
+                    ..
+                }) => self.cx.kotlin().facts().is_composable(cm),
+                _ => false,
+            })
+    }
+
+    fn analyze_remembers(&mut self) -> Result<(), KotlinRefusal> {
+        let rem_insts: Vec<(InstId, ValueId, CodeUnit)> = self
+            .ir
+            .insts
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, inst)| {
+                let Op::Invoke {
+                    dst: Some(dst),
+                    target: InvokeTarget::Method(m),
+                    ..
+                } = inst.op
+                else {
+                    return None;
+                };
+                self.roles.remembered_value.contains(&m).then_some((
+                    InstId(u32::try_from(idx).ok()?),
+                    dst,
+                    inst.at,
+                ))
+            })
+            .collect();
+
+        for (rem_ii, it_val, rem_at) in rem_insts {
+            self.charge(1)?;
+            let rem_bb = *self
+                .inst_block
+                .get(rem_ii.index())
+                .ok_or_else(|| KotlinRefusal::new("compose: remember: invalid block"))?;
+
+            self.mark_inst(rem_ii, ComposeRole::RememberedValue);
+
+            // Find the Empty comparison block (`if (it_val == Composer.Empty)`), which is either
+            // `rem_bb` itself (for `remember { calc }`) or the false branch of `if (!invalid)` in
+            // `rem_bb` (for `remember(k..) { calc }`). Any `rememberedValue()` that does not match
+            // the `remember` row (e.g. inlined `Layout` `areEqual(rememberedValue(), hash)`) is
+            // refused per `docs/KOTLIN.md` §6.2(b)/(e).
+            let (invalid_val, empty_bb) = self.find_remember_empty_test(rem_bb, it_val)?;
+
+            // Collect and validate keys from `invalid_val` (if present).
+            let mut keys = Vec::new();
+            if let Some(inv_v) = invalid_val {
+                self.parse_remember_invalid(inv_v, &mut keys)?;
+            }
+
+            // In `empty_bb`, mark `Composer.Companion` / `getEmpty()` and the cached-path edge.
+            let eb = self
+                .ir
+                .block(empty_bb)
+                .ok_or_else(|| KotlinRefusal::new("compose: remember: missing empty block"))?;
+            let Terminator::If {
+                cond,
+                lhs,
+                rhs: Some(rhs),
+                then_,
+                else_,
+            } = eb.term
+            else {
+                return Err(KotlinRefusal::new(
+                    "compose: remember: missing Empty comparison",
+                ));
+            };
+            let empty_val = if lhs == it_val {
+                rhs
+            } else if rhs == it_val {
+                lhs
+            } else {
+                return Err(KotlinRefusal::new(
+                    "compose: remember: Empty comparison mismatch",
+                ));
+            };
+            self.mark_empty_chain(empty_val)?;
+
+            let (calc_bb, cached_edge, cached_bb) = match cond {
+                Cond::Eq => (then_, EdgeKind::IfFalse, else_),
+                Cond::Ne => (else_, EdgeKind::IfTrue, then_),
+                _ => {
+                    return Err(KotlinRefusal::new(
+                        "compose: remember: unexpected Empty condition",
+                    ));
+                }
+            };
+            self.mark_edge(empty_bb, cached_edge);
+            let _ = cached_bb;
+
+            // Find `updateRememberedValue` reachable from `calc_bb`.
+            let update_at = self.find_and_mark_update_remembered(calc_bb)?;
+
+            self.remembers.push(RememberSite {
+                remembered_at: rem_at,
+                update_at,
+                keys,
+            });
+        }
+        Ok(())
+    }
+
+    fn find_remember_empty_test(
+        &mut self,
+        rem_bb: BlockId,
+        it_val: ValueId,
+    ) -> Result<(Option<ValueId>, BlockId), KotlinRefusal> {
+        let mut cur = rem_bb;
+        let mut visited: BTreeSet<BlockId> = BTreeSet::new();
+        for _ in 0..16 {
+            self.charge(1)?;
+            if !visited.insert(cur) {
+                return Err(KotlinRefusal::new(
+                    "compose: remember: unrecognised cache control flow",
+                ));
+            }
+            let b = self
+                .ir
+                .block(cur)
+                .ok_or_else(|| KotlinRefusal::new("compose: remember: invalid block"))?;
+            match b.term {
+                Terminator::If {
+                    lhs,
+                    rhs: Some(rhs),
+                    ..
+                } if lhs == it_val || rhs == it_val => return Ok((None, cur)),
+                Terminator::If {
+                    cond,
+                    lhs,
+                    rhs: None,
+                    then_,
+                    else_,
+                } => {
+                    let empty_bb = match cond {
+                        Cond::Eq => then_,
+                        Cond::Ne => else_,
+                        _ => {
+                            return Err(KotlinRefusal::new(
+                                "compose: remember: unexpected invalid test",
+                            ));
+                        }
+                    };
+                    return Ok((Some(lhs), empty_bb));
+                }
+                Terminator::Goto(next) => {
+                    cur = next;
+                }
+                _ => {
+                    return Err(KotlinRefusal::new(
+                        "compose: remember: unrecognised cache control flow",
+                    ));
+                }
+            }
+        }
+        Err(KotlinRefusal::new(
+            "compose: remember: unrecognised cache control flow",
+        ))
+    }
+
+    fn mark_empty_chain(&mut self, empty_val: ValueId) -> Result<(), KotlinRefusal> {
+        let Some(ii) = self.ir.value(empty_val).and_then(|v| v.def.inst()) else {
+            return Err(KotlinRefusal::new("compose: remember: missing Empty def"));
+        };
+        match self.ir.inst(ii).map(|i| i.op) {
+            Some(Op::StaticGet {
+                field: FieldTarget::Field(f),
+                ..
+            }) if self.roles.empty_fields.contains(&f) => {
+                self.mark_inst(ii, ComposeRole::Empty);
+                Ok(())
+            }
+            Some(Op::Invoke {
+                target: InvokeTarget::Method(m),
+                args,
+                ..
+            }) if self.roles.get_empty.contains(&m) => {
+                self.mark_inst(ii, ComposeRole::Empty);
+                if let Some(&recv) = self.ir.operands_of(args).first() {
+                    if let Some(rii) = self.ir.value(recv).and_then(|v| v.def.inst()) {
+                        if let Some(Op::StaticGet {
+                            field: FieldTarget::Field(f),
+                            ..
+                        }) = self.ir.inst(rii).map(|i| i.op)
+                        {
+                            if self.roles.empty_fields.contains(&f) {
+                                self.mark_inst(rii, ComposeRole::Empty);
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            }
+            _ => Err(KotlinRefusal::new(
+                "compose: remember: Empty value not from Composer.Empty",
+            )),
+        }
+    }
+
+    fn parse_remember_invalid(
+        &mut self,
+        root: ValueId,
+        keys: &mut Vec<RememberKeySpec>,
+    ) -> Result<(), KotlinRefusal> {
+        // Explicit iterative worklist (pushing `rhs` then `lhs` to preserve left-to-right
+        // evaluation order), rejecting shared/DAG `Or` nodes, cycles, or >256 nodes.
+        let mut stack: Vec<ValueId> = vec![root];
+        let mut visited: BTreeSet<ValueId> = BTreeSet::new();
+        while let Some(v) = stack.pop() {
+            self.charge(1)?;
+            if !visited.insert(v) || visited.len() > 256 {
+                return Err(KotlinRefusal::new(
+                    "compose: remember: invalidation condition too complex or shared",
+                ));
+            }
+            // Constant false (`0`) means `remember { calc }` (0 keys).
+            if ir_const_i32(self.ir, v) == Some(0) {
+                continue;
+            }
+            let Some(ii) = self.ir.value(v).and_then(|val| val.def.inst()) else {
+                return Err(KotlinRefusal::new(
+                    "compose: remember: invalid key condition",
+                ));
+            };
+            let Some(inst) = self.ir.inst(ii) else {
+                return Err(KotlinRefusal::new(
+                    "compose: remember: invalid key condition",
+                ));
+            };
+            match inst.op {
+                // Bitwise OR combining multiple key tests in evaluation order: `t1 | t2`.
+                Op::Binary {
+                    op: BinOp::Or,
+                    lhs,
+                    rhs,
+                    ..
+                } => {
+                    self.mark_inst(ii, ComposeRole::Mask);
+                    stack.push(rhs);
+                    stack.push(lhs);
+                }
+                // Keyed test: `c.changed(k)` or `c.changedInstance(k)`.
+                Op::Invoke {
+                    target: InvokeTarget::Method(m),
+                    args,
+                    ..
+                } if self.roles.is_changed(m)
+                    && self
+                        .ir
+                        .operands_of(args)
+                        .first()
+                        .is_some_and(|r| self.composer_vals.contains(r)) =>
+                {
+                    self.mark_inst(ii, ComposeRole::RememberKey);
+                    keys.push(RememberKeySpec::Keyed { at: inst.at });
+                }
+                // Phi joining `1` and `0` from `if ((dirty_w & (7 << s)) == (2 << s)) 1 else 0`.
+                Op::Phi { args, .. } => {
+                    let ops = self.ir.operands_of(args);
+                    if ops.len() == 2
+                        && ops
+                            .iter()
+                            .all(|&o| matches!(ir_const_i32(self.ir, o), Some(0 | 1)))
+                    {
+                        let phi_bb = *self.inst_block.get(ii.index()).ok_or_else(|| {
+                            KotlinRefusal::new("compose: remember: invalid block")
+                        })?;
+                        self.mark_inst(ii, ComposeRole::Mask);
+                        self.parse_intrinsic_diamond(phi_bb, args, keys)?;
+                    } else {
+                        return Err(KotlinRefusal::new(
+                            "compose: remember: unrecognised phi in invalid condition",
+                        ));
+                    }
+                }
+                _ => {
+                    return Err(KotlinRefusal::new(
+                        "compose: remember: unrecognised invalidation test",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Parses the diamond feeding a boolean `Phi(1, 0)` in `phi_bb` for an intrinsic test
+    /// `if ((dirty_w & (7 << s)) == (2 << s)) 1 else 0` (`docs/KOTLIN.md` §4.4, `docs/VERIFY.md`
+    /// §6.3 check 2). Strictly requires mask `7 << s`, compared constant `2 << s`, single use of
+    /// the `And` result, and non-inverted polarity (`Eq` -> `1`, `Ne` -> `0`).
+    fn parse_intrinsic_diamond(
+        &mut self,
+        phi_bb: BlockId,
+        phi_args: dexrs_ir::Operands,
+        keys: &mut Vec<RememberKeySpec>,
+    ) -> Result<(), KotlinRefusal> {
+        let phi_blk = self
+            .ir
+            .block(phi_bb)
+            .ok_or_else(|| KotlinRefusal::new("compose: remember: invalid block"))?;
+        let phi_ops = self.ir.operands_of(phi_args);
+        if phi_ops.len() != phi_blk.preds.len() {
+            return Err(KotlinRefusal::new(
+                "compose: remember: malformed intrinsic phi",
+            ));
+        }
+
+        // Map each incoming `phi_blk.preds[i]` (walking at most 1 single-pred constant-loading
+        // block back) to `(test_bb, edge_from_test_bb, const_val)`.
+        let mut arms: Vec<(BlockId, EdgeKind, i32)> = Vec::with_capacity(phi_ops.len());
+        for (pred, &op_v) in phi_blk.preds.iter().zip(phi_ops) {
+            let cval = ir_const_i32(self.ir, op_v)
+                .ok_or_else(|| KotlinRefusal::new("compose: remember: non-const intrinsic phi"))?;
+            let p_blk = self
+                .ir
+                .block(pred.block)
+                .ok_or_else(|| KotlinRefusal::new("compose: remember: invalid pred block"))?;
+            if matches!(p_blk.term, Terminator::If { .. }) {
+                arms.push((pred.block, pred.edge, cval));
+            } else if let [gp] = p_blk.preds.as_slice() {
+                if matches!(
+                    self.ir.block(gp.block).map(|b| b.term),
+                    Some(Terminator::If { .. })
+                ) {
+                    arms.push((gp.block, gp.edge, cval));
+                } else {
+                    return Err(KotlinRefusal::new(
+                        "compose: remember: missing intrinsic test",
+                    ));
+                }
+            } else {
+                return Err(KotlinRefusal::new(
+                    "compose: remember: missing intrinsic test",
+                ));
+            }
+        }
+        let [arm0, arm1] = arms.as_slice() else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unsupported intrinsic diamond",
+            ));
+        };
+        if arm0.0 != arm1.0 {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unsupported intrinsic diamond",
+            ));
+        }
+        let test_bb = arm0.0;
+        let tb = self
+            .ir
+            .block(test_bb)
+            .ok_or_else(|| KotlinRefusal::new("compose: remember: invalid block"))?;
+        let Terminator::If {
+            cond: cond @ (Cond::Eq | Cond::Ne),
+            lhs,
+            rhs: Some(rhs),
+            ..
+        } = tb.term
+        else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unsupported intrinsic comparison",
+            ));
+        };
+
+        // Verify branch polarity: `(dirty_w & (7 << s)) == (2 << s)` must produce `1`, and `!=`
+        // must produce `0`.
+        let mut true_val = None;
+        let mut false_val = None;
+        for &(_, edge, cval) in &arms {
+            match edge {
+                EdgeKind::IfTrue => true_val = Some(cval),
+                EdgeKind::IfFalse => false_val = Some(cval),
+                _ => {}
+            }
+        }
+        let polarity_ok = match cond {
+            Cond::Eq => true_val == Some(1) && false_val == Some(0),
+            Cond::Ne => true_val == Some(0) && false_val == Some(1),
+            _ => false,
+        };
+        if !polarity_ok {
+            return Err(KotlinRefusal::new(
+                "compose: remember: inverted intrinsic test",
+            ));
+        }
+
+        let (and_v, cmp_val) = if let Some(c) = ir_const_i32(self.ir, rhs) {
+            (lhs, c)
+        } else if let Some(c) = ir_const_i32(self.ir, lhs) {
+            (rhs, c)
+        } else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: non-constant intrinsic comparison",
+            ));
+        };
+        // `docs/VERIFY.md` §6.3 check 2: the `And` result must be used ONLY by this single
+        // equality comparison!
+        if self.value_uses.contains_key(&and_v)
+            || self.term_uses.get(&and_v).map(Vec::len) != Some(1)
+        {
+            return Err(KotlinRefusal::new(
+                "compose: remember: intrinsic And used outside comparison",
+            ));
+        }
+        let Some(and_ii) = self.ir.value(and_v).and_then(|v| v.def.inst()) else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: intrinsic operand not an And",
+            ));
+        };
+        let Some(and_inst) = self.ir.inst(and_ii) else {
+            return Err(KotlinRefusal::new("compose: remember: missing And"));
+        };
+        let Op::Binary {
+            op: BinOp::And,
+            lhs: a_lhs,
+            rhs: a_rhs,
+            ..
+        } = and_inst.op
+        else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: intrinsic test is not bitwise And",
+            ));
+        };
+        let (dirty_v, mask) = if let Some(m) = ir_const_i32(self.ir, a_rhs) {
+            (a_lhs, m)
+        } else if let Some(m) = ir_const_i32(self.ir, a_lhs) {
+            (a_rhs, m)
+        } else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: non-constant intrinsic mask",
+            ));
+        };
+        let Some(&w) = self.dirty_word_of.get(&dirty_v) else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: intrinsic source not derived from $changed",
+            ));
+        };
+
+        // Strictly require `mask == (7 << (3*j + 1))` and `cmp_val == (2 << (3*j + 1))`
+        // (`docs/KOTLIN.md` §4.4, `docs/VERIFY.md` §6.3 check 2); reject `3 << s` / Uncertain forms.
+        let Some(j) = (0u32..10).find(|&j| {
+            let s = 3 * j + 1;
+            mask == (7i32 << s) && cmp_val == (2i32 << s)
+        }) else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unsupported intrinsic mask",
+            ));
+        };
+        let slot = u32::try_from(w)
+            .ok()
+            .and_then(|ww| ww.checked_mul(10))
+            .and_then(|base| base.checked_add(j))
+            .ok_or_else(|| KotlinRefusal::new("compose: remember: slot overflow"))?;
+
+        let Some(param_slot) = self.slots.iter().find(|ps| ps.slot == slot) else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: slot is not a real parameter",
+            ));
+        };
+        if param_slot.has_default {
+            return Err(KotlinRefusal::new("compose: remember: defaulted parameter"));
+        }
+
+        // Overwrite any earlier `ComposeRole::Mask` with `RememberParam { slot }`.
+        self.deleted_insts
+            .insert(and_ii, ComposeRole::RememberParam { slot });
+        keys.push(RememberKeySpec::Intrinsic {
+            slot,
+            at: and_inst.at,
+        });
+        Ok(())
+    }
+
+    fn find_and_mark_update_remembered(
+        &mut self,
+        calc_bb: BlockId,
+    ) -> Result<CodeUnit, KotlinRefusal> {
+        let mut visited = BTreeSet::new();
+        let mut queue = VecDeque::new();
+        queue.push_back(calc_bb);
+        while let Some(bid) = queue.pop_front() {
+            if !visited.insert(bid) {
+                continue;
+            }
+            let Some(blk) = self.ir.block(bid) else {
+                continue;
+            };
+            for &ii in &blk.insts {
+                if let Some(inst) = self.ir.inst(ii) {
+                    if let Op::Invoke {
+                        target: InvokeTarget::Method(m),
+                        ..
+                    } = inst.op
+                    {
+                        if self.roles.update_remembered_value.contains(&m) {
+                            self.mark_inst(ii, ComposeRole::UpdateRememberedValue);
+                            return Ok(inst.at);
+                        }
+                    }
+                }
+            }
+            match blk.term {
+                Terminator::Goto(next) => queue.push_back(next),
+                Terminator::If { then_, else_, .. } => {
+                    queue.push_back(then_);
+                    queue.push_back(else_);
+                }
+                _ => {}
+            }
+        }
+        Err(KotlinRefusal::new(
+            "compose: remember: missing updateRememberedValue",
+        ))
+    }
+
+    fn analyze_composable_calls_and_lambdas(&mut self) -> Result<(), KotlinRefusal> {
+        let program = self.cx.program();
+        let kp = self.cx.kotlin();
+        let s = program.symbols();
+        let int_ty = s
+            .lookup_type("I")
+            .ok_or_else(|| KotlinRefusal::new("compose: missing int type"))?;
+        let integer_ty = s.lookup_type("Ljava/lang/Integer;");
+        let family: BTreeSet<TypeId> = kp
+            .runtime()
+            .types(RuntimeRole::FunctionFamily)
+            .into_iter()
+            .collect();
+
+        for (idx, inst) in self.ir.insts.iter().enumerate() {
+            let ii = InstId(u32::try_from(idx).unwrap_or(u32::MAX));
+            if self.deleted_insts.contains_key(&ii) {
+                continue;
+            }
+            let Op::Invoke {
+                kind,
+                target: InvokeTarget::Method(callee),
+                args,
+                ..
+            } = inst.op
+            else {
+                continue;
+            };
+            let ops = self.ir.operands_of(args);
+            let uses_composer = ops.iter().any(|v| self.composer_vals.contains(v));
+
+            // Composable lambda factory (`rememberComposableLambda`, `composableLambda`, `composableLambdaInstance`).
+            if self.roles.is_composable_lambda_factory(callee) {
+                self.charge(1)?;
+                validate_composable_lambda_call(
+                    self.cx,
+                    self.method,
+                    self.ir,
+                    &self.roles,
+                    callee,
+                    ops,
+                    Some(ii),
+                    Some((&self.composer_vals, &self.mask_vals)),
+                )?;
+                self.composable_lambda_insts.insert(ii);
+                continue;
+            }
+
+            if !uses_composer {
+                continue;
+            }
+            self.charge(1)?;
+
+            // Only the Composer members listed in `docs/VERIFY.md` §6.3 check 2 are permitted
+            // (`docs/KOTLIN.md` §6.2(e)). Any unknown Composer call (such as inlined `Layout`
+            // `getInserting`/`createNode`/`consume`) MUST be refused so the unit falls back to Java.
+            if self.roles.is_on_composer(program, callee) {
+                if !self.roles.is_known_composer_method(callee) {
+                    return Err(KotlinRefusal::new("compose: unknown composer member"));
+                }
+                continue;
+            }
+
+            // Case 1: `@Composable` function value invocation (`FunctionN.invoke(..., c, Integer.valueOf(mask))`).
+            let sym = s.method(callee);
+            if family.contains(&sym.class) && ops.len() >= 3 {
+                let Some(&recv_arg) = ops.first() else {
+                    continue;
+                };
+                let Some(&c_arg) = ops.get(ops.len() - 2) else {
+                    continue;
+                };
+                let Some(&mask_arg) = ops.last() else {
+                    continue;
+                };
+                if self.composer_vals.contains(&c_arg) {
+                    // Verify no real argument (or receiver) leaks Composer or `$changed`/`$dirty`.
+                    if ops.get(..ops.len() - 2).is_none_or(|real| {
+                        real.iter()
+                            .any(|v| self.composer_vals.contains(v) || self.mask_vals.contains(v))
+                    }) {
+                        return Err(KotlinRefusal::new(
+                            "compose: composer or mask leaked into composable invoke argument",
+                        ));
+                    }
+                    // Verify the receiver has a `@Composable` function type by metadata
+                    // (`docs/KOTLIN.md` §4.4, §6.2(b)).
+                    if !self.value_has_composable_function_type(recv_arg) {
+                        return Err(KotlinRefusal::new(
+                            "compose: invoke on non-composable function value",
+                        ));
+                    }
+                    // Mark `Integer.valueOf(mask)` as `ComposeRole::Mask` if present.
+                    if let Some(m_ii) = self.ir.value(mask_arg).and_then(|v| v.def.inst()) {
+                        if let Some(Op::Invoke {
+                            target: InvokeTarget::Method(bm),
+                            ..
+                        }) = self.ir.inst(m_ii).map(|i| i.op)
+                        {
+                            if Some(s.method(bm).class) == integer_ty
+                                && s.get_string(s.method(bm).name) == Some("valueOf")
+                            {
+                                self.mark_inst(m_ii, ComposeRole::Mask);
+                            }
+                        }
+                    }
+                    self.composable_call_insts.insert(ii);
+                    self.calls.push(ComposableCallSite {
+                        at: inst.at,
+                        target: callee,
+                        real_arg_count: ops.len().saturating_sub(3),
+                        ext_offset: 0,
+                        default_masks: Vec::new(),
+                    });
+                    continue;
+                }
+            }
+
+            // Case 2: direct composable function/method call. Non-composable helpers taking
+            // `Composer` (`Updater`, `materializeModifier`, `getCurrentCompositeKeyHash`, ...)
+            // are refused per `docs/KOTLIN.md` §6.2(b)/(e).
+            let Some(proto) = s.get_proto(sym.proto) else {
+                return Err(KotlinRefusal::new("compose: missing callee proto"));
+            };
+            let trailing_ints = proto
+                .params
+                .iter()
+                .rev()
+                .take_while(|&&t| t == int_ty)
+                .count();
+            let is_comp_pos = trailing_ints > 0
+                && trailing_ints < proto.params.len()
+                && proto
+                    .params
+                    .get(proto.params.len() - trailing_ints - 1)
+                    .is_some_and(|t| self.roles.composer_types.contains(t));
+            if !is_comp_pos {
+                return Err(KotlinRefusal::new(
+                    "compose: composer passed to non-composable",
+                ));
+            }
+            let c_pos = proto.params.len() - trailing_ints - 1;
+
+            // Verify callee is a composable by metadata, in a Kotlin unit or `--kotlin-lib`.
+            let callee_is_static = kind == InvokeKind::Static;
+            let callee_this = usize::from(!callee_is_static);
+            let callee_default_count = if let Some((c_def, _)) = program.method_def(callee) {
+                if !kp.facts().is_composable(callee) {
+                    return Err(KotlinRefusal::new("compose: non-composable callee"));
+                }
+                if let Some(target_u) = self.cx.unit_of(c_def.id) {
+                    if !self.cx.is_kotlin(target_u) {
+                        return Err(KotlinRefusal::new("compose: callee in Java unit"));
+                    }
+                }
+                let total_slots = c_pos + callee_this;
+                let expected_changed = total_slots.div_ceil(10).max(1);
+                trailing_ints.saturating_sub(expected_changed)
+            } else if let Some(lib_decl) = kp.library().method(callee) {
+                // Verify library metadata `KmFunction` hides Composer + trailing masks (so real
+                // Kotlin param count == `c_pos`).
+                let Some(km_fn) = kp.library().function(lib_decl) else {
+                    return Err(KotlinRefusal::new(
+                        "compose: library callee is not a composable function",
+                    ));
+                };
+                let lib_real_params = km_fn.context_parameters.len()
+                    + usize::from(km_fn.receiver_parameter_type.is_some())
+                    + km_fn.value_parameters.len();
+                if lib_real_params != c_pos {
+                    return Err(KotlinRefusal::new(
+                        "compose: library callee parameter count does not hide Composer",
+                    ));
+                }
+                let total_slots = c_pos + callee_this;
+                let expected_changed = total_slots.div_ceil(10).max(1);
+                trailing_ints.saturating_sub(expected_changed)
+            } else {
+                return Err(KotlinRefusal::new(
+                    "compose: composable callee without metadata",
+                ));
+            };
+
+            // Verify Composer appears strictly in the Composer slot `ops[callee_this + c_pos]` and
+            // neither Composer nor any `$changed`/`$dirty` mask leaks into real arguments or
+            // receiver (`ops[0..callee_this + c_pos]`, `docs/KOTLIN.md` §6.2(b)).
+            let composer_op_idx = callee_this + c_pos;
+            if !ops
+                .get(composer_op_idx)
+                .is_some_and(|v| self.composer_vals.contains(v))
+            {
+                return Err(KotlinRefusal::new(
+                    "compose: composable call Composer slot mismatch",
+                ));
+            }
+            if ops.get(..composer_op_idx).is_none_or(|real_ops| {
+                real_ops
+                    .iter()
+                    .any(|v| self.composer_vals.contains(v) || self.mask_vals.contains(v))
+            }) {
+                return Err(KotlinRefusal::new(
+                    "compose: composer or mask leaked into composable call argument",
+                ));
+            }
+
+            let ext_offset = callee_ext_offset(kp, callee, c_pos);
+            let changed_count = trailing_ints.saturating_sub(callee_default_count);
+            let mut default_masks = Vec::with_capacity(callee_default_count);
+            for d in 0..callee_default_count {
+                let arg_i = callee_this + c_pos + 1 + changed_count + d;
+                let mask_v = *ops
+                    .get(arg_i)
+                    .ok_or_else(|| KotlinRefusal::new("compose: missing $default arg"))?;
+                if self.composer_vals.contains(&mask_v) || self.mask_vals.contains(&mask_v) {
+                    return Err(KotlinRefusal::new(
+                        "compose: composer or mask leaked into $default arg",
+                    ));
+                }
+                let mask = ir_const_i32(self.ir, mask_v).ok_or_else(|| {
+                    KotlinRefusal::new("compose: non-constant $default mask at call")
+                })?;
+                default_masks.push(mask);
+            }
+            // Verify every argument whose `$default` bit is set is a zero placeholder (settled §9 fact).
+            // `$default` bits index value parameters only, skipping context params and extension receiver.
+            for (d_idx, &mask) in default_masks.iter().enumerate() {
+                for bit in 0..31 {
+                    if (mask & (1 << bit)) != 0 {
+                        let p_idx = d_idx * 31 + bit;
+                        if let Some(&arg_v) = ops.get(callee_this + ext_offset + p_idx) {
+                            if !is_zero_placeholder(self.ir, arg_v) {
+                                return Err(KotlinRefusal::new(
+                                    "compose: non-zero placeholder for omitted default arg",
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+
+            self.composable_call_insts.insert(ii);
+            self.calls.push(ComposableCallSite {
+                at: inst.at,
+                target: callee,
+                real_arg_count: c_pos,
+                ext_offset,
+                default_masks,
+            });
+        }
+        Ok(())
+    }
+
+    /// Returns whether `v` is proven by Kotlin metadata (or composable-lambda/singleton origin)
+    /// to hold a `@Composable` function type (`androidx/compose/runtime/Composable`).
+    fn value_has_composable_function_type(&self, root: ValueId) -> bool {
+        let kp = self.cx.kotlin();
+        let program = self.cx.program();
+        let mut work = vec![root];
+        let mut seen = BTreeSet::new();
+        while let Some(v) = work.pop() {
+            if !seen.insert(v) || seen.len() > 32 {
+                return false;
+            }
+            // 1. Parameter of `self.method`: check `KmFunction` parameter type annotations.
+            if let Some(ps) = self.slots.iter().find(|s| s.value == v) {
+                if let Some(decl) = kp.decl_of_method(self.method) {
+                    if let Some(km_fn) = kp.index().function(decl) {
+                        let km_ty = match ps.kind {
+                            ParamSlotKind::Context(ci) => {
+                                km_fn.context_parameters.get(ci).map(|p| &p.type_)
+                            }
+                            ParamSlotKind::ExtensionReceiver => {
+                                km_fn.receiver_parameter_type.as_ref()
+                            }
+                            ParamSlotKind::ValueParam(vi) => {
+                                km_fn.value_parameters.get(vi).map(|p| &p.type_)
+                            }
+                            ParamSlotKind::DispatchReceiver | ParamSlotKind::LambdaParam(_) => None,
+                        };
+                        if km_ty.is_some_and(km_type_is_composable) {
+                            continue;
+                        }
+                    }
+                }
+                return false;
+            }
+            // 2. Instruction definition.
+            let Some(def_ii) = self.ir.value(v).and_then(|val| val.def.inst()) else {
+                return false;
+            };
+            let Some(inst) = self.ir.inst(def_ii) else {
+                return false;
+            };
+            match inst.op {
+                Op::CheckCast { obj, .. } => {
+                    work.push(obj);
+                }
+                Op::Phi { args, .. } => {
+                    let ops = self.ir.operands_of(args);
+                    if ops.is_empty() {
+                        return false;
+                    }
+                    for &o in ops {
+                        work.push(o);
+                    }
+                }
+                Op::Invoke {
+                    target: InvokeTarget::Method(m),
+                    ..
+                } => {
+                    if self.roles.is_composable_lambda_factory(m)
+                        || kp.facts().holder_of_getter(m).is_some()
+                    {
+                        continue;
+                    }
+                    // Check return type of callee in program or library metadata.
+                    let ret_is_comp = kp
+                        .decl_of_method(m)
+                        .and_then(|d| {
+                            kp.index()
+                                .function(d)
+                                .map(|f| &f.return_type)
+                                .or_else(|| kp.index().property(d).map(|p| &p.return_type))
+                        })
+                        .or_else(|| {
+                            kp.library().method(m).and_then(|d| {
+                                kp.library()
+                                    .function(d)
+                                    .map(|f| &f.return_type)
+                                    .or_else(|| kp.library().property(d).map(|p| &p.return_type))
+                            })
+                        })
+                        .is_some_and(km_type_is_composable);
+                    if !ret_is_comp {
+                        return false;
+                    }
+                }
+                Op::InstanceGet { field, .. }
+                | Op::StaticGet {
+                    field: FieldTarget::Field(field),
+                    ..
+                } => {
+                    // Check property metadata for backing field, OR capture field of a composable
+                    // lambda class (whose enclosing method's metadata is checked when folding).
+                    let field_is_comp = kp
+                        .decl_of_field(field)
+                        .and_then(|d| kp.index().property(d))
+                        .is_some_and(|p| km_type_is_composable(&p.return_type))
+                        || kp
+                            .library()
+                            .field(field)
+                            .and_then(|d| kp.library().property(d))
+                            .is_some_and(|p| km_type_is_composable(&p.return_type))
+                        || (self.is_lambda_block
+                            && program.method_def(self.method).is_some_and(|(c, _)| {
+                                c.ty == program.symbols().field(field).class
+                            }));
+                    if !field_is_comp {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    fn analyze_replace_groups(&mut self) -> Result<(), KotlinRefusal> {
+        let mut starts = BTreeSet::new();
+        let mut ends = BTreeSet::new();
+        for (idx, inst) in self.ir.insts.iter().enumerate() {
+            let ii = InstId(u32::try_from(idx).unwrap_or(u32::MAX));
+            if self.deleted_insts.contains_key(&ii) {
+                continue;
+            }
+            if let Op::Invoke {
+                target: InvokeTarget::Method(m),
+                args,
+                ..
+            } = inst.op
+            {
+                if self.roles.start_replace_group.contains(&m) {
+                    let ops = self.ir.operands_of(args);
+                    if ops.get(1).and_then(|&v| ir_const_i32(self.ir, v)).is_none() {
+                        return Err(KotlinRefusal::new(
+                            "compose: non-constant startReplaceGroup key",
+                        ));
+                    }
+                    starts.insert(ii);
+                } else if self.roles.end_replace_group.contains(&m)
+                    && !self.roles.end_movable_group.contains(&m)
+                {
+                    ends.insert(ii);
+                }
+            }
+        }
+        if starts.is_empty() && ends.is_empty() {
+            return Ok(());
+        }
+        // Check balance on reduced CFG (excluding `deleted_edges`, including catch edges): depth
+        // must stay >= 0 and reach 0 at every `Return`.
+        if !self.check_group_balance(&starts, &ends, false)? {
+            return Err(KotlinRefusal::new("compose: unmatched startReplaceGroup"));
+        }
+        for ii in starts {
+            self.mark_inst(ii, ComposeRole::StartReplaceGroup);
+        }
+        for ii in ends {
+            self.mark_inst(ii, ComposeRole::EndReplaceGroup);
+        }
+        Ok(())
+    }
+
+    fn analyze_movable_groups(&mut self) -> Result<(), KotlinRefusal> {
+        let mut starts: Vec<(InstId, CodeUnit, ValueId)> = Vec::new();
+        let mut ends: BTreeSet<InstId> = BTreeSet::new();
+        for (idx, inst) in self.ir.insts.iter().enumerate() {
+            let ii = InstId(u32::try_from(idx).unwrap_or(u32::MAX));
+            if self.deleted_insts.contains_key(&ii) {
+                continue;
+            }
+            if let Op::Invoke {
+                target: InvokeTarget::Method(m),
+                args,
+                ..
+            } = inst.op
+            {
+                if self.roles.start_movable_group.contains(&m) {
+                    let ops = self.ir.operands_of(args);
+                    if ops.get(1).and_then(|&v| ir_const_i32(self.ir, v)).is_none() {
+                        return Err(KotlinRefusal::new(
+                            "compose: key: non-constant startMovableGroup key",
+                        ));
+                    }
+                    let key_arg = *ops
+                        .get(2)
+                        .ok_or_else(|| KotlinRefusal::new("compose: key: missing key operand"))?;
+                    starts.push((ii, inst.at, key_arg));
+                } else if self.roles.end_movable_group.contains(&m) {
+                    ends.insert(ii);
+                }
+            }
+        }
+        if starts.is_empty() && ends.is_empty() {
+            return Ok(());
+        }
+
+        let start_set: BTreeSet<InstId> = starts.iter().map(|(ii, _, _)| *ii).collect();
+        if !self.check_group_balance(&start_set, &ends, true)? {
+            return Err(KotlinRefusal::new(
+                "compose: key: unmatched or throwing movable group",
+            ));
+        }
+
+        // For each `startMovableGroup`, find all reachable matching `endMovableGroup`s on the
+        // reduced CFG: a valid `key(..) { body }` must have ONE unique matching `endMovableGroup`
+        // (an early `return` / `break` / `continue` leaving `key` emits a second `endMovableGroup`
+        // on the exit path, as in `KeyReturn`!).
+        let mut join_keys_marked = BTreeSet::new();
+        for (start_ii, start_at, key_arg) in &starts {
+            let matching_ends = self.find_matching_ends(*start_ii, &start_set, &ends)?;
+            if matching_ends.len() != 1 {
+                return Err(KotlinRefusal::new(
+                    "compose: key: return or jump leaves movable group",
+                ));
+            }
+            let Some(&end_ii) = matching_ends.iter().next() else {
+                return Err(KotlinRefusal::new("compose: key: missing endMovableGroup"));
+            };
+            let end_at = self
+                .ir
+                .inst(end_ii)
+                .map(|i| i.at)
+                .ok_or_else(|| KotlinRefusal::new("compose: key: invalid endMovableGroup"))?;
+
+            // Collect `joinKey` tree feeding `key_arg` (settled §9 fact: left-associative binary tree).
+            let mut tree_insts = Vec::new();
+            self.collect_join_key_tree(*key_arg, &mut tree_insts)?;
+            let mut join_key_ats = Vec::with_capacity(tree_insts.len());
+            for jk_ii in tree_insts {
+                if let Some(jk_inst) = self.ir.inst(jk_ii) {
+                    join_key_ats.push(jk_inst.at);
+                    join_keys_marked.insert(jk_ii);
+                }
+            }
+            self.movable_groups.push(MovableGroupSite {
+                start_at: *start_at,
+                end_at,
+                join_key_ats,
+            });
+        }
+
+        for (ii, _, _) in starts {
+            self.mark_inst(ii, ComposeRole::StartMovableGroup);
+        }
+        for ii in ends {
+            self.mark_inst(ii, ComposeRole::EndMovableGroup);
+        }
+        for ii in join_keys_marked {
+            self.mark_inst(ii, ComposeRole::JoinKey);
+        }
+        Ok(())
+    }
+
+    fn collect_join_key_tree(
+        &self,
+        root: ValueId,
+        out: &mut Vec<InstId>,
+    ) -> Result<(), KotlinRefusal> {
+        // Explicit iterative post-order traversal capped at 32 `joinKey` nodes (matching
+        // `passes.rs::flatten_movable_keys`) with fuel charging.
+        let mut stack: Vec<(ValueId, bool)> = vec![(root, false)];
+        let mut visited: BTreeSet<ValueId> = BTreeSet::new();
+        let mut join_count = 0usize;
+
+        while let Some((v, expanded)) = stack.pop() {
+            if expanded {
+                if let Some(ii) = self.ir.value(v).and_then(|val| val.def.inst()) {
+                    out.push(ii);
+                }
+                continue;
+            }
+            self.charge(1)?;
+            let Some(ii) = self.ir.value(v).and_then(|val| val.def.inst()) else {
+                continue;
+            };
+            let Some(Op::Invoke {
+                target: InvokeTarget::Method(m),
+                args,
+                ..
+            }) = self.ir.inst(ii).map(|i| i.op)
+            else {
+                continue;
+            };
+            if !self.roles.join_key.contains(&m) {
+                continue;
+            }
+            if !visited.insert(v) {
+                return Err(KotlinRefusal::new("compose: key: cyclic or shared joinKey"));
+            }
+            join_count += 1;
+            if join_count > 32 {
+                return Err(KotlinRefusal::new("compose: key: joinKey tree too deep"));
+            }
+            // `joinKey` result must be used ONLY by its parent `joinKey` or `startMovableGroup`.
+            if self.term_uses.contains_key(&v) {
+                return Err(KotlinRefusal::new("compose: key: joinKey result escapes"));
+            }
+            if let Some(uses) = self.value_uses.get(&v) {
+                if uses.len() != 1 {
+                    return Err(KotlinRefusal::new(
+                        "compose: key: joinKey result used multiple times",
+                    ));
+                }
+            }
+            stack.push((v, true));
+            let ops = self.ir.operands_of(args);
+            if let (Some(&a), Some(&b)) = (ops.get(1), ops.get(2)) {
+                stack.push((b, false));
+                stack.push((a, false));
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks that `starts` and `ends` balance on every path in the reduced CFG (excluding
+    /// `deleted_edges`, including exception catch edges), never going negative and ending at depth
+    /// 0 on every `Return` (and every `Throw` / catch exit when `forbid_throw_inside` is true).
+    fn check_group_balance(
+        &self,
+        starts: &BTreeSet<InstId>,
+        ends: &BTreeSet<InstId>,
+        forbid_throw_inside: bool,
+    ) -> Result<bool, KotlinRefusal> {
+        let mut entry_depth: BTreeMap<BlockId, usize> = BTreeMap::new();
+        let mut queue = VecDeque::new();
+        let entry = BlockId(0);
+        entry_depth.insert(entry, 0);
+        queue.push_back(entry);
+
+        while let Some(bid) = queue.pop_front() {
+            self.charge(1)?;
+            let Some(&entry_d) = entry_depth.get(&bid) else {
+                continue;
+            };
+            let mut depth = entry_d;
+            let Some(blk) = self.ir.block(bid) else {
+                return Ok(false);
+            };
+            let mut max_depth_in_block = depth;
+            for &ii in &blk.insts {
+                if starts.contains(&ii) {
+                    let Some(d) = depth.checked_add(1) else {
+                        return Ok(false);
+                    };
+                    depth = d;
+                    max_depth_in_block = max_depth_in_block.max(depth);
+                } else if ends.contains(&ii) {
+                    let Some(d) = depth.checked_sub(1) else {
+                        return Ok(false);
+                    };
+                    depth = d;
+                }
+            }
+            // Walk catch handlers too (prevents catch-handler loops from escaping balance checks).
+            for c in &blk.catches {
+                if forbid_throw_inside && max_depth_in_block != 0 {
+                    return Ok(false);
+                }
+                if let Some(&prev) = entry_depth.get(&c.handler) {
+                    if prev != entry_d {
+                        return Ok(false);
+                    }
+                } else {
+                    entry_depth.insert(c.handler, entry_d);
+                    queue.push_back(c.handler);
+                }
+            }
+            match blk.term {
+                Terminator::Return(_) => {
+                    if depth != 0 {
+                        return Ok(false);
+                    }
+                }
+                Terminator::Throw(_) => {
+                    if forbid_throw_inside && depth != 0 {
+                        return Ok(false);
+                    }
+                }
+                _ => {
+                    for (ek, succ) in block_edges(self.ir, bid) {
+                        if self.is_edge_deleted(bid, ek) {
+                            continue;
+                        }
+                        if let Some(&prev) = entry_depth.get(&succ) {
+                            if prev != depth {
+                                return Ok(false);
+                            }
+                        } else {
+                            entry_depth.insert(succ, depth);
+                            queue.push_back(succ);
+                        }
+                    }
+                }
+            }
+        }
+        // Reject any `start` or `end` sitting in a block not visited (unreachable or orphaned).
+        for &ii in starts.iter().chain(ends.iter()) {
+            if let Some(&bb) = self.inst_block.get(ii.index()) {
+                if !entry_depth.contains_key(&bb) {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// Finds every `end` instruction that closes the group opened at `start_ii` (depth drops from
+    /// 1 back to 0). Keyed by `BlockId -> usize` depth (failing immediately on any depth mismatch)
+    /// and fuel-charged per visited block so loops can never diverge.
+    fn find_matching_ends(
+        &self,
+        start_ii: InstId,
+        starts: &BTreeSet<InstId>,
+        ends: &BTreeSet<InstId>,
+    ) -> Result<BTreeSet<InstId>, KotlinRefusal> {
+        let mut found = BTreeSet::new();
+        let Some(&start_bb) = self.inst_block.get(start_ii.index()) else {
+            return Ok(found);
+        };
+        // Walk from `start_ii` onward in `start_bb`, then BFS successors while depth > 0.
+        let mut visited: BTreeMap<BlockId, usize> = BTreeMap::new();
+        let mut queue: VecDeque<(BlockId, usize)> = VecDeque::new();
+
+        if let Some(blk) = self.ir.block(start_bb) {
+            let mut active = false;
+            let mut depth = 0usize;
+            for &ii in &blk.insts {
+                if ii == start_ii {
+                    active = true;
+                    depth = 1;
+                    continue;
+                }
+                if !active {
+                    continue;
+                }
+                if starts.contains(&ii) {
+                    depth = depth
+                        .checked_add(1)
+                        .ok_or_else(|| KotlinRefusal::new("compose: key: nesting overflow"))?;
+                } else if ends.contains(&ii) {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        found.insert(ii);
+                        return Ok(found);
+                    }
+                }
+            }
+            if active && depth > 0 {
+                if !blk.catches.is_empty() || matches!(blk.term, Terminator::Throw(_)) {
+                    return Err(KotlinRefusal::new(
+                        "compose: key: exception leaves movable group",
+                    ));
+                }
+                for (ek, succ) in block_edges(self.ir, start_bb) {
+                    if !self.is_edge_deleted(start_bb, ek) {
+                        if let Some(&prev) = visited.get(&succ) {
+                            if prev != depth {
+                                return Err(KotlinRefusal::new(
+                                    "compose: key: unbalanced movable group",
+                                ));
+                            }
+                        } else {
+                            visited.insert(succ, depth);
+                            queue.push_back((succ, depth));
+                        }
+                    }
+                }
+            }
+        }
+
+        while let Some((bid, mut depth)) = queue.pop_front() {
+            self.charge(1)?;
+            let Some(blk) = self.ir.block(bid) else {
+                continue;
+            };
+            let mut closed = false;
+            for &ii in &blk.insts {
+                if starts.contains(&ii) {
+                    depth = depth
+                        .checked_add(1)
+                        .ok_or_else(|| KotlinRefusal::new("compose: key: nesting overflow"))?;
+                } else if ends.contains(&ii) {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        found.insert(ii);
+                        closed = true;
+                        break;
+                    }
+                }
+            }
+            if !closed && depth > 0 {
+                if !blk.catches.is_empty() || matches!(blk.term, Terminator::Throw(_)) {
+                    return Err(KotlinRefusal::new(
+                        "compose: key: exception leaves movable group",
+                    ));
+                }
+                for (ek, succ) in block_edges(self.ir, bid) {
+                    if !self.is_edge_deleted(bid, ek) {
+                        if let Some(&prev) = visited.get(&succ) {
+                            if prev != depth {
+                                return Err(KotlinRefusal::new(
+                                    "compose: key: unbalanced movable group",
+                                ));
+                            }
+                        } else {
+                            visited.insert(succ, depth);
+                            queue.push_back((succ, depth));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// Computes `deleted_blocks` from `deleted_edges`, marks pure constants feeding only deleted
+    /// instructions, runs the iterative scaffolding-test CFG reduction of `docs/VERIFY.md` §6.3
+    /// check 1, and verifies `docs/VERIFY.md` §6.3 checks 1–3!
+    fn finalize_and_verify(mut self) -> Result<AnalyzedCompose, KotlinRefusal> {
+        // Compute reachable blocks from entry without `deleted_edges`.
+        let mut reachable = BTreeSet::new();
+        let mut queue = VecDeque::new();
+        reachable.insert(BlockId(0));
+        queue.push_back(BlockId(0));
+        while let Some(bid) = queue.pop_front() {
+            self.charge(1)?;
+            for (ek, succ) in block_edges(self.ir, bid) {
+                if !self.is_edge_deleted(bid, ek) && reachable.insert(succ) {
+                    queue.push_back(succ);
+                }
+            }
+            // Also include catch handlers of reachable blocks.
+            if let Some(blk) = self.ir.block(bid) {
+                for c in &blk.catches {
+                    if reachable.insert(c.handler) {
+                        queue.push_back(c.handler);
+                    }
+                }
+            }
+        }
+
+        let mut deleted_blocks: Vec<BlockId> = Vec::new();
+        for bi in 0..self.ir.blocks.len() {
+            let bid = BlockId(u32::try_from(bi).unwrap_or(u32::MAX));
+            if !reachable.contains(&bid) {
+                deleted_blocks.push(bid);
+            }
+        }
+        let deleted_block_set: BTreeSet<BlockId> = deleted_blocks.iter().copied().collect();
+
+        // Check that every instruction in every deleted block is a valid Compose scaffolding op.
+        for &bid in &deleted_blocks {
+            if let Some(blk) = self.ir.block(bid) {
+                for &ii in &blk.insts {
+                    if self.deleted_insts.contains_key(&ii) {
+                        continue;
+                    }
+                    let Some(inst) = self.ir.inst(ii) else {
+                        continue;
+                    };
+                    match inst.op {
+                        Op::Const { .. } => {
+                            self.mark_inst(ii, ComposeRole::Const);
+                        }
+                        Op::Phi { .. } | Op::Binary { .. } => {
+                            self.mark_inst(ii, ComposeRole::Mask);
+                        }
+                        _ => {
+                            return Err(KotlinRefusal::new(
+                                "compose: deleted block holds user instruction",
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Mark `Const` instructions whose ONLY uses are in `deleted_insts` or `deleted_blocks`
+        // (or scaffolding tests) as `ComposeRole::Const`.
+        for (idx, inst) in self.ir.insts.iter().enumerate() {
+            let ii = InstId(u32::try_from(idx).unwrap_or(u32::MAX));
+            if self.deleted_insts.contains_key(&ii) {
+                continue;
+            }
+            if let Op::Const { dst, .. } = inst.op {
+                let uses_ok = self
+                    .value_uses
+                    .get(&dst)
+                    .is_none_or(|us| us.iter().all(|u| self.deleted_insts.contains_key(u)));
+                let terms_ok = self.term_uses.get(&dst).is_none_or(|bs| {
+                    bs.iter().all(|&b| {
+                        deleted_block_set.contains(&b) || self.is_scaffolding_test_block(b)
+                    })
+                });
+                if uses_ok
+                    && terms_ok
+                    && (self.value_uses.contains_key(&dst) || self.term_uses.contains_key(&dst))
+                {
+                    self.mark_inst(ii, ComposeRole::Const);
+                }
+            }
+        }
+
+        // VERIFY §6.3 check 1: every deleted edge must leave a scaffolding test, and iterative
+        // reduction (threading empty blocks, collapsing scaffolding tests with 1 edge or identical
+        // reduced targets) MUST eliminate every remaining scaffolding test!
+        for &(bid, _) in &self.deleted_edges {
+            if !deleted_block_set.contains(&bid) && !self.is_scaffolding_test_block(bid) {
+                return Err(KotlinRefusal::new(
+                    "compose: deleted edge does not leave scaffolding test",
+                ));
+            }
+        }
+        self.verify_scaffolding_test_reduction(&deleted_block_set)?;
+
+        // VERIFY §6.3 check 3: verify every remaining instruction (outside `deleted_insts` and
+        // `deleted_blocks`) that uses `composer_vals`, `changed_params`, `default_params`, or any
+        // value defined by `deleted_insts` is ONLY:
+        // - a verified composable call or composable-lambda call,
+        // - a validated `($default & bit)` instruction (`allowed_default_and_insts`) using only
+        //   `default_params`, OR
+        // - an `Op::Phi` whose forbidden operands lie strictly on edges in `deleted_edges` or from
+        //   blocks in `deleted_blocks`!
+        let mut deleted_defs: BTreeSet<ValueId> = BTreeSet::new();
+        for &ii in self.deleted_insts.keys() {
+            if let Some(d) = self.ir.inst(ii).and_then(|i| i.op.dst()) {
+                deleted_defs.insert(d);
+            }
+        }
+        let mut forbidden_remaining: BTreeSet<ValueId> = BTreeSet::new();
+        forbidden_remaining.extend(&self.composer_vals);
+        forbidden_remaining.extend(&self.changed_params);
+        forbidden_remaining.extend(&self.default_params);
+        forbidden_remaining.extend(&deleted_defs);
+
+        for (bi, blk) in self.ir.blocks.iter().enumerate() {
+            let bid = BlockId(u32::try_from(bi).unwrap_or(u32::MAX));
+            if deleted_block_set.contains(&bid) {
+                continue;
+            }
+            for &ii in &blk.insts {
+                if self.deleted_insts.contains_key(&ii)
+                    || self.composable_call_insts.contains(&ii)
+                    || self.composable_lambda_insts.contains(&ii)
+                    || self.allowed_default_and_insts.contains(&ii)
+                {
+                    continue;
+                }
+                let Some(inst) = self.ir.inst(ii) else {
+                    continue;
+                };
+                if let Op::Phi { args, .. } = inst.op {
+                    let ops = self.ir.operands_of(args);
+                    if ops.len() != blk.preds.len() {
+                        if ops.iter().any(|u| forbidden_remaining.contains(u)) {
+                            return Err(KotlinRefusal::new(
+                                "compose: unelided composer or mask in phi",
+                            ));
+                        }
+                        continue;
+                    }
+                    for (pred, &val) in blk.preds.iter().zip(ops) {
+                        if forbidden_remaining.contains(&val)
+                            && !deleted_block_set.contains(&pred.block)
+                            && !self.is_edge_deleted(pred.block, pred.edge)
+                        {
+                            return Err(KotlinRefusal::new(
+                                "compose: unelided composer or mask in remaining phi",
+                            ));
+                        }
+                    }
+                    continue;
+                }
+                if self
+                    .ir
+                    .uses_of(inst)
+                    .any(|u| forbidden_remaining.contains(&u))
+                {
+                    return Err(KotlinRefusal::new("compose: unelided composer or mask use"));
+                }
+            }
+            // Remaining terminator may use a deleted/mask value ONLY if it is a scaffolding test
+            // (which `verify_scaffolding_test_reduction` already proved reduces to `Goto`).
+            if !self.is_scaffolding_test_block(bid)
+                && blk
+                    .term
+                    .uses()
+                    .into_iter()
+                    .flatten()
+                    .any(|u| forbidden_remaining.contains(&u))
+            {
+                return Err(KotlinRefusal::new(
+                    "compose: unelided composer or mask in terminator",
+                ));
+            }
+        }
+
+        let mut deleted_ats = BTreeMap::new();
+        let mut deleted_insts_vec = Vec::with_capacity(self.deleted_insts.len());
+        for (ii, role) in self.deleted_insts {
+            if let Some(inst) = self.ir.inst(ii) {
+                deleted_ats.entry(inst.at).or_insert(role);
+            }
+            deleted_insts_vec.push((ii, role));
+        }
+
+        let deleted_edges_vec: Vec<(BlockId, EdgeKind)> = self.deleted_edges.into_iter().collect();
+        let composer_ast_param = Some(
+            self.slots
+                .iter()
+                .filter(|s| s.ast_param_index.is_some())
+                .count(),
+        );
+
+        Ok(AnalyzedCompose {
+            is_lambda_block: self.is_lambda_block,
+            elision: ComposeElision {
+                deleted_edges: deleted_edges_vec,
+                deleted_blocks,
+                deleted_insts: deleted_insts_vec,
+                restart: self.restart_tails,
+            },
+            roles: self.roles,
+            slots: self.slots,
+            changed_count: self.changed_params.len(),
+            default_count: self.default_params.len(),
+            composer_ast_param,
+            deleted_ats,
+            remembers: self.remembers,
+            calls: self.calls,
+            movable_groups: self.movable_groups,
+        })
+    }
+
+    /// Implements `docs/VERIFY.md` §6.3 check 1's iterative CFG reduction over remaining blocks:
+    /// repeatedly reduces any scaffolding test with 1 remaining edge, or whose remaining targets
+    /// all thread through empty `Goto` blocks to the same block, into a `Goto`. Refuses if any
+    /// remaining scaffolding test survives unreduced.
+    fn verify_scaffolding_test_reduction(
+        &self,
+        deleted_block_set: &BTreeSet<BlockId>,
+    ) -> Result<(), KotlinRefusal> {
+        let n = self.ir.blocks.len();
+        // A remaining block is empty if it contains zero remaining instructions after removing
+        // `I_d` (note: `RememberKey`, `RememberParam`, and `StartMovableGroup` are replaced by
+        // pseudo-instructions in VERIFY §6.3 and therefore count as non-empty!).
+        let mut is_empty: Vec<bool> = vec![false; n];
+        let mut reduced_goto: Vec<Option<BlockId>> = vec![None; n];
+        let mut remaining_scaffolding: BTreeSet<BlockId> = BTreeSet::new();
+
+        for (bi, blk) in self.ir.blocks.iter().enumerate() {
+            let bid = BlockId(u32::try_from(bi).unwrap_or(u32::MAX));
+            if deleted_block_set.contains(&bid) {
+                continue;
+            }
+            let has_remaining_inst = blk.insts.iter().any(|&ii| {
+                matches!(
+                    self.deleted_insts.get(&ii),
+                    None | Some(
+                        ComposeRole::RememberKey
+                            | ComposeRole::RememberParam { .. }
+                            | ComposeRole::StartMovableGroup
+                    )
+                )
+            });
+            if let Some(slot) = is_empty.get_mut(bi) {
+                *slot = !has_remaining_inst;
+            }
+
+            if self.is_scaffolding_test_block(bid) {
+                remaining_scaffolding.insert(bid);
+            } else if let Terminator::Goto(t) = blk.term {
+                if let Some(slot) = reduced_goto.get_mut(bi) {
+                    *slot = Some(t);
+                }
+            }
+        }
+
+        if remaining_scaffolding.is_empty() {
+            return Ok(());
+        }
+
+        // Thread a target block through empty `Goto` blocks (with cycle guard).
+        let thread =
+            |start: BlockId, is_empty: &[bool], reduced_goto: &[Option<BlockId>]| -> BlockId {
+                let mut cur = start;
+                let mut seen = BTreeSet::new();
+                while seen.insert(cur) {
+                    let idx = cur.index();
+                    if is_empty.get(idx).copied().unwrap_or(false) {
+                        if let Some(next) = reduced_goto.get(idx).and_then(|&g| g) {
+                            cur = next;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                cur
+            };
+
+        let mut progress = true;
+        while progress && !remaining_scaffolding.is_empty() {
+            progress = false;
+            let pending: Vec<BlockId> = remaining_scaffolding.iter().copied().collect();
+            for bid in pending {
+                self.charge(1)?;
+                let mut targets: Vec<BlockId> = Vec::new();
+                for (ek, succ) in block_edges(self.ir, bid) {
+                    if !self.is_edge_deleted(bid, ek) && !deleted_block_set.contains(&succ) {
+                        targets.push(succ);
+                    }
+                }
+                if let [only] = targets.as_slice() {
+                    if let Some(slot) = reduced_goto.get_mut(bid.index()) {
+                        *slot = Some(*only);
+                    }
+                    remaining_scaffolding.remove(&bid);
+                    progress = true;
+                    continue;
+                }
+                if let Some((&first_raw, rest)) = targets.split_first() {
+                    let first = thread(first_raw, &is_empty, &reduced_goto);
+                    if rest
+                        .iter()
+                        .all(|&t| thread(t, &is_empty, &reduced_goto) == first)
+                    {
+                        if let Some(slot) = reduced_goto.get_mut(bid.index()) {
+                            *slot = Some(first);
+                        }
+                        remaining_scaffolding.remove(&bid);
+                        progress = true;
+                    }
+                }
+            }
+        }
+
+        if !remaining_scaffolding.is_empty() {
+            return Err(KotlinRefusal::new("compose: unreduced scaffolding test"));
+        }
+        Ok(())
+    }
+
+    fn is_scaffolding_test_block(&self, bid: BlockId) -> bool {
+        if self.dirty_default_test_bbs.contains(&bid) {
+            return true;
+        }
+        let Some(blk) = self.ir.block(bid) else {
+            return false;
+        };
+        if !matches!(blk.term, Terminator::If { .. } | Terminator::Switch { .. }) {
+            return false;
+        }
+        blk.term.uses().into_iter().flatten().any(|u| {
+            self.changed_params.contains(&u)
+                || self.mask_vals.contains(&u)
+                || self
+                    .ir
+                    .value(u)
+                    .and_then(|v| v.def.inst())
+                    .is_some_and(|ii| self.deleted_insts.contains_key(&ii))
+        })
+    }
+}
+
+fn km_type_is_composable(ty: &crate::KmType) -> bool {
+    ty.annotations
+        .iter()
+        .any(|a| a.class_name == "androidx/compose/runtime/Composable")
+}
+
+fn is_box_or_unbox(s: &dexrs_model::Symbols, m: MethodId) -> bool {
+    let sym = s.method(m);
+    let cls_desc = s.type_desc(sym.class);
+    cls_desc.starts_with("Ljava/lang/")
+        && matches!(
+            s.get_string(sym.name),
+            Some(
+                "valueOf"
+                    | "intValue"
+                    | "longValue"
+                    | "floatValue"
+                    | "doubleValue"
+                    | "booleanValue"
+                    | "byteValue"
+                    | "shortValue"
+                    | "charValue"
+            )
+        )
+}
+
+fn ir_def_op(ir: &MethodIr, v: ValueId) -> Option<&Op> {
+    let ii = ir.value(v)?.def.inst()?;
+    Some(&ir.inst(ii)?.op)
+}
+
+fn ir_const_i32(ir: &MethodIr, v: ValueId) -> Option<i32> {
+    match ir_def_op(ir, v)? {
+        Op::Const {
+            value: ConstValue::I32(n),
+            ..
+        } => Some(*n),
+        _ => None,
+    }
+}
+
+fn is_zero_placeholder(ir: &MethodIr, v: ValueId) -> bool {
+    matches!(
+        ir_def_op(ir, v),
+        Some(Op::Const {
+            value: ConstValue::I32(0) | ConstValue::I64(0),
+            ..
+        })
+    )
+}
+
+/// Number of leading non-value JVM arguments before the first `$default`-indexed value parameter
+/// of composable `callee` (context parameters + extension receiver).
+fn callee_ext_offset(kp: &crate::plan::KotlinProgram, callee: MethodId, c_pos: usize) -> usize {
+    if let Some(decl) = kp.decl_of_method(callee) {
+        if let Some(f) = kp.index().function(decl) {
+            return c_pos.saturating_sub(f.value_parameters.len());
+        }
+    }
+    if let Some(decl) = kp.library().method(callee) {
+        if let Some(f) = kp.library().function(decl) {
+            return c_pos.saturating_sub(f.value_parameters.len());
+        }
+    }
+    0
+}
+
+fn block_edges(ir: &MethodIr, bid: BlockId) -> Vec<(EdgeKind, BlockId)> {
+    let Some(blk) = ir.block(bid) else {
+        return Vec::new();
+    };
+    match blk.term {
+        Terminator::Goto(t) => {
+            let ek = if blk.term_at.is_some() {
+                EdgeKind::Jump
+            } else {
+                EdgeKind::Fallthrough
+            };
+            vec![(ek, t)]
+        }
+        Terminator::If { then_, else_, .. } => {
+            vec![(EdgeKind::IfTrue, then_), (EdgeKind::IfFalse, else_)]
+        }
+        Terminator::Switch { table, default, .. } => {
+            let mut out = Vec::new();
+            if let Some(st) = ir.switch_tables.get(table.index()) {
+                for c in &st.cases {
+                    out.push((EdgeKind::Switch(c.key), c.target));
+                }
+            }
+            out.push((EdgeKind::SwitchDefault, default));
+            out
+        }
+        Terminator::Return(_) | Terminator::Throw(_) | Terminator::Unreachable => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::{KotlinOptions, plan as run_kotlin_plan};
+    use dexrs_ir::{Fuel, IrBuilder, MethodMeta, TypeHint};
+
+    fn with_clean_compose_cx(f: impl FnOnce(&PlanCx<'_>, &Program<'_>)) {
+        let dex_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/k3_compose/clean-compose.dex");
+        let bytes = std::fs::read(&dex_path).expect("read clean-compose.dex");
+        let dex = dexrs_format::Dex::open(&bytes).expect("parse dex");
+        let mut program = Program::new();
+        program
+            .add_dex("classes.dex", dex, dexrs_model::Role::Primary)
+            .expect("add dex");
+        let lift = |m: MethodId| -> Option<MethodIr> {
+            let mut f = Fuel::new(2_000_000);
+            dexrs_lift::lift_method(&program, m, &mut f).ok()
+        };
+        let mut fuel = Fuel::new(2_000_000);
+        let kp = run_kotlin_plan(&program, &KotlinOptions::default(), &lift, &mut fuel);
+        let lang_fn = |_: dexrs_idioms::UnitId| true;
+        let unit_of = |_: ClassId| None;
+        let cx = PlanCx::new(
+            &program,
+            &kp,
+            &lang_fn,
+            &unit_of,
+            None,
+            &lift,
+            Fuel::new(100_000),
+        );
+        f(&cx, &program);
+    }
+
+    #[test]
+    fn find_remember_empty_test_terminates_on_cyclic_goto() {
+        with_clean_compose_cx(|cx, _| {
+            let mut b = IrBuilder::new(MethodId(0), MethodMeta::default());
+            let b0 = b.new_block(CodeUnit(0));
+            let c = b.new_param(TypeHint::Ref);
+            let ch = b.new_param(TypeHint::Int32);
+            let rem_v = b.new_value(TypeHint::Ref);
+            b.push_inst(
+                b0,
+                Op::Const {
+                    dst: rem_v,
+                    value: ConstValue::I32(0),
+                },
+                CodeUnit(0),
+            );
+            b.set_term(b0, Terminator::Goto(b0), Some(CodeUnit(2)));
+            let ir = b.finish().expect("finish ir");
+            let mut state = AnalysisState::new(AnalysisParams {
+                cx,
+                method: MethodId(0),
+                ir: &ir,
+                roles: ComposeRoles::default(),
+                composer_param: c,
+                changed_params: vec![ch],
+                default_params: Vec::new(),
+                slots: Vec::new(),
+                is_lambda_block: false,
+            })
+            .expect("state");
+            let err = state
+                .find_remember_empty_test(b0, rem_v)
+                .expect_err("cyclic goto must be refused");
+            assert!(err.as_str().starts_with("compose: remember:"));
+        });
+    }
+
+    #[test]
+    fn parse_remember_invalid_rejects_exponential_or_dag_and_deep_chain() {
+        with_clean_compose_cx(|cx, _| {
+            let mut b = IrBuilder::new(MethodId(0), MethodMeta::default());
+            let b0 = b.new_block(CodeUnit(0));
+            let c = b.new_param(TypeHint::Ref);
+            let ch = b.new_param(TypeHint::Int32);
+            let mut cur = b.new_value(TypeHint::Int32);
+            b.push_inst(
+                b0,
+                Op::Const {
+                    dst: cur,
+                    value: ConstValue::I32(0),
+                },
+                CodeUnit(0),
+            );
+            // Build 30-level DAG: v_{i+1} = v_i | v_i (would take 2^30 steps recursively!).
+            for i in 1..=30u32 {
+                let next = b.new_value(TypeHint::Int32);
+                b.push_inst(
+                    b0,
+                    Op::Binary {
+                        dst: next,
+                        op: BinOp::Or,
+                        kind: dexrs_ir::NumKind::Int,
+                        lhs: cur,
+                        rhs: cur,
+                    },
+                    CodeUnit(i * 2),
+                );
+                cur = next;
+            }
+            b.set_term(b0, Terminator::Return(None), Some(CodeUnit(100)));
+            let ir = b.finish().expect("finish ir");
+            let mut state = AnalysisState::new(AnalysisParams {
+                cx,
+                method: MethodId(0),
+                ir: &ir,
+                roles: ComposeRoles::default(),
+                composer_param: c,
+                changed_params: vec![ch],
+                default_params: Vec::new(),
+                slots: Vec::new(),
+                is_lambda_block: false,
+            })
+            .expect("state");
+            let mut keys = Vec::new();
+            let err = state
+                .parse_remember_invalid(cur, &mut keys)
+                .expect_err("DAG Or must be refused immediately");
+            assert!(err.as_str().starts_with("compose: remember:"));
+        });
+    }
+
+    #[test]
+    fn movable_group_in_catch_handler_loop_is_refused_without_infinite_loop() {
+        with_clean_compose_cx(|cx, _| {
+            let mut b = IrBuilder::new(MethodId(0), MethodMeta::default());
+            let b0 = b.new_block(CodeUnit(0));
+            let h = b.new_block(CodeUnit(4));
+            let c = b.new_param(TypeHint::Ref);
+            let ch = b.new_param(TypeHint::Int32);
+            let k = b.new_value(TypeHint::Int32);
+            b.push_inst(
+                b0,
+                Op::Const {
+                    dst: k,
+                    value: ConstValue::I32(123),
+                },
+                CodeUnit(0),
+            );
+            b.add_catch(b0, None, h);
+            b.set_term(b0, Terminator::Return(None), Some(CodeUnit(2)));
+
+            let start_m = MethodId(999_999);
+            let ops = b.operands(&[c, k, c]);
+            let start_ii = b.push_inst(
+                h,
+                Op::Invoke {
+                    kind: InvokeKind::Interface,
+                    target: InvokeTarget::Method(start_m),
+                    args: ops,
+                    dst: None,
+                },
+                CodeUnit(4),
+            );
+            b.set_term(h, Terminator::Goto(h), Some(CodeUnit(6)));
+            let ir = b.finish().expect("finish ir");
+
+            let mut roles = ComposeRoles::default();
+            roles.start_movable_group.insert(start_m);
+            let state = AnalysisState::new(AnalysisParams {
+                cx,
+                method: MethodId(0),
+                ir: &ir,
+                roles,
+                composer_param: c,
+                changed_params: vec![ch],
+                default_params: Vec::new(),
+                slots: Vec::new(),
+                is_lambda_block: false,
+            })
+            .expect("state");
+            let mut starts = BTreeSet::new();
+            starts.insert(start_ii);
+            let ends = BTreeSet::new();
+            assert!(
+                !state
+                    .check_group_balance(&starts, &ends, true)
+                    .expect("budget ok"),
+                "catch-handler loop with unbalanced startMovableGroup must fail check_group_balance"
+            );
+            assert!(
+                state.find_matching_ends(start_ii, &starts, &ends).is_err(),
+                "find_matching_ends must refuse depth-increasing loop immediately"
+            );
+        });
+    }
+
+    #[test]
+    fn collect_join_key_tree_caps_deep_chain() {
+        with_clean_compose_cx(|cx, _| {
+            let mut b = IrBuilder::new(MethodId(0), MethodMeta::default());
+            let b0 = b.new_block(CodeUnit(0));
+            let c = b.new_param(TypeHint::Ref);
+            let ch = b.new_param(TypeHint::Int32);
+            let jk_m = MethodId(888_888);
+            let mut cur = c;
+            for i in 1..=40u32 {
+                let next = b.new_value(TypeHint::Ref);
+                let ops = b.operands(&[c, cur, c]);
+                b.push_inst(
+                    b0,
+                    Op::Invoke {
+                        kind: InvokeKind::Interface,
+                        target: InvokeTarget::Method(jk_m),
+                        args: ops,
+                        dst: Some(next),
+                    },
+                    CodeUnit(i * 2),
+                );
+                cur = next;
+            }
+            b.set_term(b0, Terminator::Return(None), Some(CodeUnit(200)));
+            let ir = b.finish().expect("finish ir");
+            let mut roles = ComposeRoles::default();
+            roles.join_key.insert(jk_m);
+            let state = AnalysisState::new(AnalysisParams {
+                cx,
+                method: MethodId(0),
+                ir: &ir,
+                roles,
+                composer_param: c,
+                changed_params: vec![ch],
+                default_params: Vec::new(),
+                slots: Vec::new(),
+                is_lambda_block: false,
+            })
+            .expect("state");
+            let mut out = Vec::new();
+            let err = state
+                .collect_join_key_tree(cur, &mut out)
+                .expect_err("40-deep joinKey chain must be refused");
+            assert!(err.as_str().starts_with("compose: key:"));
+        });
+    }
+
+    #[test]
+    fn finalize_rejects_remaining_phi_reading_changed_and_unreduced_scaffolding_test() {
+        with_clean_compose_cx(|cx, _| {
+            // Build `if (p0 == 0) goto B1 else goto B2; B1: goto B3; B2: goto B3; B3: x = phi($changed, p0); return;`
+            let mut b = IrBuilder::new(MethodId(0), MethodMeta::default());
+            let b0 = b.new_block(CodeUnit(0));
+            let b1 = b.new_block(CodeUnit(2));
+            let b2 = b.new_block(CodeUnit(4));
+            let b3 = b.new_block(CodeUnit(6));
+            let p0 = b.new_param(TypeHint::Int32);
+            let c = b.new_param(TypeHint::Ref);
+            let ch = b.new_param(TypeHint::Int32);
+            b.set_term(
+                b0,
+                Terminator::If {
+                    cond: Cond::Eq,
+                    lhs: p0,
+                    rhs: None,
+                    then_: b1,
+                    else_: b2,
+                },
+                Some(CodeUnit(0)),
+            );
+            b.set_term(b1, Terminator::Goto(b3), Some(CodeUnit(2)));
+            b.set_term(b2, Terminator::Goto(b3), Some(CodeUnit(4)));
+            let phi_dst = b.new_value(TypeHint::Int32);
+            let phi_ops = b.operands(&[ch, p0]);
+            b.push_inst(
+                b3,
+                Op::Phi {
+                    dst: phi_dst,
+                    args: phi_ops,
+                },
+                CodeUnit(6),
+            );
+            b.set_term(b3, Terminator::Return(Some(phi_dst)), Some(CodeUnit(8)));
+            let ir = b.finish().expect("finish ir");
+
+            let state = AnalysisState::new(AnalysisParams {
+                cx,
+                method: MethodId(0),
+                ir: &ir,
+                roles: ComposeRoles::default(),
+                composer_param: c,
+                changed_params: vec![ch],
+                default_params: Vec::new(),
+                slots: Vec::new(),
+                is_lambda_block: false,
+            })
+            .expect("state");
+            assert!(
+                state.finalize_and_verify().is_err(),
+                "remaining Op::Phi reading $changed on non-deleted edge must be refused"
+            );
+        });
+    }
+}

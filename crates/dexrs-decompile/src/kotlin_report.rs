@@ -71,13 +71,17 @@ impl KotlinUnitSummary {
             owners,
             &|m| tiers.get(&m).is_some_and(|&t| t >= Tier::Listing),
         );
+        let param_check_added = kotlin_log
+            .iter()
+            .filter(|(pass, entry)| *pass == "missing check" && matches!(entry, KLog::Rewrite))
+            .count() as u64;
         Self {
             is_kotlin,
             kotlin_log,
             judged_census,
             coroutines_inverted,
             coroutines_verify_failed,
-            param_check_added: 0,
+            param_check_added,
         }
     }
 }

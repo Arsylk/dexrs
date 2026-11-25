@@ -16,7 +16,7 @@ use dexrs_ast::{
 };
 use dexrs_idioms::{IdiomTarget, LEGALISE, Pass, Scope, UnitFacts};
 use dexrs_ir::{Fuel, InvokeTarget};
-use dexrs_model::{InvokeKind, MethodId, Prim};
+use dexrs_model::{InvokeKind, MethodId, Prim, Subtype};
 use dexrs_types::Nullability;
 
 use super::flow::{
@@ -25,7 +25,9 @@ use super::flow::{
     visit_expr_children_and_blocks,
 };
 use super::hoist::{hoist_assignments, hoist_standalone_expr};
-use super::kty::{KTy, Known, Null, is_number, literal_fits, of_jtype, of_ktype, promoted};
+use super::kty::{
+    KTy, Known, Null, is_number, jtype_id, literal_fits, of_jtype, of_ktype, promoted,
+};
 use super::names::{has_accessible_field, java_property_name};
 use super::overload::{CallArgs, CallResolution, check_call, check_ctor};
 use super::typing::{Cx, cast_prints_non_null, parse_desc_jtype, parse_param_descs};
@@ -357,6 +359,20 @@ fn legalise_body(
         return changed;
     }
 
+    // 2b. Strip redundant widening/identity reference casts (`String as CharSequence`,
+    //     `ArrayList as List`, `T as T`) that would otherwise print as nullable `as T?` and break
+    //     non-null Kotlin slots (`docs/VERIFY.md` §3.7).
+    if run_pass_on_body(body, scope, &stability, fuel, strip_redundant_casts_stmts) {
+        changed = true;
+    }
+
+    // 2c. Rewrite Kotlin facade extension calls (`StringsKt.trim(s)` -> `s.trim()`,
+    //     `TuplesKt.to(a, b)` -> `a.to(b)`) and unwrap `vararg` `ArrayLit` calls
+    //     (`listOf(arrayOf(a, b))` -> `listOf(a, b)`).
+    if run_pass_on_body(body, scope, &stability, fuel, rewrite_kotlin_calls_stmts) {
+        changed = true;
+    }
+
     // 3. Boxing (`Integer.valueOf(x)`, `x.intValue()`).
     if run_pass_on_body(body, scope, &stability, fuel, rewrite_boxing_stmts) {
         changed = true;
@@ -426,6 +442,26 @@ fn legalise_expr_init(
     }
     let mut changed = false;
     if hoist_standalone_expr(expr, locals, fuel) {
+        changed = true;
+    }
+    if run_expr_step(
+        expr,
+        locals,
+        scope,
+        fuel,
+        ExprCtx::None,
+        strip_redundant_casts_expr,
+    ) {
+        changed = true;
+    }
+    if run_expr_step(
+        expr,
+        locals,
+        scope,
+        fuel,
+        ExprCtx::None,
+        rewrite_kotlin_calls_expr,
+    ) {
         changed = true;
     }
     let box_ctx = ExprCtx::Boxing(target.map_or(BoxingSlot::Preserve, boxing_slot_of));
@@ -710,6 +746,578 @@ enum BoxingSlot {
     /// Reference/box/Any slot where `Box.valueOf(x)` may be stripped once `x` has exact
     /// primitive type `box_prim` (never changing runtime box class).
     Ref { expected_box: Option<Prim> },
+}
+
+fn strip_redundant_casts_stmts(
+    cx: &Cx<'_, '_>,
+    stmts: &mut [Stmt],
+    env: &mut Env,
+    mutated: &mut Vec<LocalId>,
+    depth: usize,
+) -> (bool, bool) {
+    if depth > LEG_DEPTH || cx.exhausted() {
+        return (false, true);
+    }
+    let mut changed = false;
+    let mut can_complete = true;
+    for s in stmts {
+        if cx.exhausted() {
+            break;
+        }
+        let (c, norm) = rewrite_stmt_exprs(
+            cx,
+            s,
+            env,
+            mutated,
+            depth + 1,
+            strip_redundant_casts_expr,
+            strip_redundant_casts_stmts,
+        );
+        if c {
+            changed = true;
+        }
+        if !norm {
+            can_complete = false;
+        }
+    }
+    (changed, can_complete)
+}
+
+fn strip_redundant_casts_expr(
+    cx: &Cx<'_, '_>,
+    e: &mut Expr,
+    env: &mut Env,
+    _ctx: ExprCtx<'_>,
+    mutated: &mut Vec<LocalId>,
+    depth: usize,
+) -> bool {
+    if depth > LEG_DEPTH || !cx.step() {
+        return false;
+    }
+    let mut changed = visit_expr_mut(
+        cx,
+        e,
+        env,
+        mutated,
+        depth + 1,
+        strip_redundant_casts_expr,
+        strip_redundant_casts_stmts,
+    );
+    let redundant = if let ExprKind::Cast { ty, e: inner } = &e.kind {
+        if ty.is_primitive() || matches!(inner.kind, ExprKind::Lit(Literal::Null)) {
+            false
+        } else {
+            let inner_ty = cx.ty(inner, env);
+            if matches!(inner_ty.ty, JType::Null) || inner_ty.prim_kind().is_some() {
+                false
+            } else {
+                match (&inner_ty.ty, ty) {
+                    (JType::TypeVar { name: a, .. }, JType::TypeVar { name: b, .. }) => a == b,
+                    (JType::Class { .. }, JType::Class { .. }) => {
+                        match (
+                            jtype_id(cx.program(), &cx.known, &inner_ty.ty, false),
+                            jtype_id(cx.program(), &cx.known, ty, false),
+                        ) {
+                            (Some(src_id), Some(dst_id)) if dst_id != cx.known.object => {
+                                src_id == dst_id
+                                    || cx.program().is_subtype(src_id, dst_id) == Subtype::Yes
+                                    || is_library_subtype(cx, src_id, dst_id)
+                            }
+                            _ => false,
+                        }
+                    }
+                    _ => false,
+                }
+            }
+        }
+    } else {
+        false
+    };
+    if redundant {
+        if let ExprKind::Cast { e: inner, .. } =
+            std::mem::replace(&mut e.kind, ExprKind::Lit(Literal::Null))
+        {
+            *e = *inner;
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Checks whether `src` is a subtype of `dst` through `--kotlin-lib` metadata supertypes
+/// (e.g. `kotlin/properties/ObservableProperty` -> `kotlin/properties/ReadWriteProperty`).
+fn is_library_subtype(cx: &Cx<'_, '_>, src: dexrs_model::TypeId, dst: dexrs_model::TypeId) -> bool {
+    let Some(planned) = cx
+        .scope
+        .facts()
+        .plan
+        .kotlin()
+        .and_then(|k| k.as_any().downcast_ref::<crate::plan::KotlinPlanned>())
+    else {
+        return false;
+    };
+    let s = cx.program().symbols();
+    let dst_desc = s.type_desc(dst);
+    let mut visited = BTreeSet::from([src]);
+    let mut stack = vec![src];
+    let mut steps = 0usize;
+    while let Some(cur) = stack.pop() {
+        steps += 1;
+        if steps > 32 {
+            break;
+        }
+        if let Some(crate::metadata::KotlinMetadata::Class(kc)) =
+            planned.program.library().metadata(cur).map(|m| &m.metadata)
+        {
+            for st in &kc.supertypes {
+                if let crate::km::KmClassifier::Class(name) = &st.classifier {
+                    let desc = crate::class_descriptor(name);
+                    if desc == dst_desc {
+                        return true;
+                    }
+                    if let Some(tid) = s.lookup_type(&desc) {
+                        if visited.insert(tid) {
+                            stack.push(tid);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn is_kotlin_default_import_pkg(pkg: &str) -> bool {
+    matches!(
+        pkg,
+        "kotlin"
+            | "kotlin.collections"
+            | "kotlin.ranges"
+            | "kotlin.sequences"
+            | "kotlin.text"
+            | "kotlin.io"
+            | "kotlin.annotation"
+            | "kotlin.comparisons"
+            | "kotlin.jvm"
+    )
+}
+
+fn type_package_dotted(symbols: &dexrs_model::Symbols, ty: dexrs_model::TypeId) -> String {
+    let desc = symbols.type_desc(ty);
+    let inner = desc
+        .strip_prefix('L')
+        .and_then(|s| s.strip_suffix(';'))
+        .unwrap_or(desc);
+    match inner.rsplit_once('/') {
+        Some((pkg, _)) => pkg.replace('/', "."),
+        None => String::new(),
+    }
+}
+
+fn rewrite_kotlin_calls_stmts(
+    cx: &Cx<'_, '_>,
+    stmts: &mut [Stmt],
+    env: &mut Env,
+    mutated: &mut Vec<LocalId>,
+    depth: usize,
+) -> (bool, bool) {
+    if depth > LEG_DEPTH || cx.exhausted() {
+        return (false, true);
+    }
+    let mut changed = false;
+    let mut can_complete = true;
+    for s in stmts {
+        if cx.exhausted() {
+            break;
+        }
+        let (c, norm) = rewrite_stmt_exprs(
+            cx,
+            s,
+            env,
+            mutated,
+            depth + 1,
+            rewrite_kotlin_calls_expr,
+            rewrite_kotlin_calls_stmts,
+        );
+        if c {
+            changed = true;
+        }
+        if !norm {
+            can_complete = false;
+        }
+    }
+    (changed, can_complete)
+}
+
+fn rewrite_kotlin_calls_expr(
+    cx: &Cx<'_, '_>,
+    e: &mut Expr,
+    env: &mut Env,
+    _ctx: ExprCtx<'_>,
+    mutated: &mut Vec<LocalId>,
+    depth: usize,
+) -> bool {
+    if depth > LEG_DEPTH || !cx.step() {
+        return false;
+    }
+    let mut changed = visit_expr_mut(
+        cx,
+        e,
+        env,
+        mutated,
+        depth + 1,
+        rewrite_kotlin_calls_expr,
+        rewrite_kotlin_calls_stmts,
+    );
+    let Some(planned) = cx
+        .scope
+        .facts()
+        .plan
+        .kotlin()
+        .and_then(|k| k.as_any().downcast_ref::<crate::plan::KotlinPlanned>())
+    else {
+        return changed;
+    };
+    let kp = &planned.program;
+    let ku = &planned.units;
+    let program = cx.program();
+    let s = program.symbols();
+
+    let ExprKind::Call {
+        recv: None,
+        target: InvokeTarget::Method(m),
+        kind: InvokeKind::Static,
+        args,
+        ..
+    } = &mut e.kind
+    else {
+        return changed;
+    };
+    let mid = *m;
+    let Some(msym) = s.get_method(mid) else {
+        return changed;
+    };
+    let Some(mname) = s.get_string(msym.name) else {
+        return changed;
+    };
+
+    // 0. Rewrite Kotlin stdlib facade `$default` stub calls (`joinToString$default`,
+    //    `startsWith$default`, `contains$default`, `endsWith$default`, `trimMargin$default`,
+    //    `split$default`, `indexOf$default`) into receiver `SynthCall`s so no unresolvable
+    //    `import kotlin.collections.`joinToString$default`` is emitted.
+    if let Some(base_name) = mname.strip_suffix("$default") {
+        if rewrite_stdlib_default_call(cx, e, msym.class, base_name) {
+            return true;
+        }
+        return changed;
+    }
+    if mname.contains('$') {
+        return changed;
+    }
+
+    // 0b. Rewrite `@JvmName`-mangled Kotlin stdlib facade extensions whose JVM name is not a
+    //     valid Kotlin identifier in `kotlin.collections` (e.g. `CollectionsKt.sumOfInt(xs)` ->
+    //     `xs.sum()`, `sumOfLong`, `sumOfFloat`, `sumOfDouble`).
+    if args.len() == 1
+        && matches!(
+            mname,
+            "sumOfInt" | "sumOfLong" | "sumOfFloat" | "sumOfDouble" | "sumOfByte" | "sumOfShort"
+        )
+        && s.type_desc(msym.class) == "Lkotlin/collections/CollectionsKt;"
+    {
+        let recv = args.remove(0);
+        e.kind = ExprKind::SynthCall {
+            class: cx.scope.class(),
+            recv: Some(Box::new(recv)),
+            name: "sum".into(),
+            type_args: Vec::new(),
+            args: Vec::new(),
+        };
+        return true;
+    }
+
+    let kf = kp
+        .decl_of_method(mid)
+        .and_then(|d| kp.index().function(d))
+        .or_else(|| {
+            kp.library()
+                .method(mid)
+                .and_then(|d| kp.library().function(d))
+        });
+
+    // 1. Unwrap `vararg` trailing `ArrayLit` (e.g. `listOf(arrayOf("x", "y"))` -> `listOf("x", "y")`),
+    //    covering both metadata-indexed vararg functions and stdlib MultiFileClassFacade factories
+    //    like `CollectionsKt.listOf` / `MapsKt.mapOf` where `library().method` may be `None`.
+    let is_known_stdlib_vararg = matches!(
+        mname,
+        "listOf"
+            | "mutableListOf"
+            | "arrayListOf"
+            | "setOf"
+            | "mutableSetOf"
+            | "mapOf"
+            | "mutableMapOf"
+            | "hashMapOf"
+            | "linkedMapOf"
+            | "linkedSetOf"
+            | "hashSetOf"
+            | "sequenceOf"
+    );
+    let last_is_vararg = kf.is_some_and(|f| {
+        f.value_parameters
+            .last()
+            .is_some_and(|vp| vp.vararg_element_type.is_some())
+    });
+    let unwrap_vararg = if let Some(f) = kf {
+        let expected_total =
+            usize::from(f.receiver_parameter_type.is_some()) + f.value_parameters.len();
+        last_is_vararg && args.len() == expected_total
+    } else {
+        is_known_stdlib_vararg
+            && args.len() == 1
+            && s.get_proto(msym.proto).is_some_and(
+                |p| matches!(&*p.params, [only] if s.type_desc(*only).starts_with('[')),
+            )
+    };
+    if unwrap_vararg {
+        let should_unwrap = args.last().is_some_and(|last| match &last.kind {
+            ExprKind::ArrayLit(elems)
+            | ExprKind::NewArray {
+                init: Some(elems), ..
+            } => elems.len() >= 2 || (elems.len() == 1 && is_known_stdlib_vararg),
+            _ => false,
+        });
+        if should_unwrap {
+            if let Some(last) = args.pop() {
+                match last.kind {
+                    ExprKind::ArrayLit(elems)
+                    | ExprKind::NewArray {
+                        init: Some(elems), ..
+                    } => {
+                        args.extend(elems);
+                        changed = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let Some(kf) = kf else {
+        return changed;
+    };
+    if !kf.context_parameters.is_empty() {
+        return changed;
+    }
+
+    // 2. Rewrite static calls to Kotlin facade extension functions into receiver syntax
+    //    (`StringsKt.trim(s)` -> `s.trim()`, `TuplesKt.to(a, b)` -> `a.to(b)`).
+    if kf.receiver_parameter_type.is_some() && !args.is_empty() && !last_is_vararg {
+        let owner_ty = msym.class;
+        let is_facade = if let Some(cid) = program.class_id(owner_ty) {
+            kp.metadata(cid).is_some_and(|meta| {
+                matches!(
+                    meta.metadata,
+                    crate::metadata::KotlinMetadata::FileFacade(_)
+                        | crate::metadata::KotlinMetadata::MultiFileClassPart { .. }
+                )
+            }) && cx
+                .scope
+                .facts()
+                .plan
+                .unit_of(cid)
+                .is_some_and(|u| ku.is_kotlin_unit(u))
+        } else {
+            kp.library().metadata(owner_ty).is_some_and(|meta| {
+                matches!(
+                    meta.metadata,
+                    crate::metadata::KotlinMetadata::FileFacade(_)
+                        | crate::metadata::KotlinMetadata::MultiFileClassFacade(_)
+                        | crate::metadata::KotlinMetadata::MultiFileClassPart { .. }
+                )
+            })
+        };
+        if is_facade {
+            let pkg = type_package_dotted(s, owner_ty);
+            let cur_pkg = type_package_dotted(s, cx.scope.class());
+            if (is_kotlin_default_import_pkg(&pkg) || pkg == cur_pkg) && kf.name == mname {
+                // Ensure the receiver is not `null` literal (unless nullable receiver) and
+                // arguments fit `KCall`'s `param` indices.
+                let mut taken = std::mem::take(args);
+                let recv_expr = taken.remove(0);
+                let kargs: Vec<KArg> = taken
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, value)| KArg {
+                        name: None,
+                        value,
+                        param: u32::try_from(i).unwrap_or(u32::MAX),
+                    })
+                    .collect();
+                e.kind = ExprKind::KCall(Box::new(dexrs_ast::KCall {
+                    recv: Some(recv_expr),
+                    target: mid,
+                    kind: InvokeKind::Virtual,
+                    args: kargs,
+                    suspend: false,
+                    composable: false,
+                    default: None,
+                }));
+                changed = true;
+            }
+        }
+    }
+
+    changed
+}
+
+/// Rewrites calls to well-known Kotlin stdlib facade `$default` stubs (e.g.
+/// `CollectionsKt.joinToString$default`, `StringsKt.startsWith$default`) into receiver
+/// `ExprKind::SynthCall`s so kotlinc resolves them cleanly without importing unresolvable
+/// `$default` synthetic functions.
+fn rewrite_stdlib_default_call(
+    cx: &Cx<'_, '_>,
+    e: &mut Expr,
+    owner_ty: dexrs_model::TypeId,
+    base_name: &str,
+) -> bool {
+    let s = cx.program().symbols();
+    let owner_desc = s.type_desc(owner_ty);
+    if !owner_desc.starts_with("Lkotlin/") {
+        return false;
+    }
+    let ExprKind::Call { args, .. } = &mut e.kind else {
+        return false;
+    };
+    if args.len() < 3 {
+        return false;
+    }
+    // Last two args must be `(mask: Int, handler: null)`.
+    let (Some(ExprKind::Lit(Literal::Int(mask))), Some(ExprKind::Lit(Literal::Null))) = (
+        args.get(args.len() - 2).map(|x| &x.kind),
+        args.last().map(|x| &x.kind),
+    ) else {
+        return false;
+    };
+    let mask = *mask;
+    let value_count = args.len() - 3; // excluding receiver, mask, handler
+
+    // Special case: `Iterable.joinToString(separator=", ", prefix="", postfix="", limit=-1, truncated="...", transform=null)`
+    if base_name == "joinToString" && value_count == 6 {
+        let mut taken = std::mem::take(args);
+        taken.truncate(taken.len() - 2);
+        let recv = taken.remove(0);
+        // Find highest non-omitted parameter index.
+        let last_kept = (0..6).rev().find(|&i| (mask & (1 << i)) == 0);
+        let mut out_args = Vec::new();
+        if let Some(last) = last_kept {
+            for (i, arg) in taken.into_iter().enumerate() {
+                if i > last {
+                    break;
+                }
+                if (mask & (1 << i)) == 0 {
+                    out_args.push(arg);
+                } else {
+                    let def = match i {
+                        0 => Expr::synth(
+                            ExprKind::Lit(Literal::Str(dexrs_ast::JString::from(", "))),
+                            cx.known.string.map_or(JType::Null, JType::class),
+                        ),
+                        1 | 2 => Expr::synth(
+                            ExprKind::Lit(Literal::Str(dexrs_ast::JString::from(""))),
+                            cx.known.string.map_or(JType::Null, JType::class),
+                        ),
+                        3 => Expr::synth(ExprKind::Lit(Literal::Int(-1)), JType::Prim(Prim::Int)),
+                        4 => Expr::synth(
+                            ExprKind::Lit(Literal::Str(dexrs_ast::JString::from("..."))),
+                            cx.known.string.map_or(JType::Null, JType::class),
+                        ),
+                        _ => Expr::synth(ExprKind::Lit(Literal::Null), JType::Null),
+                    };
+                    out_args.push(def);
+                }
+            }
+        }
+        e.kind = ExprKind::SynthCall {
+            class: cx.scope.class(),
+            recv: Some(Box::new(recv)),
+            name: base_name.into(),
+            type_args: Vec::new(),
+            args: out_args,
+        };
+        return true;
+    }
+
+    // General stdlib extension `$default` where the mask omits only a trailing suffix of arguments
+    // (`startsWith`, `endsWith`, `contains`, `trimMargin`, `indexOf`, `lastIndexOf`, `split`, etc.).
+    let known_ext = matches!(
+        base_name,
+        "startsWith"
+            | "endsWith"
+            | "contains"
+            | "trimMargin"
+            | "indexOf"
+            | "lastIndexOf"
+            | "split"
+            | "replace"
+            | "substringBefore"
+            | "substringAfter"
+    );
+    if !known_ext || value_count > 10 {
+        return false;
+    }
+    // Check every bit set in `mask` is in a contiguous suffix `prefix_len..value_count`.
+    let mut prefix_len = value_count;
+    while prefix_len > 0 && (mask & (1 << (prefix_len - 1))) != 0 {
+        prefix_len -= 1;
+    }
+    let lower_bits = (1i32 << prefix_len) - 1;
+    if (mask & lower_bits) != 0 {
+        return false;
+    }
+    // Verify omitted arguments are side-effect-free placeholder literals.
+    let Some(omitted) = args.get((1 + prefix_len)..=value_count) else {
+        return false;
+    };
+    for arg in omitted {
+        if !matches!(
+            arg.kind,
+            ExprKind::Lit(Literal::Int(0) | Literal::Bool(false) | Literal::Null)
+        ) {
+            return false;
+        }
+    }
+    let mut taken = std::mem::take(args);
+    taken.truncate(1 + prefix_len);
+    let recv = taken.remove(0);
+    // For `split(vararg delimiters: String)`, unwrap `ArrayLit` / `NewArray` in arg 0.
+    if base_name == "split"
+        && taken.len() == 1
+        && taken.first().is_some_and(|first| {
+            matches!(
+                first.kind,
+                ExprKind::ArrayLit(_) | ExprKind::NewArray { init: Some(_), .. }
+            )
+        })
+    {
+        match taken.remove(0).kind {
+            ExprKind::ArrayLit(elems)
+            | ExprKind::NewArray {
+                init: Some(elems), ..
+            } => {
+                taken = elems;
+            }
+            _ => {}
+        }
+    }
+    e.kind = ExprKind::SynthCall {
+        class: cx.scope.class(),
+        recv: Some(Box::new(recv)),
+        name: base_name.into(),
+        type_args: Vec::new(),
+        args: taken,
+    };
+    true
 }
 
 fn boxing_slot_of(kty: &KTy) -> BoxingSlot {

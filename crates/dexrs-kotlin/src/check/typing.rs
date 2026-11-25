@@ -830,14 +830,53 @@ impl<'s, 'a> Cx<'s, 'a> {
         let s = program.symbols();
         let proto = s.get_proto(s.get_method(m)?.proto)?;
         let decl = self.scope.sigs().kotlin_method(m);
-        let instance = kind != InvokeKind::Static;
+        let instance = match decl {
+            Some(d) => d.params.len() == proto.params.len() + 1,
+            None => kind != InvokeKind::Static,
+        };
+        let km_fn = self
+            .scope
+            .facts()
+            .plan
+            .kotlin()
+            .and_then(|k| k.as_any().downcast_ref::<crate::plan::KotlinPlanned>())
+            .and_then(|planned| {
+                let kp = &planned.program;
+                kp.decl_of_method(m)
+                    .and_then(|d| kp.index().function(d))
+                    .or_else(|| {
+                        kp.library()
+                            .method(m)
+                            .and_then(|d| kp.library().function(d))
+                    })
+            });
+        let km_ext_offset = km_fn.map_or(0, |f| usize::from(f.receiver_parameter_type.is_some()));
         let mut out = Vec::with_capacity(proto.params.len());
         for (i, p) in proto.params.iter().enumerate() {
             let ty = desc_jtype(program, *p)?;
             let null = decl
                 .and_then(|d| d.params.get(i + usize::from(instance)))
                 .map_or(Null::Platform, Null::of_slot);
-            out.push(of_jtype(&self.known, &ty, null));
+            let mut kty = of_jtype(&self.known, &ty, null);
+            // A generic or `vararg` Kotlin parameter erases to `Object` / `Object[]` on the JVM;
+            // keep its nullability but mark it undecided so `Array<String>` fits `vararg T`.
+            if let Some(kf) = km_fn {
+                let is_generic_or_vararg = if i < km_ext_offset {
+                    kf.receiver_parameter_type
+                        .as_ref()
+                        .is_some_and(km_type_has_type_param)
+                } else {
+                    kf.value_parameters
+                        .get(i - km_ext_offset)
+                        .is_some_and(|vp| {
+                            vp.vararg_element_type.is_some() || km_type_has_type_param(&vp.type_)
+                        })
+                };
+                if is_generic_or_vararg {
+                    kty.sure = false;
+                }
+            }
+            out.push(kty);
         }
         Some(out)
     }
@@ -867,6 +906,29 @@ impl<'s, 'a> Cx<'s, 'a> {
             params.remove(0);
         }
         Some(params)
+    }
+}
+
+/// Whether `t` is or directly wraps a Kotlin type parameter (so its JVM erasure is `Object` /
+/// `Object[]` or a raw upper bound rather than an invariant concrete type).
+fn km_type_has_type_param(t: &crate::km::KmType) -> bool {
+    match &t.classifier {
+        crate::km::KmClassifier::TypeParameter(_) => true,
+        crate::km::KmClassifier::Class(name) if name == "kotlin/Array" => {
+            t.arguments.iter().any(|a| match a {
+                crate::km::KmTypeProjection::Star => true,
+                crate::km::KmTypeProjection::Type { type_, .. } => {
+                    matches!(type_.classifier, crate::km::KmClassifier::TypeParameter(_))
+                        || type_.arguments.iter().any(|inner| match inner {
+                            crate::km::KmTypeProjection::Star => true,
+                            crate::km::KmTypeProjection::Type { type_: it, .. } => {
+                                matches!(it.classifier, crate::km::KmClassifier::TypeParameter(_))
+                            }
+                        })
+                }
+            })
+        }
+        _ => false,
     }
 }
 

@@ -2,13 +2,12 @@
 //! and checks, for each original method, that the result is isomorphic modulo names to the
 //! method's reference IR (`ir_of`, `docs/DEOBF.md` §1.2) after one shared canonicalisation.
 //!
-//! This is the crate's first form, landed by Phase 4's K1 (`docs/ROADMAP.md`): its modes
-//! ([`VerifyMode`], §7), the call finish makes ([`verify_unit`]), the verdicts it returns
-//! ([`UnitVerdicts`], [`Verdict`]) and the report section `dexrs-decompile` writes
-//! ([`VerifyReport`], §8). The lowerings, the canonicalisation and the simulation are V1's
-//! (Java) and V2's (Kotlin); until they land [`verify_unit`] answers *unverified* for every
-//! method it would check, with the reason [`Unverified::NoLowering`] of
-//! [`NOT_BUILT`], so the report counts what V1 and V2 will judge and `Enforce` drops no tier.
+//! Phase 4 stage K1 landed the modes ([`VerifyMode`], §7), the call finish makes
+//! ([`verify_unit`]), the verdicts it returns ([`UnitVerdicts`], [`Verdict`]) and the report
+//! section `dexrs-decompile` writes ([`VerifyReport`], §8). Stage V1 implements the Java
+//! re-lowering (§2.1, Braun et al. SSA construction), exact canonicalisation (§3), and
+//! simulation-based isomorphism modulo names (§4, D9) for Java units; Kotlin units continue
+//! answering [`Unverified::NoLowering`] of [`NOT_BUILT`] until stage V2 lands `src/kotlin/`.
 //!
 //! The verifier is a pure function of the unit's AST, the reference IRs, the program and the
 //! options; it never changes the AST or an IR (§1). What a verdict does is finish's decision
@@ -25,14 +24,18 @@
     )
 )]
 
+mod canon;
+mod java;
 mod report;
+mod sim;
+mod ssa;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use dexrs_ast::{HideKind, KotlinHide, MemberAst, Tier, UnitAst};
 use dexrs_idioms::IdiomTarget;
-use dexrs_ir::MethodIr;
+use dexrs_ir::{Fuel, MethodIr};
 use dexrs_model::{ClassId, MethodId, Program};
 
 pub use report::VerifyReport;
@@ -231,9 +234,12 @@ impl fmt::Debug for VerifyInput<'_> {
 }
 
 /// Verifies one unit (`docs/VERIFY.md` §1): every method printed at tier 1 or 2 and every
-/// hidden member with code. The stub of K1 answers [`Verdict::Unverified`] with
-/// [`Unverified::NoLowering`] of [`NOT_BUILT`] for each of them; its result is otherwise the
-/// one the full verifier returns, in `MethodId` order, each member once.
+/// hidden member with code.
+///
+/// For Java units (`IdiomTarget::Java`), re-lowers the unit's AST, canonicalises both sides
+/// under `docs/VERIFY.md` §3 and checks simulation-based isomorphism under §4. Kotlin units
+/// (`IdiomTarget::Kotlin`) answer [`Verdict::Unverified`] with [`Unverified::NoLowering`] of
+/// [`NOT_BUILT`] until stage V2 lands `src/kotlin/`.
 #[must_use]
 pub fn verify_unit(input: &VerifyInput<'_>) -> UnitVerdicts {
     let printed: BTreeSet<ClassId> = dexrs_idioms::printed_classes(input.unit)
@@ -261,19 +267,131 @@ pub fn verify_unit(input: &VerifyInput<'_>) -> UnitVerdicts {
             seen.entry(m.id).or_insert(checked);
         }
     }
+
+    if matches!(input.target, IdiomTarget::Kotlin) {
+        let methods = seen
+            .into_iter()
+            .map(|(method, checked)| MethodVerdict {
+                method,
+                checked,
+                verdict: Verdict::Unverified(Unverified::NoLowering(NOT_BUILT.into())),
+                passes: input.passes.get(&method).cloned().unwrap_or_default(),
+            })
+            .collect();
+        return UnitVerdicts {
+            kotlin: true,
+            methods,
+            param_check_added: 0,
+        };
+    }
+
+    let lowered = java::lower_java_unit(
+        input.program,
+        input.unit,
+        &printed,
+        input.reference,
+        input.budget,
+    );
+
     let methods = seen
         .into_iter()
-        .map(|(method, checked)| MethodVerdict {
-            method,
-            checked,
-            verdict: Verdict::Unverified(Unverified::NoLowering(NOT_BUILT.into())),
-            passes: input.passes.get(&method).cloned().unwrap_or_default(),
+        .map(|(method, checked)| {
+            let verdict = verify_java_method(input, &lowered, method, checked);
+            MethodVerdict {
+                method,
+                checked,
+                verdict,
+                passes: input.passes.get(&method).cloned().unwrap_or_default(),
+            }
         })
         .collect();
+
     UnitVerdicts {
-        kotlin: matches!(input.target, IdiomTarget::Kotlin),
+        kotlin: false,
         methods,
         param_check_added: 0,
+    }
+}
+
+fn verify_java_method(
+    input: &VerifyInput<'_>,
+    lowered: &java::LoweredJavaUnit,
+    method: MethodId,
+    checked: Checked,
+) -> Verdict {
+    if checked == Checked::Absorbed && lowered.absorbed_accepted.contains(&method) {
+        return Verdict::Accepted;
+    }
+    let Some((low_res, remaining_fuel)) = lowered.methods.get(&method) else {
+        return Verdict::Unverified(Unverified::NoLowering("missing lowered body".into()));
+    };
+    let low = match low_res {
+        Ok(l) => l,
+        Err(u) => return Verdict::Unverified(u.clone()),
+    };
+    let Some(ref_ir) = (input.reference)(method) else {
+        return Verdict::Unverified(Unverified::NoLowering("missing reference IR".into()));
+    };
+
+    let calling_class = input
+        .program
+        .symbols()
+        .get_method(method)
+        .map(|ms| ms.class);
+    let is_instance_method = input
+        .program
+        .method_def(method)
+        .and_then(|(c, i)| c.methods.get(i))
+        .is_some_and(|d| !d.access.is_static());
+    let is_clinit = input
+        .program
+        .symbols()
+        .get_method(method)
+        .and_then(|ms| input.program.symbols().get_string(ms.name))
+        == Some("<clinit>");
+    // Continue with the single per-method `Budgets::verify` fuel remaining after lowering (§7).
+    let mut fuel = Fuel::new(remaining_fuel.remaining());
+
+    let low_ctx = canon::CanonCtx {
+        program: input.program,
+        calling_class,
+        is_instance_method,
+        is_clinit,
+        reference: input.reference,
+        value_types: Some(&low.value_types),
+        inst_provs: Some(&low.inst_provs),
+        term_provs: Some(&low.term_provs),
+    };
+    let canon_l = match canon::canonicalise(&low.ir, &low_ctx, &mut fuel) {
+        Ok(c) => c,
+        Err(canon::CanonError::Budget) => return Verdict::Unverified(Unverified::Budget),
+        Err(canon::CanonError::InvalidIr(msg)) => {
+            return Verdict::Unverified(Unverified::NoLowering(msg.into()));
+        }
+    };
+
+    let ref_ctx = canon::CanonCtx {
+        program: input.program,
+        calling_class,
+        is_instance_method,
+        is_clinit,
+        reference: input.reference,
+        value_types: None,
+        inst_provs: None,
+        term_provs: None,
+    };
+    let canon_r = match canon::canonicalise(&ref_ir, &ref_ctx, &mut fuel) {
+        Ok(c) => c,
+        Err(canon::CanonError::Budget) => return Verdict::Unverified(Unverified::Budget),
+        Err(canon::CanonError::InvalidIr(msg)) => {
+            return Verdict::Unverified(Unverified::NoLowering(msg.into()));
+        }
+    };
+
+    match sim::compare(&canon_l, &canon_r, &mut fuel) {
+        sim::SimResult::Accepted => Verdict::Accepted,
+        sim::SimResult::Rejected(rej) => Verdict::Rejected(rej),
+        sim::SimResult::Budget => Verdict::Unverified(Unverified::Budget),
     }
 }
 

@@ -295,8 +295,8 @@ impl Pool {
             _ => Some(server),
         };
         if let Some(server) = surplus {
-            self.retired.fetch_add(1, Ordering::Relaxed);
             let _ = server.kill();
+            self.retired.fetch_add(1, Ordering::Release);
         }
         self.reaper.get_or_init(|| {
             let pool = Arc::downgrade(self);
@@ -328,8 +328,8 @@ impl Pool {
             Err(_) => Vec::new(),
         };
         for (server, _) in expired {
-            self.retired.fetch_add(1, Ordering::Relaxed);
             let _ = server.kill();
+            self.retired.fetch_add(1, Ordering::Release);
         }
     }
 }
@@ -418,7 +418,7 @@ impl Javacheck {
             served: self.pool.served.load(Ordering::Relaxed),
             started: self.pool.started.load(Ordering::Relaxed),
             dropped: self.pool.dropped.load(Ordering::Relaxed),
-            retired: self.pool.retired.load(Ordering::Relaxed),
+            retired: self.pool.retired.load(Ordering::Acquire),
         }
     }
 

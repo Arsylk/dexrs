@@ -1156,9 +1156,16 @@ impl Checker<'_, '_, '_> {
         p: Option<Provenance>,
         depth: usize,
     ) -> Result<(), KotlinTypeError> {
+        let nullable_ext_recv = self
+            .cx
+            .scope
+            .sigs()
+            .kotlin_method(kc.target)
+            .and_then(|d| d.receiver.as_ref())
+            .is_some_and(|s| s.nullability == dexrs_types::Nullability::Nullable);
         let recv_ty = if let Some(r) = &kc.recv {
             self.expr(r, env, p, depth)?;
-            if !matches!(r.kind, ExprKind::Super | ExprKind::OuterSuper(_)) {
+            if !nullable_ext_recv && !matches!(r.kind, ExprKind::Super | ExprKind::OuterSuper(_)) {
                 self.check_deref(r, env, p)?;
             }
             Some(self.cx.ty(r, env))

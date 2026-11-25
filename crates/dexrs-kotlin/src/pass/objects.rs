@@ -1,48 +1,2980 @@
-//! `docs/KOTLIN.md` §4.10, Companions and objects: its rows, which stage K2a fills
-//! (`docs/ROADMAP.md` Phase 4). In K1 each row is a no-op under its final name, scope and
-//! place, and [`clinit_plan_check`] refuses every `<clinit>` with an instruction other than
-//! its `return` (`clinit: stub`).
+//! `docs/KOTLIN.md` §4.10 (Companions and objects) and §6.2 (`clinit_plan_check`).
+//!
+//! - [`clinit_plan_check`]: pure plan-time check deciding whether a class's `<clinit>` can be
+//!   placed in Kotlin (case (a): object / companion `init` and property initialisers; case (b):
+//!   straight-line property, delegate, enum, or `$stable` initialisers).
+//! - `object`: marks `object` classes, hides `INSTANCE` and private `()`, rewrites `X.INSTANCE`
+//!   (and `Unit.INSTANCE`) to `ObjectRef`.
+//! - `companion`: marks `companion object` classes, hides `Companion`/`$$INSTANCE`, marker
+//!   constructors and `$cp` accessors, rewrites `Outer.Companion` to `ObjectRef`.
+//! - `@JvmStatic`: marks `@JvmStatic` members on objects and companions and hides outer static
+//!   proxies.
+//! - `init`: moves remaining `<clinit>` statements of objects and companions into property
+//!   initialisers and `init { .. }` blocks in source order.
 
-use dexrs_ir::Terminator;
-use dexrs_model::ClassId;
+use std::collections::{BTreeMap, BTreeSet};
 
+use dexrs_ast::{
+    ClassAst, Expr, ExprKind, HideKind, JType, JUnOp, JvmAnnotation, KClassKind, KInit, KLog,
+    KotlinHide, Literal, MemberAst, MemberKey, MethodAst, MethodKind, PropRef, Stmt, Tier, UnitAst,
+};
+use dexrs_idioms::{IdiomTarget, Pass, RefKey, UnitFacts, hide, walk};
+use dexrs_ir::{
+    BlockId, FieldTarget, Fuel, InvokeKind, InvokeTarget, MethodIr, Op, Terminator, ValueId,
+};
+use dexrs_model::{ClassDef, ClassId, FieldId, MethodId, Program, TypeId};
+
+use super::metadata::km_ast::{
+    class_km_properties, ensure_class_kotlin, expr_uses_only_locals, find_property_slot, hidden_by,
+    ir_has_handlers, merge_locals, planned_of, prop_id, remap_stmts_locals,
+    rewrite_all_unit_exprs_fuel, specialise_raw_collection_init,
+};
+use super::{KotlinRow, RowScope};
 use crate::cx::{KotlinRefusal, PlanCx};
-use crate::plan::shape;
+use crate::km::KmClassKind;
+use crate::metadata::KotlinMetadata;
+use crate::plan::runtime::RuntimeRole;
+use crate::plan::{KotlinPlanned, KotlinProgram, shape};
 
-crate::pass::no_op_rows! {
-    "4.10":
-    late Class OBJECT "object";
-    late Class COMPANION "companion";
-    late Class JVM_STATIC "@JvmStatic";
-    late Class INIT "init";
-}
+static OBJECT: ObjectPass = ObjectPass;
+static COMPANION: CompanionPass = CompanionPass;
+static JVM_STATIC: JvmStaticPass = JvmStaticPass;
+static INIT: InitPass = InitPass;
+
+/// This section's rows, in the order of `docs/KOTLIN.md` §4.10's table.
+pub(crate) static ROWS: &[KotlinRow] = &[
+    KotlinRow::late(&OBJECT, RowScope::Class, "4.10"),
+    KotlinRow::late(&COMPANION, RowScope::Class, "4.10"),
+    KotlinRow::late(&JVM_STATIC, RowScope::Class, "4.10"),
+    KotlinRow::late(&INIT, RowScope::Class, "4.10"),
+];
+
+// ---------------------------------------------------------------------------
+// Plan check: `objects::clinit_plan_check` (`docs/KOTLIN.md` §6.2)
+// ---------------------------------------------------------------------------
 
 /// Plan check for `<clinit>` of `class` (`docs/KOTLIN.md` §6.2).
 ///
-/// In K1 refuses every `<clinit>` that has an instruction other than its `return` with
-/// `clinit: stub`. Stage K2a replaces this with the object, companion, property, delegated and
-/// enum initialiser placement checks.
+/// Holds (`None`) when `<clinit>` is empty or satisfies:
+/// - (a) `class` is an object, companion, or has a companion in the same unit, and its
+///   singleton/companion field (when present) is written only in `<clinit>` with the §4.10
+///   creation shape; or
+/// - (b) `<clinit>` has no exception handler and no branch, and every instruction either
+///   stores a static field placed by §4.1/§4.4/§4.9/§4.12/enum rows or computes a value used
+///   within the same initialiser stretch.
 #[must_use]
 pub(crate) fn clinit_plan_check(cx: &PlanCx<'_>, class: ClassId) -> Option<KotlinRefusal> {
-    let def = cx.program().get_class_by_id(class)?;
+    let program = cx.program();
+    let kp = cx.kotlin();
+    let def = program.get_class_by_id(class)?;
     let clinit = def
         .methods
         .iter()
-        .find(|m| m.access.is_static() && shape::name(cx.program(), m.id) == "<clinit>")?;
+        .find(|m| m.access.is_static() && shape::name(program, m.id) == "<clinit>")?;
     clinit.code?;
     let Some(ir) = cx.lift(clinit.id) else {
-        // Exhausted fuel is reported by `languages` as `budget`; an unliftable `<clinit>` is
-        // refused as `clinit: stub`.
-        return (!cx.exhausted()).then(|| KotlinRefusal::new("clinit: stub"));
+        return (!cx.exhausted()).then(|| KotlinRefusal::new("clinit: unliftable"));
     };
-    let only_return = ir.insts.is_empty()
+    if is_empty_clinit(&ir) {
+        return None;
+    }
+
+    // Determine whether `class` is an object, a companion itself (e.g. interface companion),
+    // or the outer class of a companion in the same unit.
+    let is_object = kp.facts().objects().contains(&class)
+        || kp.index().class_kind(class) == Some(KmClassKind::Object);
+    let is_companion_self = kp.facts().companions().contains_key(&class)
+        || kp.index().class_kind(class) == Some(KmClassKind::CompanionObject);
+    let companion_in_unit = companion_of_class_in_unit(cx, class);
+
+    // Case (a): object, companion itself, or class with companion in the same unit.
+    if is_object || is_companion_self || companion_in_unit.is_some() {
+        let target_ty = if is_object || is_companion_self {
+            def.ty
+        } else if let Some(comp_cid) = companion_in_unit {
+            program.get_class_by_id(comp_cid).map_or(def.ty, |d| d.ty)
+        } else {
+            def.ty
+        };
+        if let Some(singleton_field) = find_singleton_field(program, def, target_ty) {
+            if !field_written_only_in(program, cx.added_refs(), singleton_field, clinit.id) {
+                return Some(KotlinRefusal::new(
+                    "clinit: singleton field written outside <clinit>",
+                ));
+            }
+            if !clinit_initialises_singleton_first(
+                program,
+                &ir,
+                singleton_field,
+                target_ty,
+                companion_in_unit.is_some(),
+            ) {
+                return Some(KotlinRefusal::new(
+                    "clinit: singleton field not initialised first with object/companion shape",
+                ));
+            }
+        }
+        if clinit_has_branched_early_return(&ir) {
+            return Some(KotlinRefusal::new(
+                "clinit: branched early return in <clinit>",
+            ));
+        }
+        return None;
+    }
+
+    // Case (a2): kotlinc 2.x class-lambda / SAM-lambda singleton (`k = 3` SyntheticClass
+    // extending `Object` implementing 1 interface whose `<clinit>` only creates and stores its
+    // `static final` self-typed `INSTANCE` field, folded by §4.3's `class lambda` row).
+    let is_k3_lambda_singleton = matches!(
+        kp.metadata(class).map(|m| &m.metadata),
+        Some(KotlinMetadata::SyntheticClass(_))
+    ) && def.access.is_final()
+        && def.superclass == Some(program.object_type())
+        && def.interfaces.len() == 1;
+    if is_k3_lambda_singleton {
+        if let Some(sf) = find_singleton_field(program, def, def.ty) {
+            if field_written_only_in(program, cx.added_refs(), sf, clinit.id)
+                && clinit_only_initialises_singleton(program, &ir, sf, def.ty)
+            {
+                return None;
+            }
+        }
+    }
+
+    // Case (b): non-object, no companion — must be straight-line without handlers and only
+    // store placeable static fields.
+    check_straight_line_clinit(cx, program, kp, def, clinit.id, &ir)
+}
+
+fn is_empty_clinit(ir: &MethodIr) -> bool {
+    ir.insts.is_empty()
         && ir
             .blocks
             .iter()
-            .all(|b| matches!(b.term, Terminator::Return(None) | Terminator::Goto(_)));
-    if only_return {
-        None
-    } else {
-        Some(KotlinRefusal::new("clinit: stub"))
+            .all(|b| matches!(b.term, Terminator::Return(None) | Terminator::Goto(_)))
+}
+
+/// Finds the companion class of `outer` in the same unit without scanning the program-wide
+/// `companions()` map (O(|fields| log K) via metadata companion name and static field types).
+fn companion_of_class_in_unit(cx: &PlanCx<'_>, outer: ClassId) -> Option<ClassId> {
+    let outer_unit = cx.unit_of(outer)?;
+    let program = cx.program();
+    let kp = cx.kotlin();
+    let companions = kp.facts().companions();
+    let s = program.symbols();
+    let def = program.get_class_by_id(outer)?;
+
+    // 1. Direct lookup via metadata `companion_object` name.
+    if let Some(KotlinMetadata::Class(kc)) = kp.metadata(outer).map(|m| &m.metadata) {
+        if let Some(comp_name) = &kc.companion_object {
+            if let Some(stem) = s.type_desc(def.ty).strip_suffix(';') {
+                let comp_desc = format!("{stem}${comp_name};");
+                if let Some(comp_cid) = s.lookup_type(&comp_desc).and_then(|t| program.class_id(t))
+                {
+                    if companions.get(&comp_cid) == Some(&outer)
+                        && cx.unit_of(comp_cid) == Some(outer_unit)
+                    {
+                        return Some(comp_cid);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Static fields on `outer` (handles R8-renamed companions with no metadata name).
+    for f in &def.fields {
+        if !f.is_static {
+            continue;
+        }
+        if let Some(comp_cid) = program.class_id(s.field(f.id).ty) {
+            if companions.get(&comp_cid) == Some(&outer) && cx.unit_of(comp_cid) == Some(outer_unit)
+            {
+                return Some(comp_cid);
+            }
+        }
+    }
+    None
+}
+
+/// Finds a `static final` field on `def` whose type is `target_ty` (`INSTANCE`, `$$INSTANCE`,
+/// `Companion`, or renamed).
+pub(crate) fn find_singleton_field(
+    program: &Program<'_>,
+    def: &ClassDef,
+    target_ty: TypeId,
+) -> Option<FieldId> {
+    let s = program.symbols();
+    // Prefer canonical names first when multiple static final fields of `target_ty` exist
+    // (e.g. `Token.EMPTY` alongside `INSTANCE` or `Companion`).
+    let mut fallback = None;
+    for f in &def.fields {
+        if !f.is_static || !f.access.is_final() || s.field(f.id).ty != target_ty {
+            continue;
+        }
+        let name = s.get_string(s.field(f.id).name).unwrap_or("");
+        if matches!(name, "INSTANCE" | "$$INSTANCE" | "Companion") {
+            return Some(f.id);
+        }
+        if fallback.is_none() {
+            fallback = Some(f.id);
+        }
+    }
+    fallback
+}
+
+/// Checks whether `field` is written ONLY in `only_method` (and not referenced as written in
+/// `added_refs` from other classes).
+fn field_written_only_in(
+    program: &Program<'_>,
+    added_refs: Option<&dexrs_idioms::DeclRefs>,
+    field: FieldId,
+    only_method: MethodId,
+) -> bool {
+    for site in program.field_writes(field) {
+        if site.method != only_method {
+            return false;
+        }
+    }
+    if let Some(refs) = added_refs {
+        let owner = program.method_def(only_method).map(|(c, _)| c.id);
+        for &cid in refs.of(RefKey::Field(field)) {
+            if Some(cid) != owner {
+                // Conservatively allow reads from other classes; `DeclRefs` does not distinguish
+                // reads from writes, and `field_writes` already checks every DEX `sput`.
+            }
+        }
+    }
+    true
+}
+
+/// Verifies that `<clinit>` creates and stores `singleton_field` FIRST (before any branch, throw,
+/// or other side-effecting instruction), and writes `singleton_field` exactly once.
+fn clinit_initialises_singleton_first(
+    program: &Program<'_>,
+    ir: &MethodIr,
+    singleton_field: FieldId,
+    target_ty: TypeId,
+    allow_static_ref: bool,
+) -> bool {
+    let s = program.symbols();
+    // 1. Exactly one `StaticPut` to `singleton_field` in the entire method.
+    let total_stores = ir
+        .insts
+        .iter()
+        .filter(|i| matches!(i.op, Op::StaticPut { field, .. } if field == singleton_field))
+        .count();
+    if total_stores != 1 {
+        return false;
+    }
+
+    // 2. Walk straight-line from `ir.entry`: `singleton_field` must be stored before any branch,
+    //    throw, or unrelated side effect.
+    let mut visited = BTreeSet::new();
+    let mut fresh_self: BTreeSet<ValueId> = BTreeSet::new();
+    let mut cur = ir.entry;
+    loop {
+        if !visited.insert(cur) {
+            return false;
+        }
+        let Some(blk) = ir.blocks.get(cur.index()) else {
+            return false;
+        };
+        for &iid in &blk.insts {
+            let Some(inst) = ir.insts.get(iid.index()) else {
+                return false;
+            };
+            match inst.op {
+                Op::Const { .. } | Op::CheckCast { .. } => {}
+                Op::NewInstance { dst, ty } if ty == target_ty => {
+                    fresh_self.insert(dst);
+                }
+                Op::StaticGet {
+                    field: FieldTarget::Field(src_f),
+                    ..
+                } if allow_static_ref
+                    && s.field(src_f).class == target_ty
+                    && s.field(src_f).ty == target_ty => {}
+                Op::Invoke {
+                    dst: None,
+                    kind: InvokeKind::Direct,
+                    target: InvokeTarget::Method(m),
+                    args,
+                } if shape::name(program, m) == "<init>"
+                    && ir
+                        .operands_of(args)
+                        .first()
+                        .is_some_and(|v| fresh_self.contains(v)) => {}
+                Op::StaticPut { field, value, .. } if field == singleton_field => {
+                    return match shape::def_op(ir, value) {
+                        Some(Op::NewInstance { ty, .. }) if *ty == target_ty => true,
+                        Some(Op::StaticGet {
+                            field: FieldTarget::Field(src_f),
+                            ..
+                        }) if allow_static_ref
+                            && s.field(*src_f).class == target_ty
+                            && s.field(*src_f).ty == target_ty =>
+                        {
+                            true
+                        }
+                        _ => false,
+                    };
+                }
+                // For an outer class initialising its companion (`allow_static_ref`), kotlinc and
+                // R8 may place `$$delegatedProperties`, Compose `$stable`, or companion static
+                // field stores before `Companion = new Companion(null)`. Allow instructions that do
+                // not read `singleton_field` before it is stored.
+                Op::StaticGet {
+                    field: FieldTarget::Field(f),
+                    ..
+                } if f == singleton_field => return false,
+                _ if allow_static_ref => {}
+                // For an `object` (`!allow_static_ref`), any other instruction before
+                // `INSTANCE = new Self()` alters observable nullness / side-effect order when
+                // moved into `init {}` after `INSTANCE`.
+                _ => return false,
+            }
+        }
+        match blk.term {
+            Terminator::Goto(next) => cur = next,
+            _ => return false,
+        }
+    }
+}
+
+/// Checks whether `<clinit>` has a branched early `return;` that Kotlin forbids inside `init {}`
+/// (multiple `Return(None)` blocks, or a `Return(None)` reachable directly from a loop body).
+fn clinit_has_branched_early_return(ir: &MethodIr) -> bool {
+    let return_blocks: Vec<BlockId> = ir
+        .blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| matches!(b.term, Terminator::Return(None)))
+        .filter_map(|(i, _)| BlockId::from_index(i))
+        .collect();
+    if return_blocks.len() > 1 {
+        return true;
+    }
+    let Some(&ret_b) = return_blocks.first() else {
+        return false;
+    };
+    // If any block in a cycle (loop) has an edge directly to `ret_b` (or an empty `Goto` chain
+    // ending at `ret_b`), a `return` inside the loop cannot be moved into Kotlin `init {}`.
+    let mut in_cycle: BTreeSet<BlockId> = BTreeSet::new();
+    let mut state: BTreeMap<BlockId, u8> = BTreeMap::new(); // 1 = on stack, 2 = done
+    let mut stack: Vec<(BlockId, usize)> = vec![(ir.entry, 0)];
+    state.insert(ir.entry, 1);
+    while let Some(&(b, idx)) = stack.last() {
+        let succs = ir.blocks.get(b.index()).map_or(&[][..], |bl| &bl.succs);
+        if let Some(s) = succs.get(idx) {
+            if let Some(top) = stack.last_mut() {
+                top.1 += 1;
+            }
+            let next = s.block;
+            match state.get(&next).copied() {
+                None => {
+                    state.insert(next, 1);
+                    stack.push((next, 0));
+                }
+                Some(1) => {
+                    // Found a back-edge to `next`; mark all blocks on stack from `next` upward.
+                    let mut mark = false;
+                    for &(sb, _) in &stack {
+                        if sb == next {
+                            mark = true;
+                        }
+                        if mark {
+                            in_cycle.insert(sb);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            state.insert(b, 2);
+            stack.pop();
+        }
+    }
+    if in_cycle.is_empty() {
+        return false;
+    }
+    // Check if any block in `in_cycle` exits straight to `ret_b` when another path stays in loop
+    // (or jumps to `ret_b` while the loop has post-loop code).
+    let exits_to_ret = |mut target: BlockId| -> bool {
+        let mut seen = BTreeSet::new();
+        for _ in 0..8 {
+            if target == ret_b {
+                return true;
+            }
+            if !seen.insert(target) {
+                return false;
+            }
+            let Some(bl) = ir.blocks.get(target.index()) else {
+                return false;
+            };
+            if !bl.insts.is_empty() {
+                return false;
+            }
+            if let Terminator::Goto(n) = bl.term {
+                target = n;
+            } else {
+                return false;
+            }
+        }
+        false
+    };
+    let mut loop_exits_to_ret = 0usize;
+    let mut loop_exits_elsewhere = 0usize;
+    for &b in &in_cycle {
+        if let Some(bl) = ir.blocks.get(b.index()) {
+            for succ in &bl.succs {
+                if !in_cycle.contains(&succ.block) {
+                    if exits_to_ret(succ.block) {
+                        loop_exits_to_ret += 1;
+                    } else {
+                        loop_exits_elsewhere += 1;
+                    }
+                }
+            }
+        }
+    }
+    loop_exits_to_ret > 0 && loop_exits_elsewhere > 0
+}
+
+/// Checks whether `<clinit>` ONLY creates `new target_ty(); <init>()` and stores it into
+/// `singleton_field` (no other side effects).
+fn clinit_only_initialises_singleton(
+    program: &Program<'_>,
+    ir: &MethodIr,
+    singleton_field: FieldId,
+    target_ty: TypeId,
+) -> bool {
+    if ir_has_handlers(ir)
+        || !clinit_initialises_singleton_first(program, ir, singleton_field, target_ty, false)
+    {
+        return false;
+    }
+    for inst in &ir.insts {
+        match inst.op {
+            Op::NewInstance { ty, .. } if ty == target_ty => {}
+            Op::Const { .. } => {}
+            Op::Invoke {
+                dst: None,
+                kind: InvokeKind::Direct,
+                target: InvokeTarget::Method(m),
+                ..
+            } if shape::name(program, m) == "<init>" => {}
+            Op::StaticPut { field, .. } if field == singleton_field => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Straight-line `<clinit>` validation (case (b) of `docs/KOTLIN.md` §6.2).
+fn check_straight_line_clinit(
+    cx: &PlanCx<'_>,
+    program: &Program<'_>,
+    kp: &KotlinProgram,
+    def: &ClassDef,
+    clinit_id: MethodId,
+    ir: &MethodIr,
+) -> Option<KotlinRefusal> {
+    if ir_has_handlers(ir) {
+        return Some(KotlinRefusal::new("clinit: exception handler"));
+    }
+
+    // Collect instructions along the single straight-line path from entry to `Return(None)`.
+    let mut linear = Vec::new();
+    let mut visited = BTreeSet::new();
+    let mut cur = ir.entry;
+    loop {
+        if !visited.insert(cur) {
+            return Some(KotlinRefusal::new("clinit: loop in <clinit>"));
+        }
+        let Some(block) = ir.blocks.get(cur.index()) else {
+            return Some(KotlinRefusal::new("clinit: invalid block"));
+        };
+        for &iid in &block.insts {
+            if let Some(inst) = ir.insts.get(iid.index()) {
+                linear.push(inst);
+            }
+        }
+        match block.term {
+            Terminator::Goto(next) => cur = next,
+            Terminator::Return(None) => break,
+            Terminator::If { .. } | Terminator::Switch { .. } => {
+                return Some(KotlinRefusal::new("clinit: branch in <clinit>"));
+            }
+            Terminator::Throw(_) => {
+                return Some(KotlinRefusal::new("clinit: throw in <clinit>"));
+            }
+            Terminator::Return(Some(_)) | Terminator::Unreachable => {
+                return Some(KotlinRefusal::new("clinit: unexpected terminator"));
+            }
+        }
+    }
+
+    let (placeable, enum_values_field) = collect_placeable_static_fields(cx, program, kp, def, ir)?;
+    let mut stretch_idx = 0usize;
+    let mut val_stretch: BTreeMap<ValueId, (usize, bool)> = BTreeMap::new();
+    let mut fresh_objs: BTreeSet<ValueId> = BTreeSet::new();
+    let mut fresh_arrs: BTreeSet<ValueId> = BTreeSet::new();
+    let mut values_field_val: Option<ValueId> = None;
+    let mut stretch_has_effect = false;
+
+    // Per-stretch dependency graph for verifying every effectful instruction (including non-void
+    // `Op::Invoke { dst: Some(dst), .. }`) actually feeds the stretch's `StaticPut`.
+    let mut stretch_defs: BTreeMap<ValueId, Vec<ValueId>> = BTreeMap::new();
+    let mut stretch_effect_vals: Vec<ValueId> = Vec::new();
+
+    for inst in linear {
+        if !cx.charge(1) {
+            return None;
+        }
+        // Every operand must come from the current stretch, be a pure constant, or be the
+        // `$VALUES` array passed directly into `$ENTRIES`.
+        let mut bad_operand = false;
+        let uses: Vec<ValueId> = ir.uses_of(inst).collect();
+        for &v in &uses {
+            let ok = match val_stretch.get(&v) {
+                Some(&(st, is_const)) => {
+                    st == stretch_idx || is_const || values_field_val == Some(v)
+                }
+                None => false,
+            };
+            if !ok {
+                bad_operand = true;
+            }
+        }
+        if bad_operand {
+            return Some(KotlinRefusal::new(
+                "clinit: value crosses initialiser stretch",
+            ));
+        }
+
+        match inst.op {
+            Op::Const { dst, .. } => {
+                val_stretch.insert(dst, (stretch_idx, true));
+            }
+            Op::StaticPut { field, value, .. } => {
+                if !placeable.contains(&field) {
+                    let fname = program
+                        .symbols()
+                        .get_string(program.symbols().field(field).name)
+                        .unwrap_or("?");
+                    return Some(KotlinRefusal::new(format!(
+                        "clinit: unplaceable static field {fname}"
+                    )));
+                }
+                // Verify every effectful instruction in this stretch feeds `value` (so unused
+                // non-void calls like `list.add(x); myProp = 42;` are rejected per §6.2 (b)).
+                if !stretch_effect_vals.is_empty() {
+                    let mut reachable: BTreeSet<ValueId> = BTreeSet::new();
+                    let mut work = vec![value];
+                    while let Some(v) = work.pop() {
+                        if !reachable.insert(v) {
+                            continue;
+                        }
+                        if let Some(deps) = stretch_defs.get(&v) {
+                            work.extend(deps.iter().copied());
+                        }
+                    }
+                    if stretch_effect_vals.iter().any(|ev| !reachable.contains(ev)) {
+                        return Some(KotlinRefusal::new("clinit: unused side-effecting call"));
+                    }
+                }
+                if Some(field) == enum_values_field {
+                    values_field_val = Some(value);
+                }
+                stretch_idx = stretch_idx.saturating_add(1);
+                fresh_objs.clear();
+                fresh_arrs.clear();
+                stretch_defs.clear();
+                stretch_effect_vals.clear();
+                stretch_has_effect = false;
+            }
+            Op::NewInstance { dst, .. } => {
+                fresh_objs.insert(dst);
+                val_stretch.insert(dst, (stretch_idx, false));
+                stretch_effect_vals.push(dst);
+                stretch_has_effect = true;
+            }
+            Op::NewArray { dst, .. } => {
+                fresh_arrs.insert(dst);
+                val_stretch.insert(dst, (stretch_idx, false));
+                stretch_defs.entry(dst).or_default().extend(uses);
+                stretch_effect_vals.push(dst);
+                stretch_has_effect = true;
+            }
+            Op::FilledNewArray { dst, .. } => {
+                if let Some(d) = dst {
+                    fresh_arrs.insert(d);
+                    val_stretch.insert(d, (stretch_idx, false));
+                    stretch_defs.entry(d).or_default().extend(uses);
+                    stretch_effect_vals.push(d);
+                } else {
+                    return Some(KotlinRefusal::new("clinit: unused filled-new-array"));
+                }
+                stretch_has_effect = true;
+            }
+            Op::ArrayPut { array, .. } | Op::FillArrayData { array, .. } => {
+                if !fresh_arrs.contains(&array) {
+                    return Some(KotlinRefusal::new("clinit: external array mutation"));
+                }
+                // `array` now depends on the stored element/index operands too.
+                stretch_defs.entry(array).or_default().extend(uses);
+                stretch_has_effect = true;
+            }
+            Op::Invoke {
+                dst: None,
+                kind,
+                target,
+                args,
+            } => {
+                let op_args = ir.operands_of(args);
+                let is_fresh_ctor = kind == InvokeKind::Direct
+                    && matches!(target, InvokeTarget::Method(m) if shape::name(program, m) == "<init>")
+                    && op_args.first().is_some_and(|v| fresh_objs.contains(v));
+                let is_null_check = is_allowed_clinit_null_check(program, kp, kind, target);
+                if is_fresh_ctor {
+                    if let Some(&obj_v) = op_args.first() {
+                        stretch_defs
+                            .entry(obj_v)
+                            .or_default()
+                            .extend(op_args.iter().skip(1).copied());
+                    }
+                } else if is_null_check {
+                    if let Some(&checked_v) = op_args.first() {
+                        stretch_effect_vals.push(checked_v);
+                    }
+                } else {
+                    return Some(KotlinRefusal::new("clinit: side-effecting call"));
+                }
+                stretch_has_effect = true;
+            }
+            Op::Invoke { dst: Some(dst), .. } => {
+                val_stretch.insert(dst, (stretch_idx, false));
+                stretch_defs.entry(dst).or_default().extend(uses);
+                stretch_effect_vals.push(dst);
+                stretch_has_effect = true;
+            }
+            Op::InstancePut { .. } => {
+                return Some(KotlinRefusal::new("clinit: instance field store"));
+            }
+            Op::MonitorEnter { .. } | Op::MonitorExit { .. } => {
+                return Some(KotlinRefusal::new("clinit: monitor"));
+            }
+            Op::Phi { .. } | Op::Exception { .. } => {
+                return Some(KotlinRefusal::new("clinit: unexpected control flow"));
+            }
+            _ => {
+                if let Some(dst) = inst.op.dst() {
+                    val_stretch.insert(dst, (stretch_idx, false));
+                    stretch_defs.entry(dst).or_default().extend(uses);
+                }
+            }
+        }
+    }
+
+    if stretch_has_effect {
+        let _ = clinit_id;
+        return Some(KotlinRefusal::new(
+            "clinit: trailing instructions after last store",
+        ));
+    }
+    None
+}
+
+/// Checks whether a void invoke in `<clinit>` is an allowed null-check intrinsic or R8's
+/// unused `Object.getClass()` check.
+fn is_allowed_clinit_null_check(
+    program: &Program<'_>,
+    kp: &KotlinProgram,
+    kind: InvokeKind,
+    target: InvokeTarget,
+) -> bool {
+    let InvokeTarget::Method(m) = target else {
+        return false;
+    };
+    if matches!(
+        kp.runtime().role_of_method(m),
+        Some(
+            RuntimeRole::CheckNotNullExpressionValue
+                | RuntimeRole::CheckExpressionValueIsNotNull
+                | RuntimeRole::CheckNotNull
+                | RuntimeRole::CheckNotNullMessage
+        )
+    ) {
+        return true;
+    }
+    kind == InvokeKind::Virtual
+        && shape::name(program, m) == "getClass"
+        && shape::proto_desc(program, m) == "()Ljava/lang/Class;"
+}
+
+/// Pre-indexed `<clinit>` store tables built once in O(I) to avoid O(F * I) repeated scans.
+struct ClinitIndex {
+    static_puts: BTreeMap<FieldId, Vec<ValueId>>,
+    array_puts: BTreeMap<ValueId, Vec<ValueId>>,
+}
+
+impl ClinitIndex {
+    fn build(cx: &PlanCx<'_>, ir: &MethodIr) -> Option<Self> {
+        if !cx.charge((ir.insts.len() as u64).max(1)) {
+            return None;
+        }
+        let mut static_puts: BTreeMap<FieldId, Vec<ValueId>> = BTreeMap::new();
+        let mut array_puts: BTreeMap<ValueId, Vec<ValueId>> = BTreeMap::new();
+        for inst in &ir.insts {
+            match inst.op {
+                Op::StaticPut { field, value, .. } => {
+                    static_puts.entry(field).or_default().push(value);
+                }
+                Op::ArrayPut { array, value, .. } => {
+                    array_puts.entry(array).or_default().push(value);
+                }
+                _ => {}
+            }
+        }
+        Some(Self {
+            static_puts,
+            array_puts,
+        })
+    }
+}
+
+/// Collects every static field of `def` that a K2a / Compose / enum row places
+/// (`docs/KOTLIN.md` §6.2 (b)), plus `$VALUES` (for `$VALUES -> $ENTRIES` value reuse).
+/// Returns `None` if `cx` fuel runs out.
+fn collect_placeable_static_fields(
+    cx: &PlanCx<'_>,
+    program: &Program<'_>,
+    kp: &KotlinProgram,
+    def: &ClassDef,
+    ir: &MethodIr,
+) -> Option<(BTreeSet<FieldId>, Option<FieldId>)> {
+    let idx = ClinitIndex::build(cx, ir)?;
+    let s = program.symbols();
+    let mut placeable = BTreeSet::new();
+    let mut enum_values = None;
+
+    let enum_ty = s.lookup_type("Ljava/lang/Enum;");
+    let is_enum = def.access.is_enum() && def.superclass == enum_ty;
+    let self_array_desc = format!("[{}", s.type_desc(def.ty));
+    let self_array_ty = s.lookup_type(&self_array_desc);
+    let int_ty = s.lookup_type("I");
+    let has_composer = !kp.runtime().types(RuntimeRole::Composer).is_empty();
+    let compose_plain = kp.options().compose_plain;
+
+    let ref_bases: BTreeSet<TypeId> = kp
+        .runtime()
+        .types(RuntimeRole::FunctionReferenceImpl)
+        .into_iter()
+        .collect();
+    let mut stability_memo: BTreeMap<ValueId, bool> = BTreeMap::new();
+
+    for f in &def.fields {
+        if !f.is_static {
+            continue;
+        }
+        if !cx.charge(1) {
+            return None;
+        }
+        let fsym = s.field(f.id);
+        let fname = s.get_string(fsym.name).unwrap_or("");
+        let fdesc = s.type_desc(fsym.ty);
+
+        // 1. Backing field of a KmProperty of this class (or facade), including `$delegate`.
+        if kp.decl_of_field(f.id).is_some_and(|d| d.class == def.id) {
+            placeable.insert(f.id);
+            continue;
+        }
+
+        // 2. Enum fields (`$VALUES`, `$ENTRIES`, enum constants).
+        if is_enum {
+            if f.access.is_enum() || (f.access.is_final() && fsym.ty == def.ty) {
+                placeable.insert(f.id);
+                continue;
+            }
+            if Some(fsym.ty) == self_array_ty {
+                placeable.insert(f.id);
+                enum_values = Some(f.id);
+                continue;
+            }
+            if fname == "$ENTRIES"
+                || fdesc == "Lkotlin/enums/EnumEntries;"
+                || is_enum_entries_field(&idx, ir, f.id, enum_values)
+            {
+                placeable.insert(f.id);
+                continue;
+            }
+        }
+
+        // 3. `$$delegatedProperties` static array field.
+        if fdesc.starts_with("[L")
+            && (fname == "$$delegatedProperties"
+                || fdesc == "[Lkotlin/reflect/KProperty;"
+                || is_delegated_properties_array(program, &idx, ir, f.id, &ref_bases))
+        {
+            placeable.insert(f.id);
+            continue;
+        }
+
+        // 4. Compose `$stable` field (`public static final int`, written once by a constant — or
+        //    under elision, bitwise OR of other classes' `$stable` int fields). Under
+        //    `--compose-plain` (§4.4), only a single constant store is accepted.
+        if f.access.is_public()
+            && f.access.is_final()
+            && Some(fsym.ty) == int_ty
+            && kp.decl_of_field(f.id).is_none()
+            && (fname == "$stable" || (has_composer && kp.is_kotlin_class(def.id)))
+            && is_single_stability_store(
+                cx,
+                program,
+                &idx,
+                ir,
+                f.id,
+                int_ty,
+                compose_plain,
+                &mut stability_memo,
+            )?
+        {
+            placeable.insert(f.id);
+        }
+    }
+
+    // Second pass for `$ENTRIES` in case `$ENTRIES` appeared before `$VALUES` in `def.fields`.
+    if is_enum && enum_values.is_some() {
+        for f in &def.fields {
+            if !f.is_static || placeable.contains(&f.id) {
+                continue;
+            }
+            if !cx.charge(1) {
+                return None;
+            }
+            if is_enum_entries_field(&idx, ir, f.id, enum_values) {
+                placeable.insert(f.id);
+            }
+        }
+    }
+
+    Some((placeable, enum_values))
+}
+
+/// Checks whether `field` is stored in `ir` from a 1-arg static call whose argument is
+/// `$VALUES` (either read via `sget` or the value stored into `$VALUES`).
+fn is_enum_entries_field(
+    idx: &ClinitIndex,
+    ir: &MethodIr,
+    field: FieldId,
+    values_field: Option<FieldId>,
+) -> bool {
+    let Some(vf) = values_field else {
+        return false;
+    };
+    let stored_values_val = idx.static_puts.get(&vf).and_then(|vs| vs.last().copied());
+    let Some(puts) = idx.static_puts.get(&field) else {
+        return false;
+    };
+    for &value in puts {
+        let Some(Op::Invoke {
+            kind: InvokeKind::Static,
+            args,
+            ..
+        }) = shape::def_op(ir, value)
+        else {
+            return false;
+        };
+        let op_args = ir.operands_of(*args);
+        let [arg] = op_args else {
+            return false;
+        };
+        let unwrapped = unwrap_check_cast(ir, *arg);
+        let from_values = stored_values_val == Some(unwrapped)
+            || matches!(
+                shape::def_op(ir, unwrapped),
+                Some(Op::StaticGet {
+                    field: FieldTarget::Field(sf),
+                    ..
+                }) if *sf == vf
+            );
+        if from_values {
+            return true;
+        }
+    }
+    false
+}
+
+fn unwrap_check_cast(ir: &MethodIr, mut v: ValueId) -> ValueId {
+    for _ in 0..8 {
+        if let Some(Op::CheckCast { obj, .. }) = shape::def_op(ir, v) {
+            v = *obj;
+        } else {
+            break;
+        }
+    }
+    v
+}
+
+/// Checks whether `field` is stored in `ir` with a `NewArray` filled with `PropertyReference*Impl`
+/// instances (or `Reflection.property*` results).
+fn is_delegated_properties_array(
+    program: &Program<'_>,
+    idx: &ClinitIndex,
+    ir: &MethodIr,
+    field: FieldId,
+    ref_bases: &BTreeSet<TypeId>,
+) -> bool {
+    let Some(&arr_val) = idx.static_puts.get(&field).and_then(|vs| vs.last()) else {
+        return false;
+    };
+    let is_prop_ref_elem = |value: ValueId| -> bool {
+        match shape::def_op(ir, value) {
+            Some(Op::NewInstance { ty, .. }) => is_prop_ref_type(program, *ty, ref_bases),
+            Some(Op::Invoke {
+                kind: InvokeKind::Static,
+                args,
+                ..
+            }) => {
+                let a = ir.operands_of(*args);
+                a.first().is_some_and(|&v| {
+                    matches!(shape::def_op(ir, v), Some(Op::NewInstance { ty, .. }) if is_prop_ref_type(program, *ty, ref_bases))
+                })
+            }
+            _ => false,
+        }
+    };
+
+    if let Some(Op::FilledNewArray { elems, .. }) = shape::def_op(ir, arr_val) {
+        let items = ir.operands_of(*elems);
+        return !items.is_empty() && items.iter().all(|&v| is_prop_ref_elem(v));
+    }
+    if !matches!(shape::def_op(ir, arr_val), Some(Op::NewArray { .. })) {
+        return false;
+    }
+    let Some(puts) = idx.array_puts.get(&arr_val) else {
+        return false;
+    };
+    !puts.is_empty() && puts.iter().all(|&v| is_prop_ref_elem(v))
+}
+
+fn is_prop_ref_type(program: &Program<'_>, ty: TypeId, ref_bases: &BTreeSet<TypeId>) -> bool {
+    let desc = program.symbols().type_desc(ty);
+    if desc.contains("PropertyReference") {
+        return true;
+    }
+    if ref_bases.contains(&ty) {
+        return true;
+    }
+    let mut cur = Some(ty);
+    for _ in 0..16 {
+        let Some(t) = cur else { break };
+        if ref_bases.contains(&t) {
+            return true;
+        }
+        cur = program.class_decl(t).and_then(|d| d.superclass);
+    }
+    false
+}
+
+/// Checks whether `field` is written once in `ir` with a Compose `$stable` expression:
+/// - under `--compose-plain`: only a single `Op::Const` (`§4.4`);
+/// - under elision: an `int` constant, another class's static `int` `$stable` field read, or a
+///   bitwise OR (`|`) of such values (memoized in `memo` to prevent exponential DAG recursion).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "memoized Compose $stable store validator"
+)]
+fn is_single_stability_store(
+    cx: &PlanCx<'_>,
+    program: &Program<'_>,
+    idx: &ClinitIndex,
+    ir: &MethodIr,
+    field: FieldId,
+    int_ty: Option<TypeId>,
+    const_only: bool,
+    memo: &mut BTreeMap<ValueId, bool>,
+) -> Option<bool> {
+    let Some(puts) = idx.static_puts.get(&field) else {
+        return Some(false);
+    };
+    let &[value] = puts.as_slice() else {
+        return Some(false);
+    };
+    if const_only {
+        return Some(matches!(shape::def_op(ir, value), Some(Op::Const { .. })));
+    }
+    is_stability_value(cx, program, ir, value, int_ty, 0, memo)
+}
+
+fn is_stability_value(
+    cx: &PlanCx<'_>,
+    program: &Program<'_>,
+    ir: &MethodIr,
+    v: ValueId,
+    int_ty: Option<TypeId>,
+    depth: usize,
+    memo: &mut BTreeMap<ValueId, bool>,
+) -> Option<bool> {
+    if let Some(&cached) = memo.get(&v) {
+        return Some(cached);
+    }
+    if !cx.charge(1) {
+        return None;
+    }
+    if depth >= 16 {
+        return Some(false);
+    }
+    let res = match shape::def_op(ir, v) {
+        Some(Op::Const { .. }) => true,
+        Some(Op::StaticGet {
+            field: FieldTarget::Field(f),
+            ..
+        }) => Some(program.symbols().field(*f).ty) == int_ty,
+        Some(Op::Binary {
+            op: dexrs_ir::BinOp::Or,
+            lhs,
+            rhs,
+            ..
+        }) => {
+            is_stability_value(cx, program, ir, *lhs, int_ty, depth + 1, memo)?
+                && is_stability_value(cx, program, ir, *rhs, int_ty, depth + 1, memo)?
+        }
+        _ => false,
+    };
+    memo.insert(v, res);
+    Some(res)
+}
+
+// ---------------------------------------------------------------------------
+// Pass 1: `object` (`docs/KOTLIN.md` §4.10)
+// ---------------------------------------------------------------------------
+
+struct ObjectPass;
+
+impl Pass for ObjectPass {
+    fn name(&self) -> &'static str {
+        "object"
+    }
+
+    fn targets(&self) -> &'static [IdiomTarget] {
+        &[IdiomTarget::Kotlin]
+    }
+
+    fn run(&self, unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut dexrs_ir::Fuel) -> bool {
+        let Some(planned) = planned_of(facts) else {
+            return false;
+        };
+        let kp = &planned.program;
+        let program = facts.program;
+        let mut changed = false;
+
+        // Collect all object classes in this unit to mark and fold.
+        let class_ids: Vec<ClassId> = unit
+            .classes
+            .iter()
+            .filter(|c| c.hidden.is_none())
+            .map(|c| c.id)
+            .collect();
+
+        for &cid in &class_ids {
+            if fuel.consume(1).is_err() {
+                return changed;
+            }
+            let is_obj = kp.facts().objects().contains(&cid)
+                || kp.index().class_kind(cid) == Some(KmClassKind::Object);
+            if !is_obj {
+                continue;
+            }
+            let already = unit.class(cid).is_some_and(|c| {
+                c.kotlin
+                    .as_deref()
+                    .is_some_and(|k| matches!(k.kind, KClassKind::Object | KClassKind::DataObject))
+            });
+            if already {
+                continue;
+            }
+            let Some(def) = program.get_class_by_id(cid) else {
+                continue;
+            };
+            let inst_field = find_singleton_field(program, def, def.ty);
+            let clinit_id = def
+                .methods
+                .iter()
+                .find(|m| m.access.is_static() && shape::name(program, m.id) == "<clinit>")
+                .map(|m| m.id);
+
+            // Exactness: if the singleton field exists, it may only be written in `<clinit>`.
+            if let (Some(sf), Some(cl_id)) = (inst_field, clinit_id) {
+                if !field_written_only_in(program, None, sf, cl_id) {
+                    if let Some(c) = unit.class_mut(cid) {
+                        log_once(
+                            &mut c.kotlin_log,
+                            "object",
+                            KLog::Refused("singleton field written outside <clinit>".into()),
+                        );
+                    }
+                    continue;
+                }
+            } else if let Some(sf) = inst_field {
+                if program.field_writes(sf).next().is_some() {
+                    if let Some(c) = unit.class_mut(cid) {
+                        log_once(
+                            &mut c.kotlin_log,
+                            "object",
+                            KLog::Refused("singleton field written outside <clinit>".into()),
+                        );
+                    }
+                    continue;
+                }
+            }
+
+            // Check whether the private `()` constructor passes non-empty arguments to `super(...)`.
+            // `dexrs-ast`'s `kt_meta_class_header` cannot print `: Super(args)` on an `object`
+            // without also printing `()`, so refuse objects with non-empty `super(args)` to keep
+            // emitted Kotlin valid and semantically exact.
+            let has_super_args = unit.class(cid).is_some_and(|c| {
+                c.methods()
+                    .find(|m| m.kind == MethodKind::Constructor && m.params.is_empty())
+                    .is_some_and(|ctor| ctor_has_non_empty_super_args(program, kp, c, ctor))
+            });
+            if has_super_args {
+                if let Some(c) = unit.class_mut(cid) {
+                    log_once(
+                        &mut c.kotlin_log,
+                        "object",
+                        KLog::Refused(
+                            "object superclass delegation arguments not printable".into(),
+                        ),
+                    );
+                }
+                continue;
+            }
+
+            if let Some(c) = unit.class_mut(cid) {
+                let kd = ensure_class_kotlin(program, kp, c, KClassKind::Object);
+                kd.kind = KClassKind::Object;
+
+                // Remove `Self.INSTANCE = new Self()` from `<clinit>`.
+                if let Some(sf) = inst_field {
+                    for m in &mut c.members {
+                        if let MemberAst::Method(x) = m {
+                            if x.kind == MethodKind::StaticInit && x.hidden.is_none() {
+                                remove_singleton_store(&mut x.body.stmts, sf, c.ty, None);
+                            }
+                        }
+                    }
+                }
+                c.kotlin_log.push(("object", KLog::Rewrite));
+                changed = true;
+            }
+
+            // Hide `INSTANCE` field and private `()` constructor.
+            if let Some(sf) = inst_field {
+                changed |= hide::hide(
+                    unit,
+                    MemberKey::Field(sf),
+                    hidden_by(
+                        HideKind::Kotlin(KotlinHide::CompanionAccessor),
+                        MemberKey::Class(cid),
+                    ),
+                );
+            }
+            let private_ctors: Vec<MethodId> = unit
+                .class(cid)
+                .map(|c| {
+                    c.methods()
+                        .filter(|m| {
+                            m.kind == MethodKind::Constructor
+                                && m.params.is_empty()
+                                && m.access.is_private()
+                                && m.hidden.is_none()
+                        })
+                        .map(|m| m.id)
+                        .collect()
+                })
+                .unwrap_or_default();
+            for ctor in private_ctors {
+                changed |= hide::hide(
+                    unit,
+                    MemberKey::Method(ctor),
+                    hidden_by(HideKind::DefaultConstructor, MemberKey::Class(cid)),
+                );
+            }
+        }
+
+        // Rewrite `Obj.INSTANCE` (for every Kotlin object in a Kotlin unit and `kotlin.Unit`)
+        // to `ExprKind::ObjectRef(obj_ty)` across all expressions of the unit.
+        changed |= rewrite_object_instance_reads(unit, facts, planned, fuel);
+        changed
+    }
+}
+
+/// Checks whether an `object` class's 0-arg `<init>` calls a superclass constructor taking
+/// non-empty user arguments (excluding a lone `DefaultConstructorMarker` for `sealed` classes).
+pub(crate) fn object_has_non_empty_super_ctor(
+    program: &Program<'_>,
+    kp: &KotlinProgram,
+    def: &ClassDef,
+) -> bool {
+    let Some(sup_ty) = def.superclass else {
+        return false;
+    };
+    if sup_ty == program.object_type() {
+        return false;
+    }
+    let Some(ctor_id) = def
+        .methods
+        .iter()
+        .find(|m| {
+            !m.access.is_static()
+                && shape::name(program, m.id) == "<init>"
+                && shape::signature(program, m.id).is_some_and(|(ps, _)| ps.is_empty())
+        })
+        .map(|m| m.id)
+    else {
+        return false;
+    };
+    let marker_types: BTreeSet<TypeId> = kp
+        .runtime()
+        .types(RuntimeRole::DefaultConstructorMarker)
+        .into_iter()
+        .collect();
+    if let Some(sup_def) = program.class(sup_ty) {
+        for sm in &sup_def.methods {
+            if sm.access.is_static() || shape::name(program, sm.id) != "<init>" {
+                continue;
+            }
+            let is_empty_or_sealed_marker =
+                shape::signature(program, sm.id).is_some_and(|(ps, _)| {
+                    ps.is_empty()
+                        || (ps.len() == 1 && ps.first().is_some_and(|t| marker_types.contains(t)))
+                });
+            if !is_empty_or_sealed_marker
+                && program
+                    .xrefs_to_method(sm.id)
+                    .iter()
+                    .any(|site| site.method == ctor_id)
+            {
+                return true;
+            }
+        }
+    } else if let Some(fw) = program
+        .framework()
+        .and_then(|set| set.find(program.symbols().type_desc(sup_ty)))
+    {
+        let has_zero_arg = fw
+            .methods()
+            .any(|m| m.name() == "<init>" && m.descriptor() == "()V");
+        if !has_zero_arg {
+            return true;
+        }
+    }
+    false
+}
+
+/// Checks whether a cross-unit Kotlin `object` class `cid` satisfies `ObjectPass`'s exactness
+/// preconditions (single-write singleton field and no non-empty `super(args)` delegation) so
+/// callers in another unit never rewrite `Foo.INSTANCE` when `Foo` refused folding.
+fn cross_unit_object_will_fold(program: &Program<'_>, kp: &KotlinProgram, cid: ClassId) -> bool {
+    let Some(def) = program.get_class_by_id(cid) else {
+        return false;
+    };
+    let inst_field = find_singleton_field(program, def, def.ty);
+    let clinit_id = def
+        .methods
+        .iter()
+        .find(|m| m.access.is_static() && shape::name(program, m.id) == "<clinit>")
+        .map(|m| m.id);
+    if let (Some(sf), Some(cl_id)) = (inst_field, clinit_id) {
+        if !field_written_only_in(program, None, sf, cl_id) {
+            return false;
+        }
+    } else if let Some(sf) = inst_field {
+        if program.field_writes(sf).next().is_some() {
+            return false;
+        }
+    }
+    !object_has_non_empty_super_ctor(program, kp, def)
+}
+
+/// Rewrites `X.INSTANCE` static field reads into `ExprKind::ObjectRef(X)` whenever `X` is a
+/// Kotlin object in a Kotlin unit (and already folded if in this unit, or foldable if in another
+/// Kotlin unit) or `kotlin.Unit`.
+fn rewrite_object_instance_reads(
+    unit: &mut UnitAst,
+    facts: &UnitFacts<'_>,
+    planned: &KotlinPlanned,
+    fuel: &mut Fuel,
+) -> bool {
+    let program = facts.program;
+    let kp = &planned.program;
+    let s = program.symbols();
+    let unit_fields: BTreeSet<FieldId> =
+        kp.runtime().fields(RuntimeRole::Unit).into_iter().collect();
+    let unit_ty = kp
+        .runtime()
+        .types(RuntimeRole::Unit)
+        .into_iter()
+        .next()
+        .or_else(|| s.lookup_type("Lkotlin/Unit;"));
+
+    // Cache which local unit classes are actually printed as `Object` / `DataObject`.
+    let local_objects: BTreeSet<ClassId> = unit
+        .classes
+        .iter()
+        .filter(|c| {
+            c.kotlin
+                .as_deref()
+                .is_some_and(|k| matches!(k.kind, KClassKind::Object | KClassKind::DataObject))
+        })
+        .map(|c| c.id)
+        .collect();
+    let mut remote_foldable: BTreeMap<ClassId, bool> = BTreeMap::new();
+
+    rewrite_all_unit_exprs_fuel(unit, fuel, &mut |e| {
+        let ExprKind::Field { obj: None, field } = &e.kind else {
+            return false;
+        };
+        let fid = *field;
+        // `kotlin.Unit.INSTANCE` -> `Unit`
+        if unit_fields.contains(&fid)
+            || (s.get_string(s.field(fid).name) == Some("INSTANCE")
+                && s.type_desc(s.field(fid).class) == "Lkotlin/Unit;")
+        {
+            if let Some(uty) = unit_ty {
+                e.kind = ExprKind::ObjectRef(uty);
+                return true;
+            }
+        }
+        let fsym = s.field(fid);
+        if fsym.ty != fsym.class {
+            return false;
+        }
+        let Some(cid) = program.class_id(fsym.class) else {
+            return false;
+        };
+        if !kp.facts().objects().contains(&cid)
+            && kp.index().class_kind(cid) != Some(KmClassKind::Object)
+        {
+            return false;
+        }
+        let in_this_unit = facts.in_unit(cid);
+        if in_this_unit {
+            if !local_objects.contains(&cid) {
+                return false;
+            }
+        } else {
+            let foldable = *remote_foldable.entry(cid).or_insert_with(|| {
+                facts
+                    .plan
+                    .unit_of(cid)
+                    .is_some_and(|u| planned.units.is_kotlin_unit(u))
+                    && cross_unit_object_will_fold(program, kp, cid)
+            });
+            if !foldable {
+                return false;
+            }
+        }
+        let Some(def) = program.get_class_by_id(cid) else {
+            return false;
+        };
+        if find_singleton_field(program, def, def.ty) == Some(fid) {
+            e.kind = ExprKind::ObjectRef(fsym.class);
+            return true;
+        }
+        false
+    })
+}
+
+fn ctor_has_non_empty_super_args(
+    program: &Program<'_>,
+    kp: &KotlinProgram,
+    c: &ClassAst,
+    ctor: &MethodAst,
+) -> bool {
+    let marker_types: BTreeSet<TypeId> = kp
+        .runtime()
+        .types(RuntimeRole::DefaultConstructorMarker)
+        .into_iter()
+        .collect();
+    let super_has_0arg_sealed_marker =
+        c.superclass
+            .as_ref()
+            .and_then(JType::class_id)
+            .is_some_and(|sup_ty| {
+                program.class(sup_ty).is_some_and(|sup_def| {
+                    sup_def.methods.iter().any(|m| {
+                        shape::name(program, m.id) == "<init>"
+                            && shape::signature(program, m.id).is_some_and(|(ps, _)| {
+                                ps.len() == 1
+                                    && ps.first().is_some_and(|t| marker_types.contains(t))
+                            })
+                    })
+                })
+            });
+    ctor.body.stmts.iter().any(|s| {
+        let Stmt::CtorCall {
+            kind: dexrs_ast::CtorKind::Super,
+            args,
+            ..
+        } = s
+        else {
+            return false;
+        };
+        if args.is_empty() {
+            return false;
+        }
+        // A 0-arg `sealed class` constructor uses a synthetic `(DefaultConstructorMarker)`
+        // accessor called with `super(null)` — that corresponds to `: SealedBase()` with 0 args!
+        if args.len() == 1
+            && super_has_0arg_sealed_marker
+            && matches!(
+                args.first().map(|a| &a.kind),
+                Some(ExprKind::Lit(Literal::Null))
+            )
+        {
+            return false;
+        }
+        true
+    })
+}
+
+/// Removes the statement `singleton_field = new target_ty(...)` or `singleton_field = src_field`
+/// from `stmts` (usually `<clinit>`).
+fn remove_singleton_store(
+    stmts: &mut Vec<Stmt>,
+    singleton_field: FieldId,
+    target_ty: TypeId,
+    src_field: Option<FieldId>,
+) -> bool {
+    let before = stmts.len();
+    stmts.retain(|s| {
+        let Stmt::Expr(e) = s else {
+            return true;
+        };
+        let ExprKind::Assign {
+            target,
+            op: None,
+            value,
+        } = &e.kind
+        else {
+            return true;
+        };
+        if !matches!(target.kind, ExprKind::Field { obj: None, field } if field == singleton_field)
+        {
+            return true;
+        }
+        let matches_rhs = match &value.kind {
+            ExprKind::New { ty, .. } => ty.class_id() == Some(target_ty),
+            ExprKind::Field { obj: None, field } => src_field == Some(*field),
+            ExprKind::ObjectRef(ty) => *ty == target_ty,
+            _ => false,
+        };
+        !matches_rhs
+    });
+    stmts.len() != before
+}
+
+// ---------------------------------------------------------------------------
+// Pass 2: `companion` (`docs/KOTLIN.md` §4.10)
+// ---------------------------------------------------------------------------
+
+struct CompanionPass;
+
+impl Pass for CompanionPass {
+    fn name(&self) -> &'static str {
+        "companion"
+    }
+
+    fn targets(&self) -> &'static [IdiomTarget] {
+        &[IdiomTarget::Kotlin]
+    }
+
+    fn run(&self, unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut dexrs_ir::Fuel) -> bool {
+        let Some(planned) = planned_of(facts) else {
+            return false;
+        };
+        let kp = &planned.program;
+        let program = facts.program;
+        let s = program.symbols();
+        let mut changed = false;
+
+        // Iterate only `unit.classes` and query `kp.facts().companions()` in O(|unit.classes| log K)
+        // rather than linearly scanning the entire program-wide companions map.
+        let companions_map = kp.facts().companions();
+        let pairs: Vec<(ClassId, ClassId)> = unit
+            .classes
+            .iter()
+            .filter_map(|c| {
+                let &outer = companions_map.get(&c.id)?;
+                facts.in_unit(outer).then_some((c.id, outer))
+            })
+            .collect();
+
+        for (comp_id, outer_id) in pairs {
+            if fuel.consume(1).is_err() {
+                return changed;
+            }
+            let already = unit.class(comp_id).is_some_and(|c| {
+                c.kotlin
+                    .as_deref()
+                    .is_some_and(|k| matches!(k.kind, KClassKind::Companion(_)))
+            });
+            if already {
+                continue;
+            }
+            if unit.class(comp_id).is_none_or(|c| c.hidden.is_some())
+                || unit.class(outer_id).is_none_or(|c| c.hidden.is_some())
+            {
+                continue;
+            }
+            let (Some(comp_def), Some(outer_def)) = (
+                program.get_class_by_id(comp_id),
+                program.get_class_by_id(outer_id),
+            ) else {
+                continue;
+            };
+
+            let outer_comp_field = find_singleton_field(program, outer_def, comp_def.ty);
+            let comp_inst_field = find_singleton_field(program, comp_def, comp_def.ty);
+
+            // Check single-write invariant on companion field(s).
+            if let Some(cf) = outer_comp_field {
+                let outer_clinit = outer_def
+                    .methods
+                    .iter()
+                    .find(|m| m.access.is_static() && shape::name(program, m.id) == "<clinit>")
+                    .map(|m| m.id);
+                let ok = match outer_clinit {
+                    Some(cl) => field_written_only_in(program, None, cf, cl),
+                    None => program.field_writes(cf).next().is_none(),
+                };
+                if !ok {
+                    if let Some(c) = unit.class_mut(comp_id) {
+                        log_once(
+                            &mut c.kotlin_log,
+                            "companion",
+                            KLog::Refused("companion field written outside <clinit>".into()),
+                        );
+                    }
+                    continue;
+                }
+            }
+            if let Some(inf) = comp_inst_field {
+                let comp_clinit = comp_def
+                    .methods
+                    .iter()
+                    .find(|m| m.access.is_static() && shape::name(program, m.id) == "<clinit>")
+                    .map(|m| m.id);
+                let ok = match comp_clinit {
+                    Some(cl) => field_written_only_in(program, None, inf, cl),
+                    None => program.field_writes(inf).next().is_none(),
+                };
+                if !ok {
+                    if let Some(c) = unit.class_mut(comp_id) {
+                        log_once(
+                            &mut c.kotlin_log,
+                            "companion",
+                            KLog::Refused("$$INSTANCE written outside <clinit>".into()),
+                        );
+                    }
+                    continue;
+                }
+            }
+
+            // Check moved backing fields on `outer`: a non-const, non-@JvmField backing field
+            // with an accessor must not be read directly by another class.
+            if has_illegal_external_moved_field_read(program, kp, comp_id, outer_def) {
+                if let Some(c) = unit.class_mut(comp_id) {
+                    log_once(
+                        &mut c.kotlin_log,
+                        "companion",
+                        KLog::Refused("moved field read directly by another class".into()),
+                    );
+                }
+                continue;
+            }
+
+            // Determine companion name (None for default "Companion").
+            let comp_name = match kp.metadata(outer_id).map(|m| &m.metadata) {
+                Some(KotlinMetadata::Class(kc)) => kc.companion_object.clone(),
+                _ => None,
+            }
+            .unwrap_or_else(|| {
+                facts
+                    .plan
+                    .aliases()
+                    .class_name(s, comp_def.ty)
+                    .simple
+                    .into_owned()
+            });
+            let opt_name: Option<Box<str>> = if comp_name == "Companion" {
+                None
+            } else {
+                Some(comp_name.into_boxed_str())
+            };
+
+            // Mark companion class and attach to outer.
+            if let Some(comp) = unit.class_mut(comp_id) {
+                let kd = ensure_class_kotlin(program, kp, comp, KClassKind::Companion(None));
+                kd.kind = KClassKind::Companion(opt_name);
+                if let Some(inf) = comp_inst_field {
+                    for m in &mut comp.members {
+                        if let MemberAst::Method(x) = m {
+                            if x.kind == MethodKind::StaticInit && x.hidden.is_none() {
+                                remove_singleton_store(&mut x.body.stmts, inf, comp_def.ty, None);
+                            }
+                        }
+                    }
+                }
+                comp.kotlin_log.push(("companion", KLog::Rewrite));
+                changed = true;
+            }
+            if let Some(outer) = unit.class_mut(outer_id) {
+                let kd = ensure_class_kotlin(program, kp, outer, KClassKind::Class);
+                kd.companion = Some(comp_id);
+                if let Some(cf) = outer_comp_field {
+                    for m in &mut outer.members {
+                        if let MemberAst::Method(x) = m {
+                            if x.kind == MethodKind::StaticInit && x.hidden.is_none() {
+                                remove_singleton_store(
+                                    &mut x.body.stmts,
+                                    cf,
+                                    comp_def.ty,
+                                    comp_inst_field,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Hide companion singleton fields and constructors.
+            if let Some(cf) = outer_comp_field {
+                changed |= hide::hide(
+                    unit,
+                    MemberKey::Field(cf),
+                    hidden_by(
+                        HideKind::Kotlin(KotlinHide::CompanionAccessor),
+                        MemberKey::Class(comp_id),
+                    ),
+                );
+            }
+            if let Some(inf) = comp_inst_field {
+                changed |= hide::hide(
+                    unit,
+                    MemberKey::Field(inf),
+                    hidden_by(
+                        HideKind::Kotlin(KotlinHide::CompanionAccessor),
+                        MemberKey::Class(comp_id),
+                    ),
+                );
+            }
+            let marker_types: BTreeSet<TypeId> = kp
+                .runtime()
+                .types(RuntimeRole::DefaultConstructorMarker)
+                .into_iter()
+                .collect();
+            let comp_ctors: Vec<(MethodId, bool)> = unit
+                .class(comp_id)
+                .map(|c| {
+                    c.methods()
+                        .filter(|m| m.kind == MethodKind::Constructor && m.hidden.is_none())
+                        .filter_map(|m| {
+                            if m.params.is_empty() && m.access.is_private() {
+                                Some((m.id, false))
+                            } else if m.access.is_synthetic()
+                                && m.params.len() == 1
+                                && m.params.first().is_some_and(|p| {
+                                    m.body
+                                        .local(p.local)
+                                        .and_then(|d| d.ty.class_id())
+                                        .is_some_and(|t| marker_types.contains(&t))
+                                })
+                            {
+                                Some((m.id, true))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let primary_private = comp_ctors.iter().find(|&&(_, m)| !m).map(|&(id, _)| id);
+            for (ctor_id, is_marker) in comp_ctors {
+                let why = if is_marker {
+                    HideKind::Kotlin(KotlinHide::MarkerAccessor {
+                        target: primary_private.unwrap_or(ctor_id),
+                    })
+                } else {
+                    HideKind::DefaultConstructor
+                };
+                changed |= hide::hide(
+                    unit,
+                    MemberKey::Method(ctor_id),
+                    hidden_by(why, MemberKey::Class(comp_id)),
+                );
+            }
+
+            // Fold `$cp` synthetic static accessors on `outer` (`access$get<X>$cp` / `access$set<X>$cp`).
+            changed |= fold_cp_accessors(unit, facts, kp, outer_id, comp_id, fuel);
+        }
+
+        // Rewrite `Outer.Companion` static field reads across the unit into `ObjectRef`.
+        changed |= rewrite_companion_field_reads(unit, facts, planned, fuel);
+        changed
+    }
+}
+
+fn has_illegal_external_moved_field_read(
+    program: &Program<'_>,
+    kp: &KotlinProgram,
+    comp_id: ClassId,
+    outer_def: &ClassDef,
+) -> bool {
+    let groups = kp.facts().property_groups(comp_id);
+    for g in groups {
+        let Some(fid) = g.field else { continue };
+        // Only check fields moved to `outer_def`.
+        if program.symbols().field(fid).class != outer_def.ty {
+            continue;
+        }
+        // Only illegal if the property still has an accessor (not `@JvmField` / `const`).
+        if g.getter.is_none() && g.setter.is_none() {
+            continue;
+        }
+        let is_const = kp
+            .decl_of_field(fid)
+            .and_then(|d| kp.index().property(d))
+            .is_some_and(|p| p.flags.is_const());
+        if is_const {
+            continue;
+        }
+        for site in program.field_reads(fid).chain(program.field_writes(fid)) {
+            if let Some((reader_cls, _)) = program.method_def(site.method) {
+                if reader_cls.id != outer_def.id && reader_cls.id != comp_id {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Folds `Outer.access$get<X>$cp()` and `Outer.access$set<X>$cp(v)` synthetic static accessors
+/// on `outer_id` that read/write moved companion backing fields.
+fn fold_cp_accessors(
+    unit: &mut UnitAst,
+    facts: &UnitFacts<'_>,
+    kp: &KotlinProgram,
+    outer_id: ClassId,
+    comp_id: ClassId,
+    fuel: &mut Fuel,
+) -> bool {
+    let program = facts.program;
+    let mut getters: BTreeMap<MethodId, FieldId> = BTreeMap::new();
+    let mut setters: BTreeMap<MethodId, FieldId> = BTreeMap::new();
+
+    if let Some(outer) = unit.class(outer_id) {
+        for m in outer.methods() {
+            if m.hidden.is_some()
+                || !m.access.is_static()
+                || !m.access.is_synthetic()
+                || m.kind == MethodKind::StaticInit
+            {
+                continue;
+            }
+            if m.params.is_empty() {
+                if let Some(f) = match_static_field_getter(m, outer.ty) {
+                    if kp.decl_of_field(f).is_some_and(|d| d.class == comp_id) {
+                        getters.insert(m.id, f);
+                    }
+                }
+            } else if m.params.len() == 1 && m.ret.is_void() {
+                if let Some(f) = match_static_field_setter(m, outer.ty) {
+                    if kp.decl_of_field(f).is_some_and(|d| d.class == comp_id) {
+                        setters.insert(m.id, f);
+                    }
+                }
+            }
+        }
+    }
+    if getters.is_empty() && setters.is_empty() {
+        return false;
+    }
+
+    // Only fold `$cp` accessors whose callers are all inside this unit.
+    getters.retain(|&m, _| facts.all_refs_in_unit(RefKey::Method(m)));
+    setters.retain(|&m, _| facts.all_refs_in_unit(RefKey::Method(m)));
+    if getters.is_empty() && setters.is_empty() {
+        return false;
+    }
+
+    // Look up whether the moved field already corresponds to a folded property on `comp_id`.
+    let prop_by_field: BTreeMap<FieldId, u32> = unit
+        .class(comp_id)
+        .and_then(|c| c.kotlin.as_deref())
+        .map(|kd| {
+            kd.properties
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| p.field.map(|f| (f, u32::try_from(i).unwrap_or(u32::MAX))))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut changed = false;
+    changed |= rewrite_all_unit_exprs_fuel(unit, fuel, &mut |e| {
+        let ExprKind::Call {
+            recv: None,
+            target: InvokeTarget::Method(m),
+            kind: InvokeKind::Static,
+            args,
+            ..
+        } = &mut e.kind
+        else {
+            return false;
+        };
+        if let Some(&f) = getters.get(m) {
+            if args.is_empty() {
+                if let Some(&pi) = prop_by_field.get(&f) {
+                    e.kind = ExprKind::PropertyRead {
+                        recv: None,
+                        prop: PropRef::Kotlin(prop_id(comp_id, pi)),
+                    };
+                } else {
+                    e.kind = ExprKind::Field {
+                        obj: None,
+                        field: f,
+                    };
+                }
+                return true;
+            }
+        }
+        if let Some(&f) = setters.get(m) {
+            if args.len() == 1 {
+                let val = args.remove(0);
+                let target_expr = if let Some(&pi) = prop_by_field.get(&f) {
+                    Expr {
+                        kind: ExprKind::PropertyRead {
+                            recv: None,
+                            prop: PropRef::Kotlin(prop_id(comp_id, pi)),
+                        },
+                        ty: val.ty.clone(),
+                        prov: e.prov,
+                    }
+                } else {
+                    Expr {
+                        kind: ExprKind::Field {
+                            obj: None,
+                            field: f,
+                        },
+                        ty: val.ty.clone(),
+                        prov: e.prov,
+                    }
+                };
+                e.kind = ExprKind::Assign {
+                    target: Box::new(target_expr),
+                    op: None,
+                    value: Box::new(val),
+                };
+                return true;
+            }
+        }
+        false
+    });
+
+    for m in getters.keys().chain(setters.keys()) {
+        changed |= hide::hide(
+            unit,
+            MemberKey::Method(*m),
+            hidden_by(
+                HideKind::Kotlin(KotlinHide::CompanionAccessor),
+                MemberKey::Class(comp_id),
+            ),
+        );
+    }
+    let _ = program;
+    changed
+}
+
+fn match_static_field_getter(m: &MethodAst, owner_ty: TypeId) -> Option<FieldId> {
+    let stmts: Vec<&Stmt> = m
+        .body
+        .stmts
+        .iter()
+        .filter(|s| !matches!(s, Stmt::Comment(_)))
+        .collect();
+    let [Stmt::Return(Some(e))] = stmts.as_slice() else {
+        return None;
+    };
+    let ExprKind::Field { obj: None, field } = &e.kind else {
+        return None;
+    };
+    let _ = owner_ty;
+    Some(*field)
+}
+
+fn match_static_field_setter(m: &MethodAst, owner_ty: TypeId) -> Option<FieldId> {
+    let p0 = m.params.first()?.local;
+    let stmts: Vec<&Stmt> = m
+        .body
+        .stmts
+        .iter()
+        .filter(|s| !matches!(s, Stmt::Comment(_) | Stmt::Return(None)))
+        .collect();
+    let [Stmt::Expr(e)] = stmts.as_slice() else {
+        return None;
+    };
+    let ExprKind::Assign {
+        target,
+        op: None,
+        value,
+    } = &e.kind
+    else {
+        return None;
+    };
+    let ExprKind::Field { obj: None, field } = &target.kind else {
+        return None;
+    };
+    let ExprKind::Local(l) = &value.kind else {
+        return None;
+    };
+    let _ = owner_ty;
+    (*l == p0).then_some(*field)
+}
+
+/// Checks whether a cross-unit companion class `comp_cid` satisfies `CompanionPass`'s exactness
+/// preconditions (same Kotlin unit as `outer_cid`, single-write companion/instance fields, and no
+/// illegal external moved-field reads) so callers in other units never rewrite `Outer.Companion`
+/// when `CompanionPass` refused folding.
+fn cross_unit_companion_will_fold(
+    program: &Program<'_>,
+    kp: &KotlinProgram,
+    facts: &UnitFacts<'_>,
+    planned: &KotlinPlanned,
+    comp_cid: ClassId,
+    outer_cid: ClassId,
+) -> bool {
+    let (Some(comp_u), Some(outer_u)) =
+        (facts.plan.unit_of(comp_cid), facts.plan.unit_of(outer_cid))
+    else {
+        return false;
+    };
+    if comp_u != outer_u || !planned.units.is_kotlin_unit(outer_u) {
+        return false;
+    }
+    let (Some(comp_def), Some(outer_def)) = (
+        program.get_class_by_id(comp_cid),
+        program.get_class_by_id(outer_cid),
+    ) else {
+        return false;
+    };
+    if let Some(cf) = find_singleton_field(program, outer_def, comp_def.ty) {
+        let outer_clinit = outer_def
+            .methods
+            .iter()
+            .find(|m| m.access.is_static() && shape::name(program, m.id) == "<clinit>")
+            .map(|m| m.id);
+        let ok = match outer_clinit {
+            Some(cl) => field_written_only_in(program, None, cf, cl),
+            None => program.field_writes(cf).next().is_none(),
+        };
+        if !ok {
+            return false;
+        }
+    }
+    if let Some(inf) = find_singleton_field(program, comp_def, comp_def.ty) {
+        let comp_clinit = comp_def
+            .methods
+            .iter()
+            .find(|m| m.access.is_static() && shape::name(program, m.id) == "<clinit>")
+            .map(|m| m.id);
+        let ok = match comp_clinit {
+            Some(cl) => field_written_only_in(program, None, inf, cl),
+            None => program.field_writes(inf).next().is_none(),
+        };
+        if !ok {
+            return false;
+        }
+    }
+    !has_illegal_external_moved_field_read(program, kp, comp_cid, outer_def)
+}
+
+/// Rewrites `Outer.Companion` static field reads into `ExprKind::ObjectRef(Outer)` (or
+/// `ObjectRef(Comp)` for a named companion).
+fn rewrite_companion_field_reads(
+    unit: &mut UnitAst,
+    facts: &UnitFacts<'_>,
+    planned: &KotlinPlanned,
+    fuel: &mut Fuel,
+) -> bool {
+    let program = facts.program;
+    let kp = &planned.program;
+    let s = program.symbols();
+
+    let local_companions: BTreeSet<ClassId> = unit
+        .classes
+        .iter()
+        .filter(|c| {
+            c.kotlin
+                .as_deref()
+                .is_some_and(|k| matches!(k.kind, KClassKind::Companion(_)))
+        })
+        .map(|c| c.id)
+        .collect();
+    let mut remote_foldable: BTreeMap<ClassId, bool> = BTreeMap::new();
+
+    rewrite_all_unit_exprs_fuel(unit, fuel, &mut |e| {
+        let ExprKind::Field { obj: None, field } = &e.kind else {
+            return false;
+        };
+        let fsym = s.field(*field);
+        let Some(comp_cid) = program.class_id(fsym.ty) else {
+            return false;
+        };
+        let Some(&outer_cid) = kp.facts().companions().get(&comp_cid) else {
+            return false;
+        };
+        let Some(outer_def) = program.get_class_by_id(outer_cid) else {
+            return false;
+        };
+        if fsym.class != outer_def.ty && fsym.class != fsym.ty {
+            return false;
+        }
+        if facts.in_unit(comp_cid) {
+            if !local_companions.contains(&comp_cid) {
+                return false;
+            }
+        } else {
+            let foldable = *remote_foldable.entry(comp_cid).or_insert_with(|| {
+                cross_unit_companion_will_fold(program, kp, facts, planned, comp_cid, outer_cid)
+            });
+            if !foldable {
+                return false;
+            }
+        }
+        let target_def = if fsym.class == outer_def.ty {
+            outer_def
+        } else {
+            let Some(cd) = program.get_class_by_id(comp_cid) else {
+                return false;
+            };
+            cd
+        };
+        if find_singleton_field(program, target_def, fsym.ty) != Some(*field) {
+            return false;
+        }
+        // For a named companion (`companion object Maker`), `ObjectRef(comp_ty)` prints
+        // `Token.Maker` which is valid both as receiver (`Token.Maker.make(1)`) and as a value
+        // (`val f: Factory<Token> = Token.Maker`). For an unnamed companion, `ObjectRef(outer_ty)`
+        // prints `Outer` (`Outer.f()`).
+        let is_named = match kp.metadata(outer_cid).map(|m| &m.metadata) {
+            Some(KotlinMetadata::Class(kc)) => kc
+                .companion_object
+                .as_deref()
+                .is_some_and(|n| n != "Companion"),
+            _ => false,
+        };
+        let ref_ty = if is_named { fsym.ty } else { outer_def.ty };
+        e.kind = ExprKind::ObjectRef(ref_ty);
+        true
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Pass 3: `@JvmStatic` (`docs/KOTLIN.md` §4.10)
+// ---------------------------------------------------------------------------
+
+struct JvmStaticPass;
+
+impl Pass for JvmStaticPass {
+    fn name(&self) -> &'static str {
+        "@JvmStatic"
+    }
+
+    fn targets(&self) -> &'static [IdiomTarget] {
+        &[IdiomTarget::Kotlin]
+    }
+
+    fn run(&self, unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut dexrs_ir::Fuel) -> bool {
+        let Some(planned) = planned_of(facts) else {
+            return false;
+        };
+        let kp = &planned.program;
+        let program = facts.program;
+        let s = program.symbols();
+        let mut changed = false;
+
+        let class_ids: Vec<ClassId> = unit
+            .classes
+            .iter()
+            .filter(|c| c.hidden.is_none())
+            .map(|c| c.id)
+            .collect();
+
+        // 1. In an `object` / `data object`: static methods with metadata & static property
+        //    accessors carry `@JvmStatic`.
+        for &cid in &class_ids {
+            if fuel.consume(1).is_err() {
+                return changed;
+            }
+            let is_obj = unit.class(cid).is_some_and(|c| {
+                c.kotlin
+                    .as_deref()
+                    .is_some_and(|k| matches!(k.kind, KClassKind::Object | KClassKind::DataObject))
+            });
+            if !is_obj {
+                continue;
+            }
+            if let Some(c) = unit.class_mut(cid) {
+                let mut hit = false;
+                for m in &mut c.members {
+                    if let MemberAst::Method(x) = m {
+                        if x.hidden.is_some()
+                            || !x.access.is_static()
+                            || x.kind == MethodKind::StaticInit
+                            || x.access.is_synthetic()
+                        {
+                            continue;
+                        }
+                        if let Some(kf) = x.kotlin.as_deref_mut() {
+                            if !kf.modifiers.jvm.contains(&JvmAnnotation::Static) {
+                                kf.modifiers.jvm.push(JvmAnnotation::Static);
+                                hit = true;
+                            }
+                        }
+                    }
+                }
+                if let Some(kd) = c.kotlin.as_deref_mut() {
+                    for p in &mut kd.properties {
+                        if p.constant || p.jvm_field {
+                            continue;
+                        }
+                        let acc_static = [p.getter, p.setter].into_iter().flatten().any(|am| {
+                            program
+                                .method_def(am)
+                                .and_then(|(cd, i)| cd.methods.get(i))
+                                .is_some_and(|md| md.access.is_static())
+                        });
+                        if acc_static && !p.modifiers.jvm.contains(&JvmAnnotation::Static) {
+                            p.modifiers.jvm.push(JvmAnnotation::Static);
+                            hit = true;
+                        }
+                    }
+                }
+                if hit {
+                    c.kotlin_log.push(("@JvmStatic", KLog::Rewrite));
+                    changed = true;
+                }
+            }
+        }
+
+        // 2. In a class with a `companion object`: static proxy methods on `outer` whose body
+        //    only forwards to an instance method (or property accessor) of `comp`.
+        let mut proxy_to_prop: BTreeMap<MethodId, (TypeId, PropertyTarget)> = BTreeMap::new();
+        for &outer_id in &class_ids {
+            if fuel.consume(1).is_err() {
+                return changed;
+            }
+            let Some(comp_id) = unit
+                .class(outer_id)
+                .and_then(|c| c.kotlin.as_deref())
+                .and_then(|k| k.companion)
+            else {
+                continue;
+            };
+            let (Some(outer), Some(comp)) = (unit.class(outer_id), unit.class(comp_id)) else {
+                continue;
+            };
+            let outer_ty = outer.ty;
+            let comp_ty = comp.ty;
+            let outer_def = program.get_class_by_id(outer_id);
+            let comp_field = outer_def.and_then(|d| find_singleton_field(program, d, comp_ty));
+
+            let mut proxies: Vec<(MethodId, CompanionProxyTarget)> = Vec::new();
+            for m in outer.methods() {
+                if m.hidden.is_some()
+                    || !m.access.is_static()
+                    || m.access.is_synthetic()
+                    || m.kind == MethodKind::StaticInit
+                {
+                    continue;
+                }
+                if let Some(target) =
+                    match_companion_static_proxy(m, outer_ty, comp_ty, comp_id, comp_field, s)
+                {
+                    let name_ok = match target {
+                        CompanionProxyTarget::Method(tid) => {
+                            s.method(tid).class == comp_ty
+                                && shape::name(program, m.id) == shape::name(program, tid)
+                        }
+                        CompanionProxyTarget::PropGet(pid) | CompanionProxyTarget::PropSet(pid) => {
+                            pid.class == comp_id
+                        }
+                    };
+                    if name_ok {
+                        proxies.push((m.id, target));
+                    }
+                }
+            }
+
+            for (proxy_id, target) in proxies {
+                let mut attached = false;
+                match target {
+                    CompanionProxyTarget::PropGet(pid) | CompanionProxyTarget::PropSet(pid) => {
+                        if let Some(comp_mut) = unit.class_mut(comp_id) {
+                            if let Some(kd) = comp_mut.kotlin.as_deref_mut() {
+                                if let Some(p) = kd.properties.get_mut(pid.index as usize) {
+                                    if !p.modifiers.jvm.contains(&JvmAnnotation::Static) {
+                                        p.modifiers.jvm.push(JvmAnnotation::Static);
+                                    }
+                                    let kind = match target {
+                                        CompanionProxyTarget::PropGet(_) => {
+                                            PropertyTarget::Get(pid)
+                                        }
+                                        _ => PropertyTarget::Set(pid),
+                                    };
+                                    proxy_to_prop.insert(proxy_id, (outer_ty, kind));
+                                    attached = true;
+                                }
+                            }
+                            if attached {
+                                comp_mut.kotlin_log.push(("@JvmStatic", KLog::Rewrite));
+                            }
+                        }
+                    }
+                    CompanionProxyTarget::Method(target_id) => {
+                        // Check if `target_id` is a property getter or setter on `comp`.
+                        if let Some(comp_mut) = unit.class_mut(comp_id) {
+                            if let Some(kd) = comp_mut.kotlin.as_deref_mut() {
+                                for (i, p) in kd.properties.iter_mut().enumerate() {
+                                    if p.getter == Some(target_id) || p.setter == Some(target_id) {
+                                        if !p.modifiers.jvm.contains(&JvmAnnotation::Static) {
+                                            p.modifiers.jvm.push(JvmAnnotation::Static);
+                                        }
+                                        let pi = u32::try_from(i).unwrap_or(u32::MAX);
+                                        let kind = if p.getter == Some(target_id) {
+                                            PropertyTarget::Get(prop_id(comp_id, pi))
+                                        } else {
+                                            PropertyTarget::Set(prop_id(comp_id, pi))
+                                        };
+                                        proxy_to_prop.insert(proxy_id, (outer_ty, kind));
+                                        attached = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if !attached {
+                                for mem in &mut comp_mut.members {
+                                    if let MemberAst::Method(tm) = mem {
+                                        if tm.id == target_id && tm.hidden.is_none() {
+                                            if let Some(kf) = tm.kotlin.as_deref_mut() {
+                                                if !kf
+                                                    .modifiers
+                                                    .jvm
+                                                    .contains(&JvmAnnotation::Static)
+                                                {
+                                                    kf.modifiers.jvm.push(JvmAnnotation::Static);
+                                                }
+                                                attached = true;
+                                            }
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            if attached {
+                                comp_mut.kotlin_log.push(("@JvmStatic", KLog::Rewrite));
+                            }
+                        }
+                    }
+                }
+                if attached {
+                    changed |= hide::hide(
+                        unit,
+                        MemberKey::Method(proxy_id),
+                        hidden_by(
+                            HideKind::Kotlin(KotlinHide::JvmStaticProxy),
+                            MemberKey::Class(comp_id),
+                        ),
+                    );
+                }
+            }
+        }
+
+        // Rewrite static calls to `@JvmStatic` property proxies (`Counter.getDoubled()` ->
+        // `Counter.doubled`).
+        if !proxy_to_prop.is_empty() {
+            changed |= rewrite_all_unit_exprs_fuel(unit, fuel, &mut |e| {
+                let ExprKind::Call {
+                    recv: None,
+                    target: InvokeTarget::Method(m),
+                    kind: InvokeKind::Static,
+                    args,
+                    ..
+                } = &mut e.kind
+                else {
+                    return false;
+                };
+                let Some(&(outer_ty, ref ptarget)) = proxy_to_prop.get(m) else {
+                    return false;
+                };
+                match *ptarget {
+                    PropertyTarget::Get(pid) if args.is_empty() => {
+                        e.kind = ExprKind::PropertyRead {
+                            recv: Some(Box::new(Expr {
+                                kind: ExprKind::ObjectRef(outer_ty),
+                                ty: JType::class(outer_ty),
+                                prov: e.prov,
+                            })),
+                            prop: PropRef::Kotlin(pid),
+                        };
+                        true
+                    }
+                    PropertyTarget::Set(pid) if args.len() == 1 => {
+                        let val = args.remove(0);
+                        let lhs = Expr {
+                            kind: ExprKind::PropertyRead {
+                                recv: Some(Box::new(Expr {
+                                    kind: ExprKind::ObjectRef(outer_ty),
+                                    ty: JType::class(outer_ty),
+                                    prov: e.prov,
+                                })),
+                                prop: PropRef::Kotlin(pid),
+                            },
+                            ty: val.ty.clone(),
+                            prov: e.prov,
+                        };
+                        e.kind = ExprKind::Assign {
+                            target: Box::new(lhs),
+                            op: None,
+                            value: Box::new(val),
+                        };
+                        true
+                    }
+                    _ => false,
+                }
+            });
+        }
+
+        let _ = kp;
+        changed
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PropertyTarget {
+    Get(dexrs_ast::PropertyId),
+    Set(dexrs_ast::PropertyId),
+}
+
+#[derive(Clone, Copy)]
+enum CompanionProxyTarget {
+    Method(MethodId),
+    PropGet(dexrs_ast::PropertyId),
+    PropSet(dexrs_ast::PropertyId),
+}
+
+/// Checks whether static method `m` on `outer` only forwards `(p0..pn)` to
+/// `Outer.Companion.target(p0..pn)` (or `Outer.Companion.prop` / `Outer.Companion.prop = p0`).
+fn match_companion_static_proxy(
+    m: &MethodAst,
+    outer_ty: TypeId,
+    comp_ty: TypeId,
+    comp_id: ClassId,
+    comp_field: Option<FieldId>,
+    _symbols: &dexrs_model::Symbols,
+) -> Option<CompanionProxyTarget> {
+    let stmts: Vec<&Stmt> = m
+        .body
+        .stmts
+        .iter()
+        .filter(|s| !matches!(s, Stmt::Comment(_) | Stmt::Return(None)))
+        .collect();
+    let recv_ok = |recv: &Expr| match &recv.kind {
+        ExprKind::ObjectRef(ty) => *ty == outer_ty || *ty == comp_ty,
+        ExprKind::Field { obj: None, field } => comp_field == Some(*field),
+        _ => false,
+    };
+    let call_expr = match stmts.as_slice() {
+        [Stmt::Return(Some(e))] if !m.ret.is_void() => e,
+        [Stmt::Expr(e)] if m.ret.is_void() => e,
+        _ => return None,
+    };
+    match &call_expr.kind {
+        ExprKind::Call {
+            recv: Some(recv),
+            target: InvokeTarget::Method(target),
+            kind,
+            args,
+            ..
+        } if *kind != InvokeKind::Static && recv_ok(recv) && args.len() == m.params.len() => {
+            if args
+                .iter()
+                .zip(&m.params)
+                .all(|(a, p)| matches!(a.kind, ExprKind::Local(l) if l == p.local))
+            {
+                Some(CompanionProxyTarget::Method(*target))
+            } else {
+                None
+            }
+        }
+        ExprKind::PropertyRead {
+            recv: Some(recv),
+            prop: PropRef::Kotlin(pid),
+        } if !m.ret.is_void() && m.params.is_empty() && recv_ok(recv) && pid.class == comp_id => {
+            Some(CompanionProxyTarget::PropGet(*pid))
+        }
+        ExprKind::Assign {
+            target,
+            op: None,
+            value,
+        } if m.ret.is_void() && m.params.len() == 1 => {
+            let ExprKind::PropertyRead {
+                recv: Some(recv),
+                prop: PropRef::Kotlin(pid),
+            } = &target.kind
+            else {
+                return None;
+            };
+            let p0 = m.params.first()?.local;
+            if recv_ok(recv)
+                && pid.class == comp_id
+                && matches!(value.kind, ExprKind::Local(l) if l == p0)
+            {
+                Some(CompanionProxyTarget::PropSet(*pid))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pass 4: `init` (`docs/KOTLIN.md` §4.10)
+// ---------------------------------------------------------------------------
+
+struct InitPass;
+
+impl Pass for InitPass {
+    fn name(&self) -> &'static str {
+        "init"
+    }
+
+    fn targets(&self) -> &'static [IdiomTarget] {
+        &[IdiomTarget::Kotlin]
+    }
+
+    fn run(&self, unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut dexrs_ir::Fuel) -> bool {
+        let Some(planned) = planned_of(facts) else {
+            return false;
+        };
+        let kp = &planned.program;
+        let program = facts.program;
+        let mut changed = false;
+
+        let class_ids: Vec<ClassId> = unit
+            .classes
+            .iter()
+            .filter(|c| c.hidden.is_none())
+            .map(|c| c.id)
+            .collect();
+
+        for &cid in &class_ids {
+            if fuel.consume(1).is_err() {
+                return changed;
+            }
+            // Target class that receives `<clinit>` statements:
+            // - if `cid` is an object/data object/companion -> `cid` itself;
+            // - if `cid` has a companion `comp_id` -> `comp_id`.
+            let target_cid = {
+                let Some(c) = unit.class(cid) else {
+                    continue;
+                };
+                let Some(kd) = c.kotlin.as_deref() else {
+                    continue;
+                };
+                if matches!(
+                    kd.kind,
+                    KClassKind::Object | KClassKind::DataObject | KClassKind::Companion(_)
+                ) {
+                    cid
+                } else if let Some(comp_id) = kd.companion {
+                    comp_id
+                } else {
+                    continue;
+                }
+            };
+
+            // Find non-hidden `<clinit>` on `cid`.
+            let clinit_info = unit.class(cid).and_then(|c| {
+                c.methods()
+                    .find(|m| m.kind == MethodKind::StaticInit && m.hidden.is_none())
+                    .map(|m| (m.id, m.tier, m.body.stmts.is_empty()))
+            });
+            let Some((clinit_id, tier, is_empty)) = clinit_info else {
+                continue;
+            };
+            if is_empty {
+                changed |= hide::hide(
+                    unit,
+                    MemberKey::Method(clinit_id),
+                    hidden_by(HideKind::Pass("static block"), MemberKey::Class(cid)),
+                );
+                continue;
+            }
+
+            // If `cid != target_cid` (outer class of a companion), wait while `cid` still has
+            // unfolded delegated properties in metadata OR `<clinit>` still writes a
+            // `$$delegatedProperties` array (detected by structure as well as name so R8-renamed
+            // arrays are not stolen into `Companion.init_order` before §4.12 runs).
+            if cid != target_cid {
+                let has_unfolded_delegated = {
+                    let km_props = class_km_properties(kp, cid);
+                    let groups = kp.facts().property_groups(cid);
+                    unit.class(cid).is_some_and(|c| {
+                        let kd = c.kotlin.as_deref();
+                        km_props.iter().enumerate().any(|(i, p)| {
+                            if !p.flags.is_delegated() {
+                                return false;
+                            }
+                            let g = groups.get(i);
+                            kd.and_then(|d| {
+                                find_property_slot(
+                                    d,
+                                    &p.name,
+                                    g.and_then(|x| x.field),
+                                    g.and_then(|x| x.getter),
+                                )
+                            })
+                            .and_then(|slot| kd.and_then(|d| d.properties.get(slot as usize)))
+                            .is_none_or(|prop| prop.delegate.is_none())
+                        })
+                    })
+                };
+                if has_unfolded_delegated {
+                    let writes_dp = unit.class(cid).is_some_and(|c| {
+                        let s = program.symbols();
+                        let self_arr_ty = s.lookup_type(&format!("[{}", s.type_desc(c.ty)));
+                        let dp_fields: BTreeSet<FieldId> = c
+                            .fields()
+                            .filter(|f| {
+                                f.hidden.is_none()
+                                    && f.access.is_static()
+                                    && f.access.is_synthetic()
+                                    && Some(s.field(f.id).ty) != self_arr_ty
+                                    && s.type_desc(s.field(f.id).ty).starts_with("[L")
+                                    && kp.decl_of_field(f.id).is_none()
+                            })
+                            .map(|f| f.id)
+                            .collect();
+                        c.methods().find(|m| m.id == clinit_id).is_some_and(|m| {
+                            m.body.stmts.iter().any(|st| {
+                                extract_static_field_store(st)
+                                    .is_some_and(|(f, _)| dp_fields.contains(&f))
+                            })
+                        })
+                    });
+                    if writes_dp {
+                        continue;
+                    }
+                }
+            }
+
+            // Extract `<clinit>` statements and locals.
+            let (mut stmts, locals) = {
+                let Some(c) = unit.class_mut(cid) else {
+                    continue;
+                };
+                let Some(clinit) = c.members.iter_mut().find_map(|m| match m {
+                    MemberAst::Method(x) if x.id == clinit_id => Some(x),
+                    _ => None,
+                }) else {
+                    continue;
+                };
+                (
+                    std::mem::take(&mut clinit.body.stmts),
+                    clinit.body.locals.clone(),
+                )
+            };
+
+            // Strip trailing `return;` and rewrite guard-clause `if (c) { return; } rest...` into
+            // `if (!c) { rest... }` so illegal `return` statements never reach Kotlin `init { }`.
+            strip_tail_and_guard_returns(&mut stmts);
+
+            if tier >= Tier::Listing {
+                // KOTLIN §6.1: stubbed `<clinit>` -> `init { throw ... }` plus throwing
+                // initialisers on uninitialised backing-field properties of the object/companion.
+                if let Some(target) = unit.class_mut(target_cid) {
+                    let kd = ensure_class_kotlin(program, kp, target, KClassKind::Object);
+                    let map = merge_locals(&mut kd.locals, &locals);
+                    remap_stmts_locals(&mut stmts, &map);
+                    let throw_expr = find_first_throw_expr(&stmts);
+                    if !stmts.is_empty() {
+                        kd.init_order.push(KInit::Block(stmts));
+                    }
+                    if let Some(te) = throw_expr {
+                        for prop in &mut kd.properties {
+                            if prop.field.is_some()
+                                && prop.init.is_none()
+                                && prop.delegate.is_none()
+                                && !prop.lateinit
+                                && !prop.constant
+                            {
+                                prop.init = Some(te.clone());
+                            }
+                        }
+                    }
+                    target.kotlin_log.push(("init", KLog::Rewrite));
+                }
+                let _ = hide::hide(
+                    unit,
+                    MemberKey::Method(clinit_id),
+                    hidden_by(HideKind::Pass("static block"), MemberKey::Class(cid)),
+                );
+                changed = true;
+                continue;
+            }
+
+            // Tier 1 / 2: place statements in source order as property initialisers or `init { }`.
+            if let Some(target) = unit.class_mut(target_cid) {
+                let kd = ensure_class_kotlin(program, kp, target, KClassKind::Object);
+                let map = merge_locals(&mut kd.locals, &locals);
+                remap_stmts_locals(&mut stmts, &map);
+
+                // Collect backing fields of target's properties (excluding delegated/const/lateinit
+                // and already-initialised properties).
+                let prop_by_field: BTreeMap<FieldId, usize> = kd
+                    .properties
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| {
+                        p.init.is_none() && p.delegate.is_none() && !p.constant && !p.lateinit
+                    })
+                    .filter_map(|(i, p)| p.field.map(|f| (f, i)))
+                    .collect();
+
+                // Objects and companions never have primary constructor parameters.
+                let allowed_params = BTreeSet::new();
+
+                let mut current_block: Vec<Stmt> = Vec::new();
+                for stmt in stmts {
+                    if let Some((fid, rhs)) = extract_static_field_store(&stmt) {
+                        if let Some(&pi) = prop_by_field.get(&fid) {
+                            let not_set = kd.properties.get(pi).is_some_and(|p| p.init.is_none());
+                            if not_set && expr_uses_only_locals(&rhs, &allowed_params) {
+                                if !current_block.is_empty() {
+                                    push_object_init_block(
+                                        kd,
+                                        &prop_by_field,
+                                        target_cid,
+                                        std::mem::take(&mut current_block),
+                                    );
+                                }
+                                if let Some(p) = kd.properties.get_mut(pi) {
+                                    let mut init_expr = rhs;
+                                    specialise_raw_collection_init(program, &mut init_expr, &p.ty);
+                                    p.init = Some(init_expr);
+                                }
+                                let pi_u32 = u32::try_from(pi).unwrap_or(u32::MAX);
+                                if !kd.init_order.contains(&KInit::Property(pi_u32)) {
+                                    kd.init_order.push(KInit::Property(pi_u32));
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                    // Strip bare `return;` statements (illegal inside Kotlin `init { }`).
+                    if matches!(stmt, Stmt::Return(None)) {
+                        continue;
+                    }
+                    current_block.push(stmt);
+                }
+                if !current_block.is_empty() {
+                    push_object_init_block(kd, &prop_by_field, target_cid, current_block);
+                }
+                target.kotlin_log.push(("init", KLog::Rewrite));
+            }
+
+            let _ = hide::hide(
+                unit,
+                MemberKey::Method(clinit_id),
+                hidden_by(HideKind::Pass("static block"), MemberKey::Class(cid)),
+            );
+            changed = true;
+        }
+
+        // Also check: any uninitialised `val`/`var` properties on an object/companion that have
+        // a backing field, no initialiser, no `init` block assigning them, and a static default
+        // value (e.g. `var total: Int = 0` whose field had no `<clinit>` store because 0 is the
+        // JVM default!).
+        for &cid in &class_ids {
+            if fuel.consume(1).is_err() {
+                return changed;
+            }
+            let is_obj_or_comp = unit.class(cid).is_some_and(|c| {
+                c.kotlin.as_deref().is_some_and(|k| {
+                    matches!(
+                        k.kind,
+                        KClassKind::Object | KClassKind::DataObject | KClassKind::Companion(_)
+                    )
+                })
+            });
+            if !is_obj_or_comp {
+                continue;
+            }
+            if let Some(c) = unit.class_mut(cid) {
+                let mut assigned_in_init = BTreeSet::new();
+                if let Some(kd) = c.kotlin.as_deref() {
+                    for item in &kd.init_order {
+                        if let KInit::Block(ss) = item {
+                            collect_assigned_fields_and_props(ss, cid, &mut assigned_in_init);
+                        }
+                    }
+                }
+                if let Some(kd) = c.kotlin.as_deref_mut() {
+                    for (i, p) in kd.properties.iter_mut().enumerate() {
+                        if p.field.is_some()
+                            && p.init.is_none()
+                            && p.delegate.is_none()
+                            && !p.lateinit
+                            && !p.constant
+                            && p.get_body.is_none()
+                            && !assigned_in_init.contains(&AssignedTarget::Prop(
+                                u32::try_from(i).unwrap_or(u32::MAX),
+                            ))
+                            && p.field.is_none_or(|f| {
+                                !assigned_in_init.contains(&AssignedTarget::Field(f))
+                            })
+                        {
+                            // Kotlin requires every backing-field property not assigned in `init`
+                            // to carry an explicit initialiser; for a JVM default-initialised
+                            // field (e.g. `var total: Int = 0`, `var initialised = false`) its
+                            // initial value is the JVM default.
+                            if let Some(def_lit) = jvm_default_for_ktype(&p.ty) {
+                                p.init = Some(def_lit);
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        changed
+    }
+}
+
+fn push_object_init_block(
+    kd: &mut dexrs_ast::KotlinClassDecl,
+    prop_by_field: &BTreeMap<FieldId, usize>,
+    target_cid: ClassId,
+    block: Vec<Stmt>,
+) {
+    let mut already: BTreeSet<usize> = BTreeSet::new();
+    for item in &kd.init_order {
+        if let KInit::Property(i) = item {
+            already.insert(*i as usize);
+        }
+    }
+    let mut referenced: BTreeSet<usize> = BTreeSet::new();
+    let _ = walk::for_each_expr(&block, &mut |e| match &e.kind {
+        ExprKind::Field { field, .. } => {
+            if let Some(&pi) = prop_by_field.get(field) {
+                referenced.insert(pi);
+            }
+        }
+        ExprKind::PropertyRead {
+            prop: PropRef::Kotlin(pid),
+            ..
+        } if pid.class == target_cid => {
+            referenced.insert(pid.index as usize);
+        }
+        _ => {}
+    });
+    for pi in referenced {
+        if !already.contains(&pi) && pi < kd.properties.len() {
+            kd.init_order
+                .push(KInit::Property(u32::try_from(pi).unwrap_or(u32::MAX)));
+        }
+    }
+    kd.init_order.push(KInit::Block(block));
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum AssignedTarget {
+    Field(FieldId),
+    Prop(u32),
+}
+
+fn collect_assigned_fields_and_props(
+    stmts: &[Stmt],
+    cid: ClassId,
+    out: &mut BTreeSet<AssignedTarget>,
+) {
+    let _ = walk::for_each_expr(stmts, &mut |e| {
+        if let ExprKind::Assign { target, .. } = &e.kind {
+            match &target.kind {
+                ExprKind::Field { field, .. } => {
+                    out.insert(AssignedTarget::Field(*field));
+                }
+                ExprKind::PropertyRead {
+                    prop: PropRef::Kotlin(pid),
+                    ..
+                } if pid.class == cid => {
+                    out.insert(AssignedTarget::Prop(pid.index));
+                }
+                _ => {}
+            }
+        }
+    });
+}
+
+fn jvm_default_for_ktype(kty: &dexrs_ast::KType) -> Option<Expr> {
+    if kty.nullable || kty.flexible {
+        return Some(Expr {
+            kind: ExprKind::Lit(Literal::Null),
+            ty: JType::Null,
+            prov: None,
+        });
+    }
+    let JType::Prim(p) = kty.ty else {
+        return None;
+    };
+    let lit = match p {
+        dexrs_model::Prim::Boolean => Literal::Bool(false),
+        dexrs_model::Prim::Byte => Literal::Byte(0),
+        dexrs_model::Prim::Short => Literal::Short(0),
+        dexrs_model::Prim::Char => Literal::Char(0),
+        dexrs_model::Prim::Int => Literal::Int(0),
+        dexrs_model::Prim::Long => Literal::Long(0),
+        dexrs_model::Prim::Float => Literal::Float(0),
+        dexrs_model::Prim::Double => Literal::Double(0),
+        dexrs_model::Prim::Void => return None,
+    };
+    Some(Expr {
+        kind: ExprKind::Lit(lit),
+        ty: JType::Prim(p),
+        prov: None,
+    })
+}
+
+fn extract_static_field_store(stmt: &Stmt) -> Option<(FieldId, Expr)> {
+    let Stmt::Expr(e) = stmt else {
+        return None;
+    };
+    let ExprKind::Assign {
+        target,
+        op: None,
+        value,
+    } = &e.kind
+    else {
+        return None;
+    };
+    let ExprKind::Field { obj: None, field } = &target.kind else {
+        return None;
+    };
+    Some((*field, (**value).clone()))
+}
+
+/// Strips tail `return;` statements (including inside tail `if`/`else` arms) and turns guard
+/// clauses `if (c) { return; } rest...` into `if (!c) { rest... }` so Kotlin `init {}` blocks
+/// never contain illegal `return` statements.
+fn strip_tail_and_guard_returns(stmts: &mut Vec<Stmt>) {
+    strip_tail_and_guard_returns_at(stmts, 0);
+}
+
+fn strip_tail_and_guard_returns_at(stmts: &mut Vec<Stmt>, depth: usize) {
+    if depth >= 64 {
+        return;
+    }
+    while matches!(stmts.last(), Some(Stmt::Return(None))) {
+        stmts.pop();
+    }
+    // Fold guard clause `if (c) { return; } rest...` -> `if (!c) { rest... }`.
+    let mut idx = 0usize;
+    while idx < stmts.len() {
+        let is_guard_return = matches!(
+            stmts.get(idx),
+            Some(Stmt::If { then, else_, .. })
+                if else_.is_empty()
+                    && then.len() == 1
+                    && matches!(then.first(), Some(Stmt::Return(None)))
+        );
+        if is_guard_return {
+            let rest = stmts.split_off(idx + 1);
+            if let Some(Stmt::If { cond, then, .. }) = stmts.get_mut(idx) {
+                let mut rest_stmts = rest;
+                strip_tail_and_guard_returns_at(&mut rest_stmts, depth + 1);
+                if rest_stmts.is_empty() {
+                    stmts.pop();
+                } else {
+                    let old_cond =
+                        std::mem::replace(cond, Expr::lit(Literal::Bool(false), JType::BOOLEAN));
+                    let prov = old_cond.prov;
+                    *cond = Expr::new(
+                        ExprKind::Unary {
+                            op: JUnOp::Not,
+                            e: Box::new(old_cond),
+                        },
+                        JType::BOOLEAN,
+                        prov,
+                    );
+                    *then = rest_stmts;
+                }
+            }
+            break;
+        }
+        idx += 1;
+    }
+    if let Some(Stmt::If { then, else_, .. }) = stmts.last_mut() {
+        strip_tail_and_guard_returns_at(then, depth + 1);
+        if !else_.is_empty() {
+            strip_tail_and_guard_returns_at(else_, depth + 1);
+        }
+    }
+}
+
+fn find_first_throw_expr(stmts: &[Stmt]) -> Option<Expr> {
+    for s in stmts {
+        match s {
+            Stmt::Throw(e) => {
+                return Some(Expr {
+                    kind: ExprKind::Elvis {
+                        value: Box::new(Expr {
+                            kind: ExprKind::Lit(Literal::Null),
+                            ty: JType::Null,
+                            prov: e.prov,
+                        }),
+                        default: Box::new(dexrs_ast::ElvisDefault::Throw(e.clone())),
+                    },
+                    ty: JType::Null,
+                    prov: e.prov,
+                });
+            }
+            Stmt::If { then, else_, .. } => {
+                if let Some(e) =
+                    find_first_throw_expr(then).or_else(|| find_first_throw_expr(else_))
+                {
+                    return Some(e);
+                }
+            }
+            Stmt::Nested(inner) => {
+                if let Some(e) = find_first_throw_expr(inner) {
+                    return Some(e);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn log_once(log: &mut Vec<(&'static str, KLog)>, pass: &'static str, entry: KLog) {
+    if !log.iter().any(|(p, e)| *p == pass && *e == entry) {
+        log.push((pass, entry));
     }
 }

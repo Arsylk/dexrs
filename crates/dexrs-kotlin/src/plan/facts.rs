@@ -142,6 +142,7 @@ pub struct ProgramFacts {
     mapping_classes: BTreeMap<ClassId, MappingClass>,
     machines: BTreeMap<ClassId, MachineClass>,
     d8_lambdas: BTreeSet<ClassId>,
+    object_class_lambdas: BTreeSet<ClassId>,
     kotlin_class_lambdas: BTreeSet<ClassId>,
     function_references: BTreeSet<ClassId>,
     default_stubs: BTreeMap<MethodId, DefaultStub>,
@@ -206,11 +207,12 @@ impl ProgramFacts {
         &self.function_references
     }
 
-    /// Whether `class` is any kind of lambda-shaped class (d8/R8, `Lambda`, or function
-    /// reference).
+    /// Whether `class` is any kind of lambda-shaped class (d8/R8, kotlinc 2.x `Object` class
+    /// lambda, `Lambda`, or function reference).
     #[must_use]
     pub fn is_lambda_class(&self, class: ClassId) -> bool {
         self.d8_lambdas.contains(&class)
+            || self.object_class_lambdas.contains(&class)
             || self.kotlin_class_lambdas.contains(&class)
             || self.function_references.contains(&class)
     }
@@ -443,9 +445,13 @@ pub(crate) fn compute(
             }
         }
 
-        // 4. d8 / R8 synthetic lambda classes (KOTLIN §6.3 `lambda.d8`).
+        // 4. d8 / R8 synthetic lambda classes (KOTLIN §6.3 `lambda.d8`) and kotlinc 2.x
+        //    `Object`-extending class lambdas (kept separate from `d8_lambdas` so the fixed
+        //    `lambda.d8` census count remains identical to K1).
         if is_d8_lambda_shape(program, index, def, obj_ty) {
             facts.d8_lambdas.insert(cid);
+        } else if is_object_class_lambda_shape(program, index, def, obj_ty, &family) {
+            facts.object_class_lambdas.insert(cid);
         }
 
         // 5. `$WhenMappings` classes.
@@ -945,6 +951,120 @@ fn is_d8_lambda_shape(
     !has_inner_class_annotation(program, def)
 }
 
+/// Kotlinc 2.x `Object`-extending class lambda / SAM lambda shape (either `k = 3`
+/// `SyntheticClass` metadata or R8-stripped without `ACC_SYNTHETIC`, implementing one `FunctionN`
+/// or single-abstract-method interface, with only final/synthetic capture fields or a single
+/// `static final Self` singleton `INSTANCE` field, one constructor, and only interface-implementing
+/// or bridge methods). Kept disjoint from `d8_lambdas` so the fixed K1 census stays identical.
+fn is_object_class_lambda_shape(
+    program: &Program<'_>,
+    index: &MetadataIndex,
+    def: &ClassDef,
+    obj_ty: TypeId,
+    family: &BTreeSet<TypeId>,
+) -> bool {
+    let is_k3 = matches!(
+        index.metadata(def.id).map(|m| &m.metadata),
+        Some(KotlinMetadata::SyntheticClass(_))
+    );
+    if !is_k3 && (index.metadata(def.id).is_some() || index.error(def.id).is_some()) {
+        return false;
+    }
+    if !def.access.is_final()
+        || def.access.is_interface()
+        || def.access.is_enum()
+        || def.superclass != Some(obj_ty)
+        || def.interfaces.len() != 1
+    {
+        return false;
+    }
+    let Some(&iface) = def.interfaces.first() else {
+        return false;
+    };
+    let is_func_family = family.contains(&iface) || {
+        let idesc = program.symbols().type_desc(iface);
+        idesc.starts_with("Lkotlin/jvm/functions/Function")
+    };
+    let is_sam_iface = is_func_family
+        || program.class(iface).is_some_and(|ic| {
+            ic.access.is_interface()
+                && ic
+                    .methods
+                    .iter()
+                    .filter(|m| !m.access.is_static() && m.access.is_abstract())
+                    .count()
+                    == 1
+        });
+    if !is_sam_iface {
+        return false;
+    }
+
+    let mut has_instance = false;
+    let mut has_synth_capture = false;
+    for f in &def.fields {
+        if f.is_static {
+            if !has_instance && f.access.is_final() && program.symbols().field(f.id).ty == def.ty {
+                has_instance = true;
+            } else {
+                return false;
+            }
+        } else {
+            if !f.access.is_final() {
+                return false;
+            }
+            if f.access.is_synthetic() {
+                has_synth_capture = true;
+            }
+        }
+    }
+    // Without `k = 3` metadata, require a strong lambda indicator (`FunctionN` superinterface or
+    // synthetic capture field or `ACC_SYNTHETIC`) so real user-written classes are never matched.
+    if !is_k3 && !is_func_family && !has_synth_capture && !def.access.is_synthetic() {
+        return false;
+    }
+
+    let mut ctors = 0u32;
+    let mut impl_methods = 0u32;
+    for m in &def.methods {
+        let name = shape::name(program, m.id);
+        if name == "<init>" {
+            ctors += 1;
+        } else if name == "<clinit>" {
+            if !has_instance {
+                return false;
+            }
+        } else if m.access.is_static() {
+            return false;
+        } else {
+            impl_methods += 1;
+        }
+    }
+    if ctors != 1 || impl_methods == 0 {
+        return false;
+    }
+    if let Some(ic) = program.class(iface) {
+        let iface_names: BTreeSet<&str> = ic
+            .methods
+            .iter()
+            .filter(|m| !m.access.is_static())
+            .map(|m| shape::name(program, m.id))
+            .collect();
+        if !iface_names.is_empty() {
+            for m in &def.methods {
+                let name = shape::name(program, m.id);
+                if name == "<init>" || name == "<clinit>" {
+                    continue;
+                }
+                if !m.access.is_bridge() && !m.access.is_synthetic() && !iface_names.contains(name)
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
 fn detect_mapping_class(
     program: &Program<'_>,
     index: &MetadataIndex,
@@ -1288,6 +1408,17 @@ fn collect_singleton_holders(
     }
 }
 
+fn unwrap_check_casts(ir: &MethodIr, mut v: ValueId) -> ValueId {
+    for _ in 0..8 {
+        if let Some(Op::CheckCast { obj, .. }) = shape::def_op(ir, v) {
+            v = *obj;
+        } else {
+            break;
+        }
+    }
+    v
+}
+
 /// Maps each static field of `holder_ty` written in `<clinit>` by `composableLambdaInstance`
 /// to the block class passed as its 3rd argument.
 fn parse_holder_clinit(
@@ -1314,6 +1445,7 @@ fn parse_holder_clinit(
         let Some(&block_val) = args.get(2) else {
             continue;
         };
+        let block_val = unwrap_check_casts(ir, block_val);
         let block_ty = match shape::def_op(ir, block_val) {
             Some(Op::NewInstance { ty, .. }) => Some(*ty),
             Some(Op::StaticGet {
@@ -1330,7 +1462,8 @@ fn parse_holder_clinit(
     for inst in &ir.insts {
         if let Op::StaticPut { field, value, .. } = inst.op {
             if program.symbols().field(field).class == holder_ty {
-                if let Some(&block_cid) = call_block.get(&value) {
+                let unwrapped = unwrap_check_casts(ir, value);
+                if let Some(&block_cid) = call_block.get(&unwrapped) {
                     field_blocks.insert(field, block_cid);
                 }
             }

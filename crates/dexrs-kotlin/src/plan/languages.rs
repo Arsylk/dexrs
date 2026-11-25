@@ -511,9 +511,9 @@ pub fn languages(
     // 7. File groups (§1.3).
     let (groups, group_members) = build_file_groups(kp, program, units, &is_kotlin);
 
-    // 8. Per-unit Kotlin modes (propagated across file groups for JVM-default mode).
+    // 8. Per-unit Kotlin modes (propagated across file groups for JVM-default and concat modes).
     let jvm_default = compute_jvm_default_modes(program, units, &group_members);
-    let concat = vec![ConcatMode::Indy; n];
+    let concat = compute_concat_modes(program, units, &is_kotlin, &group_members, lift_other, fuel);
 
     // 9. Census (§6.3).
     let (census, unit_census) = census::compute(
@@ -884,6 +884,17 @@ fn check_kotlin_form(
         Some(KotlinMetadata::SyntheticClass(_))
     );
     if has_meta && !is_k3 {
+        // `dexrs-ast` cannot print `: Super(args)` on an `object` without `()`, so an object
+        // whose private `()` constructor passes non-empty arguments to `super(...)` has no
+        // printable Kotlin form and falls back to Java cleanly instead of poisoning its file group.
+        if kp.facts().objects().contains(&cid)
+            && crate::pass::objects::object_has_non_empty_super_ctor(program, kp, def)
+        {
+            let desc = program.symbols().type_desc(def.ty);
+            return Some(KotlinRefusal::new(format!(
+                "no Kotlin form: {desc}: object superclass delegation"
+            )));
+        }
         // §6.2 second bullet: check that every metadata-declared member's JVM name can be
         // produced by kotlinc (§5.1).
         return check_member_jvm_names(kp, program, def, unit_module);
@@ -990,6 +1001,56 @@ fn check_kotlin_form(
     None
 }
 
+/// Whether `name` can be printed as a Kotlin identifier (bare or backticked) without containing
+/// any character kotlinc forbids even inside backticks (`docs/KOTLIN.md` §5.1).
+pub(crate) fn is_kotlin_printable_jvm_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.chars().all(|c| c == '_')
+        && !name.chars().any(|c| {
+            matches!(
+                c,
+                '.' | ';' | '[' | ']' | '/' | '<' | '>' | ':' | '\\' | '`' | '\r' | '\n'
+            )
+        })
+}
+
+/// Checks whether a `KmProperty` getter or setter `m` on `def` has an R8-renamed JVM name that
+/// cannot be produced via `@get:JvmName`/`@set:JvmName` (because it is `open`, `abstract`,
+/// non-private interface, or `override`) and must therefore stay as a plain `fun <jvm_name>(...)`
+/// rather than folding into a Kotlin property.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "shared accessor JVM-name check mirroring check_member_jvm_names"
+)]
+pub(crate) fn accessor_jvm_name_requires_plain_fn(
+    program: &Program<'_>,
+    def: &ClassDef,
+    m: MethodId,
+    prop_name: &str,
+    is_setter: bool,
+    vis: Option<KmVisibility>,
+    modality: KmModality,
+    unit_module: &str,
+) -> bool {
+    let jvm_name = shape::name(program, m);
+    let expected = if is_setter {
+        default_setter_name(prop_name)
+    } else {
+        default_getter_name(prop_name)
+    };
+    let is_internal = vis == Some(KmVisibility::Internal);
+    if jvm_name_produced_naturally(jvm_name, &expected, is_internal, unit_module) {
+        return false;
+    }
+    let is_static = program
+        .method_def(m)
+        .and_then(|(c, i)| c.methods.get(i))
+        .is_some_and(|md| md.access.is_static());
+    matches!(modality, KmModality::Open | KmModality::Abstract)
+        || (def.access.is_interface() && vis != Some(KmVisibility::Private))
+        || (!is_static && overrides_super_method(program, def, m))
+}
+
 /// Checks `docs/KOTLIN.md` §5.1 / §6.2: every metadata-declared method of `def` must have a JVM
 /// name that kotlinc can produce (either naturally from its Kotlin name / accessor convention /
 /// `internal` module suffix / value-class mangling, or via `@JvmName` where kotlinc permits it).
@@ -1054,14 +1115,22 @@ fn check_member_jvm_names(
 
         // JVM name differs from what kotlinc produces naturally, so `@JvmName` is required.
         // kotlinc forbids `@JvmName` on `open`, `abstract`, non-private interface methods, and
-        // `override` methods.
+        // `override` methods. For R8-renamed property getters/setters whose JVM name is a legal
+        // Kotlin identifier, Kotlin can still produce the exact JVM member by printing the
+        // accessor as a plain function `fun <jvm_name>(...)` without folding it into `val`/`var`.
         let jvm_name_forbidden = matches!(modality, KmModality::Open | KmModality::Abstract)
             || (def.access.is_interface() && vis != Some(KmVisibility::Private))
             || (!m.access.is_static() && overrides_super_method(program, def, m.id));
         if jvm_name_forbidden {
-            return Some(KotlinRefusal::new(format!(
-                "no Kotlin form: {desc}: unproducible JVM name {jvm_name}"
-            )));
+            let can_print_as_plain_fn = matches!(
+                decl.kind,
+                MemberDeclKind::Getter(_) | MemberDeclKind::Setter(_)
+            ) && is_kotlin_printable_jvm_name(jvm_name);
+            if !can_print_as_plain_fn {
+                return Some(KotlinRefusal::new(format!(
+                    "no Kotlin form: {desc}: unproducible JVM name {jvm_name}"
+                )));
+            }
         }
     }
     None
@@ -1614,6 +1683,422 @@ fn compute_jvm_default_modes(
         }
     }
     modes
+}
+
+/// Per-unit string concatenation mode votes (`docs/KOTLIN.md` §4.7).
+#[derive(Clone, Copy, Default)]
+struct ConcatVotes {
+    indy: u32,
+    inline: u32,
+}
+
+impl ConcatVotes {
+    const fn merge(self, other: Self) -> Self {
+        Self {
+            indy: self.indy.saturating_add(other.indy),
+            inline: self.inline.saturating_add(other.inline),
+        }
+    }
+
+    const fn mode(self) -> ConcatMode {
+        if self.inline > self.indy {
+            ConcatMode::Inline
+        } else {
+            ConcatMode::Indy
+        }
+    }
+}
+
+/// Computes per-unit [`ConcatMode`] (`Indy` vs `Inline`) from deciding `StringBuilder` chains
+/// across Kotlin units, propagated over file groups (`docs/KOTLIN.md` §4.7).
+fn compute_concat_modes(
+    program: &Program<'_>,
+    units: &[UnitPlan],
+    is_kotlin: &[bool],
+    group_members: &BTreeMap<u32, Vec<UnitId>>,
+    lift_other: LiftOther<'_>,
+    fuel: &mut Fuel,
+) -> Vec<ConcatMode> {
+    let mut modes = vec![ConcatMode::Indy; units.len()];
+    let sb_ty = program.symbols().lookup_type("Ljava/lang/StringBuilder;");
+    let mut per_unit = vec![ConcatVotes::default(); units.len()];
+
+    for (i, u) in units.iter().enumerate() {
+        if !is_kotlin.get(i).copied().unwrap_or(false) {
+            continue;
+        }
+        if fuel.is_exhausted() {
+            break;
+        }
+        let votes = unit_concat_votes(program, u, sb_ty, lift_other, fuel);
+        if let Some(slot) = per_unit.get_mut(i) {
+            *slot = votes;
+        }
+    }
+
+    for members in group_members.values() {
+        let mut combined = ConcatVotes::default();
+        for &uid in members {
+            if let Some(&v) = per_unit.get(uid.index()) {
+                combined = combined.merge(v);
+            }
+        }
+        let mode = combined.mode();
+        for &uid in members {
+            if let Some(slot) = modes.get_mut(uid.index()) {
+                *slot = mode;
+            }
+        }
+    }
+    modes
+}
+
+/// Cap on deciding chains inspected per unit so plan time stays linear even on huge units.
+const MAX_CONCAT_VOTES_PER_UNIT: u32 = 64;
+
+fn unit_concat_votes(
+    program: &Program<'_>,
+    unit: &UnitPlan,
+    sb_ty: Option<TypeId>,
+    lift_other: LiftOther<'_>,
+    fuel: &mut Fuel,
+) -> ConcatVotes {
+    let mut votes = ConcatVotes::default();
+    let symbols = program.symbols();
+    for &cid in unit.classes() {
+        let Some(def) = program.get_class_by_id(cid) else {
+            continue;
+        };
+        for m in &def.methods {
+            if votes.indy.saturating_add(votes.inline) >= MAX_CONCAT_VOTES_PER_UNIT
+                || fuel.is_exhausted()
+            {
+                return votes;
+            }
+            if m.code.is_none() {
+                continue;
+            }
+            // Pre-filter without lifting: only lift methods that call StringBuilder.toString +
+            // append, or an invoke-custom concat site.
+            let mut has_sb_to_string = false;
+            let mut has_sb_append = false;
+            let mut has_custom = false;
+            for (_, callee, kind) in program.callees(m.id) {
+                if kind == InvokeKind::Custom {
+                    has_custom = true;
+                }
+                if let Some(sb) = sb_ty {
+                    if symbols.method(callee).class == sb {
+                        let name = shape::name(program, callee);
+                        if name == "toString"
+                            && shape::proto_desc(program, callee) == "()Ljava/lang/String;"
+                        {
+                            has_sb_to_string = true;
+                        } else if name == "append" {
+                            has_sb_append = true;
+                        }
+                    }
+                }
+            }
+            if !(has_custom || has_sb_to_string && has_sb_append) {
+                continue;
+            }
+            let Some(ir) = lift_other(m.id) else {
+                let _ = fuel.consume(8);
+                continue;
+            };
+            let cost = (ir.insts.len() as u64).max(1);
+            if fuel.consume(cost).is_err() {
+                return votes;
+            }
+            let mv = ir_concat_votes(program, &ir, sb_ty, fuel);
+            votes = votes.merge(mv);
+            if fuel.is_exhausted() {
+                return votes;
+            }
+        }
+    }
+    votes
+}
+
+/// Whether `StringBuilder.append`'s parameter type may have a mutable `toString()` (i.e. anything
+/// other than a primitive or `java.lang.String`).
+fn append_param_may_be_mutable(program: &Program<'_>, am: MethodId) -> bool {
+    let symbols = program.symbols();
+    let Some(proto) = symbols.get_proto(symbols.method(am).proto) else {
+        return true;
+    };
+    let Some(&p0) = proto.params.first() else {
+        return false;
+    };
+    !matches!(
+        symbols.type_desc(p0),
+        "Z" | "B" | "S" | "C" | "I" | "J" | "F" | "D" | "Ljava/lang/String;"
+    )
+}
+
+/// Classifies each deciding `StringBuilder` chain in `ir` as `Indy` or `Inline`, charging `fuel`
+/// proportional to scanned instructions.
+///
+/// Exposed `pub(crate)` so `pass/templates.rs` can classify individual chains by the same rule.
+pub(crate) fn classify_ir_concat_chains(
+    program: &Program<'_>,
+    ir: &dexrs_ir::MethodIr,
+    sb_ty: Option<TypeId>,
+    fuel: &mut Fuel,
+) -> BTreeMap<dexrs_model::CodeUnit, ConcatMode> {
+    use dexrs_ir::{InvokeTarget, Op, ValueId};
+
+    let mut out = BTreeMap::new();
+    if fuel.is_exhausted() {
+        return out;
+    }
+    let symbols = program.symbols();
+
+    // Count uses of each ValueId across the whole IR so we know whether a pre-SB value is a
+    // single-use anonymous temp (Indy hoisted operand) vs a shared/named local.
+    let mut use_count: BTreeMap<ValueId, u32> = BTreeMap::new();
+    for inst in &ir.insts {
+        if fuel.consume(1).is_err() {
+            return out;
+        }
+        for u in ir.uses_of(inst) {
+            *use_count.entry(u).or_insert(0) += 1;
+        }
+    }
+    for b in &ir.blocks {
+        if fuel.consume(1).is_err() {
+            return out;
+        }
+        for u in b.term.uses().into_iter().flatten() {
+            *use_count.entry(u).or_insert(0) += 1;
+        }
+    }
+
+    for b in &ir.blocks {
+        if fuel.is_exhausted() {
+            return out;
+        }
+        // Single O(|b|) precomputation per block:
+        // - `def_pos`: defining position and op for each value defined in this block
+        // - `non_trivial_prefix[i]`: count of non-Const/non-Phi instructions in `b.insts[0..i]`
+        // - `sb_inits`: positions of `StringBuilder.<init>(sb_val, [opt_arg])` per `sb_val`
+        let mut def_pos: BTreeMap<ValueId, (usize, &Op)> = BTreeMap::new();
+        let mut non_trivial_prefix: Vec<usize> = Vec::with_capacity(b.insts.len() + 1);
+        non_trivial_prefix.push(0);
+        let mut sb_inits: BTreeMap<ValueId, Vec<(usize, Option<ValueId>)>> = BTreeMap::new();
+        let mut running = 0usize;
+
+        for (pos, &iid) in b.insts.iter().enumerate() {
+            if fuel.consume(1).is_err() {
+                return out;
+            }
+            let Some(inst) = ir.inst(iid) else {
+                non_trivial_prefix.push(running);
+                continue;
+            };
+            if !matches!(inst.op, Op::Const { .. } | Op::Phi { .. }) {
+                running += 1;
+            }
+            non_trivial_prefix.push(running);
+            if let Some(dst) = inst.op.dst() {
+                def_pos.insert(dst, (pos, &inst.op));
+            }
+            match inst.op {
+                Op::Invoke {
+                    target: InvokeTarget::CallSite(_),
+                    ..
+                } => {
+                    out.insert(inst.at, ConcatMode::Indy);
+                }
+                Op::Invoke {
+                    target: InvokeTarget::Method(cm),
+                    args: c_args,
+                    ..
+                } if sb_ty.is_some_and(|sb| symbols.method(cm).class == sb)
+                    && shape::name(program, cm) == "<init>" =>
+                {
+                    let ops = ir.operands_of(c_args);
+                    if let Some(&recv) = ops.first() {
+                        sb_inits
+                            .entry(recv)
+                            .or_default()
+                            .push((pos, ops.get(1).copied()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(sb) = sb_ty else { continue };
+
+        // Walk backward from each `StringBuilder.toString()` call in this block.
+        for (ts_pos, &ts_iid) in b.insts.iter().enumerate() {
+            if fuel.consume(1).is_err() {
+                return out;
+            }
+            let Some(ts_inst) = ir.inst(ts_iid) else {
+                continue;
+            };
+            let Op::Invoke {
+                target: InvokeTarget::Method(m),
+                args,
+                ..
+            } = ts_inst.op
+            else {
+                continue;
+            };
+            if symbols.method(m).class != sb
+                || shape::name(program, m) != "toString"
+                || shape::proto_desc(program, m) != "()Ljava/lang/String;"
+            {
+                continue;
+            }
+            let Some(&sb_val) = ir.operands_of(args).first() else {
+                continue;
+            };
+            // Trace the append chain back to `new StringBuilder` in the same block.
+            let mut cur = sb_val;
+            let mut chain_iids: BTreeSet<usize> = BTreeSet::new();
+            chain_iids.insert(ts_pos);
+            let mut appended_args: Vec<(ValueId, bool)> = Vec::new();
+            let mut steps = 0usize;
+            let new_pos = loop {
+                steps += 1;
+                if steps > 512 || fuel.consume(1).is_err() {
+                    break None;
+                }
+                let Some(&(pos, op)) = def_pos.get(&cur) else {
+                    break None;
+                };
+                match op {
+                    Op::NewInstance { ty, .. } if *ty == sb => {
+                        chain_iids.insert(pos);
+                        break Some(pos);
+                    }
+                    Op::Invoke {
+                        target: InvokeTarget::Method(am),
+                        args: a_args,
+                        ..
+                    } if symbols.method(*am).class == sb
+                        && shape::name(program, *am) == "append" =>
+                    {
+                        chain_iids.insert(pos);
+                        let ops = ir.operands_of(*a_args);
+                        let (Some(&recv), Some(&arg)) = (ops.first(), ops.get(1)) else {
+                            break None;
+                        };
+                        appended_args.push((arg, append_param_may_be_mutable(program, *am)));
+                        cur = recv;
+                    }
+                    _ => break None,
+                }
+            };
+            let Some(new_pos) = new_pos else { continue };
+            if new_pos >= ts_pos {
+                continue;
+            }
+            appended_args.reverse();
+
+            // O(1) interleaved-work check via `non_trivial_prefix` and pre-indexed `sb_inits`:
+            // count chain instructions strictly inside `(new_pos, ts_pos)` and compare against
+            // `non_trivial_prefix[ts_pos] - non_trivial_prefix[new_pos + 1]`.
+            let mut chain_mid_count = chain_iids
+                .iter()
+                .filter(|&&p| p > new_pos && p < ts_pos)
+                .count();
+            let new_sb_val = b
+                .insts
+                .get(new_pos)
+                .and_then(|&iid| ir.inst(iid))
+                .and_then(|i| i.op.dst());
+            if let Some(sv) = new_sb_val {
+                if let Some(inits) = sb_inits.get(&sv) {
+                    for &(init_pos, opt_arg) in inits {
+                        if init_pos > new_pos && init_pos < ts_pos {
+                            if !chain_iids.contains(&init_pos) {
+                                chain_mid_count += 1;
+                            }
+                            if let Some(init_arg) = opt_arg {
+                                appended_args.insert(0, (init_arg, false));
+                            }
+                        }
+                    }
+                }
+            }
+            let total_non_trivial = non_trivial_prefix
+                .get(ts_pos)
+                .copied()
+                .unwrap_or(0)
+                .saturating_sub(non_trivial_prefix.get(new_pos + 1).copied().unwrap_or(0));
+            if total_non_trivial > chain_mid_count {
+                out.insert(ts_inst.at, ConcatMode::Inline);
+                continue;
+            }
+
+            // No interleaved work: deciding for `Indy` when operands are hoisted before `new_pos`
+            // in order, with either >= 2 single-use effectful operands OR >= 1 single-use effectful
+            // operand preceded by a potentially mutable operand (e.g. `"$a${b.append(\"y\")}"`).
+            let mut prev_pos: Option<usize> = None;
+            let mut hoisted_effectful = 0u32;
+            let mut saw_mutable_earlier = false;
+            let mut saw_mutable_before_hoisted = false;
+            let mut ordered = true;
+            for &(arg, may_be_mutable) in &appended_args {
+                if let Some(&(apos, aop)) = def_pos.get(&arg) {
+                    let effectful = apos < new_pos
+                        && use_count.get(&arg).copied().unwrap_or(0) == 1
+                        && matches!(
+                            aop,
+                            Op::Invoke { .. }
+                                | Op::NewInstance { .. }
+                                | Op::NewArray { .. }
+                                | Op::FilledNewArray { .. }
+                                | Op::InstanceGet { .. }
+                                | Op::StaticGet { .. }
+                                | Op::ArrayGet { .. }
+                        );
+                    if effectful {
+                        if saw_mutable_earlier {
+                            saw_mutable_before_hoisted = true;
+                        }
+                        if let Some(pp) = prev_pos {
+                            if apos < pp {
+                                ordered = false;
+                            }
+                        }
+                        prev_pos = Some(apos);
+                        hoisted_effectful += 1;
+                    }
+                }
+                if may_be_mutable {
+                    saw_mutable_earlier = true;
+                }
+            }
+            if ordered
+                && (hoisted_effectful >= 2
+                    || (hoisted_effectful >= 1 && saw_mutable_before_hoisted))
+            {
+                out.insert(ts_inst.at, ConcatMode::Indy);
+            }
+        }
+    }
+    out
+}
+
+fn ir_concat_votes(
+    program: &Program<'_>,
+    ir: &dexrs_ir::MethodIr,
+    sb_ty: Option<TypeId>,
+    fuel: &mut Fuel,
+) -> ConcatVotes {
+    let mut votes = ConcatVotes::default();
+    for mode in classify_ir_concat_chains(program, ir, sb_ty, fuel).into_values() {
+        match mode {
+            ConcatMode::Indy => votes.indy = votes.indy.saturating_add(1),
+            ConcatMode::Inline => votes.inline = votes.inline.saturating_add(1),
+        }
+    }
+    votes
 }
 
 fn unit_module_name(kp: &KotlinProgram, unit: &UnitPlan) -> Box<str> {
