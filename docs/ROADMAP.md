@@ -392,6 +392,37 @@ variants are exported with their `--kotlin-lib` jars (`docs/KOTLIN.md` §10.1).
    `delegated_property`); property folding counts reported; on the fixtures the
    recompile rate of no set of the d8 and `.r8` variants below K1's, and the execution
    oracle with no difference.
+   - **Landed (2026-11-25, Wave 2 run `K2V1`, merged on `master` as `b16b93a`; gate report
+     `.orchestration/phase4/reports/K2V1/stagegate-K2V1-2.json`).** Wave 2 (`K2a`, `K2b`,
+     `K3`, `V1`) passed `scripts/check.sh --apk` cleanly with exit 0 (2,879 debug, 365
+     release `dexrs-deobf`, and 46 APK tests passed, 0 failed), Java byte-identical to
+     `k1-base` (`e671d0e`) on all 192 fixtures (default, `--no-tidy`, `smart-naming`,
+     `string-decrypt`), hink (5,303 files) and mobywatel (90,759 files), plugin neutrality
+     clean (192 Java + 80 Kotlin DEX fixtures), 1-vs-16 thread determinism 0 diffs across 80
+     Kotlin fixtures, hink and mobywatel (90,727 files, 318.7 s @ 1t / 53.0 s @ 16t — under
+     the 90 s 16-thread budget, 0 panics), and all 21 fixed census candidate counts matching
+     K1 identically (mobywatel: 18,991 Kotlin candidate units, 4,629 Java fallbacks:
+     `K4` 2,220, `K3` 1,536, `K1` 726, `K2a` 147).
+   - K2a mobywatel results (strict D11 with only `{K4}` deferred | in-Kotlin): 0 `@Metadata`
+     in Kotlin units (35,865 stripped); 0 `areEqual(` in hidden data-class `equals`;
+     `data_class` 80.83% (9,792/12,115; in-Kotlin 83.86%); `data_object` 94.51% (6,441/6,815;
+     in-Kotlin 99.97%); `object` 79.05% (736/931; in-Kotlin 99.86%); `companion` 88.52%
+     (1,380/1,559; in-Kotlin 99.93%); `delegated_property` 29.88% (153/512; in-Kotlin 37.87%);
+     property folding 48,005 total (45,213 property, 915 custom accessor, 783 Java property
+     syntax, 485 top-level, 380 `@JvmField`, 167 delegated, 58 `lateinit`, 4 `$annotations`).
+   - Combined Wave 2 Kotlin fixture recompile (`kotlin_recompile.rs`): d8 35.4% (146/412,
+     kt-cov 47.3%, 6 `SYNTAX`, 0 per-set regressions vs K1: `basics` 86.7%, `objects` 86.7%,
+     `control` 84.2%, `multifile` 94.7%, `classes` 92.3%, `concat18` 78.6%, `jvmdefault`
+     81.2%, `strings` 81.8%); `.r8` 28.9% (121/419, kt-cov 48.3%, 0 `SYNTAX`; one per-set
+     regression: `r8 lambdas` 1.9% [1/53, kt-cov 100.0%] vs K1 36.4% [4/11]). Automated Kotlin
+     exec oracle (`kotlin_exec.rs`): 2,643 executed calls across default 7 d8 sets (0 diffs)
+     and 6,483 across all 20 sets on d8+r8 (0 behavioral diffs).
+   - Tracked follow-ups (out-of-ownership / post-Wave-2): `dexrs-ast` missing forms (object
+     superclass delegation `: Super(args)` without `()` [74 fallbacks], custom-accessor
+     `field` [79 refusals], `this::x.isInitialized` [2], local delegated `by` on
+     `Stmt::Declare`, suppressing body methods inside `annotation class`); R8-inlined/stripped
+     `delegated_property` (124 refusals) and `data_class` non-property primary params (985
+     refusals) / no primary constructor (799); 6 d8 `SYNTAX` diagnostics.
 3. **K2b. Expressions.** Owns `pass/{intrinsics,defaults,when_,templates,nullsafe,exprs}.rs`
    (§4.5 to §4.8, §4.13, §4.14). Depends on K1 and K0. Acceptance, on mobywatel's candidate
    units: at least 90% of the `$default` bridges (1,778) and `$default` constructors (1,472)
@@ -405,6 +436,21 @@ variants are exported with their `--kotlin-lib` jars (`docs/KOTLIN.md` §10.1).
    variants), `checkNotNullExpressionValue` (17) and non-null-cast `checkNotNull` rewritten
    (census `param_check`, `expression_check`, `non_null_cast`) or listed with its refusal, and the recompile and
    execution conditions of K2a.
+   - **Landed (2026-11-25, Wave 2 run `K2V1`, `b16b93a`; gate report
+     `.orchestration/phase4/reports/K2V1/stagegate-K2V1-2.json`).** Mobywatel results (strict
+     D11 | in-Kotlin): `default_stub` 79.20% (1,215/1,534; in-Kotlin 92.26%); `default_ctor`
+     87.75% (1,074/1,224; in-Kotlin 92.27%); `when_mapping` 48.20% (349/724; in-Kotlin
+     66.73%); `are_equal` 64.44% (22,687/35,205; in-Kotlin 74.42%; all 7,800 remaining
+     Kotlin-unit calls logged with refusal); `concat` unrewritten 8.51% (1,206/14,167;
+     in-Kotlin unrewritten 0.36%, 47/13,008); `param_check_added` = 42,299. Fixtures: d8
+     `param_check` 163/227, `expression_check` 18/27, `non_null_cast` 0/3 (all 3 in K4-deferred
+     `RuntimeKt`), `concat` 97/97 d8 and 79/79 r8 in Kotlin units (0% unrewritten). Recompile
+     and exec as under K2a above.
+   - Tracked follow-ups: `dexrs-ast` missing forms — structural `==`/`!=` AST node (27,920
+     `areEqual` refusals), `non_null: bool` on `ExprKind::Cast`, named constructor default
+     arguments on `ExprKind::New`/`KCall` (1,839 `$default` call refusals), and `@JvmOverloads`
+     on constructors (113 refusals); plus remaining K1/K2a/K3 Java fallbacks in candidate
+     denominators.
 4. **K3. Lambdas and Compose.** Owns `pass/{lambdas,compose}.rs` (§4.3, its creation-site
    fold `fold_at_site` included, without the suspend-lambda row, which is K4's; and §4.4 with
    `compose::plan_check`, `compose::holder_plan_check` and `compose::elision`, §6.2: among
@@ -429,6 +475,28 @@ variants are exported with their `--kotlin-lib` jars (`docs/KOTLIN.md` §10.1).
    reason; on mobywatel the units that fall back for `compose: remember: ..`, `compose: key:
    ..` and `compose: singletons` are counted; the recompile and execution conditions of
    K2a.
+   - **Landed (2026-11-25, Wave 2 run `K2V1`, `b16b93a`; gate report
+     `.orchestration/phase4/reports/K2V1/stagegate-K2V1-2.json`).** All `docs/KOTLIN.md` §9
+     Compose facts settled on kotlinc 2.4.21 + compose-compiler-plugin + runtime 1.7.6 and
+     folded into `docs/KOTLIN.md` §4.4 & §9; `k3_compose.rs` passes 11/11 (including
+     separated `clean-compose.dex`, `remember`, `key`, singletons, refused cases, and
+     `--compose-plain`). Mobywatel results (strict D11 | in-Kotlin): `lambda.d8` 8.52%
+     (1,274/14,957; in-Kotlin 53.28%); `lambda.kotlin_class` 11.42% (66/578; in-Kotlin
+     19.88%); `function_reference` 1.56% (3/192; in-Kotlin 8.82%); `compose.restart_group`
+     0.07% (2/3,018; in-Kotlin 100.00%); `compose.trace` 0.76% (68/8,984; in-Kotlin 89.47%);
+     72 `/* dex-rs: Compose boilerplate elided */` markers across `.kt` files (74 composable
+     signature rewrites, 0 `compose: stub`); mobywatel Compose fallbacks 1,536 first-reason
+     (`unknown composer member` 686 [1,119 multi-reason], `singletons` 314 [502], `callee in
+     Java unit` 264, `remember` 173 [367], `key` 0). K0 `compose` set: d8 recompile 28.6%
+     (2/7, kt-cov 7/112 = 6.2%), `--compose-plain` d8 0/7 / r8 1/7 with every composable unit
+     sent to Java (`compose`).
+   - Tracked follow-ups: Compose 1.8+ contract decision (`docs/KOTLIN.md` §4.4 / §6.2(e) &
+     `docs/VERIFY.md` §6.3 check 2) for inlined `@Composable inline` UI `Composer` members
+     (686 first-reason / 1,119 multi-reason fallback units) and strong-skipping `remember`
+     phis (173 / 367); K0 `compose` fixture split (separate mandated refusal cases `Defaulted`
+     and `KeyReturn` out of `fixtures/src/kotlin/compose/Compose.kt` so valid composables in
+     `ComposeKt`/`LambdasKt`/`Screen` are not forced to Java by per-unit fallback); `r8
+     lambdas` recompile regression (1.9% vs K1 36.4%).
 5. **K4. Coroutines and R8 inversions.** Owns `crates/dexrs-kotlin/src/coroutines/` (the
    inversion, `plan_check`, the suspend-lambda and restricted-lambda rows, `suspendCoroutine`,
    merged continuations) and `pass/r8.rs` (§4.15). Depends on K1, K0 and K3: the suspend-lambda
@@ -458,6 +526,26 @@ variants are exported with their `--kotlin-lib` jars (`docs/KOTLIN.md` §10.1).
    every exported file but `report.json` equal to `off`'s and `report.json` differing only by
    its `verify` section; with `enforce` the fixture exports equal to `off`'s apart from
    `report.json`.
+   - **Landed (2026-11-25, Wave 2 run `K2V1`, `b16b93a`; gate report
+     `.orchestration/phase4/reports/K2V1/stagegate-K2V1-2.json`).** Java fixtures pass 100.0%
+     tier-1 acceptance (`java_fixtures.rs`: 559/559 d8 debug, 566/566 d8 release, 608/608 R8;
+     0 rejections, 0 unverified; 0 tier-2 methods). Mutation sensitivity (`mutation.rs`) kills
+     1,278/1,278 non-equivalent mutants (0 surviving) across all 8 operators. Mode invariants
+     hold: `--verify off` byte-identical to `k1-base` (`e671d0e`); `--verify report` has 0
+     non-report diffs across all 192 fixtures, hink (5,303 files) and mobywatel (90,759
+     files); `--verify enforce` has 0 non-report diffs across all 66 Java fixtures. Real APKs
+     (`--target java --verify report`, `--threads 3`): hink tier-1 18,341/19,980 accepted
+     (1,636 rej = 8.18%, 0 budget, 3 `no_lowering`; hidden absorbed 576/576, regenerated
+     1,381/1,438 [2.22% rej]; wall 3.84 s -> 5.16 s, +34.3%); mobywatel tier-1
+     406,812/454,434 accepted (46,029 rej = 10.12%, 0 budget, 1,593 `no_lowering`; tier-2
+     9/14 [5 rej = 35.71%]; hidden absorbed 40,314/40,490 [0.07% rej], regenerated
+     26,637/28,634 [1.43% rej]; wall 51.82 s -> 71.77 s, +38.5%).
+   - Tracked follow-up: Kotlin fixtures under `--target java` have 10 tier-1 rejections on d8
+     (1,310/1,320 = 99.24%, 0 unverified) and 27 on R8 (1,290/1,317 = 97.95%, 0 unverified),
+     allowlisted in `crates/dexrs-verify/tests/java_fixtures.rs` — includes genuine
+     pre-existing Java-target decompiler bugs in `e671d0e` (such as `Planet`/`Day`/`Mode.<clinit>`
+     enum `$ENTRIES` fallback printing `MERCURY(0.0d, 0.0d)`) deferred until after Phase 4
+     because fixing Java output violates `docs/KOTLIN.md` §10.5 byte-identity vs `k1-base`.
 7. **V2. Verifier for Kotlin.** Owns `crates/dexrs-verify/src/kotlin/` (the Kotlin lowering,
    the regeneration of hidden members, the coroutine and Compose checks of §6). Depends on
    V1, K2a, K2b, K3 and K4. Acceptance: in `report` mode on the d8 and `.r8` variants of

@@ -788,12 +788,13 @@ they store the record in `MethodAst::compose`, which the verifier reads (`docs/V
 §6.3). For a composable, `kir_of` is `ir_of` (a composable is never a state machine), so the
 AST's provenance and the record name the same instructions.
 
-The `$changed` *slot* of a parameter is its index in the plugin's slot order: the value
-parameters in order (context receivers first), then the extension receiver, then the dispatch
-receiver (each receiver takes a slot, prior art §15.1; the order of the receivers *(to
-confirm, §9)*). Slot `n` occupies bits `3j + 1 .. 3j + 3` of `$changed_w`, the `w`-th
-`$changed` parameter, with `w = n / 10` and `j = n % 10`; `$dirty_w` is the value the method
-builds from `$changed_w` and the `changed` tests (the plugin's `$dirty`, `$dirty1`, ..).
+The `$changed` *slot* of a parameter is its index in the plugin's slot order: `context
+parameters -> extension receiver -> value parameters -> dispatch receiver (this)` (each
+receiver takes a slot; settled in K3 on kotlinc 2.4.21 + compose-compiler-plugin + runtime
+1.7.6, §9). Slot `n` occupies bits `3j + 1 .. 3j + 3` of `$changed_w`, the `w`-th `$changed`
+parameter, with `w = n / 10` and `j = n % 10`; `$dirty_w` is the value the method builds from
+`$changed_w` and the `changed` tests (the plugin's `$dirty`, `$dirty1`, ..). The `$default`
+bitmask indexes value parameters only, skipping context parameters and the extension receiver.
 
 With `--compose-plain` (`DecompileOptions::compose_plain`, `KotlinOptions::compose_plain`)
 no row of this section runs except the stability row's plain form, and every unit that declares or calls a composable prints as
@@ -809,11 +810,20 @@ that output is exact.
 | defaults group | `if (($changed & 1) == 0 \|\| c.getDefaultsInvalid()) { defaults }` between `startDefaults` and `endDefaults`; or, without a group, each `if (($default & b) != 0) p = e` at the start of the non-skipping branch (the 2.4.21 plugin's form for `n: Int = 3`, checked), with `$dirty`'s bits for `p` set from `$default` | each default assignment reads only earlier parameters, constants, statics and composable calls | the default expressions move into the parameter list | a defaults group with other statements |
 | `remember` | `v = c.rememberedValue(); if (invalid \|\| v == Composer.Companion.getEmpty()) { v = calc; c.updateRememberedValue(v) }`, with `invalid` absent (`remember { calc }`) or an OR, in evaluation order, of *key tests*: a *keyed test* `c.changed(k)` or `c.changedInstance(k)`, which the 2.4.21 plugin emits for a key that is not a parameter or is an unstable parameter, or an *intrinsic test* `($dirty_w & (7 << s)) == (2 << s)` with `s = 3j + 1`, `0 ≤ j < 10`, which it emits for a key that is a stable parameter of the composable (`remember(m) { .. }` with `m: Model` a parameter gives `($dirty & 14) == 4`, checked) | each keyed test's `k` is its key; each intrinsic test names slot `10w + j`, which is the slot of a real parameter (a value parameter or a receiver) of the composable, and that parameter has no default (the plugin assigns a parameter only in its default block, so the key's value is the method's parameter value wherever the test stands); `calc` reads no `$dirty` bit and no mask. The intrinsic test is mapped back as decided (§11, D10): the canonical check of `docs/VERIFY.md` §6.3 compares the printed keys, a parameter among them, with the tests | `remember(k_1, ..) { calc }`, the keys in the order of their tests: a keyed test's `k`; an intrinsic test's parameter by its printed name, `this` for a receiver (`this@C` for the dispatch receiver of a member extension) | an intrinsic test of another form (another mask or compared constant, the `Uncertain`-state form of a body that cannot skip), one whose slot is no real parameter, or one naming a defaulted parameter: the signature row refuses and the unit is Java (`compose: remember: <what>`) |
 | replace group | `c.startReplaceGroup(KEY)` .. `c.endReplaceGroup()` (or `startReplaceableGroup`/`endReplaceableGroup`) paired on each path through a conditional region; the 2.4.21 plugin brackets each branch of an `if` that holds a composable call so, an empty branch included (checked) | every start has one end on each path from it, in the same branch, with only the region between | both removed | a start without its end on some path |
-| movable group (`key`) | `c.startMovableGroup(KEY, o)` .. `c.endMovableGroup()`, which `key(k) { .. }` compiles to (checked), `o` being the one key (boxed when its type is primitive, as kotlinc boxes an `Any?` argument) or, for several keys, the root of a tree of `c.joinKey(a, b)` calls whose leaves, left to right, are the keys *(to confirm, §9)* | `KEY` is a constant; the start has one end on every path from it, in the same branch, with only the block's region between, and no `return`, `break` or `continue` leaves the region; the `joinKey` results are used only by the tree and the start; the block's value is unused | `key(k_1, ..) { body }` (`Stmt::ComposeKey`, §8, decided §11, D12), the keys the tree's leaves in order; the start, the end and the `joinKey` calls removed | an exit from inside the region, a used value, a start without its end on some path: the unit is Java (`compose: key: <what>`) |
+| movable group (`key`) | `c.startMovableGroup(KEY, o)` .. `c.endMovableGroup()`, which `key(k) { .. }` compiles to (checked), `o` being the boxed value directly for 1 key, `c.joinKey(a, b)` for 2 keys, or a left-nested `joinKey` tree with leaves left-to-right and primitives boxed for 3+ keys (settled in K3, §9) | `KEY` is a constant; the start has one end on every path from it, in the same branch, with only the block's region between, and no `return`, `break` or `continue` leaves the region; the `joinKey` results are used only by the tree and the start; the block's value is unused | `key(k_1, ..) { body }` (`Stmt::ComposeKey`, §8, decided §11, D12), the keys the tree's leaves in order; the start, the end and the `joinKey` calls removed | an early `return` inside `key` (emits `endMovableGroup()` before returning) or other exit from inside the region, a used value, a start without its end on some path: the unit is Java (`compose: key: <what>`) |
 | composable lambda | `rememberComposableLambda(KEY, tracked, block, c)` / `composableLambda(c, KEY, tracked, block)` / `composableLambdaInstance(KEY, tracked, block)`, `block` the creation at that one site of a lambda class of §4.3; or a getter call of a singleton holder (the next row) | `KEY` and `tracked` are constants (they have no source meaning, prior art §15.4); the creation has no other use | the block as a `@Composable` lambda (`KLambda::composable`, its `origin` the block's class), folded by §4.3's `fold_at_site`; the wrapper call removed | none |
-| singleton holder | the plugin's `ComposableSingletons$<File>Kt` (prior art §15.1), by shape: an `object` by metadata whose fields other than `INSTANCE` are each set once in its `<clinit>`, after `INSTANCE`, by `composableLambdaInstance(KEY, tracked, new C())` with `C` a lambda class of §4.3 that captures nothing, and whose methods other than `<clinit>` and its constructor each only return one of those fields (the *getters*) *(shape and unit placement to confirm, §9)* | every getter is called at exactly one site (`xrefs`, with `StagePlan::added_refs`), on `INSTANCE`, in a method of a unit of the holder's file group (§1.3) that the plan makes Kotlin; nothing else names the holder or its fields | each getter call prints as the composable lambda of its block class `C` (the previous row); the holder is hidden (`KotlinHide::ComposeSingletons`) and prints nothing, since the plugin writes it again from the printed lambdas, under the same name, for the same file; a unit holding only the holder prints no text | a getter called at no site or at several, a site in a Java unit or in another file group: the holder's unit and every unit naming it are Java (`compose: singletons`), since a printed holder would clash with the one the plugin writes |
-| composable call | a call whose last arguments are `c`, the `$changed` mask expressions and, for a callee with defaults, its `$default` masks; or `invoke` of a `Function` family interface on a value whose Kotlin type is a function type the metadata annotates `@Composable` (`KmType::annotations` holds `androidx/compose/runtime/Composable`), with `c` and the boxed mask (`Integer.valueOf`) as its last arguments (`content()` for `content: @Composable () -> Unit` compiles so, checked) | the callee is a composable (by metadata, a program method in a unit the plan makes Kotlin or a `--kotlin-lib` declaration), or the value's type is such a function type; each `$default` mask is a constant, and each argument in a position whose `$default` bit is set is the zero value of its JVM type, the placeholder the plugin passes *(to confirm, §9)* | the call without the Composer and masks and without the arguments whose `$default` bit is set (`KCall::composable`, its `args` the others; for a function value, the invocation `content()`, whose `KFunType::composable` is set) | a callee that is not a composable by metadata, or lies in a Java unit; a `$default` mask that is not a constant: the unit is Java |
+| singleton holder | the plugin's `ComposableSingletons$<File>Kt` (prior art §15.1), by shape: a `k = 3` (`SyntheticClass`, not `k = 1` `object`) class in its own `UnitId` in the same package and `.kt` `SourceFile`, whose fields other than `INSTANCE` are each set once in its `<clinit>`, after `INSTANCE`, by `composableLambdaInstance(KEY, tracked, new C())` followed by `Op::CheckCast` to `FunctionN` before `sput-object` with `C` a lambda class of §4.3 that captures nothing, and whose methods other than `<clinit>` and its constructor each only return one of those fields (the *getters*) (settled in K3, §9) | every getter is called at exactly one site (`xrefs`, with `StagePlan::added_refs`), on `INSTANCE`, in a method of a unit of the holder's file group (§1.3) that the plan makes Kotlin; nothing else names the holder or its fields | each getter call prints as the composable lambda of its block class `C` (the previous row); the holder is hidden (`KotlinHide::ComposeSingletons`) and prints nothing, since the plugin writes it again from the printed lambdas, under the same name, for the same file; a unit holding only the holder prints no text | a getter called at no site or at several, a site in a Java unit or in another file group: the holder's unit and every unit naming it are Java (`compose: singletons`), since a printed holder would clash with the one the plugin writes |
+| composable call | a call whose last arguments are `c`, the `$changed` mask expressions and, for a callee with defaults, its `$default` masks; or `invoke` of a `Function` family interface on a value whose Kotlin type is a function type the metadata annotates `@Composable` (`KmType::annotations` holds `androidx/compose/runtime/Composable`), with `c` and the boxed mask (`Integer.valueOf`) as its last arguments (`content()` for `content: @Composable () -> Unit` compiles so, checked) | the callee is a composable (by metadata, a program method in a unit the plan makes Kotlin or a `--kotlin-lib` declaration), or the value's type is such a function type; each `$default` mask is a constant (indexing value parameters only, skipping context parameters and extension receiver), and each omitted defaulted argument passes the zero value of its JVM type (settled in K3, §9) | the call without the Composer and masks and without the arguments whose `$default` bit is set (`KCall::composable`, its `args` the others; for a function value, the invocation `content()`, whose `KFunType::composable` is set) | a callee that is not a composable by metadata, or lies in a Java unit; a `$default` mask that is not a constant: the unit is Java |
 | stability field | a `public static final int $stable` field, in a class with metadata, that the metadata does not name, never written or written once in `<clinit>` by a constant (or with that constant as its DEX static value); the plugin adds it to every public class of a module it compiles, composable or not (`class Model(val name: String)` gets `$stable` never written, `class Unstable(var x: Int)` gets `$stable = 8` in `<clinit>`, checked) | under elision (the default): the unit is compiled with the plugin, which writes the field again with the stability it infers | under elision: hidden (`KotlinHide::ComposeStability`), listed in the report as a Compose regeneration; the class's methods are not marked, since the field is not code. Under `--compose-plain` (no plugin): printed as `` const val `$stable`: Int = v `` in the class's companion object (one added when the class has none, an addition §5.2 allows), which kotlinc compiles to a `public static final int $stable` field of the class with that constant (checked) | under `--compose-plain`, a `$stable` written by anything but one constant: the unit is Java (reason `compose`) |
+
+**Open design note (Compose 1.8+, observed on mobywatel in K3).** Inlined `@Composable inline`
+UI functions (`Column`, `Row`, `Box`, `Layout`) emit direct non-boilerplate `Composer` calls
+(`getInserting`, `getApplier`, `createNode`, `startReusableNode`, `useNode`, `endNode`,
+`consume`, `apply`) in ~85% of mobywatel restart groups (`686` first-reason / `1,119`
+multi-reason fallback units under §6.2(e) and `docs/VERIFY.md` §6.3 check 2), and
+strong-skipping `remember(p)` emits 2/3-way boolean phis over `$dirty` (`173` first-reason /
+`367` multi-reason fallback units). Supporting either requires an explicit contract decision
+extending §4.4, §6.2(e), and `docs/VERIFY.md` §6.3.
 
 Verifier: canonicalise, with the checks of `docs/VERIFY.md` §6.3: `remember` keys, `key`
 blocks and composable lambdas compare through the pseudo-instructions `RememberKeys`,
@@ -1033,8 +1043,11 @@ the member that absorbed it, four-space layout).
   function whose metadata name differs); a property's accessors `get`/`set`/`is` + the name
   (prior art §4.1) or `@get:JvmName`/`@set:JvmName`; an `internal` member's `name$module`
   suffix from the unit's module name (§10.2); a value-class mangled name from its parameters
-  (§4.11). A member whose JVM name none of these produces makes its class have no Kotlin form
-  (§6.2).
+  (§4.11). R8-renamed property getters and setters whose JVM name is a valid Kotlin identifier
+  (no forbidden JVM characters) print as plain `fun <jvm_name>(...)` (leaving the property
+  unfolded, or folding a data class's backing field as `private val`) rather than falling back
+  as an unproducible JVM name. A member whose JVM name none of these produces makes its class
+  have no Kotlin form (§6.2).
 - **Packages and imports.** `package` and `import` segments are escaped like names. Kotlin's
   default imports (`kotlin.*`, `kotlin.collections.*`, `kotlin.ranges.*`, `kotlin.sequences.*`,
   `kotlin.text.*`, `kotlin.io.*`, `kotlin.annotation.*`, `kotlin.comparisons.*`,
@@ -1215,8 +1228,12 @@ Tiers 2 to 4 carry their marker comment. The stub bodies of tiers 3 and 4 in Kot
 A Kotlin unit prints as Java, by the Java pipeline from the start (§1.2), when one of these
 holds, each a report reason `kotlin: java fallback: <reason>`:
 
-- a class of the unit has no Kotlin form (§1.2, §5.2);
-- a member's JVM name cannot be produced (§5.1);
+- a class of the unit has no Kotlin form (§1.2, §5.2); objects with non-empty superclass
+  constructor delegation arguments fall back as `no Kotlin form: <desc>: object superclass
+  delegation` until `dexrs-ast` supports `: Super(args)` on `object`;
+- a member's JVM name cannot be produced (§5.1; R8-renamed property getters/setters whose JVM
+  name is a valid Kotlin identifier print as plain `fun <jvm_name>(...)` instead of falling
+  back);
 - a coroutine machine of the unit is refused (§4.2, D3 (i)), a suspend call of a callee in a
   Java unit among the refusals (§1.2; reason `coroutine: ..`);
 - a class's `<clinit>` holds a statement that no row of §4.1, §4.9, §4.10, §4.12 or the enum
@@ -1281,18 +1298,23 @@ paired with `FALLBACK_PREFIX`) holding the reason's text after `kotlin: java fal
   `<clinit>`, except a class a fold hides with its members (a mapping class, a lambda class,
   a continuation class, a Compose singleton holder), whose `<clinit>` is regenerated or
   absorbed with it. It holds when
-  (a) the class is an object (metadata kind `object`, or §4.10's object shape) or has a
-  companion (by metadata, or §4.10's companion shape), and `<clinit>` first creates the object
-  or companion and stores it into its field as §4.10's rows recognise, so that the rest
-  becomes, in order, property initialisers and `init` blocks of the object or companion
-  (kotlinc compiles companion initialisers and `init` blocks into the outer class's
-  `<clinit>`, §9); or
+  (a) the class is an object (metadata kind `object`, or §4.10's object shape), a companion
+  itself (including interface companions copying `Comp.$$INSTANCE`), or has a companion (by
+  metadata, or §4.10's companion shape), and `<clinit>` creates the object or companion and
+  stores it into its field as §4.10's rows recognise (for a companion `<clinit>`, outer
+  `$$delegatedProperties`/`$stable`/static stores may precede `Companion = new Companion(null)`
+  when `Companion` is unread before its store), so that the rest becomes, in order, property
+  initialisers and `init` blocks of the object or companion (kotlinc compiles companion
+  initialisers and `init` blocks into the outer class's `<clinit>`, §9); or
+  (a2) the class is a `k = 3` (`SyntheticClass`) kotlinc 2.x SAM/class-lambda singleton whose
+  `<clinit>` only creates and stores its `static final` self-typed `INSTANCE` field; or
   (b) `<clinit>` has no handler and no branch, and each of its instructions either stores a
   static field that a row places (the backing field of a `KmProperty` of the class or of the
-  facade, §4.9; the `$$delegatedProperties` array and the `$delegate` fields, §4.12;
-  `$VALUES`, `$ENTRIES` and the entry fields of an enum, §4.1 and the enum rows; `$stable`,
-  §4.4) or defines a value used only by instructions up to and including the next such store,
-  so that each stretch between two stores prints as one initialiser.
+  facade, §4.9; the `$$delegatedProperties` array, including `FilledNewArray` initialisers,
+  and the `$delegate` fields, §4.12; `$VALUES`, `$ENTRIES` and the entry fields of an enum,
+  §4.1 and the enum rows; `$stable`, including Compose `$stable` expressions such as
+  `Other.$stable | 8`, §4.4) or defines a value used only by instructions up to and including
+  the next such store, so that each stretch between two stores prints as one initialiser.
   Otherwise it refuses with `clinit: <the first instruction it cannot place>`. An initialiser
   with a branch (`val x = if (c) a else b` at top level) is refused by (b) in Phase 4.
 
@@ -1609,10 +1631,10 @@ a row is exact or absent.
 | the `SafeContinuation`, `intercepted` and probe roles under renaming | §4.2 | K4, on `.r8o` |
 | merged continuations (`CoroutineStateMachineMergeCandidates`, R8 2026) in the R8 the corpus uses | §4.15 | **Confirmed in K0** (`fixtures/README.md`): R8 9.5.28 horizontally merges `SuspendLambda` subclasses via synthetic `byte $r8$classId` (renamed `e`) in `coroutines.r8o`, `coroutinesx.r8o` and `runtime.r8o` (no `ContinuationImpl` merged); K4 |
 | R8 `--classfile` with `-applymapping` reproducing the DEX variant's renaming | §10.1 | **Confirmed in K0** (`fixtures/README.md`): reproduces DEX renaming on 863/864 shared classes (1 exception: `kotlin.Pair` in `multifile`), 19/20 entry-class and `main()` parity |
-| the `$changed` slot order of receivers (value parameters, context receivers first, then the extension receiver, then the dispatch receiver), and the intrinsic `remember` test's form for a receiver and for a slot of `$changed1` | §4.4, slots and `remember` row | K3, on K0's `compose` set |
-| `key` with several keys passes a tree of `joinKey` calls whose leaves are the keys in order; a primitive key is boxed | §4.4 movable-group row | K3, on K0's `compose` set |
-| a composable call that omits a defaulted argument passes its JVM type's zero value with the `$default` bit set | §4.4 composable-call row | K3, on K0's `compose` set |
-| the singleton holder's shape (an `object` with metadata, fields set once in `<clinit>`, one getter per field) and whether it is its own unit (`docs/DECOMPILE.md` §2) or joins its users' | §4.4 holder row | K3, on K0's `compose` set |
+| the `$changed` slot order of receivers and the intrinsic `remember` test's form for a receiver and for a slot of `$changed1` | §4.4, slots and `remember` row | **Confirmed in K3 (correction to §4.4 draft)** on kotlinc 2.4.21 + compose-compiler-plugin + runtime 1.7.6: slot order is `context parameters -> extension receiver -> value parameters -> dispatch receiver (this)` (`Int.Badge` slot 0, `Screen.Header` `level=0`/`this=1`, `Screen.Row` `ext=0`/`width=1`/`this=2`, `Twelve` `p12=11` in `$changed1`) |
+| `key` with several keys passes a tree of `joinKey` calls whose leaves are the keys in order; a primitive key is boxed | §4.4 movable-group row | **Confirmed in K3**: 1 key passes boxed value directly; 2 keys pass `c.joinKey(a, b)`; 3+ keys pass left-nested `joinKey` tree with leaves left-to-right and primitives boxed; early `return` inside `key` emits `endMovableGroup()` before returning and is refused (`compose: key: ..`) |
+| a composable call that omits a defaulted argument passes its JVM type's zero value with the `$default` bit set | §4.4 composable-call row | **Confirmed in K3**: `$default` bitmask indexes value parameters only (skipping context params and extension receiver); omitted defaulted arguments pass JVM zero values |
+| the singleton holder's shape and unit placement (`docs/DECOMPILE.md` §2) | §4.4 holder row | **Confirmed in K3**: `ComposableSingletons$<File>Kt` carries `k = 3` (`SyntheticClass`, not `k = 1` `object`), initializes fields in `<clinit>` via `composableLambdaInstance(KEY, tracked, new Block())` + `Op::CheckCast` to `FunctionN` before `sput-object`, in its own `UnitId` in the same package and `.kt` `SourceFile` |
 
 The design's verification (2026-11-18, kotlinc 2.4.21, the Compose plugin bundled with it
 against runtime 1.7.6, R8 9.5.28 in the `.r8o` configuration) settled the others, and the rows

@@ -970,7 +970,9 @@ tests. The pieces:
     all 20 `.r8s` variants), `tests/plan.rs`, `tests/apk_plan.rs` (`#[ignore]`,
     real-APK runtime map and census), `tests/check.rs` and
     `tests/check_kotlinc.rs` (kotlinc 2.4.21 + `javap -c` ground-truth tests of
-    `check_kotlin` and legalise).
+    `check_kotlin` and legalise), plus Wave 2 pass suites (`tests/k2a.rs`,
+    `tests/k2a_fixes.rs`, `tests/k2b_expressions.rs`, `tests/k3_lambdas.rs`,
+    `tests/k3_compose.rs`, and `#[ignore]` `tests/k3_apk.rs`).
   - `dexrs-ast`: `tests/kotlin.rs` (every §5.1–§5.6 printer rule, all 37 mapped
     JDK builtins verified with `javap -c`, nested `/*` escaping, and Compose
     forms compiled with `compose-compiler-plugin.jar`).
@@ -979,9 +981,22 @@ tests. The pieces:
     determinism, `Pass::targets`, smart-naming under Kotlin, `VerifyMode`),
     `tests/kotlin_recompile.rs` (kotlinc recompile oracle over `ktcheck serve` +
     `javacheck` on d8, `.r8`, and `compose --compose-plain`; respects
-    `DEXRS_ORACLE_SETS`, `DEXRS_KOTLIN_VARIANTS` and `DEXRS_ORACLE_FRESH`), and
+    `DEXRS_ORACLE_SETS`, `DEXRS_KOTLIN_VARIANTS` and `DEXRS_ORACLE_FRESH`),
+    `tests/kotlin_exec.rs` (automated Kotlin execution-equivalence oracle over
+    `ktcheck serve` + `javacheck exec`, comparing original and decompiled
+    Kotlin methods side by side across the default 7 d8 sets — `basics`,
+    `classes`, `concat18`, `control`, `legacy`, `objects`, `strings` — or
+    `DEXRS_ORACLE_SETS=all` / `DEXRS_KOTLIN_VARIANTS=d8,r8`), and
     `tests/kotlin_apk.rs` (`#[ignore]`, real-APK `--target kotlin` exports and
     determinism on hink and mobywatel).
+  - `dexrs-verify`: `tests/java_fixtures.rs` (V1 Java re-lowering verifier in
+    `--verify report` mode across all Java d8 debug, d8 release, and R8
+    fixtures and Kotlin d8/R8 fixtures under `--target java`, `--verify
+    off`/`report`/`enforce` output-invariance checks, plus `#[ignore]`
+    `apk_hink_java_verify_report` and `apk_mobywatel_java_verify_report`), and
+    `tests/mutation.rs` (V1 mutation-sensitivity suite applying 8 semantic AST
+    mutation operators across tier-1 Java d8 debug methods — 1,278
+    non-equivalent mutants — and asserting 0 surviving mutants).
   - `scripts/check.sh --neutrality` checks plugin neutrality on all 192
     fixtures for `--target java` and on all 80 `kotlin-*.dex` fixtures for
     `--target kotlin`.
