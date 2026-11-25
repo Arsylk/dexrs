@@ -12,8 +12,8 @@ use dexrs_model::{CodeUnit, Resolution, Role};
 use dexrs_plugin::{FoldKind, FoldRoot, MemberRef, WireArray, WireValue};
 
 use super::types::{
-    self, STRING, fits, is_immutable_type, is_reference, materialisable, method_types, retype,
-    same_constant, string_units, value_desc,
+    self, MAX_FOLD_ARRAY_ELEMS, STRING, array_fold_elements, fits, is_immutable_type, is_reference,
+    materialisable, method_types, retype, same_constant, string_units, value_desc,
 };
 use super::{
     Anchor, CallEval, Cleaner, Decided, Folded, Known, TableRef, Taken, UseSite, program_method,
@@ -47,6 +47,156 @@ const LOOKUPS: [(&str, &str); 7] = [
 ];
 
 impl<'a> Cleaner<'a, '_> {
+    /// Whole-method pure constant-return folding: for a non-synchronized static method with
+    /// control flow (loops or branches) whose return value the per-instruction knowledge pass
+    /// could not prove constant, evaluates the method from entry with opaque parameter values
+    /// under a bounded share of `fuel`. Replaces the body with `return <const>;` only when the
+    /// evaluation completes with a representable immutable constant and zero observable side
+    /// effects (no stores, no written argument arrays, no opaque receiver dereferences, no
+    /// non-init-pure class initialisations beyond the method's own class, and within `min-sdk`).
+    pub(super) fn try_fold_whole_method(
+        &mut self,
+        fuel: &mut Fuel,
+    ) -> EvalResult<Option<dexrs_ir::MethodIr>> {
+        if !self.cx.opts.fold_helper_calls || !self.is_static || self.ir.blocks.len() <= 1 {
+            return Ok(None);
+        }
+        let program = self.cx.program;
+        let s = program.symbols();
+        let Some(sym) = s.get_method(self.ir.method) else {
+            return Ok(None);
+        };
+        if matches!(s.get_string(sym.name), Some("<clinit>" | "<init>")) {
+            return Ok(None);
+        }
+        if let Some(decl) = program.method_decl(self.ir.method) {
+            if decl.access.is_synchronized() || decl.access.is_declared_synchronized() {
+                return Ok(None);
+            }
+        } else {
+            return Ok(None);
+        }
+        let Some((params, ret)) = method_types(s, self.ir.method) else {
+            return Ok(None);
+        };
+        if ret != STRING {
+            return Ok(None);
+        }
+        let has_loop =
+            (0..self.ir.blocks.len()).any(|bi| self.flow.on_cycle(dexrs_ir::BlockId(bi as u32)));
+        if !has_loop {
+            return Ok(None);
+        }
+        // Only run when the method returns a non-plain value that the knowledge pass could not
+        // already prove constant (skips trivial getters and methods whose calls already folded).
+        let is_plain_op = |op: &Op| {
+            matches!(
+                op,
+                Op::Const { .. }
+                    | Op::StaticGet { .. }
+                    | Op::Phi { .. }
+                    | Op::CheckCast { .. }
+                    | Op::InstanceGet { .. }
+            )
+        };
+        let mut ret_at: Option<CodeUnit> = None;
+        for b in &self.ir.blocks {
+            if let Terminator::Return(Some(v)) = b.term {
+                if self.value_of(v).is_none() && !self.is_plain(v) {
+                    if let Some(tat) = b.term_at {
+                        let collides_plain = b.insts.iter().any(|&id| {
+                            self.ir.inst(id).is_some_and(|x| {
+                                x.at == tat && x.op.dst().is_some() && is_plain_op(&x.op)
+                            })
+                        });
+                        if !collides_plain {
+                            ret_at = Some(tat);
+                            break;
+                        }
+                    }
+                    if let Some(def) = self.def_inst(v).and_then(|id| self.ir.inst(id)) {
+                        if !is_plain_op(&def.op) {
+                            ret_at = Some(def.at);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let Some(ret_at) = ret_at else {
+            return Ok(None);
+        };
+        let share_budget = fuel.remaining() / 4;
+        if share_budget == 0 {
+            return Ok(None);
+        }
+        let mut share = Fuel::new(share_budget);
+        let call = RootCall {
+            site: self.ir.method,
+            kind: InvokeKind::Static,
+            method: self.ir.method,
+            args: params.iter().map(|&p| CallArg::opaque(p)).collect(),
+        };
+        let out = self.ev.call(&call, &mut share);
+        let used = share_budget - share.remaining();
+        fuel.consume(used).map_err(Refusal::from)?;
+        if out.range.is_some() {
+            return Ok(None);
+        }
+        let Ok(Returned::Value { value, .. }) = out.result else {
+            return Ok(None);
+        };
+        let effects = out.effects;
+        if effects.stores
+            || !effects.written_args.is_empty()
+            || !effects.receivers.is_empty()
+            || effects.api_unknown
+            || u32::from(effects.max_api) > self.cx.opts.min_sdk
+        {
+            return Ok(None);
+        }
+        let mut used_framework_init = false;
+        for &c in &effects.inits {
+            let guaranteed_own = self.own_class.is_some_and(|own| {
+                own == c || program.superclass_chain(own).take(4096).any(|s| s == c)
+            });
+            if guaranteed_own || self.cx.facts.init_pure(c) {
+                continue;
+            }
+            if program.class(c).is_none() {
+                used_framework_init = true;
+                continue;
+            }
+            return Ok(None);
+        }
+        let w = retype(&value, ret);
+        if matches!(w, WireValue::Array(_))
+            || !materialisable(&w)
+            || w.check().is_err()
+            || !self.interned(&w)
+            || !fits(&w, ret)
+        {
+            return Ok(None);
+        }
+        let start = self
+            .ir
+            .block(self.ir.entry)
+            .map_or(CodeUnit(0), |blk| blk.start);
+        let rebuilt = self.rebuild_const_return(&w, start)?;
+        self.record.refusals.clear();
+        if used_framework_init {
+            self.record.refuse(super::FRAMEWORK_INIT_KEY);
+        }
+        self.record.folds.push(dexrs_plugin::FoldRecord {
+            at: ret_at,
+            kind: FoldKind::HelperCall,
+            value: Some(w),
+            root: FoldRoot::Other,
+            assumption: None,
+        });
+        Ok(Some(rebuilt))
+    }
+
     /// The knowledge pass: every reachable block in reverse postorder, its instructions in
     /// order, then its terminator.
     pub(super) fn knowledge(&mut self, fuel: &mut Fuel) -> EvalResult<()> {
@@ -624,10 +774,11 @@ impl<'a> Cleaner<'a, '_> {
     }
 
     /// Whether array value `v` (through casts) is read from a static field of the method's
-    /// own class, in its `<clinit>`.
+    /// own class, or allocated locally in the method's own `<clinit>` (when stored into one of
+    /// its own statics and proved by the `<clinit>` simulation).
     fn reads_own_static(&self, v: ValueId) -> bool {
         let program = self.cx.program;
-        let s = program.symbols();
+        let own_clinit = self.own_class.is_some_and(|ty| self.is_own_clinit(ty));
         let mut cur = v;
         for _ in 0..64 {
             let Some(i) = self.def_inst(cur) else {
@@ -642,10 +793,10 @@ impl<'a> Cleaner<'a, '_> {
                         .and_then(|(c, _)| program.get_class_by_id(c))
                         .is_some_and(|cd| self.is_own_clinit(cd.ty));
                 }
+                Some(Op::NewArray { .. } | Op::FilledNewArray { .. }) => return own_clinit,
                 _ => return false,
             }
         }
-        let _ = s;
         false
     }
 
@@ -766,6 +917,17 @@ impl<'a> Cleaner<'a, '_> {
                     if is_immutable_type(ret) {
                         self.set_known(d, Known::Value(w));
                     }
+                }
+                Err(r)
+                    if r.reason == Reason::Unmodelled
+                        && r.detail == "builder from another call"
+                        && is_immutable_type(ret)
+                        && ops.iter().any(|&a| self.replayable_operand(a)) =>
+                {
+                    // A builder returned by a pure helper call (e.g. `decrypt(...).toString()`)
+                    // is not rooted at a local `new StringBuilder`, so `replay_builder`
+                    // refuses it; fall back to the general object-slice replay (§5.4).
+                    return self.replay_value(i, d, ret, fuel);
                 }
                 Err(r) => self.refuse(r)?,
             }
@@ -1189,6 +1351,9 @@ impl<'a> Cleaner<'a, '_> {
     ) -> EvalResult<()> {
         if !materialisable(&w) || w.check().is_err() || !self.interned(&w) {
             return self.refuse(Refusal::new(Reason::Unrepresentable, "fold value"));
+        }
+        if matches!(w, WireValue::Array(_)) && array_fold_elements(&w) > MAX_FOLD_ARRAY_ELEMS {
+            return self.refuse(Refusal::new(Reason::Size, "folded array size"));
         }
         if matches!(w, WireValue::Array(_)) && self.anchor_has_catches(anchor) {
             // An array literal can throw: it is not inserted where a throwing instruction

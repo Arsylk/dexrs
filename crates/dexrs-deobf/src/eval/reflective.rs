@@ -238,6 +238,11 @@ impl Evaluator<'_, '_> {
                 let class = Self::class_arg(args, 0)?;
                 Ok(Some(EvalValue::I32(i32::from(class.len() == 1))))
             }
+            ("Ljava/lang/Class;", "isLocalClass" | "isAnonymousClass" | "isMemberClass") => {
+                let class = Self::class_arg(args, 0)?;
+                let ans = self.class_nesting_predicate(&class, row.name)?;
+                Ok(Some(EvalValue::I32(i32::from(ans))))
+            }
             ("Ljava/lang/Class;", "getComponentType") => {
                 let class = Self::class_arg(args, 0)?;
                 Ok(Some(match class.strip_prefix('[') {
@@ -332,6 +337,55 @@ impl Evaluator<'_, '_> {
             accessible: false,
         })?;
         Ok(Some(EvalValue::Ref(id)))
+    }
+
+    /// Evaluates `Class.isLocalClass`, `isAnonymousClass`, or `isMemberClass` for descriptor
+    /// `class` when its nesting kind is known exactly from the primitive/array rule, from the
+    /// program/framework declaration, or from a known top-level JDK class in [`jdk::CLASSES`].
+    fn class_nesting_predicate(&self, class: &str, name: &str) -> EvalResult<bool> {
+        // Primitives and arrays are never local, anonymous, or member classes.
+        if class.len() == 1 || class.starts_with('[') {
+            return Ok(false);
+        }
+        let p = self.cx.program;
+        if let Some(ty) = p.symbols().lookup_type(class) {
+            if let Some(decl) = p.class_decl(ty) {
+                let is_framework = p.class(ty).is_none();
+                if !decl.nested && matches!(decl.enclosing, dexrs_model::Enclosing::None) {
+                    return Ok(false);
+                }
+                if decl.nested && decl.simple_name.is_none() {
+                    return Ok(name == "isAnonymousClass");
+                }
+                if decl.nested
+                    && matches!(decl.enclosing, dexrs_model::Enclosing::Method(_))
+                    && decl.simple_name.is_some()
+                {
+                    return Ok(name == "isLocalClass");
+                }
+                if let dexrs_model::Enclosing::Class(outer) = decl.enclosing {
+                    if decl.nested && decl.simple_name.is_some() {
+                        // In classfiles (framework classset), InnerClasses.outer is only present
+                        // for member classes (JVMS §4.7.6); in DEX, EnclosingClass may also mark a
+                        // class declared inside an initializer, so require MemberClasses
+                        // confirmation.
+                        let confirmed_member = is_framework
+                            || p.class_decl(outer)
+                                .is_some_and(|o| o.member_classes.contains(&ty));
+                        if confirmed_member {
+                            return Ok(name == "isMemberClass");
+                        }
+                    }
+                }
+                return refuse(Reason::Reflection, "ambiguous class nesting");
+            }
+        }
+        // Without a framework class set loaded, known top-level classes in `jdk::CLASSES`
+        // (no `$` nesting separator) are top-level JDK/Android classes.
+        if jdk::class_api(class).is_some() && !class.contains('$') {
+            return Ok(false);
+        }
+        refuse(Reason::Reflection, "unknown class nesting")
     }
 
     /// `Class.forName(name)` with a constant name: the class it denotes; a program class's

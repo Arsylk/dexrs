@@ -296,6 +296,27 @@ pub(crate) fn is_prim(w: &WireValue) -> bool {
     prim_value(w).is_some()
 }
 
+/// The most total elements a folded array literal materialised into the cleaned IR may hold
+/// (`docs/DEOBF.md` §6.3): matches [`super::outparam::MAX_OUT_LEN`]. Larger tables remain
+/// available inside `EvalFacts` and the evaluator up to `max-table-size`, so reads from them
+/// still fold, while huge unpacked lookup tables (such as `JFlex`'s 1.1M-element `char[]`) are
+/// not materialised into `FillArrayData` payloads that expand to millions of AST statements.
+pub(crate) const MAX_FOLD_ARRAY_ELEMS: usize = 4096;
+
+/// Total array elements a `WireValue::Array` would materialise into the cleaned IR, summing
+/// nested reference arrays saturatingly. Returns `0` for non-arrays.
+pub(crate) fn array_fold_elements(w: &WireValue) -> usize {
+    match w {
+        WireValue::Array(WireArray::Ref { items, .. }) => {
+            items.iter().fold(items.len(), |acc, i| {
+                acc.saturating_add(array_fold_elements(i))
+            })
+        }
+        WireValue::Array(a) => a.len(),
+        _ => 0,
+    }
+}
+
 /// Whether `w` is a value the cleaned IR can hold as a constant (`docs/DEOBF.md` §6.3): a
 /// primitive, a string, a class literal, a typed `null`, or a one-dimensional or nested
 /// array of those. Boxes are not materialised in this stage, opaque values and JDK objects

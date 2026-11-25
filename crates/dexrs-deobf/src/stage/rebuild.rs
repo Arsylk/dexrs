@@ -415,6 +415,52 @@ impl Cleaner<'_, '_> {
         b.finish().map_err(|_| fail("rebuild"))
     }
 
+    /// Rebuilds the method as a single entry block returning constant `value` (whole-method
+    /// pure constant-return folding).
+    pub(super) fn rebuild_const_return(
+        &self,
+        value: &WireValue,
+        at: CodeUnit,
+    ) -> EvalResult<MethodIr> {
+        let ir = self.ir;
+        let s = self.cx.program.symbols();
+        let fail = |what: &'static str| Refusal::new(Reason::Unmodelled, what);
+        let mut b = IrBuilder::new(ir.method, ir.meta.clone());
+        let start = ir.block(ir.entry).map_or(CodeUnit(0), |blk| blk.start);
+        let entry = b.new_block(start);
+        b.set_entry(entry);
+        let mut pmap: BTreeMap<ValueId, ValueId> = BTreeMap::new();
+        for &p in &ir.params {
+            let hint = ir.value(p).map_or(TypeHint::Ref, |v| v.hint);
+            pmap.insert(p, b.new_param(hint));
+        }
+        let string_hint = s.lookup_type(STRING).map_or(TypeHint::Ref, TypeHint::Exact);
+        let class_hint = s.lookup_type(CLASS).map_or(TypeHint::Ref, TypeHint::Exact);
+        let hint = match value {
+            WireValue::Int(_)
+            | WireValue::Char(_)
+            | WireValue::Byte(_)
+            | WireValue::Short(_)
+            | WireValue::Boolean(_)
+            | WireValue::Float(_) => TypeHint::Int32,
+            WireValue::Long(_) | WireValue::Double(_) => TypeHint::Wide,
+            WireValue::Null(_) => TypeHint::Null,
+            WireValue::String(_) => string_hint,
+            WireValue::Class(_) => class_hint,
+            _ => return Err(fail("const return value")),
+        };
+        let dst = b.new_value(hint);
+        self.push_constant(&mut b, entry, value, dst, at, string_hint, class_hint)?;
+        b.set_term(entry, Terminator::Return(Some(dst)), Some(at));
+        for lb in &ir.local_bindings {
+            if let Some(&np) = pmap.get(&lb.value) {
+                b.bind_local(lb.local, np, lb.at);
+            }
+        }
+        b.set_locals_ended(ir.locals_ended);
+        b.finish().map_err(|_| fail("rebuild"))
+    }
+
     /// The hint of every handler `Exception` whose catch edges the plan changed, as the
     /// remaining edges call for (`docs/IR.md` §2).
     fn exception_hints(&self, plan: &Plan) -> BTreeMap<InstId, TypeHint> {

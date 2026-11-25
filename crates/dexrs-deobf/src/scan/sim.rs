@@ -760,12 +760,50 @@ impl Simulation<'_, '_> {
         };
         let positions: HashMap<InstId, usize> =
             ran.iter().enumerate().map(|(k, &i)| (i, k)).collect();
+        // Arrays allocated in this `<clinit>` and stored into one of the class's own statics
+        // before being read directly through the allocating register (`v0 = new T[n]; C.f = v0;
+        // fill(v0); x = v0[k]`): `local::known_array` refuses them because of the `StaticPut`,
+        // while the simulation holds their exact contents and `merge.rs` checks `C.f` under the
+        // same rules as a `StaticGet` of `C.f`. An array that escapes elsewhere (a non-own
+        // static, an instance field, an array element, or an inexact call) before the read is
+        // disqualified.
+        let mut stored_in_own: HashMap<u32, Vec<FieldId>> = HashMap::new();
+        let mut escaped_other: HashSet<u32> = HashSet::new();
         for (k, &i) in ran.iter().enumerate() {
             fuel.consume(1).ok()?;
-            if inexact.contains(&i) {
+            let Some(inst) = ir.inst(i) else { continue };
+            let inst_inexact = inexact.contains(&i);
+            match inst.op {
+                Op::StaticPut { field, value, .. } => {
+                    if let Some(EvalValue::Ref(id)) = frame.get(value) {
+                        if let Some(f) = own_static(program, cd.ty, field) {
+                            if inst_inexact {
+                                escaped_other.insert(id.0);
+                            } else {
+                                stored_in_own.entry(id.0).or_default().push(f);
+                            }
+                        } else {
+                            escaped_other.insert(id.0);
+                        }
+                    }
+                }
+                Op::InstancePut { value, .. } | Op::ArrayPut { value, .. } => {
+                    if let Some(EvalValue::Ref(id)) = frame.get(value) {
+                        escaped_other.insert(id.0);
+                    }
+                }
+                Op::Invoke { args, .. } if inst_inexact => {
+                    for &arg in ir.operands_of(args) {
+                        if let Some(EvalValue::Ref(id)) = frame.get(arg) {
+                            escaped_other.insert(id.0);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if inst_inexact {
                 continue;
             }
-            let Some(inst) = ir.inst(i) else { continue };
             let late = first_write.is_some_and(|w| k > w);
             let (dst, desc, deps) = match inst.op {
                 Op::StaticGet { dst, field, .. } => {
@@ -780,7 +818,19 @@ impl Simulation<'_, '_> {
                 } => {
                     let mut deps = Vec::new();
                     if !own_array(program, cd.ty, ir, array, &positions, inexact, &mut deps) {
-                        continue;
+                        let own_new = own_new_array(ir, array, &positions, inexact);
+                        let fields = match frame.get(array) {
+                            Some(EvalValue::Ref(id))
+                                if own_new && !escaped_other.contains(&id.0) =>
+                            {
+                                stored_in_own.get(&id.0)
+                            }
+                            _ => None,
+                        };
+                        let Some(fields) = fields.filter(|f| !f.is_empty()) else {
+                            continue;
+                        };
+                        deps.extend(fields.iter().copied());
                     }
                     if late
                         && !pure_chain(
@@ -1398,6 +1448,32 @@ fn own_array(
             return false;
         };
         deps.push(f);
+    }
+    true
+}
+
+/// Whether `v` (through casts and phis) comes solely from `new-array` or `filled-new-array`
+/// instructions of the simulation's exact prefix.
+fn own_new_array(
+    ir: &MethodIr,
+    v: ValueId,
+    positions: &HashMap<InstId, usize>,
+    inexact: &HashSet<InstId>,
+) -> bool {
+    let rs = roots(ir, v);
+    if rs.is_empty() || rs.len() > 16 {
+        return false;
+    }
+    for r in rs {
+        let Some((i, inst)) = def_inst(ir, r) else {
+            return false;
+        };
+        if !positions.contains_key(&i) || inexact.contains(&i) {
+            return false;
+        }
+        if !matches!(inst.op, Op::NewArray { .. } | Op::FilledNewArray { .. }) {
+            return false;
+        }
     }
     true
 }

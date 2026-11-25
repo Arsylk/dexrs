@@ -821,6 +821,9 @@ impl<'a, 'p> Cleaner<'a, 'p> {
             c.knowledge(f)?;
             c.charge_work(f)
         })?;
+        if let Some(ir) = self.try_fold_whole_method(fuel)? {
+            return Ok(Some(ir));
+        }
         let rest = fuel.remaining();
         self.phase(fuel, rest / 2, |c, f| {
             c.deindirect(f)?;

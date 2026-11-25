@@ -35,7 +35,10 @@ use dexrs_plugin::{
     FoldKind, FoldRoot, JdkFailure, PipelineNote, PipelineRequest, PipelineResponse, WireValue,
 };
 
-use super::types::{fits, is_reference, materialisable, method_types, retype};
+use super::types::{
+    MAX_FOLD_ARRAY_ELEMS, array_fold_elements, fits, is_reference, materialisable, method_types,
+    retype,
+};
 
 /// `w` typed for a result of primitive type `desc` when it is an `int` in that type's range
 /// (`boolean`, `byte`, `short`, `char`), or a `0` for a reference; `w` otherwise.
@@ -395,6 +398,9 @@ impl Cleaner<'_, '_> {
     ) -> Result<WireValue, Reason> {
         if !materialisable(w) || w.check().is_err() || !self.interned(w) {
             return Err(Reason::Unrepresentable);
+        }
+        if matches!(w, WireValue::Array(_)) && array_fold_elements(w) > MAX_FOLD_ARRAY_ELEMS {
+            return Err(Reason::Size);
         }
         let ret = &*req.return_type;
         let typed = narrow(w, ret);

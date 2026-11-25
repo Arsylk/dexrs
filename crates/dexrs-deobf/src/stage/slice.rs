@@ -359,6 +359,20 @@ impl<'a> Cleaner<'a, '_> {
             objects.iter().map(|&(v, c)| (created(&c), v)).collect();
         by_creation.sort_unstable();
         let all_objects: Rc<[ValueId]> = by_creation.iter().map(|&(_, v)| v).collect();
+        let object_vals: BTreeSet<ValueId> = objects.iter().map(|&(v, _)| v).collect();
+        let mut stored_in_slice: BTreeSet<ValueId> = BTreeSet::new();
+        for &x in &slice {
+            match ir.inst(x).map(|i| i.op) {
+                Some(Op::ArrayPut { value, .. } | Op::InstancePut { value, .. }) => {
+                    stored_in_slice.insert(value);
+                }
+                Some(Op::FilledNewArray { elems, .. }) => {
+                    stored_in_slice.extend(ir.operands_of(elems).iter().copied());
+                }
+                _ => {}
+            }
+        }
+        let mut first_degraded: Option<Refusal> = None;
         let mut steps: Vec<(InstId, CallEval)> = Vec::new();
         let mut casts: Vec<InstId> = Vec::new();
         for (k, &x) in order.iter().enumerate() {
@@ -367,7 +381,50 @@ impl<'a> Cleaner<'a, '_> {
             // no cost in the classes initialised so far (a copy of the effects would be).
             let (inits_from, receivers_from) = (self.ev.inits_len(), self.ev.receivers_len());
             if let Err(r) = self.ev.step(ir, &mut frame, x, fuel) {
-                return finish(r);
+                // If an earlier non-object feeder instruction (e.g. `Float.toString` or an
+                // unmodelled query computing a primitive/immutable argument that a downstream
+                // helper ignores) fails without touching any mutable slice object or feeding an
+                // array/field store, degrade its result to an opaque value and keep it out of
+                // `steps` (so it is never swept), matching how root calls pass opaque arguments
+                // (§5.1).
+                let degrade_dst = (r.reason != Reason::Budget && r.reason != Reason::HelperFailure)
+                    .then(|| ir.inst(x))
+                    .flatten()
+                    .and_then(|xi| {
+                        let d = xi.op.dst()?;
+                        let mutator_or_alloc = matches!(
+                            xi.op,
+                            Op::ArrayPut { .. }
+                                | Op::FillArrayData { .. }
+                                | Op::InstancePut { .. }
+                                | Op::NewInstance { .. }
+                                | Op::NewArray { .. }
+                                | Op::FilledNewArray { .. }
+                        );
+                        if mutator_or_alloc
+                            || object_vals.contains(&d)
+                            || stored_in_slice.contains(&d)
+                            || ir.uses_of(xi).any(|u| object_vals.contains(&u))
+                        {
+                            None
+                        } else {
+                            Some(d)
+                        }
+                    });
+                if let Some(d) = degrade_dst {
+                    first_degraded.get_or_insert(r);
+                    let ddesc = value_desc(program, ir, d)
+                        .map_or_else(|| OBJECT.to_owned(), std::borrow::Cow::into_owned);
+                    let slot = u16::try_from(opaques.len()).unwrap_or(u16::MAX);
+                    opaques.push(d);
+                    frame.set(d, self.ev.opaque(&ddesc, Some(slot)));
+                    continue;
+                }
+                return finish(if r.reason == Reason::Opaque {
+                    first_degraded.unwrap_or(r)
+                } else {
+                    r
+                });
             }
             if matches!(ir.inst(x).map(|i| i.op), Some(Op::CheckCast { .. })) {
                 casts.push(x);
@@ -415,7 +472,11 @@ impl<'a> Cleaner<'a, '_> {
         }
         let inits_from = self.ev.inits_len();
         if let Err(r) = self.ev.step(ir, &mut frame, p, fuel) {
-            return finish(r);
+            return finish(if r.reason == Reason::Opaque {
+                first_degraded.unwrap_or(r)
+            } else {
+                r
+            });
         }
         let after = self.ev.effects();
         let value = frame.get(target).and_then(|v| self.ev.export(v, desc));

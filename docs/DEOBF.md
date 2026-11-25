@@ -1173,8 +1173,10 @@ hold:
    `if (c) S = "a";` recorded `"a"`).
 
 Inside `D.<clinit>`, values that its own SSA def-use chains prove fold, as in any other
-method, and so does a read of one of D's own statics (`sget`, and an `aget` of an array it
-holds) at an instruction of the straight-line prefix that the simulation of §4.5 evaluated
+method, and so does a read of one of D's own statics (`sget`, an `aget` of an array it holds,
+or an `aget` through a local `new-array`/`filled-new-array` already stored into one of D's own
+statics and not escaped elsewhere before the read) at an instruction of the straight-line prefix
+that the simulation of §4.5 evaluated
 exactly: it folds to the value the simulation held at that instruction, provided the field has
 no untrusted write (§4.3, or §4.1's fifth assumption) and the read lies before the first point
 from which §4.5's stale-region rule drops simulated values. A call that the simulation did not
@@ -1433,9 +1435,16 @@ in the same loops as the site, and so must each object's creation (`k = r.nextIn
 body is refused: it runs once per iteration, the replay once). A phi or terminator that takes
 an object of the slice on such a path refuses the fold, and so does a slice of more than 4,096
 instructions (`size`). Instructions that take no object of the slice and only compute values
-need no such condition: in SSA form they give the same value on every execution. The object of
+need no such condition: in SSA form they give the same value on every execution. When such a
+non-object feeder instruction (one that neither allocates/mutates an object, takes or defines
+any mutable slice object, nor feeds an array or field store in the slice) refuses during replay
+for a reason other than `budget` or `helper-failure`, its result degrades to an opaque value
+(matching §5.1's opaque arguments) and the instruction is kept out of the slice's completed
+steps so it is never removed. The object of
 a `String` constructor folds after its `<init>`, which keeps its receiver, when every other use
-is dominated by it. Builder observers keep the rule of the paragraph above. Every call and cast
+is dominated by it. Builder observers keep the rule of the paragraph above, falling back to the
+object-slice replay only when the builder comes from another call (such as a pure decryptor
+returning a `StringBuilder`). Every call and cast
 of a slice the replay ran to normal completion completes normally on every execution, with the
 values it has there: the removal rule reads it so (§7.1 (b), (d)).
 
@@ -1525,6 +1534,16 @@ every fold a static value enables is such a bare read (`docs/notes/trust-statics
 which makes the output worse. A plain read that the folds leave without uses is removed or kept
 by §7 like any other instruction.
 
+For a non-synchronized static `String`-returning method (other than `<clinit>` or `<init>`)
+containing at least one loop whose return value the per-instruction knowledge pass did not prove
+constant, with `fold-helper-calls` on, the stage also attempts whole-method evaluation from entry
+with opaque parameter values under a bounded share (at most one quarter) of the remaining method
+budget. If that evaluation completes normally with a representable `String`, zero stores, zero
+written argument arrays, zero opaque receiver dereferences, API levels within `min-sdk`, and
+every class initialisation either guaranteed (the method's own class or its superclasses),
+`init-pure`, or a framework class (§4.1), the method body folds to a single block returning that
+string constant.
+
 ### 6.3 Representable values
 
 A folded value must be representable (§2.1): a primitive, typed by the original value's type
@@ -1552,7 +1571,10 @@ a static table's array, a frozen singleton's field, an argument array still used
 or any other array the program holds is not folded, because a literal allocated at the site
 would no longer alias it (`byte[] x = id(arr); x[0] = 5;` writes `arr` in the original). Nor is
 an array folded in a block with catch edges: the literal can throw, and the block already holds
-its one throwing instruction (`docs/IR.md` §2).
+its one throwing instruction (`docs/IR.md` §2). A folded array materialised into the cleaned IR
+holds at most 4,096 total elements (summing nested arrays, matching §10.1's out-param bound); a
+larger array refuses as `size`, while `EvalFacts` and the evaluator continue to hold larger
+static tables up to `max-table-size` so reads from them still fold.
 
 ### 6.4 Object identity
 
@@ -1759,6 +1781,12 @@ lookup rules; it does not execute anything and needs no helper:
   lookup and one that finds its member below that supertype still resolve.
 - A member that does not resolve, or that the class set does not list (a hidden or private
   framework member), refuses the fold; it is never read as `NoSuchMethodException`.
+- `Class.isLocalClass()`, `Class.isAnonymousClass()`, and `Class.isMemberClass()` evaluate on
+  primitives and arrays (`false`), on program and framework classes whose nesting kind is
+  unambiguously recorded in `ClassDecl` (top-level, `EnclosingMethod` local/anonymous, or
+  confirmed member class — requiring `MemberClasses` confirmation for DEX `EnclosingClass`), and
+  on known top-level framework classes in the JDK table when no class set is loaded; ambiguous or
+  unknown classes refuse as `reflection`.
 
 Evaluating `Method.invoke(recv, args)` on a resolved member refuses wherever the original
 throws. It makes these checks; their order does not matter, since every failing check refuses:

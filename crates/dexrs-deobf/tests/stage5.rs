@@ -2999,3 +2999,803 @@ fn an_out_param_array_slot_folds_only_at_its_one_read() {
         return;
     };
 }
+
+/// Target 1 (yidun / `JFlex` `LuaLexer` shape): folding a helper that returns a large primitive
+/// array stops at `MAX_FOLD_ARRAY_ELEMS` (4,096) so the stage never materialises a huge
+/// `FillArrayData` into the cleaned IR, while `EvalFacts` still keeps larger static tables
+/// up to `max-table-size` so element reads from them fold.
+const LARGE_ARRAY_UNPACK: &str = r".class public Lt/U;
+.super Ljava/lang/Object;
+
+.field private static final BIG:[C
+
+.method static constructor <clinit>()V
+    .registers 2
+    const v0, 0x10000
+    invoke-static {v0}, Lt/U;->unpack(I)[C
+    move-result-object v0
+    sput-object v0, Lt/U;->BIG:[C
+    return-void
+.end method
+
+.method private static unpack(I)[C
+    .registers 4
+    new-array v0, p0, [C
+    const/4 v1, 0x0
+    const/4 v2, 0x4
+    :loop
+    if-ge v1, v2, :done
+    const/16 v3, 0x61
+    aput-char v3, v0, v1
+    add-int/lit8 v1, v1, 0x1
+    goto :loop
+    :done
+    return-object v0
+.end method
+
+.method public static small()[C
+    .registers 1
+    const/16 v0, 0x1000
+    invoke-static {v0}, Lt/U;->unpack(I)[C
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static over()[C
+    .registers 1
+    const/16 v0, 0x1001
+    invoke-static {v0}, Lt/U;->unpack(I)[C
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static huge()[C
+    .registers 1
+    const v0, 0x10000
+    invoke-static {v0}, Lt/U;->unpack(I)[C
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static readBig()C
+    .registers 2
+    sget-object v0, Lt/U;->BIG:[C
+    const/4 v1, 0x2
+    aget-char v0, v0, v1
+    return v0
+.end method
+";
+
+#[test]
+fn folded_arrays_stop_at_their_element_bound() {
+    let Some(()) = with_program(&[("U.smali", LARGE_ARRAY_UNPACK)], |p, f| {
+        let o = opts();
+        // At 4,096 elements: folds.
+        let c = clean_in(p, f, ("Lt/U;", "small", "()[C"), &o, None, 50_000_000);
+        assert!(
+            c.record()
+                .folds_of(FoldKind::HelperCall)
+                .any(|x| matches!(x.value, Some(WireValue::Array(_)))),
+            "4096-element array should fold: {:?}",
+            c.record()
+        );
+        // Past 4,096 elements (4,097 and JFlex-sized 65,536): refused as `size`, no giant
+        // `FillArrayData` materialised into the cleaned IR.
+        for name in ["over", "huge"] {
+            let c = clean_in(p, f, ("Lt/U;", name, "()[C"), &o, None, 50_000_000);
+            assert!(c.has_call("Lt/U;.unpack"), "{name} should stay a call");
+            assert!(
+                c.count("size") >= 1,
+                "{name} should refuse as size: {:?}",
+                c.record().refusals
+            );
+            assert!(
+                c.ir.array_data.is_empty(),
+                "{name} should not emit FillArrayData"
+            );
+        }
+        // Static table BIG (65,536 elements) is still tracked by EvalFacts up to
+        // `max-table-size`, so element reads from it still fold.
+        let c = clean_in(p, f, ("Lt/U;", "readBig", "()C"), &o, None, 50_000_000);
+        assert!(
+            c.record()
+                .folds_of(FoldKind::Constant)
+                .any(|x| x.value == Some(WireValue::Char(u16::from(b'a')))),
+            "readBig should still fold from BIG table: {:?}",
+            c.record()
+        );
+    }) else {
+        return;
+    };
+}
+
+/// Target 2 (Antidot `zZz.jj.<clinit>` shape): `<clinit>` allocates a non-final static array,
+/// stores it into its own static field, fills it, and reads elements directly through the
+/// allocating register before any `sget-object`.
+const CLINIT_DIRECT_ARRAY: &str = r".class public Lc/Good;
+.super Ljava/lang/Object;
+
+.field private static T:[J
+.field public static OUT:I
+
+.method static constructor <clinit>()V
+    .registers 5
+    const/4 v0, 0x2
+    new-array v0, v0, [J
+    sput-object v0, Lc/Good;->T:[J
+    const/4 v1, 0x0
+    const-wide/32 v2, 0x56c35e94
+    aput-wide v2, v0, v1
+    const/4 v1, 0x1
+    const-wide/32 v2, 0x11223344
+    aput-wide v2, v0, v1
+    const/4 v1, 0x0
+    aget-wide v2, v0, v1
+    long-to-int v2, v2
+    const v3, 0x56c35ed1
+    xor-int/2addr v2, v3
+    sput v2, Lc/Good;->OUT:I
+    return-void
+.end method
+";
+
+const CLINIT_DIRECT_MUTATED: &str = r".class public Lc/Mutated;
+.super Ljava/lang/Object;
+
+.field private static T:[J
+.field public static OUT:I
+
+.method static constructor <clinit>()V
+    .registers 5
+    const/4 v0, 0x2
+    new-array v0, v0, [J
+    sput-object v0, Lc/Mutated;->T:[J
+    const/4 v1, 0x0
+    const-wide/32 v2, 0x56c35e94
+    aput-wide v2, v0, v1
+    const/4 v1, 0x0
+    aget-wide v2, v0, v1
+    long-to-int v2, v2
+    const v3, 0x56c35ed1
+    xor-int/2addr v2, v3
+    sput v2, Lc/Mutated;->OUT:I
+    return-void
+.end method
+
+.method public static tamper()V
+    .registers 4
+    sget-object v0, Lc/Mutated;->T:[J
+    const/4 v1, 0x0
+    const-wide/16 v2, 0x63
+    aput-wide v2, v0, v1
+    return-void
+.end method
+";
+
+const CLINIT_DIRECT_SINK: &str = r".class public Lc/Sink;
+.super Ljava/lang/Object;
+
+.field public static ARR:[J
+";
+
+const CLINIT_DIRECT_ESCAPED: &str = r".class public Lc/Escaped;
+.super Ljava/lang/Object;
+
+.field private static T:[J
+.field public static OUT:I
+
+.method static constructor <clinit>()V
+    .registers 5
+    const/4 v0, 0x2
+    new-array v0, v0, [J
+    sput-object v0, Lc/Escaped;->T:[J
+    sput-object v0, Lc/Sink;->ARR:[J
+    const/4 v1, 0x0
+    const-wide/32 v2, 0x56c35e94
+    aput-wide v2, v0, v1
+    const/4 v1, 0x0
+    aget-wide v2, v0, v1
+    long-to-int v2, v2
+    const v3, 0x56c35ed1
+    xor-int/2addr v2, v3
+    sput v2, Lc/Escaped;->OUT:I
+    return-void
+.end method
+";
+
+#[test]
+fn clinit_direct_reads_of_own_static_array_fold_when_clean() {
+    let srcs = [
+        ("Good.smali", CLINIT_DIRECT_ARRAY),
+        ("Mutated.smali", CLINIT_DIRECT_MUTATED),
+        ("Sink.smali", CLINIT_DIRECT_SINK),
+        ("Escaped.smali", CLINIT_DIRECT_ESCAPED),
+    ];
+    let Some(()) = with_program(&srcs, |p, f| {
+        let o = opts();
+        // Positive: clean own static array stored via `sput-object` before `aput`/`aget`.
+        let c = clean_in(p, f, ("Lc/Good;", "<clinit>", "()V"), &o, None, 50_000_000);
+        assert!(
+            c.record()
+                .folds_of(FoldKind::Constant)
+                .any(|x| x.value == Some(WireValue::Int(0x45))),
+            "Good.<clinit> should fold XOR to 0x45: {:?}\n{}",
+            c.record(),
+            dexrs_ir::print(&c.ir, p.symbols())
+        );
+        // Negative 1: another method mutates T[0], disqualifying T's clinit reads.
+        let c = clean_in(
+            p,
+            f,
+            ("Lc/Mutated;", "<clinit>", "()V"),
+            &o,
+            None,
+            50_000_000,
+        );
+        assert!(
+            !c.record()
+                .folds_of(FoldKind::Constant)
+                .any(|x| x.value == Some(WireValue::Int(0x45))),
+            "Mutated.<clinit> must not fold: {:?}",
+            c.record()
+        );
+        // Negative 2: array also escaped into another class's static before the read.
+        let c = clean_in(
+            p,
+            f,
+            ("Lc/Escaped;", "<clinit>", "()V"),
+            &o,
+            None,
+            50_000_000,
+        );
+        assert!(
+            !c.record()
+                .folds_of(FoldKind::Constant)
+                .any(|x| x.value == Some(WireValue::Int(0x45))),
+            "Escaped.<clinit> must not fold: {:?}",
+            c.record()
+        );
+    }) else {
+        return;
+    };
+}
+
+/// Target 3 (`AppGuard` `Hinsectcable` shape): `StringBuilder`-returning decryptors chained
+/// through pass-through wrappers, slice opaque degradation across unmodelled/platform feeders
+/// (`Float.toString`), and `Class.isLocalClass` / `isAnonymousClass` / `isMemberClass`.
+const APPGUARD_DEC: &str = r".class public La/H;
+.super Ljava/lang/Object;
+
+.method public static pass(Ljava/lang/StringBuilder;)Ljava/lang/StringBuilder;
+    .registers 1
+    return-object p0
+.end method
+
+.method public static wrap([B)Ljava/lang/StringBuilder;
+    .registers 3
+    new-instance v0, Ljava/lang/String;
+    invoke-direct {v0, p0}, Ljava/lang/String;-><init>([B)V
+    new-instance v1, Ljava/lang/StringBuilder;
+    invoke-direct {v1, v0}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+    invoke-static {v1}, La/H;->pass(Ljava/lang/StringBuilder;)Ljava/lang/StringBuilder;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static destroy(Z)Ljava/lang/StringBuilder;
+    .registers 6
+    const/4 v0, 0x3
+    new-array v1, v0, [B
+    fill-array-data v1, :data
+    new-array v2, v0, [B
+    const/4 v3, 0x0
+    :loop
+    if-ge v3, v0, :done
+    aget-byte v4, v1, v3
+    xor-int/lit8 v4, v4, 0x25
+    int-to-byte v4, v4
+    aput-byte v4, v2, v3
+    add-int/lit8 v3, v3, 0x1
+    goto :loop
+    :done
+    invoke-static {v2}, La/H;->wrap([B)Ljava/lang/StringBuilder;
+    move-result-object v0
+    return-object v0
+    :data
+    .array-data 1
+        0x4at
+        0x4et
+        0x04t
+    .end array-data
+.end method
+
+.method public static usesFlag(Z)Ljava/lang/StringBuilder;
+    .registers 3
+    if-eqz p0, :alt
+    new-instance v0, Ljava/lang/StringBuilder;
+    const-string v1, &quot;yes&quot;
+    invoke-direct {v0, v1}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+    return-object v0
+    :alt
+    new-instance v0, Ljava/lang/StringBuilder;
+    const-string v1, &quot;no&quot;
+    invoke-direct {v0, v1}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+    return-object v0
+.end method
+
+.method public static caller()Ljava/lang/String;
+    .registers 2
+    const/high16 v0, 0x40000000
+    invoke-static {v0}, Ljava/lang/Float;->toString(F)Ljava/lang/String;
+    move-result-object v0
+    invoke-static {v0}, Ljava/lang/Float;->valueOf(Ljava/lang/String;)Ljava/lang/Float;
+    move-result-object v0
+    invoke-virtual {v0}, Ljava/lang/Float;->intValue()I
+    move-result v0
+    invoke-static {v0}, Ljava/lang/Character;->isUpperCase(I)Z
+    move-result v0
+    invoke-static {v0}, La/H;->destroy(Z)Ljava/lang/StringBuilder;
+    move-result-object v0
+    invoke-virtual {v0}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+    move-result-object v0
+    invoke-virtual {v0}, Ljava/lang/Class;->isLocalClass()Z
+    move-result v0
+    invoke-static {v0}, La/H;->destroy(Z)Ljava/lang/StringBuilder;
+    move-result-object v0
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static callerUsesFlag()Ljava/lang/String;
+    .registers 2
+    const/high16 v0, 0x40000000
+    invoke-static {v0}, Ljava/lang/Float;->toString(F)Ljava/lang/String;
+    move-result-object v0
+    invoke-static {v0}, Ljava/lang/Float;->valueOf(Ljava/lang/String;)Ljava/lang/Float;
+    move-result-object v0
+    invoke-virtual {v0}, Ljava/lang/Float;->intValue()I
+    move-result v0
+    invoke-static {v0}, Ljava/lang/Character;->isUpperCase(I)Z
+    move-result v0
+    invoke-static {v0}, La/H;->usesFlag(Z)Ljava/lang/StringBuilder;
+    move-result-object v0
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+";
+
+const NESTING_OUTER: &str = r".class public Ln/Outer;
+.super Ljava/lang/Object;
+
+.annotation system Ldalvik/annotation/MemberClasses;
+    value = {
+        Ln/Outer$Member;
+    }
+.end annotation
+
+.method public static host()V
+    .registers 0
+    return-void
+.end method
+
+.method public static checks()I
+    .registers 3
+    const/4 v0, 0x0
+    const-class v1, Ljava/lang/StringBuilder;
+    invoke-virtual {v1}, Ljava/lang/Class;->isLocalClass()Z
+    move-result v1
+    if-eqz v1, :c1
+    or-int/lit8 v0, v0, 0x1
+    :c1
+    const-class v1, [B
+    invoke-virtual {v1}, Ljava/lang/Class;->isMemberClass()Z
+    move-result v1
+    if-eqz v1, :c2
+    or-int/lit8 v0, v0, 0x2
+    :c2
+    const-class v1, Ln/Outer$Member;
+    invoke-virtual {v1}, Ljava/lang/Class;->isMemberClass()Z
+    move-result v1
+    if-eqz v1, :c3
+    or-int/lit8 v0, v0, 0x4
+    :c3
+    const-class v1, Ln/Outer$1Local;
+    invoke-virtual {v1}, Ljava/lang/Class;->isLocalClass()Z
+    move-result v1
+    if-eqz v1, :c4
+    or-int/lit8 v0, v0, 0x8
+    :c4
+    const-class v1, Ln/Outer$1;
+    invoke-virtual {v1}, Ljava/lang/Class;->isAnonymousClass()Z
+    move-result v1
+    if-eqz v1, :c5
+    or-int/lit8 v0, v0, 0x10
+    :c5
+    return v0
+.end method
+
+.method public static unknownClass()Z
+    .registers 1
+    const-class v0, Lunknown/Mystery;
+    invoke-virtual {v0}, Ljava/lang/Class;->isLocalClass()Z
+    move-result v0
+    return v0
+.end method
+";
+
+const NESTING_MEMBER: &str = r".class public Ln/Outer$Member;
+.super Ljava/lang/Object;
+
+.annotation system Ldalvik/annotation/EnclosingClass;
+    value = Ln/Outer;
+.end annotation
+
+.annotation system Ldalvik/annotation/InnerClass;
+    accessFlags = 0x9
+    name = &quot;Member&quot;
+.end annotation
+";
+
+const NESTING_LOCAL: &str = r".class Ln/Outer$1Local;
+.super Ljava/lang/Object;
+
+.annotation system Ldalvik/annotation/EnclosingMethod;
+    value = Ln/Outer;->host()V
+.end annotation
+
+.annotation system Ldalvik/annotation/InnerClass;
+    accessFlags = 0x0
+    name = &quot;Local&quot;
+.end annotation
+";
+
+const NESTING_ANON: &str = r".class Ln/Outer$1;
+.super Ljava/lang/Object;
+
+.annotation system Ldalvik/annotation/EnclosingMethod;
+    value = Ln/Outer;->host()V
+.end annotation
+
+.annotation system Ldalvik/annotation/InnerClass;
+    accessFlags = 0x0
+    name = null
+.end annotation
+";
+
+#[test]
+fn builder_returning_decryptor_and_class_nesting_predicates() {
+    let appguard = APPGUARD_DEC.replace("&quot;", "\"");
+    let member = NESTING_MEMBER.replace("&quot;", "\"");
+    let local = NESTING_LOCAL.replace("&quot;", "\"");
+    let srcs = [
+        ("H.smali", appguard.as_str()),
+        ("Outer.smali", NESTING_OUTER),
+        ("Member.smali", member.as_str()),
+        ("Local.smali", local.as_str()),
+        ("Anon.smali", NESTING_ANON),
+    ];
+    let Some(()) = with_program(&srcs, |p, f| {
+        let o = opts();
+        // Positive 1: AppGuard StringBuilder decryptor chain folds to "ok!".
+        let c = clean_in(
+            p,
+            f,
+            ("La/H;", "caller", "()Ljava/lang/String;"),
+            &o,
+            None,
+            50_000_000,
+        );
+        let want = WireValue::String("ok!".encode_utf16().collect());
+        assert!(
+            c.record()
+                .folds
+                .iter()
+                .any(|r| r.value.as_ref() == Some(&want)),
+            "caller should fold to \"ok!\": {:?}\n{}",
+            c.record(),
+            dexrs_ir::print(&c.ir, p.symbols())
+        );
+        assert!(
+            !c.has_call("La/H;.destroy"),
+            "outer and inner destroy calls should be swept: {:?}",
+            c.calls
+        );
+        // Negative 1: when the helper actually branches on the opaque boolean, it stays.
+        let c = clean_in(
+            p,
+            f,
+            ("La/H;", "callerUsesFlag", "()Ljava/lang/String;"),
+            &o,
+            None,
+            50_000_000,
+        );
+        assert!(
+            c.has_call("La/H;.usesFlag"),
+            "callerUsesFlag must not fold: {:?}",
+            c.calls
+        );
+        // Positive 2: Class nesting predicates on framework, array, member, local, anonymous.
+        let c = clean_in(p, f, ("Ln/Outer;", "checks", "()I"), &o, None, 50_000_000);
+        assert!(
+            !c.has_call("Ljava/lang/Class;.isLocalClass")
+                && !c.has_call("Ljava/lang/Class;.isMemberClass")
+                && !c.has_call("Ljava/lang/Class;.isAnonymousClass"),
+            "all known nesting predicates should fold: {:?}",
+            c.calls
+        );
+        // Each `if-eqz` branch folded: first two (false) took the skip edge (true), last three
+        // (true) fell through (false), yielding `0x4 | 0x8 | 0x10 = 0x1c`.
+        let branch_taken: Vec<bool> = c
+            .record()
+            .folds_of(FoldKind::Branch)
+            .filter_map(|r| match r.value {
+                Some(WireValue::Boolean(b)) => Some(b),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(branch_taken, vec![true, true, false, false, false]);
+        assert_eq!(
+            c.record().folds_of(FoldKind::Removal).count(),
+            5,
+            "all five Class nesting predicate calls should be removed: {:?}",
+            c.record()
+        );
+        assert!(c.record().refusals.is_empty(), "{:?}", c.record().refusals);
+        // Negative 2: unknown external class must refuse, never guess false.
+        let c = clean_in(
+            p,
+            f,
+            ("Ln/Outer;", "unknownClass", "()Z"),
+            &o,
+            None,
+            50_000_000,
+        );
+        assert!(c.has_call("Ljava/lang/Class;.isLocalClass"));
+        assert!(c.count("reflection") >= 1, "{:?}", c.record().refusals);
+        // Negative 3: `fold-reflective-bridges = false` refuses Class.isLocalClass.
+        let mut no_refl = opts();
+        no_refl.fold_reflective_bridges = false;
+        let c = clean_in(
+            p,
+            f,
+            ("Ln/Outer;", "checks", "()I"),
+            &no_refl,
+            None,
+            50_000_000,
+        );
+        assert!(c.has_call("Ljava/lang/Class;.isLocalClass"));
+    }) else {
+        return;
+    };
+}
+
+/// Target 4 (`JsonPacker` `NCgUnJdSt.anchorvoice()` shape): pure in-method loop string
+/// decryption folds to `return "<decrypted>";`, while throwing dead divisions, static stores,
+/// `synchronized` methods, parameter-dependent loops, and `fold-helper-calls=false` refuse.
+const LOOP_STRING_DEC: &str = r".class public Lj/N;
+.super Ljava/lang/Object;
+
+.field public static COUNTER:I
+
+.method public static anchor()Ljava/lang/String;
+    .registers 6
+    const/4 v0, 0x5
+    new-array v1, v0, [B
+    fill-array-data v1, :data
+    new-array v2, v0, [B
+    const/4 v3, 0x0
+    :loop
+    if-ge v3, v0, :after
+    aget-byte v4, v1, v3
+    xor-int/lit8 v4, v4, 0x51
+    int-to-byte v4, v4
+    aput-byte v4, v2, v3
+    add-int/lit8 v3, v3, 0x1
+    goto :loop
+    :after
+    const/4 v3, 0x0
+    const/16 v4, 0x10
+    const/4 v5, 0x2
+    :dead
+    if-ge v3, v0, :ret
+    div-int v4, v4, v5
+    add-int/lit8 v3, v3, 0x1
+    goto :dead
+    :ret
+    new-instance v0, Ljava/lang/String;
+    invoke-direct {v0, v2}, Ljava/lang/String;-><init>([B)V
+    return-object v0
+    :data
+    .array-data 1
+        0x39t
+        0x34t
+        0x3dt
+        0x3dt
+        0x3et
+    .end array-data
+.end method
+
+.method public static divZero()Ljava/lang/String;
+    .registers 6
+    const/4 v0, 0x5
+    new-array v1, v0, [B
+    fill-array-data v1, :data
+    new-array v2, v0, [B
+    const/4 v3, 0x0
+    :loop
+    if-ge v3, v0, :after
+    aget-byte v4, v1, v3
+    xor-int/lit8 v4, v4, 0x51
+    int-to-byte v4, v4
+    aput-byte v4, v2, v3
+    add-int/lit8 v3, v3, 0x1
+    goto :loop
+    :after
+    const/16 v4, 0x10
+    const/4 v5, 0x0
+    div-int v4, v4, v5
+    new-instance v0, Ljava/lang/String;
+    invoke-direct {v0, v2}, Ljava/lang/String;-><init>([B)V
+    return-object v0
+    :data
+    .array-data 1
+        0x39t
+        0x34t
+        0x3dt
+        0x3dt
+        0x3et
+    .end array-data
+.end method
+
+.method public static stores()Ljava/lang/String;
+    .registers 5
+    const/4 v0, 0x5
+    new-array v1, v0, [B
+    fill-array-data v1, :data
+    new-array v2, v0, [B
+    const/4 v3, 0x0
+    :loop
+    if-ge v3, v0, :after
+    aget-byte v4, v1, v3
+    xor-int/lit8 v4, v4, 0x51
+    int-to-byte v4, v4
+    aput-byte v4, v2, v3
+    add-int/lit8 v3, v3, 0x1
+    goto :loop
+    :after
+    const/4 v3, 0x1
+    sput v3, Lj/N;->COUNTER:I
+    new-instance v0, Ljava/lang/String;
+    invoke-direct {v0, v2}, Ljava/lang/String;-><init>([B)V
+    return-object v0
+    :data
+    .array-data 1
+        0x39t
+        0x34t
+        0x3dt
+        0x3dt
+        0x3et
+    .end array-data
+.end method
+
+.method public static declared-synchronized synced()Ljava/lang/String;
+    .registers 5
+    const/4 v0, 0x5
+    new-array v1, v0, [B
+    fill-array-data v1, :data
+    new-array v2, v0, [B
+    const/4 v3, 0x0
+    :loop
+    if-ge v3, v0, :after
+    aget-byte v4, v1, v3
+    xor-int/lit8 v4, v4, 0x51
+    int-to-byte v4, v4
+    aput-byte v4, v2, v3
+    add-int/lit8 v3, v3, 0x1
+    goto :loop
+    :after
+    new-instance v0, Ljava/lang/String;
+    invoke-direct {v0, v2}, Ljava/lang/String;-><init>([B)V
+    return-object v0
+    :data
+    .array-data 1
+        0x39t
+        0x34t
+        0x3dt
+        0x3dt
+        0x3et
+    .end array-data
+.end method
+
+.method public static usesParam(I)Ljava/lang/String;
+    .registers 6
+    const/4 v0, 0x5
+    new-array v1, v0, [B
+    fill-array-data v1, :data
+    new-array v2, v0, [B
+    const/4 v3, 0x0
+    :loop
+    if-ge v3, v0, :after
+    aget-byte v4, v1, v3
+    xor-int/2addr v4, p0
+    int-to-byte v4, v4
+    aput-byte v4, v2, v3
+    add-int/lit8 v3, v3, 0x1
+    goto :loop
+    :after
+    new-instance v0, Ljava/lang/String;
+    invoke-direct {v0, v2}, Ljava/lang/String;-><init>([B)V
+    return-object v0
+    :data
+    .array-data 1
+        0x39t
+        0x34t
+        0x3dt
+        0x3dt
+        0x3et
+    .end array-data
+.end method
+";
+
+#[test]
+fn pure_in_method_loop_string_decryptor_folds_soundly() {
+    let Some(()) = with_program(&[("N.smali", LOOP_STRING_DEC)], |p, f| {
+        let o = opts();
+        // Positive: pure in-method loop decryption with non-zero dead division folds cleanly.
+        let c = clean_in(
+            p,
+            f,
+            ("Lj/N;", "anchor", "()Ljava/lang/String;"),
+            &o,
+            None,
+            50_000_000,
+        );
+        let want = WireValue::String("hello".encode_utf16().collect());
+        assert_eq!(
+            c.ir.blocks.len(),
+            1,
+            "{}",
+            dexrs_ir::print(&c.ir, p.symbols())
+        );
+        assert_eq!(c.record().folds.len(), 1, "{:?}", c.record());
+        assert_eq!(c.record().folds[0].value.as_ref(), Some(&want));
+        // Negative 1..4: div-by-zero, static store, synchronized, parameter-dependent stay.
+        for (name, desc) in [
+            ("divZero", "()Ljava/lang/String;"),
+            ("stores", "()Ljava/lang/String;"),
+            ("synced", "()Ljava/lang/String;"),
+            ("usesParam", "(I)Ljava/lang/String;"),
+        ] {
+            let c = clean_in(p, f, ("Lj/N;", name, desc), &o, None, 50_000_000);
+            assert!(
+                c.ir.blocks.len() > 1,
+                "{name} must not whole-method fold:\n{}",
+                dexrs_ir::print(&c.ir, p.symbols())
+            );
+            assert!(
+                !c.record()
+                    .folds
+                    .iter()
+                    .any(|r| r.value.as_ref() == Some(&want)),
+                "{name} must not fold to \"hello\": {:?}",
+                c.record()
+            );
+        }
+        // Negative 5: `fold-helper-calls = false` disables whole-method loop folding.
+        let mut no_helpers = opts();
+        no_helpers.fold_helper_calls = false;
+        let c = clean_in(
+            p,
+            f,
+            ("Lj/N;", "anchor", "()Ljava/lang/String;"),
+            &no_helpers,
+            None,
+            50_000_000,
+        );
+        assert!(c.ir.blocks.len() > 1);
+    }) else {
+        return;
+    };
+}
